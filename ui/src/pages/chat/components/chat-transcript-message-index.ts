@@ -1,5 +1,6 @@
 import { readMcpConnectAction } from "../../../../../src/agents/mcp-connect-action.js";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
+import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { nativeHistoryMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
@@ -59,6 +60,8 @@ type TranscriptChain = Readonly<{
   runDurations: ReadonlyMap<string, number>;
   workGroups: readonly Extract<ChatRenderItem, { kind: "work-group" }>[];
   collapsedItems: readonly ChatRenderItem[];
+  fallback?: { key: string; source: unknown; text: string };
+  recordedBackups?: ReadonlySet<string>;
   transcriptItems: readonly ChatRenderItem[];
   continuations: ReadonlyMap<string, StreamGroupPart[]>;
   live?: LiveOwner;
@@ -67,6 +70,7 @@ type TranscriptChain = Readonly<{
 type TranscriptIndex = Readonly<{
   messageRowKeysById: ReadonlyMap<string, string>;
   transcriptMessageKeys: ReadonlyMap<string, string>;
+  unpersistedUsers: Readonly<MessageGroup["messages"]>;
   loadedReplySources: ReadonlyMap<string, LoadedReplySource>;
   positionIndex: ChatPositionIndex;
   rows: readonly TranscriptRow<ChatRenderItem>[];
@@ -207,7 +211,31 @@ export function projectTranscriptChain(
     ? frames
     : coalesceSystemEvents(coalesceInterSessionUpdates(frames));
   const continuations = new Map<string, StreamGroupPart[]>();
+  let fallback: TranscriptChain["fallback"];
+  let recordedBackups: Set<string> | undefined;
+  const recordTransition = (event: ChatRenderItem) => {
+    if (event.kind !== "divider" || !event.fallback) {
+      return;
+    }
+    fallback = {
+      key: event.key,
+      source: event.fallback.source,
+      text: event.fallback.phase === "active" ? event.label : "",
+    };
+    const saved = readModelFallbackNotice(event.fallback.source);
+    if (saved && saved.runId === options.activeRunId) {
+      recordedBackups ??= new Set();
+      recordedBackups.add(saved.phase === "restored" ? saved.fromModel : saved.toModel);
+    }
+  };
   const transcriptItems = collapsedItems.filter((item, index) => {
+    if (item.kind === "group" && item.role === "user") {
+      fallback = undefined;
+    } else if (item.kind === "system-event-group") {
+      item.events.forEach(recordTransition);
+    } else if (item.kind === "divider") {
+      recordTransition(item);
+    }
     if (isHandoffBoundaryItem(item)) {
       return false;
     }
@@ -285,6 +313,8 @@ export function projectTranscriptChain(
     interruptedRunIds,
     runDurations,
     collapsedItems,
+    fallback,
+    recordedBackups,
     transcriptItems,
     workGroups: transcriptItems.flatMap((candidate) =>
       candidate.kind === "agent-run-frame"
@@ -301,11 +331,11 @@ export function projectTranscriptChain(
   return value;
 }
 
-function estimateMessageGroupSize(group: MessageGroup): number | undefined {
+function estimateMessageGroupSize(group: MessageGroup, compact = false): number | undefined {
   if (group.role !== "user" && group.role !== "assistant") {
     return undefined;
   }
-  let size = 72;
+  let size = compact ? 0 : 72;
   for (const source of group.messages) {
     for (const part of normalizeMessage(source.message).content) {
       if (part.type === "image") {
@@ -335,7 +365,7 @@ function estimateMessageGroupSize(group: MessageGroup): number | undefined {
       }
     }
   }
-  return Math.max(CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
+  return Math.max(compact ? 32 * group.messages.length : CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
 }
 
 function messageRevision(message: object): string {
@@ -391,6 +421,7 @@ export function projectTranscriptIndex(
     const loadedReplySources = new Map<string, LoadedReplySource>();
     const messageRowKeysById = new Map<string, string>();
     const transcriptMessageKeys = new Map<string, string>();
+    const unpersistedUsers: MessageGroup["messages"] = [];
     const rows: TranscriptRow<ChatRenderItem>[] = [];
     const row = (item: ChatRenderItem, key = item.key): TranscriptRow<ChatRenderItem> => {
       if (item.kind === "agent-run-frame" && (item.fragment?.first || item.fragment?.last)) {
@@ -439,15 +470,8 @@ export function projectTranscriptIndex(
         const fragment = rowItem.kind === "agent-run-frame" && Boolean(rowItem.fragment);
         const retainDom = fragment;
         const estimatedSize =
-          rowItem.kind === "agent-run-frame" && rowItem.fragment
-            ? rowItem.parts.reduce(
-                (size, part) =>
-                  size +
-                  (part.kind === "group" && part.role === "assistant" ? part.messages.length : 1),
-                0,
-              ) *
-              CHAT_TRANSCRIPT_ESTIMATED_ROW_PX *
-              2
+          rowItem.kind === "agent-run-frame" && rowItem.outcome.kind === "completed"
+            ? rowItem.parts.reduce((height, part) => height + estimatePart(part, fragment), 0)
             : rowItem.kind === "group"
               ? estimateMessageGroupSize(rowItem)
               : undefined;
@@ -509,6 +533,8 @@ export function projectTranscriptIndex(
                 messageId: source.key,
                 senderLabel,
               });
+            } else if (group.role === "user") {
+              unpersistedUsers.push(source);
             }
           }
         }
@@ -523,12 +549,23 @@ export function projectTranscriptIndex(
     return {
       messageRowKeysById,
       transcriptMessageKeys,
+      unpersistedUsers,
       loadedReplySources,
       positionIndex,
       rows,
       liveItem: chain.live?.item,
     };
   });
+}
+
+function estimatePart(part: AgentRunFrameRenderItem["parts"][number], fragment: boolean): number {
+  if (part.kind !== "group" || part.role === "tool") {
+    return 32;
+  }
+  if (fragment && part.messages.length > 1) {
+    return part.messages.length * CHAT_TRANSCRIPT_ESTIMATED_ROW_PX * 2;
+  }
+  return estimateMessageGroupSize(part, true) ?? 32;
 }
 
 function completedFrameRows(

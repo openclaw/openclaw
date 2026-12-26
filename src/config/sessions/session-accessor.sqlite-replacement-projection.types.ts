@@ -1,4 +1,5 @@
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
+import type { SessionLifecycleCreation } from "./session-accessor.sqlite-lifecycle-types.js";
 import type {
   SessionEntryReplacementCommit,
   SessionEntryWorkerLifecycle,
@@ -21,7 +22,7 @@ export type ReplacementProjectionOptions = {
   withCommit?: SessionEntryCreateWithTranscriptOptions["withCommit"];
   ownerAssignment?: SessionEntryReplacementCommit["ownerAssignment"];
   labelClaim?: SessionEntryReplacementCommit["labelClaim"];
-  preparedTranscript?: SessionEntryReplacementCommit["preparedTranscript"];
+  preparedTranscript?: SessionLifecycleCreation["preparedTranscript"];
   checkPendingArchiveRecovery?: boolean;
   onLifecycleCommitted?: (pendingArchiveRecovery: boolean) => void;
   env?: NodeJS.ProcessEnv;
@@ -29,6 +30,8 @@ export type ReplacementProjectionOptions = {
   agentId?: string;
   consumePendingReset?: boolean;
   requireWriteSuccess?: boolean;
+  skipChangedExactRows?: true;
+  signal?: AbortSignal;
   sessionKeys?: readonly string[];
   includeSessionWindowOwner?: string;
   includeLabelOwners?: string;

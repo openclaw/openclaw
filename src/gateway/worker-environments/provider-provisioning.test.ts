@@ -14,6 +14,7 @@ import {
   projectWorkerSessionPlacement,
 } from "./placement-projector.js";
 import { localPlacement } from "./placement-suite.test-support.js";
+import { create as createWorker } from "./provider-lifecycle.test-support.js";
 import * as support from "./service.test-support.js";
 
 type WorkerEnvironmentServiceError = support.WorkerEnvironmentServiceError;
@@ -37,10 +38,7 @@ describe("worker environment service", () => {
       },
     });
     const service = support.createService(provider);
-    const creating = service.createWithRequest({
-      profileId: "development",
-      idempotencyKey: "status",
-    });
+    const creating = createWorker(service, "status");
     try {
       await entered.promise;
       const environmentId = support.testState.store.list()[0]!.environmentId;
@@ -94,13 +92,9 @@ describe("worker environment service", () => {
         }),
         closure === "timeout" ? { providerCallTimeoutMs: 25 } : {},
       );
-      const creation = service
-        .createWithRequest({
-          profileId: "development",
-          idempotencyKey: "closed-preparation",
-          signal: controller.signal,
-        })
-        .catch((error: unknown) => error);
+      const creation = createWorker(service, "closed-preparation", {
+        signal: controller.signal,
+      }).catch((error: unknown) => error);
       try {
         await Promise.race([
           entered.promise,
@@ -162,19 +156,13 @@ describe("worker environment service", () => {
     });
 
     const workerService = support.createService(provider);
-    const create = (machineClass = "beast", os: string | undefined = "os-a") =>
-      workerService.createWithRequest({
-        profileId: "development",
-        idempotencyKey: "request-1",
-        machineClass,
-        os,
-      });
+    const create = () =>
+      createWorker(workerService, "request-1", { machineClass: "beast", os: "os-a" });
     const result = await create();
     const repeated = await create();
 
     expect(result).toMatchObject({ state: "ready", leaseId: "lease-1", ownerEpoch: 1 });
     expect(repeated.environmentId).toBe(result.environmentId);
-    expect(operationIds).toHaveLength(1);
     expect(operationIds[0]).toMatch(/^provision:v2:[a-f0-9]{64}$/u);
     expect(result.profileSnapshot).toMatchObject({ settings: { region: "test" } });
     expect(support.testState.store.getCredential(result.environmentId)).toMatchObject({
@@ -207,12 +195,7 @@ describe("worker environment service", () => {
       ["beast", undefined],
     ]) {
       await expect(
-        workerService.createWithRequest({
-          profileId: "development",
-          idempotencyKey: "request-1",
-          machineClass,
-          os,
-        }),
+        createWorker(workerService, "request-1", { machineClass, os }),
       ).rejects.toMatchObject({ code: "invalid_profile" });
     }
     expect(operationIds).toHaveLength(1);
@@ -224,11 +207,7 @@ describe("worker environment service", () => {
     const workerService = support.createService(provider);
 
     await expect(
-      workerService.createWithRequest({
-        profileId: "development",
-        idempotencyKey: "mode-configured",
-        executionMode: "remote-exec",
-      }),
+      createWorker(workerService, "mode-configured", { executionMode: "remote-exec" }),
     ).rejects.toMatchObject({ code: "invalid_profile" });
     await expect(
       workerService.createWithRequest({
@@ -244,12 +223,7 @@ describe("worker environment service", () => {
     expect(provision).not.toHaveBeenCalled();
     expect(support.testState.store.list()).toEqual([]);
 
-    await expect(
-      workerService.createWithRequest({
-        profileId: "development",
-        idempotencyKey: "lifecycle-only",
-      }),
-    ).resolves.toMatchObject({
+    await expect(createWorker(workerService, "lifecycle-only")).resolves.toMatchObject({
       state: "ready",
     });
     expect(provision).toHaveBeenCalledOnce();
@@ -277,11 +251,7 @@ describe("worker environment service", () => {
     const workerService = support.createService(provider);
 
     await expect(
-      workerService.createWithRequest({
-        profileId: "development",
-        idempotencyKey: "transport-worker-turn-ssh",
-        executionMode: "worker-turn",
-      }),
+      createWorker(workerService, "transport-worker-turn-ssh", { executionMode: "worker-turn" }),
     ).rejects.toMatchObject({
       code: "invalid_profile",
       message: expect.stringContaining("worker-turn providers must return a node lease"),
@@ -445,10 +415,7 @@ describe("worker environment service", () => {
     service.machineShapeNotifications.onChanged = () => {
       throw new Error("observer unavailable");
     };
-    const environment = await service.createWithRequest({
-      profileId: "development",
-      idempotencyKey: "catalog-failure",
-    });
+    const environment = await createWorker(service, "catalog-failure");
     expect(environment.state).toBe("ready");
     await support.waitForFast(() =>
       expect(warn).toHaveBeenCalledWith(
@@ -520,10 +487,7 @@ describe("worker environment service", () => {
     const workerService = support.createService(support.createProvider({ provision }), {
       generateWorkerCredential: () => `inherited-worker-credential-${(credential += 1)}`,
     });
-    const parent = await workerService.createWithRequest({
-      profileId: "development",
-      idempotencyKey: "parent-inherited-profile",
-    });
+    const parent = await createWorker(workerService, "parent-inherited-profile");
     const inherited = {
       profileId: parent.profileId,
       providerId: parent.providerId,
@@ -607,9 +571,7 @@ describe("worker environment service", () => {
         generateWorkerCredential: () => `named-device-credential-${(credential += 1)}`,
       },
     );
-    const parent = await workerService.createWithRequest({
-      profileId: "development",
-      idempotencyKey: "named-device-parent",
+    const parent = await createWorker(workerService, "named-device-parent", {
       executionMode: "worker-turn",
     });
     support.testState.config.cloudWorkers = { profiles: {} };
@@ -635,9 +597,7 @@ describe("worker environment service", () => {
     const provision = vi.fn(support.createProvider().provision);
 
     await expect(
-      support
-        .createService(support.createProvider({ provision }))
-        .createWithRequest({ profileId: "development", idempotencyKey: "request-secret" }),
+      createWorker(support.createService(support.createProvider({ provision })), "request-secret"),
     ).rejects.toMatchObject({ code: "invalid_profile" });
     expect(provision).not.toHaveBeenCalled();
     expect(support.testState.store.list()).toEqual([]);
@@ -653,12 +613,7 @@ describe("worker environment service", () => {
     });
     const workerService = support.createService(provider);
 
-    await expect(
-      workerService.createWithRequest({
-        profileId: "development",
-        idempotencyKey: "request-invalid",
-      }),
-    ).rejects.toMatchObject({
+    await expect(createWorker(workerService, "request-invalid")).rejects.toMatchObject({
       code: "invalid_profile",
       message: expect.stringContaining("region is required"),
     } satisfies Partial<WorkerEnvironmentServiceError>);

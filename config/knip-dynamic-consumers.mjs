@@ -283,6 +283,42 @@ function emittedSelfNamedImportNames(source) {
   );
 }
 
+function cachedPreloadMemberEdges(source) {
+  const edges = new Map();
+  const ast = parse(source, { sourceType: "module" });
+  traverse(ast, {
+    CallExpression(call) {
+      const member = source
+        .slice(call.node.start, call.node.end)
+        .match(
+          /^createRequire\(\s*import\.meta\.url\s*\)\.cache\[\s*([A-Za-z_$][\w$]*)\s*\]\.exports\.([A-Za-z_$][\w$]*)\(\s*path\s*\)$/u,
+        );
+      if (!member) {
+        return;
+      }
+      const binding = call.scope.getBinding(member[1]);
+      if (!binding?.constant || !binding.path.isVariableDeclarator()) {
+        return;
+      }
+      const initializer = binding.path.node.init;
+      const target =
+        initializer &&
+        source
+          .slice(initializer.start, initializer.end)
+          .match(
+            /^join\(\s*dirname\(\s*path\s*\)\s*,\s*["'](scripts\/pr-lib\/[^"'\r\n]+\.cjs)["']\s*\)$/u,
+          )?.[1];
+      if (target) {
+        const targetFile = path.resolve(target);
+        const names = edges.get(targetFile) ?? new Set();
+        names.add(member[2]);
+        edges.set(targetFile, names);
+      }
+    },
+  });
+  return edges;
+}
+
 function prToolingNamedImportEdges(source) {
   // The wrapper supplies quoted argv to these stdin modules. Keep each
   // import and its path argument attached to the same live heredoc launch.
@@ -356,8 +392,108 @@ function optionalImportMemberEdges(source, consumerFile) {
       edges.set(targetFile, names);
     }
   };
+  const resolvePromiseImport = (expression, scope) => {
+    if (expression.type === "ImportExpression") {
+      return expression.source.type === "StringLiteral" && expression.source.value.startsWith(".")
+        ? expression.source.value
+        : undefined;
+    }
+    if (
+      expression.type !== "CallExpression" ||
+      expression.callee.type !== "MemberExpression" ||
+      expression.callee.computed ||
+      expression.callee.property.type !== "Identifier" ||
+      expression.callee.property.name !== "load" ||
+      expression.callee.object.type !== "Identifier"
+    ) {
+      return undefined;
+    }
+    const loader = scope.getBinding(expression.callee.object.name);
+    if (
+      !loader?.constant ||
+      !loader.path.isVariableDeclarator() ||
+      !loader.path.parentPath.isVariableDeclaration({ kind: "const" })
+    ) {
+      return undefined;
+    }
+    const init = loader.path.node.init;
+    if (init?.type !== "CallExpression" || init.callee.type !== "Identifier") {
+      return undefined;
+    }
+    const factory = loader.path.scope.getBinding(init.callee.name);
+    if (
+      !factory?.path.isImportSpecifier() ||
+      factory.path.node.importKind === "type" ||
+      factory.path.node.imported.type !== "Identifier" ||
+      factory.path.node.imported.name !== "createLazyImportLoader" ||
+      !factory.path.parentPath.isImportDeclaration() ||
+      factory.path.parentPath.node.importKind === "type" ||
+      path.resolve(path.dirname(consumerFile), factory.path.parentPath.node.source.value) !==
+        path.resolve("src/shared/lazy-promise.js")
+    ) {
+      return undefined;
+    }
+    const load = init.arguments[0];
+    return load?.type === "ArrowFunctionExpression" && load.body.type === "ImportExpression"
+      ? resolvePromiseImport(load.body, loader.path.scope)
+      : undefined;
+  };
   // Syntax and binding identity exclude types, text and shadowed namespaces.
   traverse(ast, {
+    CallExpression(call) {
+      const { callee } = call.node;
+      if (
+        callee.type !== "MemberExpression" ||
+        callee.computed ||
+        callee.property.type !== "Identifier" ||
+        callee.property.name !== "then"
+      ) {
+        return;
+      }
+      const specifier = resolvePromiseImport(callee.object, call.scope);
+      const callback = call.get("arguments.0");
+      if (
+        !specifier ||
+        !callback ||
+        (!callback.isArrowFunctionExpression() && !callback.isFunctionExpression())
+      ) {
+        return;
+      }
+      const parameter = callback.node.params[0];
+      if (parameter?.type === "Identifier") {
+        const binding = callback.scope.getBinding(parameter.name);
+        if (binding?.constant) {
+          addBindingMembers(binding, specifier, true);
+        }
+      } else if (parameter?.type === "ObjectPattern") {
+        const targetFile = path.resolve(path.dirname(consumerFile), specifier);
+        const names = edges.get(targetFile) ?? new Set();
+        for (const property of parameter.properties) {
+          if (
+            property.type !== "ObjectProperty" ||
+            property.computed ||
+            property.key.type !== "Identifier" ||
+            property.value.type !== "Identifier"
+          ) {
+            continue;
+          }
+          const binding = callback.scope.getBinding(property.value.name);
+          if (
+            binding?.constant &&
+            binding.referencePaths.some(
+              (reference) =>
+                reference.parentPath.isCallExpression() &&
+                reference.parentPath.node.callee === reference.node,
+            )
+          ) {
+            names.add(property.key.name);
+          }
+        }
+        if (names.size > 0) {
+          edges.set(targetFile, names);
+        }
+      }
+    },
     VariableDeclarator(declaration) {
       const { id, init } = declaration.node;
       const call = init?.type === "AwaitExpression" ? init.argument : undefined;
@@ -695,22 +831,6 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     }
   }
 
-  const workerFrameBenchmark = fs.readFileSync(
-    "scripts/perf/worker-frame-receive-measure.mjs",
-    "utf8",
-  );
-  const workerFrameProtocol = workerFrameBenchmark.match(
-    /\bconst ([A-Za-z_$][\w$]*) = await import\(source\("(src\/worker\/node-supervisor-protocol\.ts)"\)\);/u,
-  );
-  if (workerFrameProtocol) {
-    const [, namespace, target] = workerFrameProtocol;
-    const calls = /\b([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\(/gu;
-    const members = [...workerFrameBenchmark.matchAll(calls)]
-      .filter((match) => match[1] === namespace)
-      .map((match) => match[2]);
-    addNamedImport([...new Set(members)], target);
-  }
-
   const publishedUpgradeScenarioPath =
     ".agents/skills/telegram-e2e-userbot/scripts/published-upgrade-scenario.mjs";
   const publishedUpgradeScenario = fs.readFileSync(publishedUpgradeScenarioPath, "utf8");
@@ -791,6 +911,12 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     }
   }
 
+  for (const [targetFile, names] of cachedPreloadMemberEdges(
+    fs.readFileSync("scripts/pr-lib/cache-lifetime.mjs", "utf8"),
+  )) {
+    addNamedImport([...names], targetFile);
+  }
+
   for (const [targetFile, names] of prToolingNamedImportEdges(
     fs.readFileSync("scripts/pr", "utf8"),
   )) {
@@ -798,6 +924,7 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
   }
 
   for (const consumerPath of [
+    "src/gateway/server-methods/chat-send-user-turn.ts",
     "src/process/supervisor/service-child-group-anchor.ts",
     "scripts/lib/live-gateway-dist-fence.mts",
   ]) {

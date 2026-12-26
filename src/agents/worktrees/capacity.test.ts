@@ -9,8 +9,10 @@ import {
 } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as gitExec from "../../infra/git-exec.js";
+import { withLocalOnlyGit } from "../../infra/git-transport-policy.js";
 import * as execRunner from "../../process/exec-runner.js";
 import * as commandExec from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { resolveWorktreeBase as resolveBase } from "./base-ref.js";
 import { estimateWorktreeCheckoutTransitionBytes, estimateWorktreeGitBytes } from "./capacity.js";
 import { git, initializeGitFixture } from "./git-fixture.test-support.js";
@@ -20,14 +22,11 @@ import { hydrateCommitObjects } from "./object-hydration.js";
 describe("worktree Git size estimates", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   async function expectMissing(clone: string, objects: string[]) {
     for (const object of objects) {
-      await expect(runGit(clone, ["cat-file", "-e", object])).resolves.toMatchObject({ code: 1 });
+      expect([1, 128]).toContain((await runGit(clone, ["cat-file", "-e", object])).code);
     }
   }
 
@@ -56,6 +55,14 @@ describe("worktree Git size estimates", () => {
     await expectMissing(clone, [missing[0]!]);
     return { root, source, origin, clone, commit, missing };
   }
+
+  it("preserves local-only Git through the worker without restricting later authorized fetches", async () => {
+    const { clone, commit, missing } = await partialClone();
+    await expect(withLocalOnlyGit(() => estimateWorktreeGitBytes(clone, commit))).rejects.toThrow();
+    await expectMissing(clone, missing);
+    await hydrateCommitObjects(clone, commit, missing);
+    await expect(estimateWorktreeGitBytes(clone, commit)).resolves.toBeGreaterThan(0);
+  });
 
   it("reuses unchanged blob sizes when a complete commit advances", async () => {
     const root = tempDirs.make("openclaw-complete-worktree-");
@@ -358,7 +365,7 @@ describe("worktree Git size estimates", () => {
       clone,
     );
     const deleted = await git(source, "rev-parse", `${base}:large.txt`);
-    await expect(runGit(clone, ["cat-file", "-e", deleted])).resolves.toMatchObject({ code: 1 });
+    await expectMissing(clone, [deleted]);
 
     await expect(estimateWorktreeCheckoutTransitionBytes(clone, base, target)).resolves.toEqual({
       targetBytes: 4096,

@@ -627,7 +627,7 @@ suite.define(() => {
           "Open OpenClaw through the sign-in proxy, not the Gateway directly.",
         );
         expect(await failure.locator(".login-gate__failure-detail").textContent()).toContain(
-          "Ask an admin to check identity headers, required-header forwarding on WebSocket upgrade requests, and your account access.",
+          "Ask an admin to check your account access and whether the Gateway trusts the proxy. The proxy must forward the identity header and any other required headers on WebSocket upgrade requests.",
         );
         expect(await failure.locator(".login-gate__command").count()).toBe(0);
         await finishBrowser(rejected);
@@ -703,7 +703,7 @@ suite.define(() => {
         expect(await failure.getAttribute("data-kind")).toBe("origin-not-allowed");
         expect(await failure.locator(".login-gate__command").count()).toBe(0);
         expect(await failure.locator(".login-gate__failure-detail").textContent()).toContain(
-          "Add this browser origin to gateway.controlUi.allowedOrigins.",
+          "If this is the right address, ask a Gateway admin to check Web App Allowed Origins (gateway.controlUi.allowedOrigins).",
         );
         await waitForConnectionEvidence(
           (entry) =>

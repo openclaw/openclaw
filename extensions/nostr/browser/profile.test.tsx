@@ -145,6 +145,16 @@ it("loads a changed locale without replacing the edited profile input", async ()
   expect(f.button("Save and publish")).toBeDefined();
 });
 
+it("prefers a valid account profile and falls back to status for malformed metadata", () => {
+  f.click("Cancel");
+  const account = { accountId: "default", profile: { name: "Account profile" } };
+  f.update({ accounts: [account] });
+  expect(f.container.textContent).toContain("Account profile");
+  const malformed = { ...account, profile: { name: 42 } };
+  f.update({ accounts: [malformed] });
+  expect(f.container.textContent).toContain("Alice");
+});
+
 it("retains profile facts while refreshed snapshots update their values", () => {
   f.click("Cancel");
   f.update({

@@ -7,7 +7,6 @@ struct RootSidebar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: RootSidebarModel
     @State private var scrollAnchor = RootSidebarScrollAnchor()
-    @State private var pullToSearch = RootSidebarPullTracker()
     @State private var shownChildren: [String: Int] = [:]
     @State private var presentedAttention: OpenClawChatAttentionPresentation?
     @State private var hasShownStartupSkeleton = false
@@ -48,7 +47,6 @@ struct RootSidebar: View {
             .modifier(RootSidebarAnchoredContent(anchor: self.scrollAnchor))
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
-        .modifier(RootSidebarPullToSearchTracking(tracker: self.pullToSearch, openSearch: self.openSearch))
         .safeAreaBar(edge: .top, spacing: 0) {
             self.agentHeader
         }
@@ -74,7 +72,8 @@ struct RootSidebar: View {
     }
 
     private var agentHeader: some View {
-        HStack(spacing: 8) {
+        let isGatewaySelected = self.selectedDestination == .gateway
+        return HStack(spacing: 8) {
             if let selectedAgent = self.selectedAgent {
                 RootSidebarAgentIdentity(selectedAgent: selectedAgent)
             } else {
@@ -86,12 +85,13 @@ struct RootSidebar: View {
                     .accessibilityLabel(Text(verbatim: "OpenClaw"))
             }
             Spacer(minLength: 0)
-            self.headerIconButton(
-                systemName: "magnifyingglass",
-                label: String(localized: "Search"),
-                action: self.openSearch)
-                .modifier(RootSidebarPullIndicator(tracker: self.pullToSearch))
-                .accessibilityIdentifier("RootTabs.Sidebar.Search")
+            RootSidebarGatewayControl(fallbackName: self.gatewayName) {
+                self.selectSidebarDestination(.gateway)
+            }
+            .background(isGatewaySelected ? OpenClawSidebarPalette.selection : Color.clear, in: RoundedRectangle(
+                cornerRadius: OpenClawProMetric.controlRadius,
+                style: .continuous))
+            .accessibilityAddTraits(isGatewaySelected ? .isSelected : [])
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -133,7 +133,7 @@ struct RootSidebar: View {
         .accessibilityLabel(String(localized: "New Chat"))
     }
 
-    private func headerIconButton(
+    private func barIconButton(
         systemName: String,
         label: String,
         action: @escaping () -> Void) -> some View
@@ -417,11 +417,10 @@ struct RootSidebar: View {
     }
 
     private var footer: some View {
-        let isGatewaySelected = self.selectedDestination == .gateway
         let isSettingsSelected = self.selectedDestination == .settings
         return GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                self.headerIconButton(
+                self.barIconButton(
                     systemName: "gearshape",
                     label: String(localized: "Settings"))
                 {
@@ -435,14 +434,11 @@ struct RootSidebar: View {
                 .accessibilityIdentifier("RootTabs.Sidebar.Destination.settings")
                 .accessibilityAddTraits(isSettingsSelected ? .isSelected : [])
 
-                RootSidebarGatewayControl(fallbackName: self.gatewayName) {
-                    self.selectSidebarDestination(.gateway)
-                }
-                .background(isGatewaySelected ? OpenClawSidebarPalette.selection : Color.clear, in: RoundedRectangle(
-                    cornerRadius: OpenClawProMetric.controlRadius,
-                    style: .continuous))
-                .accessibilityAddTraits(isGatewaySelected ? .isSelected : [])
-                .layoutPriority(1)
+                self.barIconButton(
+                    systemName: "magnifyingglass",
+                    label: String(localized: "Search"),
+                    action: self.openSearch)
+                    .accessibilityIdentifier("RootTabs.Sidebar.Search")
 
                 Spacer(minLength: 0)
 
@@ -600,7 +596,7 @@ struct RootSidebar: View {
                 needsApproval: self.needsApproval(
                     session.key, agentID: session.agentId ?? self.appModel.chatAgentId, in: rowPass.approvals),
                 open: self.selectSession,
-                performMutation: self.performSessionMutation,
+                refresh: { await self.model.refreshSessions(appModel: self.appModel) },
                 fork: self.forkSession)
                 .equatable()
             self.questionBadge(for: session)
@@ -725,23 +721,6 @@ struct RootSidebar: View {
         return String(localized: "Connection")
     }
 
-    private func performSessionMutation(
-        resetActiveSessionKey: String?,
-        _ operation: @escaping CommandSessionActionsModifier.Mutation)
-    {
-        Task {
-            do {
-                try await operation(self.appModel.makeChatTransport())
-                if resetActiveSessionKey == self.appModel.chatSessionKey {
-                    self.appModel.focusChatSession(nil)
-                }
-                await self.model.refreshSessions(appModel: self.appModel)
-            } catch {
-                // The row's action already said what failed, in a toast with Try again.
-            }
-        }
-    }
-
     private func forkSession(_ session: OpenClawChatSessionEntry) {
         Task {
             do {
@@ -769,9 +748,6 @@ struct RootSidebar: View {
 /// Session updates redraw the drawer and its attention badges, not the presented native menu.
 private struct RootSidebarAgentIdentity: View {
     @Environment(NodeAppModel.self) private var appModel
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let selectedAgent: AgentSummary
 
     var body: some View {
@@ -784,14 +760,9 @@ private struct RootSidebarAgentIdentity: View {
                     set: { self.appModel.setSelectedAgentId($0) }))
                 {
                     ForEach(agents, id: \.id) { agent in
-                        Label {
-                            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                                .font(OpenClawType.subheadSemiBold)
-                        } icon: {
-                            self.agentMenuAvatarImage(agent)
-                                .renderingMode(.original)
-                        }
-                        .tag(agent.id)
+                        AgentMenuLabel(agent: agent)
+                            .font(OpenClawType.subheadSemiBold)
+                            .tag(agent.id)
                     }
                 } label: {
                     Text(String(localized: "Agent"))
@@ -815,7 +786,7 @@ private struct RootSidebarAgentIdentity: View {
 
     private func agentSelectorLabel(_ agent: AgentSummary, showsPicker: Bool) -> some View {
         HStack(spacing: 9) {
-            self.agentAvatarBadge(agent, size: 36)
+            AgentAvatarBadge(agent: agent, size: 36)
             Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
                 .font(OpenClawType.subheadSemiBold(growingBelowDefaultBy: 2))
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)
@@ -829,44 +800,6 @@ private struct RootSidebarAgentIdentity: View {
         }
         .frame(minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
-    }
-
-    private func agentAvatarBadge(_ agent: AgentSummary, size: CGFloat) -> some View {
-        ZStack {
-            if let image = self.appModel.agentAvatarImage(for: agent.id) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Circle()
-                    .fill(OpenClawSidebarPalette.elevated)
-                    .overlay(Circle().strokeBorder(OpenClawSidebarPalette.hairline, lineWidth: 1))
-                // Initials only once the portrait is known to be missing, so they never flash before it.
-                if self.appModel.knowsAgentAvatar(for: agent.id) {
-                    Text(verbatim: AgentIdentityPresentation.badge(
-                        avatarText: agent.identity?["emoji"]?.value as? String,
-                        displayName: AgentIdentityPresentation.displayName(for: agent)))
-                        .font(OpenClawType.caption2Bold)
-                        .foregroundStyle(OpenClawSidebarPalette.textStrong)
-                        .minimumScaleFactor(0.65)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .accessibilityHidden(true)
-    }
-
-    private func agentMenuAvatarImage(_ agent: AgentSummary) -> Image {
-        let renderer = ImageRenderer(content: agentAvatarBadge(agent, size: 24)
-            .environment(\.colorScheme, self.colorScheme)
-            .environment(\.dynamicTypeSize, self.dynamicTypeSize))
-        renderer.scale = self.displayScale
-        guard let image = renderer.uiImage else {
-            return Image(systemName: "person.crop.circle")
-        }
-        return Image(uiImage: image)
     }
 }
 

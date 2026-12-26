@@ -5,6 +5,7 @@ import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.
 import type { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
+import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import { buildAgentHookConversationMessages } from "../harness/hook-history.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -109,37 +110,46 @@ function readCliModelRequestPayload(value: unknown, allowImages: boolean): CliMo
   };
 }
 
-export function createCliModelRequestGate(params: {
+function createCliModelRequestGate(params: {
   hookRunner: HookRunner;
   hookContext: PluginHookAgentContext;
   provider: string;
   model: string;
   requestKind?: PluginHookModelRequestKind;
   messages: () => Promise<readonly unknown[]>;
+  beforePrompt?: RunCliAgentParams["beforePrompt"];
 }): CliModelRequestGate {
   return async (payload, currentMessage) => {
     if (!params.hookRunner.hasHooks("before_model_request")) {
       return payload;
     }
     const requestPayload: CliModelRequestPayload = { ...payload };
-    const result = await params.hookRunner.runBeforeModelRequest(
-      {
-        runtime: "cli",
-        requestKind: params.requestKind ?? "turn",
-        payload: requestPayload,
-        provider: params.provider,
-        model: params.model,
-        messages: structuredClone([
-          ...(await params.messages()),
-          ...(currentMessage === undefined ? [] : [currentMessage]),
-        ]),
-      },
-      params.hookContext,
-    );
-    return readCliModelRequestPayload(
-      result ? result.payload : requestPayload,
-      payload.images !== undefined,
-    );
+    const messages = structuredClone([
+      ...(await params.messages()),
+      ...(currentMessage === undefined ? [] : [currentMessage]),
+    ]);
+    if (params.beforePrompt) {
+      await params.beforePrompt();
+    }
+    try {
+      const result = await params.hookRunner.runBeforeModelRequest(
+        {
+          runtime: "cli",
+          requestKind: params.requestKind ?? "turn",
+          payload: requestPayload,
+          provider: params.provider,
+          model: params.model,
+          messages,
+        },
+        params.hookContext,
+      );
+      return readCliModelRequestPayload(
+        result ? result.payload : requestPayload,
+        payload.images !== undefined,
+      );
+    } catch (cause) {
+      throw new AgentHarnessModelRequestPolicyError({ cause });
+    }
   };
 }
 
@@ -154,6 +164,7 @@ export function createCliRunModelRequestGate(params: {
     | "userTurnTranscriptRecorder"
     | "controlOperation"
     | "cliForkHistorySource"
+    | "beforePrompt"
   >;
   model: string;
   prompt: string;
@@ -169,6 +180,7 @@ export function createCliRunModelRequestGate(params: {
     hookContext: { ...params.hookContext, modelProviderId: run.provider, modelId: params.model },
     provider: run.provider,
     model: params.model,
+    beforePrompt: run.beforePrompt,
     requestKind:
       run.cliForkHistorySource || run.controlOperation === "fork" ? "side_question" : "turn",
     messages: async () => {

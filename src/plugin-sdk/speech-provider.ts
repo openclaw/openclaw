@@ -29,4 +29,5 @@ export {
 export {
   buildGradiumSpeechRequestBody,
   DEFAULT_GRADIUM_VOICE_ID,
+  resolveGradiumSpeechPlaybackFormat,
 } from "../tts/gradium-speech-payload.js";

@@ -289,6 +289,23 @@ describe("getReplyFromConfig message hooks", () => {
     },
   );
 
+  it("offers only the already-staged document at its original index alongside a native recording", async () => {
+    const stagedPath = "media/inbound/report.docx";
+    const enable = await runLocalPathSelfServeCase({
+      ctx: {
+        ...sandboxDocumentCtx,
+        media: [
+          { path: "/managed/clip.wav", contentType: "audio/wav", nativeAudio: true },
+          { path: stagedPath, workspaceDir: "/tmp/workspace" },
+        ],
+      },
+      cfg: sandboxDocumentConfig,
+      runtimePolicySessionKey: sandboxDocumentPolicyKey,
+    });
+    expect(stageMedia).not.toHaveBeenCalled();
+    expect(enable).toHaveBeenCalledWith(expect.any(Array), new Map([[1, stagedPath]]));
+  });
+
   it("promotes a remote document staged before media understanding", async () => {
     const remotePath = "/remote/report.docx";
     const stagedPath = "media/inbound/report.docx";

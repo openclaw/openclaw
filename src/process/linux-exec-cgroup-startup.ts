@@ -67,13 +67,10 @@ function resolveIoLimits(stateDir: string, root: string): string[] {
   });
 }
 
-function initializeDelegatedExecIo(root: string, limits: string[]): string {
+function initializeDelegatedExecIo(root: string, limits: string[], ioFailure: string): string {
   const leaf = path.join(root, "agent-exec");
   if (readOptional(path.join(leaf, "cgroup.procs"))) {
     return "Existing commands retain their shared exec IO policy; memory protection uses the shared sampler.";
-  }
-  if (!limits.length) {
-    throw new Error("the state-device IO budget is unavailable");
   }
   fs.writeFileSync(path.join(root, "cgroup.subtree_control"), "+cpu +io +memory");
   fs.mkdirSync(leaf, { recursive: true });
@@ -85,6 +82,12 @@ function initializeDelegatedExecIo(root: string, limits: string[]): string {
   fs.writeFileSync(path.join(leaf, "cgroup.subtree_control"), "+cpu +io +memory");
   prepareAgentExecCgroupScope(leaf);
   fs.writeFileSync(path.join(leaf, "cpu.weight"), "10");
+  if (!limits.length) {
+    process.emitWarning(
+      `Agent exec IO ceiling skipped: ${ioFailure}. Agent command disk IO is not capped; CPU weight and memory protection remain active.`,
+    );
+    return `Agent exec isolation active: cpu.weight=10. IO ceiling skipped: ${ioFailure}; agent command disk IO is not capped. Memory protection uses the shared sampler.`;
+  }
   return `Agent exec IO isolation active: cpu.weight=10; io.max: ${limits.join("; ")}. Each session shares half the aggregate IO ceiling. Memory protection uses the shared sampler.`;
 }
 
@@ -131,19 +134,18 @@ export async function initializeGatewayExecCgroup(stateDir: string): Promise<str
     if (workingIo && throttleFailure) {
       return `Agent exec IO isolation active: retaining existing aggregate and session IO policies. Memory protection uses the shared sampler.${throttleFailure}`;
     }
-    let limits: string[];
+    let limits: string[] = [];
+    let ioFailure = "the state-device IO budget is unavailable";
     try {
       limits = resolveIoLimits(stateDir, root);
-      if (!limits.length) {
-        throw new Error("the state-device IO budget is unavailable");
-      }
     } catch (error) {
-      if (!workingIo) {
-        throw error;
-      }
-      return `Agent exec IO isolation active: retaining existing aggregate and session IO policies because refresh is unavailable (${String(error)}). Memory protection uses the shared sampler.${throttleFailure}`;
+      ioFailure = String(error);
     }
-    return `${initializeDelegatedExecIo(root, limits)}${throttleFailure}`;
+    if (!limits.length && workingIo) {
+      return `Agent exec IO isolation active: retaining existing aggregate and session IO policies because refresh is unavailable (${ioFailure}). Memory protection uses the shared sampler.${throttleFailure}`;
+    }
+    // The IO ceiling depends on a state block device; CPU weight and memory.high do not.
+    return `${initializeDelegatedExecIo(root, limits, ioFailure)}${throttleFailure}`;
   } catch (error) {
     return `Agent exec isolation unavailable: ${String(error)}. Continuing with shared sampled memory protection. Check Gateway service delegation with openclaw doctor.${throttleFailure}`;
   }

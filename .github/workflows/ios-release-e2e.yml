@@ -43,6 +43,10 @@ on:
         description: Collect the temporary resource timeline
         type: boolean
         default: true
+      capability_fidelity:
+        description: Run one functional stock/SimSlim pair for network and quiet notification delivery
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -53,14 +57,16 @@ jobs:
     # Composite cache-off inputs do not revoke the runner cache token.
     cache-mode: none
     runs-on: xcode-27-xlarge
-    timeout-minutes: 240
+    timeout-minutes: ${{ inputs.capability_fidelity && 90 || 240 }}
     env:
       TARGET_SHA: ${{ inputs.target_sha || github.sha }}
       CLIENT_SHA: ${{ inputs.client_sha }}
       CLIENT_RELEASE_TAG: ${{ inputs.client_release_tag }}
-      E2E_MODE: ${{ inputs.mode }}
+      E2E_MODE: ${{ inputs.capability_fidelity && 'compare' || inputs.mode }}
+      CAPABILITY_FIDELITY: ${{ inputs.capability_fidelity && '1' || '0' }}
     steps:
       - name: Initialize failure proof and validate inputs
+        timeout-minutes: ${{ inputs.capability_fidelity && 1 || 240 }}
         id: start
         shell: bash
         run: |
@@ -68,13 +74,18 @@ jobs:
           export PROOF_PATH="$RUNNER_TEMP/ios-release-e2e-proof.json"
           echo "PROOF_PATH=$PROOF_PATH" >> "$GITHUB_ENV"
           echo "GATEWAY_SELECTION_DIR=$RUNNER_TEMP/ios-release-gateway-selection" >> "$GITHUB_ENV"
-          echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+          start_epoch="$(date +%s)"
+          echo "epoch=$start_epoch" >> "$GITHUB_OUTPUT"
+          echo "capability-deadline-ms=$(( (start_epoch + 75 * 60) * 1000 ))" >> "$GITHUB_OUTPUT"
           python3 - <<'PY'
           import json, os, re
           sha = os.environ["TARGET_SHA"]
           mode = os.environ["E2E_MODE"]
+          capabilities = os.environ["CAPABILITY_FIDELITY"] == "1"
           with open(os.environ["PROOF_PATH"], "w") as out:
-              json.dump({"schema": 2, "kind": "qualification", "status": "failed", "trials": [],
+              json.dump({"schema": 1 if capabilities else 2,
+                         "kind": "simulator-capabilities" if capabilities else "qualification",
+                         "status": "failed", "trials": [],
                          "targetSha": sha if re.fullmatch(r"[a-f0-9]{40}", sha) else None,
                          "harnessSha": None,
                          "mode": mode if mode in ("stock", "compare") else None,
@@ -82,6 +93,7 @@ jobs:
           PY
           [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ ]] || exit 1
           [[ "$E2E_MODE" == stock || "$E2E_MODE" == compare ]] || exit 1
+          [[ "$CAPABILITY_FIDELITY" != 1 || ( "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$CLIENT_SHA" && -z "$CLIENT_RELEASE_TAG" ) ]] || exit 1
           if [[ -n "$CLIENT_SHA" || -n "$CLIENT_RELEASE_TAG" ]]; then
             [[ -n "$CLIENT_SHA" && -n "$CLIENT_RELEASE_TAG" ]] || exit 1
           fi
@@ -90,16 +102,19 @@ jobs:
           fi
 
       - name: Reserve host CPU for release qualification
+        if: inputs.capability_fidelity != true
         timeout-minutes: 2
         run: sudo -n /usr/bin/mdutil -i off /System/Volumes/Data
 
       - name: Checkout exact qualification target
+        timeout-minutes: ${{ inputs.capability_fidelity && 5 || 240 }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Verify target and require target-owned harness
+        timeout-minutes: ${{ inputs.capability_fidelity && 1 || 240 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -108,6 +123,15 @@ jobs:
           test -f scripts/lib/ios-release-e2e-native.ts
           test -f test/helpers/openclaw-test-instance.ts
 
+      - name: Prepare capability Node environment
+        timeout-minutes: ${{ inputs.capability_fidelity && 15 || 240 }}
+        if: inputs.capability_fidelity
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.24.0"
+          install-bun: "false"
+          cache-mode: "off"
+
       - name: Verify frozen published client before execution
         id: stable-client
         if: inputs.client_sha != ''
@@ -115,11 +139,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/stable-release-source.mjs --verify-client
 
+      # Prefer GitHub's Node distribution before the local action verifies the exact pin.
+      - name: Provision pinned candidate Gateway Node
+        if: inputs.client_sha != ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+
       - name: Prepare candidate Gateway toolchain
         if: inputs.client_sha != ''
         uses: ./.github/actions/setup-node-env
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           cache-mode: "off"
 
@@ -155,14 +187,39 @@ jobs:
           pnpm --dir .openclaw/tmp/stable-client install --frozen-lockfile
 
       - name: Prepare stable Gateway selection
-        if: inputs.client_sha == ''
+        if: inputs.client_sha == '' && inputs.capability_fidelity != true
         id: gateway-preparation
         uses: ./.github/actions/prepare-mobile-release-gateway
         with:
           artifact-name: ios-release-gateway-selection-${{ github.run_id }}
           record-install-clock: "true"
 
+      - name: Prepare capability workflow test tools
+        timeout-minutes: ${{ inputs.capability_fidelity && 5 || 240 }}
+        if: inputs.capability_fidelity
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install bash coreutils
+          brew list --versions bash coreutils
+
+      - name: Check capability harness
+        timeout-minutes: ${{ inputs.capability_fidelity && 15 || 240 }}
+        if: inputs.capability_fidelity
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          bash_prefix="$(brew --prefix bash)"
+          coreutils_prefix="$(brew --prefix coreutils)"
+          "$bash_prefix/bin/bash" --noprofile --norc -c 'test "${BASH_VERSINFO[0]}" -ge 5'
+          export PATH="/bin:$PATH:$bash_prefix/bin:$coreutils_prefix/libexec/gnubin"
+          node scripts/run-vitest.mjs test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts test/scripts/ios-release-e2e.test.ts test/scripts/ios-release-e2e-build.test.ts test/scripts/stable-release-source-workflow.test.ts test/scripts/ci-workflow*.test.ts test/scripts/ci-swift-cache-lifetime.test.ts test/scripts/macos-native-test-launch.test.ts --maxWorkers=1
+          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
+          pnpm check:workflows
+          node --import ./scripts/tsx.mjs scripts/native-app-i18n.ts baseline --write
+          node --import ./scripts/tsx.mjs scripts/native-app-i18n.ts verify
+          git diff --exit-code -- apps/.i18n/native-source.json
+
       - name: Select Xcode and install pinned native tools
+        timeout-minutes: ${{ inputs.capability_fidelity && 20 || 240 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -181,8 +238,9 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Install pinned comparison meter
+        timeout-minutes: ${{ inputs.capability_fidelity && 5 || 240 }}
         id: simslim
-        if: inputs.mode == 'compare'
+        if: inputs.mode == 'compare' || inputs.capability_fidelity
         shell: bash
         run: |
           set -euo pipefail
@@ -191,14 +249,21 @@ jobs:
           echo "binary=$install_dir/simslim" >> "$GITHUB_OUTPUT"
 
       - name: Finish shared toolchain installation clock
+        timeout-minutes: ${{ inputs.capability_fidelity && 1 || 240 }}
         id: install-end
         run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
 
-      - name: Qualify native pairing and chat
+      - name: Run native qualification
         env:
           OPENCLAW_CI_SIMSLIM_BINARY: ${{ steps.simslim.outputs.binary }}
           OPENCLAW_IOS_RESOURCE_DIAGNOSTICS: ${{ inputs.resource_diagnostics && '1' || '0' }}
+          CAPABILITY_DEADLINE_MS: ${{ steps.start.outputs.capability-deadline-ms }}
         run: |
+          if [[ "$CAPABILITY_FIDELITY" == 1 ]]; then
+            exec node --import ./scripts/tsx.mjs scripts/ios-simulator-capabilities.ts \
+              --target-sha "$TARGET_SHA" --output "$PROOF_PATH" \
+              --deadline-ms "$CAPABILITY_DEADLINE_MS"
+          fi
           client_args=()
           if [[ -n "$CLIENT_SHA" ]]; then
             client_args=(--client-root "$GITHUB_WORKSPACE/.openclaw/tmp/stable-client" --client-sha "$CLIENT_SHA" --client-release-tag "$CLIENT_RELEASE_TAG")
@@ -213,6 +278,7 @@ jobs:
             --gateway-selection "$GATEWAY_SELECTION_DIR" "${client_args[@]}"
 
       - name: Complete sanitized timing proof
+        timeout-minutes: ${{ inputs.capability_fidelity && 1 || 240 }}
         if: always()
         env:
           START_EPOCH: ${{ steps.start.outputs.epoch }}
@@ -234,10 +300,11 @@ jobs:
           PY
 
       - name: Upload sanitized proof only
+        timeout-minutes: ${{ inputs.capability_fidelity && 5 || 240 }}
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-release-e2e-${{ inputs.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ inputs.capability_fidelity && 'ios-simulator-capabilities' || format('ios-release-e2e-{0}', inputs.mode) }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/ios-release-e2e-proof.json
             ${{ runner.temp }}/ios-resource-timeline.jsonl

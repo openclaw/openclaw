@@ -321,7 +321,14 @@ export function projectWorkerPlacementAgentRuntime(
     ...(workspaceEnvironment ? { workspaceEnvironment: { ...workspaceEnvironment } } : {}),
     cloudPlacementSupported: executionMode !== undefined,
     ...(executionMode ? { cloudPlacementExecutionMode: executionMode } : {}),
-    ...(devicePlacement ? { devicePlacement } : {}),
+    ...(devicePlacement
+      ? {
+          devicePlacement: {
+            requiredNodeCommands: [...devicePlacement.requiredNodeCommands],
+            consumesWorkerSlot: devicePlacement.consumesWorkerSlot,
+          },
+        }
+      : {}),
     devicePlacementSupported: devicePlacement !== undefined,
     source,
   };

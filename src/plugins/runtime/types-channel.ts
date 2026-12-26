@@ -70,9 +70,8 @@ export type PluginRuntimeChannel = {
     withReplyDispatcher: typeof import("../../auto-reply/dispatch-dispatcher.js").withReplyDispatcher;
     settleReplyDispatcher: typeof import("../../auto-reply/dispatch-dispatcher.js").settleReplyDispatcher;
     /**
-     * @deprecated Prefer `buildChannelInboundEventContext` from
-     * `openclaw/plugin-sdk/channel-inbound` so inbound event metadata is
-     * carried into reply dispatch.
+     * @deprecated Pass normalized facts and the matching channel ingress result
+     * to `runtime.channel.inbound.buildContext`.
      */
     finalizeInboundContext: typeof import("../../auto-reply/reply/inbound-context.js").finalizeInboundContext;
     formatAgentEnvelope: typeof import("../../auto-reply/envelope.js").formatAgentEnvelope;
@@ -137,6 +136,7 @@ export type PluginRuntimeChannel = {
     resolveInboundDebounceMs: typeof import("../../auto-reply/inbound-debounce.js").resolveInboundDebounceMs;
   };
   commands: {
+    hasExecutableCommand?: typeof import("../../auto-reply/command-detection.js").hasExecutableCommand;
     resolveCommandAuthorizedFromAuthorizers: typeof import("../../channels/command-gating.js").resolveCommandAuthorizedFromAuthorizers;
     isControlCommandMessage: typeof import("../../auto-reply/command-detection.js").isControlCommandMessage;
     shouldComputeCommandAuthorized: typeof import("../../auto-reply/command-detection.js").shouldComputeCommandAuthorized;

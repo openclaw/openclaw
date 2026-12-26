@@ -16,8 +16,8 @@ scenario:
     - The scheduler executes the reminder no earlier than its scheduled due time without forcing the job.
     - The isolated agent turn returns the reminder marker through qa-channel.
   docsRefs:
-    - docs/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/help/testing.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/bus-server.ts
     - extensions/qa-lab/src/self-check.ts

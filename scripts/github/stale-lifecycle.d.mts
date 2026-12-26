@@ -50,8 +50,11 @@ export function runStaleLifecycle(options: {
   unfinished: boolean;
 }>;
 
-export function policyFor(item: unknown): { lane: string; inactiveDays: number; graceDays: number };
-export function noticeBody(item: unknown): string;
+export function policyFor(
+  item: unknown,
+  ownership?: string | null,
+): { lane: string; inactiveDays: number; graceDays: number };
+export function noticeBody(item: unknown, ownership?: string | null): string;
 export function closeBody(item: unknown, warning?: number, activity?: number): string;
 export function auditRecentBugClosures(
   options: unknown,

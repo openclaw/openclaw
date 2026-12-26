@@ -30,6 +30,16 @@ import {
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils.js";
 import * as gatewayFixture from "./test-helpers.e2e.js";
 
+// Load lazy RPC and reply code before timing the six-turn restart and account changes.
+// Do not start a session, probe credentials, or populate account state here.
+await Promise.all([
+  import("./server-methods/chat-send-external-entry.js"),
+  import("./server-methods/agent.js"),
+  import("../auto-reply/reply/get-reply-from-config.runtime.js").then((runtime) =>
+    runtime.prewarmConfigDrivenReplyRuntime(),
+  ),
+]);
+
 const savedCredential = {
   type: "token",
   provider: "anthropic",
@@ -256,8 +266,8 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
       `http://127.0.0.1:${provider.claim.port}/inference`,
     );
     const launchLog = path.join(nativeRoot, "execution-launches.log");
-    const settleCatalogs = async () => {
-      for (const agentId of ["main", "missing", "native"]) {
+    const settleCatalogs = async (agentIds = ["main", "native"]) => {
+      for (const agentId of agentIds) {
         const input = { config: cfg, agentId, agentDir: state.agentDir(agentId) };
         const owner = await loadPreparedModelRuntimeSnapshot(input);
         await owner.loadFullModelCatalog?.({ refresh: true, wait: true });
@@ -265,7 +275,7 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
     };
     const launches = async () =>
       (await fs.readFile(launchLog, "utf8")).split("\n").filter((line) => line === "saved").length;
-    await settleCatalogs();
+    await settleCatalogs(["main", "missing", "native"]);
     const key = (agentId: string) => `hook:account-proof:${agentId}`;
     const canonicalKey = (agentId: string) => `agent:${agentId}:${key(agentId)}`;
     const post = async (agentId: string, model?: string, sessionKey = key(agentId)) => {
@@ -502,7 +512,7 @@ async function executeCliAuthCase(
     await expect(
       fixture.gateway.client.request("sessions.patch", { key: personalKey, model: modelRef }),
     ).rejects.toMatchObject({
-      message: `A runtime is not available for ${modelRef}: selected personal account is unavailable. Restore that account, or change the explicit or default account selection.`,
+      message: `Runtime "claude-cli" is not available for ${modelRef}: selected personal account is unavailable. Restore that account, or change the explicit or default account selection.`,
     });
     expect((await loadGatewaySessionEntryReadOnlyAsync(personalKey)).entry).toMatchObject(
       retainedPin,

@@ -77,12 +77,8 @@ type ChatScrollOptions = {
 type PendingChatScroll = { manual: boolean; cancel: () => void };
 const pendingChatScrolls = new WeakMap<ChatScrollHost, PendingChatScroll>();
 
-export function hasPendingManualChatScroll(host: ChatScrollHost): boolean {
-  return pendingChatScrolls.get(host)?.manual ?? false;
-}
-
 export function canAutoFollowChat(host: ChatScrollHost): boolean {
-  return !host.chatFollowLocked && !hasPendingManualChatScroll(host);
+  return !host.chatFollowLocked && !pendingChatScrolls.get(host)?.manual;
 }
 
 export function cancelChatScroll(host: ChatScrollHost): void {

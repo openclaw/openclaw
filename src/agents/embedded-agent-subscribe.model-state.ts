@@ -49,6 +49,8 @@ function preserveAssistantUsage(
         ...message.usage.cost,
         ...pending.cost,
       };
+      // A billed total covers the whole call, so an estimate's missing prices no longer matter.
+      delete message.usage.cost.status;
     }
     return;
   }
@@ -63,6 +65,10 @@ function preserveAssistantUsage(
     output,
     cacheRead,
     cacheWrite,
+    ...(pending.cacheTelemetry ? { cacheTelemetry: { ...pending.cacheTelemetry } } : {}),
+    ...(pending.cacheUnmeasuredInput !== undefined
+      ? { cacheUnmeasuredInput: pending.cacheUnmeasuredInput }
+      : {}),
     ...(pending.cacheWrite1h !== undefined ? { cacheWrite1h: pending.cacheWrite1h } : {}),
     ...(pending.cacheWrite5m !== undefined ? { cacheWrite5m: pending.cacheWrite5m } : {}),
     ...(pending.contextUsage ? { contextUsage: { ...pending.contextUsage } } : {}),
@@ -71,7 +77,11 @@ function preserveAssistantUsage(
     ...(pending.reasoningTokens !== undefined ? { reasoningTokens: pending.reasoningTokens } : {}),
   };
   message.usage = usage;
-  Object.assign(usage.cost, pending.cost);
+  Object.assign(
+    usage.cost,
+    pending.cost,
+    pending.costStatus ? { status: pending.costStatus } : undefined,
+  );
 }
 
 export function createEmbeddedModelState(
@@ -119,15 +129,18 @@ export function createEmbeddedModelState(
     if (!hasObservedModelUsage(usage)) {
       return;
     }
-    const cost = usage.cost;
+    const { cost, costStatus } = usage;
     const next =
-      !usage.usageReport && pending && !hasNonzeroUsage(usage) ? { ...pending, cost } : usage;
+      !usage.usageReport && pending && !hasNonzeroUsage(usage)
+        ? { ...pending, cost, costStatus }
+        : usage;
     if (
       usage.usageReport?.state !== "unavailable" &&
       pending?.cost?.totalOrigin === "provider-billed" &&
       cost?.totalOrigin !== "provider-billed"
     ) {
       next.cost = pending.cost;
+      delete next.costStatus;
     }
     pending = next;
   };

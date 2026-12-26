@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import * as toast from "../../lib/toast.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { NewSessionAttachmentDraft } from "./attachment-draft.ts";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
@@ -10,10 +11,7 @@ import { createNewSessionComposerTextarea } from "./composer-textarea.ts";
 import { mountNewSessionComposer } from "./composer.test-support.ts";
 import { NewSessionModelControl } from "./model-control.ts";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 function createDragEvent(type: string, files: File[]): Event {
   const event = new Event(type, { bubbles: true, cancelable: true });

@@ -82,7 +82,7 @@ export async function runPullRequestGit(
     ...options,
     env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
   });
-  if (result.termination === "timeout") {
+  if (result.termination !== "exit") {
     throw createGitCommandError(`git ${args[0]}`, result);
   }
   return result;

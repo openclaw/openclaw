@@ -1,6 +1,6 @@
 import { sql } from "kysely";
-import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import { jsonPickObject, jsonValid } from "../../infra/database-engine/json-values.js";
+import { beginOwnedReadSnapshot } from "../../infra/database-engine/owned-read-snapshot.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -41,7 +41,7 @@ const RESPONSE_KEYS = [
   "provider",
   "usage",
 ];
-const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery", "scriptEvidence"];
+const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery"];
 const CANDIDATE_BATCH_SIZE = 512;
 
 function historyQuery(db: EngineConnection, keys: string[], search: boolean) {
@@ -78,7 +78,8 @@ function* readHistoryCandidateRows(
     return;
   }
   const bounded = select.limit(CANDIDATE_BATCH_SIZE);
-  const snapshot = beginEngineStoreReadSnapshot(db);
+  const snapshot = beginOwnedReadSnapshot(db);
+  let success = false;
   try {
     let cursor: { createdAt: number; id: string } | undefined;
     for (;;) {
@@ -93,13 +94,14 @@ function* readHistoryCandidateRows(
       ).rows;
       yield* rows;
       if (rows.length < CANDIDATE_BATCH_SIZE) {
+        success = true;
         return;
       }
       const last = rows[rows.length - 1]!;
       cursor = { createdAt: last.created_at, id: last.task_id };
     }
   } finally {
-    snapshot.close();
+    snapshot.close(success);
   }
 }
 
@@ -139,24 +141,6 @@ export function readCronRunHistoryCandidatesInDatabase(
     }
   }
   return { records, queryMatches };
-}
-
-export function readNewestCronRunRecordsInDatabase(
-  db: EngineConnection,
-  storeKey: string,
-  jobId: string,
-  limit: number,
-): CronRunRecord[] {
-  return executeSqliteQuerySync(
-    db,
-    historyQuery(db, [...RESPONSE_KEYS, "scriptEvidence"], true)
-      .where("source_id", "=", jobId)
-      .orderBy("created_at", "desc")
-      .orderBy("task_id", "desc")
-      .limit(limit),
-  )
-    .rows.map(decodeCronRunHistoryRow)
-    .filter((row) => cronRunRecordStoreKey(row) === storeKey);
 }
 
 export function readCronRunHistoryRecordsInDatabase(

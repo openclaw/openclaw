@@ -1,10 +1,7 @@
 import "./session-accessor.sqlite-replacement-publication.test-support.js";
 import { expect, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import {
   resolveMemoryAudienceFromEntry,
   assertMemoryAudienceCurrent,
@@ -75,7 +72,7 @@ function holdPublication(signal: AbortSignal) {
     committed,
     release,
     wait(write: Promise<unknown>, message: string) {
-      return withinTest(awaitGateBeforeSettlement(committed.promise, write, message), signal);
+      return waitForGate(committed.promise, write, message, signal);
     },
     close() {
       release.resolve();

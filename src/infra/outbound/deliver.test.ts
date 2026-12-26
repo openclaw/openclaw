@@ -254,11 +254,10 @@ type DeliverOutboundArgs = Parameters<DeliverModule["deliverOutboundPayloads"]>[
 function requireMockCallArg<TArgs extends unknown[]>(
   mockFn: { mock: { calls: TArgs[] } },
   label: string,
-  index = 0,
 ): TArgs[0] {
-  const call = mockFn.mock.calls[index];
+  const call = mockFn.mock.calls[0];
   if (!call || call.length === 0) {
-    throw new Error(`expected ${label} call #${index + 1}`);
+    throw new Error(`expected ${label} call #1`);
   }
   return call[0];
 }
@@ -275,8 +274,8 @@ function requireMockCall<T extends unknown[] = unknown[]>(
   return call;
 }
 
-function requireMatrixSendCall(sendMatrix: ReturnType<typeof vi.fn>, index = 0): unknown[] {
-  return requireMockCall(sendMatrix as { mock: { calls: unknown[][] } }, "matrix send", index);
+function requireMatrixSendCall(sendMatrix: ReturnType<typeof vi.fn>): unknown[] {
+  return requireMockCall(sendMatrix as { mock: { calls: unknown[][] } }, "matrix send", 0);
 }
 
 function createNetworkError(message: string, code: string, syscall?: string) {
@@ -553,7 +552,6 @@ describe("deliverOutboundPayloads", () => {
       kinds: undefined,
       media: false,
       batch: false,
-      ok: false,
     },
     {
       name: "heterogeneous batch missing text",
@@ -561,11 +559,10 @@ describe("deliverOutboundPayloads", () => {
       kinds: { media: true, batch: true },
       media: true,
       batch: true,
-      ok: false,
     },
   ])(
     "validates required unknown-send recovery: $name",
-    async ({ reconciler, kinds, media, batch, ok }) => {
+    async ({ reconciler, kinds, media, batch }) => {
       installMatrixTextMessageAdapter({
         messageId: "message",
         durableFinal: {
@@ -600,11 +597,11 @@ describe("deliverOutboundPayloads", () => {
             reconcileUnknownSend: true,
           },
         }),
-      ).resolves.toEqual(
-        ok
-          ? { ok: true, automaticUnknownSendReconciliation: false }
-          : { ok: false, reason: "capability_mismatch", capability: "reconcileUnknownSend" },
-      );
+      ).resolves.toEqual({
+        ok: false,
+        reason: "capability_mismatch",
+        capability: "reconcileUnknownSend",
+      });
     },
   );
 

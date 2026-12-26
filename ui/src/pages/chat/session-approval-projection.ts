@@ -64,6 +64,7 @@ function projectPendingApproval(
         nodeId: presentation.nodeId ?? null,
         warningText: presentation.warningText ?? null,
         streamProposal: presentation.streamProposal,
+        scope: presentation.scope ?? null,
       },
     };
   }
@@ -71,9 +72,11 @@ function projectPendingApproval(
     return {
       ...common,
       kind: "plugin",
+      request: { ...common.request, scope: presentation.scope ?? null },
       pluginTitle: presentation.title,
       pluginDescription: presentation.description,
       pluginDetail: presentation.detail,
+      pluginHasReviewEvidence: presentation.hasReviewEvidence === true,
       pluginSeverity: presentation.severity,
       pluginId: presentation.pluginId ?? null,
     };
@@ -162,18 +165,41 @@ export function currentInlineSessionApproval(
   agentId: string,
   globalQueue: readonly ExecApprovalRequest[] | undefined,
   matchesConversation: (request: ExecApprovalRequest["request"]) => boolean,
-): ExecApprovalRequest | null {
+) {
   const pendingReplay = chatHistoryRequests(state).pendingApprovalReplay;
   const isPending = (id: string) => pendingReplay?.events.get(id)?.phase !== "terminal";
-  return (
-    state.chatSessionApprovalQueue?.find((approval) => isPending(approval.id)) ??
-    (currentSessionApprovalReplay(state, agentId)?.complete
-      ? null
-      : globalQueue?.find(
-          (approval) => isPending(approval.id) && matchesConversation(approval.request),
-        )) ??
-    null
-  );
+  const pending = state.chatSessionApprovalQueue?.filter((approval) => isPending(approval.id));
+  const fallback = currentSessionApprovalReplay(state, agentId)?.complete
+    ? undefined
+    : globalQueue?.find(
+        (approval) => isPending(approval.id) && matchesConversation(approval.request),
+      );
+  const hasOwnApproval =
+    pending?.some(
+      ({ sourceSessionKey: source }) =>
+        !source || approvalStreamMatchesSession(source, state.sessionKey, agentId),
+    ) || Boolean(fallback);
+  const session = pending?.[0];
+  let inlineApproval = session ?? fallback ?? null;
+  if (session?.kind === "exec") {
+    const envKeys = globalQueue?.find(
+      (entry) =>
+        entry.kind === "exec" &&
+        entry.id === session.id &&
+        entry.createdAtMs === session.createdAtMs &&
+        (session.sourceSessionKey
+          ? approvalStreamMatchesSession(
+              session.sourceSessionKey,
+              entry.request.sessionKey ?? "",
+              entry.request.agentId ?? undefined,
+            )
+          : matchesConversation(entry.request)),
+    )?.request.envKeys;
+    if (envKeys?.length) {
+      inlineApproval = { ...session, request: { ...session.request, envKeys } };
+    }
+  }
+  return { inlineApproval, hasOwnApproval };
 }
 
 export function recordSessionApprovalReplay(

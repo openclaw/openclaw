@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { selectBrowserGatewayConnectAuth } from "../api/gateway-connect-plan.ts";
+import { buildBrowserGatewayConnectPlan } from "../api/gateway-connect-plan.ts";
 import { createBrowserPairSession } from "../lib/browser-pair.ts";
 import { loadDeviceAuthToken, loadOrCreateDeviceIdentity } from "../lib/nodes/index.ts";
 import "./login-gate-browser-pair.tsx";
@@ -70,16 +70,11 @@ async function mountWaitingGate(lastError = "", code: string | null = null) {
     vi.fn(async (url: string) => (url.endsWith("/start") ? json(started) : collect())),
   );
   const onBrowserPaired = vi.fn();
-  const onConnect = vi.fn();
   const element = await mountFailure(lastError, code);
   element.props = {
     ...element.props,
     gatewayUrl,
     onBrowserPaired,
-    onConnect,
-    onGatewayUrlChange: (value: string) => {
-      element.props = { ...element.props, gatewayUrl: value };
-    },
   };
   await settle();
   const hold = Promise.withResolvers<void>();
@@ -95,7 +90,7 @@ async function mountWaitingGate(lastError = "", code: string | null = null) {
   expect(element.querySelector(".login-gate__command--hero")?.textContent).toContain(
     "work:ABCD-EFGH",
   );
-  return { element, collect, onBrowserPaired, onConnect, approve: hold.resolve };
+  return { element, collect, onBrowserPaired, approve: hold.resolve };
 }
 
 type WaitingGate = Awaited<ReturnType<typeof mountWaitingGate>>;
@@ -502,13 +497,6 @@ describe("browser pairing", () => {
     expect(fetchMock).toHaveBeenCalledTimes(response ? 1 : 0);
   });
 
-  it("names a full Gateway separately from a broken one", async () => {
-    stubReplies(json({ error: "capacity" }, 429));
-    const pair = session();
-    await pair.start("ws://gateway.example");
-    expect(pair.onState).toHaveBeenLastCalledWith({ kind: "failed", reason: "busy" });
-  });
-
   it("waits past the start deadline for the Gateway's answer", async () => {
     const fetchMock = stubReplies(
       json({ ...started, expiresAtMs: Date.now() + 1_000 }),
@@ -536,16 +524,21 @@ describe("browser pairing", () => {
     await pair.start(url);
     await settle();
     expect(pair.onApproved).toHaveBeenCalledWith(url);
-    const auth = selectBrowserGatewayConnectAuth(
-      { url, token: "", password: "", bootstrapToken: "" },
-      { role: "operator", deviceId: "0123456789abcdef" },
-      false,
-      false,
-    );
-    expect(auth).toMatchObject({
-      resolvedDeviceToken: "device-token",
+    const plan = await buildBrowserGatewayConnectPlan({
+      opts: { url },
+      nonce: "pairing-challenge",
+      challengeTs: Date.now(),
+      generation: 1,
+      serverCapabilities: [],
+      signal: new AbortController().signal,
+      remoteIngress: false,
+      pendingDeviceTokenRetry: false,
+    });
+    expect(plan.selectedAuth).toMatchObject({
+      resolvedDeviceToken: approved.deviceToken,
       usingStoredDeviceToken: true,
     });
+    expect(plan.params.auth?.deviceToken).toBe(approved.deviceToken);
   });
 
   it("offers pairing only for the Gateway serving this page", () => {

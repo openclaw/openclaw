@@ -26,7 +26,7 @@ export class SessionTargetParseError extends ExpectedCliError {
 
 export type SessionTargetRef =
   | { kind: "main" }
-  | { kind: "short"; shortId: string; slugHint?: string }
+  | { kind: "short"; shortId: string; slugHint?: string; literalSessionKey?: string }
   | { kind: "literal"; sessionKey: string };
 
 export type SessionTargetInput =
@@ -54,7 +54,7 @@ export type BareSessionTuiOptions = Partial<
     (typeof BARE_SESSION_TUI_VALUE_OPTIONS)[keyof typeof BARE_SESSION_TUI_VALUE_OPTIONS],
     string
   >
-> & { deliver?: boolean };
+> & { deliver?: boolean; screenReader?: boolean };
 
 function refFromPathTarget(target: ControlUiSessionPathTarget): SessionTargetRef {
   if (target.kind === "main") {
@@ -64,6 +64,7 @@ function refFromPathTarget(target: ControlUiSessionPathTarget): SessionTargetRef
     return {
       kind: "short",
       shortId: target.shortId,
+      literalSessionKey: target.literalSessionKey,
       ...(target.slugHint ? { slugHint: target.slugHint } : {}),
     };
   }
@@ -220,6 +221,10 @@ export function parseBareSessionInvocation(argv: readonly string[]) {
     }
     if (arg === "--deliver") {
       options.deliver = true;
+      continue;
+    }
+    if (arg === "--screen-reader") {
+      options.screenReader = true;
       continue;
     }
     if (!arg.startsWith("-")) {

@@ -5,9 +5,10 @@ import { promisify } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNestedGitEnv } from "../../test/helpers/temp-repo.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { withWorktreeGitConfig } from "../agents/worktrees/checkout-git-config.js";
 import type { runGitBytes } from "../agents/worktrees/git.js";
 import { removeManagedCheckout } from "../agents/worktrees/removal-git.js";
@@ -85,7 +86,7 @@ it("serves summary polls while full diff workers await untracked-file preparatio
     env: createNestedGitEnv(),
   });
   await fs.writeFile(path.join(repo, "new.txt"), "new content\n");
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   const realMkdtemp = fs.mkdtemp;
   const contentWorkers = resolveWorkerPoolSize("reader");
@@ -103,12 +104,9 @@ it("serves summary polls while full diff workers await untracked-file preparatio
     runGitWorkerOperation({ type: "checkout.diff", input: { cwd: repo } }),
   );
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        entered.promise,
-        Promise.all(pending),
-        "Full diffs finished before untracked-file preparation was held",
-      ),
+    await entered.waitBefore(
+      Promise.all(pending),
+      "Full diffs finished before untracked-file preparation was held",
       signal,
     );
     const summary = runGitWorkerOperation({

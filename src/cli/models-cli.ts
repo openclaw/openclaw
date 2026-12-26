@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Command } from "commander";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/models-auth.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { ModelsAccountsOptions } from "../commands/models/accounts.js";
+import type { ModelsAuthOrderUpdateResult } from "../commands/models/auth-order.js";
 import { inheritOptionFromParent } from "./command-options.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
@@ -41,7 +43,12 @@ async function withModelsRuntime(
 export function runAuthModelCommand<T extends object>(
   command: Command,
   options: (agent: string | undefined) => T,
-  load: () => Promise<(opts: T, runtime: ModelsCliRuntime["defaultRuntime"]) => Promise<void>>,
+  load: () => Promise<
+    (
+      opts: T,
+      runtime: ModelsCliRuntime["defaultRuntime"],
+    ) => Promise<ModelsAuthOrderUpdateResult | void>
+  >,
 ): Promise<void> {
   return withModelsRuntime(async ({ defaultRuntime, resolveModelAgentOption }) => {
     const agent = resolveModelAgentOption(command);
@@ -79,6 +86,10 @@ export function runAuthModelCommand<T extends object>(
         target: "system/agent provider sign-in",
         requireLocalBackendSharedAuth: true,
         requiredCapabilities: [GATEWAY_SERVER_CAPS.MODELS_AUTH_LOGIN_OWNER],
+        clientCaps:
+          process.stdin.isTTY && process.stderr.isTTY
+            ? [GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME]
+            : undefined,
         timeoutMs: 25 * 60_000,
         onForeignOwner: unsupported.length
           ? async () => {
@@ -111,13 +122,15 @@ export function runAuthModelCommand<T extends object>(
     const pasteApiKey = command.name() === "paste-api-key";
     const listProfiles = command.name() === "list";
     const orderGet = command.name() === "get" && command.parent?.name() === "order";
-    const { provider, profileId, json } = command.opts<{
+    const json = "json" in opts && opts.json === true;
+    const { provider, profileId } = command.opts<{
       provider?: string;
       profileId?: string;
-      json?: boolean;
     }>();
     const requestedProfileId = profileId?.trim() || undefined;
-    const result = await runWithLocalStateOwner<ModelsAuthSetApiKeyResult | void>({
+    const result = await runWithLocalStateOwner<
+      ModelsAuthSetApiKeyResult | ModelsAuthOrderUpdateResult | void
+    >({
       method: pasteApiKey
         ? "models.authSetApiKey"
         : listProfiles || orderGet
@@ -140,7 +153,11 @@ export function runAuthModelCommand<T extends object>(
       requiredCapabilities: pasteApiKey
         ? [
             GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER,
-            ...(requestedProfileId ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_PROFILE_ID] : []),
+            ...(requestedProfileId
+              ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_PROFILE_ID]
+              : agent && agent !== "main"
+                ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_AGENT]
+                : []),
           ]
         : undefined,
       onForeignOwner: listProfiles
@@ -169,9 +186,13 @@ export function runAuthModelCommand<T extends object>(
             : undefined,
       runLocal: async () => {
         const run = await load();
-        await run(opts, defaultRuntime);
+        return run(opts, defaultRuntime);
       },
     });
+    if (result && "order" in result) {
+      defaultRuntime.writeJson(result);
+      return;
+    }
     if (result) {
       if (result.warning) {
         defaultRuntime.error(sanitizeTerminalText(result.warning));
@@ -405,10 +426,13 @@ export function registerModelsCli(program: Command) {
     .description("Add or update a model alias")
     .argument("<alias>", "Alias name")
     .argument("<model>", "Model id or alias")
-    .action(async (alias: string, model: string, _opts: unknown, command: Command) => {
+    .option("--json", "Output JSON", false)
+    .action(async (alias: string, model: string, opts: { json?: boolean }, command: Command) => {
       await withGlobalModelsRuntime(command, "aliases add", async ({ defaultRuntime }) => {
         const { modelsAliasesAddCommand } = await import("../commands/models/aliases.js");
-        await modelsAliasesAddCommand(alias, model, defaultRuntime);
+        await modelsAliasesAddCommand(alias, model, defaultRuntime, {
+          json: hasJsonOutput(opts),
+        });
       });
     });
 
@@ -416,10 +440,11 @@ export function registerModelsCli(program: Command) {
     .command("remove")
     .description("Remove a model alias")
     .argument("<alias>", "Alias name")
-    .action(async (alias: string, _opts: unknown, command: Command) => {
+    .option("--json", "Output JSON", false)
+    .action(async (alias: string, opts: { json?: boolean }, command: Command) => {
       await withGlobalModelsRuntime(command, "aliases remove", async ({ defaultRuntime }) => {
         const { modelsAliasesRemoveCommand } = await import("../commands/models/aliases.js");
-        await modelsAliasesRemoveCommand(alias, defaultRuntime);
+        await modelsAliasesRemoveCommand(alias, defaultRuntime, { json: hasJsonOutput(opts) });
       });
     });
 
@@ -704,11 +729,12 @@ export function registerModelsCli(program: Command) {
     .description("Set per-agent auth profile order override")
     .requiredOption("--provider <name>", "Provider id (e.g. anthropic)")
     .option("--agent <id>", mutationAgentHelp)
+    .option("--json", "Output JSON", false)
     .argument("<profileIds...>", "Auth profile ids (e.g. anthropic:default)")
     .action((profileIds: string[], opts: ModelsAuthOrderOptions, command) =>
       runAuthModelCommand(
         command,
-        (agent) => ({ ...opts, agent, order: profileIds }),
+        (agent) => ({ ...opts, agent, order: profileIds, json: hasJsonOutput(opts) }),
         async () => (await import("../commands/models/auth-order.js")).modelsAuthOrderUpdateCommand,
       ),
     );
@@ -718,10 +744,11 @@ export function registerModelsCli(program: Command) {
     .description("Clear per-agent auth profile order override")
     .requiredOption("--provider <name>", "Provider id (e.g. anthropic)")
     .option("--agent <id>", mutationAgentHelp)
+    .option("--json", "Output JSON", false)
     .action((opts: ModelsAuthOrderOptions, command) =>
       runAuthModelCommand(
         command,
-        (agent) => ({ ...opts, agent, order: null }),
+        (agent) => ({ ...opts, agent, order: null, json: hasJsonOutput(opts) }),
         async () => (await import("../commands/models/auth-order.js")).modelsAuthOrderUpdateCommand,
       ),
     );

@@ -19,6 +19,7 @@ import {
   NODE_WORKER_PREPARED_WORKSPACE_VERSION,
   NODE_WORKER_NATIVE_INFERENCE_VERSION,
   NODE_WORKER_PROMPT_CONTEXT_VERSION,
+  NODE_WORKER_SANDBOX_EXEC_VERSION,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   NODE_WORKSPACE_RESULT_VERSION,
@@ -28,7 +29,7 @@ import {
 import { redactSensitiveText } from "../logging/redact.js";
 import { NODE_HOST_STATS_EVENT, NODE_HOST_STATS_INTERVAL_MS } from "../shared/node-host-stats.js";
 import type { NodeHostClient } from "./client.js";
-import { sampleNodeHostStats } from "./host-stats.js";
+import { sampleNodeHostStats, sampleNodeHostStatsDetails } from "./host-stats.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import type { prepareNodeHostRuntime, NodeHostInventory } from "./runtime.js";
 
@@ -130,11 +131,15 @@ export function startNodeHostConnection({
     const connectionClient = publicationClient;
     let failureLogged = false;
     const publish = async () => {
-      if (generation !== gatewayConnectionGeneration || !gatewayHelloReceived) {
-        return;
-      }
       try {
-        const params = buildNodeEventParams(NODE_HOST_STATS_EVENT, sampleNodeHostStats());
+        // Sample first so the single ownership check below also covers the detail read's await.
+        const stats = gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS)
+          ? await sampleNodeHostStatsDetails()
+          : sampleNodeHostStats();
+        if (generation !== gatewayConnectionGeneration || !gatewayHelloReceived) {
+          return;
+        }
+        const params = buildNodeEventParams(NODE_HOST_STATS_EVENT, stats);
         await connectionClient.request("node.event", params);
       } catch (error) {
         if (generation === gatewayConnectionGeneration && !failureLogged) {
@@ -374,6 +379,13 @@ export function startNodeHostConnection({
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT)
                 ? { promptContext: NODE_WORKER_PROMPT_CONTEXT_VERSION }
                 : {}),
+              ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_SANDBOX_EXEC)
+                ? process.platform === "win32"
+                  ? { sandboxExecIsolation: "windows" as const }
+                  : prepared.workerIsolation
+                    ? { sandboxExecIsolation: prepared.workerIsolation }
+                    : { sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION }
+                : {}),
               ...(prepared.localMcpEnabled &&
               gatewayCapabilities.has(WORKER_LOCAL_MCP_PROTOCOL_FEATURE)
                 ? { localMcp: true as const }
@@ -473,11 +485,11 @@ export function startNodeHostConnection({
         publicationClient = connectionClient;
         runtime.updateGatewayConnection(connection);
         gatewayHelloReceived = true;
+        connectedGatewayProtocol = connection.protocol;
+        gatewayCapabilities = new Set(connection.capabilities);
         if (!prepared.restrictedSurface) {
           startHostStatsPublication();
         }
-        connectedGatewayProtocol = connection.protocol;
-        gatewayCapabilities = new Set(connection.capabilities);
         publishRunnerInventory();
         publishInventory();
       };

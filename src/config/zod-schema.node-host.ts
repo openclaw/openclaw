@@ -1,6 +1,14 @@
 import path from "node:path";
 import { z } from "zod";
 import { NODE_WORKER_CAPACITY_MAX } from "../../packages/gateway-protocol/src/worker-capacity.js";
+import { isBlockedObjectKey } from "../infra/prototype-keys.js";
+
+export const ExecMachineNameSchema = z
+  .string()
+  .min(1)
+  .max(48)
+  .regex(/^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u)
+  .refine((name) => name === name.trim() && !isBlockedObjectKey(name));
 
 export const NODE_HOST_FIELD_LABELS: Record<string, string> = {
   nodeHost: "Node Host",

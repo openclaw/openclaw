@@ -41,7 +41,7 @@ scenario:
     - OpenClaw does not replay the tool-backed turn after the HTTP 503.
     - Raw provider diagnostics are not delivered to the channel.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/auto-reply/reply/agent-runner-failure-reply.ts
     - src/auto-reply/reply/agent-runner-error-handler.ts

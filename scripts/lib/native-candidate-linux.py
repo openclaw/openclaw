@@ -24,7 +24,7 @@ import time
 import uuid
 from urllib.parse import urlsplit, urlunsplit
 
-IMAGE = "node:24.22.1-trixie@sha256:e8bc2eedd0e82fb45a4d9a68aff03d1fbe478fc5794a67d7dc06b72a2caaa2ec"
+IMAGE = "node:24.24.0-trixie@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d"
 LABEL = "org.openclaw.native-candidate"
 DOCKER = shutil.which("docker") or "/usr/bin/docker"
 ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8"}
@@ -75,10 +75,28 @@ def iptables(*args, check=True):
     return command(*prefix, "iptables", "--wait", "10", *args, check=check)
 
 
-def inspect(kind, name):
-    result = docker(kind, "inspect", name, check=False)
+def cleanup_docker(*args, **kwargs):
+    # Log only verbs, before blocking: a managed timeout can terminate the helper mid-call.
+    operation = " ".join(args[:2]) if args[0] in ("container", "network", "volume") else args[0]
+    started = time.monotonic()
+    print(f"cleanup: docker {operation} started", file=sys.stderr, flush=True)
+    outcome = "interrupted"
+    try:
+        result = docker(*args, **kwargs)
+        outcome = f"exit={result.returncode}"
+        return result
+    except Exception as error:
+        outcome = type(error).__name__
+        raise
+    finally:
+        elapsed = time.monotonic() - started
+        print(f"cleanup: docker {operation} {outcome} elapsed={elapsed:.3f}s", file=sys.stderr, flush=True)
+
+
+def inspect(kind, name, run_docker=docker):
+    result = run_docker(kind, "inspect", name, check=False)
     if result.returncode:
-        docker("info", "--format", "{{.OSType}}")
+        run_docker("info", "--format", "{{.OSType}}")
         if b"no such" not in result.stderr.lower() and b"not found" not in result.stderr.lower():
             raise RuntimeError(result.stderr.decode("utf-8", "replace"))
         return None
@@ -114,14 +132,14 @@ def names(data):
     return "ocnc-" + owner, "ocn" + owner[:10], "OCNI_" + owner[:16], "OCNF_" + owner[:16]
 
 
-def remove_container(name, owner):
-    info = inspect("container", name)
+def remove_container(name, owner, run_docker=docker):
+    info = inspect("container", name, run_docker)
     if info is None:
         return
     if info["Config"].get("Labels", {}).get(LABEL) != owner:
         raise RuntimeError("refusing to remove a container not owned by this boundary")
-    docker("container", "rm", "--force", name)
-    if inspect("container", name) is not None:
+    run_docker("container", "rm", "--force", name)
+    if inspect("container", name, run_docker) is not None:
         raise RuntimeError("candidate container survived removal")
 
 
@@ -440,16 +458,20 @@ def cleanup(args):
     data = metadata(root)
     iptables("-S", "INPUT")
     resource, bridge, incoming, forwarded = names(data)
-    containers = docker("ps", "--all", "--quiet", "--filter", "label=" + LABEL + "=" + data["owner"]).stdout.decode().split()
+    containers = cleanup_docker("ps", "--all", "--quiet", "--filter", "label=" + LABEL + "=" + data["owner"]).stdout.decode().split()
     for container in containers:
-        remove_container(container, data["owner"])
+        started = time.monotonic()
+        remove_container(container, data["owner"], cleanup_docker)
+        print("cleanup: container removed in %.1fs" % (time.monotonic() - started), file=sys.stderr, flush=True)
     for kind in ("network", "volume"):
-        info = inspect(kind, resource)
+        info = inspect(kind, resource, cleanup_docker)
         if info is not None:
             if info.get("Labels", {}).get(LABEL) != data["owner"]:
                 raise RuntimeError("refusing to remove an unrelated " + kind)
-            docker(kind, "rm", resource)
-            if inspect(kind, resource) is not None:
+            started = time.monotonic()
+            cleanup_docker(kind, "rm", resource)
+            print("cleanup: %s removed in %.1fs" % (kind, time.monotonic() - started), file=sys.stderr, flush=True)
+            if inspect(kind, resource, cleanup_docker) is not None:
                 raise RuntimeError("candidate " + kind + " survived removal")
     for parent, rule in (("INPUT", ["-i", bridge, "-j", incoming]),
                          ("INPUT", ["-d", data.get("gateway", "0.0.0.0"), "-j", incoming]),

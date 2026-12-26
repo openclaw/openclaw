@@ -8,27 +8,42 @@ read_when:
   - Planning operational skill coverage
 ---
 
-Custodian skills are release-versioned operational playbooks shipped with OpenClaw. They live under `custodian-skills/` in the package. They load at the bundled-skill precedence tier, but only for the agent resolved by `agents.defaults.systemAgent.agentId`.
+Custodian skills are operational playbooks that ship with OpenClaw. Only the Custodian agent, set with
+`agents.defaults.systemAgent.agentId`, can see and use them.
 
-When that setting is absent, OpenClaw falls back to a retained legacy default owner, the sole configured agent, or legacy `main` when no explicit agent roster exists. If several agents are configured without a system agent or retained legacy owner, no agent receives the library. For every other agent, Custodian skills are absent from discovery, snapshots, slash-command catalogs, sandbox sync, and the model-facing skills prompt.
+If you do not set it and have only one agent, that agent is the Custodian. If you have several agents
+and no Custodian or older default agent, no agent gets these skills.
 
-Normal skill controls still apply. `skills.entries.<name>.enabled: false` disables an individual Custodian skill, and agent skill allowlists can narrow the final set. See [Skills config](/tools/skills-config).
+To turn off one skill, set `skills.entries.<name>.enabled: false`. Agent skill allowlists also apply.
+See [Skills config](/tools/skills-config).
 
 ## Workflow contract
 
-Every shipped Custodian skill uses the same five sections in this order:
+Each Custodian skill works in five steps:
 
-1. **Gather** reads redacted current config and checks live state.
-2. **Mutate** uses validated non-interactive writes, never a direct file edit. Those writes are `openclaw config set` / `openclaw config patch` from a trusted shell, or the in-session Custodian tool actions where policy allows.
-3. **Repair** diagnoses with `openclaw doctor --lint`. Only an explicitly approved repair uses `openclaw doctor --fix --non-interactive`. The read-only `diagnose-gateway` skill recommends that separate step but never runs it.
-4. **Prove** exercises one live end-to-end outcome.
-5. **Report** records what changed, what was observed, and what remains.
+1. **Gather**: read the config, with secrets removed, and check the live state.
+2. **Mutate**: change settings with `openclaw config set` or `openclaw config patch`, or with Custodian
+   tool actions. It never edits config files directly.
+3. **Repair**: diagnose with `openclaw doctor --lint`. It runs
+   `openclaw doctor --fix --non-interactive` only after you approve it.
+4. **Prove**: test one real outcome.
+5. **Report**: say what changed, what was observed, and what remains.
 
-All five-section playbooks keep secret values out of prompts, logs, and files. Credentials use SecretRefs or credential stores. A workflow never claims success without its Prove outcome. It reports the exact blocker when live proof is unavailable.
+Secret values stay out of prompts, logs, and files. If a skill cannot prove the outcome, it reports what
+blocks it instead of claiming success.
 
-Lint exit code `1` means findings, not a failed diagnostic command: read the report and continue the remaining checks. Ordinary `doctor`, including `--non-interactive`, can copy legacy config and migrate state without `--fix`. It is not a read-only substitute. Read-only diagnostics exclude config/service repairs and state migrations, not incidental logs or cache bookkeeping. See [Doctor](/cli/doctor#lint-mode).
+<Note>
+`openclaw doctor --lint` exits with `1` when it has findings. Plain `openclaw doctor`, also with
+`--non-interactive`, is not read-only: it can migrate config and state without `--fix`. See
+[Doctor](/cli/doctor#lint-mode).
+</Note>
 
-## First wave
+<a id="first-wave" />
+<a id="roadmap-catalog" />
+<a id="tier-2-common-operations" />
+<a id="tier-3-advanced-operations" />
+
+## Included skills
 
 | Skill                | Outcome                                                                                                             |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -37,35 +52,16 @@ Lint exit code `1` means findings, not a failed diagnostic command: read the rep
 | `diagnose-gateway`   | Perform read-only Gateway, config, SecretRef, channel-auth, log, and port triage.                                   |
 | `cloud-image-bake`   | Bake a Cloud Worker image, prove it with a timed dispatch, and safely retire the superseded snapshot.               |
 
-## Roadmap catalog
-
-The following catalog documents intended later tiers. These names are roadmap entries, not bundled skills or promises of current behavior.
-
-### Tier 2: common operations
-
-- `configure-search`: configure and live-prove a search provider.
-- `create-agent`: create an agent, verify its workspace, and prove one turn.
-- `manage-plugin`: install, configure, verify, or remove an approved plugin.
-- `rotate-credential`: rotate one supported credential through its owning store and prove the consumer.
-- `upgrade-openclaw`: stage an upgrade, run health checks, and verify rollback readiness.
-
-### Tier 3: advanced operations
-
-- `fleet-rollout`: roll out one verified config or release across managed Gateways.
-- `incident-response`: collect redacted evidence, contain an incident, and verify recovery.
-- `migrate-gateway`: move a Gateway while preserving explicit state and identity contracts.
-- `release-validation`: run release-track package, install, and live behavior proof.
-- `restore-backup`: restore into an isolated target, validate state, and cut over deliberately.
-
 ## Add an operator skill
 
-Put local additions in the configured Custodian agent's workspace, not in the release-owned package directory:
+Put your own skills in the Custodian agent's workspace, not in the package directory:
 
 ```text
 <custodian-workspace>/skills/<skill-name>/SKILL.md
 ```
 
-Workspace skills already have higher precedence than the bundled tier and are scoped to that agent's workspace. Follow the same Gather → Mutate → Repair → Prove → Report contract. Keep the description short. Start a new session after changing the skill. See [Creating skills](/tools/creating-skills) for the full format.
+Use the same five steps and keep the description short. Start a new session after you change a skill. See
+[SKILL.md format](/tools/skills#skillmd-format).
 
 ## Related
 

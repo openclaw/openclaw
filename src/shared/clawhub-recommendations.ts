@@ -1,7 +1,13 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
+export const CLAWHUB_CLI_REGISTRY_CHECK =
+  "Run this command on the Gateway host using the Gateway’s profile. First verify that the CLI uses the same ClawHub registry as the Gateway. If you cannot confirm it, stop and ask the operator.";
 export const CLAWHUB_RECOMMENDATION_LIMIT = 3;
 export const CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY = "openclawClawHubRecommendations";
+
+type ClawHubRecommendationKind =
+  | { kind: "plugin"; official: boolean; pluginId?: string; loadOn?: "interaction" }
+  | { kind: "skill"; official: boolean; registry: string; skillRef: string };
 
 export type ClawHubRecommendation = {
   type: "clawhub";
@@ -10,10 +16,7 @@ export type ClawHubRecommendation = {
   description?: string;
   iconUrl?: string;
   installed: boolean;
-} & (
-  | { kind: "plugin"; official: boolean; pluginId?: string }
-  | { kind: "skill"; official: true; registry: string; skillRef: string }
-);
+} & ClawHubRecommendationKind;
 
 const sharedKeys = [
   "type",
@@ -25,9 +28,9 @@ const sharedKeys = [
   "official",
   "kind",
 ];
-const pluginKeys = new Set([...sharedKeys, "pluginId"]);
+const pluginKeys = new Set([...sharedKeys, "pluginId", "loadOn"]);
 const skillKeys = new Set([...sharedKeys, "registry", "skillRef"]);
-const skillReference =
+export const CLAWHUB_SKILL_REFERENCE =
   /^@[a-z0-9](?:[a-z0-9._-]{0,38}[a-z0-9])?\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
 
 function boundedText(value: unknown, max: number, min = 0): value is string {
@@ -71,14 +74,13 @@ export function readClawHubRecommendation(value: unknown): ClawHubRecommendation
       return undefined;
     }
   }
-  let variant:
-    | { official: boolean; kind: "plugin"; pluginId?: string }
-    | { official: true; kind: "skill"; registry: string; skillRef: string };
+  let variant: ClawHubRecommendationKind;
   if (value.kind === "plugin") {
     if (
       !boundedText(value.id, 512) ||
       !/^ch_[A-Za-z0-9_-]+$/.test(value.id) ||
-      !optionalText(value.pluginId, 256)
+      !optionalText(value.pluginId, 256) ||
+      (value.loadOn !== undefined && value.loadOn !== "interaction")
     ) {
       return undefined;
     }
@@ -86,13 +88,13 @@ export function readClawHubRecommendation(value: unknown): ClawHubRecommendation
       official: value.official,
       kind: "plugin",
       ...("pluginId" in value ? { pluginId: value.pluginId } : {}),
+      ...(value.loadOn === "interaction" ? { loadOn: value.loadOn } : {}),
     };
   } else {
     if (
       value.kind !== "skill" ||
-      !value.official ||
       !boundedText(value.id, 256) ||
-      !skillReference.test(value.id) ||
+      !CLAWHUB_SKILL_REFERENCE.test(value.id) ||
       value.skillRef !== value.id
     ) {
       return undefined;
@@ -101,7 +103,7 @@ export function readClawHubRecommendation(value: unknown): ClawHubRecommendation
     if (registry === undefined) {
       return undefined;
     }
-    variant = { official: true, kind: "skill", registry, skillRef: value.id };
+    variant = { official: value.official, kind: "skill", registry, skillRef: value.id };
   }
   return {
     type: "clawhub",

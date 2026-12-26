@@ -26,7 +26,7 @@ type PeopleView = {
   result?: Pick<SessionsListResult, "peopleIncomplete">;
 };
 
-export function isUnresolvedPerson(person: PresenceViewer): boolean {
+export function isUnresolvedPerson(person: Pick<PresenceViewer, "id" | "name">): boolean {
   return !presenceUserLabel(person).isSharedOwner && !person.name?.trim();
 }
 
@@ -114,6 +114,7 @@ function PersonRow(props: {
 
 export function PeopleControl(props: {
   view: PeopleView;
+  triggerRef?: (element: HTMLButtonElement) => void;
   onPersonChange: (personId: string | null) => void;
   people: readonly ActivityPerson[];
   totalSessions: number | undefined;
@@ -131,6 +132,7 @@ export function PeopleControl(props: {
       <button
         ref={(node) => {
           anchor = node;
+          props.triggerRef?.(node);
         }}
         id="activity-feed-people-trigger"
         type="button"

@@ -6,6 +6,7 @@ import {
   dispatchAuthorizationRequest as dispatch,
 } from "../server-methods.authorization.test-support.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 import type { GatewayRequestContext } from "./types.js";
 
 afterEach(resetPluginRuntimeStateForTest);
@@ -91,16 +92,8 @@ describe("web QR login Gateway dispatch", () => {
       sessionKey: "opaque-session",
       currentQrDataUrl: undefined,
     });
-    expect(startRespond).toHaveBeenCalledWith(
-      true,
-      expect.objectContaining({ sessionKey: "opaque-session" }),
-      undefined,
-    );
-    expect(waitRespond).toHaveBeenCalledWith(
-      true,
-      { connected: true, message: "connected" },
-      undefined,
-    );
+    expectRpcResult(startRespond, expect.objectContaining({ sessionKey: "opaque-session" }));
+    expectRpcResult(waitRespond, { connected: true, message: "connected" });
   });
 
   it("routes explicit selectors through the registry attached to the request", async () => {

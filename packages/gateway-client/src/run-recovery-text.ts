@@ -9,12 +9,15 @@ export type RecoveryRequest = (
 
 export async function recoverTerminalReply(params: {
   runId: string;
+  userTurnRunId?: string;
+  followSteer?: boolean;
   scope: { sessionKey?: string; agentId?: string; sessionId?: string };
   result: unknown;
   request: RecoveryRequest;
   signal: AbortSignal;
   onMessage?: (message: Record<string, unknown>) => void;
-}): Promise<{ outputText?: string; unavailable?: string }> {
+  lastReplyOnly?: boolean;
+}): Promise<{ outputText?: string; unavailable?: string; steerTargetRunId?: string }> {
   const { runId, scope, request, signal } = params;
   const result = asRecord(params.result);
   const disposition = asRecord(result.terminalReply).disposition;
@@ -62,7 +65,7 @@ export async function recoverTerminalReply(params: {
     sessionKey: scope.sessionKey,
     ...(scope.agentId ? { agentId: scope.agentId } : {}),
   };
-  const userTurnKey = `${runId}:user`;
+  const userTurnKey = `${params.userTurnRunId ?? runId}:user`;
   let offset: number | undefined;
   let sessionId = expectedSessionId;
   const pages: Record<string, unknown>[][] = [];
@@ -88,6 +91,16 @@ export async function recoverTerminalReply(params: {
         (message) =>
           message.role === "user" && asRecord(message["__openclaw"]).idempotencyKey === userTurnKey,
       );
+      const steerTargetRunId = asRecord(messages[inputIndex]?.["__openclaw"]).steerTargetRunId;
+      if (
+        params.followSteer &&
+        params.userTurnRunId === undefined &&
+        typeof steerTargetRunId === "string" &&
+        steerTargetRunId &&
+        steerTargetRunId !== runId
+      ) {
+        return { steerTargetRunId };
+      }
       pages.unshift(
         messages.filter((message, index) => index > inputIndex && matches(message, true)),
       );
@@ -121,7 +134,7 @@ export async function recoverTerminalReply(params: {
     }
     let outputText = "";
     const seen = new Set<string>();
-    for (let message of messages) {
+    for (let message of params.lastReplyOnly ? messages.toReversed() : messages) {
       signal.throwIfAborted();
       const metadata = asRecord(message["__openclaw"]);
       const needsFullMessage = message.role !== "user";
@@ -185,6 +198,9 @@ export async function recoverTerminalReply(params: {
                   : [];
               })
               .join("\n");
+      if (params.lastReplyOnly && text.trim()) {
+        return { outputText: text };
+      }
       if (outputText && text) {
         const trailing = outputText.endsWith("\n\n") ? 2 : outputText.endsWith("\n") ? 1 : 0;
         const leading = text.startsWith("\n\n") ? 2 : text.startsWith("\n") ? 1 : 0;

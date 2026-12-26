@@ -1,3 +1,6 @@
+#if os(iOS)
+import Combine
+#endif
 import Foundation
 import Observation
 import OpenClawKit
@@ -21,7 +24,17 @@ public final class OpenClawChatViewModel {
     }
 
     #if os(iOS)
+    var resolvedFailureRunID: String?
     let inlineVideos = ChatInlineVideos()
+    let forwardedSharingChanges = PassthroughSubject<String?, Never>()
+    final class PendingRewind {
+        var inFlight = 0
+        var historyRevision: String?
+        var revisions: Set<String> = []
+    }
+
+    @ObservationIgnored var pendingRewind: PendingRewind?
+    @ObservationIgnored var appliedRewindRevision: String?
     #endif
     let sourcePreviewState = ChatSourcePreviewState()
     var reactionState = ChatMessageReactionState()
@@ -30,6 +43,9 @@ public final class OpenClawChatViewModel {
     public var input: String = "" {
         didSet {
             guard !self.input.utf8.elementsEqual(oldValue.utf8) else { return }
+            if !self.sessionPresence.mentionPicks.isEmpty, !self.input.utf8.starts(with: oldValue.utf8) {
+                self.sessionPresence.mentionPicks = []
+            }
             self.noteComposerInputChanged()
         }
     }
@@ -38,6 +54,7 @@ public final class OpenClawChatViewModel {
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
+    public var openNewChat: (@MainActor () -> Void)?
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
     public let webConversation: OpenClawWebConversation?
@@ -91,6 +108,16 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var presentationModelCatalogRequest: (session: SessionSnapshot, requestID: UInt64, task: Task<Void, Never>)?
     var modelPickerFavorites: [String]
+    @ObservationIgnored
+    var modelFavoritesAgentID: String??
+    @ObservationIgnored
+    var modelFavoritesAreShared = false
+    @ObservationIgnored
+    var modelFavoritesRevision: UInt64 = 0
+    @ObservationIgnored
+    var modelFavoriteWrites = 0
+    @ObservationIgnored
+    var modelFavoriteWrite: Task<Void, Never>?
     var modelPickerRecents: [String]
     public internal(set) var slashCommands: [OpenClawChatCommandChoice] = []
     public internal(set) var isLoadingSlashCommands = false
@@ -120,8 +147,18 @@ public final class OpenClawChatViewModel {
     var attachmentStagingCount = 0
     /// iPhone: one tile per picked item, shown until its attachment is staged or the tile is removed.
     public internal(set) var preparingAttachments: [OpenClawPreparingAttachment] = []
-    public private(set) var isAborting = false
+    private var abortingSessions: Set<String> = []
+    private var currentAbortKey: String {
+        self.composerSessionKey(for: self.sessionKey)
+    }
+
+    public var isAborting: Bool {
+        !self.abortingSessions.isEmpty && self.abortingSessions.contains(self.currentAbortKey)
+    }
+
     public var errorText: String?
+    /// The last failed history read, while `errorText` still shows its text.
+    var chatLoadFailure: ChatLoadFailure?
     public var attachments: [OpenClawPendingAttachment] = [] {
         didSet { self.composerAttachmentsChanged(from: oldValue) }
     }
@@ -152,6 +189,10 @@ public final class OpenClawChatViewModel {
     var hasActiveSessionRunWithoutChatSnapshot = false
     var activeSessionRunIDs: [String] = []
     @ObservationIgnored var liveRunStateStorage: [String: ChatLiveRunState] = [:]
+    /// Runs stopped without output this client saw; their lifecycle stop says whether they had started.
+    @ObservationIgnored var unconfirmedStopRunIDs = Set<String>()
+    /// Runs whose settled tool steps stay until history records their calls.
+    @ObservationIgnored var stoppedToolRunIDs = Set<String>()
     var narration = ChatNarration() {
         didSet { self.narratedTranscript = nil }
     }
@@ -175,6 +216,7 @@ public final class OpenClawChatViewModel {
     var activityChildren = ChatActivityChildren()
     var goalActivity = ChatGoalActivity()
     let sessionPresence = ChatSessionPresence()
+    let displayProfileID: @MainActor () -> String?
     @ObservationIgnored var pullRequestWatch = ChatPullRequestWatch()
     var progressCardStoreAvailable: Bool?
     var progressCardRefreshAvailable = false
@@ -204,6 +246,13 @@ public final class OpenClawChatViewModel {
             sessionKey: self.sessionKey,
             agentID: OpenClawChatSessionKey.agentID(from: self.sessionKey) == nil
                 ? self.explicitSessionAgentID ?? self.activeAgentId : nil)
+    }
+
+    var fullMessageHistoryRevision = UUID()
+    var fullMessageRevisions: [String: UUID] = [:]
+
+    func fullMessageRevision(for messageID: String) -> UUID {
+        self.fullMessageRevisions[messageID] ?? self.fullMessageHistoryRevision
     }
 
     var readerHistoryDeletionRevision: UInt64 = 0
@@ -326,6 +375,7 @@ public final class OpenClawChatViewModel {
     /// True while the visible transcript came from the offline cache and no
     /// live history response has replaced it yet (possibly stale).
     public internal(set) var isShowingCachedTranscript = false
+    var showsLatestRowsOnly = false
     /// Guard the cache pre-paint: once a live response applied (even an empty
     /// one), a slow cache read must never paint stale rows over it.
     var hasAppliedLiveHistory = false
@@ -357,7 +407,7 @@ public final class OpenClawChatViewModel {
     /// Key of the stored draft now buffered in `input`/`attachments`; nil while unresolved or loading.
     var composerDraftKey: String?
     /// Stored position of each composer attachment; one without a position still pins this model.
-    var composerDraftAttachmentPositions: [OpenClawPendingAttachment.ID: Int] = [:]
+    var composerDraftStorage = DraftStorage()
     @ObservationIgnored
     var composerDraftSync = ComposerDraftSync()
     @ObservationIgnored
@@ -374,13 +424,23 @@ public final class OpenClawChatViewModel {
     var outboxFailuresByMessageID: [UUID: OutboxFailure] = [:]
     @ObservationIgnored var outboxRestoreEvidence = OutboxRestoreEvidence()
     /// "Not sent" notices for messages restored into a composer, by composer key.
-    var composerNoticesBySession: [String: String] = [:]
+    var composerNoticesBySession: [String: ComposerNotice] = [:]
     /// Recent canonical keys let the MainActor resolve proof that arrives
     /// after SQLite cancellation commits but before its UI continuation runs.
     @ObservationIgnored
     var canonicalOutboxMessageKeys = CanonicalMessageKeys()
     @ObservationIgnored
-    var outboxFlushTask: Task<Void, Never>?
+    var outboxDeliveryTask: Task<Void, Never>?
+    @ObservationIgnored
+    var outboxConfirmationTask: Task<Void, Never>?
+    @ObservationIgnored
+    var pendingOutboxConfirmation: (
+        targets: [OutboxDeliveryTarget: Set<String>],
+        routeLease: OpenClawChatTransportRouteLease)?
+    var outboxFlushTask: Task<Void, Never>? {
+        self.outboxDeliveryTask ?? self.outboxConfirmationTask
+    }
+
     @ObservationIgnored
     var isOutboxFlushRequestedWhileActive = false
     @ObservationIgnored
@@ -460,6 +520,9 @@ public final class OpenClawChatViewModel {
     // answer in the same session does not adopt or suppress the wrong row.
     var runMessageScopesByRunID: [String: RunMessageScope] = [:]
     var provisionalFinalMessagesByID: [UUID: ProvisionalFinalMessage] = [:]
+    /// `/btw` replies and the question each answers. The Gateway saves neither, so both live in the open chat only
+    /// and never count as part of the main conversation's turns.
+    var sideQuestionIDsByReplyID: [UUID: UUID] = [:]
     var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var branchRecoverySource: SessionSnapshot?
     private var bootstrapGeneration: UInt64 = 0
@@ -478,6 +541,12 @@ public final class OpenClawChatViewModel {
     nonisolated(unsafe) var pendingRunOwnerTasks: [String: Task<Void, Never>] = [:]
     var nextPendingRunOwnerArmID: UInt64 = 0
     var pendingRunOwnerArmIDs: [String: UInt64] = [:]
+    /// This client's runs that a lifecycle failure settled before their chat error arrived, newest last.
+    /// The chat error still carries the cause the status strip names.
+    var lifecycleFailedLocalRunIDs: [String] = []
+    /// Local runs a sequence gap released before their terminal event; a late error still
+    /// reaches the user. A route change or reconnect clears them.
+    @ObservationIgnored var gapReleasedRunIDs = Set<String>()
     @ObservationIgnored
     nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
     var pendingRunWaitTimeoutMs: UInt64 = 120_000
@@ -592,6 +661,9 @@ public final class OpenClawChatViewModel {
         let sessionEntryKey: String?
         let selectionID: String
         let modelRef: String?
+        #if os(iOS)
+        var failureRunID: String?
+        #endif
     }
 
     private struct SettingsPatchTail {
@@ -620,7 +692,7 @@ public final class OpenClawChatViewModel {
     var historyRequiresCanonicalReplacement = false
     /// Boundary before the oldest loaded page; nil once the session start is loaded.
     var historyOlderCursor: String?
-    @ObservationIgnored var provisionalOlderHistoryIDs: Set<UUID> = []
+    var provisionalOlderHistoryIDs: Set<UUID> = []
     var isLoadingOlderHistory = false
     /// Only a failed older read offers a manual retry; auto-loading stays off until it succeeds.
     var olderHistoryLoadFailed = false
@@ -683,6 +755,7 @@ public final class OpenClawChatViewModel {
         webConversation: OpenClawWebConversation? = nil,
         activeAgentId: String? = nil,
         sessionRoutingContract: String? = nil,
+        displayProfileID: @escaping @MainActor () -> String? = { nil },
         attachmentOwnerIsActive: @escaping @MainActor () -> Bool = { false },
         haptics: OpenClawChatHaptics = OpenClawChatHaptics(),
         transcriptCache: (any OpenClawChatTranscriptCache)? = nil,
@@ -702,6 +775,7 @@ public final class OpenClawChatViewModel {
         self.sessionKey = sessionKey
         self.webConversation = webConversation
         self.defaultTransport = transport
+        self.displayProfileID = displayProfileID
         self.haptics = haptics
         self.transcriptCache = transcriptCache
         self.loadCachedSessions = loadCachedSessions
@@ -745,13 +819,8 @@ public final class OpenClawChatViewModel {
         self.eventTask = Task { [weak self, transport] in
             let stream = transport.events()
             for await evt in stream {
-                if Task.isCancelled {
-                    return
-                }
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    self.handleTransportEvent(evt)
-                }
+                guard !Task.isCancelled else { return }
+                self?.handleTransportEvent(evt)
             }
         }
         if let outbox = self.outbox {
@@ -813,12 +882,37 @@ public final class OpenClawChatViewModel {
     }
 
     public func load() {
+        self.showsLatestRowsOnly = false
         startBootstrap()
     }
 
     public func abort() {
         guard !self.usesWebConversation else { return }
-        Task { await self.performAbort() }
+        let runIDs = self.abortableRunIDs
+        let abortKey = self.currentAbortKey
+        guard !runIDs.isEmpty, self.abortingSessions.insert(abortKey).inserted else { return }
+        let sessionKey = self.sessionKey
+        let transport = self.transport
+        Task {
+            defer { self.abortingSessions.remove(abortKey) }
+            for runID in runIDs {
+                try? await transport.abortRun(sessionKey: sessionKey, runId: runID)
+            }
+        }
+    }
+
+    @discardableResult
+    public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
+        let composer = agentID != nil && self.canCarryNewChatDraft ? self.newChatComposer : nil
+        guard !self.isCreatingSession,
+              composer != nil || self.canCreateSessionForImmediateSwitch() else { return false }
+        let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
+            ?? self.selectedAgentID
+        let key = self.generatedNewSessionKey(agentID: agentID)
+        if composer?.excerpt != nil { self.clearReplyTarget() }
+        let draft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
+        self.applySessionSwitch(to: key, intent: .userInitiated, newChat: (draft, composer))
+        return self.sessionKey == key
     }
 
     public func switchSession(to sessionKey: String, agentID: String? = nil) {
@@ -1157,20 +1251,6 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private func performAbort() async {
-        let runIds = self.abortableRunIDs
-        guard !runIds.isEmpty else { return }
-        guard !self.isAborting else { return }
-        self.isAborting = true
-        defer { self.isAborting = false }
-
-        let sessionKey = self.sessionKey
-        let transport = self.transport
-        for runId in runIds {
-            try? await transport.abortRun(sessionKey: sessionKey, runId: runId)
-        }
-    }
-
     func fetchSessions(limit: Int?, sessionSnapshot: SessionSnapshot? = nil) async {
         self.nextSessionsFetchRequestID &+= 1
         let sessionsFetchRequestID = self.nextSessionsFetchRequestID
@@ -1313,6 +1393,7 @@ extension OpenClawChatViewModel {
     private func applySessionSwitch(
         to sessionKey: String,
         intent: SessionSwitchIntent,
+        newChat: (draft: NewChatDraft, composer: NewChatComposer?)? = nil,
         agentID: String? = nil,
         cachedMessages: [OpenClawChatMessage]? = nil)
     {
@@ -1341,7 +1422,7 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "Couldn’t open this chat. Reconnect and try again.")
             return
         }
-        if isAttachmentOwnerPinned {
+        if newChat?.composer == nil, self.isAttachmentOwnerPinned {
             switch intent {
             case .externalSync:
                 self.deferredExternalSessionKey = next
@@ -1375,7 +1456,7 @@ extension OpenClawChatViewModel {
             return
         }
         #endif
-        self.prepareComposerForSessionSwitch(to: next, agentID: nextAgentID)
+        self.prepareComposerForSessionSwitch(to: next, agentID: nextAgentID, newChat: newChat)
         self.advanceSessionGeneration()
         self.clearSessionOwnedState(preservingTranscriptPresentation: preservesTranscript)
         if self.currentSessionSnapshot().deliveryAgentID != (nextAgentID ?? encodedAgentID ?? self.activeAgentId) {
@@ -1388,6 +1469,7 @@ extension OpenClawChatViewModel {
         self.scopedSessionTransport = scopedTransport
         self.sessionKey = next
         self.restoreComposerAfterSessionSwitch()
+        if let composer = newChat?.composer { self.restoreNewChatComposer(composer) }
         if intent == .userInitiated {
             self.onSessionChanged?(next)
         }
@@ -1432,6 +1514,9 @@ extension OpenClawChatViewModel {
 
     /// Clears state owned by the current session/agent before a new identity can consume events.
     func clearSessionOwnedState(preservingTranscriptPresentation: Bool = false) {
+        #if os(iOS)
+        self.resolvedFailureRunID = nil
+        #endif
         self.resetSessionPullRequests()
         self.activityChildren = ChatActivityChildren()
         self.goalActivity = ChatGoalActivity()
@@ -1456,6 +1541,7 @@ extension OpenClawChatViewModel {
         self.pendingLocalUserEchoMessageIDsByRunID.removeAll()
         self.runMessageScopesByRunID.removeAll()
         self.provisionalFinalMessagesByID.removeAll()
+        self.sideQuestionIDsByReplyID.removeAll()
         resetOutboxPresentationForSessionSwitch()
         self.sessionId = nil
         self.clearStreamingActivity()
@@ -1463,6 +1549,8 @@ extension OpenClawChatViewModel {
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         self.activeSessionRunIDs = []
         self.clearLiveRunStates()
+        self.unconfirmedStopRunIDs.removeAll()
+        self.stoppedToolRunIDs.removeAll()
         resetSlashCommandCatalog()
         self.sessionBranches = []
         self.isLoadingSessionBranches = false
@@ -1488,6 +1576,7 @@ extension OpenClawChatViewModel {
         self.replyTarget = nil
         self.runMessageScopesByRunID.removeAll()
         self.provisionalFinalMessagesByID.removeAll()
+        self.sideQuestionIDsByReplyID.removeAll()
         self.narration = ChatNarration()
         self.invalidateHistoryCursor(replacingCanonicalHistory: true)
         self.startBootstrap()
@@ -1550,13 +1639,17 @@ extension OpenClawChatViewModel {
         self.modelSelectionID = next
         syncThinkingLevelOptions()
         self.errorText = nil
-        return ModelSelectionRequest(
+        var request = ModelSelectionRequest(
             id: requestID,
             target: target,
             session: session,
             sessionEntryKey: sessionEntryKey,
             selectionID: next,
             modelRef: nextModelRef)
+        #if os(iOS)
+        request.failureRunID = self.replyFailure?.latest.runID
+        #endif
+        return request
     }
 
     private func performSelectModel(
@@ -1582,6 +1675,13 @@ extension OpenClawChatViewModel {
                 sessionEntryKey: patchResult?.key ?? request.sessionEntryKey,
                 syncSelection: self.isCurrentSession(request.session),
                 patchResult: patchResult)
+            #if os(iOS)
+            if self.isCurrentSession(request.session), let runID = request.failureRunID,
+               self.replyFailure?.latest.runID == runID
+            {
+                self.resolvedFailureRunID = runID
+            }
+            #endif
             self.modelPickerStore.recordRecent(request.selectionID)
             self.modelPickerRecents = self.modelPickerStore.recents
         } catch {

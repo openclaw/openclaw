@@ -10,6 +10,7 @@ import {
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import type { CronRuntimeAuthority } from "./runtime-authority.js";
 import {
@@ -68,7 +69,7 @@ type ScheduledAutomationsScope =
   | Readonly<{ scope: "none" }>;
 
 type ScheduledToolPolicy = Readonly<{
-  allow?: readonly string[];
+  allow?: ToolGrant<readonly string[]>;
   policy?: CronScheduledToolPolicy;
   callerOrigin: CronScheduledToolCallerOrigin;
   execTarget?: CronToolsAllowExecTarget;
@@ -126,7 +127,7 @@ type LiveScheduledParentRow = Readonly<{
   archived: boolean;
   workspaceDir?: string;
   cwd?: string;
-  worktree?: Readonly<{ path: string; exists: boolean }>;
+  worktree?: Readonly<{ path: string }>;
   sandboxRequired: boolean;
 }>;
 
@@ -139,13 +140,13 @@ export type ScheduledAdmissionFacts = Readonly<{
   agentMainSessionKey: string;
   agentSandboxMode: "off" | "non-main" | "all";
   creatorRoleSandbox?: "required";
-  resolvedToolsAllow?: readonly string[];
+  resolvedToolsAllow?: ToolGrant<readonly string[]>;
   parentRow?: ScheduledParentRowFacts;
   requesterCheck?: Readonly<{ owner: boolean }>;
   operatorGrant?: Pick<TurnGrant, "owner">;
 }>;
 
-type ScheduledParentUnavailableReason = "removed" | "archived" | "worktree-missing";
+type ScheduledParentUnavailableReason = "removed" | "archived";
 
 export type ScheduledExecutionContextResult =
   | Readonly<{ status: "ready"; facts: ScheduledExecutionFacts }>
@@ -153,7 +154,6 @@ export type ScheduledExecutionContextResult =
       status: "pause";
       reason: ScheduledParentUnavailableReason;
       parentSessionKey: string;
-      worktreePath?: string;
     }>
   | Readonly<{ status: "fail"; error: string }>;
 
@@ -322,7 +322,7 @@ function resolveAutomationsScope(
   job: BuilderJob,
   principal: ScheduledPrincipal,
   authority: ScheduledAuthority,
-  allow: readonly string[] | undefined,
+  allow: ToolGrant<readonly string[]> | undefined,
 ): ScheduledAutomationsScope {
   if (!isRuntimeToolAllowed(AUTOMATIONS_TOOL_NAME, allow)) {
     return { scope: "none" };
@@ -384,14 +384,6 @@ export function buildScheduledExecutionContext(
     return bound;
   }
   const { principal, liveRow } = bound;
-  if (liveRow?.worktree && !liveRow.worktree.exists && principal.kind === "parent") {
-    return {
-      status: "pause",
-      reason: "worktree-missing",
-      parentSessionKey: principal.parent.sessionKey,
-      worktreePath: liveRow.worktree.path,
-    };
-  }
 
   const placement = resolvePlacement(job, principal);
   const authority = resolveAuthority(job, principal, facts);

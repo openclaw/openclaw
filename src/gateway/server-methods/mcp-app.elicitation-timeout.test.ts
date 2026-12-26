@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSessionMcpRuntime } from "../../agents/agent-bundle-mcp-runtime.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { McpAppViewLease } from "../../agents/mcp-ui-resource.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
@@ -152,18 +153,14 @@ function expectTimeout(respond: unknown) {
 
 describe("MCP tool human-input timeouts", () => {
   it("dispatches the registered app call after approval and keeps its human question alive", async () => {
-    const approvalStarted = createDeferred();
-    const approval = createDeferred();
-    view.prepareToolCall = async () => {
-      approvalStarted.resolve();
-      await approval.promise;
-    };
+    const approvalGate = createEnteredGate();
+    view.prepareToolCall = approvalGate.wait;
     const call = invoke();
-    await approvalStarted.promise;
+    await approvalGate.entered;
     await vi.advanceTimersByTimeAsync(70_000);
     expect(toolCalls).toBe(0);
     expect(call.respond).not.toHaveBeenCalled();
-    approval.resolve();
+    approvalGate.release();
     await questionStarted.promise;
     await vi.advanceTimersByTimeAsync(500_000);
     expect(call.respond).not.toHaveBeenCalled();

@@ -45,6 +45,7 @@ export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
     {
       name: "protocol generated models",
       script: "protocol:check",
+      toolingEntrypoint: "scripts/check-protocol.mts",
       args: [],
       fix: "pnpm protocol:gen:swift && pnpm protocol:gen:kotlin",
       selects: hasProtocolGenerationInput,
@@ -172,6 +173,10 @@ if (import.meta.main && !replayingCommits()) {
         `${output.trimEnd()}\n[pre-commit] ${check.name} failed (pnpm ${check.script}). Fix: ${check.fix}.\n`,
       );
       process.exitCode = 1;
+    } else {
+      for (const warning of output.match(/^Warning: .+$/gm) ?? []) {
+        process.stderr.write(warning + "\n");
+      }
     }
   }
 }

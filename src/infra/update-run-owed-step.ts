@@ -12,7 +12,7 @@ const UPDATE_OWED_STEPS = {
   "service-definition": {
     label: "Gateway service definition refresh",
     retry:
-      "Settled when `openclaw update` next refreshes the service definition; `openclaw update repair` rechecks it.",
+      "Settled once the service starts the updated install; the next update to a new version rechecks it, and `openclaw update repair` rechecks it when it runs finalization.",
   },
   "plugin-convergence": {
     label: "Plugin convergence",
@@ -85,6 +85,10 @@ export function selectUpdateOwedSteps(runs: readonly UpdateRunRecord[]): UpdateO
     }
     return listUpdateOwedSteps({ ...run, steps: undecided });
   });
+}
+
+export function owesPluginConvergence(run: Parameters<typeof listUpdateOwedSteps>[0]): boolean {
+  return listUpdateOwedSteps(run).some(({ id }) => id === "plugin-convergence");
 }
 
 export function owesAutomaticPluginRetry(

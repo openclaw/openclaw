@@ -1,6 +1,6 @@
 # Test-pruning campaign
 
-Prune one subsystem in one PR. Apply [SKILL.md](SKILL.md) to each lane. Finish each numbered step before starting the next.
+Prune one subsystem per PR. Apply the [audit workflow](references/audit.md) to each lane. Finish each step before starting the next.
 
 ## 1. Baseline
 
@@ -77,7 +77,7 @@ Expect review tooling to see a truncated file list on a diff this large.
 Record maintainer decisions for generic compatibility flags in the PR evidence
 rather than editing gates.
 
-Hand off with the [SKILL.md](SKILL.md) report, plus:
+Include these results in the [audit handoff](references/audit.md#validation-and-handoff):
 
 - baseline and final test/support line counts, with production counted separately;
 - lanes, retired layers, and keepers;

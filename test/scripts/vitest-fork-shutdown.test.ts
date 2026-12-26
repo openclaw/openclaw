@@ -11,7 +11,6 @@ import { createTempDirTracker } from "../helpers/temp-dir.js";
 import { runVitestShutdownCommand } from "../helpers/vitest-shutdown-command.js";
 import { fixturePreloadArgs } from "./fixtures/ci-fixture-runtime.cjs";
 
-// Preparation belongs to collection, before the unchanged per-scenario shutdown deadline.
 const fixtureWorkers = createVitestWorkerRun();
 afterAll(() => fixtureWorkers.dispose());
 try {
@@ -22,7 +21,6 @@ try {
 }
 
 const fixture = path.resolve(import.meta.dirname, "../fixtures/vitest-fork-shutdown.mjs");
-// Outside the enclosing Vitest TMPDIR: its owner must not erase retained writers.
 const fixtureRoots = path.resolve(import.meta.dirname, "../../.artifacts/vitest-fork-shutdown/");
 fs.mkdirSync(fixtureRoots, { recursive: true });
 
@@ -62,8 +60,6 @@ function processRows(args: string[]) {
 }
 
 async function waitForFixtureProcessesDead(pids: number[], signal: AbortSignal) {
-  // Group completion can precede Darwin's foreign-zombie reap. The harness
-  // has no child handles for those PIDs; only the owning test bounds observation.
   try {
     while (pids.some(isProcessAlive)) {
       await waitForReaper(5, undefined, { signal });
@@ -74,7 +70,6 @@ async function waitForFixtureProcessesDead(pids: number[], signal: AbortSignal) 
 }
 
 function runJoinedShutdownTest(context: TestContext, body: () => Promise<void>) {
-  // Register before the body starts: outer cancellation must join every continuation and finally.
   const run = Promise.resolve().then(() => {
     context.signal.throwIfAborted();
     return body();
@@ -149,7 +144,6 @@ it.for([
     const hasEvent = (name: string) =>
       result.events.some((event: { event: string }) => event.event === name);
     if (scenario === "forced") {
-      // Node uses TerminateProcess for TERM on Windows; POSIX exercises escalation.
       expect(result.signal).toBe(process.platform === "win32" ? "SIGTERM" : "SIGKILL");
       expect(result.stopped).toBe(true);
       expect(isProcessAlive(result.workerPid)).toBe(false);
@@ -170,28 +164,29 @@ it.for([
       expect(result.worker.threadId).toBe(0);
     }
     if (setup !== "raw") {
-      // Windows has no wrapper-owned group cleanup after a forced termination.
-      // Its unfinished home is released after this test verifies the worker stopped.
       expect(result.homeRemoved).toBe(
         !(process.platform === "win32" && scenario === "hung-cleanup"),
       );
     }
     expect(result.callerPreserved).toBe(true);
     if (unexpectedExit) {
-      expect(result.output).toContain("Worker exited unexpectedly");
-      if (scenario === "unexpected-start") {
-        expect(result.output).toContain("during starting state");
-      }
+      const cause =
+        scenario === "unexpected-signal"
+          ? "signal SIGKILL"
+          : `exit code ${scenario === "unexpected-exit-zero" ? 0 : 23}`;
+      const phase = scenario === "unexpected-start" ? "starting" : "started";
+      const exit = /Worker exited unexpectedly with (.+?) during (\w+) state/.exec(result.output);
+      expect(exit?.slice(1), exit ? undefined : result.output).toEqual([cause, phase]);
       expect(result.output).toContain("unexpected-exit-tail");
       expect(result.output).not.toContain("[test] passed");
       expect(hasEvent("terminate")).toBe(false);
     } else if (scenario.startsWith("hung-")) {
-      // Advance the real stop deadline only after the worker reaches the hung boundary.
       expect(result.events).toContainEqual({ event: "deadline", delay: 60_000 });
       expect(result.output).toContain("Timeout waiting for worker to respond");
       expect(hasEvent("terminate")).toBe(true);
     } else if (scenario === "bad-exit") {
-      expect(result.output).toContain("Worker exited during graceful shutdown");
+      const exit = /Worker exited during graceful shutdown \(([^)]+)\)/.exec(result.output);
+      expect(exit?.[1], exit ? undefined : result.output).toBe("code: 23, signal: null");
     } else if (scenario === "custom") {
       expect(result.output).toContain("1 passed");
       expect(result.events).toContainEqual({ event: "stopped-consumed" });
@@ -206,7 +201,6 @@ it.for([
         expect(result.events).toContainEqual({ event: "home-removed" });
       }
     }
-    // Only release after execution and shutdown assertions certify completion.
     expectReleasedNamespace(root);
     tempDirs.cleanup();
   }),
@@ -221,7 +215,6 @@ it.for([
       for (const excess of [0, 1]) {
         context.signal.throwIfAborted();
         let child!: ChildProcess;
-        // Overflow must cancel a live writer; taskkill cannot certify a vanished leader.
         const keepAlive = excess ? "setInterval(() => {}, 1000);" : "";
         const command = runVitestShutdownCommand({
           args: [
@@ -265,7 +258,6 @@ installVitestShutdownCancellation({root:${JSON.stringify(root)},preload:import.m
       const workerReady = createDeferred();
       let fireDeadline: (() => void) | undefined;
       const schedule = globalThis.setTimeout;
-      // Capture only this command's deadline; readiness and native cleanup keep real timers.
       const deadlineSpy =
         mode === "timeout"
           ? vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) => {
@@ -281,7 +273,6 @@ installVitestShutdownCancellation({root:${JSON.stringify(root)},preload:import.m
                 clearTimeout(timer);
                 callback(...args);
               };
-              // Keep the original deadline as a failsafe if readiness never arrives.
               const timer = schedule(fire, ms);
               fireDeadline = fire;
               return timer;
@@ -345,7 +336,6 @@ installVitestShutdownCancellation({root:${JSON.stringify(root)},preload:import.m
           fireDeadline!();
         }
         const result = await withinTest(outcome, context.signal);
-        // The fixture writes this synchronously in its TERM handler, before exit.
         expect(fs.existsSync(path.join(root, "term-received"))).toBe(true);
         expect(result.error).toMatchObject({
           code: mode === "timeout" ? "ETIMEDOUT" : 143,
@@ -377,8 +367,6 @@ it.runIf(process.platform !== "win32")(
       const ownedDirs = createTempDirTracker();
       const root = ownedDirs.make("managed-caller-signal-", fixtureRoots);
       const descendantPidPath = path.join(root, "descendant.pid");
-      // Reuse the managed-owner tests' TERM-resistant tree and atomic ready PID.
-      // This proves the shared helper boundary, not cold Vitest initialization.
       const resistTerm = (role: string) => `
 process.on("SIGTERM", () => {
   process.stdout.write("${role}-out\\n");

@@ -8,21 +8,18 @@ title: "Slack setup"
 sidebarTitle: "Setup"
 ---
 
-Install the plugin, create the Slack app, and give OpenClaw the tokens it needs.
-
 ## Install
 
 ```bash
 openclaw plugins install @openclaw/slack
 ```
 
-`plugins install` registers and enables the plugin. It does nothing until you configure the Slack app and channel settings below. See [Plugins](/tools/plugin) for general plugin install rules.
+The plugin does nothing until you complete the setup below. See [Plugins](/tools/plugin) for install options.
 
 ## Quick setup
 
-The manifests in this section create a workspace-scoped installation. For an
-Enterprise Grid organization installation, use the dedicated
-[org-wide manifest and workflow](/channels/slack/enterprise-grid#enterprise-grid-org-wide-installs) instead.
+These manifests install OpenClaw in one workspace. For an Enterprise Grid
+organization, use the [org-wide manifest](/channels/slack/enterprise-grid#enterprise-grid-org-wide-installs).
 
 <Tabs>
   <Tab title="Socket Mode (default)">
@@ -190,7 +187,7 @@ Enterprise Grid organization installation, use the dedicated
         </CodeGroup>
 
         <Note>
-          **Recommended** matches the Slack plugin's full feature set: App Home, slash commands, files, reactions, pins, group DMs, and emoji/usergroup reads. Pick **Minimal** when workspace policy restricts scopes — it covers DMs, channel/group history, mentions, and slash commands but drops files, reactions, pins, group-DM (`mpim:*`), `emoji:read`, and `usergroups:read`. See [Manifest and scope checklist](/channels/slack/manifest-and-scopes#manifest-and-scope-checklist) for per-scope rationale and additive options like extra slash commands.
+          Pick **Minimal** when workspace policy restricts scopes. It covers DMs, channel history, mentions, and slash commands, but not files, reactions, pins, group DMs, custom emoji, or user groups. See [what each scope is for](/channels/slack/manifest-and-scopes#manifest-and-scope-checklist).
         </Note>
 
         After Slack creates the app:
@@ -223,14 +220,8 @@ openclaw config patch --file ./slack.socket.patch.json5 --dry-run
 openclaw config patch --file ./slack.socket.patch.json5
 ```
 
-        Default-account credential fallback after `channels.slack` is configured. Set these
-        in the gateway process environment (export them in the shell that starts the gateway,
-        or add them to your service manager's environment):
-
-```bash
-export SLACK_APP_TOKEN=slack-app-token-example
-export SLACK_BOT_TOKEN=slack-bot-token-example
-```
+        The Gateway process must see these variables too. If it runs as a service, add them
+        to the service environment.
 
       </Step>
 
@@ -422,11 +413,11 @@ openclaw gateway
         </CodeGroup>
 
         <Note>
-          **Recommended** matches the Slack plugin's full feature set; **Minimal** drops files, reactions, pins, group-DM (`mpim:*`), `emoji:read`, and `usergroups:read` for restrictive workspaces. See [Manifest and scope checklist](/channels/slack/manifest-and-scopes#manifest-and-scope-checklist) for per-scope rationale.
+          Pick **Minimal** when workspace policy restricts scopes. It covers DMs, channel history, mentions, and slash commands, but not files, reactions, pins, group DMs, custom emoji, or user groups. See [what each scope is for](/channels/slack/manifest-and-scopes#manifest-and-scope-checklist).
         </Note>
 
         <Info>
-          The three URL fields (`slash_commands[].url`, `event_subscriptions.request_url`, and `interactivity.request_url` / `message_menu_options_url`) all point at the same OpenClaw endpoint. Slack's manifest schema requires them named separately, but OpenClaw routes by payload type so a single `webhookPath` (default `/slack/events`) is enough. Slash commands without `slash_commands[].url` silently no-op in HTTP mode.
+          Every URL field points at the same `webhookPath` (default `/slack/events`). In HTTP mode, slash commands without `slash_commands[].url` silently do nothing.
         </Info>
 
         After Slack creates the app:
@@ -461,9 +452,7 @@ openclaw config patch --file ./slack.http.patch.json5
 ```
 
         <Note>
-        Use unique webhook paths for multi-account HTTP
-
-        Give each account a distinct `webhookPath` (default `/slack/events`) so registrations do not collide.
+        With several HTTP accounts, give each one a distinct `webhookPath`.
         </Note>
 
       </Step>
@@ -482,7 +471,7 @@ openclaw gateway
 
 ## User identity (post as a real person)
 
-User identity lets OpenClaw read and post as the human who authorizes the Slack app. The `userToken` is the acting identity; a companion Slack app carries Events API traffic over Socket Mode or an HTTP Request URL. The companion app does not need a bot user or bot token.
+User identity lets OpenClaw read and post as the human who authorizes the Slack app. It needs a companion Slack app to receive events, but no bot user or bot token.
 
 Set up the companion app as follows:
 
@@ -539,34 +528,29 @@ HTTP Request URL configuration:
 ```
 
 <Warning>
-  DMs and group DMs work only through the user-scope event subscription above. A bot cannot join a human 1:1 DM or be inserted into an existing group DM. The companion app is invisible plumbing: other Slack members see messages from the authorizing human, not from an OpenClaw bot.
+  DMs and group DMs work only through the user-scope event subscription above. A bot cannot join a human 1:1 DM or be inserted into an existing group DM. Other Slack members see messages from the authorizing human, not from an OpenClaw bot.
 </Warning>
 
-OpenClaw automatically drops user-scope message events authored by the resolved human identity, so messages it sends do not trigger self-replies.
+OpenClaw ignores messages that person writes, including its own replies.
 
 ## Token model
 
-- Bot identity (default) requires `botToken` + `appToken` for Socket Mode, or `botToken` + `signingSecret` for HTTP mode.
-- User identity requires `userToken` + `appToken` for Socket Mode, or `userToken` + `signingSecret` for HTTP mode. It does not use a bot token.
-- Relay mode requires `botToken` plus `relay.url`, `relay.authToken`, and `relay.gatewayId`; it does not use an app token or signing secret.
-- `botToken`, `appToken`, `signingSecret`, `relay.authToken`, and `userToken` accept plaintext
-  strings or SecretRef objects.
-- Config tokens override env fallback.
-- Top-level credentials, including SecretRefs, keep the implicit `default` account active alongside named accounts when its transport credentials are complete. An explicit `accounts.default` entry overrides that implicit account.
-- `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_USER_TOKEN` env fallback each apply only to the default account.
-- `userToken` defaults to read-only behavior (`userTokenReadOnly: true`).
+| Setup                 | Required credentials                                          |
+| --------------------- | ------------------------------------------------------------- |
+| Bot, Socket Mode      | `botToken`, `appToken`                                        |
+| Bot, HTTP             | `botToken`, `signingSecret`                                   |
+| User identity, Socket | `userToken`, `appToken`                                       |
+| User identity, HTTP   | `userToken`, `signingSecret`                                  |
+| Relay                 | `botToken`, `relay.url`, `relay.authToken`, `relay.gatewayId` |
 
-Status snapshot behavior:
-
-- Slack account inspection tracks per-credential `*Source` and `*Status`
-  fields (`botToken`, `appToken`, `signingSecret`, `userToken`).
-- Status is `available`, `configured_unavailable`, or `missing`.
-- `configured_unavailable` means the account is configured through SecretRef
-  or another non-inline secret source, but the current command/runtime path
-  could not resolve the actual value.
-- In HTTP mode, `signingSecretStatus` is included. Socket Mode uses
-  `botTokenStatus` + `appTokenStatus` for bot identity and
-  `userTokenStatus` + `appTokenStatus` for user identity.
+- All tokens and secrets accept plaintext or SecretRef objects.
+- Config tokens override environment variables. `SLACK_BOT_TOKEN`,
+  `SLACK_APP_TOKEN`, and `SLACK_USER_TOKEN` apply only to the default account.
+- Top-level credentials keep the `default` account active alongside named
+  accounts. An explicit `accounts.default` entry overrides them.
+- `userToken` is read-only by default (`userTokenReadOnly: true`).
+- A credential status of `configured_unavailable` means a SecretRef is set but
+  the current command could not read its value.
 
 <Tip>
 For bot identity, actions and directory reads can prefer an optional user token; writes continue to use the bot token unless `userTokenReadOnly: false` allows fallback. For `postAs: "user"`, reads and writes always use `userToken`.

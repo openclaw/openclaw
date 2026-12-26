@@ -58,8 +58,6 @@ async function fixturePidBeforeSettlement(
   signal: AbortSignal,
   message: string,
 ): Promise<number> {
-  // The fixture commits the PID before its receipt. The command may settle first
-  // on the independent process channel; its durable record decides that race.
   const settled = command.then((result) => {
     if (!existsSync(pidPath) || !(Number(readFileSync(pidPath, "utf8")) > 0)) {
       throw new Error(`${message}: ${formatShimResult(result)}`);
@@ -90,7 +88,6 @@ const preparedRunnerModules = [
 function prepareRunnerEnv(env: NodeJS.ProcessEnv, implementations: string[] = []) {
   const modules: Array<readonly [URL, URL]> = [...preparedRunnerModules];
   for (const implementation of implementations) {
-    // These generated fixtures are already JavaScript; prepare their bytes before the guard.
     const prepared = `${implementation}.mjs`;
     copyFileSync(implementation, prepared);
     modules.push([pathToFileURL(implementation), pathToFileURL(prepared)]);
@@ -258,7 +255,6 @@ process.kill(process.pid, "SIGKILL");
               frames += chunk;
               if (!releaseObserved && /(?:^|\n)release [^\n]+\n/u.test(frames)) {
                 releaseObserved = true;
-                // Hold the real acknowledgement before the normal owner writes it.
                 channel.cork();
                 releasePending.resolve();
               }
@@ -396,8 +392,6 @@ else process.exit(outcome);
         PNPM_CONFIG_MODULES_DIR: path.dirname(
           path.dirname(createRequire(import.meta.url).resolve("tsx/package.json")),
         ),
-        // The copied shim runs from a fixture cwd with no tsconfig; pin this
-        // checkout so run-node.mts's profile graph resolves workspace imports.
         TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
       };
       delete env.NODE_OPTIONS;
@@ -450,7 +444,6 @@ else process.exit(outcome);
           expect(readFileSync(invocationsPath, "utf8")).toBe('["gateway"]\n');
         },
         async () => {
-          // Release even a late-starting child, then join the inherited pipes and outer group.
           writeFileSync(releasePath, "release");
           const result = await command;
           if (result.error) {
@@ -462,7 +455,6 @@ else process.exit(outcome);
         const failure = toErrorObject(error, "Gateway watch fixture failed");
         failure.message += `\nGateway watch command:\n${formatShimResult(result)}`;
         if (hasUnjoinedWork(failure)) {
-          // The shim fixture needs this marker at the top level to retain unjoined inputs.
           Object.assign(failure, { processTreeState: "indeterminate" });
         }
         throw failure;
@@ -479,7 +471,6 @@ it.runIf(process.platform !== "win32").for(["runner", "watch"] as const)(
     const sourceRoot = process.cwd();
     const hook = fileURLToPath(new URL("./fixtures/native-runner-signals.mjs", import.meta.url));
     mkdirSync(path.join(checkout, "src"), { recursive: true });
-    // This standalone checkout must not borrow its temporary parent's artifact lock.
     mkdirSync(path.join(checkout, ".git"));
     mkdirSync(path.join(root, "home"));
     writeFileSync(
@@ -532,8 +523,6 @@ it.runIf(process.platform !== "win32").for(["runner", "watch"] as const)(
         writeFileSync(path.join(root, "terminate"), "terminate");
         const result = await withinTest(command, signal);
         expect(result.error, formatShimResult(result)).toBeUndefined();
-        // The managed test command converts the actual OS signal to its shell
-        // status. The old runner returns1; the old watch/doctor path returns0.
         expect(result.status, formatShimResult(result)).toBe(137);
         expect(observedExit).toEqual({ code: null, signal: "SIGKILL" });
         expect(existsSync(path.join(root, "doctor-started"))).toBe(false);
@@ -546,14 +535,11 @@ it.runIf(process.platform !== "win32").for(["runner", "watch"] as const)(
         );
       },
       async () => {
-        // This private release is independent of the native cleanup under test.
-        // It also stops fixtures created while an early failure is unwinding.
         writeFileSync(path.join(root, "release"), "release");
         await command;
       },
       ...pidPaths.map((pidPath) => async () => {
         if (existsSync(pidPath)) {
-          // Native owner death can orphan workers without a ChildProcess to join.
           await waitForDead(Number(readFileSync(pidPath, "utf8")), signal, "reject");
         }
       }),
@@ -620,8 +606,6 @@ else process.exit(outcome);
         PNPM_CONFIG_MODULES_DIR: path.dirname(
           path.dirname(createRequire(import.meta.url).resolve("tsx/package.json")),
         ),
-        // The copied shim runs from a fixture cwd with no tsconfig; pin this
-        // checkout so run-node.mts's profile graph resolves workspace imports.
         TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
       };
       delete env.NODE_OPTIONS;
@@ -638,7 +622,6 @@ else process.exit(outcome);
             signal,
             "Dev runner exited before its child started",
           );
-          // The implementation records its wrapper before runNodeMain can spawn the child.
           const wrapperPid = Number(readFileSync(wrapperPidPath, "utf8"));
           process.kill(wrapperPid, "SIGTERM");
           const result = await withinTest(command, signal);
@@ -649,11 +632,9 @@ else process.exit(outcome);
           expect(result.status).not.toBe(0);
         },
         async () => {
-          // Negative controls can orphan a separate process group; the test owns its cleanup.
           if (existsSync(childPidPath)) {
             try {
               const childPid = Number(readFileSync(childPidPath, "utf8"));
-              // Signaling -1 broadcasts beyond the fixture's process group.
               if (!Number.isSafeInteger(childPid) || childPid <= 1) {
                 throw new Error("Invalid resistant-child PID; cleanup custody unverified");
               }

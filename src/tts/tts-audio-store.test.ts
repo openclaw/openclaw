@@ -12,6 +12,15 @@ describe("TTS audio media store", () => {
     const tempHome = await createTempHomeEnv("openclaw-tts-media-store-");
     try {
       const audioBuffer = Buffer.from("OggS test voice");
+      const reason = new Error("Turn stopped before audio publication");
+      await expect(
+        persistTtsAudioToMediaStore({
+          audioBuffer,
+          cfg: {},
+          fileExtension: ".ogg",
+          signal: AbortSignal.abort(reason),
+        }),
+      ).rejects.toBe(reason);
       const audioPath = await persistTtsAudioToMediaStore({
         audioBuffer,
         cfg: {},

@@ -60,22 +60,30 @@ it.each([false, true])("clears a manual run's active marker (throws=%s)", async 
 it("sends one setup-timeout notification when concurrent manual runs both stall before runner start", async () => {
   const jobIds = ["manual-setup-timeout-first", "manual-setup-timeout-second"] as const;
   const onIsolatedAgentSetupTimeout = vi.fn();
-  const { cron, started } = await startManualRuns(
+  const { cron, started, release } = await startManualRuns(
     jobIds.map((id) => createManualIsolatedJob(id, 120)),
     onIsolatedAgentSetupTimeout,
   );
 
   const firstRun = cron.run(jobIds[0], "force");
   const secondRun = cron.run(jobIds[1], "force");
-  await started;
-
-  await vi.advanceTimersByTimeAsync(60_100);
-  await Promise.all([firstRun, secondRun]);
-
-  expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledExactlyOnceWith({
-    job: expect.objectContaining({ id: expect.stringMatching(/^manual-setup-timeout-/) }),
-    error: expect.stringContaining("setup timed out before runner start"),
-    timeoutMs: 60_000,
-  });
-  expect(jobIds.map(isCronJobActive)).toEqual([false, false]);
+  try {
+    await started;
+    await vi.advanceTimersByTimeAsync(60_100);
+    await Promise.all([firstRun, secondRun]);
+    expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledExactlyOnceWith({
+      job: expect.objectContaining({ id: expect.stringMatching(/^manual-setup-timeout-/) }),
+      error: expect.stringContaining("setup timed out before runner start"),
+      timeoutMs: 60_000,
+    });
+    expect(jobIds.map(isCronJobActive)).toEqual([true, true]);
+    release.resolve({ status: "ok", summary: "settled" });
+    await cron.waitForIdle();
+    await vi.waitFor(() => expect(jobIds.map(isCronJobActive)).toEqual([false, false]));
+    expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve({ status: "ok", summary: "settled" });
+    await Promise.all([firstRun, secondRun]);
+    await cron.waitForIdle();
+  }
 });

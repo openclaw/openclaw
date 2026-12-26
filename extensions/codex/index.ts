@@ -13,6 +13,7 @@ import { registerCodexCliMetadata } from "./cli-metadata.js";
 import {
   createCodexAppServerAgentHarness,
   createCodexAppServerNativeCompaction,
+  retireCodexAppServerBuild,
 } from "./harness.js";
 import { buildCodexMediaUnderstandingProvider } from "./media-understanding-provider.js";
 import codexProviderDiscovery from "./provider-discovery.js";
@@ -172,7 +173,7 @@ export default definePluginEntry({
       asyncReads: {
         lookup: (key) => openBindingMutationStore().lookup(key),
         lookupMany: (keys) => openBindingMutationStore().lookupMany(keys),
-        entries: () => openBindingMutationStore().entries(),
+        entriesInKeyRange: (range) => openBindingMutationStore().entriesInKeyRange(range),
       },
       withCurrent: (authority) =>
         api.runtime.state.openKeyedStoreV2<StoredCodexAppServerBinding>(
@@ -276,6 +277,10 @@ export default definePluginEntry({
       resolvePluginConfig: resolveCurrentPluginConfig,
       runtime: api.runtime,
     };
+    api.lifecycle.registerRuntimeLifecycle({
+      id: "codex-app-server",
+      retireBuild: retireCodexAppServerBuild,
+    });
     api.registerAgentHarness(createCodexAppServerAgentHarness(agentHarnessOptions), {
       nativeCompaction: createCodexAppServerNativeCompaction(agentHarnessOptions),
     });

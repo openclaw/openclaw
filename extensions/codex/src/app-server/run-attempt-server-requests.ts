@@ -20,6 +20,7 @@ import { routeCodexAppServerElicitationRequest } from "./elicitation-bridge.js";
 import { shouldEmitTranscriptToolProgress } from "./event-projector-tool-progress.js";
 import { readCodexDynamicToolCallParams } from "./protocol-validators.js";
 import type { JsonValue } from "./protocol.js";
+import { readAudioReply } from "./read-audio.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 import type { CodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
@@ -160,6 +161,7 @@ export function createCodexAttemptServerRequestController(
             paramsForRun: params,
             threadId: resourceState.thread.threadId,
             turnId,
+            defaultCwd: resourceState.codexExecutionCwd,
             nativeHookRelay: resourceState.nativeHookRelay,
             autoApprove,
             signal,
@@ -268,6 +270,9 @@ export function createCodexAttemptServerRequestController(
       try {
         const { execution } = openClawDynamicToolExecutions.claim(call, async () => {
           await projector?.transcriptCheckpoint.flush();
+          if (call.tool === "sessions_yield") {
+            await lifecycle.observeTerminalToolInput(call, signal);
+          }
           diagnostics.started();
           const response = await handleDynamicToolCallWithTimeout({
             call,
@@ -293,6 +298,14 @@ export function createCodexAttemptServerRequestController(
               });
             },
           });
+          if (
+            call.tool !== "sessions_yield" &&
+            call.tool !== "structured_output" &&
+            response.terminate === true &&
+            (response.success || response.finalSourceReplyDelivered)
+          ) {
+            await lifecycle.observeTerminalToolInput(call, signal);
+          }
           recordCodexDynamicToolResult(
             projector,
             call,
@@ -365,7 +378,12 @@ export function createCodexAttemptServerRequestController(
         } else {
           recordDynamicToolResult({ call, response, durationMs: toolDurationMs });
         }
-        return protocolResponse as JsonValue;
+        const audio = await toolBridge.readAudio?.consume(response, {
+          signal,
+          id: request.id,
+          maxFrameBytes: resourceState.client.maxFrameBytes,
+        });
+        return audio ? readAudioReply(response, audio) : (protocolResponse as JsonValue);
       } catch (error) {
         pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
         recordDynamicToolResult({

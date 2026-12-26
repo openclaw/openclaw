@@ -13,10 +13,7 @@ turn. It is not a model provider, not a channel, and not a tool registry. For
 the user-facing mental model, see [Agent runtimes](/concepts/agent-runtimes).
 
 Use this surface only for bundled or trusted native plugins. The contract is
-still experimental because the parameter types intentionally mirror the
-current embedded runner. Core-only auxiliary-run controls are excluded: Side
-chat's direct-tool and selected-session read restrictions are internal behavior,
-not supported plugin harness inputs.
+experimental.
 
 ## When to use a harness
 
@@ -31,10 +28,9 @@ runtime and the normal OpenClaw provider transport is the wrong abstraction:
 Do **not** register a harness just to add a new LLM API. For normal HTTP or
 WebSocket model APIs, build a [provider plugin](/plugins/sdk-provider-plugins).
 
-## Where each section moved
+<a id="where-each-section-moved" />
 
-Every section of the single-page version now lives on this page or on one of the
-eight child pages below. The anchors from the single-page version still resolve here.
+## Pages in this reference
 
 ### Core ownership contract
 
@@ -106,8 +102,9 @@ eight child pages below. The anchors from the single-page version still resolve 
 
 ## Current limitations
 
-- The public import path is generic, but some attempt/result type aliases
-  still carry legacy names for compatibility.
+- Imports from `openclaw/plugin-sdk/agent-harness` and
+  `openclaw/plugin-sdk/agent-harness-runtime` are deprecated but supported. There is
+  no replacement path or removal date yet, so keep using them.
 - Third-party harness installation is experimental. Prefer provider plugins
   until you need a native session runtime.
 - Harness switching is supported across turns. Do not switch harnesses in the
@@ -120,6 +117,6 @@ eight child pages below. The anchors from the single-page version still resolve 
 - [Runtime Helpers](/plugins/sdk-runtime)
 - [Provider Plugins](/plugins/sdk-provider-plugins)
 - [Codex Harness](/plugins/codex-harness)
-- [Codex harness runtime](/plugins/codex-harness-runtime)
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
 - [Copilot SDK harness](/plugins/copilot)
 - [Model Providers](/concepts/model-providers)

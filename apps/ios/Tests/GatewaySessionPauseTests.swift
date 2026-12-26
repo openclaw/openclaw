@@ -1,10 +1,72 @@
 import Foundation
 import OpenClawKit
+import Synchronization
 import Testing
 @testable import OpenClaw
 
-/// Either session's pause stops both reconnect loops until the user resumes, connects, or disconnects.
 @Suite(.serialized, .testWaitLimit) struct GatewaySessionPauseTests {
+    @Test(.timeLimit(.minutes(1))) @MainActor func `approval refreshes work on the same socket`() async throws {
+        let pulls = Mutex(0)
+        let configure: (NativeGatewayWebSocketFixture) -> Void = { server in
+            server.requestHandler = { _, method, _ in
+                guard method == "node.pending.pull" else { return [:] }
+                pulls.withLock { $0 += 1 }
+                return ["actions": []]
+            }
+            server.eventsBeforeResponse = { method in
+                guard method == "node.pending.pull", pulls.withLock({ $0 }) == 1 else { return [] }
+                return [["type": "event", "event": "node.pair.resolved", "payload": ["decision": "approved"]]]
+            }
+        }
+        try await Self.withFixtureGateway(configure: configure) { server, _ in
+            try await TestWait.state("pending work refreshed") { pulls.withLock { $0 } >= 2 }
+            #expect(server.roles == ["node"])
+        }
+    }
+
+    @Test func `pairing retry respects cooldown and inactivity`() {
+        var retry = GatewayPairingRetry()
+        let now = ContinuousClock.now
+        let results = [0, 2, 3, 7, 8, 14, 15].map { seconds in
+            retry.isDue(active: seconds != 14, now: now.advanced(by: .seconds(seconds)))
+        }
+        #expect(results == [false, true, false, false, true, false, false])
+    }
+
+    @Test @MainActor func `disconnect retires pending pairing retry`() async throws {
+        try await Self.withFixtureGateway(connectFailures: [0: .pairingRequired]) { server, appModel in
+            try await TestWait.observed("node pairing pause") { appModel.connection.isPausedOnlyForPairing }
+            appModel.disconnectGateway()
+            await appModel.waitForGatewaySessionResetIfNeeded()
+            try await Task.sleep(for: .seconds(3))
+            #expect(server.roles == ["node"])
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func `foreground pairing resumes without an onboarding view`() async throws {
+        try await Self.withFixtureGateway(connectFailures: [0: .pairingRequired]) { server, appModel in
+            try await TestWait.observed("node pairing pause") { appModel.connection.isPausedOnlyForPairing }
+            try await TestWait.observed("approval picked up by the node loop") {
+                appModel.gatewayConnected
+            }
+            #expect(server.roles == ["node", "node"])
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func `inactive pairing waits for foreground before retrying`() async throws {
+        try await Self.withFixtureGateway(connectFailures: [0: .pairingRequired]) { server, appModel in
+            try await TestWait.observed("node pairing pause") { appModel.connection.isPausedOnlyForPairing }
+            appModel.setScenePhase(.inactive)
+            try await Task.sleep(for: .seconds(3))
+            #expect(server.roles == ["node"])
+            appModel.setScenePhase(.active)
+            try await TestWait.observed("foreground approval") { appModel.gatewayConnected }
+            #expect(server.roles == ["node", "node"])
+        }
+    }
+
     @Test @MainActor func `same config connect restarts a paused route`() async throws {
         try await Self.withFixtureGateway(connectFailures: [0: .pairingRequired]) { server, appModel in
             try await TestWait.observed("node pairing pause") { !appModel.canAutoReconnect }
@@ -33,6 +95,53 @@ import Testing
 
         #expect(!applied)
         #expect(appModel.canAutoReconnect)
+    }
+
+    @Test func `node role approval leaves operator reconnect available unless credentials block it`() throws {
+        let upgrade = GatewayConnectionProblem(
+            kind: .pairingRoleUpgradeRequired,
+            owner: .gateway,
+            title: "Additional approval required",
+            message: "Approve the node role.",
+            retryable: false,
+            pauseReconnect: true)
+        var connection = GatewayConnection(node: .paused(upgrade), operator: .connecting(reconnect: true))
+        #expect(connection.allowsOperatorReconnect)
+        #expect(connection.isPausedOnlyForPairing)
+        connection.operator = try .paused(Self.rateLimitProblem())
+        #expect(!connection.allowsOperatorReconnect)
+        #expect(!connection.isPausedOnlyForPairing)
+    }
+
+    @Test @MainActor func `operator cancellation echo does not block recovery after approval`() {
+        let model = NodeAppModel()
+        defer { model.disconnectGateway() }
+        let problem = Self.approvalProblem(.pairingScopeUpgradeRequired)
+        model.applyOperatorGatewayConnectionProblem(problem, route: nil)
+        let shown = model._test_applyNodeGatewayConnectionError(URLError(.cancelled))
+        #expect(shown == problem)
+        #expect(model.connection.node.pausedProblem == nil)
+        model.resumeAfterUserAction(only: .operator)
+        #expect(model.canAutoReconnect)
+    }
+
+    @Test func `approval upgrades retry but mismatched device credentials do not`() {
+        for kind in [GatewayConnectionProblem.Kind.pairingScopeUpgradeRequired, .pairingMetadataUpgradeRequired] {
+            let connection = GatewayConnection(operator: .paused(Self.approvalProblem(kind)))
+            #expect(connection.isPausedOnlyForPairing)
+        }
+        let mismatch = GatewayConnection(node: .paused(Self.approvalProblem(.deviceTokenScopeMismatch)))
+        #expect(!mismatch.isPausedOnlyForPairing)
+    }
+
+    private static func approvalProblem(_ kind: GatewayConnectionProblem.Kind) -> GatewayConnectionProblem {
+        GatewayConnectionProblem(
+            kind: kind,
+            owner: .gateway,
+            title: "Approval required",
+            message: "Review the request.",
+            retryable: false,
+            pauseReconnect: true)
     }
 
     @Test func `automatic pairing retry waits while a credential pause is live`() throws {
@@ -138,6 +247,7 @@ import Testing
     @MainActor
     static func withFixtureGateway(
         connectFailures: [Int: NativeGatewayWebSocketFixture.ConnectFailure] = [:],
+        configure: (NativeGatewayWebSocketFixture) -> Void = { _ in },
         _ body: (NativeGatewayWebSocketFixture, NodeAppModel) async throws -> Void) async throws
     {
         let registryIsolation = await GatewayRegistryTestIsolation()
@@ -149,6 +259,7 @@ import Testing
                 issuedDeviceTokens: [],
                 connectFailures: connectFailures)
             defer { server.stop() }
+            configure(server)
             let appModel = NodeAppModel(audioAdmissionInitiallyAllowed: false)
             appModel.setScenePhase(.active)
             appModel.applyGatewayConnectConfig(Self.config(url: server.url(), stableID: "pause-\(UUID().uuidString)"))

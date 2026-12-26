@@ -103,10 +103,7 @@ export class MessageInjectionPolicyMismatchError extends Error {
   override name = "MessageInjectionPolicyMismatchError";
 
   constructor(
-    readonly reason:
-      | "execution-settings-changed"
-      | "tool_authority_mismatch"
-      | "model-fallback-changed",
+    readonly reason: "execution-settings-changed" | "tool_authority_mismatch",
     message = "Current caller policy does not match the active execution",
   ) {
     super(message);
@@ -131,7 +128,6 @@ export type ReplyMessageInjectionRejectionReason =
   | "injection_unavailable"
   | "guarded_injection_unsupported"
   | "requester_origin_mismatch"
-  | "audio_input_unsupported"
   | "collaborative_steering_disabled"
   | ReplyBackendQueueMessageMismatch
   | "runtime_rejected";
@@ -140,10 +136,12 @@ export type ReplyBackendQueueMessageMismatch =
   | "transcript_commit_wait_unsupported"
   | "input_visibility_mismatch"
   | "tool_authority_mismatch"
+  | "audio_input_unsupported"
   | "image_input_unsupported"
   | "source_reply_delivery_mode_mismatch"
   | "reply_expectation_mismatch"
-  | "task_suggestion_delivery_mode_mismatch";
+  | "task_suggestion_delivery_mode_mismatch"
+  | "typed_input_mismatch";
 
 export type MessageInjectionRuntimeReason =
   | "transcript_commit_timeout"

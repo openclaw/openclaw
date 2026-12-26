@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import {
@@ -131,8 +131,7 @@ it("hydrates recovery authority locally before tunnel startup and keeps it throu
   const claw = await linkedClaw();
   const principal = (await claw.authority.resolvePeer(claw.w1))!;
   const before = structuredClone((await claw.authority.load())?.authority);
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   const service = createOpenClawIdService({
     getConfig: () => ({ enabled: true }),
     getStateDir: () => claw.stateDir,
@@ -141,23 +140,22 @@ it("hydrates recovery authority locally before tunnel startup and keeps it throu
     },
     log: { info: () => {}, warn: () => {} },
     createAuthority: async () => {
-      entered.resolve();
-      await release.promise;
+      await enteredGate.hold();
       return claw.authority;
     },
   });
   try {
     const pending = prepareOpenClawIdTunnelPrincipal(principal);
-    await entered.promise;
+    await enteredGate.entered;
     expect(isOpenClawIdTunnelPrincipalCurrent(principal)).toBe(false);
-    release.resolve();
+    enteredGate.release();
     await pending;
     await service.reconcileRuntimePolicy();
     expect(service.status()).toMatchObject({ state: "unconfigured" });
     expect(isOpenClawIdTunnelPrincipalCurrent(principal)).toBe(true);
     expect((await claw.authority.load())?.authority).toEqual(before);
   } finally {
-    release.resolve();
+    enteredGate.release();
     await service.stop();
   }
   await expect(prepareOpenClawIdTunnelPrincipal(principal)).rejects.toThrow();
@@ -168,11 +166,9 @@ it("makes concurrent source recovery join the same pending authority load", asyn
   const principal = (await claw.authority.resolvePeer(claw.w1))!;
   const owner = createOpenClawIdAuthority(claw.store);
   const load = owner.load;
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   vi.spyOn(owner, "load").mockImplementation(async () => {
-    entered.resolve();
-    await release.promise;
+    await enteredGate.hold();
     return await load();
   });
   const service = createOpenClawIdService({
@@ -185,7 +181,7 @@ it("makes concurrent source recovery join the same pending authority load", asyn
   const first = prepareOpenClawIdTunnelPrincipal(principal);
   const pending = [first];
   try {
-    await entered.promise;
+    await enteredGate.entered;
     const second = prepareOpenClawIdTunnelPrincipal(principal);
     pending.push(second);
     const joined = Promise.all(pending);
@@ -193,10 +189,10 @@ it("makes concurrent source recovery join the same pending authority load", asyn
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
-    release.resolve();
+    enteredGate.release();
     await joined;
   } finally {
-    release.resolve();
+    enteredGate.release();
     await Promise.allSettled(pending);
     await service.stop();
   }
@@ -209,23 +205,21 @@ it("keeps a stopped Gateway from observing or publishing after a late cold load"
   const owner = createOpenClawIdAuthority(claw.store);
   const observe = vi.spyOn(owner, "onPeopleChanged");
   const expiry = vi.spyOn(owner, "nextOwnerExpiry");
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   const service = createOpenClawIdService({
     getConfig: () => ({ enabled: true }),
     getStateDir: () => claw.stateDir,
     getGatewayServer: () => undefined,
     log: { info: () => {}, warn: () => {} },
     createAuthority: async () => {
-      entered.resolve();
-      await release.promise;
+      await enteredGate.hold();
       return owner;
     },
   });
   const late = [prepareOpenClawIdTunnelPrincipal(principal), service.loadTokenBindings()];
-  await entered.promise;
+  await enteredGate.entered;
   await service.stop();
-  release.resolve();
+  enteredGate.release();
   await Promise.allSettled(late);
   await service.reconcileRuntimePolicy();
   expect(observe).not.toHaveBeenCalled();

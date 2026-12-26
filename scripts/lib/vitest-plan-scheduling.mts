@@ -4,7 +4,11 @@ export const MAX_CI_VITEST_PLAN_CONCURRENCY = 2;
 
 export function resolveCiVitestPlanConcurrency(
   count: number,
-  resources: { logicalCpuCount: number; totalMemoryBytes: number },
+  resources: {
+    logicalCpuCount: number;
+    totalMemoryBytes: number;
+    memoryCapacityBytes?: number | null;
+  },
   requested = MAX_CI_VITEST_PLAN_CONCURRENCY,
 ) {
   return Math.min(

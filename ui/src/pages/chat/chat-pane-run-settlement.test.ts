@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
@@ -11,14 +11,12 @@ import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-suppor
 import { createTestTranscript, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
   requireElement,
-  resetTranscriptTestDom,
+  useTranscriptDom,
 } from "./components/chat-transcript.test-support.ts";
 import { hasAbortableSessionRun } from "./run-lifecycle.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 describe("mounted pane run settlement", () => {
   it("settles the answer without a duration line when a terminal descriptor outlives the status mask", async () => {

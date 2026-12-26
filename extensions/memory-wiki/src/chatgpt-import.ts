@@ -111,16 +111,34 @@ async function loadConversations(exportInputPath: string): Promise<{
   conversations: Record<string, unknown>[];
 }> {
   const exportPath = path.resolve(exportInputPath);
-  const conversationsPath = (await fs.stat(exportPath)).isDirectory()
-    ? path.join(exportPath, "conversations.json")
-    : exportPath;
-  const { buffer: raw } = await readRegularFile({ filePath: await fs.realpath(conversationsPath) });
+  const isDirectory = (await fs.stat(exportPath)).isDirectory();
+  const conversationsPath = isDirectory ? path.join(exportPath, "conversations.json") : exportPath;
+  let raw: Buffer;
+  try {
+    raw = (await readRegularFile({ filePath: await fs.realpath(conversationsPath) })).buffer;
+  } catch (cause) {
+    if (!isDirectory || asNullableRecord(cause)?.code !== "ENOENT") {
+      throw cause;
+    }
+    throw new Error(
+      `ChatGPT export directory is missing conversations.json: ${exportPath}. Unzip the export and pass --export the folder that contains conversations.json, then retry the import.`,
+      { cause },
+    );
+  }
   if (!isUtf8(raw)) {
     throw new Error(
       `ChatGPT conversations export must be valid UTF-8: ${conversationsPath}. Download a fresh ChatGPT export and retry the import.`,
     );
   }
-  const parsed = JSON.parse(raw.toString("utf8")) as unknown;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.toString("utf8").replace(/^\uFEFF/, ""));
+  } catch (cause) {
+    throw new Error(
+      `ChatGPT conversations export is not valid JSON: ${conversationsPath}. Download a fresh ChatGPT export and retry the import.`,
+      { cause },
+    );
+  }
   const conversations = Array.isArray(parsed)
     ? parsed
     : Object.values(asNullableRecord(parsed) ?? {}).find(Array.isArray);
@@ -570,11 +588,12 @@ export async function importChatGptConversations(params: {
     const operations = new Map<string, ChatGptImportOperation>();
     let runId: string | undefined;
     const nowIso = resolveMemoryWikiTimestamp(params.nowMs);
+    let createdCount = 0;
+    let updatedCount = 0;
     const importPlans: Array<{
       relativePath: string;
       existing: string;
       rendered: string;
-      operation: ChatGptImportOperation;
     }> = [];
 
     for (const record of records) {
@@ -592,17 +611,20 @@ export async function importChatGptConversations(params: {
       const operation: ChatGptImportOperation =
         existing === stabilized ? "skip" : existing ? "update" : "create";
       operations.set(record.pagePath, operation);
-      importPlans.push({
-        relativePath: record.pagePath,
-        existing,
-        rendered: stabilized,
-        operation,
-      });
+      if (operation === "skip") {
+        continue;
+      }
+      if (operation === "create") {
+        createdCount += 1;
+      } else {
+        updatedCount += 1;
+      }
+      if (!params.dryRun) {
+        importPlans.push({ relativePath: record.pagePath, existing, rendered: stabilized });
+      }
     }
 
-    const createdCount = importPlans.filter((plan) => plan.operation === "create").length;
-    const updatedCount = importPlans.filter((plan) => plan.operation === "update").length;
-    const skippedCount = importPlans.length - createdCount - updatedCount;
+    const skippedCount = records.length - createdCount - updatedCount;
     const changedCount = createdCount + updatedCount;
     let indexUpdatedFiles: string[] = [];
 
@@ -637,9 +659,6 @@ export async function importChatGptConversations(params: {
       };
 
       for (const plan of importPlans) {
-        if (plan.operation === "skip") {
-          continue;
-        }
         await writeTrackedImportPage({
           vaultRoot: params.config.vault.path,
           runDir: importRunDir,

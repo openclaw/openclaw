@@ -1,10 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { ensureMemoryIndexSchema } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it } from "vitest";
-import { inspectMemorySourceState, loadMemorySourceFileState } from "./manager-source-state.js";
+import {
+  inspectMemorySourceState,
+  loadMemorySourceFileState,
+  resolveMemorySourceFileEntries,
+} from "./manager-source-state.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const inspect = (workspaceDir: string, extraPaths: { path: string; pattern?: string }[]) =>
@@ -24,6 +29,39 @@ async function fixture(canonicalMemory = true) {
   await fs.writeFile(path.join(vaultDir, "vault-note.md"), "# Vault\n");
   return { workspaceDir, vaultDir };
 }
+
+it("stops dispatching file inspections after discovery is cancelled", async () => {
+  const controller = new AbortController();
+  const cancelled = new Error("Discovery cancelled");
+  const started = createDeferred();
+  const release = createDeferred();
+  const inspected: string[] = [];
+  const discovery = resolveMemorySourceFileEntries({
+    workspaceDir: tempDirs.make("openclaw-cancel-discovery-"),
+    settings: { extraPaths: [], multimodal: { enabled: false, modalities: [], maxFileBytes: 0 } },
+    concurrency: 1,
+    signal: controller.signal,
+    files: {
+      listFiles: async () => ["first.md", "second.md"],
+      inspectFile: async (file) => {
+        inspected.push(file);
+        started.resolve();
+        await release.promise;
+        return null;
+      },
+    },
+  });
+  try {
+    await Promise.race([started.promise, discovery]);
+    controller.abort(cancelled);
+    release.resolve();
+    await expect(discovery).rejects.toBe(cancelled);
+    expect(inspected).toEqual(["first.md"]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([discovery]);
+  }
+});
 
 const first = { path: "memory/one.md", hash: "hash-1", mtime: 100.25, size: 10 };
 const second = { path: "memory/two.md", hash: "hash-2", mtime: 200.5, size: 20 };

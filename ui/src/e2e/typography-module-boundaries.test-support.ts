@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { openSideFork } from "./chat-side-fork.test-support.ts";
 import {
   type createControlUiE2eSuite,
   holdModuleResponse,
@@ -18,7 +19,7 @@ export function defineTypographyModuleBoundaryTests(
     it.each(["MacIntel", "Linux x86_64"])(
       "keeps shortcut letters aligned on the system UI stack on %s",
       async (platform) => {
-        const { page } = await openThemedChat("phosphor", "dark");
+        const { page, gateway } = await openThemedChat("phosphor", "dark");
         await page.addInitScript((value) => {
           Object.defineProperty(navigator, "platform", { get: () => value });
         }, platform);
@@ -125,8 +126,9 @@ export function defineTypographyModuleBoundaryTests(
           });
         }
 
-        await page.keyboard.press(`${applePlatform ? "Meta" : "Control"}+Shift+S`);
-        await page.locator('[data-panel-slot="companion"]:not([hidden])').waitFor();
+        await openSideFork(page, gateway, {
+          open: () => page.keyboard.press(`${applePlatform ? "Meta" : "Control"}+Shift+S`),
+        });
 
         const genericFonts = await page.evaluate(() => {
           const fixture = document.createElement("div");

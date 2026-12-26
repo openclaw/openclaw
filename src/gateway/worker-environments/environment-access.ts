@@ -11,9 +11,10 @@ import { sameWorkerBuild } from "../../worker/worker-build-identity.js";
 import type { NodeWorkerProcessInput } from "../../worker/worker-process-observation.js";
 import type { DesktopObserveRequester } from "../desktop/observe-requester.js";
 import { StaleWorkerBuildError, type ExpectedWorkerBuild } from "./admission.js";
+import { usesGatewayWorkerBundle } from "./device-provider-identity.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import { workerInferenceMetadata } from "./inference-placement.js";
-import { getNodeBundleTunnelDeviceId } from "./node-carrier-binding.js";
+import { getNodeTunnelDeviceId } from "./node-carrier-binding.js";
 import type { WorkerNodeDesktopCarrier } from "./node-desktop-carrier.js";
 import type { NodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
@@ -55,7 +56,8 @@ const COMPUTER_CLEANUP_TIMEOUT_MS = 2 * 30_000;
 export type WorkerEnvironmentNodeTunnel = Pick<
   NodeWorkerTunnelManager,
   "status" | "start" | "stop" | "stopAll" | "beginClose" | "observeProcesses"
->;
+> &
+  Partial<Pick<NodeWorkerTunnelManager, "openSandboxProcess">>;
 
 export function createWorkerEnvironmentTransportLifecycle(options: {
   store: Pick<WorkerEnvironmentStore, "get">;
@@ -382,11 +384,13 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     if (!tunnels && !nodeTunnels) {
       throw serviceError("invalid_state", "Worker tunnel runtime is unavailable");
     }
-    let currentBundle: ExpectedWorkerBuild;
-    try {
-      currentBundle = await options.prepareCurrentBundle();
-    } catch {
-      throw serviceError("invalid_state", "Current worker build identity is unavailable");
+    let currentBundle: ExpectedWorkerBuild | undefined;
+    if (usesGatewayWorkerBundle(requireCurrentRecord(request.environmentId))) {
+      try {
+        currentBundle = await options.prepareCurrentBundle();
+      } catch {
+        throw serviceError("invalid_state", "Current worker build identity is unavailable");
+      }
     }
     const { startup, stopStartup } = await withLock(request.environmentId, async () => {
       const record = requireCurrentRecord(request.environmentId);
@@ -404,7 +408,8 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
           "Worker lease isolation is not reconciled; retry after provider inspection",
         );
       }
-      const currentBuild = sameWorkerBuild(record.bootstrapReceipt, currentBundle);
+      const currentBuild =
+        !currentBundle || sameWorkerBuild(record.bootstrapReceipt, currentBundle);
       if (record.ownerEpoch === request.ownerEpoch && record.lastError && !currentBuild) {
         throw new WorkerRuntimeRefreshPendingError(boundedError(record.lastError));
       }
@@ -420,7 +425,7 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
         throw new StaleWorkerBuildError();
       }
       request.authorize?.();
-      const nodeDeviceId = getNodeBundleTunnelDeviceId(record);
+      const nodeDeviceId = getNodeTunnelDeviceId(record);
       if (nodeDeviceId !== undefined) {
         const sessionId = record.attachedSessionIds[0];
         if (
@@ -441,11 +446,7 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
             ownerEpoch: record.ownerEpoch,
             deviceId: nodeDeviceId,
             sessionId,
-            expectedBuild: {
-              bundleHash: currentBundle.bundleHash,
-              openclawVersion: currentBundle.openclawVersion,
-              protocolFeatures: [...currentBundle.protocolFeatures],
-            },
+            expectedBuild: record.bootstrapReceipt,
             authorize: request.authorize,
           }),
           stopStartup: () => nodeTunnels.stop(record.environmentId, record.ownerEpoch),
@@ -461,7 +462,7 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       return {
         startup: tunnels.start({
           ...request,
-          bundleHash: currentBundle.bundleHash,
+          bundleHash: record.bootstrapReceipt.bundleHash,
           ssh: record.sshEndpoint,
           sharedHost: record.sharedHost,
           resolveIdentity: identityResolverFor(record, provider, record.leaseId),
@@ -681,8 +682,12 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     reconcileDesktopPolicy,
     resolveSshIdentity,
     startTunnel,
-    stopAllTunnels: () =>
-      joinWorkerTunnelStops([tunnels?.stopAll(), nodeTunnels?.stopAll(), nodeDesktop?.stopAll()]),
+    stopAllTunnels: (retryPendingAfter?: Promise<void>) =>
+      joinWorkerTunnelStops([
+        tunnels?.stopAll(),
+        nodeTunnels?.stopAll(retryPendingAfter),
+        nodeDesktop?.stopAll(),
+      ]),
     stopTunnel,
   };
 }
@@ -701,12 +706,17 @@ export function createWorkerEnvironmentProcessObservation(options: {
     signal?: AbortSignal,
   ) => {
     assertCurrent();
-    const expected = await racePromiseWithAbortSignal(prepareBuild(), signal);
+    const initial = options.store.get(input.environmentId);
+    const expected =
+      initial && !usesGatewayWorkerBundle(initial)
+        ? initial.bootstrapReceipt
+        : await racePromiseWithAbortSignal(prepareBuild(), signal);
     assertCurrent();
     const record = options.store.get(input.environmentId);
     const nodeTunnel = options.getNodeTunnel();
     if (
       options.isStopping() ||
+      !expected ||
       !record?.bootstrapReceipt ||
       !sameWorkerBuild(record.bootstrapReceipt, expected) ||
       !nodeTunnel?.observeProcesses

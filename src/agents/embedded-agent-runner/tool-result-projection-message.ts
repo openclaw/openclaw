@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ToolResultMessage } from "../../llm/types.js";
 import { freezeJsonSnapshot, isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 import type { AgentMessage } from "../runtime/index.js";
 import type { ToolResultPromptProjection } from "./cache-ttl-checkpoint.js";
@@ -11,26 +10,29 @@ import {
 
 function mergeProjectedToolResultMessage(
   message: AgentMessage,
-  projectedContent: ToolResultMessage["content"],
+  projection: ToolResultPromptProjection,
   sourceHash: string | undefined,
-  cacheTtl?: "soft" | "hard",
 ): AgentMessage {
   if (message.role !== "toolResult") {
     return message;
   }
   const currentContent = message.content;
-  if (!Array.isArray(currentContent) || !Array.isArray(projectedContent)) {
-    return { ...message, content: projectedContent };
+  if (
+    !Array.isArray(currentContent) ||
+    (projection.cacheTtl && !Array.isArray(projection.content))
+  ) {
+    const content = projection.cacheTtl
+      ? projection.content
+      : projection.texts.map((text) => ({ type: "text" as const, text }));
+    return { ...message, content };
   }
-  const projectedText = projectedContent.flatMap((block) =>
-    isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : [],
-  );
   if (sourceHash && hashToolResultText(message) !== sourceHash) {
     return message;
   }
-  if (cacheTtl) {
-    return { ...message, content: projectedContent };
+  if (projection.cacheTtl) {
+    return { ...message, content: projection.content };
   }
+  const projectedText = projection.texts;
   const sourceTextCount = getToolResultTextBlocks(message).length;
   if (
     projectedText.length > sourceTextCount ||
@@ -68,12 +70,11 @@ export function projectToolResultMessage(
   key: string | undefined,
   sourceHash: string | undefined,
 ): AgentMessage {
+  const payload = projected.cacheTtl ? projected.content : projected.texts;
   const immutable =
-    Array.isArray(projected.content) &&
-    isDeeplyFrozenPlainData(source) &&
-    isDeeplyFrozenPlainData(projected.content);
+    Array.isArray(payload) && isDeeplyFrozenPlainData(source) && isDeeplyFrozenPlainData(payload);
   let cache = immutable ? projectedToolResults.get(source) : undefined;
-  const cached = cache?.get(projected.content);
+  const cached = cache?.get(payload);
   if (
     cached &&
     cached.key === key &&
@@ -82,12 +83,7 @@ export function projectToolResultMessage(
   ) {
     return cached.message;
   }
-  let message = mergeProjectedToolResultMessage(
-    source,
-    projected.content,
-    sourceHash,
-    projected.cacheTtl,
-  );
+  let message = mergeProjectedToolResultMessage(source, projected, sourceHash);
   if (key && projected.cacheTtl && message !== source) {
     message = Object.assign({}, message, { [TOOL_RESULT_PROJECTION_KEY]: key });
   }
@@ -96,7 +92,7 @@ export function projectToolResultMessage(
       cache = new WeakMap();
       projectedToolResults.set(source, cache);
     }
-    cache.set(projected.content, {
+    cache.set(payload, {
       key,
       sourceHash,
       cacheTtl: projected.cacheTtl,

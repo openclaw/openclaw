@@ -126,7 +126,11 @@ const DEFAULT_COST = {
   cacheWrite: 0,
 };
 
-const ERGO_PROFILE_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
+const BEDROCK_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
+  ["anthropic.claude-opus-5-6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }],
+  ["us.anthropic.claude-opus-5-6", { input: 4.4, output: 22, cacheRead: 0.22, cacheWrite: 5.5 }],
+  ["anthropic.claude-sonnet-5-6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }],
+  ["us.anthropic.claude-sonnet-5-6", { input: 2.2, output: 11, cacheRead: 0.11, cacheWrite: 2.75 }],
   ["global.amazon.ergo-1.0", { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 }],
   ["us.amazon.ergo-1.0", { input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 }],
 ]);
@@ -206,7 +210,7 @@ export async function discoverBedrockModels(params: {
         : !summary && claude5
           ? ["text", "image"]
           : ["text"],
-      cost: DEFAULT_COST,
+      cost: BEDROCK_COSTS.get(id) ?? DEFAULT_COST,
       contextWindow: resolveKnownContextWindow(id) ?? defaultContextWindow,
       maxTokens: ergo ? 131_072 : claude5 ? 128_000 : defaultMaxTokens,
       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
@@ -329,7 +333,7 @@ export async function discoverBedrockModels(params: {
           ...baseModel,
           id: profile.inferenceProfileId,
           name: profile.inferenceProfileName?.trim() || profile.inferenceProfileId,
-          cost: ERGO_PROFILE_COSTS.get(profile.inferenceProfileId) ?? baseModel.cost,
+          cost: BEDROCK_COSTS.get(profile.inferenceProfileId) ?? baseModel.cost,
           ...(canonicalModelId === AMAZON_ERGO_ID || canonicalModelId.startsWith("claude-")
             ? { params: { canonicalModelId } }
             : {}),

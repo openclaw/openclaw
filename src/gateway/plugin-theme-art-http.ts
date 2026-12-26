@@ -40,6 +40,7 @@ export async function handlePluginThemeArtHttpRequest(
       trustedProxies: opts.trustedProxies,
       allowRealIpFallback: opts.allowRealIpFallback,
       rateLimiter: opts.rateLimiter,
+      allowTailscalePresentationRead: true,
     }))
   ) {
     return true;

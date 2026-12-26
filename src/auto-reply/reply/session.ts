@@ -30,6 +30,7 @@ import {
 import { commitReplySessionInitialization } from "../../config/sessions/session-accessor.js";
 import { buildNewSessionCreationFields } from "../../config/sessions/session-diff-baseline-capture.js";
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "../../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { selectSessionModelOverride } from "../../config/sessions/session-entry-selection.js";
 import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
@@ -134,10 +135,11 @@ import { prepareReplySessionParentFork } from "./session-parent-fork-prepare.js"
 import {
   clearCommittedSessionResetRuntimeState,
   prepareSessionResetCleanupGuard,
+  SessionResetCleanupConflictError,
   stopSessionResetWork,
 } from "./session-reset-cleanup.js";
 import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
-import { runReplySessionRolloverMutation } from "./session-rollover-mutation.js";
+import { runReplySessionRolloverMutation, type StopChildren } from "./session-rollover-mutation.js";
 import {
   resolveReplySessionFreshness,
   resolveReplySessionRolloverState,
@@ -185,14 +187,14 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           await measureDiagnosticsTimelineSpan("reply.session.initialize", () =>
             initSessionStateAttemptLocked(params, attemptContext, lifecycleMutationIdentity),
           ),
-        { identities: writerIdentity ? [writerIdentity] : undefined },
+        { identities: writerIdentity ? [writerIdentity] : undefined, signal: params.signal },
       ),
     );
   let rollover = await runLockedAttempt(undefined, storeWriterIdentity);
   while (rollover.kind !== "complete") {
     const candidate = rollover;
     let preparedOutcome: InitSessionStateAttemptOutcome | undefined;
-    let stopResetSubagents = async (applyParentStop: () => Promise<boolean>) => {
+    let stopResetSubagents: StopChildren = async (applyParentStop) => {
       await applyParentStop();
       return { stopped: 0, failed: 0 };
     };
@@ -206,7 +208,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
         assertOperatorAccessProgramAllowed(params.operatorAuthority, candidate.cyberAccessProgram);
         return preparedOutcome === undefined;
       },
-      stopChildren: async (applyParentStop) => await stopResetSubagents(applyParentStop),
+      stopChildren: async (...args) => await stopResetSubagents(...args),
       prepare: async () => {
         const currentEntry = await readSessionEntryReadOnlyInWorker({
           agentId: attemptContext.agentId,
@@ -221,7 +223,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           return;
         }
         if (candidate.resetTriggered) {
-          stopResetSubagents = async (applyParentStop) => {
+          stopResetSubagents = async (applyParentStop, onSaveWait) => {
             const current = await runLockedAttempt();
             if (
               current.kind === "complete" ||
@@ -242,6 +244,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
                 cfg: params.cfg,
                 sessionKey: candidate.sessionKey,
                 agentId: attemptContext.agentId,
+                storePath: attemptContext.storePath,
                 assertCurrent: cleanup.assertCurrent,
                 beforeKill: async () => {
                   assertOperatorAccessProgramAllowed(
@@ -250,6 +253,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
                   );
                   return await applyParentStop();
                 },
+                onSaveWait,
               });
             } finally {
               cleanup.release();
@@ -257,7 +261,48 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           };
         }
       },
-      run: async () => preparedOutcome ?? runLockedAttempt(candidate),
+      run: async () => {
+        if (preparedOutcome) {
+          return preparedOutcome;
+        }
+        const current = await runLockedAttempt();
+        if (current.kind === "complete") {
+          return current;
+        }
+        let cleanup: Awaited<ReturnType<typeof prepareSessionResetCleanupGuard>> | undefined;
+        try {
+          cleanup = await prepareSessionResetCleanupGuard({
+            agentId: attemptContext.agentId,
+            sessionKey: current.sessionKey,
+            storePath: attemptContext.storePath,
+            expectedSession: candidate,
+            assertCurrent: () => params.signal?.throwIfAborted(),
+          });
+          cleanup.assertCurrent();
+        } catch (error) {
+          cleanup?.release();
+          if (!(error instanceof SessionResetCleanupConflictError)) {
+            throw error;
+          }
+          cleanup = undefined;
+        }
+        if (!cleanup) {
+          return current;
+        }
+        try {
+          await resetRegisteredAgentHarnessSessions({
+            agentId: attemptContext.agentId,
+            sessionId: current.sessionId,
+            sessionKey: current.sessionKey,
+            sessionFile: current.sessionKey,
+            reason: current.endReason,
+          });
+          cleanup.assertCurrent();
+          return await runLockedAttempt(current);
+        } finally {
+          cleanup.release();
+        }
+      },
     });
   }
   return rollover.result;
@@ -491,6 +536,7 @@ async function initSessionStateAttemptLocked(
       sessionKey,
       lifecycleRevision: previousSessionEntry.lifecycleRevision,
       resetTriggered,
+      endReason: previousSessionEndReason ?? "unknown",
       cyberAccessProgram: previousSessionEntry.cyberAccessProgram,
     };
   }
@@ -532,9 +578,12 @@ async function initSessionStateAttemptLocked(
     : baseEntry?.usageFamilySessionIds;
   const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
-  let deliveryContext = deliveryContextFromSession(baseEntry);
-  const baseDeliveryOrigin = sessionDeliveryOrigin(baseEntry);
-  if (!isSystemEvent) {
+  const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
+  const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
+  const deliverySource = pinnedMainDmRoute ? (baseEntry ?? entry) : baseEntry;
+  let deliveryContext = deliveryContextFromSession(deliverySource);
+  const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
+  if (!keepDeliveryRoute) {
     const { channel, to } = resolveSessionDeliveryRoute({
       originatingChannelRaw,
       originatingToRaw: ctx.OriginatingTo,
@@ -564,7 +613,7 @@ async function initSessionStateAttemptLocked(
     isSystemEvent && !isThread
       ? withoutThreadDelivery(baseEntry)
       : normalizeSessionDeliveryState({
-          route: isSystemEvent ? sessionDeliveryRoute(baseEntry) : undefined,
+          route: keepDeliveryRoute ? sessionDeliveryRoute(deliverySource) : undefined,
           context: deliveryContext,
           origin: baseDeliveryOrigin,
         });
@@ -617,6 +666,7 @@ async function initSessionStateAttemptLocked(
     existing: sessionEntry,
     groupResolution,
     skipSystemEventOrigin: isSystemEvent,
+    keepDeliveryRoute: pinnedMainDmRoute,
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
@@ -644,11 +694,7 @@ async function initSessionStateAttemptLocked(
     sessionEntry.totalTokens = 0;
     sessionEntry.totalTokensFresh = true;
     sessionEntry.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
-    sessionEntry.inputTokens = undefined;
-    sessionEntry.outputTokens = undefined;
-    sessionEntry.estimatedCostUsd = undefined;
-    sessionEntry.cacheRead = undefined;
-    sessionEntry.cacheWrite = undefined;
+    Object.assign(sessionEntry, SESSION_RUN_USAGE_CLEAR_PATCH);
     sessionEntry.contextTokens = undefined;
     sessionEntry.contextTokensSource = undefined;
     sessionEntry.contextBudgetStatus = undefined;
@@ -672,6 +718,11 @@ async function initSessionStateAttemptLocked(
     sessionCtxForState.ConversationRouteContextObserved === true
       ? (conversationRouteContextFromMsgContext(sessionCtxForState) ?? null)
       : undefined;
+  let bindSessionCreation = params.bindSessionCreation;
+  if (entry && bindSessionCreation && params.adoptConcurrentSessionCreation) {
+    await params.adoptConcurrentSessionCreation();
+    bindSessionCreation = undefined;
+  }
   const committed = await measureDiagnosticsTimelineSpan("reply.session.commit", () => {
     if (
       entry &&
@@ -679,7 +730,7 @@ async function initSessionStateAttemptLocked(
       !previousSessionEntry &&
       !prepareParentFork &&
       !retiredLegacyMainDelivery &&
-      !params.bindSessionCreation &&
+      !bindSessionCreation &&
       routeContext === undefined &&
       !conversationIdentityFromSessionEntry(sessionEntry) &&
       // SAFETY: sessionEntry is assembled solely from SessionEntry fields.
@@ -700,7 +751,7 @@ async function initSessionStateAttemptLocked(
       return { ok: true as const, sessionEntry: entry, sessionStoreView };
     }
     return commitReplySessionInitialization({
-      bindCreation: params.bindSessionCreation,
+      bindCreation: bindSessionCreation,
       onCreated: params.onSessionCreated,
       ...sessionTarget,
       commitGuard: () => {
@@ -725,6 +776,7 @@ async function initSessionStateAttemptLocked(
             return await prepareReplySessionParentFork({
               ...sessionTarget,
               alreadyForked,
+              config: cfg,
               parentSessionKey,
               readEntry,
               sessionEntry: entryToCommit,
@@ -740,13 +792,6 @@ async function initSessionStateAttemptLocked(
         if (!previousSessionEntry || !currentEntry) {
           return;
         }
-        await resetRegisteredAgentHarnessSessions({
-          agentId,
-          sessionId: currentEntry.sessionId,
-          sessionKey,
-          sessionFile: sessionKey,
-          reason: previousSessionEndReason ?? "unknown",
-        });
         const memoryEvent = resetTriggered ? "command" : "session";
         const memoryAction = resetTriggered ? (previousSessionEndReason ?? "new") : "auto-reset";
         if (hasInternalHookListeners(memoryEvent, memoryAction)) {

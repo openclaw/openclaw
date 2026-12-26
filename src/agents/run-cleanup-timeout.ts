@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { raceWithTimeout } from "@openclaw/retry";
+import { beginCleanupStep, finishCleanupStep } from "../infra/agent-cleanup-metrics.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -19,6 +20,11 @@ export function recordAgentCleanupFailure(): void {
   if (receipt) {
     receipt.uncertain = true;
   }
+}
+
+export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
+  const receipt = oneShotCleanup.getStore();
+  return (operation) => (receipt ? oneShotCleanup.run(receipt, operation) : operation());
 }
 
 export function createAgentCleanupScope() {
@@ -111,6 +117,10 @@ export async function runAgentCleanupStep(params: AgentCleanupStepParams): Promi
 
 type AgentCleanupStepOutcome = "done" | "timeout" | { error: unknown };
 
+function trackCleanupPromise(promise: Promise<AgentCleanupStepOutcome>): void {
+  void trackAsyncWork(() => promise).catch(() => {});
+}
+
 async function settleAgentCleanupStep(
   params: AgentCleanupStepParams,
 ): Promise<AgentCleanupStepOutcome> {
@@ -124,24 +134,32 @@ async function settleAgentCleanupStep(
       parseStrictPositiveInteger(env[AGENT_CLEANUP_STEP_TIMEOUT_ENV]) ??
       AGENT_CLEANUP_STEP_TIMEOUT_MS;
   }
+  const ticket = beginCleanupStep(params.step);
   let timedOut = false;
   const cleanupPromise = Promise.resolve().then(params.cleanup);
   const observedCleanupPromise = cleanupPromise
-    .then(() => "done" as const)
+    .then(() => {
+      finishCleanupStep(ticket, timedOut ? "success" : undefined);
+      return "done" as const;
+    })
     .catch((error: unknown) => {
       recordAgentCleanupFailure();
+      finishCleanupStep(ticket, timedOut ? "rejection" : undefined);
       const phase = timedOut ? "rejected after timeout" : "failed";
       params.log.warn(
         `agent cleanup ${phase}: runId=${params.runId} sessionId=${params.sessionId} step=${params.step} error=${formatErrorMessage(error)}`,
       );
       return { error };
     });
-  void trackAsyncWork(() => observedCleanupPromise).catch(() => {});
+  trackCleanupPromise(observedCleanupPromise);
   const result = await raceWithTimeout(
     observedCleanupPromise,
     timeoutMs,
     () => {
       timedOut = true;
+      if (ticket) {
+        ticket.counts.timeouts++;
+      }
       return "timeout" as const;
     },
     { ref: false },

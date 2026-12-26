@@ -37,6 +37,7 @@ import {
   createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
 } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import * as agentTools from "../agent-tools.async.js";
 import { findSkillUsageMatch } from "../agent-tools.before-tool-call.diagnostics.js";
 import {
@@ -52,6 +53,7 @@ import {
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import type { AnyAgentTool } from "../tools/common.js";
+import { resolveHostedSessionsSendOptions } from "../tools/conversation-tools.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -65,6 +67,7 @@ import {
   testTool,
   workspaceDefaults,
 } from "./host-capability.shard.test-support.js";
+import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 import { retainBeforeToolCallForNativeHookRelay } from "./host-private-capabilities.js";
 
 vi.mock("../agent-tools.before-tool-call.js", async (importOriginal) => ({
@@ -86,6 +89,76 @@ afterEach(() => {
 });
 
 describe("agent harness host capability", () => {
+  it("captures a participant's read-only ceiling before the harness starts", async () => {
+    const host = await createAdmittedHostCapabilityTestFixture(
+      {
+        runId: "participant-review",
+        sessionId: "session-1",
+        sessionKey: "agent:main:session-1",
+        permissionMode: "full",
+      },
+      {
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: "participant",
+          scopes: ["operator.write"],
+          participationCeiling: {
+            kind: "send",
+            profileId: "participant",
+            sessionKey: "agent:main:session-1",
+            permission: "read-only",
+            tools: ["read"],
+            source: {
+              agentId: "main",
+              sessionId: "session-1",
+              lifecycleRevision: "original-lifecycle",
+              creatorProfileId: "author",
+              root: "/synthetic/participant-root",
+            },
+          },
+        }),
+      },
+    );
+    try {
+      expect(host.hostCapabilities.readOnly).toBe(true);
+    } finally {
+      host.closeHost();
+      host.closeAdmission();
+    }
+  });
+
+  it.each([
+    ["explicit selection", "session-1", "full", "session-1"],
+    ["default or legacy full access", undefined, "full", undefined],
+    ["previous session", "retired", "full", undefined],
+    ["narrower runtime", "session-1", "guarded", undefined],
+  ] as const)(
+    "binds only the current turn's consent to session sends: %s",
+    async (_label, fullAccessConsentSessionId, mode, expected) => {
+      const { attempt } = await admittedAttempt("send", { permissionMode: "full" });
+      const host = createAgentHarnessHostCapabilities({
+        attempt: { ...attempt, fullAccessConsentSessionId },
+        pluginId: "codex",
+      });
+      using construct = vi
+        .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+        .mockResolvedValue([]);
+      try {
+        const policy = { mode, root: "/workspace" };
+        await host.capabilities.createToolSurfaceAsync!({
+          sessionId: "session-1",
+          sessionPermissionPolicy: policy,
+        });
+        const options = expectDefined(construct.mock.calls[0]?.[0], "host tool options");
+        const send = resolveHostedSessionsSendOptions({ ...options }, "main", undefined);
+        expect(send.sessionPermissionPolicy?.mode).toBe(mode);
+        expect(send.sessionPermissionPolicy?.fullAccessConsentSessionId).toBe(expected);
+        expect(options.sessionPermissionPolicy).toStrictEqual({ mode, root: "/workspace" });
+      } finally {
+        host.close();
+      }
+    },
+  );
+
   it.each([
     ["direct input", true, false, undefined, "external_user"],
     ["explicit system input", true, false, "internal_system", "internal_system"],

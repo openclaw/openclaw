@@ -155,10 +155,48 @@ export function resolveOpenAIThinkingApi(api: unknown): string | undefined {
   return OPENAI_THINKING_APIS.has(sourceApi) ? sourceApi : undefined;
 }
 
+export const THINKING_PROFILE_COMPAT_FIELDS = [
+  "defaultThinkingLevel",
+  "thinkingLevels",
+  "adaptiveThinking",
+  "thinkingRequired",
+  "thinkingLevelLabels",
+] as const satisfies readonly (keyof ModelCatalogCompatConfig)[];
+
 export function ownsThinkingProfile(
   compat: { defaultThinkingLevel?: string; thinkingLevels?: readonly string[] } | null | undefined,
 ): boolean {
   return compat?.defaultThinkingLevel !== undefined || (compat?.thinkingLevels?.length ?? 0) > 0;
+}
+
+export function listDeclaredModelThinkingLevels(model: {
+  api?: string | null;
+  compat?: unknown;
+  thinkingLevelMap?: Partial<Record<string, string | null>> | null;
+}): ModelCatalogThinkingLevel[] {
+  const compat = asOptionalRecord(model.compat);
+  const format = compat?.thinkingFormat;
+  const efforts = compat?.supportedReasoningEfforts;
+  if (
+    format === "qwen" ||
+    format === "zai" ||
+    compat?.supportsReasoningEffort === false ||
+    (Array.isArray(efforts) ? efforts.length === 0 : format === "qwen-chat-template")
+  ) {
+    return [];
+  }
+  const declared = new Set<string>(listMappedModelThinkingLevels(model));
+  for (const [level, value] of Object.entries(model.thinkingLevelMap ?? {})) {
+    if (value != null) {
+      declared.add(level);
+    }
+  }
+  for (const effort of Array.isArray(efforts) ? efforts : []) {
+    if (typeof effort === "string") {
+      declared.add(effort.trim() === "none" ? "off" : effort.trim());
+    }
+  }
+  return MODEL_CATALOG_THINKING_LEVELS.filter((level) => declared.has(level));
 }
 
 export function listMappedModelThinkingLevels(model: {
@@ -179,9 +217,19 @@ export function listMappedModelThinkingLevels(model: {
     return [];
   }
   const mapping = asOptionalRecord(compat?.reasoningEffortMap);
+  const accepted = Array.isArray(efforts)
+    ? efforts.flatMap((effort) => (typeof effort === "string" ? [effort.trim()] : []))
+    : undefined;
+  const canonical = new Map<string, string>();
+  for (const [level, effort] of Object.entries(mapping ?? {})) {
+    const key = level.trim().toLowerCase();
+    if (typeof effort === "string" && (level === key || !canonical.has(key))) {
+      canonical.set(key, effort.trim());
+    }
+  }
   const mapped = new Set(
-    Object.entries(mapping ?? {}).flatMap(([level, effort]) =>
-      typeof effort === "string" && effort.trim() ? [level.trim().toLowerCase()] : [],
+    [...canonical].flatMap(([level, effort]) =>
+      effort && (effort !== "none" || !accepted || accepted.includes(effort)) ? [level] : [],
     ),
   );
   return MODEL_CATALOG_THINKING_LEVELS.filter((level) => mapped.has(level));

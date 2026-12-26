@@ -4,7 +4,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { ChatItem } from "../../lib/chat/chat-types.ts";
+import type { ChatItem, ChatStreamSegment } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import type { ChatProjection, TurnInsertionBounds } from "./chat-thread-items.ts";
 import { chatItemStartsUserTurn, isInterSessionMessage } from "./chat-turn-boundary.ts";
@@ -198,6 +198,51 @@ export function resolveRunInsertionBounds(
     }
   }
   return currentTurnBounds?.afterKey ? { beforeKey: currentTurnBounds.afterKey } : null;
+}
+
+export function activeReplyBounds(
+  items: ChatItem[],
+  bounds: TurnInsertionBounds | undefined,
+  runId: string | null | undefined,
+  segments: readonly ChatStreamSegment[],
+  tools: readonly { runId?: string; callId?: string }[],
+) {
+  if (!runId || !bounds?.beforeKey) {
+    return bounds;
+  }
+  const calls = new Set<string>();
+  for (const tool of tools) {
+    if (tool.runId === runId && tool.callId) {
+      calls.add(tool.callId);
+    }
+  }
+  for (const part of segments) {
+    if (part.persisted && part.runId === runId && part.toolCallId) {
+      calls.add(part.toolCallId);
+    }
+  }
+  if (!calls.size) {
+    return bounds;
+  }
+  let beforeKey: string | undefined;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (!item || item.key === bounds.beforeKey) {
+      break;
+    }
+    if (chatItemStartsUserTurn(item)) {
+      beforeKey = item.key;
+    } else if (
+      item.kind === "message" &&
+      readSessionMessageIdentity(item.message)?.isImported &&
+      extractToolMessageRefs(item.message).some(
+        (ref) => calls.has(ref.id) && (!ref.runId || ref.runId === runId),
+      )
+    ) {
+      return { afterKey: item.key, beforeKey };
+    }
+  }
+  return bounds;
 }
 
 export function applyPersistedToolInvocationBounds(

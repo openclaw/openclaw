@@ -9,6 +9,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.ts"
 import type { ControlUiReadiness } from "../app/control-ui-readiness.ts";
 import { captureSidebarUiProof } from "../e2e/sidebar-customization.test-support.ts";
 import { createControlUiE2eArtifactDir } from "./control-ui-e2e-artifacts.ts";
+import { createMockGatewayControls } from "./control-ui-e2e-controls.ts";
 import {
   installControlUiE2ePageDiagnosticRing,
   recordControlUiE2eFailureFacts,
@@ -17,11 +18,13 @@ import {
 import { installControlUiE2eRendererStallProbe } from "./control-ui-e2e-renderer-stall.ts";
 import {
   captureControlUiE2eFailureDiagnostics,
+  createControlUiMockGatewayInitScript,
   installControlUiRpcDiagnostics,
   resolvePlaywrightChromiumExecutablePath,
   systemChromiumExecutableCandidates,
   waitForControlUiRoute,
 } from "./control-ui-e2e.ts";
+import { mockGatewayTest } from "./mock-gateway-page.test-support.ts";
 
 const readJson = (root: string, name: string) =>
   JSON.parse(readFileSync(path.join(root, `failure.${name}.json`), "utf8"));
@@ -58,6 +61,61 @@ describe("shared proof capture", () => {
     vi.restoreAllMocks();
     document.body.replaceChildren();
   });
+
+  mockGatewayTest.for([
+    { after: undefined, selected: "request-2", reset: false },
+    { after: 0, selected: "request-0", reset: false },
+    { after: 1, selected: "request-1", reset: false },
+    { after: 1, selected: "request-1", reset: true },
+  ])(
+    "transfers only the selected mock request after $after (context reset: $reset)",
+    async ({ after, selected, reset }, { gatewayPage }) => {
+      const method = "fixture.request";
+      const match = { target: "selected" };
+      vi.useFakeTimers();
+      gatewayPage.execute(createControlUiMockGatewayInitScript({}));
+      vi.stubGlobal("window", gatewayPage.window);
+      const { send } = gatewayPage.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      send("other-method", "health", match);
+      send("other-target", method, { target: "other" });
+      send("extra-before", method, { ...match, extra: true });
+      const pending = ["request-0", "request-1", "request-2"];
+      for (const id of pending.splice(0, after ?? 0)) {
+        send(id, method, match);
+      }
+      let transferred = 0;
+      let contextReset = reset;
+      const page = pageFixture({
+        waitForFunction: async (fn: (args: unknown) => unknown, args: unknown) => {
+          if (pending.length) {
+            expect(fn(args), "wait resolved before the next exact match").toBe(false);
+            for (const id of pending.splice(0)) {
+              send(id, method, match);
+            }
+            send("extra-after", method, { ...match, extra: true });
+          }
+          expect(fn(args), "wait missed an exact match").toBe(true);
+        },
+        evaluate: async (fn: (args: unknown) => unknown, args: unknown) => {
+          if (contextReset) {
+            contextReset = false;
+            throw new Error("Execution context was destroyed");
+          }
+          const value = fn(args);
+          transferred += Array.isArray(value) ? value.length : value ? 1 : 0;
+          return structuredClone(value);
+        },
+      });
+      const controls = createMockGatewayControls(page, "fixture", [], {});
+      expect(await controls.waitForRequest(method, { after, match, exactParams: true })).toEqual({
+        id: selected,
+        method,
+        params: match,
+      });
+      expect(transferred).toBe(1);
+    },
+  );
 
   it.each(["resolve", "reject", "throw", "late resolve", "late reject"] as const)(
     "preserves the original failure and bounded facts when a scenario read will %s",
@@ -123,7 +181,12 @@ describe("shared proof capture", () => {
       const screenshot = vi.fn(() =>
         stage === "screenshot" ? pending.promise : Promise.resolve(Buffer.from("proof")),
       );
+      const original = new Error("original request failure");
+      original.name = "TimeoutError";
       const page = pageFixture({
+        waitForFunction: async () => {
+          throw original;
+        },
         evaluate: () =>
           stage === "evaluation"
             ? pending.promise
@@ -132,17 +195,10 @@ describe("shared proof capture", () => {
               }),
         screenshot,
       });
-      const original = new Error("original request failure");
-      original.name = "TimeoutError";
       recordControlUiE2eFailureFacts(page, { avatarPresent: false, avatarRequests: 1 });
+      const controls = createMockGatewayControls(page, "fixture", [], {});
       let observed: unknown;
-      const failedAction = (async () => {
-        await captureControlUiE2eFailureDiagnostics(page, {
-          error: original,
-          label: "chat.send",
-        });
-        throw original;
-      })().catch((error: unknown) => {
+      const failedAction = controls.waitForRequest("chat.send").catch((error: unknown) => {
         observed = error;
       });
       try {

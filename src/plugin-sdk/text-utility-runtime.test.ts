@@ -1,14 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import {
   escapeHtml,
   formatInternationalPhoneNumber,
   runChannelProbe,
 } from "./text-utility-runtime.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 describe("escapeHtml", () => {
   it("escapes five HTML-sensitive characters and existing entity markers", () => {

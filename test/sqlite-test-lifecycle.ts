@@ -2,9 +2,14 @@ import path from "node:path";
 import { normalizeModuleId, type EvaluatedModuleNode } from "vite/module-runner";
 import { vi } from "vitest";
 import { nativeSdkTestGraph } from "./native-sdk-test-graph.ts";
+import {
+  describeSqliteTestCloses,
+  sqliteTestAgentResources,
+} from "./sqlite-test-close-diagnostic.ts";
 
 const source = (name: string) => normalizeModuleId(path.resolve(import.meta.dirname, "..", name));
 const agentSource = source("src/state/openclaw-agent-db-lifecycle.ts");
+const authReaderSource = source("src/agents/auth-profiles/sqlite-read-pool.ts");
 const agentKey = Symbol.for("openclaw.agentDatabaseLifecycle");
 const brokerKey = Symbol.for("openclaw.sqliteWorkerBroker");
 const stateKey = Symbol.for("openclaw.stateDatabaseLifecycle");
@@ -98,6 +103,10 @@ export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbo
 type AgentLifecycleModule = Pick<
   typeof import("../src/state/openclaw-agent-db-lifecycle.js"),
   "agentDatabaseLifecycle" | "closeOpenClawAgentDatabasesAsync"
+>;
+type AuthReaderModule = Pick<
+  typeof import("../src/agents/auth-profiles/sqlite-read-pool.js"),
+  "closeAuthProfileReadPool"
 >;
 type DiskBudgetOwner = {
   pool: Pick<import("../src/infra/worker-task-pool.js").WorkerTaskPool<string, unknown>, "close">;
@@ -212,9 +221,7 @@ export async function drainSqliteTestAgentOwner(
   rememberSqliteTestAgentOwner(modules, executions);
   const globalStore = globalThis as Record<PropertyKey, unknown>;
   const owner = globalStore[agentKey] as AgentLifecycleModule["agentDatabaseLifecycle"] | undefined;
-  const resources = globalStore[Symbol.for("openclaw.agentDatabaseAsyncResources")] as
-    | { active: Set<unknown>; closing: Map<unknown, unknown>; selections: Map<unknown, unknown> }
-    | undefined;
+  const resources = sqliteTestAgentResources();
   const custody = () => ({
     databases: owner?.databases.size ?? 0,
     leases: owner?.leases.size ?? 0,
@@ -243,15 +250,20 @@ export async function drainSqliteTestAgentOwner(
   }
 }
 
-export async function settleSqliteTestAgentCloses(): Promise<void> {
-  const resources = (globalThis as Record<PropertyKey, unknown>)[
-    Symbol.for("openclaw.agentDatabaseAsyncResources")
-  ] as
-    | {
-        closing: Map<unknown, Promise<void> | undefined>;
-        selections: Map<unknown, Promise<unknown> | undefined>;
-      }
-    | undefined;
+export function closeSqliteTestAuthReaders(modules: Iterable<EvaluatedModuleNode>): void {
+  for (const node of modules) {
+    if (node.file !== authReaderSource || node.id.startsWith("mock:")) {
+      continue;
+    }
+    const exports = node.exports as Partial<AuthReaderModule> | undefined;
+    exports?.closeAuthProfileReadPool?.();
+  }
+}
+
+export async function settleSqliteTestAgentCloses(
+  reportWait?: "before-test" | "before-attempt" | "after-file",
+): Promise<void> {
+  const resources = sqliteTestAgentResources();
   if (!resources) {
     return;
   }
@@ -263,6 +275,11 @@ export async function settleSqliteTestAgentCloses(): Promise<void> {
     );
     if (pending.length === 0) {
       return;
+    }
+    if (reportWait && joined.size === 0) {
+      console.warn(
+        `[sqlite-test-lifecycle] entered=${reportWait}-close-join ${describeSqliteTestCloses()}`,
+      );
     }
     for (const operation of pending) {
       joined.add(operation);

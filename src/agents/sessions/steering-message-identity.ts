@@ -1,4 +1,4 @@
-import type { AgentMessage } from "../runtime/index.js";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 
 const STEERING_MESSAGE_IDENTITY = Symbol.for("openclaw.steeringMessageIdentity");
 const steeringMessagePersistenceFailureListeners = new Map<string, Set<(error: unknown) => void>>();

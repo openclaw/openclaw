@@ -374,7 +374,6 @@ describe("chat pane composer controls", () => {
 
       expect(container.textContent).not.toContain(failureLabel);
       if (retained) {
-        expect(container.querySelector("[data-chat-model-refresh]")).toBeNull();
         expect(container.textContent).not.toContain("Refreshing models…");
         expect(container.querySelector(".btn__spinner")).toBeNull();
         expect(

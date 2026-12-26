@@ -12,6 +12,7 @@ import { SqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-e
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { SQLITE_STAGING_TOKEN_FILES } from "../infra/sqlite-staging-token.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
+import { readAgentDatabaseCorruption } from "./agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import {
   compatible,
@@ -81,55 +82,65 @@ function createState() {
   return fixture;
 }
 
-it("keeps restart discovery off the caller thread and observes changed retained-deletion facts", async () => {
-  const { statePath, ready, agent: openAgent } = createState();
-  const agent = openAgent("retained");
-  closeDatabases();
-  {
-    using database = openRawDatabase(agent.path);
-    stampAgentSchemaForTest(database, agent.agentId, supportedVersions.agent + 1);
-  }
-  {
-    using database = openRawDatabase(statePath);
-    database
-      .prepare(`INSERT INTO agent_deletion_journal
+it.each(["live", "snapshot"])(
+  "keeps %s restart discovery off the caller thread and observes changed retained-deletion facts",
+  async (mode) => {
+    const { statePath, ready, agent: openAgent } = createState();
+    const agent = openAgent("retained");
+    closeDatabases();
+    {
+      using database = openRawDatabase(agent.path);
+      stampAgentSchemaForTest(database, agent.agentId, supportedVersions.agent + 1);
+    }
+    {
+      using database = openRawDatabase(statePath);
+      database
+        .prepare(`INSERT INTO agent_deletion_journal
         (agent_id, agent_dir, workspace_dir, sessions_dir, database_paths_json,
           created_at, cleanup_completed, delete_files)
         VALUES ('retained', ?, '', '', ?, 1, 1, 0)`)
-      .run(path.dirname(agent.path), JSON.stringify([agent.path]));
-  }
-  revokeSqliteDatabaseAdmissionsForPath(statePath);
-  for (const retained of [true, false]) {
-    if (!retained) {
-      execSql(statePath, "DELETE FROM agent_deletion_journal WHERE agent_id = 'retained';");
-      revokeSqliteDatabaseAdmissionsForPath(statePath);
+        .run(path.dirname(agent.path), JSON.stringify([agent.path]));
     }
-    const callerSql: string[] = [];
-    const observer = observeHostDataSql((sql, database) => {
-      if (database && path.basename(database.location() ?? "") !== SQLITE_STAGING_TOKEN_FILES[0]) {
-        callerSql.push(sql);
+    revokeSqliteDatabaseAdmissionsForPath(statePath);
+    for (const retained of [true, false]) {
+      if (!retained) {
+        execSql(statePath, "DELETE FROM agent_deletion_journal WHERE agent_id = 'retained';");
+        revokeSqliteDatabaseAdmissionsForPath(statePath);
       }
-    });
-    try {
-      const readiness = ready(undefined, "gateway-restart");
-      if (retained) {
-        await expect(readiness).resolves.toBeUndefined();
-      } else {
-        await expect(readiness).rejects.toMatchObject({
-          incompatibleDatabases: [
-            {
-              ...versionRow("agent", agent.path, supportedVersions.agent + 1),
-              agentId: "retained",
-            },
-          ],
-        });
+      const callerSql: string[] = [];
+      const observer = observeHostDataSql((sql, database) => {
+        if (
+          database &&
+          path.basename(database.location() ?? "") !== SQLITE_STAGING_TOKEN_FILES[0]
+        ) {
+          callerSql.push(sql);
+        }
+      });
+      try {
+        const read = () => ready(undefined, "gateway-restart");
+        const readiness =
+          mode === "snapshot"
+            ? withArtifactPreservingStateReads(read, { agentDatabases: true })
+            : read();
+        if (retained) {
+          await expect(readiness).resolves.toBeUndefined();
+        } else {
+          await expect(readiness).rejects.toMatchObject({
+            incompatibleDatabases: [
+              {
+                ...versionRow("agent", agent.path, supportedVersions.agent + 1),
+                agentId: "retained",
+              },
+            ],
+          });
+        }
+        expect(callerSql).toEqual([]);
+      } finally {
+        observer.restore();
       }
-      expect(callerSql).toEqual([]);
-    } finally {
-      observer.restore();
     }
-  }
-});
+  },
+);
 
 function createReleasedStateDatabase() {
   const fixture = databaseFixture(tempDirs.make("openclaw-startup-database-admission-"));
@@ -353,6 +364,25 @@ it("checks every registered owner before permitting Gateway restart", async () =
     /Gateway refused restart.*belongs to agent main; requested agent ops/s,
   );
 });
+
+it("skips a corrupt agent store only for callers that opt in, never for reset or setup", async () => {
+  const fixture = createState();
+  const agentPath = fixture.agent("beta").path;
+  closeDatabases();
+  revokeSqliteDatabaseAdmissionsForPath(agentPath);
+  fs.writeFileSync(agentPath, "not a sqlite database".repeat(256));
+  const resetShape = { preserveSourceArtifacts: true, configuredAgentDatabaseCandidatePaths: [] };
+
+  const strict = await fixture.inspect(resetShape, "runtime");
+  expect(strict.agentRefusals ?? []).toEqual([]);
+  expect(strict.indeterminate).toEqual([failureRow("agent", agentPath, expect.anything())]);
+  expect(readAgentDatabaseCorruption(agentPath)).toBeUndefined();
+
+  const gateway = await fixture.inspect({ ...resetShape, skipCorruptAgentStores: true }, "runtime");
+  expect(gateway.indeterminate).toEqual([]);
+  expect(gateway.agentRefusals).toEqual([expect.objectContaining({ agentId: "beta" })]);
+});
+
 it("reports a failed agent registry query as indeterminate", async () => {
   const { statePath, inspect } = createState();
   execSql(statePath, "DROP TABLE agent_databases; CREATE TABLE agent_databases (bad TEXT) STRICT;");
@@ -809,6 +839,7 @@ it("keeps every same-version additive column bare and canonical", () => {
     throw new Error("Canonical channel authorization index is missing");
   }
   database.exec("DROP INDEX idx_user_profile_identities_authorization;");
+  database.exec("DROP INDEX idx_subagent_runs_maintenance_protected;");
   for (const { columnName, dataType, tableName } of CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS) {
     expectBareColumn(database, tableName, columnName, dataType);
     database.exec(`ALTER TABLE "${tableName}" DROP COLUMN "${columnName}";`);
@@ -854,3 +885,48 @@ function readColumn(db: DatabaseSync, table: string, name: string) {
     )
     .get(table, name);
 }
+
+it.for(["compatible", "raised"] as const)(
+  "words Doctor's refusal of a newer agent store by its reader floor (%s)",
+  async (floor) => {
+    const fixture = databaseFixture(tempDirs.make(`doctor-reader-floor-${floor}-`));
+    const agentPath = fixture.agent("worker").path;
+    closeDatabases();
+    const config = { agents: { entries: { worker: {} } } };
+    const newerVersion = supportedVersions.agent + 1;
+    {
+      using writer = openRawDatabase(agentPath);
+      stampAgentSchemaForTest(
+        writer,
+        "worker",
+        newerVersion,
+        floor === "compatible" ? supportedVersions.agent : newerVersion,
+      );
+      writer
+        .prepare("UPDATE schema_meta SET app_version = '2099.1.1' WHERE meta_key = 'primary'")
+        .run();
+    }
+    const refusal = await fixture
+      .doctor([{ agentId: "worker", path: agentPath }], config)
+      .catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({
+      name: "OpenClawDatabaseSchemaPreflightError",
+      incompatibleDatabases: [
+        {
+          ...versionRow("agent", agentPath, newerVersion),
+          ...(floor === "compatible" ? { readerFloor: supportedVersions.agent } : {}),
+        },
+      ],
+    });
+    const message = (refusal as Error).message;
+    if (floor === "compatible") {
+      expect(message).toContain(`reader floor is schema ${supportedVersions.agent}`);
+      expect(message).toContain("which this build can read");
+      expect(message).not.toContain("restore your pre-upgrade backup");
+      await expect(fixture.ready(config, "gateway-startup")).resolves.toBeUndefined();
+    } else {
+      expect(message).not.toContain("reader floor");
+      expect(message).toContain("restore your pre-upgrade backup");
+    }
+  },
+);
