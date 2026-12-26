@@ -122,10 +122,12 @@ it.each([
     const run = () => {
       if (held) {
         const end = beginPostgresReadOnlyTransaction(db);
+        let success = false;
         try {
           read();
+          success = true;
         } finally {
-          end();
+          end(success);
         }
       } else {
         db.runTransaction(read, undefined, true);

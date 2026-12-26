@@ -98,6 +98,13 @@ import { resolveTypingMode } from "./typing-mode.js";
 import { resolveRunTypingPolicy } from "./typing-policy.js";
 
 const ROOM_EVENT_PROMPT = "[OpenClaw room event]";
+
+function withThreadContextSlot(
+  context: CurrentInboundPromptContext | undefined,
+  threadContextSlot: CurrentInboundPromptContext["threadContextSlot"],
+): CurrentInboundPromptContext | undefined {
+  return context && threadContextSlot ? { ...context, threadContextSlot } : context;
+}
 const RESUMABLE_ROOM_CONTEXT_OMITTED_PREFIXES = [
   "Conversation context (chronological, selected for current message):",
   "Chat history since last reply:",
@@ -708,19 +715,38 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     ]
       .filter((text): text is string => Boolean(text?.trim()))
       .map((text) => ({ kind: "conversation-data", text }));
-    if (
+    const currentMessageMarker =
+      terminalReplyExpectation === "optional"
+        ? OPTIONAL_CURRENT_MESSAGE_MARKER
+        : CURRENT_MESSAGE_MARKER;
+    const marked =
       inboundEventKind !== "room_event" &&
-      (additions.threadContextNote?.trim() ||
-        (!isBareSessionReset && hasInboundHistory && inboundUserContextPromptJoiner !== " "))
-    ) {
-      sourceContext.push({
-        kind: "runtime-instruction",
-        text:
-          terminalReplyExpectation === "optional"
-            ? OPTIONAL_CURRENT_MESSAGE_MARKER
-            : CURRENT_MESSAGE_MARKER,
-      });
+      Boolean(
+        additions.threadContextNote?.trim() ||
+        (!isBareSessionReset && hasInboundHistory && inboundUserContextPromptJoiner !== " "),
+      );
+    if (marked) {
+      sourceContext.push({ kind: "runtime-instruction", text: currentMessageMarker });
     }
+    const baseFragmentCount =
+      base.currentInboundContext?.fragments?.length ?? (base.currentInboundContext?.text ? 1 : 0);
+    const threadContextSlot =
+      opts?.turnAdoptionLifecycle?.queuedThreadStarter?.history &&
+      !additions.threadContextNote?.trim() &&
+      inboundEventKind !== "room_event" &&
+      inboundUserContextPromptJoiner !== " "
+        ? {
+            at: baseFragmentCount,
+            ...(marked
+              ? {}
+              : {
+                  marker: {
+                    at: baseFragmentCount + sourceContext.length,
+                    text: currentMessageMarker,
+                  },
+                }),
+          }
+        : undefined;
     const annotateBody = (body: string) =>
       annotateInterSessionPromptText(prependMediaNote(body), sessionCtx.InputProvenance);
     const queuedBody = annotateBody(base.effectiveBaseBody);
@@ -839,9 +865,12 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           : prependMediaNote(base.transcriptBody),
       transcriptBody: base.transcriptBody,
       pendingGroupHistory,
-      currentInboundContext: sourceContext.length
-        ? appendCurrentInboundContext(base.currentInboundContext, sourceContext)
-        : base.currentInboundContext,
+      currentInboundContext: withThreadContextSlot(
+        sourceContext.length
+          ? appendCurrentInboundContext(base.currentInboundContext, sourceContext)
+          : base.currentInboundContext,
+        threadContextSlot,
+      ),
     };
   };
 

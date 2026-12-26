@@ -1,13 +1,13 @@
 {
-  "originHash" : "2d5270922510008d96c6a763761d610f19cfa85694acbcc850da333ba1a389af",
+  "originHash" : "fec9c474ec7ffcb03f8e0ab3c4852842edabc3fa2ace3500792d7a6ca923414c",
   "pins" : [
     {
       "identity" : "axorcist",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/openclaw/AXorcist.git",
       "state" : {
-        "revision" : "6322e77a934e42f95ec912a32bdc9af014b5524e",
-        "version" : "0.2.2"
+        "revision" : "192906f44700948e29c3568d32c685c19516d190",
+        "version" : "0.2.5"
       }
     },
     {
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/steipete/Commander.git",
       "state" : {
-        "revision" : "3f5a3cb1f19ce7ca79fdc2111a09dfb3da200c1c",
-        "version" : "0.3.0"
+        "revision" : "e8572b84fae01c250d2d54396825a1adf052cb51",
+        "version" : "0.3.1"
       }
     },
     {
@@ -51,8 +51,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/openclaw/Peekaboo.git",
       "state" : {
-        "revision" : "e08807d08c956471012b595a4d2bddb4dc8031ea",
-        "version" : "4.9.6"
+        "revision" : "80110f0e0a1fadba580446983150d4e49a93e17f",
+        "version" : "4.9.12"
       }
     },
     {

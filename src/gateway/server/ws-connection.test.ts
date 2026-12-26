@@ -288,6 +288,30 @@ it("counts accepted event bytes per socket with bounded names and live operator 
   }
 });
 
+it.each([
+  { kind: "gateway", origin: "https://example.test", configured: undefined, deadline: 65_000 },
+  { kind: "gateway", origin: undefined, configured: undefined, deadline: 30_000 },
+  { kind: "gateway", origin: " ", configured: undefined, deadline: 30_000 },
+  { kind: "worker", origin: "https://example.test", configured: undefined, deadline: 30_000 },
+  { kind: "gateway", origin: "https://example.test", configured: 12_000, deadline: 12_000 },
+])(
+  "bounds the $kind handshake with Origin $origin at $deadline ms",
+  ({ kind, origin, configured, deadline }) => {
+    vi.useFakeTimers();
+    Object.assign(socket, { [GATEWAY_WS_CONNECTION_KIND_PROPERTY]: kind });
+    attachWs({
+      headers: origin === undefined ? {} : { origin },
+      options: { preauthHandshakeTimeoutMs: configured },
+    });
+    vi.advanceTimersByTime(deadline - 1);
+    expect(socket.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(logWsControl.warn.mock.calls[0]?.[0]).toContain("handshake timeout");
+    socket.emit("close", 1000, Buffer.alloc(0));
+  },
+);
+
 it("keeps public worker sockets off the legacy challenge and plugin surface", async () => {
   const previous = {
     connId: "worker-previous",
