@@ -49,21 +49,15 @@ function retainedPrefix(text: string, previous: string): string | undefined {
 
 const headingStart = /^ {0,3}#{1,6}[ \t]+(?=\S)/u;
 
-function streamablePartialLineLength(line: string, holdTables: boolean): number {
+function streamableInlineLength(line: string): number {
   const heading = headingStart.exec(line)?.[0].length ?? 0;
-  if (
-    (holdTables && line.includes("|")) ||
-    (!heading && /^(?:[*_]+(?:\s|$)|[\s#>+~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line))
-  ) {
-    return 0;
-  }
   let safe = 0;
   let delimiter = "";
   let brackets = 0;
   let parens = 0;
   for (let index = heading; index <= line.length; index += 1) {
     const char = line[index];
-    if (!delimiter && brackets === 0 && parens === 0 && (char === " " || char === undefined)) {
+    if (!delimiter && brackets === 0 && parens === 0 && (char === undefined || /\s/u.test(char))) {
       safe = index;
     }
     if (
@@ -72,6 +66,11 @@ function streamablePartialLineLength(line: string, holdTables: boolean): number 
       ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "[")
     ) {
       break;
+    }
+    // A marker followed by whitespace cannot open emphasis. This also
+    // covers indented list bullets without guessing the list's depth.
+    if (!delimiter && char === "*" && /\s/u.test(line[index + 1] ?? "")) {
+      continue;
     }
     if (char === "_" && /[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(line.slice(index - 1, index + 2))) {
       continue;
@@ -93,13 +92,29 @@ function streamablePartialLineLength(line: string, holdTables: boolean): number 
   return safe;
 }
 
-function streamableMarkdownLength(text: string, holdTables = true): number {
+function streamableParagraphEnd(text: string, start = 0): number {
+  // Soft breaks can continue emphasis. Only a blank line or an actual
+  // block boundary lets us stop checking the preceding lines.
+  const blank = Math.max(text.lastIndexOf("\n\n"), text.lastIndexOf("\n\r\n"));
+  const from = blank < start ? start : text.indexOf("\n", blank + 1) + 1;
+  return from + streamableInlineLength(text.slice(from));
+}
+
+function streamableMarkdownLength(text: string, stage: "preview" | "attachment"): number {
+  const live = stage === "preview";
   const lineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
-  const end = lineStart + streamablePartialLineLength(text.slice(lineStart), holdTables);
-  const preview = text.slice(0, end);
-  const checkTables = holdTables && preview.includes("|");
+  const line = text.slice(lineStart);
+  // A list or table can still change shape while streaming. At an attachment
+  // boundary the block is complete, but its inline markup may still be open.
+  const hold =
+    live &&
+    (line.includes("|") ||
+      (!headingStart.test(line) &&
+        /^(?:[*_]+(?:\s|$)|[\s#>+~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line)));
+  const preview = hold ? text.slice(0, lineStart) : text;
+  const checkTables = live && preview.includes("|");
   if (!checkTables && !/`{3}|~{3}/u.test(preview)) {
-    return end;
+    return streamableParagraphEnd(preview);
   }
   const { ir, tables } = markdownToIRWithMeta(preview, {
     autolink: false,
@@ -112,19 +127,24 @@ function streamableMarkdownLength(text: string, holdTables = true): number {
   const last = checkTables && tables.at(-1);
   const table = last ? getMarkdownTableSource(last) : undefined;
   const limit =
-    table && /^(?:\r\n?|\n)?[ \t]*$/u.test(preview.slice(table.end)) ? table.start : end;
+    table && /^(?:\r\n?|\n)?[ \t]*$/u.test(preview.slice(table.end)) ? table.start : preview.length;
+  const closedFenceEnd = ir.blocks?.findLast((block) => block.codeClosed)?.sourceEndLine;
+  let paragraphStart = 0;
   let safeEnd = 0;
-  let line = 0;
+  let lineIndex = 0;
   for (const match of preview.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/gu)) {
-    if (!match[0] || line === openFenceLine || match.index + match[0].length > limit) {
+    if (!match[0] || lineIndex === openFenceLine || match.index + match[0].length > limit) {
       break;
     }
-    if (!holdTables || !match[0].includes("|")) {
+    if (!live || !match[0].includes("|")) {
       safeEnd = match.index + match[0].length;
     }
-    line += 1;
+    lineIndex += 1;
+    if (lineIndex === closedFenceEnd) {
+      paragraphStart = safeEnd;
+    }
   }
-  return safeEnd;
+  return streamableParagraphEnd(preview.slice(0, safeEnd), paragraphStart);
 }
 
 export function createTeamsReplyStreamController(params: {
@@ -284,6 +304,12 @@ export function createTeamsReplyStreamController(params: {
     queuedFinalActivity = activity;
   };
 
+  const attachmentText = () => {
+    const end = streamableMarkdownLength(lastPartialText, "attachment");
+    const complete = lastPartialText.slice(0, end);
+    return complete.startsWith(emittedRawText.trimEnd()) ? complete : emittedRawText;
+  };
+
   const renderStreamText = (text: string) => finalStreamActivity(text).text ?? "";
 
   const deferredReplacementLogicalContent = (): string | undefined => {
@@ -396,7 +422,7 @@ export function createTeamsReplyStreamController(params: {
       if (fullText.length - emittedRawText.length < emittedRawText.length / 100) {
         return;
       }
-      const source = fullText.slice(0, streamableMarkdownLength(fullText));
+      const source = fullText.slice(0, streamableMarkdownLength(fullText, "preview"));
       let rendered = source ? renderStreamText(source) : "";
       // A growing ATX heading closes in bold. Keep its text appendable until
       // the line ends, even if the eventual final carries only an attachment.
@@ -494,13 +520,23 @@ export function createTeamsReplyStreamController(params: {
         tokensEmitted = false;
         return undefined;
       }
-      if (streamMode === "progress" && payload.text && !nativeDispatchStarted) {
-        queueFinalReplacement(stream, payload.text);
-        nativeDispatchStarted = true;
-        tokensEmitted = true;
+      const hasMedia = Boolean(payload.mediaUrl || payload.mediaUrls?.length);
+      // A single held block (for example, a list) may have no live prefix.
+      // An image settles its layout without making draft text the caption.
+      if (!nativeDispatchStarted) {
+        const text =
+          streamMode === "progress"
+            ? payload.text
+            : hasMedia && !payload.text && !streamSkipped && !nativeDeliveryClaimed
+              ? attachmentText()
+              : undefined;
+        if (text?.trim()) {
+          queueFinalReplacement(stream, text);
+          nativeDispatchStarted = true;
+          tokensEmitted = true;
+        }
       }
       if (tokensEmitted) {
-        const hasMedia = Boolean(payload.mediaUrl || payload.mediaUrls?.length);
         pendingFinalPayload = fallbackPayloadForSuppressedFinal(payload);
         streamFinalizationPending = true;
         tokensEmitted = false;
@@ -585,13 +621,7 @@ export function createTeamsReplyStreamController(params: {
           ? deferredReplacementLogicalContent()
           : undefined;
         if (!replacementSettlementPending && !pendingFinalPayload?.text) {
-          // A final attachment settles table layout, but does not complete
-          // unfinished inline markup or code in the assistant preview.
-          const end = streamableMarkdownLength(lastPartialText, false);
-          const complete = lastPartialText.slice(0, end);
-          logicalContent = complete.startsWith(emittedRawText.trimEnd())
-            ? complete
-            : emittedRawText;
+          logicalContent = attachmentText();
           pendingFinalPayload = { ...pendingFinalPayload, text: logicalContent };
         }
         const logicalText = pendingFinalPayload?.text;

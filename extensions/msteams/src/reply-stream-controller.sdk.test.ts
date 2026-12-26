@@ -419,6 +419,28 @@ describe("Teams partial streams with formatted Markdown", () => {
     ]);
   });
 
+  it.each([
+    ["continuing", "Steps:\n- Call\n- Book"],
+    ["held", "* Book"],
+    ["indented", "  * Book"],
+    ["ordered", "1. First\n2. Second"],
+  ])("settles the last list item with an attachment (%s)", async (kind, text) => {
+    const scenario = "prefix-list-" + kind;
+    const { controller } = createLoopbackController(scenario);
+    controller.onPartialReply({ text });
+    const image = { mediaUrl: "https://example.test/image.png" };
+    expect(controller.preparePayload(image)).toEqual(image);
+    const expected = formatMSTeamsMarkdown(text, "code");
+    await expect(controller.finalize()).resolves.toMatchObject(receipt(scenario, expected));
+    const sent = scenarioRequests(scenario);
+    expect(sent.every((entry) => entry.status === 201 && expected.startsWith(entry.text))).toBe(
+      true,
+    );
+    expect(sent.filter(({ type }) => type === "message")).toEqual([
+      expect.objectContaining({ text: expected }),
+    ]);
+  });
+
   it("holds the whole table while a first cell can still widen earlier rows", async () => {
     const scenario = "prefix-table-row";
     const { controller, firstAcknowledgement } = createLoopbackController(scenario);

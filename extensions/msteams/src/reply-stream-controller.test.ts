@@ -245,6 +245,20 @@ describe("createTeamsReplyStreamController", () => {
     expect(stream.emit).toHaveBeenLastCalledWith(expect.objectContaining({ text: "**" }));
   });
 
+  it.each(["", "```\nx\n```\n", "```\nx\n```\n\n"])(
+    "keeps unclosed emphasis pending across soft line breaks after %j",
+    async (prefix) => {
+      const stream = makeStream();
+      const ctrl = makeController(stream);
+      for (const suffix of ["", "\n", "\nmore"]) {
+        ctrl.onPartialReply({ text: prefix + "Done **pending" + suffix });
+      }
+      const expected = formatMSTeamsMarkdown(prefix + "Done", "code");
+      expect(stream.emit.mock.calls).toEqual([[expected]]);
+      await expect(ctrl.finalize()).resolves.toMatchObject({ content: expected });
+    },
+  );
+
   it("leaves the turn to block delivery when held text was never streamed", () => {
     const stream = makeStream();
     const ctrl = makeController(stream);
@@ -411,8 +425,8 @@ describe("createTeamsReplyStreamController", () => {
     ctrl.onPartialReply({ text });
     expect(ctrl.preparePayload({ text })).toBeUndefined();
     await expect(ctrl.finalize()).resolves.toMatchObject({ content: expected });
-    const preview = formatMSTeamsMarkdown(text.slice(0, text.lastIndexOf("# Next")), "off");
-    expect(expected.startsWith(preview)).toBe(true);
+    const preview = expected.slice(0, -2);
+    expect(preview.endsWith("**Next")).toBe(true);
     expect(stream.emit.mock.calls).toEqual([
       [preview],
       [expect.objectContaining({ type: "message", text: expected.slice(preview.length) })],
