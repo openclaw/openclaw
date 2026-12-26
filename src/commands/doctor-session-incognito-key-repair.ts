@@ -176,8 +176,14 @@ export async function repairReservedIncognitoSessionKeys(params: {
         (database) => collectOccupiedSessionKeys(database.db),
         { agentId, env: params.env, path: sqlitePath },
       );
-      if (read.found && [...pendingKeys].some((key) => read.value.has(key))) {
-        blockedPaths.push(sqlitePath);
+      if (read.found) {
+        read.value.forEach((key) => occupiedKeys.add(key));
+        if (
+          [...pendingKeys].some((key) => read.value.has(key)) ||
+          journalRenames.some((rename) => read.value.has(rename.to))
+        ) {
+          blockedPaths.push(sqlitePath);
+        }
       }
     } catch {
       blockedPaths.push(sqlitePath);
