@@ -365,6 +365,15 @@ it.each<{ name: string; after: Row[]; labels: Record<string, string>; unindexed?
     labels: { e2: "keep" },
   },
   {
+    name: "set and followed by an invalid imported bookmark",
+    after: [
+      mark("m1", "last", "e2", "keep"),
+      { ...mark("m2", "last", "e2"), label: null },
+      branch("b"),
+    ],
+    labels: { e2: "keep" },
+  },
+  {
     name: "changed on the selected branch afterwards",
     after: [mark("m1", "last", "e2", "old"), branch("b"), mark("m2", "b", "e2", "new")],
     labels: { e2: "new" },

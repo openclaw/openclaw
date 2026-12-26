@@ -322,10 +322,11 @@ function selectForkLabels(entries: Iterable<TranscriptEvent>, copiedIds: Readonl
       typeof entry.id === "string" &&
       typeof entry.targetId === "string" &&
       copiedIds.has(entry.targetId) &&
+      (entry.label === undefined || typeof entry.label === "string") &&
       typeof entry.timestamp === "string"
     ) {
       const { targetId, timestamp } = entry;
-      const label = typeof entry.label === "string" && entry.label ? entry.label : undefined;
+      const label = entry.label || undefined;
       if (copiedIds.has(entry.id)) {
         latest.delete(targetId);
       } else {
