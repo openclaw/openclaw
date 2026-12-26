@@ -528,7 +528,7 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
       index += 2;
       continue;
     }
-    if (!wordStarted && char === "[" && source[index + 1] === "[") {
+    if (!wordStarted && !segmentHasNonAssignmentWord && char === "[" && source[index + 1] === "[") {
       const end = skipTestCommand(source, index);
       if (end === null) {
         return null;
@@ -537,7 +537,7 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
       index = end;
       continue;
     }
-    if (!wordStarted && char === "(" && source[index + 1] === "(") {
+    if (!wordStarted && !segmentHasNonAssignmentWord && char === "(" && source[index + 1] === "(") {
       const end = skipArithmeticCommand(source, index);
       if (end === null) {
         return null;

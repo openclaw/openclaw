@@ -48,6 +48,7 @@ import {
 import type {
   CommandContext,
   CommandExplanation,
+  CommandOperatorKind,
   CommandRisk,
   CommandShape,
   SourceSpan,
@@ -1837,23 +1838,34 @@ export async function explainShellCommand(
     }
     const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
     if (![...output.shapes].some((shape) => UNSUPPORTED_TOPOLOGY_SHAPES.has(shape))) {
+      const normalizedOperatorKind = (kind: CommandOperatorKind) =>
+        kind === "newline-sequence" ? "sequence" : kind === "stderr-pipe" ? "pipe" : kind;
       const topologyMismatch = (params: {
         commandSource: string;
         context: "top-level" | "wrapper-payload";
         parentCommandId?: string;
       }) => {
-        const parsedCount = operators.filter(
-          (operator) =>
-            operator.parentCommandId === params.parentCommandId &&
-            output.commands.some(
-              (command) =>
-                command.id === operator.fromCommandId &&
-                command.context === params.context &&
-                command.parentCommandId === params.parentCommandId,
-            ),
-        ).length;
+        const parsedKinds = operators
+          .filter(
+            (operator) =>
+              operator.parentCommandId === params.parentCommandId &&
+              output.commands.some(
+                (command) =>
+                  command.id === operator.fromCommandId &&
+                  command.context === params.context &&
+                  command.parentCommandId === params.parentCommandId,
+              ),
+          )
+          .map((operator) => normalizedOperatorKind(operator.kind));
         const scanned = scanShellOperatorKinds(params.commandSource);
-        return scanned === null || scanned.length !== parsedCount;
+        if (scanned === null) {
+          return true;
+        }
+        const scannedKinds = scanned.map(normalizedOperatorKind);
+        return (
+          scannedKinds.length !== parsedKinds.length ||
+          scannedKinds.some((kind, index) => kind !== parsedKinds[index])
+        );
       };
       const hasMismatch =
         topologyMismatch({
