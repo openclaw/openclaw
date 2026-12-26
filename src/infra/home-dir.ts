@@ -107,7 +107,10 @@ function notADirectory(target: string): Error {
 }
 
 export function resolveFilesystemPath(input: string): string {
-  if (process.platform === "win32" || !input.split("/").includes("..")) {
+  // POSIX requires a directory for a trailing slash or `/.`; path.resolve drops the
+  // suffix before the terminal ENOTDIR check below can observe it.
+  const requiresDirectory = input.endsWith("/") || input.endsWith("/.");
+  if (process.platform === "win32" || (!requiresDirectory && !input.split("/").includes(".."))) {
     return resolveAgainstUserBase(input);
   }
   const unfolded = path.isAbsolute(input)
