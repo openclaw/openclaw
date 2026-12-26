@@ -727,12 +727,13 @@ internal class WearViewModel(
               selectedSession,
               attemptId,
               capabilities,
+              canActivate = { talkAttemptId == attemptId },
             )
           if (talkAttemptId != attemptId) return@launch
           mutableState.update { it.copy(realtimeTalk = snapshot, talkBusy = false, talkStopping = false) }
         } catch (err: Throwable) {
           if (err is CancellationException) throw err
-          if (talkAttemptId != attemptId) return@launch
+          if (talkStartJob !== coroutineContext[Job]) return@launch
           talkAttemptId = null
           val recovery =
             (err as? WearProxyException)
@@ -1760,13 +1761,17 @@ internal class WearViewModel(
           ?.let { snapshot ->
             if (!shouldAcceptWearTalkSnapshot(snapshot, talkAttemptId)) return@let
             if (mutableState.value.talkStopping && snapshot.active) return@let
-            val showStatusText = snapshot.status != WearRealtimeTalkStatus.ERROR || talkStartJob?.isActive == true
+            val failed = snapshot.status == WearRealtimeTalkStatus.ERROR
+            if (failed && talkStartJob?.isActive == true) {
+              talkAttemptId = null
+              return@let
+            }
             if (!snapshot.active) {
               disconnectRealtimeTalk()
             }
             mutableState.update {
               it.copy(
-                realtimeTalk = if (showStatusText) snapshot else snapshot.copy(statusText = ""),
+                realtimeTalk = if (failed) snapshot.copy(statusText = "") else snapshot,
                 talkBusy = talkStartJob?.isActive == true,
                 talkStopping = false,
               )

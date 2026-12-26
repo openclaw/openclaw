@@ -102,6 +102,7 @@ internal class WearRealtimeTalkClient(
     session: WearSession,
     attemptId: String,
     capabilities: Set<WearProxyCapability>,
+    canActivate: () -> Boolean,
   ): WearRealtimeTalkSnapshot =
     lifecycleLock.withLock {
       val nodeId = session.phoneNodeId
@@ -132,6 +133,7 @@ internal class WearRealtimeTalkClient(
           )
         // A completed startup callback is not authority to capture after cancellation.
         currentCoroutineContext().ensureActive()
+        check(canActivate())
         activate(attempt)
         activatedAttempt = attempt
         resources = null

@@ -1,5 +1,7 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.WearEventType
+import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import android.Manifest
@@ -120,31 +122,127 @@ class WearTalkStartLifecycleTest {
   fun unexplainedStartFailureShowsTheGenericAudioErrorWithoutStartingCapture() = assertRefusedStart("rejected", "Real-Time Talk is unavailable", "")
 
   @Test
-  fun legacyPhoneRefusalShowsTheGenericAudioError() = assertRefusedStart("action_rejected", "Real-Time Talk is unavailable", "")
+  fun legacyPhoneRefusalShowsTheGenericAudioError() = assertLegacyRefusal(ErrorOrder.AfterReply)
+
+  @Test
+  fun legacyErrorBeforeStartReplyDoesNotExposeDiagnostics() = assertLegacyRefusal(ErrorOrder.BeforeReply)
+
+  @Test
+  fun legacyErrorDuringStopCleanupDoesNotExposeDiagnostics() = assertLegacyRefusal(ErrorOrder.DuringStop)
+
+  private fun assertLegacyRefusal(order: ErrorOrder) = assertRefusedStart("action_rejected", "Real-Time Talk is unavailable", "", order, "Gateway request failed: relay unavailable")
+
+  @Test
+  fun providerErrorBeforeStartReplyKeepsTranslatedRecovery() = assertProviderRefusal(ErrorOrder.BeforeReply)
+
+  @Test
+  fun providerErrorAfterStartReplyKeepsTranslatedRecovery() = assertProviderRefusal(ErrorOrder.AfterReply)
+
+  private fun assertProviderRefusal(order: ErrorOrder) {
+    val recovery = "Richte einen Talk-Anbieter auf dem Gateway ein."
+    assertRefusedStart("action_rejected", recovery, recovery, order, recovery)
+  }
 
   @Test
   fun unavailablePhoneDoesNotShowTransportDiagnostics() = assertRefusedStart("unavailable", "Phone gateway request failed", "")
+
+  private enum class ErrorOrder { BeforeReply, DuringStop, AfterReply }
 
   private fun assertRefusedStart(
     code: String,
     message: String,
     expected: String,
-  ) = withActivity { controller, vm ->
-    val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
-    val fixture = WearTalkTestFixture(controller.get(), client) { throw WearProxyException(code, message) }
-    fixture.rpcReply.complete(Unit)
-    try {
-      vm.startRealtimeTalk()
-      idle()
-      assertTrue("the phone received Stop for the failed attempt", fixture.rpcEntered.isCompleted)
-      assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
-      assertEquals(expected, vm.state.value.realtimeTalk.statusText)
-      assertFalse(vm.state.value.talkBusy)
-      assertEquals(0, CountingTalkStartAudioRecord.starts)
-      assertEquals(1, fixture.channelCloses.get())
-    } finally {
-      client.shutdown()
+    order: ErrorOrder? = null,
+    eventText: String = "",
+  ) = withPendingStart { vm, fixture, attemptId, reply ->
+    fun deliverError(at: ErrorOrder) {
+      if (order != at) return
+      vm.receiveTalkError(attemptId, eventText)
+      if (at != ErrorOrder.AfterReply) {
+        assertFalse("a pending start must not display event text", vm.state.value.realtimeTalk.statusText == eventText)
+      }
     }
+    deliverError(ErrorOrder.BeforeReply)
+    reply.resumeWith(Result.failure(WearProxyException(code, message)))
+    idle()
+    assertTrue("the phone received Stop for the failed attempt", fixture.rpcEntered.isCompleted)
+    deliverError(ErrorOrder.DuringStop)
+    fixture.rpcReply.complete(Unit)
+    idle()
+    deliverError(ErrorOrder.AfterReply)
+    assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+    assertEquals(expected, vm.state.value.realtimeTalk.statusText)
+    assertFalse(vm.state.value.talkBusy)
+    assertEquals(0, CountingTalkStartAudioRecord.starts)
+    assertEquals(1, fixture.channelCloses.get())
+  }
+
+  @Test
+  fun terminalErrorBeforeLateSuccessCannotStartCapture() =
+    withPendingStart { vm, fixture, attemptId, reply ->
+      vm.receiveTalkError(attemptId, "Relay closed")
+      fixture.rpcReply.complete(Unit)
+      reply.resume(WearRealtimeTalkSnapshot(attemptId = attemptId, active = true))
+      idle()
+      assertEquals(0, CountingTalkStartAudioRecord.starts)
+      assertTrue(fixture.rpcEntered.isCompleted)
+      assertEquals(1, fixture.channelCloses.get())
+      assertFalse(vm.state.value.talkBusy)
+      assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+      assertEquals("", vm.state.value.realtimeTalk.statusText)
+    }
+
+  @Test
+  fun errorAfterStartStopsCaptureWithoutShowingDiagnostics() =
+    withPendingStart { vm, fixture, attemptId, reply ->
+      fixture.rpcReply.complete(Unit)
+      reply.resume(WearRealtimeTalkSnapshot(attemptId = attemptId, active = true))
+      idle()
+      assertTrue(fixture.client.isCapturing.value)
+      vm.receiveTalkError(attemptId, "Relay closed")
+      assertFalse(fixture.client.isCapturing.value)
+      assertEquals(1, fixture.channelCloses.get())
+      assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+      assertEquals("", vm.state.value.realtimeTalk.statusText)
+    }
+
+  private fun withPendingStart(test: (WearViewModel, WearTalkTestFixture, String, Continuation<WearRealtimeTalkSnapshot>) -> Unit) =
+    withActivity { controller, vm ->
+      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      lateinit var reply: Continuation<WearRealtimeTalkSnapshot>
+      lateinit var attemptId: String
+      val fixture =
+        WearTalkTestFixture(controller.get(), client) { id ->
+          attemptId = id
+          suspendCoroutine { reply = it }
+        }
+      try {
+        (vm.talkTestField("eventSourceTracker") as WearEventSourceTracker).adopt("phone-a")
+        (vm.talkTestField("eventSequenceTracker") as WearEventSequenceTracker).adoptSnapshot(null, 0L)
+        vm.startRealtimeTalk()
+        idle()
+        assertTrue(vm.state.value.talkBusy)
+        test(vm, fixture, attemptId, reply)
+      } finally {
+        fixture.rpcReply.complete(Unit)
+        client.shutdown()
+      }
+    }
+
+  private fun WearViewModel.receiveTalkError(
+    attemptId: String,
+    message: String,
+  ) {
+    callTalkTestMethod(
+      "handleEvent",
+      WearInboundEvent(
+        sourceNodeId = "phone-a",
+        sequence = 1L,
+        event = WearEventType.Talk,
+        payload = WearRealtimeTalkCodec.encode(WearRealtimeTalkSnapshot(attemptId = attemptId, status = WearRealtimeTalkStatus.ERROR, statusText = message)),
+      ),
+    )
+    idle()
   }
 
   @Test
