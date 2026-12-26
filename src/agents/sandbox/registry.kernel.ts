@@ -598,6 +598,15 @@ function parseSharedWorkspaceFilesMigration(
     typeof value.rootDir !== "string" ||
     typeof value.workspaceDir !== "string" ||
     (value.destinationWasEmpty !== undefined && typeof value.destinationWasEmpty !== "boolean") ||
+    (value.plannedLinks !== undefined &&
+      (!Array.isArray(value.plannedLinks) ||
+        !value.plannedLinks.every(
+          (link: unknown) =>
+            Array.isArray(link) &&
+            link.length === 2 &&
+            typeof link[0] === "string" &&
+            typeof link[1] === "string",
+        ))) ||
     !Array.isArray(value.skipped) ||
     !value.skipped.every((item: unknown) => typeof item === "string") ||
     (value.phase !== "pending" && value.phase !== "completed") ||
@@ -614,6 +623,7 @@ function parseSharedWorkspaceFilesMigration(
     ...(typeof value.destinationWasEmpty === "boolean"
       ? { destinationWasEmpty: value.destinationWasEmpty }
       : {}),
+    ...(Array.isArray(value.plannedLinks) ? { plannedLinks: value.plannedLinks } : {}),
     skipped: value.skipped,
     phase: value.phase,
     ...(Array.isArray(value.protectedPaths) ? { protectedPaths: value.protectedPaths } : {}),

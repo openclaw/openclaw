@@ -60,38 +60,52 @@ function defaultWorkspaceRoot(stateDir: string): string {
   );
 }
 
-async function isSeparateMount(parent: string, directory: string): Promise<boolean> {
+async function readMountPoints(): Promise<Set<string> | undefined> {
+  if (process.platform !== "linux") {
+    return new Set();
+  }
+  try {
+    if ((await fs.statfs("/proc/self/mountinfo")).type !== 0x9fa0) {
+      return undefined;
+    }
+    const mounts = await fs.readFile("/proc/self/mountinfo", "utf8");
+    if (!mounts.trim()) {
+      return undefined;
+    }
+    return new Set(
+      mounts.split("\n").flatMap((line) => {
+        const mountPoint = line.split(" ")[4];
+        return mountPoint ? [decodeMountInfoPath(mountPoint)] : [];
+      }),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+async function isSeparateMount(
+  parent: string,
+  directory: string,
+  mountPoints: Set<string> | undefined,
+): Promise<boolean> {
   const [parentIdentity, identity] = await Promise.all([
     readSandboxHostPathIdentity(parent),
     readSandboxHostPathIdentity(directory),
   ]);
-  if (!identity) {
-    return false;
-  }
-  if (!parentIdentity || parentIdentity.dev !== identity.dev) {
-    return true;
-  }
-  if (process.platform !== "linux") {
-    return false;
-  }
-  try {
-    if ((await fs.statfs("/proc/self/mountinfo")).type !== 0x9fa0) {
-      return true;
-    }
-    const mounts = await fs.readFile("/proc/self/mountinfo", "utf8");
-    return (
-      !mounts.trim() ||
-      mounts.split("\n").some((line) => {
-        const mountPoint = line.split(" ")[4];
-        return mountPoint && decodeMountInfoPath(mountPoint) === directory;
-      })
-    );
-  } catch {
-    return true;
-  }
+  return Boolean(
+    identity &&
+    (!parentIdentity ||
+      parentIdentity.dev !== identity.dev ||
+      !mountPoints ||
+      mountPoints.has(directory)),
+  );
 }
 
-async function isDefaultWorkspaceRoot(rootDir: string, stateDir: string): Promise<boolean> {
+async function isDefaultWorkspaceRoot(
+  rootDir: string,
+  stateDir: string,
+  mountPoints: Set<string> | undefined,
+): Promise<boolean> {
   const expected = defaultWorkspaceRoot(stateDir);
   const identity = await fs.lstat(expected).catch((error: unknown) => {
     if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
@@ -105,8 +119,8 @@ async function isDefaultWorkspaceRoot(rootDir: string, stateDir: string): Promis
   const stateRoot = resolveSandboxHostPathViaExistingAncestor(stateDir);
   const expectedRoot = resolveSandboxHostPathViaExistingAncestor(expected);
   return (
-    !(await isSeparateMount(stateRoot, expectedRoot)) &&
-    (rootDir === expectedRoot || !(await isSeparateMount(stateRoot, rootDir)))
+    !(await isSeparateMount(stateRoot, expectedRoot, mountPoints)) &&
+    (rootDir === expectedRoot || !(await isSeparateMount(stateRoot, rootDir, mountPoints)))
   );
 }
 
@@ -364,7 +378,7 @@ export async function protectSharedWorkspaceFiles(params: {
   if (prior && prior.phase !== "pending") {
     return;
   }
-  if (!(await isDefaultWorkspaceRoot(rootDir, stateDir))) {
+  if (!(await isDefaultWorkspaceRoot(rootDir, stateDir, await readMountPoints()))) {
     return;
   }
   const readIdentity = createSandboxHostPathIdentityReader();
@@ -402,6 +416,7 @@ export async function protectSharedWorkspaceFiles(params: {
     }
     await writeSharedWorkspaceFilesMigration(
       {
+        ...current,
         ...target,
         key: current?.key ?? target.key,
         phase: "pending",
@@ -455,7 +470,6 @@ async function migrateSharedWorkspaceLink(params: {
   relative: string;
   target: string;
   relativeTarget: string;
-  resumePublished: boolean;
   temporaryDirectory: () => Promise<string>;
   assertCurrent: () => void;
   signal?: AbortSignal;
@@ -481,7 +495,6 @@ async function migrateSharedWorkspaceLink(params: {
   if (published) {
     const parent = path.dirname(destinationPath);
     if (
-      !params.resumePublished ||
       !published.isSymbolicLink() ||
       published.nlink !== 1 ||
       getSandboxHostPathPolicyKey(resolveSandboxHostPathViaExistingAncestor(parent)) !==
@@ -600,7 +613,8 @@ export async function migrateSharedWorkspaceFiles(params: {
         path.join(stateDir, "agents"),
         ...agentIds.map((agentId) => resolveEffectiveAgentDir(config, agentId, { env, stateDir })),
       ].map(resolveSandboxHostPathViaExistingAncestor);
-      let retainRoot = !(await isDefaultWorkspaceRoot(sourceRoot, stateDir));
+      const mountPoints = await readMountPoints();
+      let retainRoot = !(await isDefaultWorkspaceRoot(sourceRoot, stateDir, mountPoints));
       for (const value of new Set(gatewayData)) {
         if ((await inside(workspaceDir, value)) || (await inside(value, workspaceDir))) {
           throw new Error(
@@ -611,7 +625,7 @@ export async function migrateSharedWorkspaceFiles(params: {
           retainRoot = true;
         }
       }
-      if (await isSeparateMount(sourceRoot, workspaceDir)) {
+      if (await isSeparateMount(sourceRoot, workspaceDir, mountPoints)) {
         throw new Error(
           `Shared workspace ${workspaceDir} uses a separate mount. Choose a separate sandbox workspaceRoot.`,
         );
@@ -685,6 +699,7 @@ export async function migrateSharedWorkspaceFiles(params: {
         | undefined;
       let failure: unknown;
       let destinationWasEmpty = prior?.destinationWasEmpty;
+      let plannedLinks = prior?.plannedLinks ? new Map(prior.plannedLinks) : undefined;
       const directoryEmpty = async (relative: string, except?: string) => {
         for await (const entry of source.entries(relative, { signal: params.signal })) {
           if (entry.name !== except) {
@@ -703,6 +718,7 @@ export async function migrateSharedWorkspaceFiles(params: {
             protectedPaths,
             skipped: [],
             ...(destinationWasEmpty === undefined ? {} : { destinationWasEmpty }),
+            ...(plannedLinks ? { plannedLinks: [...plannedLinks] } : {}),
           },
           params.guard,
         );
@@ -791,13 +807,29 @@ export async function migrateSharedWorkspaceFiles(params: {
             await recordPending();
           }
         }
-        const movedFiles = destinationWasEmpty ? undefined : new Set<string>();
+        const pendingFiles: string[] | undefined =
+          destinationWasEmpty || plannedLinks ? undefined : [];
+        const sourceIdentity = await readIdentity(sourceRoot);
+        const moveFile = async (relative: string) => {
+          await start();
+          try {
+            await source.move(`./${relative}`, `./${path.join(destinationRelative, relative)}`, {
+              overwrite: false,
+              mutationSymlinks: "reject",
+            });
+          } catch (error) {
+            if (!isRetainedEntryError(error)) {
+              throw error;
+            }
+            skipped.push(relative);
+          }
+        };
         for await (const entry of source.walk(".", {
           symlinkPolicy: "include",
           signal: params.signal,
           onDirectoryError: "throw",
           limitBehavior: "throw",
-          entryFilter: (candidate) => {
+          entryFilter: async (candidate) => {
             const relative = candidate.relativePath;
             if (
               protectedEntry(relative) ||
@@ -805,23 +837,43 @@ export async function migrateSharedWorkspaceFiles(params: {
             ) {
               return "skip-subtree";
             }
-            if (managedName(relative, candidate.kind === "file")) {
+            const kind = candidate.kind;
+            const candidatePath = path.resolve(source.rootReal, relative);
+            const destinationPath = path.resolve(workspaceDir, relative);
+            if (
+              managedName(relative, kind === "file") ||
+              mountPoints?.has(candidatePath) ||
+              mountPoints?.has(destinationPath)
+            ) {
               skipped.push(relative);
               return "skip-subtree";
             }
-            const kind = candidate.kind;
+            const checkDevice = kind === "directory" && process.platform !== "linux";
             if (
+              checkDevice ||
               (kind === "directory" && protectedDirectories.size) ||
               (kind === "file" && protectedFiles.size)
             ) {
-              const candidatePath = path.resolve(source.rootReal, relative);
-              return readSandboxHostPathIdentity(candidatePath).then((identity) => {
-                if (identity && protectedIdentity(kind, identity)) {
-                  protectedPaths.push(candidatePath);
+              const identity = await readSandboxHostPathIdentity(candidatePath);
+              if (
+                identity &&
+                (kind === "directory" || kind === "file") &&
+                protectedIdentity(kind, identity)
+              ) {
+                protectedPaths.push(candidatePath);
+                return "skip-subtree";
+              }
+              if (checkDevice) {
+                const destinationIdentity = await readIdentity(destinationPath);
+                if (
+                  sourceIdentity &&
+                  ((identity && identity.dev !== sourceIdentity.dev) ||
+                    (destinationIdentity && destinationIdentity.dev !== sourceIdentity.dev))
+                ) {
+                  skipped.push(relative);
                   return "skip-subtree";
                 }
-                return "include";
-              });
+              }
             }
             return "include";
           },
@@ -862,12 +914,11 @@ export async function migrateSharedWorkspaceFiles(params: {
                 },
               });
             } else if (entry.kind === "file") {
-              await start();
-              await source.move(`./${relative}`, `./${path.join(destinationRelative, relative)}`, {
-                overwrite: false,
-                mutationSymlinks: "reject",
-              });
-              movedFiles?.add(getSandboxHostPathPolicyKey(path.join(workspaceDir, relative)));
+              if (pendingFiles) {
+                pendingFiles.push(relative);
+              } else {
+                await moveFile(relative);
+              }
             } else {
               const target = await fs.readlink(path.join(source.rootReal, relative));
               const relativeTarget = sharedWorkspaceLinkTarget(relative, target);
@@ -891,20 +942,37 @@ export async function migrateSharedWorkspaceFiles(params: {
             throw error;
           }
         }
+        if (pendingFiles) {
+          plannedLinks = new Map();
+          const absent = async (relative: string) =>
+            fs.lstat(path.join(workspaceDir, relative)).then(
+              () => false,
+              (error: unknown) => {
+                if (hasErrnoCode(error, "ENOENT")) {
+                  return true;
+                }
+                if (hasErrnoCode(error, "ENOTDIR")) {
+                  return false;
+                }
+                throw error;
+              },
+            );
+          for (const { relative, target, relativeTarget } of links) {
+            if ((await absent(relative)) && (await absent(relativeTarget))) {
+              plannedLinks.set(relative, target);
+            }
+          }
+          await recordPending();
+          for (const relative of pendingFiles) {
+            assertCurrent();
+            await moveFile(relative);
+          }
+        }
         for (const { relative, target, relativeTarget } of links) {
           assertCurrent();
           await start();
           try {
-            if (
-              movedFiles &&
-              !movedFiles.has(
-                getSandboxHostPathPolicyKey(
-                  resolveSandboxHostPathViaExistingAncestor(
-                    path.join(workspaceDir, relativeTarget),
-                  ),
-                ),
-              )
-            ) {
+            if (plannedLinks && plannedLinks.get(relative) !== target) {
               skipped.push(relative);
               continue;
             }
@@ -914,7 +982,6 @@ export async function migrateSharedWorkspaceFiles(params: {
               relative,
               target,
               relativeTarget,
-              resumePublished: destinationWasEmpty,
               assertCurrent,
               signal: params.signal,
               temporaryDirectory: async () =>

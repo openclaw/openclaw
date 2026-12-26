@@ -9,6 +9,7 @@ import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   SessionFileWorkspaceChangedError,
+  SessionMutationAuthorizationChangedError,
   sessionMutationForbiddenError,
 } from "./session-mutation-authorization-error.js";
 import {
@@ -185,7 +186,15 @@ export async function prepareSessionFileWorkspace(
             const migration = await prepareSharedSandboxWorkspaceFileAccess(
               { config: cfg, workspaceDir: selected.roots.diffCwd, assertCurrent },
               sandbox,
-            );
+            ).catch((error: unknown) => {
+              if (error instanceof SessionMutationAuthorizationChangedError) {
+                throw error;
+              }
+              assertCurrent();
+              throw new Error(
+                "Workspace preparation needs attention. A Gateway administrator can check Settings → Updates or run openclaw doctor.",
+              );
+            });
             if (historical && migratedSharedRoot) {
               if (!migration) {
                 throw sessionMutationForbiddenError(

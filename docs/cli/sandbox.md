@@ -90,8 +90,8 @@ path is unsupported. OpenClaw may move its files into the shared workspace. Befo
 upgrading, configure the path under `sandboxes` or move the agent workspace
 outside that folder.
 
-Private workspace directories, setup metadata, conflicting files, and items with
-unverified access or link targets stay in place. If directory access cannot be
+Private workspace directories, nested mounts, setup metadata, conflicting files,
+and items with unverified access or link targets stay in place. If directory access cannot be
 verified, as on NFS, the workspace stays pending. `openclaw doctor --fix` lets you
 retry or explicitly use the separate workspace with the files already there.
 
