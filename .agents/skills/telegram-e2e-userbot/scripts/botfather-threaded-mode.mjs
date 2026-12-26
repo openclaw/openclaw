@@ -9,6 +9,9 @@ function publicReason(error) {
   if (/Executable doesn't exist|playwright install/u.test(message)) {
     return "Playwright's Chromium is not installed where this run looks for it. Run `pnpm exec playwright install chromium`; if it is installed, set PLAYWRIGHT_BROWSERS_PATH to its directory.";
   }
+  if (error?.code === "ERR_MODULE_NOT_FOUND") {
+    return "The playwright package is missing from this checkout. Run `pnpm install`, then rerun.";
+  }
   const known =
     message.match(/net::ERR_[A-Z_]+|Timeout \d+ms exceeded/u)?.[0] ??
     (/^[A-Z][A-Z_]+$/u.test(error?.code) ? error.code : undefined);

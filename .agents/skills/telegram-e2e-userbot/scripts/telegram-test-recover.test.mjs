@@ -184,8 +184,13 @@ test("an unconfirmed cleanup names its cause and keeps the lease", async (contex
   fs.writeFileSync(
     path.join(f.root, "uv"),
     `#!${process.execPath}
-if (!process.argv.includes("cleanup-dm-topic")) process.exit(1);
-console.log(JSON.stringify({ ok: false, status: "uncertain-creation", error: "create failed (500)" }));
+if (process.argv.includes("cleanup-dm-topic")) {
+  console.log(JSON.stringify({ ok: true, status: "not-created" }));
+} else if (process.argv.includes("cleanup-forum")) {
+  console.log(JSON.stringify({ ok: false, status: "uncertain-creation", error: "create failed (500)" }));
+} else {
+  process.exit(1);
+}
 `,
     { mode: 0o700 },
   );

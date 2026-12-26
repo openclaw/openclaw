@@ -60,7 +60,12 @@ export function createTelegramRuntimeEnvironment(stateRoot, hostEnv = process.en
       : hostEnv.XDG_CACHE_HOME || path.join(hostEnv.HOME ?? os.homedir(), ".cache"),
     "ms-playwright",
   );
-  if (!hostEnv.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync(browsers)) {
+  const configured = ["", "npm_config_", "npm_package_config_"].some(
+    (prefix) =>
+      hostEnv[prefix + (prefix ? "playwright_browsers_path" : "PLAYWRIGHT_BROWSERS_PATH")] !==
+      undefined,
+  );
+  if (!configured && fs.existsSync(browsers)) {
     env.PLAYWRIGHT_BROWSERS_PATH = browsers;
   }
   // Discovery retains the host's approved installations, but even its cache and

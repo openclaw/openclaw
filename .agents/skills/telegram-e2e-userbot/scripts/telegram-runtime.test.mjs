@@ -145,5 +145,11 @@ test("the private HOME still finds the host's installed Playwright browsers", (c
   assert.equal(resolve(hostEnv), undefined);
   fs.mkdirSync(browsers, { recursive: true });
   assert.equal(resolve(hostEnv), browsers);
-  assert.equal(resolve({ ...hostEnv, PLAYWRIGHT_BROWSERS_PATH: "0" }), undefined);
+  for (const key of [
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "npm_config_playwright_browsers_path",
+    "npm_package_config_playwright_browsers_path",
+  ]) {
+    assert.equal(resolve({ ...hostEnv, [key]: "/opt/qa/chromium" }), undefined, key);
+  }
 });

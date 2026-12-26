@@ -153,8 +153,11 @@ match with a group-state read-back. An inconclusive search or deletion retains a
 `uncertain-creation` record with the title, creation timestamp, and tester user
 ID in the summary. Cleanup failure retains the lease state for recovery; do not
 treat an absent ID or an empty search as proof that creation never happened.
-When Telegram refused the creation, for example with `429 retry after 60`, the same
-search only confirms it: cleanup reports `not-created` and releases the credential.
+A refusal or a rate limit such as `429 retry after 60` is different: Telegram has
+answered and no request is still running. If the search then finds no such chat,
+cleanup reports `not-created` and releases the credential. A retry delay of 1, 2, 4, 8,
+16, 32 or 64 seconds stays uncertain, because TDLib reports its own retries after lost
+connections that way.
 `creationError` keeps Telegram's answer.
 A successful deletion awaiting a fresh read-back is saved separately as
 `deletion-pending-verification`, including its deletion receipt. Retrying cleanup
