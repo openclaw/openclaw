@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { createMigrationItem } from "openclaw/plugin-sdk/migration";
 import { afterEach, expect, it } from "vitest";
-import { applyGeneratedSkillItem } from "./skills.js";
+import { applyGeneratedSkillItem, buildSkillItems } from "./skills.js";
 
 const tempDirs: string[] = [];
 
@@ -46,4 +46,86 @@ it.each([
       code: "ENOENT",
     });
   }
+});
+
+async function planImport(options: { skills?: string[]; commands: string[]; root?: string }) {
+  const root =
+    options.root ?? (await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-migrate-claude-names-")));
+  tempDirs.push(root);
+  const userSkillsDir = path.join(root, "skills");
+  const userCommandsDir = path.join(root, "commands");
+  const workspaceDir = path.join(root, "workspace");
+  await fs.mkdir(userSkillsDir, { recursive: true });
+  for (const name of options.skills ?? []) {
+    await fs.mkdir(path.join(userSkillsDir, name));
+    await fs.writeFile(path.join(userSkillsDir, name, "SKILL.md"), `# ${name}\n`);
+  }
+  for (const name of options.commands) {
+    const file = path.join(userCommandsDir, `${name}.md`);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, `Run ${name}\n`);
+  }
+  const items = await buildSkillItems({
+    source: {
+      root,
+      confidence: "high",
+      autoMemorySources: [],
+      archivePaths: [],
+      userSkillsDir,
+      userCommandsDir,
+    },
+    targets: { workspaceDir, stateDir: root, agentDir: root },
+  });
+  const plan = items.map(
+    ({ source, target, status }) =>
+      `${path.relative(root, source ?? "")} -> ${path.basename(target ?? "")} ${status}`,
+  );
+  return { root, items, plan: plan.toSorted() };
+}
+
+it("plans skills and commands with non-English names", async () => {
+  const { plan } = await planImport({
+    skills: ["代码审查", "r\u00e9sum\u00e9", "Release Notes"],
+    commands: ["翻译", "总结"],
+  });
+  expect(plan).toEqual(
+    [
+      "commands/总结.md -> claude-command-总结 planned",
+      "commands/翻译.md -> claude-command-翻译 planned",
+      "skills/Release Notes -> release-notes planned",
+      "skills/r\u00e9sum\u00e9 -> r-sum planned",
+      "skills/代码审查 -> 代码审查 planned",
+    ].toSorted(),
+  );
+});
+
+it("keeps the released name of a command when importing again", async () => {
+  const first = await planImport({ commands: ["团队/deploy", "翻译"] });
+  expect(first.plan).toEqual(
+    [
+      "commands/团队/deploy.md -> claude-command-deploy planned",
+      "commands/翻译.md -> claude-command planned",
+    ].toSorted(),
+  );
+  for (const item of first.items) {
+    expect((await applyGeneratedSkillItem(item, first.root)).status).toBe("migrated");
+  }
+  const again = await planImport({ commands: ["总结"], root: first.root });
+  expect(again.plan).toEqual(
+    [
+      "commands/团队/deploy.md -> claude-command-deploy conflict",
+      "commands/翻译.md -> claude-command conflict",
+      "commands/总结.md -> claude-command-总结 planned",
+    ].toSorted(),
+  );
+});
+
+it("keeps the non-English name of a command when the other command is gone", async () => {
+  const first = await planImport({ commands: ["翻译", "总结"] });
+  for (const item of first.items) {
+    expect((await applyGeneratedSkillItem(item, first.root)).status).toBe("migrated");
+  }
+  await fs.rm(path.join(first.root, "commands", "总结.md"));
+  const again = await planImport({ commands: [], root: first.root });
+  expect(again.plan).toEqual(["commands/翻译.md -> claude-command-翻译 conflict"]);
 });
