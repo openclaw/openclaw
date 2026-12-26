@@ -212,7 +212,10 @@ async function runWithModelFallbackInternal<T>(
     fallbackConfigured: hasFallbackCandidates,
   };
 
-  for (let i = 0; i < candidates.length && !stopped; i += 1) {
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (stopped) {
+      break;
+    }
     const candidate = candidates.at(i);
     if (!candidate) {
       throw new Error(`Missing model fallback candidate at index ${i}`);
