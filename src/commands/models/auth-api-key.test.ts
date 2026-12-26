@@ -1,18 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveAgentModelFallbacksOverride } from "../../agents/agent-scope.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   ensureAuthProfileStoreWithoutExternalProfiles,
+  ensureAuthProfileStoreWithoutExternalProfilesAsync,
   isProfileInCooldown,
   markAuthProfileSuccess,
   resolveApiKeyForProfile,
-  resolveAuthProfileOrder,
   replaceRuntimeAuthProfileStoreSnapshots,
+  resolveAuthProfileOrder,
   setAuthProfileOrder,
 } from "../../agents/auth-profiles.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
@@ -20,6 +21,7 @@ import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/pro
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
 import * as authStoreRuntime from "../../agents/auth-profiles/store-runtime.js";
 import type { ApiKeyCredential, AuthProfileCredential } from "../../agents/auth-profiles/types.js";
+import { resolveProviderEntryApiKeyProfileReference } from "../../agents/model-auth-provider-config.js";
 import { registerRuntimeConfigWriteListener } from "../../config/runtime-snapshot.js";
 import {
   getRuntimeConfigWriteApplication,
@@ -305,6 +307,181 @@ it.each([
     profiles: { "sample:plan": signIn, "sample:manual": profileConfig },
     ...(order ? { order } : {}),
   });
+});
+
+describe("provider alias API-key updates", () => {
+  it.each([
+    { provider: "minimax-cn", stored: "minimax" },
+    { provider: "minimax", stored: "minimax-cn" },
+    { provider: "minimax-cn", stored: "minimax-cn" },
+  ])("updates $stored:manual in place via $provider", async ({ provider, stored }) => {
+    const profileId = `${stored}:manual`;
+    writeConfig({
+      plugins: { allow: ["minimax"] },
+      auth: { profiles: { [profileId]: { provider: stored, mode: "api_key" } } },
+      agents: { defaults: { modelPolicy: { allow: ["other/*"] } } },
+    });
+    const metadata = {
+      copyToAgents: false,
+      displayName: "Saved alias",
+      email: "saved@example.test",
+    };
+    await replaceCredential(
+      profileId,
+      { ...keyCredential("old-key", stored), ...metadata },
+      "writer",
+    );
+
+    expect(await save("new-key", undefined, { provider })).toMatchObject({ profileId });
+
+    expect(profiles()).toEqual({
+      [profileId]: { ...keyCredential("new-key", stored), ...metadata },
+    });
+    const cfg = await readConfig();
+    expect(cfg.auth?.profiles?.[profileId]).toEqual({ provider: stored, mode: "api_key" });
+    expect(cfg.agents?.defaults?.modelPolicy?.allow).toEqual(["other/*", `${provider}/*`]);
+  });
+
+  it.each([
+    { provider: "minimax-cn", stored: "minimax", baseUrl: connection.baseUrl },
+    { provider: "arcee", stored: "arcee", baseUrl: "https://openrouter.ai/api/v1" },
+    { provider: "arcee", stored: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
+  ])(
+    "keeps the $provider connection bound to $stored:manual",
+    async ({ provider, stored, baseUrl }) => {
+      const profileId = `${stored}:manual`;
+      const binding = { baseUrl, models: [], apiKey: profileId };
+      writeConfig({
+        plugins: { allow: ["minimax", "arcee", "openrouter"] },
+        models: { providers: { [provider]: binding } },
+      });
+      await replaceCredential(profileId, keyCredential("old-key", stored));
+
+      expect(await save("new-key", undefined, { provider })).toMatchObject({ profileId });
+
+      expect(savedProfile(profileId, null)).toEqual(keyCredential("new-key", stored));
+      const cfg = await readConfig();
+      expect(cfg.models?.providers?.[provider]).toEqual(binding);
+      expect(cfg.auth?.profiles?.[profileId]).toEqual({ provider: stored, mode: "api_key" });
+      const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir("writer"));
+      expect(resolveProviderEntryApiKeyProfileReference({ cfg, store, provider })).toMatchObject({
+        kind: "profile",
+        profileId,
+      });
+      if (provider !== stored) {
+        expect(resolveAuthProfileOrder({ cfg, store, provider })).toEqual([profileId]);
+        expect(resolveAuthProfileOrder({ cfg, store, provider: stored })).toEqual([profileId]);
+      }
+    },
+  );
+
+  it("keeps the first Arcee key out of the OpenRouter account order", async () => {
+    writeConfig({
+      plugins: { allow: ["arcee", "openrouter"] },
+      models: { providers: { arcee: { baseUrl: "https://openrouter.ai/api/v1", models: [] } } },
+    });
+    const { profileId } = await save("arcee-key", undefined, { provider: "arcee" });
+
+    const cfg = await readConfig();
+    const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir("writer"));
+    expect(resolveAuthProfileOrder({ cfg, store, provider: "openrouter" })).toEqual([]);
+    expect(
+      resolveProviderEntryApiKeyProfileReference({ cfg, store, provider: "arcee" }),
+    ).toMatchObject({
+      kind: "profile",
+      profileId: "arcee:manual",
+    });
+    expect(cfg.auth?.profiles?.[profileId]).toEqual({ provider: "arcee", mode: "api_key" });
+    expect(savedProfile(profileId, null)).toEqual(keyCredential("arcee-key", "arcee"));
+  });
+
+  it("keeps an agent's OpenRouter key when Arcee has no binding", async () => {
+    severalAgents({
+      plugins: { allow: ["arcee", "openrouter"] },
+      models: { providers: { arcee: { baseUrl: "https://openrouter.ai/api/v1", models: [] } } },
+    });
+    const { profileId } = await save("original", undefined, {
+      provider: "openrouter",
+      keepSharedKey: true,
+    });
+    expect(profileId).toMatch(/^openrouter:agent-key-/);
+    const before = configBytes();
+
+    await expect(
+      save("new", undefined, { provider: "arcee", keepSharedKey: true }),
+    ).rejects.toThrow("Settings → Models");
+    expect(configBytes()).toBe(before);
+    expect(profiles()).toEqual({ [profileId]: keyCredential("original", "openrouter") });
+    expect(profiles(null) ?? {}).toEqual({});
+  });
+
+  it.each([undefined, "arcee:manual"])(
+    "does not replace a different provider through an unbound endpoint alias (profile %s)",
+    async (profileId) => {
+      writeConfig({
+        plugins: { allow: ["arcee", "openrouter"] },
+        models: { providers: { arcee: { baseUrl: "https://openrouter.ai/api/v1", models: [] } } },
+      });
+      await replaceCredential("arcee:manual", keyCredential("original", "openrouter"));
+      const before = configBytes();
+      await expect(save("new", profileId, { provider: "arcee" })).rejects.toThrow(
+        "another sign-in",
+      );
+      expect(configBytes()).toBe(before);
+      expect(savedProfile("arcee:manual", null)).toEqual(keyCredential("original", "openrouter"));
+    },
+  );
+
+  it("rotates a generated agent key omitted from the alias order", async () => {
+    severalAgents({ plugins: { allow: ["minimax"] } });
+    const options = { provider: "minimax-cn", keepSharedKey: true };
+    const { profileId } = await save("first-key", undefined, options);
+    expect(profileId).toMatch(/^minimax-cn:agent-key-/);
+    const sharedId = "minimax:shared";
+    await replaceCredential(sharedId, keyCredential("shared-key", "minimax"));
+    const target = { agentDir: agentDir("writer"), provider: options.provider };
+    await setAuthProfileOrder({ ...target, order: [sharedId] });
+
+    const rotated = await save("second-key", undefined, options);
+    expect(rotated.profileId).toBe(profileId);
+    expect(rotated.warning).toContain("auth order leaves out this key");
+    expect(profiles()).toEqual({ [profileId]: keyCredential("second-key", "minimax") });
+    expect(loadPersistedAuthProfileStore(target.agentDir)?.order).toEqual({ minimax: [sharedId] });
+    expect(savedProfile(sharedId, null)).toEqual(keyCredential("shared-key", "minimax"));
+  });
+
+  const ownershipError =
+    "The API-key profile belongs to another sign-in. Manage that saved sign-in first.";
+  it.each([
+    { profileId: "xai:manual", credential: keyCredential("kept", "xai"), error: ownershipError },
+    {
+      profileId: "minimax:oauth",
+      credential: {
+        type: "oauth",
+        provider: "minimax",
+        access: "synthetic-access",
+        refresh: "synthetic-refresh",
+        expires: Date.now() + 60_000,
+      },
+      error: ownershipError,
+    },
+    {
+      profileId: "minimax:env",
+      credential: { ...externalCredential("MINIMAX_API_KEY"), provider: "minimax" },
+      error: "This API-key profile uses an external secret reference",
+    },
+  ] as const)(
+    "refuses to overwrite explicit profile $profileId",
+    async ({ profileId, credential, error }) => {
+      writeConfig({ plugins: { allow: ["minimax", "xai"] } });
+      await replaceCredential(profileId, credential, "writer");
+      const before = configBytes();
+
+      await expect(save("new-key", profileId, { provider: "minimax-cn" })).rejects.toThrow(error);
+      expect(savedProfile(profileId)).toEqual(credential);
+      expect(configBytes()).toBe(before);
+    },
+  );
 });
 
 it.each(["configured", "explicit", "ordered"])(
