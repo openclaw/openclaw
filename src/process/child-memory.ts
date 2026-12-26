@@ -139,7 +139,16 @@ function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Prom
   };
 }
 
-function lowersConfirmedCharge(pid: number, estimate: HostExecMemoryUsage): boolean {
+function needsProportionalCheck(
+  pid: number,
+  estimate: HostExecMemoryUsage,
+  budget: HostExecMemoryBudget,
+): boolean {
+  const pressure = nearBudget(owner.total, budget);
+  const swapPressure = estimate.swapBytes > 0 && estimate.swapBytes >= budget.swapBytes / 2;
+  if (!pressure && !swapPressure) {
+    return false;
+  }
   const watches = owner.pidWatches.get(pid);
   if (!watches) {
     return false;
@@ -148,7 +157,10 @@ function lowersConfirmedCharge(pid: number, estimate: HostExecMemoryUsage): bool
     const charge = watch.snapshot.pids.get(pid);
     if (
       charge?.exact &&
-      (charge.memoryBytes > estimate.memoryBytes || charge.swapBytes > estimate.swapBytes)
+      ((pressure &&
+        (charge.memoryBytes > estimate.memoryBytes || charge.swapBytes > estimate.swapBytes)) ||
+        ((swapPressure || owner.total.swapBytes >= budget.swapBytes / 2) &&
+          charge.swapBytes < estimate.swapBytes))
     ) {
       return true;
     }
@@ -202,7 +214,7 @@ function createCensus(): { regular: Census; exact: Census } {
         if (
           status &&
           !exceededDimension(status, budget) &&
-          (!nearBudget(owner.total, budget) || !lowersConfirmedCharge(pid, status))
+          !needsProportionalCheck(pid, status, budget)
         ) {
           return status;
         }
