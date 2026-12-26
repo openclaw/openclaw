@@ -118,8 +118,21 @@ it("rejects websocket upgrade headers that Node routes as ordinary HTTP", async 
   expect(handleHooksRequest).not.toHaveBeenCalled();
 });
 
+function observeHttpSpans(fixture: Awaited<ReturnType<typeof startServer>>) {
+  const end = vi.fn();
+  const startGatewayHttpSpan = vi.fn(() => end);
+  fixture.cleanup(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => undefined,
+      startGatewayHttpSpan,
+    }),
+  );
+  return { startGatewayHttpSpan, end };
+}
+
 it("flushes HTTP 503 before closing when a WebSocket upgrade throws", async () => {
   await using fixture = await startServer({ handleHooksRequest: async () => false });
+  const { end } = observeHttpSpans(fixture);
   const wss = fixture.upgrade();
   const connected = vi.fn();
   wss.on("connection", connected);
@@ -130,6 +143,7 @@ it("flushes HTTP 503 before closing when a WebSocket upgrade throws", async () =
   capture.socket.write(websocketRequest);
   const wire = await capture.response;
   expect(connected).not.toHaveBeenCalled();
+  expect(end.mock.calls.map(([status]) => status)).toEqual([503]);
   expect(wire).toBe(
     "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nCache-Control: no-store\r\nRetry-After: 1\r\n\r\n",
   );
@@ -137,6 +151,7 @@ it("flushes HTTP 503 before closing when a WebSocket upgrade throws", async () =
 
 it("delivers an upgrade rejection after an ordinary response on a reused connection", async () => {
   await using fixture = await startServer({ handleHooksRequest: reply("ready") });
+  const { end } = observeHttpSpans(fixture);
   fixture.upgrade();
   const agent = new Agent({ keepAlive: true, maxSockets: 1 });
   fixture.cleanup(() => agent.destroy());
@@ -174,6 +189,7 @@ it("delivers an upgrade rejection after an ordinary response on a reused connect
     retryAfter: "1",
     cacheControl: "no-store",
   });
+  expect(end.mock.calls.map(([status]) => status)).toEqual([200, 503]);
 });
 
 it("continues a traceparent for one HTTP request or upgrade without reusing the caller span", async () => {
@@ -181,8 +197,6 @@ it("continues a traceparent for one HTTP request or upgrade without reusing the 
   const parentSpanId = "00f067aa0ba902b7";
   const traceparent = `00-${traceId}-${parentSpanId}-00`;
   const observed: ReturnType<typeof getActiveDiagnosticTraceContext>[] = [];
-  const end = vi.fn();
-  const startGatewayHttpSpan = vi.fn(() => end);
   await using fixture = await startServer({
     handleHooksRequest: async (_req, res) => {
       observed.push(getActiveDiagnosticTraceContext());
@@ -190,12 +204,7 @@ it("continues a traceparent for one HTTP request or upgrade without reusing the 
       return true;
     },
   });
-  fixture.cleanup(
-    registerDiagnosticTracePropagationBridge({
-      resolveTraceContext: () => undefined,
-      startGatewayHttpSpan,
-    }),
-  );
+  const { startGatewayHttpSpan, end } = observeHttpSpans(fixture);
   fixture.upgrade({
     shouldEnforcePluginGatewayAuth: () => false,
     handlePluginUpgrade: async (_req, socket) => {
