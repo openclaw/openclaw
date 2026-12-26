@@ -3,7 +3,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { assessClaimFreshness, isClaimContestedStatus } from "./claim-health.js";
 import type {
   MemoryWikiCompiledCacheSnapshot,
@@ -132,6 +132,137 @@ export function sortWikiSearchResults(results: WikiSearchResult[]): WikiSearchRe
 
 function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
+}
+
+function* snippetOffsets(text: string, starts: number[], ends: number[]) {
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  for (const { index, segment } of segmenter.segment(text)) {
+    const lower = segment.toLowerCase();
+    const canonical = lower.normalize("NFC");
+    if (lower.length === segment.length && canonical === lower) {
+      for (let i = 0; i < segment.length; i++) {
+        starts.push(index + i);
+        ends.push(index + i + 1);
+      }
+    } else {
+      const sources = new Map<string, { start: number; end: number }[]>();
+      let sourceEnd = index + segment.length;
+      for (const char of Array.from(segment).toReversed()) {
+        const start = sourceEnd - char.length;
+        for (const part of char.toLowerCase().normalize("NFD")) {
+          const positions = sources.get(part) ?? [];
+          positions.push({ start, end: sourceEnd });
+          sources.set(part, positions);
+        }
+        sourceEnd = start;
+      }
+      for (const char of canonical) {
+        let first = index + segment.length;
+        let end = index;
+        for (const part of char.normalize("NFD")) {
+          const source = sources.get(part)?.pop();
+          first = Math.min(first, source?.start ?? index);
+          end = Math.max(end, source?.end ?? index + segment.length);
+        }
+        starts.push(first);
+        ends.push(end);
+        // Keep both UTF-16 units of a supplementary character on the same source span.
+        if (char.length === 2) {
+          starts.push(first);
+          ends.push(end);
+        }
+      }
+    }
+    yield;
+  }
+}
+
+function findSnippetRange(text: string, phrase: string, tokens: string[], limit: number) {
+  const lower = text.toLowerCase();
+  const normalized = lower.normalize("NFC");
+  const needsMapping = lower.length !== text.length || lower !== normalized;
+  const starts: number[] = [];
+  const ends: number[] = [];
+  const offsets = needsMapping ? snippetOffsets(text, starts, ends) : undefined;
+  function findHit(term: string, from: number, minStart = 0) {
+    if (!term || (!needsMapping && term.length > limit)) {
+      return undefined;
+    }
+    let index = normalized.indexOf(term, from);
+    while (index >= 0) {
+      let first = index;
+      let end = index + term.length;
+      if (offsets) {
+        while (starts.length < end) {
+          if (offsets.next().done) {
+            break;
+          }
+        }
+        first = text.length;
+        end = 0;
+        for (let i = index; i < index + term.length; i++) {
+          first = Math.min(first, starts[i] ?? index);
+          end = Math.max(end, ends[i] ?? index + term.length);
+          if (end - first > limit) {
+            break;
+          }
+        }
+      }
+      if (first >= minStart && end - first <= limit) {
+        return { term, index, first, end };
+      }
+      index = normalized.indexOf(term, index + 1);
+    }
+    return undefined;
+  }
+  const exact = findHit(phrase, 0);
+  if (exact) {
+    return exact;
+  }
+  let hits = tokens.map((term) => findHit(term, 0)).filter((hit) => hit !== undefined);
+  let best = { first: 0, end: 0 };
+  let bestCount = 0;
+  while (hits.length > bestCount) {
+    const first = hits.reduce((start, hit) => Math.min(start, hit.first), text.length);
+    let end = first;
+    let count = 0;
+    let next = text.length;
+    for (const hit of hits) {
+      if (hit.end <= first + limit) {
+        end = Math.max(end, hit.end);
+        count++;
+      } else {
+        next = Math.min(next, hit.end - limit);
+      }
+    }
+    if (count > bestCount) {
+      best = { first, end };
+      bestCount = count;
+    }
+    if (count === hits.length) {
+      break;
+    }
+    hits = hits
+      .map((hit) =>
+        hit.first < next ? findHit(hit.term, offsets ? hit.index + 1 : next, next) : hit,
+      )
+      .filter((hit) => hit !== undefined);
+  }
+  return best;
+}
+
+function boundWikiSnippet(text: string, queryLower: string, queryTokens: string[]): string {
+  const limit = WIKI_SNIPPET_MAX_CHARS;
+  if (text.length <= limit) {
+    return text;
+  }
+  const { first, end } = findSnippetRange(text, queryLower, queryTokens, limit);
+  if (end > limit) {
+    const padding = Math.max(0, Math.floor((limit - (end - first)) / 2));
+    const start = Math.min(end + padding, text.length) - limit;
+    return sliceUtf16Safe(text, start, start + limit);
+  }
+  return truncateUtf16Safe(text, limit);
 }
 
 function buildSnippet(raw: string, query: string): string {
@@ -613,9 +744,10 @@ export function toWikiSearchResult(
     title: page.title,
     kind: page.kind,
     score: scorePage({ page, claims: page.claims, matchingClaims, queryLower, queryTokens, mode }),
-    snippet: truncateUtf16Safe(
+    snippet: boundWikiSnippet(
       matchingClaim?.text ?? buildSnippet(page.raw, query),
-      WIKI_SNIPPET_MAX_CHARS,
+      queryLower,
+      mode === "route-question" ? buildRouteQuestionTokens(queryLower) : queryTokens,
     ),
     searchMode: mode,
     ...buildWikiResultMetadata(page),

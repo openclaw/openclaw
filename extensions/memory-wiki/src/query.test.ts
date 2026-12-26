@@ -384,12 +384,121 @@ describe("searchMemoryWiki", () => {
     expect(relationshipResults[0]?.path).toBe("entities/brad.md");
   });
 
+  it("keeps a nearby repeated term when the first hits are too far apart", async () => {
+    const { search, writeNote } = await createQueryVault();
+    await writeNote(
+      "entities/status.md",
+      "Report",
+      `Silverpine ${"x".repeat(780)} ready for Silverpine`,
+    );
+    expect((await search("Silverpine ready"))[0]?.snippet).toContain("ready for Silverpine");
+  });
+
+  it.each(["cafe\u0301", "café"])("keeps the first complete pair before %s", async (accent) => {
+    const { search, writeNote } = await createQueryVault();
+    const prefix = `alpha ${"x".repeat(690)}beta`;
+    await writeNote(
+      "entities/status.md",
+      "Report",
+      `${prefix}\u0332 ${"x".repeat(800)} beta gamma ${accent}`,
+    );
+    expect((await search("alpha beta gamma"))[0]?.snippet).toBe(prefix);
+  });
+
+  it.each(["\u0315\u0332", "\u0332\u0315"])(
+    "keeps the first pair before marks %s",
+    async (marks) => {
+      const { search, writeNote } = await createQueryVault();
+      const prefix = `alpha ${"x".repeat(690)}beta`;
+      await writeNote(
+        "entities/status.md",
+        "Report",
+        `${prefix}${marks} ${"x".repeat(800)} beta gamma cafe\u0301`,
+      );
+      expect((await search("alpha beta gamma"))[0]?.snippet).toBe(prefix);
+    },
+  );
+
+  it("keeps an early exact match before a long decomposed suffix", async () => {
+    const { search, writeNote } = await createQueryVault();
+    const line = "needle " + "cafe\u0301 ".repeat(20_000);
+    await writeNote("entities/status.md", "Report", line);
+    expect((await search("needle"))[0]?.snippet).toBe(line.slice(0, 700));
+  });
+
+  it("counts decomposed characters against the original preview length", async () => {
+    const { search, writeNote } = await createQueryVault();
+    const line = `alpha cafe\u0301 ${"x".repeat(684)} beta ${"x".repeat(710)} alpha and beta`;
+    await writeNote("entities/status.md", "Report", line);
+    expect((await search("alpha beta"))[0]?.snippet).toContain("alpha and beta");
+  });
+
+  it("shows both terms when a repeat falls outside a centered preview", async () => {
+    const { search, writeNote } = await createQueryVault();
+    const pair = `alpha ${"x".repeat(400)} beta`;
+    await writeNote(
+      "entities/status.md",
+      "Report",
+      `alpha ${"x".repeat(850)} ${pair} ${"x".repeat(800)}`,
+    );
+    expect((await search("alpha beta"))[0]?.snippet).toContain(pair);
+  });
+
+  it("keeps the routing subject visible when stop words occur later", async () => {
+    const { search, writeNote } = await createQueryVault();
+    await writeNote(
+      "entities/bob.md",
+      "Bob",
+      `Bob maintains postgres. ${"x".repeat(900)} Ask for help with onboarding.`,
+      {
+        entityType: "person",
+        bestUsedFor: ["postgres"],
+      },
+    );
+    const results = await search("who can help with postgres?", { mode: "route-question" });
+    expect(results[0]?.snippet).toContain("postgres");
+  });
+
   it.each([
     {
       name: "oversized structured claims",
       source: "claim",
       text: `needle ${"x".repeat(20_000)}`,
       expected: `needle ${"x".repeat(693)}`,
+    },
+    {
+      name: "separated terms beyond the original prefix",
+      query: "needle ready",
+      source: "body",
+      text: `${"x".repeat(780)} Needle is ready.`,
+      expected: `${"x".repeat(683)} Needle is ready.`,
+    },
+    {
+      name: "the original subject when no window can show both terms",
+      query: "needle ready",
+      source: "claim",
+      text: `needle ${"x".repeat(810)} ready`,
+      expected: `needle ${"x".repeat(693)}`,
+    },
+    {
+      name: "reordered combining marks at the cutoff",
+      query: "x\u0300",
+      source: "body",
+      text: `${"z".repeat(698)}x\u0315\u0300`,
+      expected: `${"z".repeat(697)}x\u0315\u0300`,
+    },
+    {
+      name: "a canonically equivalent late claim match",
+      query: "café",
+      source: "claim",
+      text: `${"x".repeat(750)} cafe\u0301`,
+      expected: `${"x".repeat(694)} cafe\u0301`,
+    },
+    {
+      name: "late claim matches with a surrogate pair at the new start",
+      source: "claim",
+      text: `🤖${"x".repeat(692)} needle`,
+      expected: `${"x".repeat(692)} needle`,
     },
     {
       name: "UTF-16 surrogate pairs at the snippet boundary",
@@ -399,7 +508,7 @@ describe("searchMemoryWiki", () => {
     },
   ])(
     "bounds $name before search results reach model context",
-    async ({ source, text, expected }) => {
+    async ({ source, text, expected, query = "needle" }) => {
       const { search, writePage } = await createQueryVault();
       await writePage(
         "entities/bounded-snippet.md",
@@ -408,7 +517,7 @@ describe("searchMemoryWiki", () => {
         source === "claim" ? { claims: [claim("claim.bounded-snippet", text)] } : {},
       );
 
-      expect(await search("needle")).toMatchObject([{ snippet: expected }]);
+      expect(await search(query)).toMatchObject([{ snippet: expected }]);
     },
   );
 
