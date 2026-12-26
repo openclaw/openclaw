@@ -80,7 +80,7 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
         const rolesNote = account.dmAllowRoles
           ? ` Linked users with a role in ${prefix}.dmAllowRoles can then DM too.`
           : "";
-        const text = `- ${prefix}.${policyKey} is "open", but its effective allowFrom list has no plain "*", so that list decides who can DM (a prefixed "*" can still match everyone). Doctor left this unchanged. To let everyone DM, add "*" to that list (accounts can inherit it from channels.${channelName}); this may also widen group access.${rootNote} To keep using the list, set ${prefix}.${policyKey} to "allowlist".${rolesNote}`;
+        const text = `- ${prefix}.${policyKey} is "open" without a plain "*" in its effective allowFrom list. Doctor left this unchanged. To let everyone DM, add "*" to that list (accounts can inherit it from channels.${channelName}); this may also widen group access.${rootNote} To keep using the list, set ${prefix}.${policyKey} to "allowlist".${rolesNote}`;
         const dm = { ...asNullableRecord(parent?.dm), ...asNullableRecord(account.dm) };
         const disabled = [channelConfig, account, dm].some((scope) => scope.enabled === false);
         warnings.push(...(disabled ? [] : [sanitizeForLog(text)]));

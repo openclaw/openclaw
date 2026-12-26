@@ -38,6 +38,9 @@ Shared rules:
 
 - QQBot is an exception to the `open` row: its `allowFrom` list can also limit only
   approvals. See [QQBot](/channels/qqbot).
+- Each channel matches `allowFrom` entries its own way. Where a channel accepts prefixed
+  entries, a prefixed `"*"`, such as `mattermost:*`, can match everyone too, under
+  `allowlist` as well as `open`.
 - `allowFrom` entries use the channel's stable sender IDs, or `accessGroup:<name>`
   for a [reusable sender group](#reusable-sender-groups). Prefer IDs over names,
   handles, or display names, which can change.
