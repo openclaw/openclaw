@@ -1,9 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { LookupFn } from "openclaw/plugin-sdk/ssrf-runtime";
 import { jsonResponse, withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { readRequestBody, stripDispatcher, writeOversizedJson } from "./http.test-support.js";
+import { withFeishuSendContext } from "./send-context.js";
 import { FeishuStreamingSession } from "./streaming-card.js";
 import {
   createStreamingSession,
@@ -778,5 +780,153 @@ describe("FeishuStreamingSession", () => {
     await newSession().start("chat_id", "open_id");
 
     expect(authTokens).toEqual(["token-1", "token-2"]);
+  });
+  it("recovers one rejected bearer on each CardKit lifecycle operation without changing its body", async () => {
+    let exchanges = 0;
+    const calls = new Map<string, Array<{ bearer?: string; body: string }>>();
+    const deps = await createStreamingFetch(({ url, req, res, body }) => {
+      if (url.pathname.includes("/auth/")) {
+        writeJson(res, { code: 0, tenant_access_token: `card-token-${++exchanges}`, expire: 7200 });
+        return;
+      }
+      const key = url.pathname.split("/cards")[1];
+      if (key === undefined) {
+        throw new Error(`Unexpected CardKit fixture route: ${url.pathname}`);
+      }
+      const attempts = calls.get(key) ?? [];
+      calls.set(key, attempts);
+      attempts.push({ bearer: req.headers.authorization, body });
+      writeJson(
+        res,
+        attempts.length === 1
+          ? { code: 99991663, msg: "invalid token" }
+          : { code: 0, data: { card_id: "card_fixture" } },
+        attempts.length === 1 ? 400 : 200,
+      );
+    });
+    const create = vi.fn(async () => ({ code: 0, data: { message_id: "om_fixture" } }));
+    const session = createStreamingSession(
+      { im: { message: { create } } } as never,
+      { appId: "cli_card_recovery", appSecret: "fixture" },
+      undefined,
+      deps,
+    );
+    await session.start("oc_fixture", "chat_id", { note: "note" });
+    await session.update("first");
+    await expect(session.closeWithResult("replacement", { note: "final" })).resolves.toMatchObject({
+      visibleReplySent: true,
+      content: "replacement",
+    });
+    expect([...calls.keys()]).toEqual([
+      "",
+      "/card_fixture/elements/content/content",
+      "/card_fixture/elements/content",
+      "/card_fixture/elements/note/content",
+      "/card_fixture/settings",
+    ]);
+    let index = 1;
+    for (const attempts of calls.values()) {
+      expect(attempts.map(({ bearer }) => bearer)).toEqual([
+        `Bearer card-token-${index}`,
+        `Bearer card-token-${++index}`,
+      ]);
+      expect(attempts[1]?.body).toBe(attempts[0]?.body);
+    }
+    expect(exchanges).toBe(6);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+  it("shares a CardKit refresh across sessions but not accounts or late stale responses", async () => {
+    const arrived = createDeferred();
+    const releaseLate = createDeferred();
+    const bothReady = createDeferred();
+    const exchanges: string[] = [];
+    const bearers: string[] = [];
+    let staleCreates = 0;
+    const deps = await createStreamingFetch(async ({ url, req, res, body }) => {
+      if (url.pathname.includes("/auth/")) {
+        const account =
+          JSON.parse(body).app_secret === "secondary-fixture" ? "secondary" : "primary";
+        exchanges.push(account);
+        writeJson(res, {
+          code: 0,
+          tenant_access_token: `${account}-${exchanges.length}`,
+          expire: 7200,
+        });
+        return;
+      }
+      const bearer = req.headers.authorization ?? "";
+      bearers.push(bearer);
+      if (bearer === "Bearer primary-1" && bearers.length > 1) {
+        if (++staleCreates === 1) {
+          arrived.resolve();
+          await releaseLate.promise;
+        } else {
+          if (staleCreates === 3) {
+            bothReady.resolve();
+          }
+          await bothReady.promise;
+        }
+        writeJson(res, { code: 99991663, msg: "invalid" });
+        return;
+      }
+      writeJson(res, { code: 0, data: { card_id: "card_fixture" } });
+    });
+    const client = () => ({
+      im: { message: { create: async () => ({ code: 0, data: { message_id: "om_fixture" } }) } },
+    });
+    const first = client();
+    const other = client();
+    const start = (account = first) =>
+      createStreamingSession(
+        account as never,
+        {
+          appId: "cli_shared",
+          appSecret: account === first ? "primary-fixture" : "secondary-fixture",
+        },
+        undefined,
+        deps,
+      ).start("oc_fixture");
+    await start();
+    await start(other);
+    const late = start();
+    try {
+      await arrived.promise;
+      await Promise.all([start(), start()]);
+    } finally {
+      releaseLate.resolve();
+      bothReady.resolve();
+      await late;
+    }
+    await start(other);
+    expect(exchanges).toEqual(["primary", "secondary", "primary"]);
+    expect(bearers.filter((bearer) => bearer === "Bearer primary-3")).toHaveLength(3);
+    expect(bearers.filter((bearer) => bearer === "Bearer secondary-2")).toHaveLength(2);
+  });
+  it("stops a CardKit replay when its sender is retired during refresh", async () => {
+    const controller = new AbortController();
+    let exchanges = 0;
+    let creates = 0;
+    const deps = await createStreamingFetch(({ url, res }) => {
+      if (url.pathname.includes("/auth/")) {
+        if (++exchanges === 2) {
+          controller.abort();
+        }
+        writeJson(res, { code: 0, tenant_access_token: `card-${exchanges}`, expire: 7200 });
+      } else {
+        creates++;
+        writeJson(res, { code: 99991663 }, 400);
+      }
+    });
+    const session = createStreamingSession(
+      {} as never,
+      { appId: "cli_cancel_card", appSecret: "fixture" },
+      undefined,
+      deps,
+    );
+    await expect(
+      withFeishuSendContext({ signal: controller.signal }, () => session.start("oc_fixture")),
+    ).rejects.toThrow(/retired/);
+    expect(exchanges).toBe(2);
+    expect(creates).toBe(1);
   });
 });

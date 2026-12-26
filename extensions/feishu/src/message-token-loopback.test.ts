@@ -1,0 +1,216 @@
+import { text as readBody } from "node:stream/consumers";
+import { withUserAccessToken } from "@larksuiteoapi/node-sdk";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { withServer } from "openclaw/plugin-sdk/test-env";
+import { expect, it } from "vitest";
+import type { ClawdbotConfig } from "../runtime-api.js";
+import { createFeishuClient } from "./client.js";
+import { withFeishuSendContext } from "./send-context.js";
+import { sendMessageFeishu } from "./send.js";
+
+type Message = { bearer?: string; body: string; path: string; recipient: string };
+type Reply = { code: number | string; status?: number };
+async function withMessages(
+  respond: (message: Message, count: number) => Reply | Promise<Reply>,
+  run: (fixture: {
+    messages: Message[];
+    exchanges: string[];
+    send: (recipient?: string, accountId?: string) => ReturnType<typeof sendMessageFeishu>;
+    client: ReturnType<typeof createFeishuClient>;
+  }) => Promise<void>,
+  onExchange?: (count: number) => void,
+) {
+  const messages: Message[] = [];
+  const exchanges: string[] = [];
+  await withServer(
+    (request, response) => {
+      void (async () => {
+        const body = await readBody(request);
+        const data = JSON.parse(body) as { receive_id?: string; app_secret?: string };
+        let status = 200;
+        let payload: unknown;
+        const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+        if (path === "/open-apis/auth/v3/tenant_access_token/internal") {
+          const label = data.app_secret === "secondary-fixture" ? "secondary" : "primary";
+          exchanges.push(label);
+          onExchange?.(exchanges.length);
+          payload = { code: 0, tenant_access_token: `${label}-${exchanges.length}`, expire: 7200 };
+        } else if (path === "/open-apis/im/v1/messages") {
+          const message = {
+            bearer: request.headers.authorization,
+            body,
+            recipient: data.receive_id ?? "",
+            path,
+          };
+          messages.push(message);
+          const reply = await respond(message, messages.length);
+          status = reply.status ?? 200;
+          payload = {
+            code: reply.code,
+            msg: reply.code ? "provider refusal" : "ok",
+            data: { message_id: "om_accepted" },
+          };
+        } else {
+          status = 404;
+          payload = { code: -1 };
+        }
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(payload));
+      })().catch(() => {
+        response.writeHead(500);
+        response.end();
+      });
+    },
+    async (domain) => {
+      const account = { appId: "cli_recovery", appSecret: "primary-fixture", domain };
+      const cfg = {
+        channels: {
+          feishu: {
+            ...account,
+            defaultAccount: "default",
+            accounts: {
+              default: account,
+              secondary: { ...account, appSecret: "secondary-fixture" },
+            },
+          },
+        },
+      } as ClawdbotConfig;
+      await run({
+        messages,
+        exchanges,
+        client: createFeishuClient(account),
+        send: (recipient, accountId) =>
+          sendMessageFeishu({
+            cfg,
+            to: `chat:${recipient ?? "oc_recovery"}`,
+            text: "fixture",
+            accountId,
+          }),
+      });
+    },
+  );
+}
+
+it.each([200, 400])(
+  "recovers a rejected cached tenant token on public sends (HTTP %i)",
+  async (status) => {
+    await withMessages(
+      (_, count) => (count === 2 ? { code: 99991663, status } : { code: 0 }),
+      async ({ send, messages, exchanges }) => {
+        await send();
+        await expect(send()).resolves.toMatchObject({ messageId: "om_accepted" });
+        expect(messages.map(({ bearer }) => bearer)).toEqual([
+          "Bearer primary-1",
+          "Bearer primary-1",
+          "Bearer primary-2",
+        ]);
+        expect(messages[2]?.body).toBe(messages[1]?.body);
+        expect(exchanges).toEqual(["primary", "primary"]);
+      },
+    );
+  },
+);
+
+it("coalesces concurrent rejections, ignores late stale replies, and isolates accounts with the same app ID", async () => {
+  const held = createDeferred();
+  const late = createDeferred();
+  const overlap = createDeferred();
+  let overlapping = 0;
+  await withMessages(
+    async ({ bearer, recipient }) => {
+      if (bearer === "Bearer primary-1" && recipient !== "oc_warm") {
+        if (recipient === "oc_late") {
+          held.resolve();
+          await late.promise;
+        } else {
+          if (++overlapping === 2) {
+            overlap.resolve();
+          }
+          await overlap.promise;
+        }
+        return { code: 99991663 };
+      }
+      return { code: 0 };
+    },
+    async ({ send, exchanges, messages }) => {
+      await send("oc_warm");
+      await send("oc_secondary", "secondary");
+      const delayed = send("oc_late");
+      try {
+        await held.promise;
+        await Promise.all([send("oc_one"), send("oc_two")]);
+      } finally {
+        late.resolve();
+        overlap.resolve();
+        await delayed;
+      }
+      await send("oc_secondary", "secondary");
+      expect(exchanges).toEqual(["primary", "secondary", "primary"]);
+      for (const who of ["oc_late", "oc_one", "oc_two"]) {
+        expect(
+          messages.filter(({ recipient }) => recipient === who).map(({ bearer }) => bearer),
+        ).toEqual(["Bearer primary-1", "Bearer primary-3"]);
+      }
+      expect(
+        messages
+          .filter(({ recipient }) => recipient === "oc_secondary")
+          .map(({ bearer }) => bearer),
+      ).toEqual(["Bearer secondary-2", "Bearer secondary-2"]);
+    },
+  );
+});
+
+it.each([
+  { code: 99991663, exchanges: 2, attempts: 2 },
+  { code: 99991664, exchanges: 1, attempts: 1 },
+  { code: "99991663", exchanges: 1, attempts: 1 },
+])("bounds persistent refusal and does not coerce provider code $code", async (scenario) => {
+  await withMessages(
+    () => ({ code: scenario.code, status: 400 }),
+    async ({ send, messages, exchanges }) => {
+      await expect(send()).rejects.toThrow("provider refusal");
+      expect(messages).toHaveLength(scenario.attempts);
+      expect(exchanges).toHaveLength(scenario.exchanges);
+    },
+  );
+});
+
+it("does not replace a caller-supplied credential even when identical to the cached tenant token", async () => {
+  await withMessages(
+    (_, count) => ({ code: count === 2 ? 99991663 : 0 }),
+    async ({ client, send, messages, exchanges }) => {
+      await send();
+      const result = await client.im.message.create(
+        {
+          params: { receive_id_type: "chat_id" },
+          data: { msg_type: "text", content: "{}", receive_id: "oc_caller" },
+        },
+        withUserAccessToken("primary-1"),
+      );
+      expect(result.code).toBe(99991663);
+      await send();
+      expect(exchanges).toEqual(["primary"]);
+      expect(messages.map(({ bearer }) => bearer)).toEqual(Array(3).fill("Bearer primary-1"));
+    },
+  );
+});
+
+it("does not dispatch the replay after cancellation during tenant refresh", async () => {
+  const controller = new AbortController();
+  await withMessages(
+    (_, count) => ({ code: count === 2 ? 99991663 : 0 }),
+    async ({ send, messages, exchanges }) => {
+      await send();
+      await expect(
+        withFeishuSendContext({ signal: controller.signal }, () => send()),
+      ).rejects.toThrow(/retired/);
+      expect(exchanges).toHaveLength(2);
+      expect(messages).toHaveLength(2);
+    },
+    (count) => {
+      if (count === 2) {
+        controller.abort();
+      }
+    },
+  );
+});
