@@ -225,6 +225,14 @@ describe("gateway register option collisions", () => {
     expectCliError("Use either --url or --port, not both.");
   });
 
+  it("keeps --url for text gateway health auth diagnostics", async () => {
+    const url = "ws://127.0.0.1:19084";
+    callGatewayCli.mockRejectedValueOnce(new Error("gateway auth required"));
+    emitReachableGatewayAuthDiagnostic.mockResolvedValueOnce(true);
+    await parse("health", "--url", url);
+    expect(emitReachableGatewayAuthDiagnostic.mock.calls[0]?.[0]).toMatchObject({ url });
+  });
+
   it("uses the effective local port and timeout for gateway health auth diagnostics", async () => {
     const authError = new Error("gateway auth required");
     callGatewayCli.mockRejectedValueOnce(authError);

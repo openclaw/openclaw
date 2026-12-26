@@ -3,6 +3,7 @@
   "categories": [
     "media"
   ],
+  "homepage": "https://kie.ai/",
   "activation": {
     "onStartup": false
   },

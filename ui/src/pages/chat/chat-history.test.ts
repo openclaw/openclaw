@@ -20,7 +20,10 @@ import { syncSelectedSessionMessageSubscription } from "./chat-history-subscript
 import {
   activeHistory as emptyActiveHistory,
   createState,
+  event as progressEvent,
+  renderedText,
   type TestState,
+  toolEvent,
 } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory, type ChatEventPayload } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -29,17 +32,14 @@ import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import { handleChatDraftChange } from "./input-history.ts";
-import {
-  dismissChatRunError,
-  reconcileChatRunFromSessionRow,
-  reconcileChatRunLifecycle,
-} from "./run-lifecycle.ts";
+import { reconcileChatRunFromSessionRow, reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 import {
   applyChatCacheSnapshot,
   cacheChatSessionSnapshot,
   readChatMessagesFromCache,
   type ChatMessageCache,
 } from "./session-message-cache.ts";
+import { handleAgentEvent } from "./tool-stream.ts";
 
 function activeHistory(runId: string) {
   const history = emptyActiveHistory(runId);
@@ -236,6 +236,30 @@ it.each(["audio/wav", "audio/mpeg"])(
     expect(sent?.content === data).toBe(true);
   },
 );
+
+it("keeps a large uploaded WAV as a file when restoring the editor", () => {
+  const data = "AAAA".repeat(6 * 1024 * 1024);
+  const restored = restoreChatEditorDraft({
+    editorAttachments: [{ mimeType: "audio/wav", origin: "file", data, fileName: "song.wav" }],
+  });
+  expect(restored.editorAttachmentsIncomplete).not.toBe(true);
+  const sent = buildChatApiAttachments(restored.attachments)?.[0];
+  expect(sent?.type).not.toBe("native-audio");
+  expect(sent?.content === data).toBe(true);
+});
+
+it("keeps the capture destination when resending from the editor", () => {
+  const audio = { mimeType: "audio/wav", data: "UklGRg==", recordingRevision: "at-capture" };
+  const restored = restoreChatEditorDraft({
+    editorAttachments: [
+      { ...audio, type: "native-audio" },
+      { ...audio, origin: "file" },
+    ],
+  });
+  const sent = buildChatApiAttachments(restored.attachments);
+  expect(sent?.[0]?.recordingRevision).toBe(audio.recordingRevision);
+  expect(sent?.[1]).not.toHaveProperty("recordingRevision");
+});
 
 it("resends only the recorded WAV as native audio after rewind", async () => {
   const wav = { mimeType: "audio/wav", fileName: "recording.wav", data: "UklGRg==" };
@@ -928,6 +952,56 @@ it("clears live projection ownership after history access is denied", async () =
   expect(state.chatMessages).toEqual([]);
 });
 
+it.each([
+  ["run-live", "read", "pending", 2],
+  ["run-live", "read", "done", 2],
+  ["run-live", "other-call", "done", 3],
+  ["other-run", "read", "done", 3],
+] as const)(
+  "reconciles one native preamble for %s / %s (%s) without a run snapshot",
+  async (runId, call, phase, count) => {
+    const text = "Checking the workspace.";
+    const imported = (id: string, content: unknown[]) => ({
+      role: "assistant",
+      provider: "claude-cli",
+      __openclaw: { id, runId, importedFrom: "claude-cli", externalId: id },
+      content,
+    });
+    const state = createState({
+      sessionInfo: emptyActiveHistory("run-live").sessionInfo,
+      messages: [
+        message("user", "Inspect the project.", { idempotencyKey: "run-live:user" }),
+        imported("intro", [{ type: "text", text }]),
+        imported("tool", [{ type: "toolcall", id: call, name: "read" }]),
+        ...(phase === "done"
+          ? [{ role: "toolResult", toolCallId: "read", content: "done", timestamp: 1100 }]
+          : []),
+      ],
+    });
+    state.chatRunId = "run-live";
+    vi.stubGlobal("window", globalThis);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    for (const [index, itemId] of ["first", "repeat"].entries()) {
+      handleAgentEvent(
+        state,
+        progressEvent(index + 1, "item", {
+          kind: "preamble",
+          itemId,
+          phase: "end",
+          progressText: text,
+        }),
+      );
+    }
+    handleAgentEvent(state, { ...toolEvent("read"), seq: 3 });
+    await loadChatHistory(state);
+    expect(renderedText(state).filter((value) => value === text)).toHaveLength(count);
+    await loadChatHistory(state);
+    expect(renderedText(state).filter((value) => value === text)).toHaveLength(count);
+  },
+);
+
 it("materializes live commentary when history replaces active tool activity", async () => {
   const result = { role: "toolResult", toolCallId: "call-1", content: "tool output", timestamp: 3 };
   const state = createState({
@@ -1041,13 +1115,24 @@ describe("chat history run errors", () => {
     expect(state.chatRunError).toMatchObject({ runId: "run", summary: sessionInfo.lastRunError });
     await loadChatHistory(state);
     expect(state.chatRunError?.summary).toContain(sessionInfo.lastRunError);
-    dismissChatRunError(state);
     await loadChatHistory(state);
-    expect(state.chatRunError).toBeNull();
+    expect(state.chatRunError).toMatchObject({ runId: "run", summary: sessionInfo.lastRunError });
     expect(getChatSessionProjection(state).runs.run).toMatchObject({
       status: "timeout",
       errorMessage: sessionInfo.lastRunError,
     });
+  });
+
+  it("does not restore a previous error as a completed run's missing receipt", async () => {
+    const state = host({
+      messages: [notice("Previous failure")],
+      sessionInfo: row({ status: "done", lastRunId: "new-run", lastRunError: "Previous failure" }),
+    });
+    await loadChatHistory(state);
+    const completed = getChatSessionProjection(state).runs["new-run"];
+    expect(completed?.status).toBe("completed");
+    expect(completed?.errorMessage).toBeUndefined();
+    expect(state.chatRunError).toBeUndefined();
   });
 
   it("preserves a same-run late diagnostic received during successful history", async () => {

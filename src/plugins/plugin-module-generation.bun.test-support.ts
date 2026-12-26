@@ -173,6 +173,25 @@ try {
   assert.equal(second.entry.read(), "after", "old disposal must preserve the replacement");
   assert.deepEqual(await second.instance.dispose(), { errors: [] });
 
+  const sharedUrlRoot = fixture("shared-file-url", {
+    "shared/value.ts": "export const value = 'before';",
+  });
+  const sharedValue = path.join(sharedUrlRoot, "shared/value.ts");
+  const sharedUrlPlugin = path.join(sharedUrlRoot, "plugin");
+  fs.mkdirSync(sharedUrlPlugin);
+  fs.writeFileSync(
+    path.join(sharedUrlPlugin, "index.ts"),
+    `export { value } from ${JSON.stringify(pathToFileURL(sharedValue).href)};
+     export const load = (specifier: string) => import(specifier);`,
+  );
+  for (const value of ["before", "after"]) {
+    fs.writeFileSync(sharedValue, `export const value = ${JSON.stringify(value)};`);
+    const instance = createInstance(sharedUrlPlugin, true);
+    const entry = instance.loadModule(path.join(sharedUrlPlugin, "index.ts")) as { value: string };
+    assert.equal(entry.value, value, "reload must evaluate a shared module imported by file URL");
+    assert.deepEqual(await instance.dispose(), { errors: [] });
+  }
+
   const modes = ["async", "sync", "native"] as const;
   for (const firstMode of modes) {
     const directory = fixture(`maps-${firstMode}`, {
@@ -268,6 +287,12 @@ try {
           "node-addons": "./addon.mjs?runtime=addon",
           bun: "./bun.mjs?runtime=bun",
         },
+        ...(process.platform === "win32"
+          ? {}
+          : {
+              "./query": "./identity.mjs?literal.mjs?x",
+              "./literal": "./identity.mjs%3Fliteral.mjs?x",
+            }),
       },
     });
   const conditionalDependency = fixture("conditional-link-dependency", {
@@ -277,6 +302,13 @@ try {
     "addon.mjs": "export const value = import.meta.url.endsWith('?runtime=addon') ? 50 : 0;",
     "custom.mjs": "export const value = import.meta.url.endsWith('?runtime=custom') ? 51 : 0;",
     "import.mjs": "export const value = 0;",
+    ...(process.platform === "win32"
+      ? {}
+      : {
+          "identity.mjs":
+            "export const value = import.meta.url.endsWith('?literal.mjs?x') ? 53 : 0;",
+          "identity.mjs?literal.mjs": "export const value = 54;",
+        }),
   });
   const linkedRoot = fixture("dependency-link", {
     "package.json": JSON.stringify({
@@ -319,6 +351,13 @@ try {
   if (supportsBareOnResolve) {
     assert.equal(await bridge.read("conditional-link-dependency"), 51);
     assert.equal(await bridge.read("conditional-link-dependency/addon"), 50);
+    if (process.platform !== "win32") {
+      assert.equal(await bridge.read("conditional-link-dependency/query"), 53);
+      await assert.rejects(
+        bridge.read("conditional-link-dependency/literal"),
+        /Bun cannot resolve plugin module URL/,
+      );
+    }
     fs.writeFileSync(
       path.join(conditionalDependency, "package.json"),
       conditionalManifest("./replacement.mjs?runtime=replacement"),

@@ -8,12 +8,7 @@ export function hasTerminalRunStatus(status: ChatRunUiStatus | null | undefined)
 }
 
 function isSubmittedChatProgress(item: ChatQueueItem): boolean {
-  return (
-    !item.pendingRunId &&
-    (item.sendState === "submitting" ||
-      item.sendState === "sending" ||
-      item.sendState === "waiting-model")
-  );
+  return !item.pendingRunId && (item.sendState === "submitting" || item.sendState === "sending");
 }
 
 type ChatRunWorkingProps = {

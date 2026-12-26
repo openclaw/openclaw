@@ -2,6 +2,13 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
+import {
+  beginControlUiInteraction,
+  classifyControlUiErrorOutcome,
+  notifyControlUiPaletteOpen,
+  notifyControlUiPaletteVisible,
+  type ControlUiInteractionHandle,
+} from "../app/interaction-timing.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../app/operator-access.ts";
 import { updateHumanMentions, type HumanMentionInput } from "../lib/chat/human-mentions.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
@@ -31,23 +38,26 @@ import {
 } from "./command-palette-catalog-search.ts";
 import {
   isCommandPaletteShortcut,
+  matchesFilter,
   type CommandPaletteOpenInput,
   type CommandPaletteInputHandoff,
+  type PaletteFilter,
 } from "./command-palette-contract.ts";
 import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.ts";
 import {
   buildCommandPaletteSessionItems,
   listCommandPaletteSessions,
+  searchPaletteWords,
   SESSION_SEARCH_SCOPE,
   type PaletteSessionListSource,
 } from "./command-palette-session-search.ts";
 import type { OpenClawModalDialog } from "./modal-dialog.tsx";
 
+export type { PaletteFilter } from "./command-palette-contract.ts";
+
 const SEARCH_DEBOUNCE_MS = 200;
 const SESSION_SEARCH_MIN_CHARS = 2;
 const CATALOG_CACHE_TTL_MS = 30_000;
-
-export type PaletteFilter = "all" | "sessions" | "messages";
 
 export type CommandPaletteProperties = {
   onNavigate?: ApplicationContext["navigate"];
@@ -149,6 +159,11 @@ export class CommandPaletteState {
   private sessionSearchTruncation: "more" | "none-recent" | null = null;
 
   private sessionSearchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private pendingSearchTiming: ControlUiInteractionHandle | null = null;
+  private activeSearchTiming: {
+    requestId: number;
+    handle: ControlUiInteractionHandle;
+  } | null = null;
   private sessionSearchId = 0;
   private readonly sessionSearchInFlight = new Map<
     PaletteSessionListSource,
@@ -197,7 +212,7 @@ export class CommandPaletteState {
             this.filter = "all";
           }
           this.modes.follow();
-          this.scheduleSessionSearch(query);
+          this.scheduleSessionSearch(query, false, this.mentionMenu.open, true);
         },
       },
     );
@@ -246,7 +261,7 @@ export class CommandPaletteState {
   readonly handleAgentSelection = () => {
     this.clearSessionSearch();
     this.clearCatalogSearch();
-    this.scheduleSessionSearch(this.draft.message);
+    this.scheduleSessionSearch(this.draft.message, false, this.mentionMenu.open, true);
   };
 
   connect() {
@@ -273,6 +288,10 @@ export class CommandPaletteState {
   }
 
   openPalette(input?: CommandPaletteOpenInput | CommandPaletteInputHandoff) {
+    const opening = !this.open;
+    if (opening) {
+      notifyControlUiPaletteOpen();
+    }
     const returnFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (this.hasOpened) {
@@ -299,6 +318,9 @@ export class CommandPaletteState {
     this.filter = "all";
     this.scheduleSessionSearch(this.draft.message, false, false);
     this.changed();
+    if (opening) {
+      notifyControlUiPaletteVisible();
+    }
   }
 
   private synchronizePresentationScope() {
@@ -407,6 +429,10 @@ export class CommandPaletteState {
       globalThis.clearTimeout(this.sessionSearchTimer);
       this.sessionSearchTimer = null;
     }
+    this.pendingSearchTiming?.cancel();
+    this.pendingSearchTiming = null;
+    this.activeSearchTiming?.handle.cancel();
+    this.activeSearchTiming = null;
     this.sessionSearchId += 1;
     this.changed();
   }
@@ -538,6 +564,7 @@ export class CommandPaletteState {
     query: string,
     immediate = false,
     mentionOpen = this.mentionMenu.open,
+    userInitiated = false,
   ) {
     this.invalidateSessionSearch();
     if (this.modes.current === "compose" || mentionOpen) {
@@ -556,6 +583,8 @@ export class CommandPaletteState {
       return;
     }
     const applySearch = () => {
+      const searchTiming = this.pendingSearchTiming;
+      this.pendingSearchTiming = null;
       const queryChanged = this.searchQuery !== query;
       if (queryChanged) {
         this.clearSessionSearch();
@@ -563,14 +592,20 @@ export class CommandPaletteState {
       }
       this.searchQuery = query;
       if (search.length < SESSION_SEARCH_MIN_CHARS) {
+        searchTiming?.cancel();
         return;
       }
       void this.ensureCatalogItems(false, queryChanged);
       if (this.props.onSelectSession) {
-        this.sessionSearchRead = { promise: this.searchSessions(search) };
+        this.sessionSearchRead = { promise: this.searchSessions(search, searchTiming) };
         this.changed();
+      } else {
+        searchTiming?.cancel();
       }
     };
+    if (userInitiated && search.length >= SESSION_SEARCH_MIN_CHARS && this.props.onSelectSession) {
+      this.pendingSearchTiming = beginControlUiInteraction("search_session");
+    }
     if (immediate) {
       applySearch();
     } else {
@@ -578,14 +613,27 @@ export class CommandPaletteState {
     }
   }
 
-  private async searchSessions(search: string) {
+  private async searchSessions(
+    search: string,
+    searchTiming: ControlUiInteractionHandle | null = null,
+  ) {
+    let activeSearchTiming = searchTiming;
     const { sessions, gateway } = this.context;
     const client = gateway.snapshot.client;
     if (!sessions || gateway?.snapshot.phase !== "connected" || !client) {
+      activeSearchTiming?.cancel();
       return;
     }
     const requestId = ++this.sessionSearchId;
+    if (this.activeSearchTiming) {
+      this.activeSearchTiming.handle.cancel();
+      this.activeSearchTiming = null;
+    }
+    if (activeSearchTiming) {
+      this.activeSearchTiming = { requestId, handle: activeSearchTiming };
+    }
     this.sessionSearchFailed = false;
+    let searchOutcome: "ok" | "error" | "timeout" = "ok";
     const scope = gatewayPresentationScope(gateway);
     const isCurrent = () =>
       requestId === this.sessionSearchId &&
@@ -615,16 +663,16 @@ export class CommandPaletteState {
       }
     };
     let transcriptPending = true;
-    const transcriptSearch = searchVisibleSessionTranscripts({
-      client,
-      query: search,
-      listOptions: SESSION_SEARCH_SCOPE,
-      isCurrent,
-    })
-      .catch(() => null)
-      .finally(() => {
-        transcriptPending = false;
-      });
+    const messages = (query: string) =>
+      searchVisibleSessionTranscripts({
+        client,
+        query,
+        listOptions: SESSION_SEARCH_SCOPE,
+        isCurrent,
+      }).catch(() => null);
+    const transcriptSearch = messages(search).finally(() => {
+      transcriptPending = false;
+    });
     try {
       const reads = listCommandPaletteSessions(readSessionList, search);
       const result = await reads.live;
@@ -632,18 +680,55 @@ export class CommandPaletteState {
         return;
       }
       const visibleRows = result.sessions;
-      const visibleKeys = new Set(visibleRows.map((row) => row.key));
-      const live = { visibleRows, visibleKeys, search };
+      const live = { visibleRows, visibleKeys: new Set(visibleRows.map((row) => row.key)), search };
       const listed =
         transcriptPending && this.sessionItems.length === 0 && visibleRows.length > 0
           ? buildCommandPaletteSessionItems({ ...live, transcriptResult: null })
           : null;
       const titles = listed?.filter((item) => item.titleMatch);
       if (listed && titles?.length) {
-        this.sessionItems = titles.length === listed.length ? listed : titles;
+        const earlyItems = titles.length === listed.length ? listed : titles;
+        this.sessionItems = earlyItems;
         this.changed();
+        if (earlyItems.some((item) => matchesFilter(item, this.filter))) {
+          if (this.activeSearchTiming?.requestId === requestId) {
+            this.activeSearchTiming = null;
+          }
+          activeSearchTiming?.finish("ok");
+          activeSearchTiming = null;
+        }
       }
-      const transcriptResult = await transcriptSearch;
+      let transcriptResult = await transcriptSearch;
+      let archivedRows: typeof visibleRows | undefined;
+      const buildItems = () =>
+        buildCommandPaletteSessionItems({
+          ...live,
+          transcriptResult,
+          activeId: this.activeId,
+          archivedRows,
+        });
+      void reads.archived.then((archived) => {
+        if (isCurrent() && archived?.sessions.length) {
+          archivedRows = archived.sessions;
+          this.sessionItems = buildItems();
+          this.changed();
+        }
+      });
+      if (
+        isCurrent() &&
+        !visibleRows.length &&
+        transcriptResult &&
+        !transcriptResult.results.length &&
+        !transcriptResult.indexing &&
+        !transcriptResult.truncated
+      ) {
+        const words = await searchPaletteWords(search, reads.titles, messages);
+        if (words) {
+          live.visibleRows = words.visibleRows;
+          live.visibleKeys = new Set(words.visibleRows.map((row) => row.key));
+          transcriptResult = words.transcriptResult;
+        }
+      }
       if (!isCurrent()) {
         return;
       }
@@ -658,25 +743,23 @@ export class CommandPaletteState {
       this.sessionItems =
         listed && !transcriptResult?.results.length && !transcriptResult?.sessions?.length
           ? listed
-          : buildCommandPaletteSessionItems({ ...live, transcriptResult, activeId: this.activeId });
-      void reads.archived.then((archived) => {
-        if (isCurrent() && archived?.sessions.length) {
-          this.sessionItems = buildCommandPaletteSessionItems({
-            ...live,
-            transcriptResult,
-            activeId: this.activeId,
-            archivedRows: archived.sessions,
-          });
-          this.changed();
-        }
-      });
-    } catch {
+          : buildItems();
+    } catch (error) {
       if (isCurrent()) {
         this.sessionSearchFailed = true;
+        searchOutcome = classifyControlUiErrorOutcome(error) ?? "error";
       }
     } finally {
+      if (this.activeSearchTiming?.requestId === requestId) {
+        this.activeSearchTiming = null;
+      } else {
+        activeSearchTiming = null;
+      }
       if (isCurrent()) {
         this.changed();
+        activeSearchTiming?.finish(searchOutcome);
+      } else {
+        activeSearchTiming?.cancel();
       }
     }
   }
@@ -731,7 +814,8 @@ export class CommandPaletteState {
       query: this.draft.message,
       searchQuery: this.searchQuery,
       searchDebouncing: this.composing || this.draft.message !== this.searchQuery,
-      onFlushSearch: () => this.scheduleSessionSearch(this.draft.message, true),
+      onFlushSearch: () =>
+        this.scheduleSessionSearch(this.draft.message, true, this.mentionMenu.open, true),
       mode: this.modes.current,
       onModeChange: this.modes.choose,
       mentionMenu: this.mentionMenu,
@@ -762,7 +846,7 @@ export class CommandPaletteState {
         const wasOpen = this.mentionMenu.open;
         this.updateMentionMenu();
         if (!wasOpen) {
-          this.scheduleSessionSearch(this.draft.message);
+          this.scheduleSessionSearch(this.draft.message, false, this.mentionMenu.open, true);
         }
       },
       activeId: this.activeId,
@@ -770,6 +854,14 @@ export class CommandPaletteState {
       onFilterChange: (filter: PaletteFilter) => {
         this.filter = filter;
         this.activeId = null;
+        if (
+          this.activeSearchTiming &&
+          this.sessionItems.some((item) => matchesFilter(item, filter))
+        ) {
+          const { handle } = this.activeSearchTiming;
+          this.activeSearchTiming = null;
+          handle.finish("ok");
+        }
         this.changed();
       },
       agents: agentsList?.agents ?? [],

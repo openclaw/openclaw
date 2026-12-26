@@ -37,6 +37,7 @@ function resolveChannelEntries(snapshot: ChannelsStatusSnapshot | null) {
     label:
       snapshot.channelMeta?.find((entry) => entry.id === id)?.label ||
       (snapshot.channelLabels?.[id] ?? id),
+    unavailable: snapshot.partial && !snapshot.channelAccounts?.[id],
     accounts: snapshot.channelAccounts?.[id] ?? [],
   }));
 }
@@ -52,11 +53,7 @@ function summarizeChannelAccounts(accounts: ChannelAccountSnapshot[]) {
       account.probe && typeof account.probe === "object" && "ok" in account.probe
         ? Boolean(account.probe.ok)
         : false;
-    const hasRuntimeStatus =
-      typeof account.connected === "boolean" || typeof account.running === "boolean";
-    const isConnected =
-      account.connected === true || account.running === true || (!hasRuntimeStatus && probeOk);
-    if (isConnected) {
+    if (account.connected ?? account.running ?? probeOk) {
       connected += 1;
     }
     if (account.configured) {
@@ -136,6 +133,9 @@ export function AgentChannels(
           ) : undefined
         }
       </ChannelReadBoundary>
+      {params.readState().channelsSnapshot?.partial ? (
+        <InlineAlert tone="warning">{t("channels.hub.partialSnapshot")}</InlineAlert>
+      ) : undefined}
       <SettingsSection
         title={t("agents.channels.title")}
         description={t("agents.channels.subtitle")}
@@ -158,7 +158,12 @@ export function AgentChannels(
           each={entries()}
           keyed={(entry) => entry.id}
           fallback={
-            <Show when={params.readState().channelsSnapshot !== null}>
+            <Show
+              when={
+                params.readState().channelsSnapshot !== null &&
+                !params.readState().channelsSnapshot?.partial
+              }
+            >
               <SettingsEmpty message={t("agents.channels.empty")} />
             </Show>
           }
@@ -189,8 +194,7 @@ export function AgentChannels(
             );
             const metaParts = () => [
               entry().id,
-              configLabel(),
-              enabled(),
+              ...(entry().unavailable ? [] : [configLabel(), enabled()]),
               ...extras().map((extra) => `${extra.label}: ${extra.value}`),
             ];
             return (
@@ -200,7 +204,7 @@ export function AgentChannels(
                 description={metaParts().join(" · ")}
                 control={
                   <>
-                    {summary().configured === 0 ? (
+                    {!entry().unavailable && summary().configured === 0 ? (
                       <a
                         class="settings-row__value"
                         href="https://docs.openclaw.ai/channels"
@@ -212,7 +216,7 @@ export function AgentChannels(
                     ) : undefined}
                     <SettingsStatus
                       kind={summary().connected > 0 ? "ok" : summary().total ? "warn" : "muted"}
-                      label={status()}
+                      label={entry().unavailable ? t("common.unknown") : status()}
                     />
                   </>
                 }

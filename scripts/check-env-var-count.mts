@@ -113,13 +113,14 @@ export function main(argv: string[] = process.argv.slice(2), root = process.cwd(
   const names = collectEnvVarNames(root, { staged });
   if (names.length !== budget) {
     const message = `OPENCLAW_* count ${names.length} ${names.length < budget ? "is below" : "exceeds"} budget ${budget}; update ${BUDGET_PATH}`;
-    if (!reportsMainRatchets(args)) {
-      throw new Error(message);
+    if (reportsMainRatchets(args)) {
+      reportRatchetWarnings(BUDGET_PATH, [
+        { title: "Environment variable count budget", entries: [message] },
+      ]);
     }
-    reportRatchetWarnings(BUDGET_PATH, [
-      { title: "Environment variable count budget", entries: [message] },
-    ]);
-  } else if (growth.length === 0) {
+    throw new Error(message);
+  }
+  if (growth.length === 0) {
     console.log(`OPENCLAW_* count ${names.length}/${budget}`);
   }
   return names.length;

@@ -133,6 +133,22 @@ const configuredParams: AgentSystemPromptParams = {
 };
 
 describe("system prompt inventory snapshots", () => {
+  it.each([
+    { toolNames: ["web_fetch"], capabilityToolNames: [], shown: true },
+    { toolNames: ["exec"], capabilityToolNames: ["web_fetch"], shown: true },
+    { toolNames: ["exec"], capabilityToolNames: [], shown: false },
+  ])(
+    "only recommends internal fetch when available (%j)",
+    ({ toolNames, capabilityToolNames, shown }) => {
+      const prompt = buildAgentSystemPrompt({
+        workspaceDir: "/workspace",
+        toolNames,
+        capabilityToolNames,
+      });
+      expect(prompt.includes("Use OpenClaw's `web_fetch` for localhost")).toBe(shown);
+    },
+  );
+
   it("renders the fresh-install prompt", async () => {
     await expect(buildAgentSystemPrompt(freshParams)).toMatchFileSnapshot(
       `${SNAPSHOT_DIR}/fresh.txt`,

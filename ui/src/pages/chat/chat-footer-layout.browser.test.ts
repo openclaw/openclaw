@@ -487,11 +487,11 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         await setHtml(
           page,
           ".agent-chat__composer-notices",
-          '<span class="chat-composer-lit-content" style="display:contents"><div class="app-toast chat-error">Model unavailable</div></span>',
+          '<span class="chat-composer-lit-content" style="display:contents"><div class="chat-composer-neighbor-card chat-provider-policy-notice">Reviewing this response</div></span>',
         );
         await waitForLayoutSettled(page, ".chat-main__conversation, .agent-chat__composer-shell");
         expect(await page.getByText("Disk space low").isVisible()).toBe(true);
-        expect(await page.getByText("Model unavailable").isVisible()).toBe(true);
+        expect(await page.getByText("Reviewing this response").isVisible()).toBe(true);
         const after = await geometry();
 
         for (const key of ["composer", "conversation", "thread", "footer", "input"] as const) {
@@ -557,11 +557,11 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
             option.dataset.selected = "true";
           });
         });
-        await waitForLayoutSettled(page, ".slash-menu, .chat-error");
+        await waitForLayoutSettled(page, ".slash-menu, .chat-provider-policy-notice");
         expect(await geometry()).toEqual(after);
         const option = page.getByRole("option");
         const optionBounds = await getBoundingBox(page, ".slash-menu-item");
-        const noticeBounds = await getBoundingBox(page, ".chat-error");
+        const noticeBounds = await getBoundingBox(page, ".chat-provider-policy-notice");
         expect(await position(".slash-menu")).toBe(
           menuPlacement === "inline" ? "sticky" : "absolute",
         );
@@ -582,7 +582,7 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         expect(await option.getAttribute("data-selected")).toBe("true");
         await page.locator(".slash-menu").evaluate((node) => node.remove());
         const noticePoint = center(noticeBounds);
-        expect(await hitTest(page, ".chat-error", noticePoint)).toBe(true);
+        expect(await hitTest(page, ".chat-provider-policy-notice", noticePoint)).toBe(true);
         const artifactDir = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
         if (artifactDir) {
           await mkdir(artifactDir, { recursive: true });

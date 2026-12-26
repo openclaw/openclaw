@@ -112,6 +112,31 @@ it("projects visible history without changing stored input", () => {
   );
 });
 
+it("projects only the saved task destination and waiting state, not private reports", () => {
+  const childSessionKey = "agent:main:subagent:sample-result";
+  const message = {
+    role: "custom",
+    customType: "subagent-completion-notice",
+    display: true,
+    content: "Task update saved.",
+    details: {
+      waiting: false,
+      childSessionKey,
+      runId: "internal",
+      task: "PRIVATE_TASK",
+      result: "PRIVATE_RESULT",
+    },
+  };
+  expect(projectStable([message])).toEqual([
+    { ...message, details: { waiting: false, childSessionKey } },
+  ]);
+  const [waiting] = projectStable([
+    { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },
+  ]);
+  expect(waiting).toMatchObject({ details: { waiting: true } });
+  expect(JSON.stringify(waiting)).not.toContain("agent:main:main");
+});
+
 it("preserves model-change labels without exposing other custom-message details", () => {
   const message = {
     role: "custom",
@@ -605,7 +630,7 @@ it("keeps the local exec destination through history projection but not for pend
     toolName: "exec",
     toolCallId: status,
     content: [text("output")],
-    details: { status, host: "gateway" },
+    details: { status, host: "gateway", approvalNote: { decision: "deny", text: "Old note" } },
   });
   const [failed, pending, bound] = projectStable([
     row("failed"),
@@ -617,7 +642,7 @@ it("keeps the local exec destination through history projection but not for pend
     },
   ]);
   expect(bound?.details).toMatchObject({ nodeId: "ssh:Lab" });
-  expect(failed?.details).toMatchObject({ host: "gateway" });
+  expect(failed?.details).toEqual({ host: "gateway", status: "failed" });
   expect(pending?.details).toBeUndefined();
 });
 
@@ -780,6 +805,26 @@ it.each([undefined, "", "   ", "Desktop-specific failure details"])(
     }
   },
 );
+
+it("restores the Ollama startup guidance over a saved model-unavailable card", () => {
+  const [row] = projectStable([
+    {
+      ...terminal(),
+      content: "Ollama isn’t responding. Check that it’s running.",
+      details: {
+        runId: "run-a",
+        summaryAsTitle: true,
+        cause: { provider: "ollama", failoverReason: "route_unavailable" },
+        presentation: { title: "Model unavailable", recoveries: ["choose_model"] },
+      },
+    },
+  ]);
+  expect(readRunFailureNotice(row)?.presentation).toEqual({
+    title: "Ollama isn’t responding.",
+    description: "Check that it’s running.",
+    recoveries: ["retry"],
+  });
+});
 
 describe("recoverable oversized workspace receipts", () => {
   const fallback = "Your request couldn't be completed.";

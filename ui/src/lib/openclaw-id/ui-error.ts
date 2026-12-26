@@ -68,7 +68,7 @@ const CODE_KEYS: Record<string, string> = {
   malformed: "errorRequest",
 };
 
-function errorCode(error: unknown): string | undefined {
+export function openClawIdErrorCode(error: unknown): string | undefined {
   if (!error || typeof error !== "object") {
     return undefined;
   }
@@ -88,7 +88,7 @@ export function openClawIdUiError(
   error: unknown,
   context: OpenClawIdErrorContext = "setup",
 ): OpenClawIdUiError {
-  const code = errorCode(error);
+  const code = openClawIdErrorCode(error);
   let key = code && Object.hasOwn(CODE_KEYS, code) ? CODE_KEYS[code] : undefined;
   if (code === "claw_changed" && context === "unlink") {
     key = "errorUnlinkClawChanged";

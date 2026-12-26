@@ -136,7 +136,7 @@ function nestedErrorCandidates(current: Record<string, unknown>): unknown[] {
 
 function hasDeliveryNotSentProof(
   candidates: readonly unknown[],
-  requireConnectionWait = false,
+  waitFor?: "retryWhenConnected" | "retryAfterReview",
 ): boolean {
   let foundNotSentProof = false;
   for (const candidate of candidates) {
@@ -145,10 +145,7 @@ function hasDeliveryNotSentProof(
     }
     const code = extractErrorCode(candidate)?.trim().toUpperCase();
     if (isPlatformMessageNotDispatchedError(candidate) || isProvenPreConnectCandidate(candidate)) {
-      if (
-        requireConnectionWait &&
-        !(isPlatformMessageNotDispatchedError(candidate) && candidate.retryWhenConnected)
-      ) {
+      if (waitFor && !(isPlatformMessageNotDispatchedError(candidate) && candidate[waitFor])) {
         return false;
       }
       foundNotSentProof = true;
@@ -180,9 +177,12 @@ export function isProvenDeliveryNotSentError(err: unknown): boolean {
   return hasDeliveryNotSentProof(collectErrorGraphCandidates(err, nestedErrorCandidates));
 }
 
-export function isDeliveryWaitingForConnection(err: unknown): boolean {
+export function isDeliveryDeferred(
+  err: unknown,
+  waitFor: "retryWhenConnected" | "retryAfterReview",
+): boolean {
   const candidates = collectErrorGraphCandidates(err, nestedErrorCandidates);
-  return hasDeliveryNotSentProof(candidates, true) && !hasDeliverySendEvidence(candidates);
+  return hasDeliveryNotSentProof(candidates, waitFor) && !hasDeliverySendEvidence(candidates);
 }
 
 export function isAmbiguousDeliveryTransportError(error: unknown): boolean {
@@ -306,6 +306,7 @@ function createRecoveryClaim(limit = Number.POSITIVE_INFINITY) {
 
 export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntry>(scheduling?: {
   maxConcurrentLanes: number;
+  shouldInspect?: (entry: T, now: number) => boolean;
 }) {
   const withClaim = createRecoveryClaim();
   const withDrainClaim = createRecoveryClaim();
@@ -319,6 +320,7 @@ export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntr
     },
 
     async scan(options: DeliveryRecoveryScanOptions<T>): Promise<void> {
+      const scanStartedAt = Date.now();
       let stopped = false;
       const scanEntries = async (entries: readonly T[]) => {
         for (const entry of entries) {
@@ -331,6 +333,10 @@ export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntr
             break;
           }
 
+          if (scheduling?.shouldInspect?.(entry, scanStartedAt) === false) {
+            options.onClaimConflict?.(entry);
+            continue;
+          }
           const claim = await withClaim(entry.id, async () => {
             const current = await options.loadEntry(entry.id);
             if (!current) {

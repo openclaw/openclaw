@@ -18,7 +18,10 @@ import {
 } from "../../config/sessions.js";
 import { rollbackPluginOwnedSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
-import { recoverSessionDeletionArchives } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
+import {
+  finishInterruptedSessionPurges,
+  recoverSessionDeletionArchives,
+} from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -51,10 +54,12 @@ import {
   emitGatewaySessionEndPluginHook,
   emitSessionUnboundLifecycleEvent,
 } from "../session-reset-service.js";
+import { expectedSessionMutationTargetError } from "../session-sharing-authorization.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import { prepareSessionWorkerPlacementRetirement } from "../worker-environments/session-placement-lifecycle.js";
 import { emitSessionsChanged } from "./session-change-event.js";
+import { removeDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
 import {
   prepareSessionLifecycleDrain,
   SessionLifecycleDrainError,
@@ -72,7 +77,7 @@ class SessionDeletionError extends Error {
 
 type DeleteGatewaySessionOptions = Pick<
   GatewayRequestHandlerOptions,
-  "client" | "context" | "sessionMutationAuthorization"
+  "client" | "context" | "sessionMutationAuthorization" | "expectedSessionMutationTarget"
 > & {
   params: SessionsDeleteParams;
   assertCurrent?: () => void;
@@ -106,6 +111,7 @@ async function deleteGatewaySessionInScope(
     client,
     context,
     sessionMutationAuthorization,
+    expectedSessionMutationTarget,
     assertCurrent: assertCallerCurrent,
     onDeleted,
   }: DeleteGatewaySessionOptions,
@@ -209,6 +215,36 @@ async function deleteGatewaySessionInScope(
         memory.authority,
       );
     const initialDeleteEntry = memory ? readMemoryEntry() : durableRead?.readRetainedEntry();
+    if (expectedSessionMutationTarget) {
+      const targetError = expectedSessionMutationTargetError(
+        expectedSessionMutationTarget,
+        initialDeleteEntry
+          ? {
+              agentId: target.agentId,
+              canonicalKey: target.canonicalKey,
+              storePath,
+              readSource: durableSource,
+              entry: initialDeleteEntry,
+            }
+          : null,
+        "sessions.delete",
+      );
+      if (targetError) {
+        return { ok: false, error: targetError };
+      }
+    }
+    const recoveryStores = (target.capturedReadSources ?? []).map((source) => ({
+      target: { ...target, storePath: source === durableSource ? storePath : source.path },
+      assertCurrent: () => {
+        assertExternalCurrent();
+        assertCapturedSessionEntryReadSource(source);
+      },
+    }));
+    if (purge) {
+      for (const store of recoveryStores) {
+        await finishInterruptedSessionPurges(store.target, store.assertCurrent);
+      }
+    }
     if (purge && !initialDeleteEntry) {
       assertExternalCurrent();
       const result: SessionsDeleteResult = {
@@ -227,14 +263,8 @@ async function deleteGatewaySessionInScope(
       }
       const archived: string[] = [];
       if (!initialDeleteEntry && !isIncognitoSessionKey(target.canonicalKey)) {
-        for (const source of target.capturedReadSources ?? []) {
-          const recovered = await recoverSessionDeletionArchives(
-            { ...target, storePath: source === durableSource ? storePath : source.path },
-            () => {
-              assertExternalCurrent();
-              assertCapturedSessionEntryReadSource(source);
-            },
-          );
+        for (const store of recoveryStores) {
+          const recovered = await recoverSessionDeletionArchives(store.target, store.assertCurrent);
           archived.push(...recovered.map((entry) => entry.archivedPath));
         }
       }
@@ -399,14 +429,20 @@ async function deleteGatewaySessionInScope(
         return response;
       }
       published = true;
-      onDeleted?.(response);
+      if (!purge || !deletion.historyPending) {
+        onDeleted?.(response);
+      }
       if (deletion.deleted) {
-        emitSessionsChanged(context, {
-          sessionKey: target.canonicalKey,
-          sessionId: deletion.deletedSessionId,
-          agentId: target.agentId,
-          reason: "delete",
-        });
+        emitSessionsChanged(
+          context,
+          {
+            sessionKey: target.canonicalKey,
+            sessionId: deletion.deletedSessionId,
+            agentId: target.agentId,
+            reason: "delete",
+          },
+          { rowAlreadyPublished: true },
+        );
         emitSessionsChanged(context, { reason: "delete" }, { preparedPublication: true });
       }
       return response;
@@ -536,6 +572,7 @@ async function deleteGatewaySessionInScope(
               },
               deleteDeliveryArtifacts: true,
               deleteTranscriptWithoutArchive: incognito || purge,
+              finishHistoryInBackground: !purge,
               ...(purge ? { reclaimColdWithoutArchive: true as const } : {}),
               expectedLifecycleRevision: initialDeleteEntry?.lifecycleRevision,
               expectedSessionId: initialDeleteEntry?.sessionId ?? null,
@@ -576,6 +613,10 @@ async function deleteGatewaySessionInScope(
               const deletedSessionKey = target.canonicalKey ?? key;
               await handleSessionStateSessionDeleted(deletedSessionKey, requestedAgentId);
               await failChatDeliveries({ agentId: target.agentId, sessionKey: deletedSessionKey });
+              // The unqualified global shortcut still belongs to the default agent.
+              if (!isSelectedNonDefaultGlobal) {
+                await removeDeletedSessionShortcuts(context, deletedSessionKey);
+              }
               if (p.archivedOnly === true && !incognito && !purge) {
                 publishDeletion(result);
               }
@@ -614,6 +655,15 @@ async function deleteGatewaySessionInScope(
       return { ok: false, error: error.error };
     }
     const response = publishDeletion(deletion);
+    if (purge && deletion.historyPending) {
+      return {
+        ok: false,
+        error: errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "The session was deleted, but some of its history is still stored. Run the same purge again to remove the rest.",
+        ),
+      };
+    }
     return { ok: true, result: response };
   } finally {
     durableRead?.release();

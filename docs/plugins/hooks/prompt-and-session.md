@@ -69,10 +69,8 @@ once per plugin and session. This is a per-contribution limit, not a total promp
 budget. Keep system context small and stable; put turn-specific material in
 `prependContext` or `appendContext`.
 
-**History is read-only.** `before_prompt_build` and `agent_turn_prepare` receive
-a model-context view with fresh arrays and envelopes per dispatch. Nested payloads
-can be shared and frozen, and writing to them throws a `TypeError` in strict mode.
-In-place history edits never reach core history; return result fields instead. See
+**History is read-only.** In `before_prompt_build` and `agent_turn_prepare`, editing the
+messages has no effect or throws a `TypeError`. Return result fields instead. See
 the [migration note](/plugins/sdk-migration#prompt-hook-history-is-read-only).
 
 ### Restrict a run to local models
@@ -97,7 +95,7 @@ api.on("before_model_resolve", () => ({
 - The list stays fixed across attempts, and each candidate keeps its configured
   attempt timeout. Session model locks and operator model restrictions still apply.
 - Overrides apply to this run only and do not change saved configuration or the
-  session's selected model. Installation repair keeps its own model list.
+  session's selected model.
 
 ### Handler lifetime
 
@@ -106,10 +104,8 @@ It throws once the runner stops awaiting that handler, whether by timeout, retur
 or error. Call it after awaited work and immediately before a synchronous side
 effect that depends on this invocation.
 
-It checks only whether the handler's result can still be accepted. It grants no
-tool authorization, does not cancel underlying work, and does not guarantee that a
-later model call uses the context. The field is optional: a plugin that requires
-it must handle an unsupported host explicitly, not copy the timeout budget.
+It checks only whether the handler's result can still be accepted. It does not
+authorize tools or cancel work. Older hosts omit it.
 
 ### Authorized prompt enrichment
 
@@ -211,14 +207,9 @@ Return `{ outcome: "block", reason, message? }` to stop the run. `reason` is
 internal and `message` is the user-facing replacement. Only `pass` and `block`
 outcomes are supported; other shapes are rejected.
 
-When a run is blocked, OpenClaw stores only the replacement text and non-sensitive
-metadata such as the blocking plugin id and timestamp. The original user text is
-not kept in the transcript or future context. Block reasons are kept out of
-transcript, history, broadcast, log, and diagnostics payloads, so report a safe
-category instead.
-
-If `before_agent_reply` answers instead of the model, input deferred for the model
-gate is saved in chat history but excluded from model context.
+When a run is blocked, OpenClaw stores only the replacement text, the blocking plugin
+id, and a timestamp. The original user text is not kept in the transcript or future
+context. Block reasons are not written to the transcript or logs.
 
 ### Identify the run and sender
 
@@ -249,9 +240,8 @@ such as `sessions_send`, `subagent_settle`, and `subagent_announce` can keep it.
 provenance to tell them apart, not prompt prefixes. Provenance grants no authority
 to use tools or access another session.
 
-Core defines only the nested `id` fields. Channel plugins can augment
-`PluginHookChannelSenderContext` or `PluginHookChannelChatContext` and pass the
-fields through the inbound helper:
+Channel plugins can add fields to `PluginHookChannelSenderContext` or
+`PluginHookChannelChatContext`:
 
 ```ts
 declare module "openclaw/plugin-sdk/channel-inbound" {
@@ -262,7 +252,7 @@ declare module "openclaw/plugin-sdk/channel-inbound" {
 }
 ```
 
-Channel plugins pass those fields through the inbound SDK helper:
+Pass those fields through the inbound SDK helper:
 
 ```ts
 buildChannelInboundEventContext({
@@ -282,7 +272,7 @@ buildChannelInboundEventContext({
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `event.skillsUsed`      | Skills invoked by command or read from disk, each with `name`, `source` (`bundled`, `workspace`, or `unknown`), and `activation` (`command` or `read`).                   |
 | `event.modelIterations` | Number of model calls, when reported. Otherwise count assistant messages in `event.messages`.                                                                             |
-| `ctx.toolNames`         | OpenClaw tools the model could call after policy. Excludes runtime-native tools such as the Codex shell. Absent for runtimes that cannot report it, such as CLI backends. |
+| `ctx.toolNames`         | OpenClaw tools the model could call after policy. Excludes runtime-native tools such as the Codex shell. Absent for runtimes that cannot report it.                       |
 | `ctx.completedTurn`     | `{ sessionId, entryId }` of the final transcript entry, when recorded. Pass it as `through` to `api.runtime.subagent.runForkedTurn` to review the turn in the background. |
 | `ctx.turnTainted`       | `true`: a network-marked tool result or inherited taint was observed. `false`: tracked, none so far. `"unknown"` or missing: not measured.                                |
 
@@ -374,21 +364,26 @@ a request. Its returned payload is what OpenClaw sends.
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | Embedded turns                                                                 | Once per provider request, including each call in a tool loop and each transport retry, after `onPayload` transforms |
 | Embedded compaction                                                            | Once per summary or server-side compaction request over older history                                                |
+| Background completions OpenClaw sends itself                                   | Once per provider request, such as spoken-reply summaries, exec auto-review, PDF text and plugin `llm.complete`      |
 | Side questions (`/btw`) and session forks (`api.runtime.subagent.forkSession`) | Once per provider request, on embedded and CLI runtimes. A thrown error fails the side question                      |
 | CLI-backed runtimes such as `claude-cli`                                       | Once per CLI turn dispatch (including recovery retries) and once per steered input, before image paths are attached  |
 
-Not intercepted: external harnesses such as Codex (including their side questions),
-cloud-worker turns, compaction a CLI runs itself, isolated completions, other control
-operations, tool results a CLI reads inside its own loop, custom provider transports
-that bypass both `onPayload` and host encoding, and provider-hosted tool results that
-never return to the client.
+The hook skips these routes. If a masked request fails, a fallback on one of
+these routes can receive the original text.
+
+- External harnesses (including Codex), cloud-worker turns, and other control operations
+- Background tasks, compaction, and tool results handled inside a CLI
+- Provider-hosted tool results the client never sees
+- Media understanding, native PDF uploads, speech synthesis, image and video generation,
+  embeddings, and decision model evaluations
+- Direct plugin calls to providers and transports bypassing both `onPayload` and host encoding
 
 The event is `{ runtime, requestKind, payload, provider, model, messages, contextSpans? }`:
 
 | Field          | Meaning                                                                                                                                                                                                                            |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `runtime`      | `"embedded"` or `"cli"`.                                                                                                                                                                                                           |
-| `requestKind`  | `"turn"` (including steered CLI input), `"compaction"`, or `"side_question"` (side question or session fork). Treat an unknown kind like `"turn"`.                                                                                 |
+| `requestKind`  | `"turn"` (including steered CLI input), `"compaction"`, `"side_question"` (side question or session fork), or `"background"`. Treat an unknown kind like `"turn"`.                                                                 |
 | `payload`      | Embedded: the provider-specific request body. CLI: `{ prompt, prependContext?, appendContext? }`, plus `images` (image content blocks with optional `displayName`) on native harnesses that accept inline images.                  |
 | `messages`     | Detached copy of the model-facing history with host metadata such as `__openclaw.senderIsOwner` and input `provenance`. On CLI runs the current user message is last. Use this metadata, not message text, to decide sender trust. |
 | `contextSpans` | Optional ranges of quoted conversation data in embedded system updates and serialized compaction history. Each has `containerText` and UTF-16 `start` (inclusive) and `end` (exclusive) offsets.                                   |
@@ -409,13 +404,20 @@ edits are sent too. Handlers run in priority order and see the previous replacem
   sender. A CLI `"side_question"` carries history in `payload.prompt`; use `messages` to
   locate it.
 
-The context carries the usual agent fields (`agentId`, `sessionKey`, `sessionId`,
-`runId`, channel and sender fields when known) plus `modelProviderId` and `modelId`.
+Context includes `modelProviderId`, `modelId`, and, when known, `agentId`.
+Except for `"background"`, it can also include `sessionKey`, `sessionId`, `runId`,
+channel, and sender fields.
 
-A thrown error or a timeout (10 seconds by default) fails the model request, and the
-original payload is never sent. On CLI runs the turn does not start, or the steered
-input is refused. A scanner that should pass traffic through during an outage must catch
-its own failures and return nothing.
+Initialize handlers in `register`. Some background calls use separate plugin
+instances without services. Returning nothing allows the request.
+Background calls such as `llm.complete` from handlers skip screening.
+Avoid starting agent runs inside handlers. They invoke the hook again.
+
+Throwing or timing out (default 10 seconds) blocks the request.
+For chat and background requests, OpenClaw stops without trying a
+[fallback model](/concepts/model-failover).
+For CLI requests, it stops dispatch or refuses steered input.
+To allow requests during outages, catch errors and return nothing.
 
 The hook is off by default, including for bundled plugins. Without
 `plugins.entries.<id>.hooks.allowModelRequest: true` the registration is ignored, and
@@ -442,9 +444,10 @@ The hook also needs conversation access and prompt modification, like
 `llm_output` observations stay suppressed.
 
 <Warning>
-This hook changes only the outgoing request. A value redacted in `payload` stays in the
-transcript and reaches every later request that is not gated. To keep it out of history,
-redact it on write with `tool_result_persist` or `before_message_write`.
+Blocking or masking a request doesn't remove the original text from chat history.
+If your scanner blocks follow-ups, start a new session.
+Unscreened requests can still include that text. To redact it on write,
+use `tool_result_persist` or `before_message_write`.
 </Warning>
 
 ### Session extensions and next-turn injections

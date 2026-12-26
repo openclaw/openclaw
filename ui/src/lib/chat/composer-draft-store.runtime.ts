@@ -111,6 +111,7 @@ function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurab
     mentions: undefined,
     goalMode: undefined,
     previousInput: undefined,
+    goalAttachments: undefined,
     replyTarget: undefined,
     modelSelection: undefined,
     permissionMode: undefined,
@@ -544,7 +545,10 @@ export async function updatePendingComposerDictation(
 
 export async function writeDurableComposerDraft(
   scope: DurableComposerDraftScope,
-  draft: Omit<DurableComposerDraft, "attachments"> & { attachments: StoredAttachment[] },
+  draft: Omit<DurableComposerDraft, "attachments" | "goalAttachments"> & {
+    attachments: StoredAttachment[];
+    goalAttachments?: StoredAttachment[];
+  },
   options: {
     expectedRevision: number;
     expectedWriteId?: string;
@@ -553,9 +557,13 @@ export async function writeDurableComposerDraft(
     consumeDictation?: { recordingId: string; isCurrent: () => boolean };
   },
 ): Promise<DurableComposerDraftWriteResult> {
-  const payloadBytes = draft.attachments.reduce((total, attachment) => {
-    return total + attachmentSize(attachment);
-  }, 0);
+  const payloads = new Set(
+    [...draft.attachments, ...(draft.goalAttachments ?? [])].map(({ blob }) => blob),
+  );
+  const payloadBytes = [...payloads].reduce((total, blob) => total + attachmentSize({ blob }), 0);
+  if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES && draft.goalAttachments) {
+    return writeDurableComposerDraft(scope, { ...draft, goalAttachments: undefined }, options);
+  }
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
     const fallbackResult = await writeDurableComposerDraft(
       scope,
@@ -619,6 +627,7 @@ export async function writeDurableComposerDraft(
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
       attachments: draft.attachments,
+      goalAttachments: draft.goalAttachments,
       ...(remaining.length ? { pendingDictationIds: remaining } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
       ...(draft.selectionAnnotations?.length

@@ -272,8 +272,15 @@ export function createAgentEventHandler({
     };
   };
 
+  const terminalOutcomeFor = (evt: AgentEventRuntimePayload, phase: "end" | "error") =>
+    buildAgentRunTerminalOutcomeFromLifecycleEvent({
+      phase,
+      data: evt.data,
+      endedAt: evt.data.endedAt ?? evt.ts,
+    });
   type TerminalLifecycleOptions = {
     publishLifecycle: boolean;
+    terminalOutcome?: ReturnType<typeof terminalOutcomeFor>;
     skipChatErrorFinal?: boolean;
     failureNotice?: Promise<string | null | undefined>;
   };
@@ -388,11 +395,11 @@ export function createAgentEventHandler({
     clearPendingTerminalLifecycleError(evt.runId, evt.lifecycleGeneration);
     const terminalPersistence =
       sessionKey && projectSessionLifecycle
-        ? persistGatewaySessionLifecycleEventForEvent({
+        ? sessionLifecyclePublisher.persist({
             sessionKey,
             agentId: sessionAgentId,
             event: evt,
-            ...(clientRunId !== evt.runId ? { clientRunId } : {}),
+            clientRunId,
           })
         : undefined;
     if (!replyDispatchOwnsCompletion) {
@@ -410,11 +417,7 @@ export function createAgentEventHandler({
           clientRunId: terminalRunId,
           agentId: terminalAgentId,
         } = chatDelivery;
-        const terminalOutcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
-          phase: lifecyclePhase,
-          data: evt.data,
-          endedAt: evt.data.endedAt ?? evt.ts,
-        });
+        const terminalOutcome = opts.terminalOutcome ?? terminalOutcomeFor(evt, lifecyclePhase);
         const yieldedWaiting = isAgentLifecycleYieldedWaiting({
           phase: lifecyclePhase,
           yielded: evt.data.yielded,
@@ -903,6 +906,10 @@ export function createAgentEventHandler({
     nodeSendToSession,
   });
 
+  const preambleClears = new WeakMap<
+    ReturnType<typeof chatRunState.getOrCreate>,
+    { event: AgentEventRuntimePayload; sessionKey: string; agentId?: string }
+  >();
   const handleEvent = (evt: AgentEventRuntimePayload) => {
     const isCurrent = shouldProcessOwnedEvent.bind(
       null,
@@ -936,6 +943,46 @@ export function createAgentEventHandler({
       evt.stream !== "lifecycle" ||
         isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "direct"),
     );
+    if (
+      evt.stream === "item" &&
+      evt.data.kind === "preamble" &&
+      evt.data.source === "codex-app-server" &&
+      evt.assistantSource?.itemId &&
+      !evt.assistantProjection &&
+      isControlUiVisible &&
+      !isAborted
+    ) {
+      const run = chatRunState.runs.get(clientRunId);
+      const clear = run && preambleClears.get(run);
+      if (run && clear) {
+        preambleClears.delete(run);
+        const occurrence = evt.assistantSource.itemId;
+        if (
+          clear.event.seq + 1 === evt.seq &&
+          clear.event.runId === evt.runId &&
+          clear.event.contextClaimId === evt.contextClaimId &&
+          clear.event.lifecycleGeneration === evt.lifecycleGeneration &&
+          clear.sessionKey === sessionKey &&
+          clear.agentId === sessionAgentId &&
+          clear.event.data.occurrenceId === occurrence &&
+          run.assistantOccurrenceId === occurrence &&
+          run.assistantScope?.itemId === evt.data.itemId &&
+          run.assistantSnapshot === "" &&
+          !run.rawOffset &&
+          !run.managedMediaUrls?.size &&
+          !run.canvasBlocks?.length &&
+          !run.liveTextGroup?.signal.aborted &&
+          run.bufferIsCurrent?.() !== false &&
+          isCurrent() &&
+          !run.assistantItems?.get(occurrence)?.committed
+        ) {
+          const retained = chatRunState.resolveBuffer(clientRunId);
+          if (!retained.suppress || run.rawBuffer === "") {
+            eventForClients.preamble = { retainedText: retained.suppress ? "" : retained.text };
+          }
+        }
+      }
+    }
     const recordsInFlightProgress = chatLink
       ? isControlUiVisible
       : isActiveEmbeddedRunId(evt.runId);
@@ -960,6 +1007,11 @@ export function createAgentEventHandler({
         : null;
     const agentPayload = {
       ...eventForClients,
+      ...(evt.stream === "compaction" &&
+        evt.data.phase === "context_bounded" &&
+        runContext?.webchatCompactionNotices && {
+          data: { ...eventForClients.data, webchatNotice: true },
+        }),
       ...(!isControlUiVisible && {
         sessionId: eventForClients.sessionId ?? runContext?.sessionId,
       }),
@@ -1060,8 +1112,36 @@ export function createAgentEventHandler({
         !suppressAssistant && !evt.assistantProjection ? evt.assistantAppendBase : undefined;
       const run = chatRunState.getOrCreate(clientRunId);
       const hadRawText = Boolean(run.rawBuffer);
+      preambleClears.delete(run);
+      const clearing =
+        isControlUiVisible &&
+        evt.stream === "assistant" &&
+        !evt.assistantProjection &&
+        !evt.assistantSource &&
+        input.replace &&
+        input.text === "" &&
+        input.delta === "" &&
+        input.itemId &&
+        run.assistantScope?.itemId === input.itemId &&
+        input.occurrenceId &&
+        run.assistantOccurrenceId === input.occurrenceId &&
+        run.assistantItems?.get(input.occurrenceId);
+      const hadPreview =
+        clearing &&
+        !clearing.committed &&
+        typeof clearing.start === "number" &&
+        clearing.start < (clearing.end ?? 0) &&
+        clearing.end === run.rawBuffer?.length &&
+        !run.rawOffset &&
+        run.display?.textScope === run.assistantScope &&
+        run.display?.current.suppress === false &&
+        run.display.current.text.length > 0 &&
+        run.display.sentText === run.display.current.text;
       const hasRawText =
         chatRunState.updateBuffer(clientRunId, input, evt.assistantSource, appendBase) > 0;
+      if (hadPreview && sessionKey && input.itemId && input.occurrenceId && hasAudience) {
+        preambleClears.set(run, { event: evt, sessionKey, agentId: sessionAgentId });
+      }
       if (!hasAudience) {
         run.bufferIsCurrent = isCurrent;
         return;
@@ -1178,9 +1258,13 @@ export function createAgentEventHandler({
     }
 
     if (lifecyclePhase === "error") {
-      const delegate = delegateChatError(evt.runId, evt, Boolean(chatLink));
+      const terminalOutcome = terminalOutcomeFor(evt, lifecyclePhase);
+      const delegate =
+        classifyAgentRunTerminalOutcome(terminalOutcome) !== "cancellation" &&
+        delegateChatError(evt.runId, evt, Boolean(chatLink));
       const options = {
         publishLifecycle,
+        terminalOutcome,
         skipChatErrorFinal: !chatLink && delegate === true,
         failureNotice: typeof delegate === "boolean" ? undefined : delegate,
       };

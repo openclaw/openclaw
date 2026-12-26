@@ -47,6 +47,7 @@ import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import { isFallbackSummaryError } from "./model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { runWithImageModelFallback } from "./model-fallback-image.js";
+import { previewModelFallbackAttempt } from "./model-fallback-plan.js";
 import { runWithModelFallback as runWithModelFallbackBase } from "./model-fallback-runner.js";
 import { resolveEffectiveModelFallbacks } from "./model-selection-config.js";
 import {
@@ -923,6 +924,36 @@ describe("runWithModelFallback", () => {
     ]);
   });
 
+  it.each([{ backups: [] }, { backups: ["cheap/backup"] }])(
+    "limits an explicit worker launch to its configured backups ($backups)",
+    async ({ backups }) => {
+      const cfg = createModelFallbackConfig("expensive/primary", backups);
+      const selectedModel = { provider: "cheap", model: "mini" };
+      const calls: string[] = [];
+      await expect(
+        runWithModelFallback({
+          cfg,
+          ...selectedModel,
+          fallbacksOverride: resolveEffectiveModelFallbacks({
+            cfg,
+            agentId: "main",
+            sessionKey: "agent:main:subagent:worker",
+            selectedModel,
+            hasSessionModelOverride: true,
+            modelOverrideSource: "user",
+            hasAutoFallbackProvenance: true,
+            subagentSpawnLineage: true,
+          }),
+          run: async (provider, model) => {
+            calls.push(`${provider}/${model}`);
+            throw new FailoverError("rate limited", { reason: "rate_limit", provider, model });
+          },
+        }),
+      ).rejects.toThrow();
+      expect(calls).toEqual(["cheap/mini", ...backups]);
+    },
+  );
+
   it("tries inherited fallbacks before primary for override credential validation errors", async () => {
     const cfg = makeCfg();
     const run = vi.fn(async (provider: string, model: string) => {
@@ -1038,6 +1069,48 @@ describe("runWithModelFallback", () => {
     expect(result.provider).toBe("anthropic");
     expect(result.result).toBe("backup");
   });
+
+  it.each([
+    { minutes: 5, first: "fallback" },
+    { minutes: 1, first: "primary" },
+  ])(
+    "previews the first attempt without reserving a probe ($minutes min left)",
+    async ({ minutes, first }) => {
+      const until = Date.now() + minutes * 60_000;
+      const store = apiKeyStore(["primary", "fallback"], {
+        "primary:default": {
+          cooldownUntil: until,
+          cooldownReason: "rate_limit",
+        },
+      });
+      const selection = {
+        ...configuredFallback("primary/m1", ["fallback/ok-model"]),
+        agentDir: installAuthStore(store),
+        agentId: "main",
+        manifestPlugins: emptyManifestPlugins,
+      };
+      const onEligibilityChangeAt = vi.fn();
+      const preview = () =>
+        previewModelFallbackAttempt({ ...selection, authStore: store, onEligibilityChangeAt })
+          ?.provider;
+      const before = [preview(), preview()];
+      expect(onEligibilityChangeAt).toHaveBeenLastCalledWith(
+        minutes === 5 ? until - 120_000 : until,
+      );
+      const started = Date.now();
+      const run = vi.fn(async (provider: string) => provider);
+      const result = await runWithModelFallback({ ...selection, run });
+      expect(run).toHaveBeenCalledOnce();
+      expect(result.provider).toBe(first);
+      expect(before).toEqual([first, first]);
+      expect(preview()).toBe("fallback");
+      if (minutes === 1) {
+        const retry = onEligibilityChangeAt.mock.calls.at(-1)?.[0];
+        expect(retry).toBeGreaterThanOrEqual(started + 30_000);
+        expect(retry).toBeLessThanOrEqual(Date.now() + 30_000);
+      }
+    },
+  );
 
   it.each(["cooldown", "auth-disabled"] as const)(
     "skips unavailable profiles and preserves auth metadata: %s",

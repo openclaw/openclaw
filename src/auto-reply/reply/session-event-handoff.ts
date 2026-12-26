@@ -10,6 +10,10 @@ import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
+import {
+  isAgentRunRestartAbortReason,
+  isQueueClearedWithoutStop,
+} from "../../agents/run-termination.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -34,13 +38,20 @@ import {
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import {
+  getGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
-import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
+import {
+  resolveStoppedResultEndCause,
+  settleUserTurnPendingInput,
+} from "../../sessions/user-turn-transcript-processing.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
@@ -163,6 +174,7 @@ export function enqueueSessionEventForHost(
   const scriptWake =
     options.source === "cron" ? options.expectedTarget?.retainedScriptWake : undefined;
   const recovery = options.recoverScriptWake;
+  const recoveredInput = recovery?.row ?? options.recoverQueuedInput;
   const beforeNoticeExposure = options.scheduledAutomation
     ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
     : undefined;
@@ -207,6 +219,20 @@ export function enqueueSessionEventForHost(
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
+  let queuedInputSignal: AbortSignal | undefined;
+  let staysOwed = false;
+  const leaveOwed = async (recorder: UserTurnTranscriptRecorder | undefined) => {
+    staysOwed ||=
+      options.execResultStored === true &&
+      !signal.aborted &&
+      !recorder?.isPendingInputConsumed?.() &&
+      isQueueClearedWithoutStop((operation?.abortSignal ?? queuedInputSignal)?.reason);
+    if (staysOwed) {
+      recorder?.relinquishPendingInput?.();
+      await recorder?.waitForPendingInputSettlement?.();
+    }
+    return staysOwed;
+  };
   let conversationResultCommitted: true | undefined;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
@@ -430,13 +456,24 @@ export function enqueueSessionEventForHost(
     const complete = async () => {
       let inputSettled = true;
       try {
+        const recorder = (await leaveOwed(inputRecorder)) ? undefined : inputRecorder;
+        const stopped = [signal, operation?.abortSignal ?? queuedInputSignal].find(
+          (candidate) => candidate?.aborted,
+        );
         await settleUserTurnPendingInput(
-          inputRecorder,
-          operation?.abortSignal ?? signal,
+          recorder,
+          // A restart cancels waiting input before it has a turn; its saved row must stay queued.
+          operation?.abortSignal ??
+            (queuedInputSignal && isAgentRunRestartAbortReason(queuedInputSignal.reason)
+              ? queuedInputSignal
+              : signal),
           failure,
           isDeletionBlocked?.(),
           "cancelled",
           accepted,
+          options.execResultStored === true && stopped
+            ? resolveStoppedResultEndCause(stopped.reason)
+            : undefined,
         );
       } catch (error) {
         inputSettled = false;
@@ -542,16 +579,23 @@ export function enqueueSessionEventForHost(
         admissionDeferredReason:
           startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
         admissionDeferred:
-          startedAtMs === undefined &&
-          (automationAdmission.admissionDeferred ||
-            (operation?.result?.kind === "aborted" &&
-              operation.result.code === "aborted_for_supersession")),
+          staysOwed ||
+          (startedAtMs === undefined &&
+            (automationAdmission.admissionDeferred ||
+              (operation?.result?.kind === "aborted" &&
+                operation.result.code === "aborted_for_supersession"))),
         summary: delivery.summary,
         nextCheckMs,
         sourceDeliveryOutcome,
         automationResult,
         ...(failure ? { error: String(failure) } : {}),
-        ...(failure instanceof SessionWorkStartError ? { retryable: failure.retryable } : {}),
+        ...(failure instanceof SessionWorkStartError
+          ? {
+              retryable:
+                failure.retryable ||
+                (options.execResultStored === true && failure.reason === "provider_review"),
+            }
+          : {}),
         ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
@@ -722,10 +766,6 @@ export function enqueueSessionEventForHost(
     const interactionExecution: InteractionExecution = interaction
       ? { readInteractionSenderName: () => ctx.SenderName }
       : {};
-    const review = options.internalPluginId ? options.workerReview : undefined;
-    if (review) {
-      ctx.BodyForAgent = `${promptText}\n\nTo request a revision of this result from ${review.assignment.target.sessionKey}, use sessions_send with mode="followup" and revisionOf="${review.resultId}". Omit revisionOf for other messages.`;
-    }
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
     const requesterOrigin =
       !options.scheduledAutomation &&
@@ -736,7 +776,14 @@ export function enqueueSessionEventForHost(
       wakeRouteMatchesOrigin(delivery.channelRoute, wakeOrigin)
         ? wakeOrigin
         : undefined;
-    const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
+    const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
+    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) =>
+      requesterGateway
+        ? withPluginRuntimeGatewayContextResolver(requesterGateway, () =>
+            dispatchInboundMessageWithRoutedChannelDispatcher(params),
+          )
+        : dispatchInboundMessageWithRoutedChannelDispatcher(params);
+    const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
       dispatcherOptions: {
@@ -803,7 +850,6 @@ export function enqueueSessionEventForHost(
         internalEventExecution: {
           ...interactionExecution,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
-          workerReview: review,
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId
@@ -821,6 +867,7 @@ export function enqueueSessionEventForHost(
             options.source === "restart" && operatorAuthority ? true : undefined,
           prepareInput: async (recorder, sourceSignal) => {
             let stagingSignal = sourceSignal;
+            queuedInputSignal = sourceSignal;
             const assertInputCurrent = () => {
               stagingSignal?.throwIfAborted();
               assertCurrent();
@@ -838,13 +885,16 @@ export function enqueueSessionEventForHost(
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
-                recovery
-                  ? { recoverQueuedInput: recovery.row }
+                recoveredInput
+                  ? { recoverQueuedInput: recoveredInput }
                   : scriptOrigin && { scriptWakeOrigin: scriptOrigin },
               );
               assertInputCurrent();
               inputRecorder = recorder;
             } catch (error) {
+              if (await leaveOwed(recorder)) {
+                throw error;
+              }
               await settleUserTurnPendingInput(
                 recorder,
                 sourceSignal?.aborted ? sourceSignal : signal,
@@ -957,7 +1007,13 @@ export function enqueueSessionEventForHost(
               });
             }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
-            if (delivery.delivered) {
+            if (
+              outcome === "completed" &&
+              deliveryEvidence?.meta?.terminalReply?.disposition === "visible" &&
+              !deliveryEvidence.meta.yielded &&
+              !deliveryEvidence.meta.continuationPending &&
+              sourceDeliveryOutcome?.satisfiesSourceDelivery === true
+            ) {
               setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false);
             }
           },

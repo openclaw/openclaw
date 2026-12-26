@@ -1,14 +1,13 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   registerSessionBindingAdapter,
   unregisterSessionBindingAdapter,
   testing as sessionBindingTesting,
   type SessionBindingRecord,
 } from "../../infra/outbound/session-binding-service.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import { initSessionState, resolveReplySessionPreprocessingState } from "./session.js";
 import { readSessionStore } from "./test/session.test-support.js";
@@ -16,12 +15,9 @@ import { readSessionStore } from "./test/session.test-support.js";
 vi.mock("../../plugins/hook-runner-global.js", () => ({ getGlobalHookRunner: () => null }));
 vi.mock("../../infra/channel-summary.js", () => ({ buildChannelSummary: vi.fn(async () => []) }));
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-binding-activity-");
 beforeEach(() => sessionBindingTesting.resetSessionBindingAdaptersForTests());
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  sessionBindingTesting.resetSessionBindingAdaptersForTests();
-});
+afterEach(() => sessionBindingTesting.resetSessionBindingAdaptersForTests());
 
 function createSessionParams() {
   return {
@@ -35,7 +31,7 @@ function createSessionParams() {
       ChatType: "direct",
     }),
     cfg: {
-      session: { store: path.join(tempDirs.make("openclaw-binding-activity-"), "sessions.json") },
+      session: { store: path.join(tempDirs.make(), "sessions.json") },
     },
     commandAuthorized: true,
   };

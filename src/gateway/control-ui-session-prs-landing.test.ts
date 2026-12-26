@@ -128,6 +128,38 @@ describe("resolveBranchLanding", () => {
     },
   );
 
+  it.each(["ls-files", "--shortstat"])(
+    "omits branch statistics when Git truncates %s output",
+    async (command) => {
+      await fs.appendFile(path.join(root, "a.txt"), "tracked change\n");
+      await fs.writeFile(path.join(root, "untracked.txt"), "new file\n");
+      const runGit = worktreeGit.runGit;
+      let truncated = 0;
+      vi.spyOn(worktreeGit, "runGit").mockImplementation(async (cwd, args, options) => {
+        if (!args.includes(command)) {
+          return runGit(cwd, args, options);
+        }
+        const result = await runGit(cwd, args, { ...options, maxOutputBytes: { stdout: 5 } });
+        truncated = result.stdoutTruncatedBytes ?? 0;
+        return result;
+      });
+
+      const result = await readPullRequestBranchFacts({
+        root,
+        branch: "feature",
+        mergedHeads: [],
+        comparison: {
+          complete: true,
+          statsBase: "HEAD",
+          creatable: true,
+          equalPushedTips: false,
+        },
+      });
+      expect(truncated).toBeGreaterThan(0);
+      expect(result).toEqual({ creatable: true, stats: null });
+    },
+  );
+
   it.each(["unrelated descendant", "other base", "unavailable merged head"])(
     "resolves an unpublished branch with %s against captured revisions",
     async (scenario) => {

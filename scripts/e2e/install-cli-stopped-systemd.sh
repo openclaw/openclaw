@@ -250,6 +250,32 @@ const ordered = native && boots.length === 3 && startedBetween(starts[0], old, r
 const handoff = ordered && endpoints && triggered && doctor &&
   log.filter(line => /^(?:Started|Restarted) systemd service:/.test(line)).length === 1 &&
   !log.some(line => /Gateway daemon detected; restarting|Gateway restart failed|Could not confirm Gateway restoration/.test(line));
+const stopEvents = rows.slice(first + 1, second).filter(row => row._COMM === 'systemd' &&
+  ['de5b426a63be47a7b6ac3eaac82e2f6f', '9d1aaa27d60140bd96365438aad20286'].includes(row.MESSAGE_ID));
+const [begin, end] = stopEvents;
+const pairedOwner = stopEvents.length === 2 &&
+  begin.MESSAGE_ID === 'de5b426a63be47a7b6ac3eaac82e2f6f' && end.MESSAGE_ID === '9d1aaa27d60140bd96365438aad20286' &&
+  stopEvents.every(row => row.USER_UNIT === unit && row._UID === uid && row.USER_INVOCATION_ID === invocations[0]);
+const pairedJob = pairedOwner && typeof begin.JOB_ID === 'string' && /^[1-9][0-9]*$/.test(begin.JOB_ID) &&
+  begin.JOB_ID === end.JOB_ID && end.JOB_RESULT === 'done';
+// A service can exit before recording a boot. Do not assign rows by position or infer a handoff.
+if (!handoff && starts.length === 2) {
+  const manager = starts.every(row => row.USER_UNIT === unit && row._UID === uid);
+  const distinct = ids.every(id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)) &&
+    new Set(ids).size === 3 && invocations[1] === after;
+  const inFirst = pid => {
+    const index = linked(pid, invocations[0]);
+    return distinct && first < index && index < second;
+  };
+  const seen = new Set(rows.slice(first + 1, second).filter(row =>
+    row._SYSTEMD_USER_UNIT === unit && row._UID === uid && row._SYSTEMD_INVOCATION_ID === invocations[0] &&
+    typeof row._PID === 'string' && /^[1-9][0-9]*$/.test(row._PID)).map(row => row._PID));
+  const firstProcess = seen.size === 1 && inFirst(seen.values().next().value);
+  const finalProcess = distinct && second < linked(newPid, after);
+  const roles = boots.map(({pid}) => String(pid) === oldPid ? 'old' : String(pid) === newPid ? 'current' :
+    Number.isSafeInteger(pid) && pid > 0 && inFirst(pid) ? 'middle' : 'other');
+  console.error(`Published-running: rejected manager=${manager} invocations=${distinct} first-process=${firstProcess} final-process=${finalProcess} boot-roles=${roles.join(',') || 'none'} stop-pair=${manager && distinct && pairedJob}`);
+}
 if (lifecycle) {
   const disk = `${expected}2026.11.34 build ${build}.`;
   const diskTrigger = old.reason === `${disk}; restart (SIGUSR2: ${disk.slice(0, 200)})`;
@@ -258,14 +284,8 @@ if (lifecycle) {
     markers[2], markers[3], 'Doctor: maintenance release'];
   const doctorRepair = repair.every((line, i) => log.indexOf(line) > (i ? log.indexOf(repair[i-1]) : -1) &&
     log.indexOf(line) === log.lastIndexOf(line));
-  const stopEvents = rows.slice(first + 1, second).filter(row => row._COMM === 'systemd' &&
-    ['de5b426a63be47a7b6ac3eaac82e2f6f', '9d1aaa27d60140bd96365438aad20286'].includes(row.MESSAGE_ID));
-  const [begin, end] = stopEvents;
-  const stopOwner = ordered && stopEvents.length === 2 &&
-    begin.MESSAGE_ID === 'de5b426a63be47a7b6ac3eaac82e2f6f' && end.MESSAGE_ID === '9d1aaa27d60140bd96365438aad20286' &&
-    stopEvents.every(row => row.USER_UNIT === unit && row._UID === uid && row.USER_INVOCATION_ID === invocations[0]);
-  const stopJob = stopOwner && typeof begin.JOB_ID === 'string' && /^[1-9][0-9]*$/.test(begin.JOB_ID) &&
-    begin.JOB_ID === end.JOB_ID && end.JOB_RESULT === 'done';
+  const stopOwner = ordered && pairedOwner;
+  const stopJob = ordered && pairedJob;
   const managerStop = stopJob && rows.indexOf(begin) > middle &&
     stopEvents.every(row => typeof row.__REALTIME_TIMESTAMP === 'string' && /^[0-9]+$/.test(row.__REALTIME_TIMESTAMP)) &&
     Math.floor(Number(begin.__REALTIME_TIMESTAMP) / 1000) >= replacement.started_at_ms &&

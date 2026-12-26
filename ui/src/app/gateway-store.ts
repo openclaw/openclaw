@@ -744,6 +744,8 @@ export function createApplicationGateway(
       };
     },
     loadSelfProfile: selfProfile.load,
+    readSelfProfile: selfProfile.read,
+    invalidateSelfProfile: selfProfile.invalidate,
     updateSelfUser: (patch) => {
       if (!snapshot.selfUser) {
         return;
@@ -756,6 +758,7 @@ export function createApplicationGateway(
       connect,
       isStopped: () => stopped,
       retireOfflineAccess: () => {
+        credentials.retire(true);
         client?.retireOfflineRecoveryScope?.();
         deferredIntents.discard();
         everConnected = false;

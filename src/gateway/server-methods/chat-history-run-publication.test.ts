@@ -14,6 +14,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import * as artifactReads from "../session-transcript-readers.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
@@ -38,12 +39,7 @@ it.for(["chat.history", "artifacts.list"] as const)(
       const cfg: OpenClawConfig = {
         agents: { entries: { main: {} }, defaults: { model: "openai/gpt-5.6-sol" } },
         plugins: { enabled: false },
-        gateway: {
-          roles: {
-            default: "guest",
-            definitions: { guest: { agents: "*", scopes, sessions: { others: "invited" } } },
-          },
-        },
+        gateway: gatewayWithRole("guest", { agents: "*", scopes, sessions: { others: "invited" } }),
       };
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);

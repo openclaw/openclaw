@@ -593,7 +593,7 @@ describe("embedded runner currentUserMessage propagation", () => {
         content: "Excluded replay turn",
         timestamp: 200,
         idempotencyKey: "msg-replay-excluded",
-        excludeFromContext: true,
+        excludeFromContext: true as const,
       },
     },
     {

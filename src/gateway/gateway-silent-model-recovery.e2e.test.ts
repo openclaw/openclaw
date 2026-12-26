@@ -1,0 +1,661 @@
+import { randomUUID } from "node:crypto";
+import { readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import path from "node:path";
+import { zstdDecompressSync } from "node:zlib";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { anthropicTextTurn } from "../../test/anthropic-text-turn.test-support.js";
+import { writeOpenAiResponsesItem } from "../../test/helpers/openai-responses-item.test-support.js";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
+import { activeRuns } from "../agents/code-mode-state.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { CronRunLogEntry } from "../cron/run-log-types.js";
+import type { CronJob } from "../cron/types.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { resetGatewayTestState } from "./gateway.test-support.js";
+import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+import { createAuthorityGatewayTestEnv } from "./test-helpers.env.js";
+import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
+
+const PROVIDER_TIMEOUT_SECONDS: number | undefined = 2;
+const TURN_TIMEOUT_MS = 90_000;
+const GATEWAY_STARTUP_TIMEOUT_MS = 180_000;
+const PRIMARY = "silent-primary";
+const BACKUP = "steady-backup";
+const REFUSING_PRIMARY = "refusing-primary";
+const REFUSING_BACKUP = "refusing-backup";
+const ANSWER = "The note was saved once.";
+const EARLIER_ANSWER = "Saving the note now completes your request.";
+const ANSWERING_PRIMARY = "answering-primary";
+
+type Scenario = {
+  backup: "answers" | "silent" | "refuses" | "none";
+  route: "chat" | "scheduled";
+  toolOutlivesRun?: boolean;
+  refusal?: string;
+  partialText?: readonly string[];
+  answersWithTool?: boolean;
+  toolStaysInBackground?: boolean;
+  pausedProgramThenDrop?: boolean;
+};
+
+function anthropicStream(events: Array<{ type: string } & Record<string, unknown>>): string {
+  return events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+}
+
+function anthropicToolTurn(input: unknown): string {
+  return anthropicStream([
+    { type: "message_start", message: { id: "msg_tool", usage: { input_tokens: 3 } } },
+    {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "tool_use", id: "toolu_effect", name: "exec", input: {} },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
+    },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 9 } },
+    { type: "message_stop" },
+  ]);
+}
+
+function anthropicRefusal(category: string, partialText: readonly string[] = []): string {
+  return anthropicStream([
+    { type: "message_start", message: { id: "msg_refusal", usage: { input_tokens: 3 } } },
+    ...partialText.flatMap((text, index) => [
+      { type: "content_block_start", index, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index, delta: { type: "text_delta", text } },
+      { type: "content_block_stop", index },
+    ]),
+    {
+      type: "message_delta",
+      delta: { stop_reason: "refusal", stop_details: { type: "refusal", category } },
+      usage: { output_tokens: 0 },
+    },
+    { type: "message_stop" },
+  ]);
+}
+
+function answerMessage(id: string, text: string) {
+  return {
+    type: "message",
+    id,
+    role: "assistant",
+    status: "completed",
+    phase: "final_answer",
+    content: [{ type: "output_text", text, annotations: [] }],
+  };
+}
+
+function scenarioAgent({
+  refusal,
+  backup,
+  answersWithTool,
+  pausedProgramThenDrop,
+}: Scenario): string {
+  if (pausedProgramThenDrop) {
+    return "paused";
+  }
+  if (answersWithTool) {
+    return "answered";
+  }
+  if (!refusal) {
+    return backup === "none" ? "solo" : "main";
+  }
+  return backup === "none" ? "refused-solo" : backup === "refuses" ? "refused-twice" : "refused";
+}
+
+async function startSuite() {
+  const signal = AbortSignal.timeout(GATEWAY_STARTUP_TIMEOUT_MS);
+  const state = await createOpenClawTestState({
+    label: "silent-model-recovery",
+    env: { ...createAuthorityGatewayTestEnv(), OPENCLAW_SKIP_CRON: undefined },
+  });
+  const effects = path.join(state.workspaceDir, "effects.txt");
+  const chatEvents: unknown[] = [];
+  const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
+  let scenario: Scenario = { route: "chat", backup: "answers" };
+  const { listener, claim, releaseListener } = await reserveTestPortListener({
+    offsets: [0],
+    signal,
+    createListener: () =>
+      createServer((request, response) => {
+        void (async () => {
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) {
+            chunks.push(Buffer.from(chunk));
+          }
+          const sent = Buffer.concat(chunks);
+          const body = (
+            request.headers["content-encoding"] === "zstd" ? zstdDecompressSync(sent) : sent
+          ).toString("utf8");
+          const { model, tools } = JSON.parse(body) as { model: string; tools?: unknown[] };
+          const effect = {
+            command: `echo ran >> ${effects}${scenario.toolOutlivesRun ? "; sleep 60" : ""}${scenario.toolStaysInBackground ? "; sleep 45" : ""}`,
+            yieldMs: scenario.toolStaysInBackground ? 500 : 60_000,
+          };
+          if (request.url?.endsWith("/messages")) {
+            response.writeHead(200, { "content-type": "text/event-stream" });
+            if (!tools?.length) {
+              response.end(anthropicTextTurn(model, "Saved note", "msg_title", 3, 2));
+              return;
+            }
+            requests.push({ model, body, pausedPrograms: activeRuns.size });
+            if (scenario.pausedProgramThenDrop && requests.length === 2) {
+              response.write(
+                anthropicStream([
+                  {
+                    type: "message_start",
+                    message: { id: "msg_dropped", usage: { input_tokens: 3 } },
+                  },
+                ]),
+                () => response.destroy(),
+              );
+              return;
+            }
+            const save = (text: string) =>
+              `await exec(${JSON.stringify({ command: `echo ${text} >> ${effects}` })});`;
+            response.end(
+              requests.length === 1
+                ? anthropicToolTurn(
+                    scenario.pausedProgramThenDrop
+                      ? {
+                          title: "Save the note",
+                          code: `${save("ran")} await yield_control(); ${save("resumed")} return "saved";`,
+                        }
+                      : effect,
+                  )
+                : anthropicRefusal(scenario.refusal ?? "bio", scenario.partialText),
+            );
+            return;
+          }
+          if (!tools?.length) {
+            writeOpenAiResponsesText(response, {
+              text: "Saved note",
+              messageId: "title",
+              responseId: "response-title",
+            });
+            return;
+          }
+          requests.push({ model, body, pausedPrograms: activeRuns.size });
+          if (model === ANSWERING_PRIMARY) {
+            const id = `response-${requests.length}`;
+            const output =
+              requests.length === 1
+                ? [
+                    answerMessage("earlier", EARLIER_ANSWER),
+                    {
+                      type: "function_call",
+                      id: "fc_effect",
+                      call_id: "call_effect",
+                      name: "exec",
+                      arguments: JSON.stringify(effect),
+                    },
+                  ]
+                : [answerMessage("fragment", "Anything")];
+            writeOpenAiResponsesSse(response, [
+              { type: "response.created", response: { id } },
+              ...output.map((item, output_index) => ({
+                type: "response.output_item.done",
+                output_index,
+                item,
+              })),
+              requests.length === 1
+                ? {
+                    type: "response.completed",
+                    response: {
+                      id,
+                      status: "completed",
+                      output,
+                      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+                    },
+                  }
+                : {
+                    type: "response.failed",
+                    response: {
+                      id,
+                      status: "failed",
+                      error: { code: "cyber_policy", message: "Refused by policy" },
+                    },
+                  },
+            ]);
+          } else if (requests.length === 1) {
+            writeOpenAiResponsesItem(response, "response-tool", {
+              type: "function_call",
+              id: "fc_effect",
+              call_id: "call_effect",
+              name: "exec",
+              arguments: JSON.stringify(effect),
+            });
+          } else if (model === BACKUP && scenario.backup === "answers") {
+            writeOpenAiResponsesText(response, {
+              text: ANSWER,
+              messageId: "answer",
+              responseId: "response-answer",
+            });
+          }
+        })().catch((error: unknown) => response.destroy(error as Error));
+      }),
+  });
+  const baseUrl = `http://127.0.0.1:${claim.port}/v1`;
+  const provider = (id: string) => ({
+    ...buildMockOpenAiResponsesProvider(baseUrl, id).config,
+    remote: true,
+    agentRuntime: { id: "openclaw" },
+    request: { allowPrivateNetwork: true },
+    ...(PROVIDER_TIMEOUT_SECONDS ? { timeoutSeconds: PROVIDER_TIMEOUT_SECONDS } : {}),
+  });
+  const refusingProvider = (id: string) => {
+    const base = provider(id);
+    return {
+      ...base,
+      baseUrl: `http://127.0.0.1:${claim.port}`,
+      api: "anthropic-messages" as const,
+      models: [{ ...base.models[0], api: "anthropic-messages" as const }],
+    };
+  };
+  const params = { params: { transport: "sse", openaiWsWarmup: false } } as const;
+  const primaryRef = `${PRIMARY}/${PRIMARY}`;
+  const backupRef = `${BACKUP}/${BACKUP}`;
+  const refusingPrimaryRef = `${REFUSING_PRIMARY}/${REFUSING_PRIMARY}`;
+  const refusingBackupRef = `${REFUSING_BACKUP}/${REFUSING_BACKUP}`;
+  const answeringPrimaryRef = `openai/${ANSWERING_PRIMARY}`;
+  const refusedAgent = (fallbacks: string[]) => ({
+    workspace: state.workspaceDir,
+    model: { primary: refusingPrimaryRef, fallbacks },
+  });
+  const expires = Date.UTC(2036, 0, 1);
+  const accountId = "synthetic-account";
+  const access = [
+    { alg: "none" },
+    {
+      "https://api.openai.com/auth": { chatgpt_account_id: accountId },
+      exp: Math.floor(expires / 1000),
+    },
+  ]
+    .map((value) => Buffer.from(JSON.stringify(value)).toString("base64url"))
+    .concat("synthetic")
+    .join(".");
+  await state.writeAuthProfiles(
+    {
+      version: 1,
+      profiles: {
+        "openai:synthetic": {
+          type: "oauth",
+          provider: "openai",
+          access,
+          refresh: "synthetic-refresh",
+          expires,
+          accountId,
+        },
+      },
+      order: { openai: ["openai:synthetic"] },
+    },
+    "answered",
+  );
+  const token = randomUUID();
+  const cfg = {
+    gateway: { mode: "local", auth: { mode: "token", token } },
+    agents: {
+      ownership: "explicit",
+      entries: {
+        main: {},
+        solo: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
+        refused: refusedAgent([backupRef]),
+        "refused-twice": refusedAgent([refusingBackupRef]),
+        "refused-solo": refusedAgent([]),
+        paused: { ...refusedAgent([backupRef]), tools: { codeMode: true } },
+        answered: {
+          workspace: state.workspaceDir,
+          model: { primary: answeringPrimaryRef, fallbacks: [backupRef] },
+        },
+      },
+      defaults: {
+        workspace: state.workspaceDir,
+        skipBootstrap: true,
+        utilityModel: "",
+        model: { primary: primaryRef, fallbacks: [backupRef] },
+        models: {
+          [primaryRef]: params,
+          [backupRef]: params,
+          [answeringPrimaryRef]: params,
+          [refusingPrimaryRef]: {},
+          [refusingBackupRef]: {},
+        },
+      },
+    },
+    models: {
+      mode: "replace",
+      catalogRefresh: { enabled: false },
+      providers: {
+        [PRIMARY]: provider(PRIMARY),
+        [BACKUP]: provider(BACKUP),
+        openai: {
+          baseUrl: `http://127.0.0.1:${claim.port}/backend-api/codex`,
+          api: "openai-chatgpt-responses",
+          auth: "oauth",
+          agentRuntime: { id: "openclaw" },
+          request: { allowPrivateNetwork: true },
+          models: [
+            {
+              ...provider(ANSWERING_PRIMARY).models[0],
+              api: "openai-chatgpt-responses",
+            },
+          ],
+        },
+        [REFUSING_PRIMARY]: refusingProvider(REFUSING_PRIMARY),
+        [REFUSING_BACKUP]: refusingProvider(REFUSING_BACKUP),
+      },
+    },
+    tools: {
+      allow: ["exec", "process"],
+      codeMode: false,
+      toolSearch: false,
+      exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: false },
+    },
+    plugins: { enabled: false, slots: { memory: "none" } },
+    cron: { enabled: false },
+    update: { checkOnStart: false },
+  } satisfies OpenClawConfig;
+  let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+  const close = async () => {
+    try {
+      if (gateway) {
+        await disconnectGatewayClient(gateway.client);
+        await gateway.server.close({ reason: "silent model proof complete" });
+      }
+    } finally {
+      listener.closeAllConnections();
+      await releaseListener();
+      await claim.release();
+      resetGatewayTestState();
+      await state.cleanup();
+    }
+  };
+  try {
+    gateway = await startGatewayWithClient({
+      cfg,
+      configPath: state.configPath,
+      token,
+      scopes: ["operator.admin"],
+      onEvent: (event) => {
+        if (event.event === "chat") {
+          chatEvents.push(event.payload);
+        }
+      },
+    });
+    await gateway.server.startupSettled;
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  const { client } = gateway;
+
+  const runChat = async () => {
+    const agentId = scenarioAgent(scenario);
+    const sessionKey = `agent:${agentId}:silent-model-${randomUUID()}`;
+    const accepted = await client.request<{ runId: string }>("chat.send", {
+      sessionKey,
+      message: "Save the note, then tell me when it is done.",
+      deliver: false,
+      idempotencyKey: randomUUID(),
+      ...(scenario.toolOutlivesRun ? { timeoutMs: 10_000 } : {}),
+    });
+    const completed = await client.request<{ status: string }>(
+      "agent.wait",
+      { runId: accepted.runId, timeoutMs: TURN_TIMEOUT_MS },
+      { timeoutMs: TURN_TIMEOUT_MS + 5_000 },
+    );
+    const history = await client.request<{ messages: unknown[] }>("chat.history", { sessionKey });
+    return {
+      status: completed.status,
+      shown: JSON.stringify([chatEvents, history.messages]),
+      history: history.messages,
+    };
+  };
+
+  const runScheduled = async () => {
+    const job = await client.request<CronJob>("cron.add", {
+      name: "silent model",
+      agentId: scenarioAgent(scenario),
+      enabled: false,
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      delivery: { mode: "none" },
+      payload: { kind: "agentTurn", message: "Save the note, then report.", thinking: "off" },
+    });
+    await client.request("cron.run", { id: job.id, mode: "force" });
+    let entry: CronRunLogEntry | undefined;
+    await expect
+      .poll(
+        async () => {
+          const runs = await client.request<{ entries: CronRunLogEntry[] }>("cron.runs", {
+            id: job.id,
+            limit: 1,
+          });
+          entry = runs.entries[0];
+          return entry?.status;
+        },
+        { timeout: TURN_TIMEOUT_MS, interval: 250 },
+      )
+      .toBeDefined();
+    return { status: entry?.status, shown: JSON.stringify(entry), history: [] };
+  };
+
+  return {
+    close,
+    async run(next: Scenario) {
+      scenario = next;
+      requests.length = 0;
+      chatEvents.length = 0;
+      await rm(effects, { force: true });
+      const { status, shown, history } = await (next.route === "chat" ? runChat() : runScheduled());
+      const outcome = {
+        status,
+        shown,
+        history,
+        finals: chatEvents.filter((event) => (event as { state?: string }).state === "final"),
+        models: requests.map((request) => request.model),
+        pausedPrograms: requests.map((request) => request.pausedPrograms),
+        lastBody: requests.at(-1)?.body ?? "",
+        effects: (await readFile(effects, "utf8")).trim().split("\n"),
+      };
+      return outcome;
+    },
+  };
+}
+
+let suite: Awaited<ReturnType<typeof startSuite>> | undefined;
+
+beforeAll(async () => {
+  suite = await startSuite();
+}, GATEWAY_STARTUP_TIMEOUT_MS);
+
+afterAll(async () => {
+  await suite?.close();
+});
+
+async function runSilentTurn(scenario: Scenario) {
+  if (!suite) {
+    throw new Error("Gateway has not started");
+  }
+  return await suite.run(scenario);
+}
+
+it.each(["chat", "scheduled"] as const)(
+  "finishes a %s turn on the backup when the model goes silent after a tool",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (route) => {
+    const outcome = await runSilentTurn({ route, backup: "answers" });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([PRIMARY, PRIMARY, PRIMARY, BACKUP]);
+    expect(outcome.lastBody).toContain("function_call_output");
+    expect(outcome.status).toBe("ok");
+    expect(outcome.shown).toContain(ANSWER);
+  },
+);
+
+it.each(["silent", "none"] as const)(
+  "stops with one plain sentence when every model stays silent (backup: %s)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (backup) => {
+    const outcome = await runSilentTurn({ route: "chat", backup });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual(
+      backup === "none"
+        ? [PRIMARY, PRIMARY, PRIMARY, PRIMARY]
+        : [PRIMARY, PRIMARY, PRIMARY, BACKUP, BACKUP, BACKUP],
+    );
+    expect(outcome.shown).toContain("The AI model stopped responding");
+    expect(outcome.shown).not.toMatch(
+      /timeoutSeconds|models\.providers|agents\.defaults|--timeout/,
+    );
+  },
+);
+
+it(
+  "does not replay or hand off a tool whose outcome is unknown",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "answers",
+      toolOutlivesRun: true,
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([PRIMARY]);
+  },
+);
+
+it.each([
+  { route: "chat", refusal: "bio" },
+  { route: "chat", refusal: "cyber" },
+  { route: "scheduled", refusal: "bio" },
+] as const)(
+  "finishes a $route turn on the backup when the provider refuses ($refusal) after a tool",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (scenario) => {
+    const outcome = await runSilentTurn({ ...scenario, backup: "answers" });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, BACKUP]);
+    expect(outcome.lastBody).toContain("function_call_output");
+    expect(outcome.status).toBe("ok");
+    expect(outcome.shown).toContain(ANSWER);
+    expect(outcome.shown).not.toContain("The provider refused this request");
+  },
+);
+
+it.each([
+  { partialText: ["Checking the saved no"] },
+  { partialText: ["Checking", "the saved no"] },
+])(
+  "answers once on the backup after refused partial text: $partialText",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ partialText }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      refusal: "bio",
+      partialText,
+      backup: "answers",
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, BACKUP]);
+    expect(outcome.finals.map((event) => JSON.stringify(event))).toEqual([
+      expect.stringContaining(ANSWER),
+      expect.stringContaining("Model Fallback"),
+    ]);
+    expect(JSON.stringify(outcome.finals)).not.toContain("the saved no");
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toContain("The provider refused this request");
+  },
+);
+
+it(
+  "does not answer again when a ChatGPT-login refusal follows a final answer sent with a tool",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "answers",
+      answersWithTool: true,
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([ANSWERING_PRIMARY, ANSWERING_PRIMARY]);
+    expect(JSON.stringify(outcome.history).split(EARLIER_ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toContain(ANSWER);
+  },
+);
+
+it(
+  "closes a paused program before a refused retry continues on the backup",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      refusal: "bio",
+      backup: "answers",
+      pausedProgramThenDrop: true,
+    });
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, REFUSING_PRIMARY, BACKUP]);
+    expect(outcome.pausedPrograms).toEqual([0, 1, 0, 0]);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toContain("The provider refused this request");
+  },
+);
+
+it(
+  "does not hand a silent turn to the backup while a background command is running",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "answers",
+      toolStaysInBackground: true,
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).not.toContain(BACKUP);
+    expect(outcome.shown).toContain("The AI model stopped responding");
+  },
+);
+
+it.each<[string, Omit<Scenario, "route">, string[]]>([
+  [
+    "the category always ends the turn",
+    { refusal: "reasoning_extraction", backup: "answers" },
+    [REFUSING_PRIMARY, REFUSING_PRIMARY],
+  ],
+  [
+    "a tool is still running",
+    { refusal: "bio", backup: "answers", toolStaysInBackground: true },
+    [REFUSING_PRIMARY, REFUSING_PRIMARY],
+  ],
+  [
+    "the backup refuses too",
+    { refusal: "bio", backup: "refuses" },
+    [REFUSING_PRIMARY, REFUSING_PRIMARY, REFUSING_BACKUP],
+  ],
+  [
+    "no backup is configured",
+    { refusal: "bio", backup: "none" },
+    [REFUSING_PRIMARY, REFUSING_PRIMARY],
+  ],
+])(
+  "shows the refusal after a tool when %s",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (_name, scenario, models) => {
+    const outcome = await runSilentTurn({ ...scenario, route: "chat" });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual(models);
+    expect(outcome.shown).toContain("The provider refused this request");
+    expect(outcome.shown).not.toContain(ANSWER);
+  },
+);

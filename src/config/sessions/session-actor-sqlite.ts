@@ -318,6 +318,8 @@ export function createSqliteSessionActorExecutor(
               ...captured,
               target,
               entryReference: entryReference?.writeToken,
+              hotStateReference:
+                entryReference && "transcript" in entryReference ? (true as const) : undefined,
               reusePreparedAppendMessage: observer?.preparedAppendMessage
                 ? (true as const)
                 : undefined,

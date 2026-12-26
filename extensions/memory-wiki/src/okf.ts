@@ -137,7 +137,7 @@ function parseOkfMarkdown(
 } {
   const normalizedContent = content.replace(/\r\n/g, "\n");
   try {
-    return parseWikiMarkdown(normalizedContent);
+    return parseWikiMarkdown(normalizedContent, "okf");
   } catch (err) {
     return {
       frontmatter: {},
@@ -343,7 +343,7 @@ async function removeStaleOkfConceptPages(params: {
       continue;
     }
     const raw = await readExistingWikiPageUtf8(vault, pagePath, () => "");
-    const parsed = parseWikiMarkdown(raw);
+    const parsed = parseWikiMarkdown(raw, "okf");
     if (
       asNullableRecord(parsed.frontmatter.okf)?.bundleKey === params.bundleKey &&
       !extractHumanNotesBlock(raw, { producerMarkdown: true })
