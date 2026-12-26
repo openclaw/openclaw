@@ -2,6 +2,7 @@ import {
   hasSessionProjectionAcceptedFinal,
   reduceSessionProjectionRunEvent,
 } from "../../packages/gateway-client/src/session-projection.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { ChatLogOperations } from "./components/chat-log.js";
 import {
   extractTextFromMessage,
@@ -10,6 +11,7 @@ import {
   isCommandMarkedMessage,
 } from "./tui-formatters.js";
 import { extractTuiImageSources } from "./tui-images.js";
+import type { TuiQueuedSessionScope } from "./tui-message-queue.js";
 import { createTuiRunLifecycle } from "./tui-run-lifecycle.js";
 import {
   captureTuiSessionSelection,
@@ -60,6 +62,7 @@ type EventHandlerContext = Omit<
   noteLocalRunId?: (runId: string) => void;
   isLocalBtwRunId?: (runId: string) => boolean;
   forgetLocalBtwRunId?: (runId: string) => void;
+  pauseMessageQueue?: (scope?: TuiQueuedSessionScope) => void;
 };
 
 export function createEventHandlers(context: EventHandlerContext) {
@@ -339,6 +342,11 @@ export function createEventHandlers(context: EventHandlerContext) {
 
   const handleSessionsChangedEvent = eventHandler((evt: SessionChangedEvent) => {
     if (!matchesSelectedTuiSession(state, evt, { requireAliasOwnership: true })) {
+      if (evt.reason === "reset" && evt.sessionKey) {
+        const agentId =
+          evt.agentId ?? parseAgentSessionKey(evt.sessionKey)?.agentId ?? state.agentDefaultId;
+        context.pauseMessageQueue?.({ agentId, sessionKey: evt.sessionKey });
+      }
       return;
     }
 
@@ -388,6 +396,7 @@ export function createEventHandlers(context: EventHandlerContext) {
       runCoordinator.collectTrackedSessionRunIds();
     const preserveRuns = evt.reason === "new" && !replacesKnownSession && runIds.size > 0;
     if (!preserveRuns) {
+      context.pauseMessageQueue?.();
       state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
       reduceTuiSessionProjection(state, {
         type: "sessionReset",

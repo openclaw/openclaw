@@ -111,7 +111,6 @@ export async function installPluginFromNpmSpec(
             resolvedPrereleaseVersion: npmResolution.version,
             timeoutMs,
             signal: params.signal,
-            killProcessTree: true,
           })
       : null;
     if (trustedResolution) {

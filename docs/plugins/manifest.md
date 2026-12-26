@@ -250,10 +250,17 @@ Only `id` and `configSchema` are required.
 | `agentSkillsDir`                     | `string`                     | Folder name for learned skills each agent keeps in its own state folder. They rank between bundled and managed skills.                                                                                              |
 | `catalog`                            | `object`                     | Presentation hints for catalog surfaces. Does not install, enable, or trust a plugin.                                                                                                                               |
 | `categories`                         | `string[]`                   | Catalog category slugs, primary first. See [Catalog categories](#catalog-categories).                                                                                                                               |
+| `homepage`                           | `string`                     | Website of the service or publisher.                                                                                                                                                                                |
+| `privacyPolicyUrl`                   | `string`                     | Privacy policy covering data the plugin sends to the service.                                                                                                                                                       |
+| `termsOfServiceUrl`                  | `string`                     | Terms of service for that service.                                                                                                                                                                                  |
 | `recommendedPrompts`                 | `string[]`                   | Up to three starter prompts. See [Recommended prompts](#recommended-prompts).                                                                                                                                       |
 | `recipes`                            | `object[]`                   | Static [recipes](#recipes) for other plugins.                                                                                                                                                                       |
 | `configGroups`                       | `object[]`                   | Settings sections. See [configGroups](/plugins/manifest/setup-and-auth#configgroups-reference).                                                                                                                     |
 | `uiHints`                            | `Record<string, object>`     | Labels, placeholders, and sensitivity hints for config fields.                                                                                                                                                      |
+
+### Service links
+
+Use absolute HTTPS URLs for `homepage`, `privacyPolicyUrl`, and `termsOfServiceUrl`. If you publish a plugin for another company's service, link to that service's own website, privacy policy, and terms. OpenClaw ignores an invalid link without blocking the plugin. The two legal fields also accept the suffix `URL` instead of `Url`.
 
 ### Auth aliases
 

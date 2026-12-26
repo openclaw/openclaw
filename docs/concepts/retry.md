@@ -76,6 +76,7 @@ fallback model. See [Model failover](/concepts/model-failover).
 | Shared organization tokens-per-minute limit              | Two retries within 15 seconds, then fallback              | Up to 15 retries                             |
 | Other temporary failures                                 | Up to 8 retries within 90 seconds, including request time | Up to 8 retries within 90 seconds of waiting |
 | Connection refused, host missing, or network unreachable | Up to 2 retries, then fallback                            | Same as other temporary failures             |
+| Model stops responding                                   | Up to 1 retry, then fallback                              | Up to 2 retries                              |
 | Subscription, daily, weekly, or monthly quota exhausted  | Next auth profile or model at once                        | Next auth profile, or the error              |
 | Billing, authentication, or refusal                      | No retry on the same account and model                    | No retry on the same account and model       |
 | HTTP `400` or `422` with an empty body                   | Not retried                                               | Not retried                                  |
@@ -93,7 +94,8 @@ and an unfinished tool call never runs. The agent is told to check any action wh
 outcome is unknown before it repeats it.
 
 This also covers a model that goes silent after tool activity, a dropped stream, and
-an output limit reached during a tool call.
+an output limit reached during a tool call. If every model stays silent, the chat asks
+you to check any completed work before you continue.
 
 If a model repeats whitespace endlessly inside a tool call, OpenClaw stops it and may
 retry once. If that fails, the turn ends with `degenerate_output`. Earlier actions in

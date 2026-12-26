@@ -272,6 +272,7 @@ vi.mock("../announce/subagent-announce.js", () => ({
 // mock-isolation: Lifecycle cases control retry timing, persistence, and attachment cleanup without touching real session files.
 vi.mock("./subagent-registry-helpers.js", () => ({
   ANNOUNCE_COMPLETION_HARD_EXPIRY_MS: 30 * 60_000,
+  FROZEN_RESULT_TEXT_MAX_BYTES: 100 * 1024,
   GATEWAY_ADMISSION_RETRY_DELAY_MS: 1_000,
   MIN_ANNOUNCE_RETRY_DELAY_MS: 1_000,
   PROVISIONAL_KILL_RECONCILIATION_MS: 5 * 60_000,
@@ -4699,6 +4700,29 @@ describe("requester settle wake trigger", () => {
       }),
     ).rejects.toThrow("bookkeeping write failed");
     expect(readLifecycleRun(entry)).toEqual(before);
+  });
+
+  it("keeps the final reply's route notice when it joins an early reply", async () => {
+    const terminalReply = {
+      disposition: "visible",
+      text: "final answer",
+      modelRouteChange: "Model route changed: requested/model → actual/model.",
+    } as const;
+    const entry = createRunEntry({
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "early answer" },
+    });
+    const controller = createLifecycleController({ entry });
+
+    await completeAndJoinCleanup(controller, entry, { terminalReply });
+
+    expect(readLifecycleRun(entry).completion).toMatchObject({
+      resultText: "early answer\n\nfinal answer",
+      terminalReply,
+    });
+    expect(loadPendingFinalDeliveryPayload(readLifecycleRun(entry)).terminalReply).toEqual(
+      terminalReply,
+    );
   });
 
   it.each([true, false])(

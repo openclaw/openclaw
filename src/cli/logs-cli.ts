@@ -44,7 +44,11 @@ import { resolveGatewayLocalPortOverride } from "./gateway-port-option.js";
 import { addGatewayClientOptions } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 import { formatDocsHelp } from "./help-format.js";
-import { requestLogsTail, type LogsFollowConnection } from "./logs-cli.gateway.js";
+import {
+  parseLogsTimeoutMs,
+  requestLogsTail,
+  type LogsFollowConnection,
+} from "./logs-cli.gateway.js";
 import { parseLogsPositiveInt } from "./logs-cli.options.js";
 
 type LogsTailPayload = Partial<Omit<LogsTailResult, "cursor">> & {
@@ -292,6 +296,7 @@ export function registerLogsCli(program: Command) {
   logs.action(async (rawOpts: LogsCliOptions) => {
     const signal = getAsyncWorkSignal();
     const localPortOverride = resolveGatewayLocalPortOverride(rawOpts);
+    parseLogsTimeoutMs(rawOpts.timeout);
     let config: OpenClawConfig;
     let configUnavailable = false;
     try {

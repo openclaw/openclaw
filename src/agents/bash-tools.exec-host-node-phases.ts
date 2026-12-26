@@ -12,7 +12,10 @@ import {
   describeInterpreterInlineEval,
   type InterpreterInlineEvalHit,
 } from "../infra/command-analysis/inline-eval.js";
-import { detectInlineEvalInSegments } from "../infra/command-analysis/risks.js";
+import {
+  detectInlineEvalInSegments,
+  segmentsForInspection,
+} from "../infra/command-analysis/risks.js";
 import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
 import {
   type ExecApprovalsFile,
@@ -92,6 +95,7 @@ type NodeApprovalAnalysis = {
   nodeAsk?: ExecAsk;
   inlineEvalHit: InterpreterInlineEvalHit | null;
   autoReviewBlockedByShellStartup: boolean;
+  unboundExecutableLookup: boolean;
   autoReviewEligibility: ReturnType<typeof resolveNodeAutoApprovalEligibility>;
   autoReviewArgv?: string[];
   allowAlwaysPersistence: AllowAlwaysPersistenceDecision;
@@ -396,6 +400,14 @@ export async function prepareNodeSystemRun(params: {
     throw new Error("exec denied: node approval requires system.run.prepare support");
   }
 
+  const reviewEnv =
+    params.request.placementDispatch && params.target.env
+      ? Object.fromEntries(
+          Object.entries(params.target.env).filter(
+            ([key]) => key.toUpperCase() !== "PYTHONPLATLIBDIR",
+          ),
+        )
+      : params.target.env;
   const prepareRaw = await callGatewayTool(
     "node.invoke",
     { timeoutMs: 15_000 },
@@ -408,7 +420,7 @@ export async function prepareNodeSystemRun(params: {
         ask: params.request.ask,
         rawCommand: params.request.command,
         ...(params.request.workdir != null ? { cwd: params.request.workdir } : {}),
-        ...(params.target.env !== undefined ? { env: params.target.env } : {}),
+        ...(reviewEnv !== undefined ? { env: reviewEnv } : {}),
         executionContext: params.target.executionContext,
         ...(params.request.strictInlineEval === true ? { strictInlineEval: true } : {}),
         agentId: params.request.agentId,
@@ -460,6 +472,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       safeBins: new Set(),
       cwd,
       env: analysisEnv,
+      unknownInheritedEnv: params.hostSecurity === "allowlist",
       platform: params.target.platform,
       remoteAbsolutePaths,
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,
@@ -545,6 +558,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       nodeApprovalPolicyKnown: false,
       inlineEvalHit,
       autoReviewBlockedByShellStartup: false,
+      unboundExecutableLookup: false,
       autoReviewEligibility: { eligible: false, reason: "SSH commands need one-time approval." },
       allowAlwaysPersistence: { kind: "one-shot", reasons: ["no-reusable-pattern"] },
     };
@@ -695,9 +709,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
-  const autoReviewBlockedByShellStartup = autoReviewBindingEval.segments.some((segment) =>
-    hasPosixShellStartupBeforeInlineCommand(segment.argv),
-  );
+  const inspection = segmentsForInspection(autoReviewBindingEval.segments);
   return {
     analysisOk,
     allowlistSatisfied,
@@ -707,7 +719,10 @@ export async function analyzeNodeApprovalRequirement(params: {
     nodeSecurity: params.prepared.execPolicy?.security,
     nodeAsk: params.prepared.execPolicy?.ask,
     inlineEvalHit,
-    autoReviewBlockedByShellStartup,
+    autoReviewBlockedByShellStartup: inspection.some((segment) =>
+      hasPosixShellStartupBeforeInlineCommand(segment.argv),
+    ),
+    unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
     allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
       agentId: params.prepared.agentId,

@@ -27,6 +27,9 @@ const buildExportTrajectoryCommandReplyMock = vi.hoisted(() =>
 const buildExportSessionReplyMock = vi.hoisted(() =>
   vi.fn(async () => ({ text: "session exported" })),
 );
+const buildSkillsListChannelData = vi.hoisted(() =>
+  vi.fn((): { telegram: { buttons: never[] } } | null => ({ telegram: { buttons: [] } })),
+);
 const prepareSkillCommandsForAgentsMock = vi.hoisted(() => vi.fn(async () => []));
 const buildCommandsMessagePaginatedMock = vi.hoisted(() =>
   vi.fn(() => ({ text: "/commands", currentPage: 1, totalPages: 1 })),
@@ -44,6 +47,17 @@ vi.mock("./commands-status.js", () => ({
   buildStatusPluginsReply: vi.fn(async () => ({ text: "plugins status reply" })),
   buildStatusReply: vi.fn(async () => ({ text: "status reply" })),
 }));
+
+vi.mock("../../channels/plugins/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../channels/plugins/index.js")>();
+  return {
+    ...actual,
+    getChannelPlugin: (id: string) =>
+      id === "skill-buttons"
+        ? { commands: { buildSkillsListChannelData } }
+        : actual.getChannelPlugin(id),
+  };
+});
 
 vi.mock("../../skills/discovery/chat-commands.js", async () => {
   const actual = await vi.importActual<typeof import("../../skills/discovery/chat-commands.js")>(
@@ -204,6 +218,71 @@ describe("info command handlers", () => {
     expect(result?.shouldContinue).toBe(false);
     expect(result?.reply?.text).toContain("Usage: /skill <name> [input]");
     expect(result?.reply?.text).toContain("Available: demo-skill");
+  });
+
+  it("lists and searches skills with channel buttons", async () => {
+    const cfg = { commands: { text: true } } as OpenClawConfig;
+    const skillCommands = ["email-plan", "trip-draft", "trip-plan"].map((skillName) => ({
+      name: skillName.replace("-", "_"),
+      skillName,
+      description: `Handles ${skillName}`,
+    }));
+    const run = async (body: string) => {
+      const params = buildInfoParams(body, cfg, { Surface: "skill-buttons" });
+      params.skillCommands = skillCommands;
+      return (await handleSkillCommandUsage(params, true))?.reply?.text;
+    };
+
+    expect(await run("/skill")).toContain("Skills (1/1)");
+    expect(buildSkillsListChannelData).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        skills: skillCommands.map(({ name, skillName }) => ({ name, label: skillName })),
+      }),
+    );
+    expect(await run("/skill plan trip")).toContain("matching “plan trip” (1)");
+    expect(buildSkillsListChannelData).toHaveBeenLastCalledWith(
+      expect.objectContaining({ skills: [{ name: "trip_plan", label: "trip-plan" }] }),
+    );
+    expect(await run("/skill nothing")).toContain("No skills match “nothing”");
+    expect(await run("/skill trip_plan to Goa")).toBeUndefined();
+  });
+
+  it("lists every skill as text when the chat cannot use buttons", async () => {
+    buildSkillsListChannelData.mockReturnValueOnce(null);
+    const params = buildInfoParams("/skill", { commands: { text: true } } as OpenClawConfig, {
+      Surface: "skill-buttons",
+    });
+    params.skillCommands = Array.from({ length: 9 }, (_, index) => ({
+      name: `demo_${index}`,
+      skillName: `demo-${index}`,
+      description: "Demo",
+    }));
+
+    const reply = (await handleSkillCommandUsage(params, true))?.reply;
+
+    expect(reply?.text).toContain("Skills (1/1)");
+    expect(reply?.text).toContain("demo-8");
+    expect(reply?.text).not.toContain("Tap a skill");
+    expect(reply?.channelData).toBeUndefined();
+  });
+
+  it("shows the name to type for skills with spaces when buttons are off", async () => {
+    const run = async (body: string) => {
+      buildSkillsListChannelData.mockReturnValueOnce(null);
+      const params = buildInfoParams(body, { commands: { text: true } } as OpenClawConfig, {
+        Surface: "skill-buttons",
+      });
+      params.skillCommands = [
+        { name: "daily_brief", skillName: "Daily Brief", description: "Sums up the day" },
+        { name: "trip_plan", skillName: "trip-plan", description: "Plans a trip" },
+      ];
+      return (await handleSkillCommandUsage(params, true))?.reply?.text;
+    };
+
+    const list = await run("/skill");
+    expect(list).toContain("• daily_brief (Daily Brief) - Sums up the day");
+    expect(list).toContain("• trip-plan - Plans a trip");
+    expect(await run("/skill brief")).toContain("• daily_brief (Daily Brief)");
   });
 
   it("loads skills when named /skill receives an empty precomputed command list", async () => {

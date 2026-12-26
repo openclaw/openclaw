@@ -36,8 +36,8 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 
 ### Webhook results
 
-- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors still send the error event.
-- An HTTP 2xx records **Delivered**. An HTTP rejection records **Not delivered**. A lost or timed-out response records **Unknown** and is not retried.
+- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event; trigger script errors can only send a [failure alert](#failure-notifications).
+- HTTP 2xx records **Delivered**. A rejection records **Not delivered**. Lost or timed-out responses record **Unknown** and are not retried.
 - If a Gateway restart interrupts a script before delivery, OpenClaw tries once to send a `finished` / `error` event. The script is not rerun. Operator cancellation sends no event.
 
 ### Chat results
@@ -97,6 +97,7 @@ Use `--announce --channel telegram --to "-1001234567890"` for channel delivery.
 - A bare channel ID, alias, or target prefix such as `channel:` is not a destination. Set `delivery.channel` explicitly or qualify `delivery.to`.
 - With multiple configured channels, isolated announce jobs must set `--channel` unless a provider-prefixed `--to` or a saved session route selects one.
 - Without `delivery.accountId`, OpenClaw uses the remembered session account, then the agent's channel binding, then the channel's default account.
+- Remembered threads require matching channels and accounts; omitted accounts use the channel default.
 - Moving an announcement to another channel (`openclaw automations edit <id> --announce --channel slack --to channel:<id>`) clears the old account. Use `--account` to pick one, or `--clear-account` to remove a stale one.
 - An implicit recipient must be in the channel allowlist. A DM pairing approval is not enough: set `delivery.to`, or add the channel `allowFrom` entry.
 - With `--best-effort-deliver`, a delivery failure does not fail the job.
@@ -231,12 +232,12 @@ Provider network failures, timeouts, overloads, rate limits, and server errors a
 
 #### Retired models and disabled jobs
 
-| Situation                                                               | What happens                                                                                         | What to do                                                                                                                                                   |
-| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Retired model                                                           | The run fails                                                                                        | Run `openclaw doctor --fix`. It switches to the declared successor or clears the override. If policy disallows the successor, Doctor reports what to change. |
-| Permission refused, or a permanent plugin-command failure               | The job is disabled immediately                                                                      | Check history. For a refusal, [recreate it from a signed-in conversation](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).            |
-| Three schedule errors in a row, or an invalid next-run time             | The job is disabled with `state.autoDisabled.reason: "schedule-errors"`, and the agent gets a notice | Fix the schedule, then run `openclaw automations enable <jobId>`.                                                                                            |
-| The linked conversation is removed or archived, or its worktree is gone | The job is disabled at its next run, and the agent gets one notice                                   | Restore the conversation, then enable the job. Command jobs and `/new` are not affected.                                                                     |
+| Situation                                                   | What happens                                                                                         | What to do                                                                                                                                                   |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Retired model                                               | The run fails                                                                                        | Run `openclaw doctor --fix`. It switches to the declared successor or clears the override. If policy disallows the successor, Doctor reports what to change. |
+| Permission refused, or a permanent plugin-command failure   | The job is disabled immediately                                                                      | Check history. For a refusal, [follow the step it gives](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).                             |
+| Three schedule errors in a row, or an invalid next-run time | The job is disabled with `state.autoDisabled.reason: "schedule-errors"`, and the agent gets a notice | Fix the schedule, then run `openclaw automations enable <jobId>`.                                                                                            |
+| The linked conversation is removed or archived              | The job is disabled at its next run, and the agent gets one notice                                   | Restore the conversation, then enable the job. Command jobs and `/new` are not affected.                                                                     |
 
 Recurring automations otherwise back off after failures. [Timed one-shots](/automation/cron-jobs/managing-jobs#run-timing-and-one-shots) end after their final attempt.
 

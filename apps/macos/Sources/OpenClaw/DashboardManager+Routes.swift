@@ -105,7 +105,22 @@ extension DashboardManager {
             return
         }
         guard issue.offersSignIn else {
-            self.presentGatewayError(title: title, message: issue.message, over: window)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = issue.title
+            alert.informativeText = ([issue.message] + issue.details).joined(separator: "\n\n")
+            guard issue.action != .tryAgain else {
+                alert.addButton(withTitle: String(localized: "OK"))
+                self.alertPresenter.present(alert, over: window ?? self.frontmostDashboard()?.controller.window)
+                return
+            }
+            alert.addButton(withTitle: issue.label(issue.action))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            let host = window ?? self.frontmostDashboard()?.controller.window
+            self.alertPresenter.present(alert, over: host) { response in
+                guard response == .alertFirstButtonReturn else { return }
+                MacOpenClawIDIssueActions.perform(issue.action, over: host)
+            }
             return
         }
         let alert = NSAlert()

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import * as resourceProfile from "../infra/gateway-resource-profile.js";
 import * as hostMemory from "../infra/host-memory.js";
 import type { RestartSentinelPayload } from "../infra/restart-sentinel.js";
@@ -10,6 +12,10 @@ import {
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  withAgentDatabasePreparationContext,
+  type AgentDatabasePreparation,
+} from "../state/agent-database-preparation-context.js";
 import type { StateSchemaPublicationBlocker } from "../state/openclaw-state-schema-publication.js";
 import {
   createGatewaySchedulerClock,
@@ -251,6 +257,180 @@ describe("Gateway update run watcher", () => {
     expect(ledger.notice).not.toHaveBeenCalled();
   });
 
+  describe("finished notice for a chat whose agent database is still being prepared", () => {
+    const finishedRun = (overrides: Partial<UpdateRunRecord> = {}) =>
+      createUpdateRunRecordFixture("5f0ff7a5-4f5e-4a0e-8a3a-1a1f3a0b7c11", {
+        trigger: "chat",
+        status: "succeeded",
+        origin: { sessionKey: "agent:alpha:main" },
+        steps: [{ step: "notice:ack", status: "completed" }],
+        ...overrides,
+      });
+    beforeEach(() => setRuntimeConfigSnapshot({ agents: { entries: { main: {}, alpha: {} } } }));
+    afterEach(() => clearRuntimeConfigSnapshot());
+    const startDuringStartup = (warn = vi.fn()) => {
+      const broadcast = vi.fn();
+      const prepared = createDeferredCore();
+      const waiting = createDeferredCore();
+      const wait = vi.fn<AgentDatabasePreparation["waitForAgentPreparation"]>(
+        (_agentId, options) => {
+          waiting.resolve();
+          return racePromiseWithAbortSignal(prepared.promise, options!.signal!);
+        },
+      );
+      const owner: AgentDatabasePreparation = {
+        hasPendingAgents: true,
+        registerInputRecovery: vi.fn(),
+        isAgentInputRecoveryPending: () => false,
+        waitForAgentPreparation: wait,
+      };
+      watcher = withAgentDatabasePreparationContext(
+        () => owner,
+        () => startUpdateRunWatcher({ lifecycle, broadcast, log: { warn } }),
+      );
+      return { prepared, waiting, wait, warn, broadcast };
+    };
+
+    it("waits when a readiness check outside the startup context wakes it", async () => {
+      const { runId } = beginRun();
+      const startupScanDone = nextPollSchedule();
+      const { prepared, waiting, wait } = startDuringStartup();
+      await startupScanDone;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      ledger.run = finishedRun({ runId });
+      const sent = createDeferredCore();
+      ledger.notice.mockImplementationOnce(async () => sent.resolve());
+      wakeUpdateRunWatcher(ledger.run.runId);
+      await Promise.race([waiting.promise, sent.promise]);
+      expect(wait).toHaveBeenCalledExactlyOnceWith("alpha", { signal: expect.any(AbortSignal) });
+      expect(ledger.notice).not.toHaveBeenCalled();
+      prepared.resolve();
+      await sent.promise;
+      expect(ledger.notice).toHaveBeenCalledExactlyOnceWith(ledger.run);
+    });
+
+    it.each([
+      { laterChat: "agent:alpha:main", sent: ["later:activating", "later:finished"] },
+      {
+        laterChat: "agent:main:main",
+        sent: ["later:activating", "waiting:finished", "later:finished"],
+      },
+    ])(
+      "lets a later update in $laterChat go first and sends $sent",
+      async ({ laterChat, sent }) => {
+        const { prepared, waiting } = startDuringStartup();
+        const waitingRun = finishedRun();
+        ledger.run = waitingRun;
+        wakeUpdateRunWatcher(waitingRun.runId);
+        await waiting.promise;
+        const events: string[] = [];
+        const activatingSent = createDeferredCore();
+        const finishedSent = createDeferredCore();
+        ledger.notice.mockImplementation(async (run) => {
+          const later = run.runId !== waitingRun.runId;
+          events.push(`${later ? "later" : "waiting"}:${run.phase}`);
+          if (later) {
+            (run.phase === "activating" ? activatingSent : finishedSent).resolve();
+          }
+        });
+        const later = beginRun();
+        later.phase = "activating";
+        later.origin = { sessionKey: laterChat };
+        wakeUpdateRunWatcher(later.runId);
+        await activatingSent.promise;
+        prepared.resolve();
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        ledger.run = finishedRun({
+          runId: later.runId,
+          origin: later.origin,
+          updatedAtMs: later.updatedAtMs + 1,
+        });
+        wakeUpdateRunWatcher(later.runId);
+        await finishedSent.promise;
+        expect(events).toEqual(sent);
+      },
+    );
+
+    it("keeps a finished notice that is already sending ahead of a later activating notice", async () => {
+      const { prepared } = startDuringStartup();
+      prepared.resolve();
+      const started = createDeferredCore();
+      const accepted = createDeferredCore();
+      const events: string[] = [];
+      ledger.notice.mockImplementationOnce(async () => {
+        events.push("finished-started");
+        started.resolve();
+        await accepted.promise;
+        events.push("finished-sent");
+      });
+      const activatingSent = createDeferredCore();
+      ledger.notice.mockImplementationOnce(async () => {
+        events.push("activating-sent");
+        activatingSent.resolve();
+      });
+      ledger.run = finishedRun();
+      wakeUpdateRunWatcher(ledger.run.runId);
+      await started.promise;
+      const later = beginRun();
+      later.phase = "activating";
+      later.origin = { sessionKey: "agent:alpha:main" };
+      const laterScanDone = nextPollSchedule();
+      wakeUpdateRunWatcher(later.runId);
+      await laterScanDone;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(events).toEqual(["finished-started"]);
+      accepted.resolve();
+      await activatingSent.promise;
+      expect(events).toEqual(["finished-started", "finished-sent", "activating-sent"]);
+    });
+
+    it("sends once when the same finished run is read again while waiting", async () => {
+      const { prepared, waiting, wait } = startDuringStartup();
+      const first = finishedRun();
+      ledger.run = first;
+      wakeUpdateRunWatcher(first.runId);
+      await waiting.promise;
+      const reread = { ...first };
+      ledger.run = reread;
+      wakeUpdateRunWatcher(first.runId);
+      await vi.waitFor(() => expect(wait).toHaveBeenCalledTimes(2));
+      const laterSent = createDeferredCore();
+      ledger.notice.mockImplementation(async (run) => {
+        if (run.runId !== first.runId) {
+          laterSent.resolve();
+        }
+      });
+      prepared.resolve();
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      const later = beginRun();
+      later.phase = "activating";
+      later.origin = { sessionKey: "agent:main:main" };
+      wakeUpdateRunWatcher(later.runId);
+      await laterSent.promise;
+      const sent = ledger.notice.mock.calls.map(([run]) => run);
+      expect(sent.map((run) => run.runId)).toEqual([first.runId, later.runId]);
+      expect(sent[0]).toBe(reread);
+    });
+
+    it("stops waiting when the Gateway stops", async () => {
+      const { waiting, warn } = startDuringStartup();
+      ledger.run = finishedRun();
+      wakeUpdateRunWatcher(ledger.run.runId);
+      await waiting.promise;
+      await watcher!.stop();
+      expect(ledger.notice).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    });
+  });
+
   it("joins an entered notice during shutdown and retires queued notices", async () => {
     beginRun();
     const notice = createDeferredCore();
@@ -313,7 +493,12 @@ describe("Gateway update run watcher", () => {
       await clock.advanceBy(4_000);
       await unchangedPhase;
       expect(ledger.notice).toHaveBeenCalledOnce();
-      ledger.run = { ...ledger.run!, phase: "finished", status: "succeeded", updatedAtMs: 4 };
+      ledger.run = {
+        ...ledger.run!,
+        phase: "finished",
+        status: "succeeded",
+        updatedAtMs: 4,
+      };
       await clock.advanceBy(2_000);
       await finishedNotice.promise;
       expect(ledger.notice.mock.calls.map(([run]) => run.phase)).toEqual([
@@ -350,7 +535,12 @@ describe("Gateway update run watcher", () => {
       expect(scheduler.nextWakeAtMs).toBe(clock.clock.now() + 2_000);
 
       ledger.reads.mockImplementation(() => {});
-      ledger.run = { ...ledger.run!, phase: "finished", status: "succeeded", updatedAtMs: 2 };
+      ledger.run = {
+        ...ledger.run!,
+        phase: "finished",
+        status: "succeeded",
+        updatedAtMs: 2,
+      };
       const idle = nextLedgerRead("status");
       await clock.advanceBy(2_000);
       await delivered.promise;
@@ -567,7 +757,12 @@ describe("Gateway update run watcher", () => {
     await catchUp;
     await rearmed;
     const idle = nextLedgerRead("status");
-    ledger.run = { ...ledger.run!, phase: "finished", status: "failed", updatedAtMs: 2 };
+    ledger.run = {
+      ...ledger.run!,
+      phase: "finished",
+      status: "failed",
+      updatedAtMs: 2,
+    };
     await clock.advanceBy(2_000);
     await delivered.promise;
     await idle;

@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { context, propagation, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
+import { TracerProvider } from "@opentelemetry/sdk-trace";
 import {
   type DiagnosticEventPayload,
   emitTrustedDiagnosticEventWithPrivateData,
@@ -49,6 +50,53 @@ async function propagate(incoming: Record<string, string>, baggage?: string) {
   });
   return { extracted, outgoing };
 }
+
+test.each(["non-recording", "recording without processors"] as const)(
+  "a preloaded tracer (%s) cannot supply a sampled export parent",
+  async (mode) => {
+    process.env.OPENCLAW_OTEL_PRELOADED = "1";
+    if (mode === "recording without processors") {
+      const provider = new TracerProvider({ spanProcessors: [] });
+      onTestFinished(() => provider.shutdown());
+      expect(trace.setGlobalTracerProvider(provider)).toBe(true);
+    }
+    expect(context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())).toBe(
+      true,
+    );
+    const { service, ctx } = await startOtelService({
+      traces: true,
+      configure(serviceContext) {
+        vi.spyOn(serviceContext.internalDiagnostics!, "registerTracePropagationBridge");
+      },
+    });
+    try {
+      const register = vi.mocked(ctx.internalDiagnostics!.registerTracePropagationBridge!);
+      const bridge = register.mock.calls[0]![0];
+      const diagnostic = { traceId: TRACE_ID, spanId: "3333333333333333", traceFlags: "01" };
+      const upstream = trace.setSpanContext(ROOT_CONTEXT, PROPAGATED_SPAN_CONTEXT);
+      context.with(upstream, () => {
+        emitTrustedDiagnosticEventWithPrivateData(
+          {
+            type: "tool.execution.started",
+            toolSource: "mcp",
+            toolName: "probe",
+            trace: diagnostic,
+          },
+          {},
+        );
+      });
+      const mapped = bridge.resolveTraceContext(diagnostic);
+      expect(mapped).toMatchObject({ traceFlags: "01", exportEligible: false });
+      if (mode === "non-recording") {
+        expect(mapped?.spanId).toBe(SPAN_ID);
+      } else {
+        expect(mapped?.spanId).not.toBe(SPAN_ID);
+      }
+    } finally {
+      await service.stop?.(ctx);
+    }
+  },
+);
 
 test.each([false, true])(
   "disables exports while preserving external W3C ownership=%s",

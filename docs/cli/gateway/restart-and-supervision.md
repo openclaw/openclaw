@@ -54,7 +54,7 @@ variables of the process. After you change those, use a plain restart.
   `stop (SIGTERM)`. Another supervisor may be stopping it; look for a second service
   in `openclaw gateway status --deep`, which also shows the last shutdown reason.
 - **Exit code `78` after a downgrade.** The database is newer than this version
-  supports. Install a version at least as new as the one named in the error, or
+  supports. Install a version that supports the schema named in the error, or
   stop the service and restore your pre-upgrade backup.
 - **The state database cannot be read.** Stop all OpenClaw processes and restore
   the named file from a verified backup.

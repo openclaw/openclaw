@@ -8,7 +8,7 @@ import type {
   ChatComposerPlusMenuContentProps,
 } from "./chat-composer-plus-menu.types.ts";
 
-const ChatComposerCapabilityInitializer = lazy(
+export const ChatComposerCapabilityInitializer = lazy(
   () => import("../chat-composer-capability-host.tsx"),
   { export: "ChatComposerCapabilityInitializer" },
 );

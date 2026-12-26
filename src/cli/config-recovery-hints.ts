@@ -18,12 +18,14 @@ export function formatConfigSourceRepairHint(
   if (!recoveryFailed && snapshot.raw && findJsonRootSuffix(snapshot.raw)) {
     return `Try ${formatCliCommand("openclaw doctor --fix")} to remove the extra text before the config.`;
   }
-  return formatUnparseableConfigNextSteps(recoveryFailed);
+  return formatUnparseableConfigNextSteps(snapshot.path, recoveryFailed);
 }
 
-export function formatUnparseableConfigNextSteps(recoveryFailed: boolean): string {
-  const manual =
-    "Edit the config file or check for .last-good and .bak backups beside it. If a backup has the settings you want, save the broken file separately, then copy the backup over it.";
+export function formatUnparseableConfigNextSteps(
+  configPath: string,
+  recoveryFailed: boolean,
+): string {
+  const manual = `Edit the config file or check the backups ${configPath}.last-good and ${configPath}.bak. If one has the settings you want, save the broken file separately, then copy the backup over it.`;
   return recoveryFailed
     ? `${manual} Run \`${formatCliCommand("openclaw config validate")}\` to check the result. To start over, move the config file aside and run ${formatCliCommand("openclaw onboard")}.`
     : manual;

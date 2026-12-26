@@ -659,15 +659,7 @@ private struct ChatActivityProgressPage: View {
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
 
     var body: some View {
-        let card = self.viewModel.progressCard
-        let plan = card.map {
-            ChatActivityPlan(
-                steps: $0.steps ?? [],
-                note: $0.markdown,
-                runActive: self.viewModel.hasBlockingRunActivity,
-                sessionStatus: self.viewModel.currentSessionEntry()?.status,
-                refreshPending: self.viewModel.progressCardRefreshPending)
-        }
+        let plan = self.viewModel.progressCard.map(self.viewModel.progressPlan)
         List {
             if let plan {
                 if !plan.steps.isEmpty {
@@ -676,7 +668,7 @@ private struct ChatActivityProgressPage: View {
                             ChatActivityStepRow(
                                 step: step,
                                 isCurrent: index == plan.currentIndex && !plan.isComplete,
-                                isRunning: plan.runActive)
+                                isRunning: plan.runActive || plan.helperActive)
                         }
                     } header: {
                         self.ending(plan)
@@ -863,7 +855,7 @@ private struct ChatActivityStepRow: View {
                 .frame(width: 16, height: 16)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
         case .inProgress:
-            Image(systemName: "circle.circle").foregroundStyle(.primary)
+            Image(systemName: "pause.circle").foregroundStyle(.secondary)
         default:
             Image(systemName: "circle").foregroundStyle(.tertiary)
         }
@@ -872,6 +864,7 @@ private struct ChatActivityStepRow: View {
     private var stateName: String {
         switch self.step.status {
         case .completed: String(localized: "Completed")
+        case .inProgress where !self.isRunning: String(localized: "Paused")
         case .inProgress where self.isCurrent: String(localized: "Current step")
         case .inProgress: String(localized: "In progress")
         default: String(localized: "Pending")

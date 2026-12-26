@@ -1,6 +1,8 @@
 import path from "node:path";
 import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
+import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { settlesWithin } from "../shared/settle-within.js";
 import { runQueuedStoreWrite, type StoreWriterQueue } from "../shared/store-writer-queue.js";
 import { resolveUserPath } from "../utils.js";
 import { DuplicateAgentError } from "./agent-create-error.js";
@@ -25,11 +27,14 @@ import {
 import type { WorkspaceStateGuard } from "./workspace-state-store.worker-contract.js";
 import { loadWorkspaceTemplate } from "./workspace-template-load.js";
 
+const STALLED_DISCOVERY_MS = 1_000;
+
 const preparation = resolveGlobalSingleton(
   Symbol.for("openclaw.workspacePreparationQueues"),
   () => ({
     queues: new Map<string, StoreWriterQueue>(),
     admissionTail: Promise.resolve(),
+    directoryTails: new Map<string, Promise<void>>(),
   }),
 );
 
@@ -81,26 +86,35 @@ export async function runWorkspacePreparation<T>(
   dir: string,
   prepare: (filesystem: WorkspaceFilesystemEvidence) => Promise<T>,
 ): Promise<T> {
-  const admission = preparation.admissionTail.then(async () => {
-    const filesystem = await captureWorkspaceFilesystemEvidence(dir);
-    return {
-      completion: runQueuedStoreWrite({
-        queues: preparation.queues,
-        storePath: filesystem.canonical,
-        label: "Workspace preparation",
-        fn: async () => {
-          await validateWorkspaceFilesystemEvidence(filesystem);
-          const result = await prepare(filesystem);
-          await validateWorkspaceFilesystemEvidence(filesystem);
-          return result;
-        },
-      }),
-    };
+  const predecessors = preparation.admissionTail;
+  const admission = enqueueKeyedTask({
+    tails: preparation.directoryTails,
+    key: path.resolve(resolveUserPath(dir)),
+    task: async () => {
+      const filesystem = await captureWorkspaceFilesystemEvidence(dir);
+      await predecessors;
+      return {
+        completion: runQueuedStoreWrite({
+          queues: preparation.queues,
+          storePath: filesystem.canonical,
+          label: "Workspace preparation",
+          fn: async () => {
+            await validateWorkspaceFilesystemEvidence(filesystem);
+            const result = await prepare(filesystem);
+            await validateWorkspaceFilesystemEvidence(filesystem);
+            return result;
+          },
+        }),
+      };
+    },
   });
-  preparation.admissionTail = admission.then(
-    () => {},
-    () => {},
-  );
+  preparation.admissionTail = Promise.all([
+    predecessors,
+    settlesWithin(
+      admission.catch(() => {}),
+      STALLED_DISCOVERY_MS,
+    ),
+  ]).then(() => {});
   return (await admission).completion;
 }
 

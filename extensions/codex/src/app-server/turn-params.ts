@@ -159,6 +159,8 @@ export async function buildTurnStartParams(
       value: JSON.stringify({ sender: currentSender }),
     };
   }
+  const audio = await params.hostCapabilities.prepareInputAudio?.();
+  const prompt = options.promptText ?? params.prompt;
   const cyberAccessProgram = resolveCodexCyberAccessProgram(params);
   return {
     threadId: options.threadId,
@@ -166,12 +168,16 @@ export async function buildTurnStartParams(
     ...(params.trigger ? { turnTrigger: params.trigger } : {}),
     input: [
       ...buildCodexUserInput(
-        options.promptText ?? params.prompt,
+        audio?.length && !prompt ? undefined : prompt,
         params.images,
         options.contextImageGroups,
         options.historyProvenancePrefix ??
           (params.trigger === "user" ? buildCodexHistoryProvenancePrefix(params) : undefined),
       ),
+      ...(audio ?? []).map(({ mimeType, data }) => ({
+        type: "audio" as const,
+        url: `data:${mimeType};base64,${data}`,
+      })),
       ...(options.explicitSkillInputs ?? []),
     ],
     additionalContext,
