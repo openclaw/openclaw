@@ -37,7 +37,7 @@ import { resolveSessionCatalogRuntime } from "./chat-metadata-session-projection
 import { preparedRecordingCatalog } from "./models-list-context.js";
 
 type Recording = NonNullable<ModelsListResult["recording"]>;
-type RecordingDecision = { recording: Recording; target?: ChatMetadataReadParams["turnModel"] };
+type Decision = { recording: Recording; target?: ChatMetadataReadParams["turnModel"] };
 
 export function recordingDecision(input: {
   cfg: OpenClawConfig;
@@ -48,12 +48,10 @@ export function recordingDecision(input: {
   discovered?: ModelCatalogSnapshot;
   result: ModelsListResult;
   catalog: ModelsListResult;
-}): RecordingDecision {
+}): Decision {
   const { cfg, agentId, scope, draft, operatorModelPolicy, result, catalog } = input;
   const session = scope?.sessionEntry;
-  const unavailable: RecordingDecision = {
-    recording: { supported: false, revision: "unavailable" },
-  };
+  const unavailable: Decision = { recording: { supported: false, revision: "unavailable" } };
   if (scope?.turnModel?.unsupportedChat) {
     return unavailable;
   }

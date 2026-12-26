@@ -3,7 +3,9 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-ope
 import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { findModelInCatalog, findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
+import { captureOperatorModelPolicySnapshot } from "../../agents/operator-model-policy.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
+import { modelPolicyWildcardMatches } from "../../config/model-policy-ref.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
@@ -137,11 +139,18 @@ export async function prepareSessionModelsList({
         result,
         catalog,
       });
-      const grants = composer && presentation?.modelPolicy?.models;
+      const grants = composer && presentation?.modelPolicy;
+      const rules = captureOperatorModelPolicySnapshot(grants);
+      const waiting = projected.pendingProviders;
+      const wildcard = rules?.allowed.wildcards.some(
+        (key) =>
+          waiting?.some((id) => key.startsWith(id + "/")) &&
+          !rules.denied.wildcards.some((deny) => modelPolicyWildcardMatches(deny, key)),
+      );
       return {
         catalog: { ...catalog, recording },
         restricted: Boolean(policy),
-        pending: grants?.some(({ provider }) => projected.pendingProviders?.includes(provider)),
+        pending: wildcard || grants?.models.some((ref) => waiting?.includes(ref.provider)),
         target,
         turn: scope?.turnModel,
         bindings: preparedRecordingCatalog.get(result.models)?.projector.cliRuntimeBindings,
