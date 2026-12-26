@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { buildModelProviderCards } from "./data.ts";
-import { ProviderCatalog } from "./provider-catalog.tsx";
+import { LocalCatalog, ProviderCatalog } from "./provider-catalog.tsx";
 import { card, mount, props, text } from "./view.test-support.tsx";
 
 function actions(container: HTMLElement, providerId: string) {
@@ -108,6 +108,58 @@ it.each([
     expect(document.activeElement).toBe(target);
   },
 );
+
+it("keeps managed setup available when only the external llama.cpp server is connected", () => {
+  const [query, setQuery] = createSignal("");
+  const onManage = vi.fn();
+  const onConnect = vi.fn();
+  const managed = {
+    id: "llama-cpp",
+    brandId: "llama-cpp",
+    label: "Managed local server",
+    description: "",
+    prepared: false,
+    detected: false,
+    actionLabel: "Set up model",
+    onConnect,
+  };
+  const { container } = mountSolid(() =>
+    createComponent(LocalCatalog, {
+      providers: [
+        managed,
+        {
+          ...managed,
+          id: "llama-cpp-existing-server",
+          label: "Existing llama-server",
+          prepared: true,
+          detected: true,
+          onConnect: vi.fn(),
+        },
+      ],
+      get query() {
+        return query();
+      },
+      connected: new Set(["llama-cpp"]),
+      scanning: false,
+      disabled: false,
+      scanDisabled: false,
+      scan: vi.fn(),
+      onManage,
+      failed: false,
+    }),
+  );
+  const action = (id: string) =>
+    container.querySelector<HTMLButtonElement>(`[data-models-catalog-provider="${id}"] button`)!;
+  expect(text(action("llama-cpp-existing-server"))).toBe("Manage");
+  action("llama-cpp-existing-server").click();
+  expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
+  setQuery("managed");
+  flush();
+  expect(text(action("llama-cpp"))).toBe("Set up model");
+  action("llama-cpp").click();
+  expect(onConnect).toHaveBeenCalledOnce();
+  expect(onManage).toHaveBeenCalledOnce();
+});
 
 it("opens Manage, not Connect, for a connected provider in the Settings catalog", async () => {
   await i18n.setLocale("en");

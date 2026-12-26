@@ -201,7 +201,7 @@ export async function openApiKeyProvider(page: ModelProvidersPageTestElement, pr
   await page.updateComplete;
 }
 
-export function createHarness(initialScopeId: string) {
+export function createHarness(initialScopeId: string, extraMethods: string[] = []) {
   let pendingAuthStatus: Promise<void> | null = null;
   let releaseAuthStatus: (() => void) | null = null;
   const deferNextAuthStatus = () => {
@@ -273,6 +273,7 @@ export function createHarness(initialScopeId: string) {
           "wizard.next",
           "wizard.cancel",
           "wizard.status",
+          ...extraMethods,
         ],
       },
     },

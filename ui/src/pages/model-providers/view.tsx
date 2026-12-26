@@ -305,7 +305,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         </div>
       </Show>
       {props.renderCatalog ? undefined : props.installedAgents}
-      {props.modelPull}
+      {props.renderCatalog && placement() === "new" ? undefined : props.modelPull}
       <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
     </>
   );
@@ -331,6 +331,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           }
         >
           {props.renderCatalog ? props.installedAgents : undefined}
+          {props.renderCatalog && placement() === "new" ? props.modelPull : undefined}
           <For
             each={placement() === "new" ? [catalog, providerDetails] : [providerDetails, catalog]}
           >

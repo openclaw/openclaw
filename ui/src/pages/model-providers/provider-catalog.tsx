@@ -26,6 +26,7 @@ export type LocalCatalogProvider = {
   label: string;
   description: string;
   detected: boolean;
+  prepared: boolean;
   actionLabel: string;
   onConnect: () => void;
 };
@@ -406,8 +407,23 @@ export function LocalCatalog(props: {
       ),
     ),
   );
-  const localConnected = (provider: LocalCatalogProvider) =>
-    props.connected.has(normalizeProviderId(provider.brandId));
+  const connectedChoices = createMemo(() => {
+    const choices = new Set<string>();
+    for (const [brand, options] of Map.groupBy(props.providers, (option) =>
+      normalizeProviderId(option.brandId),
+    )) {
+      if (!props.connected.has(brand)) {
+        continue;
+      }
+      const matches = options.length === 1 ? options : options.filter((option) => option.prepared);
+      const [match] = matches;
+      if (match && matches.length === 1) {
+        choices.add(match.id);
+      }
+    }
+    return choices;
+  });
+  const localConnected = (provider: LocalCatalogProvider) => connectedChoices().has(provider.id);
   return (
     <CatalogGroup
       visible={!props.query || local().length > 0}

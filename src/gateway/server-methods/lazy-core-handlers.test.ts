@@ -28,6 +28,7 @@ vi.mock("../session-create-service.js", () => {
   return {};
 });
 
+// mock-isolation: Fail if setup discovery loads the system-agent chat runtime.
 vi.mock("./system-agent.js", () => {
   throw new Error("System-agent chat is unavailable");
 });

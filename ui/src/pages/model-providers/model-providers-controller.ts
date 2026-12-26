@@ -713,7 +713,9 @@ export function createModelProviders(
       installedAgentsAvailable: installedAgents.available(),
       loginMessage: state.messages.connection ?? login.loginMessage,
       discovery: {
+        agentId: state.selectedAgentId,
         agentLabel,
+        canAdmin: hasOperatorAdminAccess(gatewaySnapshot.hello?.auth ?? null),
         supported: isGatewayMethodAdvertised(gatewaySnapshot, "openclaw.setup.detect") === true,
         credentialChoices:
           data.authStatus?.providerCapabilities?.flatMap(

@@ -21,6 +21,7 @@ const modulePath = "ui/src/pages/model-setup/model-setup-page.tsx";
 const targets = {
   connect: '[data-models-catalog-provider="anthropic"] button[aria-label="Connect: Anthropic"]',
   remove: '[data-provider-id="lmstudio"] button[aria-label="Remove provider: LM Studio"]',
+  pull: '.model-providers__inline-form input[aria-label="Model"]',
 };
 type Action = keyof typeof targets;
 const modelKey = "cold-layout-fixture";
@@ -37,7 +38,7 @@ const listing = JSON.stringify({
   ],
 });
 let modelListGets = 0;
-const fixture = createModelGatewayFixture({
+const saved = createModelGatewayFixture({
   name: "Models cold layout real Gateway",
   instanceName: "models-cold-layout",
   createUpstream: () =>
@@ -56,15 +57,26 @@ const fixture = createModelGatewayFixture({
     models: { providers: { lmstudio: { baseUrl: `${base}/v1`, api: "openai-completions" } } },
   }),
 });
-const { suite } = fixture;
-const capture = createProviderProofCapture(() => suite.artifactDir);
+const fresh = createModelGatewayFixture({
+  name: "Models cold layout before connecting a provider",
+  instanceName: "models-fresh-layout",
+  createUpstream: () => createServer((_req, res) => res.writeHead(404).end()),
+  config: () => ({
+    gateway: { controlUi: { enabled: true, root } },
+    agents: { entries: { main: {} } },
+    plugins: {
+      allow: ["anthropic", "lmstudio", "ollama", "llama-cpp"],
+      entries: { ollama: { enabled: true } },
+    },
+  }),
+});
 const options = "openclaw.setup.options";
 const detect = "openclaw.setup.detect";
 const mutation =
   /^(openclaw\.setup\.|wizard\.(start|next|cancel)|config\.(set|patch|apply)|models\.auth(Set|Login|Logout|OrderSet|ProfileRename))/u;
 
 // Gate real replies without changing their bytes; retain only method names in the wire proof.
-async function gateInventory(page: Page) {
+async function gateInventory(page: Page, fixture: typeof saved) {
   const gates = new Map([options, detect].map((m) => [m, Promise.withResolvers<void>()]));
   const replyIds = new Map<string, string>();
   const replies: string[] = [],
@@ -99,7 +111,7 @@ async function gateInventory(page: Page) {
         const found = data?.candidates?.some(
           (c) => c.kind === "provider-auto:lmstudio" && c.modelRef === modelRef,
         );
-        if (!f.ok || found !== (method === detect)) {
+        if (!f.ok || (fixture === saved && found !== (method === detect))) {
           unexpected.push(method);
         }
         await gates.get(method)!.promise;
@@ -132,7 +144,7 @@ function trackTarget(page: Page, target: string) {
     if (!PerformanceObserver.supportedEntryTypes.includes("layout-shift")) {
       throw new Error("Chromium layout-shift required");
     }
-    const button = () => document.querySelector<HTMLButtonElement>(selector);
+    const button = () => document.querySelector<HTMLButtonElement | HTMLInputElement>(selector);
     const r = button()!.getBoundingClientRect();
     const point = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
     const read = () => {
@@ -178,9 +190,12 @@ async function measure(
   label: string,
   action: Action,
 ) {
+  const fixture = action === "pull" ? fresh : saved;
+  const { suite } = fixture;
+  const capture = createProviderProofCapture(() => suite.artifactDir);
   const before = await readFile(fixture.instance.configPath);
   const chunk = await ui.holdModuleResponse(page, controlUiE2eBuiltModuleRequest(modulePath, root));
-  const { release, received, ...wire } = await gateInventory(page);
+  const { release, received, ...wire } = await gateInventory(page, fixture);
   const { replies, unexpected, scanGets } = wire;
   const catalog = page.locator("[data-models-catalog]");
   const control = page.locator(targets[action]);
@@ -206,7 +221,7 @@ async function measure(
       .toEqual(methods);
   const frame = async (phase: string) => {
     const name = `${label}-${phase}.png`;
-    await capture(name, action === "remove" ? control : catalog);
+    await capture(name, action === "connect" ? catalog : control);
     frames.push(name);
   };
   try {
@@ -226,7 +241,9 @@ async function measure(
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     await control.scrollIntoViewIfNeeded();
     await control.focus(); // No further scroll or focus actions until the original coordinate click.
-    await frame(action === "remove" ? "saved-visible" : "remote-visible");
+    await frame(
+      action === "pull" ? "pull-visible" : action === "remove" ? "saved-visible" : "remote-visible",
+    );
     await expect.poll(() => chunk.requests()).toBeGreaterThan(0);
     expect(await page.locator("[data-models-login-discover]").isDisabled()).toBe(true);
     proof.chunk = new URL(await chunk.request).pathname;
@@ -246,7 +263,11 @@ async function measure(
       chunk.release();
       await expect.poll(() => new Set(replies).size, { timeout: 45_000 }).toBe(2);
       expect(scanGets).toHaveLength(1);
-      expect(scanGets[0]).toBeGreaterThan(0);
+      if (action === "pull") {
+        expect(await page.locator(".provider-row__remove").count()).toBe(0);
+      } else {
+        expect(scanGets[0]).toBeGreaterThan(0);
+      }
       expect(unexpected).toEqual([]);
       await expectReceived();
       expect(await rows.count()).toBe(0);
@@ -285,6 +306,15 @@ async function measure(
     expect((await readFile(fixture.instance.configPath)).equals(before)).toBe(true);
     await page.mouse.click(point.x, point.y);
     click.sent = true;
+    if (action === "pull") {
+      await page.keyboard.type("fixture-model");
+      expect(await control.inputValue()).toBe("fixture-model");
+      expect(await control.evaluate((input) => input === document.activeElement)).toBe(true);
+      click.destination = "Pull a model input";
+      expect(unexpected).toEqual([]);
+      expect((await readFile(fixture.instance.configPath)).equals(before)).toBe(true);
+      return;
+    }
     if (action === "remove") {
       const dialog = page.getByRole("dialog", { name: "Remove LM Studio?", exact: true });
       await dialog.getByRole("button", { name: "Remove provider", exact: true }).waitFor();
@@ -327,26 +357,33 @@ async function measure(
   }
 }
 
-suite.define(() => {
-  const media = { colorScheme: "light", reducedMotion: "reduce", deviceScaleFactor: 1 } as const;
-  const defaults = { ...ui.createControlUiE2eContextOptions(), ...media };
-  for (const entry of ["direct", "profile-nav"]) {
-    for (const width of [400, 820, 1280]) {
-      const height = width === 400 ? 844 : width === 820 ? 1180 : 900;
-      const orders = ["options-first", "detect-first", ...(width === 820 ? ["held-click"] : [])];
-      for (const order of orders) {
-        const label = `${entry}-${width}x${height}-${order}`;
-        const context = { ...defaults, viewport: { width, height } };
-        for (const action of ["connect", "remove"] as const) {
-          if (order === "held-click" && action === "remove") {
-            continue;
+function defineLayoutCases({ suite }: typeof saved, actions: Action[]) {
+  suite.define(() => {
+    const media = { colorScheme: "light", reducedMotion: "reduce", deviceScaleFactor: 1 } as const;
+    const defaults = { ...ui.createControlUiE2eContextOptions(), ...media };
+    for (const entry of ["direct", "profile-nav"]) {
+      for (const width of [400, 820, 1280]) {
+        const height = width === 400 ? 844 : width === 820 ? 1180 : 900;
+        const orders = ["options-first", "detect-first", ...(width === 820 ? ["held-click"] : [])];
+        for (const order of orders) {
+          const label = `${entry}-${width}x${height}-${order}`;
+          const context = { ...defaults, viewport: { width, height } };
+          for (const action of actions) {
+            if (order === "held-click" && action !== "connect") {
+              continue;
+            }
+            const name = action === "connect" ? label : `${label}-${action}`;
+            const run = () =>
+              suite.withPage(context, ({ page }) =>
+                measure(page, entry, width, order, name, action),
+              );
+            it(name, run, 120_000);
           }
-          const name = action === "connect" ? label : `${label}-remove`;
-          const run = () =>
-            suite.withPage(context, ({ page }) => measure(page, entry, width, order, name, action));
-          it(name, run, 120_000);
         }
       }
     }
-  }
-});
+  });
+}
+
+defineLayoutCases(saved, ["connect", "remove"]);
+defineLayoutCases(fresh, ["pull"]);

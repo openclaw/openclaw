@@ -1294,8 +1294,46 @@ describe("ModelProvidersPage agent scope", () => {
   });
 });
 
+it("closes Advanced setup on agent change until the new agent explicitly opens it", async () => {
+  const { context, request, settingsAgentSelection, notifySelection } = createHarness("main", [
+    "openclaw.setup.detect",
+  ]);
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (method) =>
+    method === "openclaw.setup.detect"
+      ? {
+          candidates: [],
+          manualProviders: [],
+          prepareOptions: [],
+          workspace: "fixture",
+          setupComplete: false,
+        }
+      : original(method),
+  );
+  const page = appendPage(context);
+  const open = async () => {
+    const button = await waitForSolid(() => {
+      const target = page.querySelector<HTMLButtonElement>("[data-models-login-discover]");
+      expect(target?.disabled).toBe(false);
+      return target!;
+    });
+    button.click();
+    await waitForSolid(() => expect(page.querySelector(".model-setup-discovery")).not.toBeNull());
+  };
+  await open();
+  settingsAgentSelection.state.selectedId = "writer";
+  settingsAgentSelection.state.scopeId = "writer";
+  notifySelection();
+  await waitForSolid(() => {
+    expect(page.view.props.credentialAgentLabel).toBe("Writer");
+    expect(page.querySelector(".model-setup-discovery")).toBeNull();
+  });
+  await open();
+  expect(page.querySelector(".model-setup-discovery")?.textContent).toContain("Writer");
+});
+
 it("finishes loading with a system-only roster and keeps global defaults editable without scoped requests", async () => {
-  const { context, request, runtimeConfig } = createHarness("main");
+  const { context, request, runtimeConfig } = createHarness("main", ["openclaw.setup.detect"]);
   context.agents.state.agentsList = {
     defaultId: "main",
     mainKey: "main",
@@ -1317,6 +1355,12 @@ it("finishes loading with a system-only roster and keeps global defaults editabl
     expect(selection.state.selectedId).toBeNull();
     expect(page.querySelector(".model-providers__loading")).toBeNull();
     expect(page.renderRoot.textContent).toContain("No agents");
+    expect(page.querySelector("openclaw-model-setup-page")).toBeNull();
+    expect(page.querySelector('.model-providers__local-section [aria-busy="true"]')).toBeNull();
+    expect(page.querySelector<HTMLButtonElement>("[data-models-login-discover]")?.disabled).toBe(
+      true,
+    );
+    expect(requestCount(request, "openclaw.setup.detect")).toBe(0);
 
     const groups = page.querySelectorAll(
       '.model-providers__defaults .settings-segmented[role="radiogroup"]',

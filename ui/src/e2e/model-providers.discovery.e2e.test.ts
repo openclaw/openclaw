@@ -72,7 +72,7 @@ suite.define(() => {
         "ui/src/pages/model-setup/model-setup-page.tsx",
       );
       await page.route(module, (route) => route.abort("failed"));
-      const gateway = await installMockGateway(page);
+      const gateway = await installMockGateway(page, { featureMethods: [rpc.detect] });
       await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
       const error = page.getByRole("alert").filter({ hasText: "Local model setup could not load" });
       await error.waitFor();
