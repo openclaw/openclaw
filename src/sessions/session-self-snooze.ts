@@ -32,8 +32,7 @@ export function cancelSelfSnoozeForUserInput(
 }
 
 type Target = Parameters<typeof chatRef>[0];
-type Operation = "snooze" | "reset";
-type Intent = Target & { operation: Operation; physicalStorePath?: string };
+type Intent = Target & { physicalStorePath?: string };
 
 const pending = resolveGlobalSet<Intent>(
   Symbol.for("openclaw.pendingSelfSnoozes"),
@@ -50,11 +49,8 @@ function matches(intent: Intent, target: Target) {
   );
 }
 
-export const captureSelfSnooze = (target: Target) => captureSelfOperation("snooze", target);
-export const captureSelfReset = (target: Target) => captureSelfOperation("reset", target);
-
-function captureSelfOperation(operation: Operation, target: Target) {
-  const intent: Intent = { ...chatRef(target), operation };
+export function captureSelfSnooze(target: Target) {
+  const intent: Intent = { ...chatRef(target) };
   pending.add(intent);
   return {
     bindStore(path: string) {
@@ -63,13 +59,13 @@ function captureSelfOperation(operation: Operation, target: Target) {
     },
     admit() {
       if (!pending.has(intent)) {
-        throw new Error(`Session ${operation} superseded before admission`);
+        throw new Error("Session snooze superseded before admission");
       }
       for (const earlier of pending) {
         if (earlier === intent) {
           break;
         }
-        if (earlier.operation === operation && matches(earlier, target)) {
+        if (matches(earlier, target)) {
           pending.delete(earlier);
         }
       }
@@ -77,20 +73,16 @@ function captureSelfOperation(operation: Operation, target: Target) {
     current: () => pending.has(intent),
     assertCurrent(this: void) {
       if (!pending.has(intent)) {
-        throw new Error(
-          operation === "reset"
-            ? "Session reset superseded by newer input"
-            : "Session snooze superseded by newer input or a visibility change",
-        );
+        throw new Error("Session snooze superseded by newer input or a visibility change");
       }
     },
     release: () => pending.delete(intent),
   };
 }
 
-export function cancelSelfSnooze(target: Target, options?: { visibilityOnly?: boolean }) {
+export function cancelSelfSnooze(target: Target) {
   for (const intent of pending) {
-    if (matches(intent, target) && !(options?.visibilityOnly && intent.operation === "reset")) {
+    if (matches(intent, target)) {
       pending.delete(intent);
     }
   }

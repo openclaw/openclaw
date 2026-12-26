@@ -22,14 +22,11 @@ export function cancelSupersededSnooze(
     !deferredSelfSnooze &&
     (patch.snoozedUntil !== undefined || patch.archived === true || patch.pinned === true)
   ) {
-    cancelSelfSnooze(
-      {
-        agentId: target.targetAgentId,
-        sessionKey: target.canonicalKey,
-        storePath: target.storePath,
-      },
-      { visibilityOnly: true },
-    );
+    cancelSelfSnooze({
+      agentId: target.targetAgentId,
+      sessionKey: target.canonicalKey,
+      storePath: target.storePath,
+    });
   }
 }
 

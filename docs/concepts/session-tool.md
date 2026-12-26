@@ -261,7 +261,7 @@ Who can use the `sessions` tool:
 Actions:
 
 - `patch`: change `label`, `icon`, `group`, pin or archive state, model, thinking level, or `snoozedUntil` of the current session or the one in `sessionKey`.
-- `reset`: reset a session. Resetting the current session takes effect after the reply, once the run ends.
+- `reset`: reset a session. Resetting the current session waits until the chat is idle. Add `message` to hand work to the fresh session.
 - `stop`: stop another session without archiving it. Needs `expectedSessionId`. Pass `runId` to stop one run. Queued messages are canceled too, unless `clearQueued: false`. `status: "settling"` means that the stop is still in progress; check the status before you retry.
 - `delete`: archive and then delete another session. The transcript is kept as a deleted archive. With `deleteTranscript: false`, the transcript is left as it is.
 - `owner_profiles`: list people who can own a session, at most 32 per page (`nextOffset`). `githubAccountIds` finds profiles by GitHub account.
@@ -280,7 +280,7 @@ Details for `patch`:
 An agent cannot delete or stop its own session this way.
 
 An agent can reset its own session, for example when you ask it to start fresh once it is
-done. The reply is delivered first. A new message from you before the reset cancels it, and so does a run that fails or is stopped. As with `/reset`, unfinished subagents are stopped.
+done. The reply is delivered first, and messages you send before the reset are answered first too. With `message`, the fresh session starts on that text and replies in the same chat, like `/reset <message>`. A run that fails or is stopped does not reset. As with `/reset`, unfinished subagents are stopped.
 
 To patch several sessions, pass 1–100 `targets` instead of `sessionKey`:
 

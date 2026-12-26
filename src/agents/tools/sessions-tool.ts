@@ -209,7 +209,7 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
     name: "sessions",
     description: sandboxRenameOnly
       ? "Rename a session created by the requesting operator with patch and label (empty string clears it). Default target: current session. Another session requires sessionKey and expectedSessionId from sessions_list. Archive and restore are unavailable in this authority context. No other session actions or settings."
-      : `cloud_profiles lists configured cloud profiles; pass profileId for their OS and machine choices. owner_profiles lists canonical human profile IDs; optional githubAccountIds resolves verified account mappings. Session settings, ownership, ${stopAllowed ? "stop, " : ""}reset, delete, and custom sidebar groups: patch label/icon/group/status, pin, archive/restore, snooze/wake, model/thinking override. patch with group files sessions into a group; targets applies the same patch to up to 100 visible sessions; group_list shows the catalog; group_set replaces the whole ordered catalog; group_rename/group_delete change one group everywhere. assign_owner hands responsibility to a human or agent, not access. Report unresolved ownership separately and continue independently authorized work. reset/delete visible sessions; resetting the current session takes effect after this reply unless newer user input arrives. Turns without owner authority are limited when the action runs.`,
+      : `cloud_profiles lists configured cloud profiles; pass profileId for their OS and machine choices. owner_profiles lists canonical human profile IDs; optional githubAccountIds resolves verified account mappings. Session settings, ownership, ${stopAllowed ? "stop, " : ""}reset, delete, and custom sidebar groups: patch label/icon/group/status, pin, archive/restore, snooze/wake, model/thinking override. patch with group files sessions into a group; targets applies the same patch to up to 100 visible sessions; group_list shows the catalog; group_set replaces the whole ordered catalog; group_rename/group_delete change one group everywhere. assign_owner hands responsibility to a human or agent, not access. Report unresolved ownership separately and continue independently authorized work. reset/delete visible sessions; resetting the current session waits until the chat is idle, and message hands work to the fresh session. Turns without owner authority are limited when the action runs.`,
     parameters: sandboxRenameOnly
       ? SessionRenameToolSchema
       : resolveSessionsToolSchema(stopAllowed),
@@ -300,12 +300,14 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         const { agentId, cfg, isRequesterSession, key, requesterSessionKey } =
           await resolvePatchTarget(opts, rawKey, gatewayRequest);
         const agentScope = parseAgentSessionKey(key) ? {} : { agentId };
+        const message = action === "reset" ? readToolStringParam(params, "message") : undefined;
         if (isRequesterSession && action === "reset") {
           return scheduleSelfReset({
             cfg,
             key,
             agentId,
             agentScope,
+            message,
             runId: opts.runId,
             inProcessGatewayAvailable: isInProcessGatewayAvailable(),
             callGateway: gatewayRequest,
@@ -313,6 +315,11 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         }
         if (isRequesterSession) {
           throw new ToolInputError("Cannot delete the session running this tool");
+        }
+        if (message) {
+          throw new ToolInputError(
+            "message only applies when resetting the current session. Use sessions_send after resetting another session.",
+          );
         }
         let mutationParams: Record<string, unknown> = { key, ...agentScope, reason: "reset" };
         if (action === "delete") {

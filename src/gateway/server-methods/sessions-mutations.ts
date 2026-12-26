@@ -16,7 +16,6 @@ import {
 import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
 import { updateSessionProfileInvolvementAsync } from "../../config/sessions/session-accessor.js";
 import { assignSessionOwnerInWorker } from "../../config/sessions/session-metadata-write.async.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { patchPluginSessionExtension } from "../../plugins/host-hook-state.js";
 import { isPluginJsonValue } from "../../plugins/host-hooks.js";
 import {
@@ -688,7 +687,6 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
     client,
     sessionMutationAuthorization,
     hasCurrentClientAuthority,
-    sessionMutationCommitGuard,
     signal,
   }) => {
     if (!assertValidParams(params, validateSessionsResetParams, "sessions.reset", respond)) {
@@ -729,10 +727,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         authorizedPluginId: normalizeOptionalString(client?.internal?.pluginRuntimeOwnerId),
         armSessionDiffBaselineCapture: true,
         workerPlacementContext: context,
-        assertAuthorizedInstance: composeSessionSourceAssertion([
-          sessionMutationAuthorization?.assertCurrent,
-          sessionMutationCommitGuard,
-        ]),
+        assertAuthorizedInstance: sessionMutationAuthorization?.assertCurrent,
         expectedSessionId: params.expectedSessionId,
       });
       if (!result.ok) {

@@ -75,6 +75,12 @@ const SessionsToolSchema = Type.Object(
           "stop: also clear queued follow-ups for session-wide stop. Default true; unavailable with runId.",
       }),
     ),
+    message: Type.Optional(
+      Type.String({
+        description:
+          "reset of the current session: first message for the fresh session, like `/reset <message>`. It keeps no earlier context, so include everything needed. Omit to reset and wait.",
+      }),
+    ),
     deleteTranscript: Type.Optional(
       Type.Boolean({ description: "Archive the deleted session transcript. Default: true." }),
     ),

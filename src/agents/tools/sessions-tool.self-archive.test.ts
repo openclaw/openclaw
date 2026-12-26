@@ -19,6 +19,7 @@ import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { createSessionsTool } from "./sessions-tool.js";
@@ -292,6 +293,7 @@ describe("sessions tool self-reset", () => {
       operation: ReturnType<typeof createReplyOperation>,
       tool: ReturnType<typeof createSessionsTool>,
     ) => Promise<void> | void = () => {},
+    message?: string,
   ) {
     const { sessionKey, sessionId } = session;
     using continuation = vi.spyOn(inProcessGateway, "runWithGatewayToolContinuationContext");
@@ -299,7 +301,7 @@ describe("sessions tool self-reset", () => {
     const tool = session.createTool(gateway);
     try {
       await withSessionControllerOwner(operation, async () => {
-        const result = await tool.execute("reset", { action: "reset", sessionKey });
+        const result = await tool.execute("reset", { action: "reset", sessionKey, message });
         expect(result.details).toMatchObject({ status: "scheduled", sessionKey });
         await duringTurn(operation, tool);
       });
@@ -321,8 +323,8 @@ describe("sessions tool self-reset", () => {
   it.each([
     ["quiet", 1],
     ["repeated", 1],
-    ["archived later in the turn", 1],
-    ["newer user input", 0],
+    ["newer user input", 1],
+    ["already reset", 0],
     ["aborted", 0],
     ["failed", 0],
   ] as const)("resets once the turn settles: %s", async (scenario, resets) => {
@@ -332,7 +334,6 @@ describe("sessions tool self-reset", () => {
     await scheduleReset(
       session,
       async (request) => {
-        request.sessionMutationCommitGuard?.();
         requests.push({ method: request.method, params: request.params });
         return {} as never;
       },
@@ -340,13 +341,10 @@ describe("sessions tool self-reset", () => {
         expect(requests).toEqual([]);
         if (scenario === "repeated") {
           await tool.execute("again", { action: "reset", sessionKey });
-        } else if (scenario === "archived later in the turn") {
-          cancelSelfSnooze(
-            { agentId: "main", sessionKey, storePath: session.storePath },
-            { visibilityOnly: true },
-          );
         } else if (scenario === "newer user input") {
           await sendUserInput(session);
+        } else if (scenario === "already reset") {
+          await session.update({ sessionId, lifecycleRevision: "newer", updatedAt: Date.now() });
         } else if (scenario === "aborted") {
           operation.abortByUser();
         } else if (scenario === "failed") {
@@ -360,6 +358,87 @@ describe("sessions tool self-reset", () => {
         params: { key: sessionKey, reason: "reset", expectedSessionId: sessionId },
       })),
     );
+  });
+
+  it.each([
+    [
+      "the requesting chat",
+      {
+        turnSourceChannel: "telegram",
+        turnSourceTo: "-100",
+        turnSourceAccountId: "ops",
+        turnSourceThreadId: 7,
+      },
+      {
+        deliver: true,
+        channel: "telegram",
+        to: "-100",
+        accountId: "ops",
+        threadId: "7",
+        bestEffortDeliver: true,
+      },
+    ],
+    ["the session only", { turnSourceChannel: "webchat" }, { deliver: false, channel: "webchat" }],
+  ] as const)("hands the message to the fresh session, answering in %s", async (_, turn, route) => {
+    const session = await createArchiveSession("reset-message");
+    const { sessionKey } = session;
+    const requesterOrigin = { messageProvider: "telegram", senderId: "42" };
+    const caller = { agentId: "main", sessionKey, requesterOrigin };
+    const continuation = inProcessGateway.runWithGatewayToolContinuationContext;
+    vi.spyOn(inProcessGateway, "runWithGatewayToolContinuationContext").mockImplementation(
+      <T>(run: () => Promise<T>, options?: { retainRequester?: true }) =>
+        continuation(() =>
+          options?.retainRequester ? withGatewayToolCallerIdentity(caller, run) : run(),
+        ),
+    );
+    const requests: Parameters<AgentToolGatewayRequestCaller>[0][] = [];
+    await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey, requesterOrigin, ...turn },
+      () =>
+        scheduleReset(
+          session,
+          async (request) => {
+            requests.push(request);
+            return {} as never;
+          },
+          async (_operation, tool) => {
+            await tool.execute("again", { action: "reset", sessionKey, message: "Ship the docs" });
+          },
+          "Superseded",
+        ),
+    );
+    expect(requests.map((request) => request.method)).toEqual(["sessions.reset", "agent"]);
+    expect(requests[1]!.agentToolCaller).toMatchObject({ sessionKey, requesterOrigin });
+    expect(requests[1]!.params).toEqual({
+      sessionKey,
+      message: "You reset this session and left this for the fresh one:\n\nShip the docs",
+      inputProvenance: {
+        kind: "inter_session",
+        sourceSessionKey: sessionKey,
+        sourceTool: "sessions_reset",
+      },
+      ...route,
+      idempotencyKey: expect.any(String),
+    });
+  });
+
+  it("rejects a message for another session", async () => {
+    const session = await createArchiveSession("reset-other");
+    const otherKey = "agent:main:reset-other-target";
+    await session.update({ sessionId: "other", updatedAt: 1 }, otherKey);
+    const gateway = vi.fn(async () => ({}) as never);
+    const tool = createSessionsTool({
+      agentSessionKey: session.sessionKey,
+      config: {
+        session: { store: session.storePath },
+        tools: { sessions: { visibility: "agent" } },
+      },
+      callGateway: gateway,
+    });
+    await expect(
+      tool.execute("reset", { action: "reset", sessionKey: otherKey, message: "Go" }),
+    ).rejects.toThrow(/current session/);
+    expect(gateway).not.toHaveBeenCalledWith(expect.objectContaining({ method: "sessions.reset" }));
   });
 
   it("waits for a competing turn", async () => {
@@ -378,33 +457,43 @@ describe("sessions tool self-reset", () => {
   });
 
   it.each([
-    ["write failed", true],
-    ["reset committed before the acknowledgement was lost", false],
-    ["newer user input during the write", false],
-  ] as const)("reports only a reset that did not happen: %s", async (scenario, reported) => {
+    ["reset failed", ["sessions.reset"], "reset"],
+    ["reset committed before the acknowledgement was lost", ["sessions.reset", "agent"], null],
+    ["message failed", ["sessions.reset", "agent"], "reset-message"],
+  ] as const)("reports what did not happen: %s", async (scenario, methods, reported) => {
     const session = await createArchiveSession("reset-outcome");
-    await scheduleReset(session, async () => {
-      if (scenario === "reset committed before the acknowledgement was lost") {
-        await session.update({
-          sessionId: session.sessionId,
-          lifecycleRevision: "after-reset",
-          updatedAt: Date.now(),
-        });
-      } else if (scenario === "newer user input during the write") {
-        await sendUserInput(session);
-      }
-      throw new Error("Transport failed: /private/session/path");
-    });
+    const called: string[] = [];
+    await scheduleReset(
+      session,
+      async (request) => {
+        called.push(request.method);
+        if (
+          scenario === "message failed" ? request.method !== "agent" : request.method === "agent"
+        ) {
+          return {} as never;
+        }
+        if (scenario === "reset committed before the acknowledgement was lost") {
+          await session.update({
+            sessionId: session.sessionId,
+            lifecycleRevision: "after-reset",
+            updatedAt: Date.now(),
+          });
+        }
+        throw new Error("Transport failed: /private/session/path");
+      },
+      undefined,
+      "Continue",
+    );
+    expect(called).toEqual(methods);
     const recorded = await session.events();
     const notices = recorded.filter((event) => asNullableRecord(event)?.type === "custom_message");
     expect(notices).toEqual(
       reported
         ? [
             expect.objectContaining({
-              customType: "session-reset-failed",
+              customType: `session-${reported}-failed`,
               display: true,
               excludeFromContext: true,
-              details: { operation: "reset", outcome: "unconfirmed" },
             }),
           ]
         : [],
