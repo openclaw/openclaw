@@ -69,6 +69,33 @@ describe("PlaceBrowserState", () => {
     expect(onListing).toHaveBeenLastCalledWith(packages);
   });
 
+  it.each([
+    ["/\\Server\\Share\\studio", "\\\\Server\\Share\\studio"],
+    ["\\/Server/Share/studio", "\\\\Server\\Share\\studio"],
+    ["\\studio", "C:\\studio"],
+    ["/studio", "C:\\studio"],
+  ])("completes a typed Windows parent %s from its canonical listing", async (typed, canonical) => {
+    listDirectory.mockResolvedValueOnce(directory("D:/studio", ["before"]));
+    await browser.navigate("D:/studio");
+    const entry = { name: "beacon", path: canonical + "\\beacon" };
+    listDirectory.mockResolvedValueOnce({
+      path: canonical,
+      home: "C:/Users/demo",
+      entries: [entry],
+    });
+    const draft = typed + "\\be";
+    browser.setDraft(draft);
+    await advance();
+    expect(listDirectory).toHaveBeenLastCalledWith(typed);
+    expect(browser.draft).toBe(draft);
+    expect(browser.view().entries).toEqual([entry]);
+    browser.setDraft(draft + "a");
+    expect(browser.loading).toBe(false);
+    expect(browser.completeHighlighted()).toBe(true);
+    expect(browser.draft).toBe(entry.path);
+    expect(listDirectory).toHaveBeenCalledTimes(2);
+  });
+
   it("drops an old response while a newer directory is still debouncing", async () => {
     const stale = await pendingSearch();
     listDirectory.mockResolvedValueOnce(packages);

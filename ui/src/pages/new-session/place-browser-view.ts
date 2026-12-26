@@ -48,21 +48,35 @@ function filterBrowserEntries(entries: readonly FsDirEntry[], prefix: string): F
   return [...spelled, ...exact, ...starts, ...contains];
 }
 
+export function matchesListedDirectory(input: string, listed: string, requested?: string): boolean {
+  if (listed.startsWith("\\\\") || listed.startsWith("//")) {
+    return sameAbsolutePath(input.replaceAll("\\", "/"), listed);
+  }
+  if (input === requested && /^[\\/](?![\\/])/u.test(input) && /^[a-z]:[\\/]/iu.test(listed)) {
+    return sameAbsolutePath(listed.slice(0, 2) + input, listed);
+  }
+  return sameAbsolutePath(input, listed);
+}
+
 export function resolvePlaceBrowserView(params: {
   listing: FsListDirResult | null;
+  requestedDirectory?: string;
   draft: string;
   loading: boolean;
 }): { entries: FsDirEntry[]; empty: "none" | "no-subfolders" | "no-matches" } {
   const { listing, draft, loading } = params;
   const split = splitBrowserDraft(draft);
-  if ((listing && sameAbsolutePath(draft, listing.path)) || !split) {
+  if (
+    (listing && matchesListedDirectory(draft, listing.path, params.requestedDirectory)) ||
+    !split
+  ) {
     const entries = listing?.entries ?? [];
     return {
       entries,
       empty: listing && entries.length === 0 && !loading ? "no-subfolders" : "none",
     };
   }
-  if (listing && sameAbsolutePath(split.directory, listing.path)) {
+  if (listing && matchesListedDirectory(split.directory, listing.path, params.requestedDirectory)) {
     const entries = filterBrowserEntries(listing.entries, split.prefix);
     return {
       entries,

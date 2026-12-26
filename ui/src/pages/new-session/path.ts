@@ -18,10 +18,12 @@ function comparableAbsolutePath(value: string): string | null {
   if (!isAbsolutePath(value)) {
     return null;
   }
-  const path = value.trim().replaceAll("\\", "/");
-  const windows = /^[A-Za-z]:\//u.test(path) || path.startsWith("//");
+  const drive = /^[A-Za-z]:[\\/]/u.test(value);
+  const unc = /^(?:\\\\|\/\/)[^\\/]/u.test(value);
+  const windows = drive || unc;
+  const path = windows ? value.trim().replaceAll("\\", "/") : value.trim();
   const parts: string[] = [];
-  const floor = /^[A-Za-z]:\//u.test(path) ? 1 : path.startsWith("//") ? 2 : 0;
+  const floor = drive ? 1 : unc ? 2 : 0;
   for (const part of path.split("/")) {
     if (!part || part === ".") {
       continue;
@@ -34,7 +36,7 @@ function comparableAbsolutePath(value: string): string | null {
     }
     parts.push(part);
   }
-  const prefix = path.startsWith("//") ? "//" : path.startsWith("/") ? "/" : "";
+  const prefix = unc ? "//" : path.startsWith("/") ? "/" : "";
   const normalized = `${prefix}${parts.join("/")}`.replace(/\/+$/u, "") || "/";
   return windows ? normalized.toLowerCase() : normalized;
 }

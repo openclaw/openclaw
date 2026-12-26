@@ -116,8 +116,8 @@ yourself are kept.
 ## New-session preferences and recents
 
 New session remembers each agent's latest folder, worktree, model, thinking, and
-fast-mode choices, in your profile if you have one. The picker also shows up to five
-recent places.
+fast-mode choices, in your profile if you have one. Without a query, **Recent** shows
+up to five places.
 
 In **Project → Browse**, Enter opens the typed path, Up/Down highlight a folder, Tab
 completes a name, and Escape returns to **Browse**.
@@ -413,11 +413,11 @@ drafts are never saved.
 
 <a id="register-an-existing-repository" />
 
-**Projects.** The picker lists agent workspaces and registered repositories. Without
-`operator.write`, you see public GitHub projects and projects that your role grants,
-and checkout paths and origin URLs are hidden.
-Projects from a [role grant](/gateway/operator-scopes#project-grants) always open in a
-new Worktree.
+**Projects.** Search agent workspaces, projects and recent folders by name,
+repository or path. Sort by name or recency. Absolute paths stay local.
+Without `operator.write`, you see only public GitHub and
+[role-granted](/gateway/operator-scopes#project-grants) projects, not checkout
+paths or origin URLs. Role-granted projects always use a new Worktree.
 
 <a id="projects-tab" />
 

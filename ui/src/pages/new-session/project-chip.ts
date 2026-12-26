@@ -2,10 +2,11 @@ import type {
   ProjectRecord,
   ProjectRecent,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
+import { projectSearch } from "../../lib/project-search.ts";
+import { isAbsolutePath, sameAbsolutePath } from "./path.ts";
 
 registerNewSessionSetupEnglish();
 
@@ -15,6 +16,10 @@ export function projectCloneInput(value: string): string | null {
     return null;
   }
   return /^(?:https:\/\/|ssh:\/\/git@|git@[^:]+:)/iu.test(trimmed) ? trimmed : null;
+}
+
+export function isRemoteProjectQuery(query: string) {
+  return query.length >= 2 && !isAbsolutePath(query) && !projectCloneInput(query);
 }
 
 export function remoteFolderPath(
@@ -31,6 +36,8 @@ export type DraftRemoteProject = Readonly<{
   projectId?: string;
 }>;
 
+type RecentPlace = Exclude<ProjectRecent, { kind: "project" }>;
+
 export function resolveProjectChip(params: {
   folder: string;
   workspace: string;
@@ -41,13 +48,13 @@ export function resolveProjectChip(params: {
   freshWorkspace?: boolean;
 }): Readonly<{
   label: string;
-  recents: readonly Exclude<ProjectRecent, { kind: "project" }>[];
-  showWorkspace: boolean;
+  recentItems: (compare?: (a: RecentPlace, b: RecentPlace) => number) => RecentPlace[];
+  search: ReturnType<typeof projectSearch>;
 }> {
   const folder = params.folder.trim();
   const selectedProject = params.selectedProject;
-  const normalizedQuery = foldSearchCase(params.projectQuery.trim()).normalize("NFC");
-  const recentLimit = params.workspace ? 4 : 5;
+  const query = params.projectQuery.trim();
+  const search = projectSearch(query);
   return {
     label: params.freshWorkspace
       ? t("newSession.newWorkspace")
@@ -58,11 +65,48 @@ export function resolveProjectChip(params: {
           : folder
             ? pathDisplayName(folder)
             : pathDisplayName(params.workspace) || t("newSession.folderPlaceholder"),
-    recents: normalizedQuery
-      ? []
-      : params.recents.filter((recent) => recent.kind !== "project").slice(0, recentLimit),
-    showWorkspace:
-      !normalizedQuery ||
-      foldSearchCase(pathDisplayName(params.workspace)).normalize("NFC").includes(normalizedQuery),
+    search,
+    recentItems(compare) {
+      const places: RecentPlace[] = [];
+      const workspace = params.workspace
+        ? {
+            kind: "folder" as const,
+            folder: params.workspace,
+            displayName: pathDisplayName(params.workspace),
+          }
+        : undefined;
+      let included = false;
+      for (const row of params.recents) {
+        if (row.kind === "project") {
+          continue;
+        }
+        if (workspace && row.kind === "folder" && sameAbsolutePath(row.folder, workspace.folder)) {
+          if (!included) {
+            places.push(workspace);
+            included = true;
+          }
+        } else {
+          places.push(row);
+        }
+      }
+      if (workspace && !included) {
+        places.unshift(workspace);
+      }
+      if (compare) {
+        places.sort(compare);
+      }
+      if (query) {
+        return places.filter(
+          (row) =>
+            search.matches(row.displayName, row.kind === "folder" ? row.folder : row.url) ||
+            (row === workspace && sameAbsolutePath(query, workspace.folder)),
+        );
+      }
+      const preview = places.slice(0, 5);
+      if (workspace && !preview.includes(workspace)) {
+        preview[4] = workspace;
+      }
+      return preview;
+    },
   };
 }

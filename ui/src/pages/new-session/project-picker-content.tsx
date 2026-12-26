@@ -14,7 +14,6 @@ import {
   useContext,
 } from "solid-js";
 import type { ProjectRecord } from "../../../../packages/gateway-protocol/src/index.js";
-import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { HeaderSearch } from "../../components/solid/header-search.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -23,18 +22,22 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
-import { pathDisplayName } from "../../lib/path-display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { findBrowsableDeviceFolderHost } from "./device-placement.ts";
 import type { BrowserProjectRegistration } from "./draft-place-browser.ts";
-import { isAbsolutePath, isKnownWorkspacePath, parentFolderDisplayName } from "./path.ts";
+import {
+  isAbsolutePath,
+  isKnownWorkspacePath,
+  parentFolderDisplayName,
+  sameAbsolutePath,
+} from "./path.ts";
 import { PickerNavigation, pickerOptionRef } from "./picker-navigation.ts";
 import { createPickerScrollRef, PickerSkeleton } from "./picker.tsx";
 import { PlaceBrowser } from "./place-browser.tsx";
 import { disambiguate } from "./place-labels.ts";
-import { projectCloneInput, remoteFolderPath } from "./project-chip.ts";
+import { isRemoteProjectQuery, projectCloneInput, remoteFolderPath } from "./project-chip.ts";
 import type { ProjectChipProps } from "./project-chip.tsx";
 import { ProjectFolderIcon } from "./project-folder-icon.tsx";
 import { ProjectIcon } from "./project-icon.tsx";
@@ -145,9 +148,11 @@ export function ProjectPickerContent(props: ProjectChipProps) {
   };
   const selectClone = (cloneUrl: string) =>
     props.params.place.selectRemoteProject({ identity: cloneUrl, cloneUrl });
+  const [sort, setSort] = createSignal<"recent" | "name" | "reverse">("recent");
+  const byName = (a: { displayName: string }, b: { displayName: string }) =>
+    a.displayName.localeCompare(b.displayName) * (sort() === "reverse" ? -1 : 1);
   const newWorkspaceIcon = <Icon name="folder" />;
   const deviceFolderIcon = <Icon name="folder" />;
-  const workspaceIcon = <Icon name="folder" />;
   const cloneIcon = <Icon name="book" />;
   const view = createMemo(() => {
     const folder = props.params.place.folder.trim();
@@ -155,7 +160,9 @@ export function ProjectPickerContent(props: ProjectChipProps) {
     const cloneInput = projectCloneInput(props.params.place.browser.projectQuery);
     const query = props.params.place.browser.projectQuery.trim();
     const browseNeedsAdmin = !props.params.place.browseAvailable() && !props.params.place.isAdmin();
-    const recentItems = props.state.recents;
+    const recentItems = cloneInput
+      ? []
+      : props.state.recentItems(sort() === "recent" ? undefined : byName);
     const recentSuffixes = disambiguate(recentItems, (recent) => recent.displayName, [
       (recent) => (recent.kind === "folder" ? parentFolderDisplayName(recent.folder) : undefined),
       (recent) => (recent.kind === "folder" ? recent.folder : undefined),
@@ -190,7 +197,7 @@ export function ProjectPickerContent(props: ProjectChipProps) {
         "operator.write",
       );
     return {
-      folder,
+      selectedFolder: sameAbsolutePath(folder, workspace) ? workspace : folder,
       workspace,
       cloneInput,
       query,
@@ -284,21 +291,34 @@ export function ProjectPickerContent(props: ProjectChipProps) {
   const acceptedProjects = createMemo(() =>
     !props.nativeTerminal && projectsReady() ? projects() : undefined,
   );
-  const localQuery = createMemo(() => foldSearchCase(view().query).normalize("NFC"));
-  const localProjects = createMemo(() => {
-    const accepted = acceptedProjects() ?? [];
-    const query = localQuery();
-    return query
-      ? accepted.filter((project) =>
-          [project.displayName, project.repositoryIdentity].some(
-            (value) =>
-              value !== undefined && foldSearchCase(value).normalize("NFC").includes(query),
-          ),
-        )
-      : accepted;
+  const projectRecents = createMemo(() => props.params.place.browser.projectRecents);
+  const sortedProjects = createMemo(() => {
+    const rows = acceptedProjects() ?? [];
+    if (sort() !== "recent") {
+      return rows.toSorted(byName);
+    }
+    const rank = new Map<string, number>();
+    for (const recent of projectRecents() ?? []) {
+      if (recent.kind === "project") {
+        rank.set(recent.projectId, rank.size);
+      }
+    }
+    return rank.size
+      ? rows.toSorted((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size))
+      : rows;
   });
+  const search = createMemo(() => props.state.search, {
+    equals: (previous, next) => previous.needle === next.needle,
+  });
+  const localProjects = createMemo(() =>
+    search().needle ? sortedProjects().filter(search().matchesProject) : sortedProjects(),
+  );
+  const checkoutDetail = (project: ProjectRecord) =>
+    search().matches(project.displayName, project.repositoryIdentity)
+      ? project.repositoryIdentity
+      : project.repoRoot;
   const checkoutSuffixes = createMemo(() =>
-    disambiguate(localProjects(), (p) => JSON.stringify([p.displayName, p.repositoryIdentity]), [
+    disambiguate(localProjects(), (p) => JSON.stringify([p.displayName, checkoutDetail(p)]), [
       (p) => p.repoRoot,
       (p) => p.id,
     ]),
@@ -403,6 +423,25 @@ export function ProjectPickerContent(props: ProjectChipProps) {
             label={t("newSession.projectSearchPlaceholder")}
             query={props.params.place.browser.projectQuery}
             autofocus="popover"
+            trailing={
+              <select
+                class="btn btn--xs btn--ghost"
+                aria-label={t("newSession.sortProjects")}
+                disabled={props.params.submitting || props.params.pendingPlacement}
+                value={sort()}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  if (value === "recent" || value === "name" || value === "reverse") {
+                    navigation?.clear();
+                    setSort(value);
+                  }
+                }}
+              >
+                <option value="recent">{t("newSession.sortRecent")}</option>
+                <option value="name">{t("newSession.sortName")}</option>
+                <option value="reverse">{t("newSession.sortNameReverse")}</option>
+              </select>
+            }
             disabled={props.params.submitting || props.params.pendingPlacement}
             inputProps={{ onCompositionEnd: recordCompositionEnd }}
             inputRef={(node) => {
@@ -474,29 +513,12 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                 submitting={props.params.submitting || props.params.pendingPlacement}
               />
             ) : undefined}
-            {(view().workspace && props.state.showWorkspace) || props.state.recents.length > 0 ? (
-              <MenuHeading
-                class="new-session-page__menu-title"
-                label={t("newSession.recentFolders")}
-              />
-            ) : undefined}
-            {view().workspace && props.state.showWorkspace ? (
-              <SessionMenuItem
-                item={{
-                  value: "workspace",
-                  label: pathDisplayName(view().workspace),
-                  icon: workspaceIcon,
-                  checked:
-                    !props.params.place.freshWorkspace &&
-                    !props.params.place.browser.projectId &&
-                    view().folder === view().workspace,
-                  onSelect: () => applyFolder(view().workspace),
-                }}
-                submitting={props.params.submitting}
-              />
-            ) : undefined}
-            {props.state.recents.length > 0 ? (
+            {view().recentItems.length > 0 ? (
               <>
+                <MenuHeading
+                  class="new-session-page__menu-title"
+                  label={t("newSession.recentFolders")}
+                />
                 <For
                   each={view().recentItems}
                   keyed={(recent) =>
@@ -513,16 +535,22 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                         value:
                           row.kind === "repository"
                             ? `repository:${row.url}`
-                            : `recent:${row.folder}`,
+                            : row.folder === view().workspace
+                              ? "workspace"
+                              : `recent:${row.folder}`,
                         label: row.displayName,
                         icon,
-                        sub: view().recentSuffixes[index()],
+                        sub: !search().matches(row.displayName)
+                          ? row.kind === "folder"
+                            ? row.folder
+                            : row.url
+                          : view().recentSuffixes[index()],
                         checked:
                           row.kind === "repository"
                             ? props.params.place.browser.remoteProject?.cloneUrl === row.url
                             : !props.params.place.freshWorkspace &&
                               !props.params.place.browser.projectId &&
-                              view().folder === row.folder,
+                              view().selectedFolder === row.folder,
                         title: row.kind === "repository" ? row.url : row.folder,
                         onSelect: () => {
                           const selected = recent();
@@ -591,9 +619,14 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                 >
                   {(project, index) => {
                     const subtitle = () => {
-                      const identity = project().repositoryIdentity;
+                      const detail = checkoutDetail(project());
                       const suffix = checkoutSuffixes()[index()];
-                      return identity && suffix ? `${identity} · ${suffix}` : (identity ?? suffix);
+                      if (!detail || !suffix) {
+                        return detail ?? suffix;
+                      }
+                      return detail === project().repoRoot
+                        ? `${suffix} · ${detail}`
+                        : `${detail} · ${suffix}`;
                     };
                     const icon = (
                       <ProjectRowIcon context={props.params.context} projectId={project().id} />
@@ -642,7 +675,7 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                 submitting={props.params.submitting}
               />
             ) : undefined}
-            {!view().cloneInput && view().query.length >= 2 && view().projectSearchAvailable ? (
+            {isRemoteProjectQuery(view().query) && view().projectSearchAvailable ? (
               <>
                 <MenuHeading
                   class="new-session-page__menu-title"

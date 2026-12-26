@@ -1,6 +1,5 @@
 import { createMemo, createSignal, Errored, For, latest, Loading, onSettled, Show } from "solid-js";
 import type { ProjectRecord } from "../../../../packages/gateway-protocol/src/index.js";
-import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import "../../components/modal-dialog.tsx";
 import { titleForRoute } from "../../app-navigation.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
@@ -24,6 +23,7 @@ import { normalizeAgentLabel, resolveAgentTextAvatar } from "../../lib/agents/di
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
 import { shortenHomePath } from "../../lib/path-display.ts";
+import { projectSearch } from "../../lib/project-search.ts";
 import { projectAgentRowContext } from "../../lib/reactive/agent-row-context.ts";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -129,15 +129,8 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
   });
   const [search, setSearch] = createSignal("");
   const filtered = createMemo(() => {
-    const query = foldSearchCase(search().trim().normalize("NFC"));
     const records = view().displayedRecords;
-    return query
-      ? records.filter((project) =>
-          [project.displayName, project.repositoryIdentity, project.repoRoot].some((value) =>
-            value ? foldSearchCase(value.normalize("NFC")).includes(query) : false,
-          ),
-        )
-      : records;
+    return search().trim() ? records.filter(projectSearch(search()).matchesProject) : records;
   });
   const emptyMessage = () => {
     if (!view().listLoaded) {

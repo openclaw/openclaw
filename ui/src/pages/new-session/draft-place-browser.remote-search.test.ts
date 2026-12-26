@@ -39,6 +39,18 @@ const project: ProjectsSearchRemoteResult = {
 afterEach(() => vi.useRealTimers());
 
 describe("remote project search", () => {
+  it("keeps absolute paths local and still searches owner/repository on GitHub", async () => {
+    const { browser, request } = remoteSearch();
+    request.mockResolvedValue(project);
+    for (const query of ["/work/atlas", "C:\\work\\atlas", "example/current"]) {
+      browser.changeProjectQuery(query);
+      await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS);
+    }
+    expect(request).toHaveBeenCalledExactlyOnceWith("projects.searchRemote", {
+      query: "example/current",
+    });
+  });
+
   it("keeps the current query's result when the replaced query fails later", async () => {
     const { browser, request } = remoteSearch();
     const previous = createDeferred<ProjectsSearchRemoteResult>();
