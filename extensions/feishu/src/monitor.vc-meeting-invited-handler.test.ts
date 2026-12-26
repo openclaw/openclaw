@@ -156,7 +156,14 @@ function createHandler(options?: {
   });
 }
 
-function startMonitor(vcAutoJoin?: boolean, runtime = createRuntimeSpies()) {
+async function withMonitor(
+  run: (monitor: {
+    stop: () => Promise<void>;
+    runtime: ReturnType<typeof createRuntimeSpies>;
+  }) => Promise<void>,
+  vcAutoJoin?: boolean,
+) {
+  const runtime = createRuntimeSpies();
   const started = createDeferred<void>();
   const finish = createDeferred<void>();
   monitorWebSocketMock.mockImplementationOnce(async () => {
@@ -171,7 +178,16 @@ function startMonitor(vcAutoJoin?: boolean, runtime = createRuntimeSpies()) {
     channelRuntime: buildChannelRuntime(),
     runtime,
   });
-  return { started: started.promise, finish: finish.resolve, monitor };
+  const stop = async () => {
+    finish.resolve();
+    await monitor;
+  };
+  try {
+    await started.promise;
+    await run({ stop, runtime });
+  } finally {
+    await stop();
+  }
 }
 
 describe("createFeishuVcMeetingInvitedHandler", () => {
@@ -217,8 +233,6 @@ describe("createFeishuVcMeetingInvitedHandler", () => {
 
 describe("monitorSingleAccount synthetic event registration", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    dedupMocks.warmupDedupFromPluginState.mockResolvedValue(0);
     dispatcher = new EventDispatcher({});
     createEventDispatcherMock.mockReturnValue(dispatcher);
     setFeishuRuntime(
@@ -239,9 +253,7 @@ describe("monitorSingleAccount synthetic event registration", () => {
   });
 
   it("falls back to the legacy /menu synthetic message path for unrelated bot menu keys", async () => {
-    const { started, finish, monitor } = startMonitor();
-    try {
-      await started;
+    await withMonitor(async () => {
       await dispatcher.invoke(menuEnvelope("custom-key", "1700000000002"));
 
       expect(handleFeishuMessageMock).toHaveBeenCalledOnce();
@@ -250,20 +262,14 @@ describe("monitorSingleAccount synthetic event registration", () => {
         event: { message: { content: '{"text":"/menu custom-key"}' } },
       });
       expect(sendCardFeishuMock).not.toHaveBeenCalled();
-    } finally {
-      finish();
-      await monitor;
-    }
+    });
   });
 
   it("reports a fallback failure without reopening the committed menu event", async () => {
-    const runtime = createRuntimeSpies();
-    const { started, finish, monitor } = startMonitor(undefined, runtime);
-    const event = menuEnvelope("quick-actions", "1700000000004");
-    sendCardFeishuMock.mockRejectedValueOnce(new Error("launcher unavailable"));
-    handleFeishuMessageMock.mockRejectedValueOnce(new Error("fallback failed"));
-    try {
-      await started;
+    await withMonitor(async ({ runtime }) => {
+      const event = menuEnvelope("quick-actions", "1700000000004");
+      sendCardFeishuMock.mockRejectedValueOnce(new Error("launcher unavailable"));
+      handleFeishuMessageMock.mockRejectedValueOnce(new Error("fallback failed"));
       await dispatcher.invoke(event);
       expect(runtime.error).toHaveBeenCalledWith(
         "feishu[default]: error handling bot menu event: Error: fallback failed",
@@ -272,22 +278,14 @@ describe("monitorSingleAccount synthetic event registration", () => {
 
       expect(sendCardFeishuMock).toHaveBeenCalledOnce();
       expect(handleFeishuMessageMock).toHaveBeenCalledOnce();
-    } finally {
-      finish();
-      await monitor;
-    }
+    });
   });
 
   it("keeps meeting invitations inert until the live account opts in", async () => {
-    const { started, finish, monitor } = startMonitor();
-    try {
-      await started;
+    await withMonitor(async () => {
       await expect(dispatcher.invoke(vcEnvelope)).resolves.toBeUndefined();
       expect(handleFeishuMessageMock).not.toHaveBeenCalled();
-    } finally {
-      finish();
-      await monitor;
-    }
+    });
   });
 
   it("abandons deferred invitation ownership when the account transport ends", async () => {
@@ -299,16 +297,13 @@ describe("monitorSingleAccount synthetic event registration", () => {
     handleFeishuMessageMock.mockImplementation(async ({ turnAdoptionLifecycle }) => {
       await turnAdoptionLifecycle?.onAdopted();
     });
-    const { started, finish, monitor } = startMonitor(true);
-    try {
-      await started;
+    await withMonitor(async ({ stop }) => {
       await dispatcher.invoke(vcEnvelope);
       const key = dedupMocks.claimUnprocessedFeishuMessage.mock.calls[0]?.[0].messageId;
       expect((await feishuDedupeState.guard.claim(key, { namespace: "default" })).kind).toBe(
         "inflight",
       );
-      finish();
-      await monitor;
+      await stop();
       expect(lifecycle?.abortSignal.aborted).toBe(true);
       expect(() => lifecycle?.onAdopted()).toThrow();
       await dispatcher.invoke(vcEnvelope);
@@ -316,9 +311,6 @@ describe("monitorSingleAccount synthetic event registration", () => {
       await createHandler()(vcEvent);
       expect(handleFeishuMessageMock).toHaveBeenCalledTimes(2);
       expect(await feishuDedupeState.guard.hasRecent(key, { namespace: "default" })).toBe(true);
-    } finally {
-      finish();
-      await monitor;
-    }
+    }, true);
   });
 });
