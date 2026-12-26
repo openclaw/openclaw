@@ -177,7 +177,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const owner = [...entry.pending].find((pending) => pending.opening);
       if (
         !opening &&
-        ((owner && (owner.initialHistory || entry.admission === "pending")) ||
+        ((owner &&
+          (owner.initialHistory || owner.opening?.timeoutMs || entry.admission === "pending")) ||
           (signal && entry.earlyApproval?.signal === signal) ||
           [...(entry.approvalRequest?.waiters ?? [])].some(
             (pending) => !pending.opening && pending.deadline !== undefined,
@@ -277,6 +278,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         ? bounded(capability)
         : capability);
       signal?.throwIfAborted();
+      if (!waiter.sent && waiter.deadline !== undefined && waiter.deadline <= performance.now()) {
+        timeout();
+      }
       if (
         (!narration && entry.mode === "narration") ||
         (includeLiveToolOutput && !entry.includeLiveToolOutput)
