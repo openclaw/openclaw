@@ -504,6 +504,12 @@ export function stopRelayToolCalls(session: RelaySession, keptQueued = false): v
   session.harness.forcedConsults.clearPending();
   session.outputOwnership.stoppedResponse = session.outputOwnership.phase === "owned";
   session.toolCalls.markStopped(openRelayToolCallIds(session));
+  if (session.outputOwnership.stoppedResponse || session.harness.isOutputPlaybackWindowActive()) {
+    session.harness.handleBargeIn(
+      { audioPlaybackActive: true, force: true },
+      noFallbackRelayOutputFlush,
+    );
+  }
 }
 
 export function hasRelayAgentRunRegistrations(

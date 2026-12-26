@@ -3289,6 +3289,21 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it.each([
+    { label: "its chat cuts off the answer the voice is speaking", sessionKey: "agent:main:main" },
+    { label: "another chat lets the voice finish", sessionKey: "agent:main:other" },
+  ])("Stop in $label", async ({ sessionKey }) => {
+    const { captured, bridge } = await createRunRelay({}, { register: false });
+    providerEvent(captured.request, "response.created", { responseId: "answer-1" });
+    captured.request?.onAudio(Buffer.from("the first of many sentences"));
+    stopChat(sessionKey);
+    if (sessionKey === "agent:main:main") {
+      expect(bridge.handleBargeIn).toHaveBeenCalledWith({ audioPlaybackActive: true, force: true });
+    } else {
+      expect(bridge.handleBargeIn).not.toHaveBeenCalled();
+    }
+  });
+
   it("after Stop in its chat, settles a lookup as cancelled when the provider cannot stay silent", async () => {
     const submitToolResult = vi.fn();
     const { captured, ...fixture } = await createRunRelay({
