@@ -115,8 +115,7 @@ function profile() {
     }
     throw new Error(`Unexpected request: ${method}`);
   });
-  const reads = () =>
-    request.mock.calls.filter(([method]) => method === "users.prefs.get").length;
+  const reads = () => request.mock.calls.filter(([method]) => method === "users.prefs.get").length;
   const open = async (bootstrap?: ReturnType<typeof createConnectionBootstrapCoordinator>) => {
     const harness = createGatewayHarness(mockClient(request));
     harness.update({
