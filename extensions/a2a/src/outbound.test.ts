@@ -113,6 +113,17 @@ describe("A2A outbound channel delivery", () => {
     expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("authorization");
   });
 
+  it("declares A2A 1.0 on canonical and legacy compatibility requests", async () => {
+    fetchMock.mockResolvedValueOnce(rpcError()).mockResolvedValueOnce(rpcTask("versioned-task-1"));
+
+    await expect(send()).resolves.toMatchObject({ messageId: "versioned-task-1" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init?.headers).toMatchObject({ "A2A-Version": "1.0" });
+    }
+  });
+
   it.each([
     [-32000, "peer unavailable", 1],
     [-32601, "Method not found", 2],
