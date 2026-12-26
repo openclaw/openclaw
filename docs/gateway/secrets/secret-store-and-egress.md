@@ -134,6 +134,35 @@ A command can ignore the proxy variables and connect directly, so this is not a 
 
 For a machine-readable check, run `openclaw doctor --lint --only core/doctor/gateway-health --json`.
 
+### WebSocket authentication
+
+The handshake-only limit above is the default. For services such as Home
+Assistant that ask for a token **after** the upgrade, you can opt in to one
+exception: the proxy can fill one JSON field in the first outbound message.
+
+Send `OpenClaw-WebSocket-Auth: access_token` on the WSS upgrade through the
+secret egress proxy. The header names the top-level field to fill. The proxy
+removes the header and disables extension negotiation, including compression,
+for this connection.
+
+When the server asks for authentication, send a JSON text message like this
+using the placeholder from the command environment as the entire field value:
+
+```js
+socket.send(JSON.stringify({ type: "auth", access_token: process.env.HA_TOKEN }));
+```
+
+The proxy checks the process grant and the secret's exact destination binding
+before substituting that field. Use only a trusted endpoint that will not echo
+the credential. The proxy authorizes a hostname, not a path or the meaning of
+the JSON message. Other fields, later messages and server responses receive no
+substitution. This does not grant additional permissions at the service.
+
+- Use a field name of 1–64 ASCII letters, digits, underscores or hyphens, starting with a letter or underscore.
+- The first outbound message must be a flat JSON object with string values. The proxy parses and re-encodes it, including JSON escaping for the secret.
+- Send it within 30 seconds. The limit is 16 KiB on the wire and 64 frames, including intervening ping and pong frames. The output payload is limited to 16 KiB. Pending authentication shares the buffered upload budget.
+- Invalid messages, binary authentication, unsupported extensions and unauthorized secrets close the connection without forwarding the authentication message. Stop the command to revoke its grant and close the connection.
+
 ## Job-scoped setup grants
 
 Cloud worker profiles can use protected store entries during setup through `settings.setupSecrets`, a map of environment names to `store` SecretRefs. Each entry must be a protected secret with allowed hosts. A repository's devcontainer `secrets` can request names from this map only. See [cloud environment files](/gateway/cloud-workers/environment-file).

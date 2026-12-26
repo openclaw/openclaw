@@ -15,6 +15,12 @@ import {
   substituteSecretEgressBody,
   type SecretEgressRefusalReason,
 } from "./stream-substitution.js";
+import {
+  acceptsWebSocketAuth,
+  createWebSocketAuthWriter,
+  MAX_AUTH_BYTES,
+  WEBSOCKET_AUTH_HEADER,
+} from "./websocket-auth.js";
 
 export const REFUSAL_BODY = "Secret egress proxy refused the request.\n";
 const UPSTREAM_ERROR_BODY = "Secret egress proxy could not reach the upstream host.\n";
@@ -112,6 +118,8 @@ type ForwardRequest = {
   request: IncomingMessage;
   response: ServerResponse;
   upgrade?: UpgradeRequest;
+  authField?: string;
+  acquireBody: ReturnType<typeof createSecretEgressBodyBudget>;
   target: URL;
   headers: IncomingHttpHeaders;
   host: string;
@@ -273,6 +281,7 @@ function sendSecretEgressRequest(
     if (
       !forward.upgrade ||
       response.statusCode !== 101 ||
+      (forward.authField && !acceptsWebSocketAuth(headers, response.headers)) ||
       response.headers.upgrade?.toLowerCase() !== "websocket"
     ) {
       refused = true;
@@ -280,6 +289,36 @@ function sendSecretEgressRequest(
       upstreamSocket.destroy();
       sendHttpRefusal(forward.response);
       return;
+    }
+    let outbound: Writable = upstreamSocket;
+    if (forward.authField) {
+      const release = forward.acquireBody(MAX_AUTH_BYTES);
+      if (!release) {
+        refused = true;
+        forward.audit({ kind: "refused", host, substituted: false, reason: "upload-capacity" });
+        upstreamSocket.destroy();
+        sendHttpRefusal(forward.response, 503);
+        return;
+      }
+      const auth = forward.ownResource(
+        createWebSocketAuthWriter({
+          upstream: upstreamSocket,
+          field: forward.authField,
+          isActive: forward.isActive,
+          resolveSentinel: forward.resolveSentinel,
+          onForwarded: () => forward.audit({ kind: "forwarded", host, substituted: true }),
+          release,
+        }),
+      );
+      auth.once("error", (error) => {
+        const reason =
+          error instanceof SecretEgressSubstitutionError ? error.reason : "upstream-error";
+        forward.audit({ kind: "refused", host, substituted: false, reason });
+        forward.request.socket.destroy();
+        upstreamSocket.destroy();
+      });
+      forward.request.socket.once("close", () => auth.destroy());
+      outbound = auth;
     }
     const clientSocket = forward.ownResource(forward.request.socket);
     forward.response.off("close", onResponseClose);
@@ -298,10 +337,10 @@ function sendSecretEgressRequest(
     forward.upgrade.stopBuffering();
     bufferedClientFrames.once("end", () => {
       if (!clientSocket.destroyed && !upstreamSocket.destroyed) {
-        clientSocket.pipe(upstreamSocket);
+        clientSocket.pipe(outbound);
       }
     });
-    bufferedClientFrames.pipe(upstreamSocket, { end: false });
+    bufferedClientFrames.pipe(outbound, { end: false });
     bufferedClientFrames.end();
     upstreamSocket.pipe(clientSocket);
   });
@@ -367,11 +406,30 @@ export function createSecretEgressBodyBudget(): (length: number) => (() => void)
 }
 
 export function forwardSecretEgressRequest(
-  forward: Omit<ForwardRequest, "target" | "headers" | "substituted"> & {
+  forward: Omit<ForwardRequest, "target" | "headers" | "substituted" | "authField"> & {
     prepareRequest: () => Pick<ForwardRequest, "target" | "headers" | "substituted">;
-    acquireBody: ReturnType<typeof createSecretEgressBodyBudget>;
   },
 ): void {
+  const authField = forward.request.headers[WEBSOCKET_AUTH_HEADER];
+  if (authField !== undefined) {
+    if (
+      !forward.upgrade ||
+      typeof authField !== "string" ||
+      !/^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/u.test(authField) ||
+      forward.request.headers["sec-websocket-version"] !== "13"
+    ) {
+      forward.audit({
+        kind: "refused",
+        host: forward.host,
+        substituted: false,
+        reason: "invalid-websocket-auth",
+      });
+      sendHttpRefusal(forward.response, 400);
+      return;
+    }
+    delete forward.request.headers[WEBSOCKET_AUTH_HEADER];
+    delete forward.request.headers["sec-websocket-extensions"];
+  }
   const length = Number(forward.request.headers["content-length"]);
   const buffered =
     !forward.upgrade &&
@@ -444,7 +502,13 @@ export function forwardSecretEgressRequest(
         return;
       }
       upstream = sendSecretEgressRequest(
-        { ...forward, ...prepared, substituted, isActive: () => !refused && forward.isActive() },
+        {
+          ...forward,
+          ...prepared,
+          authField,
+          substituted,
+          isActive: () => !refused && forward.isActive(),
+        },
         output,
         release,
       );
