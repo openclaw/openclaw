@@ -20,11 +20,13 @@ export type SidebarAttentionStoreSources = {
   connectionBootstrap?: ConnectionBootstrapCoordinator;
 };
 
+export type AutomationObserver = "route" | "inbox";
+
 export type SidebarAttentionStoreOwner = {
   readonly entries: readonly SidebarInboxEntry[];
   readonly reefReviews: ChannelCapability["state"]["reefReviews"];
   readonly hasFailedAutomation: boolean;
-  observeAutomations(): () => void;
+  observeAutomations(source?: AutomationObserver): () => void;
   readonly mentions: MentionsCapability;
   dismiss(dismissal: SidebarAttentionDismissal): void;
   isAutomationResultRead(jobId: string, atMs: number): boolean;
@@ -56,8 +58,8 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
     get hasFailedAutomation() {
       return owner?.hasFailedAutomation ?? false;
     },
-    observeAutomations() {
-      return owner?.observeAutomations();
+    observeAutomations(source?: AutomationObserver) {
+      return owner?.observeAutomations(source);
     },
     activate(Owner: SidebarAttentionStoreOwnerConstructor, observeAutomations = true) {
       owner ??= new Owner(sources, listeners.publish, observeAutomations);

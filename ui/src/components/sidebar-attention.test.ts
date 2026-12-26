@@ -6,6 +6,11 @@ import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import type { ApplicationContext, ApplicationGateway } from "../app/context.ts";
+import {
+  createGatewayEvent,
+  createGatewayStoreTestStore,
+  GATEWAY_STORE_TEST_HELLO,
+} from "../app/gateway-store.test-support.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import { createApplicationOverlays } from "../app/overlays.ts";
 import {
@@ -14,6 +19,7 @@ import {
 } from "../app/sidebar-attention-store.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
 import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock as createTestStorageMock } from "../test-helpers/storage.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
@@ -610,6 +616,20 @@ describe("sidebar attention refresh ownership", () => {
     await openPanel(element, reconnectedTrigger);
   });
 
+  it("reads automation attention on leaving Chat before the first profile resolves", async () => {
+    const request = respond({ "cron.list": cronResponse("failed") });
+    const harness = createGatewayHarness(mockClient(request));
+    const { element, store } = await mountAttention({ gateway: harness.gateway }, true);
+    const reads = () => request.mock.calls.filter(([method]) => method === "cron.list").length;
+    expect(reads()).toBe(0);
+    element.activeRouteId = "cron";
+    await waitForFast(() => expect(store.hasFailedAutomation).toBe(true));
+    expect(reads()).toBe(1);
+    harness.update({ selfUser: null });
+    flush();
+    expect(reads()).toBe(1);
+  });
+
   it("reads automation attention only while Inbox is requested on chat", async () => {
     const request = respond({
       "cron.list": cronResponse("failed"),
@@ -657,6 +677,81 @@ describe("sidebar attention refresh ownership", () => {
     await openPanel(element, trigger);
     await waitForFast(() => expect(reads()).toBe(2));
   });
+
+  it.each([
+    "same",
+    "session",
+    "reconnect",
+    "replacement",
+    "restricted",
+    "retired",
+    "forbidden",
+    "untouched",
+  ] as const)(
+    "scopes dismissed cold Inbox demand to its in-flight profile: %s",
+    async (boundary) => {
+      const { gateway, current } = createGatewayStoreTestStore();
+      const profile = deferred<unknown>();
+      try {
+        gateway.start();
+        const client = current();
+        const hello = {
+          ...GATEWAY_STORE_TEST_HELLO,
+          auth: {
+            role: "operator",
+            scopes: [boundary === "restricted" ? "operator.sessions.read" : "operator.read"],
+          },
+          features: { methods: ["users.self", "cron.list"] },
+        };
+        client.request.mockImplementation((method) =>
+          method === "users.self" ? profile.promise : Promise.resolve(cronResponse("failed")),
+        );
+        client.testOptions.onHello?.(hello);
+        const calls = (rpc: string) => client.request.mock.calls.filter(([name]) => name === rpc);
+        const { element, store, trigger } = await mountAttention({ gateway }, true);
+        expect(calls("users.self")).toHaveLength(1);
+        expect(gateway.snapshot.selfUser).toBeUndefined();
+        if (boundary !== "untouched") {
+          await openPanel(element, trigger);
+          issues(element, "panel")!.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+          );
+          flush();
+          expect(issues(element, "panel")).toBeNull();
+        }
+        expect(calls("cron.list")).toHaveLength(0);
+        if (boundary === "session") {
+          const session = gateway.snapshot.sessionKey;
+          gateway.setSessionKey("agent:main:other");
+          gateway.setSessionKey(session);
+        } else if (boundary === "reconnect") {
+          client.testOptions.onClose?.({ code: 1006, reason: "lost", willRetry: true });
+          client.testOptions.onHello?.({ ...hello });
+        } else if (boundary === "replacement") {
+          client.testOptions.onEvent?.(
+            createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+          );
+        }
+        if (boundary === "retired") {
+          client.retireOfflineRecoveryScope();
+        }
+        if (boundary === "forbidden") {
+          profile.reject(gatewayRequestError("FORBIDDEN", "Profile unavailable"));
+          await waitForFast(() => expect(gateway.snapshot.selfUser).toBeNull());
+        } else {
+          profile.resolve({ profile: { id: "reader", emails: [] } });
+          await waitForFast(() => expect(gateway.snapshot.selfUser?.id).toBe("reader"));
+        }
+        await waitForFast(() => expect(store.hasFailedAutomation).toBe(boundary === "same"));
+        expect(calls("cron.list")).toHaveLength(boundary === "same" ? 1 : 0);
+        expect(calls("users.self")).toHaveLength(
+          boundary === "reconnect" || boundary === "replacement" ? 2 : 1,
+        );
+      } finally {
+        gateway.stop();
+      }
+    },
+  );
 
   it("retains a dismissed Inbox request while a reconnecting profile loads", async () => {
     const request = respond({

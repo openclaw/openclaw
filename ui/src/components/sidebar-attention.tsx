@@ -204,9 +204,9 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
           </span>
         </Show>
       </button>
-      <Show when={routeId() !== "chat" || panelOpen()} keyed>
-        {(_active) => {
-          onSettled(() => context.sidebarAttention.observeAutomations());
+      <Show when={routeId() !== "chat" ? "route" : panelOpen() && "inbox"} keyed>
+        {(source) => {
+          onSettled(() => context.sidebarAttention.observeAutomations(source));
           return null;
         }}
       </Show>

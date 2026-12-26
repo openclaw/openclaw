@@ -156,6 +156,7 @@ export function createGatewaySelfProfile(options: {
   };
   return {
     load: loadSelfProfile,
+    pending: () => selfProfileRequest,
     read: readCachedSelfProfile,
     applyPresence: (payload: unknown) => {
       const snapshot = options.getSnapshot();

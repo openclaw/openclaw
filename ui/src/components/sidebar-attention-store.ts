@@ -10,6 +10,7 @@ import {
   hasOperatorPairingAccess,
 } from "../app/operator-access.ts";
 import type {
+  AutomationObserver,
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
@@ -137,7 +138,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #cronRefresh: { generation: number; requested: boolean } | null = null;
   #cronRefreshNeeded = false;
   #cronInventoryRequested = false;
-  #automationObservers: number;
+  readonly #automationObservers = { route: 0, inbox: 0 };
+  #initialInbox?: { request: Promise<unknown>; sessionKey: string };
   #cronRetryAt?: number;
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
@@ -155,7 +157,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     private readonly onChange: () => void,
     observeAutomations = true,
   ) {
-    this.#automationObservers = Number(observeAutomations);
+    this.#automationObservers.route = Number(observeAutomations);
     this.mentions = createMentionsCapability(sources.gateway, {
       connectionBootstrap: sources.connectionBootstrap,
     });
@@ -258,20 +260,39 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     return this.#channels?.state.reefReviews;
   }
 
-  observeAutomations() {
+  observeAutomations(source: AutomationObserver = "inbox") {
+    const { gateway } = this.sources;
+    const { client, hello, selfUser, sessionKey } = gateway.snapshot;
     if (
-      ++this.#automationObservers === 1 &&
-      this.#cronRefresh?.generation !== this.#loadGeneration
+      source === "inbox" &&
+      this.#dismissalKey === null &&
+      selfUser === undefined &&
+      client &&
+      !client.offlineRecoveryRetired &&
+      hello &&
+      hasOperatorReadAccess(hello.auth)
     ) {
+      const request = gateway.pendingSelfProfile?.();
+      if (request) {
+        this.#initialInbox = { request, sessionKey };
+      }
+    }
+    const first = !this.#observesAutomations();
+    this.#automationObservers[source] += 1;
+    if (first && this.#cronRefresh?.generation !== this.#loadGeneration) {
       this.#load(false);
     }
     return () => {
-      this.#automationObservers -= 1;
+      this.#automationObservers[source] -= 1;
     };
   }
 
+  #observesAutomations(): boolean {
+    return this.#automationObservers.route > 0 || this.#automationObservers.inbox > 0;
+  }
+
   #needsAutomationInventory(): boolean {
-    return this.#automationObservers > 0 || this.#cronInventoryRequested;
+    return this.#observesAutomations() || this.#cronInventoryRequested;
   }
 
   get hasFailedAutomation(): boolean {
@@ -576,7 +597,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const gateway = this.sources.gateway.snapshot;
     const client = gateway.client;
     const requestInventory = requestCron && this.#needsAutomationInventory();
-    const refreshCron = requestInventory && gateway.selfUser !== undefined;
+    const refreshCron =
+      requestInventory && (gateway.selfUser !== undefined || this.#automationObservers.route > 0);
     if (
       requestInventory &&
       client &&
@@ -838,6 +860,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.presentationClient !== snapshot.client || this.presentationScope !== scope;
     this.presentationClient = snapshot.client;
     this.presentationScope = scope;
+    if (
+      this.#initialInbox &&
+      (identityChanged ||
+        snapshot.client?.offlineRecoveryRetired ||
+        snapshot.sessionKey !== this.#initialInbox.sessionKey ||
+        this.sources.gateway.pendingSelfProfile?.() !== this.#initialInbox.request)
+    ) {
+      this.#initialInbox = undefined;
+    }
     const identityPending =
       snapshot.phase === "connected" &&
       snapshot.selfUser === undefined &&
@@ -905,6 +936,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.onChange();
     }
     this.#activeOwner = owner;
+    if (this.#initialInbox && snapshot.selfUser !== undefined) {
+      this.#initialInbox = undefined;
+      if (snapshot.selfUser) {
+        this.#cronInventoryRequested = true;
+      }
+    }
     if (!isGatewayAvailable(snapshot)) {
       this.#loadGeneration += 1;
       this.loadedClient = null;
@@ -923,7 +960,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     ) {
       if (
         snapshot.selfUser !== undefined &&
-        this.#automationObservers > 0 &&
+        this.#observesAutomations() &&
         !this.#cronInventoryRequested
       ) {
         this.#load(false);
