@@ -294,7 +294,7 @@ describe("automatic media selection", () => {
       calls: 1,
     },
     { name: "keeps it when the video is too large to attach", size: 17, calls: 1 },
-    { name: "keeps it when encoding could exceed the request limit", size: 13, calls: 1 },
+    { name: "keeps it when encoding could exceed the request limit", size: 9, calls: 1 },
     { name: "keeps it when Google rejects the video format", avi: true, calls: 1 },
     { name: "keeps it when the file is outside the allowed folders", outside: true, calls: 1 },
     { name: "keeps it when a fallback model cannot receive video", fallback: "gpt-4.1", calls: 1 },

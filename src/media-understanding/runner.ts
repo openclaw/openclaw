@@ -312,7 +312,8 @@ async function activeModelSupportsNativeVision(
   return modelSupportsVision(entry);
 }
 
-const NATIVE_VIDEO_ONLY_BYTES = 12 * 1024 * 1024;
+/** Leaves room for images and recordings from earlier messages in the same request. */
+const NATIVE_VIDEO_ONLY_BYTES = 8 * 1024 * 1024;
 const NATIVE_VIDEO_READ_TIMEOUT_MS = 30_000;
 
 async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boolean> {

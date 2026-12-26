@@ -18,16 +18,18 @@ export function serializeGoogleRequest(
   let body = JSON.stringify(request);
   const partsOf = (turn: Record<string, unknown>) =>
     Array.isArray(turn.parts) ? (turn.parts as Record<string, unknown>[]) : [];
-  const newestSlot = videoSlots.at(-1);
-  const newestVideos = newestSlot
-    ? (request.contents.map(partsOf).find((parts) => parts.includes(newestSlot)) ?? [newestSlot])
-    : [];
+  // Tool results also use the user role, so look for the last message the user wrote.
+  const currentParts =
+    request.contents
+      .filter((turn) => turn.role === "user")
+      .map(partsOf)
+      .findLast((parts) => parts.some((part) => !("functionResponse" in part))) ?? [];
   for (const slot of videoSlots) {
     if (Buffer.byteLength(body, "utf8") < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
       break;
     }
-    if (newestVideos.includes(slot) && historicalAudio) {
-      // The newest videos matter more than replayed recordings.
+    if (currentParts.includes(slot) && historicalAudio) {
+      // Videos in the current message matter more than replayed recordings.
       const parts = request.contents.flatMap(partsOf);
       const saved = parts.map((part) => ({ ...part }));
       try {

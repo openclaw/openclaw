@@ -85,3 +85,24 @@ it("drops replayed audio before either of two current videos", () => {
   expect(videos.every((video) => "inlineData" in video)).toBe(true);
   expect(replayed).toEqual({ text: expect.stringContaining("audio omitted") });
 });
+
+it("does not prefer an old video over a replayed recording", () => {
+  const part = (mimeType: string, bytes: number): Record<string, unknown> => ({
+    inlineData: { mimeType, data: "a".repeat(bytes) },
+  });
+  const video = part("video/mp4", 16_800_000);
+  const replayed = part("audio/wav", 5_600_000);
+  serializeGoogleRequest(
+    {
+      contents: [
+        { role: "user", parts: [video] },
+        { role: "user", parts: [replayed] },
+        { role: "user", parts: [{ text: "and now?" }] },
+      ],
+    } as never,
+    [video],
+    new WeakSet([replayed]),
+  );
+  expect(video).toEqual({ text: expect.stringContaining("video omitted") });
+  expect(replayed).toHaveProperty("inlineData");
+});
