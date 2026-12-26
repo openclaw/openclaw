@@ -114,9 +114,10 @@ async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
       [file],
       [owned ? stateDir : path.parse(file).root],
     );
-    const anchor = await readBackupEngineInProcess(file, true);
+    const requiredAnchor = required.has(file);
+    const anchor = await readBackupEngineInProcess(file, requiredAnchor);
     if (anchor.engine !== "postgres") {
-      if (!required.has(file)) {
+      if (!requiredAnchor) {
         continue;
       }
       throw new Error("Configured PostgreSQL store has no matching anchor.");

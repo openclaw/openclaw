@@ -54,6 +54,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 import * as durability from "../directory-durability.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
+import * as readOnly from "../sqlite-readonly-location.js";
 import { createSqliteReadOnlyWorkerScope } from "../sqlite-readonly-worker-context.js";
 import * as updateDatabaseBackup from "../update-database-backup.js";
 import { formatUpdateDatabaseSnapshotReceipt } from "../update-database-snapshot-receipt.js";
@@ -2789,6 +2790,17 @@ it.skipIf(!connection)(
         "2000-01-01T00:00:00.000Z",
       );
       const keep = await captureDoctorServer({ anchorPath: agentPath, namespaces });
+      const prepare = readOnly.prepareSqliteReadOnlyCopyInProcess;
+      using snapshots = vi
+        .spyOn(readOnly, "prepareSqliteReadOnlyCopyInProcess")
+        .mockImplementation(async (file, ...options) => {
+          if (file === sibling) {
+            throw Object.assign(new Error("No staging space for SQLite sibling"), {
+              code: "ENOSPC",
+            });
+          }
+          return prepare(file, ...options);
+        });
       const runtime = createTestRuntime();
       const preview = await backupPostgresCleanupCommand(runtime, {}, state.env);
       expect(preview.copies.find((copy) => copy.captureId === old.id)).toMatchObject({
@@ -2803,6 +2815,7 @@ it.skipIf(!connection)(
       expect(applied.complete).toBe(true);
       expect(await schemaExists(client, old.schema)).toBe(false);
       expect(await schemaExists(client, keep.schema)).toBe(true);
+      expect(snapshots.mock.calls.some(([file]) => file === sibling)).toBe(false);
       expect(await fs.readFile(sibling)).toEqual(before);
     }),
 );
