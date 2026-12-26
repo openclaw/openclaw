@@ -99,6 +99,7 @@ it.runIf(process.platform === "linux").each([
     fs.writeFileSync(path.join(boundary, name), name);
     fs.chmodSync(path.join(boundary, name), mode);
   }
+  fs.writeFileSync(path.join(boundary, "empty.js"), "");
   const fchmod = vi.spyOn(fs, "fchmodSync");
   const reads = mockMounts(mounts);
   const steps = copyPluginRecoveryFiles(
@@ -122,7 +123,9 @@ it.runIf(process.platform === "linux").each([
   }
 
   const names = files.map(([name]) => name);
-  expect(leftToTreeCopy.toSorted()).toEqual(["", "bin", ...(writes ? [] : names)]);
+  expect(leftToTreeCopy.toSorted()).toEqual(
+    ["", "bin", "empty.js", ...(writes ? [] : names)].toSorted(),
+  );
   expect(fchmod).not.toHaveBeenCalled();
   for (const [name, mode] of files) {
     const copy = path.join(destination, name);
@@ -133,10 +136,11 @@ it.runIf(process.platform === "linux").each([
 });
 
 it.each([
-  ["its group would change", 1, 0],
-  ["it has special mode bits", 0, 0o2000],
+  ["its group would change", 1, 0, 0],
+  ["it has special mode bits", 0, 0o2000, 0],
+  ["it has grown since it was listed", 0, 0, -1],
 ] as const)("leaves a file and the ones after it to the tree copy when %s", (...row) => {
-  const [, groupOffset, modeBits] = row;
+  const [, groupOffset, modeBits, sizeOffset] = row;
   const root = temp.make("plugin-recovery-copy-tree-");
   const sources = ["asset.txt", "next.txt"].map((name) => path.join(root, name));
   for (const source of sources) {
@@ -150,6 +154,7 @@ it.each([
   const entry = fs.lstatSync(sources[0]!);
   entry.gid += groupOffset;
   entry.mode |= modeBits;
+  entry.size += sizeOffset;
   vi.spyOn(fs, "lstatSync").mockReturnValueOnce(entry);
   const open = vi.spyOn(fs, "openSync");
 

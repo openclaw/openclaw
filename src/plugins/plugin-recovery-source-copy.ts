@@ -56,14 +56,21 @@ function lacksServerCopy(directory: string): boolean {
   }
 }
 
+const smallFile = Buffer.allocUnsafe(SMALL_SOURCE_COPY_BYTES + 1);
+
 function tryWriteFile(from: string, to: string, entry: fs.Stats): boolean {
   const source = fs.openSync(from, "r");
   try {
     const target = fs.openSync(to, "wx", entry.mode & 0o777);
     try {
       const created = fs.fstatSync(target);
-      if (created.uid === entry.uid && created.gid === entry.gid && created.mode === entry.mode) {
-        fs.writeFileSync(target, fs.readFileSync(source));
+      if (
+        created.uid === entry.uid &&
+        created.gid === entry.gid &&
+        created.mode === entry.mode &&
+        fs.readSync(source, smallFile) === entry.size
+      ) {
+        fs.writeFileSync(target, smallFile.subarray(0, entry.size));
         return true;
       }
     } finally {
@@ -119,7 +126,12 @@ export function* copyPluginRecoveryFiles(
               return false;
             }
           }
-          if (writeSmall && entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
+          if (
+            writeSmall &&
+            entry.isFile() &&
+            entry.size > 0 &&
+            entry.size <= SMALL_SOURCE_COPY_BYTES
+          ) {
             writeSmall = tryWriteFile(from, to, entry);
             return !writeSmall;
           }
