@@ -485,6 +485,25 @@ describe("commands registry args", () => {
     const args = expectDefined(parseCommandArgs(command, "set foo bar baz"), "parsed args");
     expect(args.values).toEqual({ action: "set", path: "foo", value: "bar baz" });
   });
+  it.each([
+    ["approve", { id: "plugin:42", decision: "allow-once" }, "/approve plugin:42 allow-once"],
+    ["context", { view: "detail" }, "/context detail"],
+    ["context", undefined, "/context"],
+  ] as const)("builds the typed /%s command from its picker fields", (name, values, expected) => {
+    const command = expectDefined(findCommandByNativeName(name), "native command");
+    expect(buildCommandTextFromArgs(command, values && { values })).toBe(expected);
+  });
+
+  it.each([
+    ["approve", "deny plugin:42"],
+    ["context", "detail please"],
+  ])("keeps typed /%s arguments unchanged", (name, raw) => {
+    const command = expectDefined(findCommandByNativeName(name), "native command");
+    expect(buildCommandTextFromArgs(command, parseCommandArgs(command, raw))).toBe(
+      `/${name} ${raw}`,
+    );
+  });
+
   it("serializes args via raw first, then values", () => {
     const command = commandFixture("model", [commandArg("model", { captureRemaining: true })]);
     expect(buildCommandTextFromArgs(command)).toBe("/model");

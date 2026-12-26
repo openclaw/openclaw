@@ -239,16 +239,30 @@ export function buildBuiltinChatCommands(
       },
     ),
     defineBuiltinCommand("approve", "Approve or deny pending requests.", "management", "power", {
-      acceptsArgs: true,
       activeRunSafe: true,
       modelIndependent: "always",
+      args: [
+        defineCommandArgument("id", "Approval id from the pending request", { required: true }),
+        defineCommandArgument("decision", "allow-once, allow-always, or deny", {
+          required: true,
+          choices: ["allow-once", "allow-always", "deny"],
+        }),
+      ],
     }),
     defineBuiltinCommand(
       "context",
       "Explain how context is built and used.",
       "status",
       "standard",
-      { acceptsArgs: true, activeRunSafe: true, modelIndependent: "always" },
+      {
+        activeRunSafe: true,
+        modelIndependent: "always",
+        args: [
+          defineCommandArgument("view", "list, detail, map, json, or help", {
+            choices: ["list", "detail", "map", "json", "help"],
+          }),
+        ],
+      },
     ),
     defineBuiltinCommand(
       "btw",
