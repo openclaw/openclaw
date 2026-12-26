@@ -1245,16 +1245,16 @@ describePosix("PR cache anchor lifetime", () => {
         waiter = metadataWorker(
           f,
           `
-const readdir = fs.readdirSync;
-fs.readdirSync = function(path, ...args) {
-  const entries = readdir(path, ...args);
-  if (path === cache + "/.metadata-lock") {
+import { performance } from "node:perf_hooks";
+let elapsed = 0;
+performance.now = () => elapsed;
+Atomics.wait = () => {
+  elapsed += 15_000;
+  if (elapsed === 30_000) {
     report("observed-owner");
     gate();
   }
-  return entries;
 };
-syncBuiltinESMExports();
 withDependencyCacheLock(cache, () => report("acquired"));
 `,
         );
@@ -1333,16 +1333,20 @@ retireAnchorDependencies(anchor, () => {
   it("refuses a persistently busy owner within a finite budget without stealing its lock", () => {
     const f = fixture();
     withDependencyCacheLock(f.cache, () => {
-      const started = performance.now();
       const result = child(
         f,
-        "withDependencyCacheLock(cache, () => collectUnusedDependencyCaches({}));",
+        `
+import { performance } from "node:perf_hooks";
+let elapsed = 0;
+performance.now = () => elapsed;
+Atomics.wait = () => {
+  elapsed += 1_000;
+  if (elapsed > 60_000) throw new Error("Exceeded the metadata wait budget");
+};
+withDependencyCacheLock(cache, () => { throw new Error("Stole a live lock"); });`,
       );
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain("metadata is busy");
-      const elapsed = performance.now() - started;
-      expect(elapsed).toBeGreaterThanOrEqual(1_000);
-      expect(elapsed).toBeLessThan(3_000);
+      expect(result.stderr).toContain("metadata is busy after 60000 ms; retain");
       expect(readdirSync(join(f.cache, ".metadata-lock"))).toHaveLength(2);
     });
     expect(existsSync(join(f.cache, ".metadata-lock"))).toBe(false);

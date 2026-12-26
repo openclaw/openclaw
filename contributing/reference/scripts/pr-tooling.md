@@ -191,6 +191,11 @@ inspect or remove one directory. It rechecks physical identities and never follo
 aliases. The metadata critical section also has an inherited kernel lock, so a
 killed owner cannot strand its mutex or abandon a still-running deletion helper.
 
+Wrappers normally wait up to one second for cache metadata. If they observe a
+live owner, they allow up to 60 seconds total from the first attempt, the time
+allowed for one lifetime inspection. A change of owner does not restart the
+wait. If the cache stays busy, leave the lock in place.
+
 Stage intent commits before directory creation. Publication keeps that intent
 until the installation and hold commit; eviction records detach intent in the
 same transaction that removes reuse eligibility. The next collector can finish
@@ -754,8 +759,8 @@ and that no retained `tooling-recover` obligation remains. Evidence alone grants
 no release authority. Preserve this exclusion until the outcome is reconciled.
 
 The dry run scans processes once; release rescans immediately before each anchor.
-Scans run outside the metadata mutex, which other wrappers wait on for at most one
-second. Each checks creator PIDs, process groups, command lines, and open files.
+Scans run outside the metadata mutex. Each checks creator PIDs, process groups,
+command lines, and open files.
 A live same-user creator or process in its group blocks release;
 PID reuse by the same user intentionally delays it, while a foreign-user PID is
 recorded separately. Any process referencing an anchor basename or one of its
