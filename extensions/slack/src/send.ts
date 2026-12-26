@@ -102,7 +102,7 @@ type SlackResolvedDelivery = Readonly<{
   }>;
 }>;
 
-const slackDefaultSendIdentities = new Map<string, SlackSendIdentity>();
+const slackDefaultSendIdentities = new Map<string, { identity?: SlackSendIdentity }>();
 
 type SlackSendOpts = {
   cfg: OpenClawConfig;
@@ -135,17 +135,21 @@ type SlackSendOpts = {
   onDeliveryResult?: (result: SlackSendResult) => Promise<void> | void;
 };
 
-export function setSlackDefaultSendIdentity(accountId: string, identity?: SlackSendIdentity): void {
-  const normalizedAccountId = normalizeOptionalString(accountId);
-  if (!normalizedAccountId) {
-    return;
+export function registerSlackRelayIdentity(accountId: string, signal?: AbortSignal) {
+  const entry: { identity?: SlackSendIdentity } = {};
+  if (!signal?.aborted) {
+    slackDefaultSendIdentities.set(accountId, entry);
   }
-  const normalizedIdentity = normalizeSlackSendIdentity(identity);
-  if (normalizedIdentity) {
-    slackDefaultSendIdentities.set(normalizedAccountId, normalizedIdentity);
-  } else {
-    slackDefaultSendIdentities.delete(normalizedAccountId);
-  }
+  return {
+    setIdentity(identity: SlackSendIdentity | undefined) {
+      entry.identity = normalizeSlackSendIdentity(identity);
+    },
+    release() {
+      if (slackDefaultSendIdentities.get(accountId) === entry) {
+        slackDefaultSendIdentities.delete(accountId);
+      }
+    },
+  };
 }
 
 function readSlackRequestErrorMessage(value: unknown): string {
@@ -334,7 +338,7 @@ function resolveSlackDelivery(params: {
     credential,
     identity:
       normalizeSlackSendIdentity(params.opts.identity) ??
-      slackDefaultSendIdentities.get(params.account.accountId),
+      slackDefaultSendIdentities.get(params.account.accountId)?.identity,
     recipient: params.recipient,
     teamId: params.recipient.teamId,
     unfurl: params.recipient.teamId

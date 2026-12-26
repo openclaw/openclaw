@@ -5,6 +5,7 @@ import net, { type AddressInfo } from "node:net";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import tls from "node:tls";
+import { WebClient } from "@slack/web-api";
 import { createDeferred as deferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   PROXY_FIXTURE_CERTIFICATE as RELAY_TEST_TLS_CERT,
@@ -14,7 +15,7 @@ import {
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { type WebSocket, WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SlackSendIdentity } from "../send.js";
+import { registerSlackRelayIdentity, sendMessageSlack, type SlackSendIdentity } from "../send.js";
 import {
   buildRelayWebSocketOptions,
   buildRelayWebSocketUrl,
@@ -177,6 +178,90 @@ describe("Slack relay source", () => {
     await closeRelay(server);
   });
 
+  it.each([1000, 1006])(
+    "drops send defaults during relay recovery after close %i",
+    async (code) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { server, url } = await listenRelay();
+      const first = deferred<WebSocket>();
+      const second = deferred<WebSocket>();
+      const recovering = deferred<void>();
+      const ready = deferred<void>();
+      const refreshed = deferred<void>();
+      const hello = (username: string) =>
+        JSON.stringify({
+          type: "hello",
+          slack_identity: { username, icon_url: `https://example.com/${username}.png` },
+        });
+      server.once("connection", (socket) => {
+        first.resolve(socket);
+        socket.send(hello("Router"));
+        server.once("connection", (next) => second.resolve(next));
+      });
+      const client = new WebClient("xoxb-test");
+      const post = vi.spyOn(client.chat, "postMessage").mockResolvedValue({ ok: true, ts: "1.0" });
+      const send = async (accountId = "default", identity?: SlackSendIdentity) => {
+        await sendMessageSlack("channel:C123", "test", {
+          cfg: { channels: { slack: { botToken: "xoxb-test" } } },
+          client,
+          accountId,
+          identity,
+        });
+        const payload = post.mock.calls.at(-1)![0];
+        return ["username" in payload ? payload.username : undefined, payload.icon_url];
+      };
+      const relay = registerSlackRelayIdentity("default");
+      const other = registerSlackRelayIdentity("other");
+      other.setIdentity({ username: "Other" });
+      const monitor = startRelayMonitor(
+        { url },
+        (status) => {
+          if (status.connected === false && status.lastError) {
+            recovering.resolve();
+          }
+        },
+        {
+          setIdentity: (identity) => {
+            relay.setIdentity(identity);
+            if (identity?.username === "Router") {
+              ready.resolve();
+            }
+            if (identity?.username === "New") {
+              refreshed.resolve();
+            }
+          },
+        },
+      );
+      try {
+        await ready.promise;
+        expect(await send()).toEqual(["Router", "https://example.com/Router.png"]);
+        const socket = await first.promise;
+        if (code === 1000) {
+          socket.close(code);
+        } else {
+          socket.terminate();
+        }
+        await recovering.promise;
+        await vi.advanceTimersByTimeAsync(500);
+        expect(await send()).toEqual([undefined, undefined]);
+        expect(await send("other")).toEqual(["Other", undefined]);
+        expect(await send("default", { username: "Explicit" })).toEqual(["Explicit", undefined]);
+        await vi.advanceTimersByTimeAsync(3000);
+        const next = await second.promise;
+        expect(await send()).toEqual([undefined, undefined]);
+        next.send(hello("New"));
+        await refreshed.promise;
+        expect(await send()).toEqual(["New", "https://example.com/New.png"]);
+      } finally {
+        await monitor.stop();
+        await closeRelay(server);
+        other.release();
+        relay.release();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("settles durable acceptance before recovering from a websocket error", async () => {
     const { server, url } = await listenRelay();
     const connected = deferred<WebSocket>();
@@ -184,15 +269,19 @@ describe("Slack relay source", () => {
     server.once("connection", (socket) => {
       socket.once("close", () => socketClosed.resolve());
       connected.resolve(socket);
+      socket.send(JSON.stringify({ type: "hello", slack_identity: { username: "First" } }));
       socket.send(eventFrame("pending-on-error", {}));
+      socket.send(JSON.stringify({ type: "hello", slack_identity: { username: "Stale" } }));
     });
     const acceptStarted = deferred<void>();
     const acceptDone = deferred<void>();
+    const identities: Array<SlackSendIdentity | undefined> = [];
     const statuses: Array<Record<string, unknown>> = [];
     const { abortController, stopped } = startRelayMonitor(
       { url },
       (status) => statuses.push(status),
       {
+        setIdentity: (identity) => identities.push(identity),
         acceptRelayEvent: async () => {
           acceptStarted.resolve();
           await acceptDone.promise;
@@ -204,10 +293,12 @@ describe("Slack relay source", () => {
       const socket = await connected.promise;
       socket.send(Buffer.alloc(SLACK_RELAY_MAX_PAYLOAD_BYTES + 1));
       await socketClosed.promise;
+      expect(identities).toEqual([{ username: "First" }, undefined]);
       expect(statuses.filter((status) => status.lifecycle === "recovering")).toEqual([]);
       abortController.abort();
       acceptDone.resolve();
       await expect(stopped).resolves.toBeUndefined();
+      expect(identities).toEqual([{ username: "First" }, undefined]);
     } finally {
       abortController.abort();
       acceptDone.resolve();
