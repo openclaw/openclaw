@@ -506,9 +506,9 @@ export function installEmbeddedAttemptStreamGuards(
         (request.requestIndex === 1 &&
         (request.prefixUnchanged ||
           (replaysWholeHistory &&
-            !contextGuards.clearedToolResults() &&
             request.requestGapMs === undefined &&
             restoredTools !== undefined &&
+            !contextGuards.clearedToolResults() &&
             (context.tools ?? []).every(({ name }) => restoredTools.names.has(name)) &&
             !context.messages.some(
               ({ content }) =>
