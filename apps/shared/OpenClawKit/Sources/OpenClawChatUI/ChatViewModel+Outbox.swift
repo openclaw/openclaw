@@ -383,7 +383,8 @@ extension OpenClawChatViewModel {
     /// A waiting message the Gateway already holds can still leave before its turn: the Gateway withdraws an
     /// input that has not started, and never stops one that has.
     public func canWithdrawQueuedMessage(_ messageID: UUID) -> Bool {
-        self.healthOK && self.outboxStatesByMessageID[messageID] == .confirming && self.messageQueue.holds(messageID)
+        self.healthOK && self.outboxStatesByMessageID[messageID] == .confirming && self.messageQueue.holds(messageID) &&
+            !(self.outboxCommandIDsByMessageID[messageID].map(self.withdrawnQueuedCommandIDs.contains) ?? false)
     }
 
     /// Delete for a waiting message the Gateway holds. Nothing changes until the Gateway confirms it dropped the
@@ -422,6 +423,7 @@ extension OpenClawChatViewModel {
             }
             let result = await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
             if result == .unavailable {
+                self.withdrawnQueuedCommandIDs.insert(commandID)
                 // The Gateway's cancelled receipt lets the outbox's confirmation read retire the row.
                 self.scheduleOutboxConfirmation(
                     targets: [Self.deliveryTarget(for: command): [commandID]],
@@ -892,45 +894,54 @@ extension OpenClawChatViewModel {
     func confirmOutboxCommands(
         in messages: [OpenClawChatMessage],
         cancelledRunIDs: Set<String> = [],
-        consumedRunIDs: Set<String> = [])
+        consumedEventIDs: [String: String] = [:])
     {
         self.observeCanonicalOutboxMessageKeys(in: messages)
         Task { [weak self] in
             await self?.confirmOutboxCommandsNow(
-                in: messages, cancelledRunIDs: cancelledRunIDs, consumedRunIDs: consumedRunIDs)
+                in: messages, cancelledRunIDs: cancelledRunIDs, consumedEventIDs: consumedEventIDs)
         }
     }
 
     func confirmOutboxCommandsNow(
         in messages: [OpenClawChatMessage],
         cancelledRunIDs: Set<String> = [],
-        consumedRunIDs: Set<String> = []) async
+        consumedEventIDs: [String: String] = [:]) async
     {
         self.observeCanonicalOutboxMessageKeys(in: messages)
         guard let outbox else { return }
         let confirmedKeys = Set(messages.compactMap { ChatPayloadDecoding.trimmedNonEmptyString($0.idempotencyKey) })
-        guard !confirmedKeys.isEmpty || !cancelledRunIDs.isEmpty || !consumedRunIDs.isEmpty else { return }
+        guard !confirmedKeys.isEmpty || !cancelledRunIDs.isEmpty || !consumedEventIDs.isEmpty else { return }
         let commands = await outbox.loadCommands().filter { command in
             // Command UUIDs are gateway-global. Match the durable identity,
             // not a presentation alias (`main` vs `agent:<id>:main`).
             confirmedKeys.contains(Self.outboxUserIdempotencyKey(command.id)) || cancelledRunIDs.contains(command.id) ||
-                consumedRunIDs.contains(command.id)
+                consumedEventIDs[command.id] != nil
         }
         for command in commands {
+            // A collect turn carries this send inside another row; its own bubble goes once that row is here.
+            var mergedInto: String?
             if let canonicalMessage = messages.first(where: {
                 ChatPayloadDecoding.trimmedNonEmptyString($0.idempotencyKey) ==
                     Self.outboxUserIdempotencyKey(command.id)
             }) {
                 await self.persistCanonicalOutboxEvidence(canonicalMessage, for: command)
-            } else if !consumedRunIDs.contains(command.id),
-                      !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey(command.id))
-            {
+            } else if let event = consumedEventIDs[command.id] {
+                guard messages.contains(where: { $0.transcriptMessageID == event }) else { continue }
+                mergedInto = event
+            } else if !self.canonicalOutboxMessageKeys.contains(Self.outboxUserIdempotencyKey(command.id)) {
                 _ = await outbox.confirmCancellation(id: command.id, attemptVersion: command.attemptVersion)
                 continue
             }
             let result = await outbox.confirmCommand(id: command.id, attemptVersion: command.attemptVersion)
             if result == .updated || result == .confirmed {
+                let messageID = self.outboxMessageIDsByCommandID[command.id]
                 self.clearOutboxState(forCommandID: command.id)
+                if mergedInto != nil, let messageID,
+                   let row = self.messages.first(where: { $0.id == messageID }), row.transcriptMessageID == nil
+                {
+                    self.replaceMessages(self.messages.filter { $0.id != messageID })
+                }
             }
         }
     }
@@ -1753,6 +1764,7 @@ extension OpenClawChatViewModel {
         self.keepReleasedPlace(of: messageID)
         self.outboxDispatchedCommandIDs.remove(commandID)
         self.gatewayHeldInputRunIDs.remove(commandID)
+        self.withdrawnQueuedCommandIDs.remove(commandID)
         self.outboxMessageIDsByCommandID.removeValue(forKey: commandID)
         self.outboxCommandIDsByMessageID.removeValue(forKey: messageID)
         self.outboxStatesByMessageID.removeValue(forKey: messageID)
@@ -1767,9 +1779,6 @@ extension OpenClawChatViewModel {
         let queue = self.messageQueue
         guard queue.released.contains(messageID) || queue.holds(messageID) else { return }
         let placed = ChatMessageQueue(released: [messageID]).transcript(self.messages)
-        // Never past a later turn: the Gateway's order of user messages stands.
-        let turns = { (rows: [OpenClawChatMessage]) in rows.filter { $0.role.lowercased() == "user" }.map(\.id) }
-        guard turns(placed) == turns(self.messages) else { return }
         if placed.map(\.id) != self.messages.map(\.id) { self.replaceMessages(placed) }
     }
 

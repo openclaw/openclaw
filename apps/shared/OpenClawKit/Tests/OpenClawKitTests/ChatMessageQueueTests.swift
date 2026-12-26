@@ -440,6 +440,7 @@ struct ChatMessageQueueViewModelTests {
         model.outboxMessageIDsByCommandID["b"] = followUp.id
         model.outboxStatesByMessageID = [followUp.id: .confirming]
         model.outboxSendContextByMessageID[followUp.id] = (mode: .followup, waitsForReply: true)
+        #expect(model.messageQueue.transcript(model.messages).map(\.id) == gatewayOrder.map(\.id))
         model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
         #expect(model.messages.map(\.id) == gatewayOrder.map(\.id))
     }
@@ -470,9 +471,13 @@ struct ChatMessageQueueViewModelTests {
         #expect(await store.loadCommands().map(\.status) == [.awaitingConfirmation, .awaitingConfirmation])
 
         let history = Data(#"""
-        {"sessionKey":"agent:main:main","messages":[],
+        {"sessionKey":"agent:main:main","messages":[
+          {"role":"user","content":[{"type":"text","text":"Add a day trip\n\nUnder 600 euros"}],"timestamp":3,
+           "__openclaw":{"id":"batch"}}],
          "inputReceipts":[{"runId":"first","state":"consumed","consumedByEventId":"batch"},
-           {"runId":"second","state":"consumed","consumedByEventId":"batch"}]}
+           {"runId":"second","state":"consumed","consumedByEventId":"batch"}],
+         "inputConsumptions":[{"runId":"first","consumedByEventId":"batch"},
+           {"runId":"second","consumedByEventId":"batch"}]}
         """#.utf8)
         await transport.state.update { $0.historyForRequestedInput = ("first", history) }
         _ = await model.refreshHistoryAfterRun()
@@ -480,6 +485,7 @@ struct ChatMessageQueueViewModelTests {
         try await waitForOutboxState { model.outboxStatesByMessageID.isEmpty }
         #expect(model.messageQueue.held.isEmpty)
         #expect(await store.loadCommands().isEmpty)
+        #expect(model.messages.filter { $0.role == "user" }.map(\.transcriptMessageID) == ["batch"])
     }
 
     @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {

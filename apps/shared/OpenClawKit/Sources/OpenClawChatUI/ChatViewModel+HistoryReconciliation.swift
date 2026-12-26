@@ -1017,7 +1017,7 @@ extension OpenClawChatViewModel {
         confirmOutboxCommands(
             in: incoming,
             cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys),
-            consumedRunIDs: payload.consumedInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
+            consumedEventIDs: payload.consumedInputEventIDs.filter { self.outboxMessageIDsByCommandID[$0.key] != nil })
         self.prunePendingLocalUserEchoMessageIDs()
         self.clearProvisionalFinalMarkersAdoptedByHistory(incoming)
         self.pruneProvisionalFinalMessages()

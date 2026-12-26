@@ -1447,9 +1447,11 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         return ids
     }
 
-    /// Inputs a turn already took, alone or merged with others into one transcript row.
-    var consumedInputRunIDs: Set<String> {
-        Set((self.inputReceipts ?? []).compactMap { $0.state == "consumed" ? $0.runId : nil })
+    /// Inputs a turn already took, alone or merged with others, keyed to the transcript row that carries them.
+    var consumedInputEventIDs: [String: String] {
+        Dictionary(
+            (self.inputConsumptions ?? []).map { ($0.runId, $0.consumedByEventId) },
+            uniquingKeysWith: { first, _ in first })
     }
 
     func hasInputReceipt(for runID: String) -> Bool {

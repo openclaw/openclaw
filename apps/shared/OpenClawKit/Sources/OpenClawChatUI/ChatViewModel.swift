@@ -142,6 +142,8 @@ public final class OpenClawChatViewModel {
     var optimisticSendWaitsForReply = false
     /// Sends the Gateway reported holding for a later turn on the last outbox confirmation read.
     var gatewayHeldInputRunIDs = Set<String>()
+    /// Held sends the Gateway already withdrew while the outbox still has to record it.
+    var withdrawnQueuedCommandIDs = Set<String>()
     /// Outbox commands whose `chat.send` has started. Before that a send may still be uploading its attachments.
     var outboxDispatchedCommandIDs = Set<String>()
     /// Attachments and preparing tiles that send took. They stay in `attachments`, `preparingAttachments`

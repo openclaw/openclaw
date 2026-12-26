@@ -33,7 +33,8 @@ struct ChatMessageQueue: Equatable {
     }
 
     /// The transcript without the waiting messages. A message that left the queue follows the reply it waited
-    /// for, even where that reply landed after it in the local list, and stays ahead of its own run's rows.
+    /// for, even where that reply landed after it in the local list, and stays ahead of its own run's rows. It never
+    /// moves past a later message from the person: that order is the Gateway's.
     func transcript(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
         guard !self.held.isEmpty || !self.released.isEmpty else { return messages }
         let held = Set(self.held.map(\.id))
@@ -48,6 +49,9 @@ struct ChatMessageQueue: Equatable {
             if let run = message.workRunID, let index = moving.firstIndex(where: { $0.workRunID == run }) {
                 rows.append(contentsOf: moving[...index])
                 moving.removeFirst(index + 1)
+            } else if message.role.lowercased() == "user" {
+                rows.append(contentsOf: moving)
+                moving.removeAll()
             }
             rows.append(message)
         }

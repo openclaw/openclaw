@@ -1587,7 +1587,7 @@ extension OpenClawChatViewModel {
                             await self.confirmOutboxCommandsNow(
                                 in: incoming,
                                 cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
-                                consumedRunIDs: payload.consumedInputRunIDs.intersection(inputRunIDs))
+                                consumedEventIDs: payload.consumedInputEventIDs.filter { inputRunIDs.contains($0.key) })
                             return (payload, incoming)
                         })
                     if result.cancelled { return }
@@ -1602,7 +1602,7 @@ extension OpenClawChatViewModel {
                     await confirmOutboxCommandsNow(
                         in: incoming,
                         cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
-                        consumedRunIDs: payload.consumedInputRunIDs.intersection(inputRunIDs))
+                        consumedEventIDs: payload.consumedInputEventIDs.filter { inputRunIDs.contains($0.key) })
                 }
             } catch is CancellationError {
                 // The gateway route changed during confirmation. Keep every
