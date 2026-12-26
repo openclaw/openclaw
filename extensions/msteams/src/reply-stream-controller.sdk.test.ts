@@ -494,6 +494,25 @@ describe("Teams partial streams with formatted Markdown", () => {
     expect(sent.at(-1)).toMatchObject({ type: "message", text: expected });
   });
 
+  it.each([
+    ["emoji", "Done **✅ pending", "Done"],
+    ["punctuation", "Done __!pending", "Done"],
+    ["escaped", String.raw`Done \*\*✅ pending`, String.raw`Done \*\*✅ pending`],
+  ])("keeps unfinished emphasis out of attachment replies (%s)", async (kind, text, expected) => {
+    const scenario = "prefix-attachment-" + kind;
+    const { controller } = await acknowledgedController(scenario, text, "Done");
+    const image = { mediaUrl: "https://example.test/image.png" };
+    expect(controller.preparePayload(image)).toEqual(image);
+    await expect(controller.finalize()).resolves.toMatchObject(receipt(scenario, expected));
+    const sent = scenarioRequests(scenario);
+    expect(sent.every((entry) => entry.status === 201 && expected.startsWith(entry.text))).toBe(
+      true,
+    );
+    expect(sent.filter(({ type }) => type === "message")).toEqual([
+      expect.objectContaining({ text: expected }),
+    ]);
+  });
+
   it("streams the final message's formatting so Teams accepts every update", async () => {
     const scenario = "prefix-format";
     const reply =

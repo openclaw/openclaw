@@ -353,7 +353,7 @@ export function isCompleteMSTeamsAttachmentText(markdown: string): boolean {
   const { blocks, codeProtected } = prepareMSTeamsMarkdown(markdown, "off", false);
   return (
     !blocks?.some((block) => block.codeClosed === false) &&
-    !/(?:^|\s)(?:\*\*|__|~~)(?=[\p{L}\p{N}])/u.test(codeProtected.text)
+    !/(?:^|\s)(?:\*\*|__|~~)(?=\S)/u.test(codeProtected.text)
   );
 }
 
