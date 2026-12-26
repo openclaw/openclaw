@@ -355,7 +355,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const defaultAction =
       !catalog && this.dashboardDefaultMenuAction(row, this.state?.sidebarLayout);
     const layoutMenuActions: HeaderMenuQuickAction[] = defaultAction
-      ? [{ id: "dashboard-default", icon: "check", ...defaultAction }]
+      ? [{ icon: "check", ...defaultAction }]
       : [];
     const placement = resolveChatPanePlacement({
       gatewaySnapshot: this.context.gateway.snapshot,

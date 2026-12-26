@@ -91,7 +91,7 @@ export function createHeaderMenuPresentation(
       return {
         viewActions: phone
           ? layout.allActions
-          : layout.actions.filter((x) => x.id === "close-pane"),
+          : layout.actions.filter((x) => x.id === "close-pane" || x.id === "chat-default"),
         viewContent: phone ? headerActions : undefined,
         versions:
           phone || h.catalog
@@ -419,6 +419,7 @@ export function createMobileHeaderSessionMenu(options: {
                           "view:tool-calls",
                           "view:commentary",
                           "view:speech-bubbles",
+                          "layout:chat-default",
                         ].includes(entry.id),
                       )}
                     select={select}

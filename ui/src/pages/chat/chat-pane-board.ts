@@ -59,6 +59,15 @@ import {
   type SidebarLayout,
 } from "./sidebar-layout.ts";
 
+type OpeningView = "chat" | "split" | "expanded";
+
+function openingViewPatch(view: OpeningView) {
+  if (view === "chat") {
+    return { boardFace: "chat" } as const;
+  }
+  return { boardFace: "dashboard", boardPresentation: view } as const;
+}
+
 export abstract class ChatPaneBoard extends ChatPaneHistory {
   boardView: HTMLElementTagNameMap["openclaw-board-view"] | null = null;
   private nullBoardProvider: { cacheKey: string; provider: BoardProvider } | undefined;
@@ -74,7 +83,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     ]);
   }
 
-  private canSaveDashboardDefault(row: GatewaySessionRow): boolean {
+  private canSaveDashboardDefault(row: GatewaySessionRow, view: OpeningView): boolean {
     return Boolean(
       this.state?.connected &&
       row.sessionId &&
@@ -86,15 +95,18 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       }) &&
       readSessionMethodAccess(this.context.gateway.snapshot, {
         method: "sessions.patch",
-        params: { key: row.key, boardFace: "dashboard", boardPresentation: "split" },
+        params: { key: row.key, ...openingViewPatch(view) },
       }).allowed,
     );
   }
 
-  private isDashboardDefault(row: GatewaySessionRow, presentation: "split" | "expanded"): boolean {
+  private isOpeningView(row: GatewaySessionRow, view: OpeningView): boolean {
+    if (view === "chat") {
+      return resolveSessionPreferredFace(row) === "chat";
+    }
     return (
       resolveSessionPreferredFace(row) === "dashboard" &&
-      presentation === (row.boardPresentation ?? "split")
+      view === (row.boardPresentation ?? "split")
     );
   }
 
@@ -102,40 +114,48 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     row: GatewaySessionRow | undefined,
     layout: SidebarLayout | undefined,
   ) {
-    const presentation = layout ? sidebarDashboardPresentation(layout) : undefined;
-    if (!row?.sessionId || !this.state?.connected || !presentation) {
+    if (!row?.sessionId || !this.state?.connected || !layout) {
       return undefined;
     }
+    const view = sidebarDashboardPresentation(layout) ?? "chat";
     const description = t("chat.sidePanel.defaultViewDescription");
-    if (this.isDashboardDefault(row, presentation)) {
+    if (this.isOpeningView(row, view)) {
+      if (view === "chat") {
+        return undefined;
+      }
       return {
+        id: "dashboard-default",
         kind: "status" as const,
         label: t("chat.sidePanel.currentViewIsDefault"),
         description,
       };
     }
-    if (!this.canSaveDashboardDefault(row)) {
+    if (!this.canSaveDashboardDefault(row, view)) {
       return undefined;
     }
     const saving =
       this.dashboardPresentation.defaultWrite?.owner === this.dashboardDefaultWriteOwner;
     const agentId = this.resolveBoardConversation().agentId;
+    const label =
+      view === "chat" ? "chat.sidePanel.openInChatByDefault" : "chat.sidePanel.useViewAsDefault";
     return {
-      label: t(saving ? "chat.sidePanel.savingDefault" : "chat.sidePanel.useViewAsDefault"),
+      id: view === "chat" ? "chat-default" : "dashboard-default",
+      label: t(saving ? "chat.sidePanel.savingDefault" : label),
       description,
       disabled: saving,
-      onActivate: () => void this.saveDashboardDefault(row, agentId),
+      onActivate: () => void this.saveDashboardDefault(row, agentId, view),
     };
   }
 
   protected async saveDashboardDefault(
     row: GatewaySessionRow,
     agentId: string | undefined,
+    requestedView?: OpeningView,
   ): Promise<void> {
     const scope = this.captureConnectionScope();
     const currentRow = this.state ? selectedChatSessionRow(this.state) : undefined;
-    const presentation = this.state
-      ? sidebarDashboardPresentation(this.state.sidebarLayout)
+    const view = this.state
+      ? (sidebarDashboardPresentation(this.state.sidebarLayout) ?? "chat")
       : undefined;
     if (
       !scope ||
@@ -143,21 +163,16 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       currentRow.key !== row.key ||
       currentRow.sessionId !== row.sessionId ||
       this.resolveBoardConversation().agentId !== agentId ||
-      !presentation ||
-      !this.canSaveDashboardDefault(currentRow) ||
-      this.isDashboardDefault(currentRow, presentation) ||
+      !view ||
+      (requestedView !== undefined && requestedView !== view) ||
+      !this.canSaveDashboardDefault(currentRow, view) ||
+      this.isOpeningView(currentRow, view) ||
       this.dashboardPresentation.defaultWrite?.owner === this.dashboardDefaultWriteOwner
     ) {
       return;
     }
     const operation = { owner: this.dashboardDefaultWriteOwner };
-    const noticeKey = JSON.stringify([
-      scope.generation,
-      row.key,
-      row.sessionId,
-      agentId,
-      presentation,
-    ]);
+    const noticeKey = JSON.stringify([scope.generation, row.key, row.sessionId, agentId, view]);
     this.dashboardPresentation.defaultWrite = operation;
     const isCurrent = () =>
       this.ownsHeaderOutcomeScope(scope) &&
@@ -166,14 +181,10 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       this.dashboardDefaultWriteOwner === operation.owner &&
       selectedChatSessionRow(scope.state)?.sessionId === row.sessionId;
     try {
-      const result = await scope.sessions.patch(
-        row.key,
-        { boardFace: "dashboard", boardPresentation: presentation },
-        {
-          agentId,
-          expectedSessionId: row.sessionId,
-        },
-      );
+      const result = await scope.sessions.patch(row.key, openingViewPatch(view), {
+        agentId,
+        expectedSessionId: row.sessionId,
+      });
       if (!isCurrent()) {
         return;
       }
@@ -183,7 +194,9 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       scope.state.clearDashboardDefaultError(noticeKey);
       showToast({
         severity: "success",
-        message: t("chat.sidePanel.defaultSaved"),
+        message: t(
+          view === "chat" ? "chat.sidePanel.chatDefaultSaved" : "chat.sidePanel.defaultSaved",
+        ),
         anchor: this.element,
       });
     } catch (error) {
