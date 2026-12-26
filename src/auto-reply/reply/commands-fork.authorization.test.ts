@@ -7,6 +7,7 @@ import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
+  listSessionEntriesCore,
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
@@ -347,6 +348,9 @@ it.each([
       if (!sandbox) {
         expect(text).toMatch(/^OpenClaw did not fork this conversation\. Your role/);
         expect(records).toEqual([]);
+        expect(
+          listSessionEntriesCore({ agentId: "main", storePath }).map((row) => row.sessionKey),
+        ).toEqual([sessionKey]);
         return;
       }
       expect(text).toMatch(/^Fork created: fork-thread\./);
