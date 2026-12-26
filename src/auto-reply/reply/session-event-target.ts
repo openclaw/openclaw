@@ -33,6 +33,7 @@ import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { isSessionDeliveryGenerationUnavailableError } from "../../config/sessions/session-delivery-generation-errors.js";
+import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -312,7 +313,7 @@ export async function captureSessionEventTargetForHost(
         return read.value;
       },
     );
-    if (options.pinnedSessionId && entry?.sessionId !== options.pinnedSessionId) {
+    if (options.pinnedSessionId && !selectBySessionId(entry, options.pinnedSessionId)) {
       throw new Error("The requesting session is missing or has changed; start a fresh request.");
     }
     let toolsAllow: ToolGrant | undefined;
