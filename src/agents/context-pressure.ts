@@ -53,7 +53,22 @@ export function isEngineCompactionDeclined(runId: string | undefined): boolean {
   return runId !== undefined && declinedRuns.has(runId);
 }
 
+const SUMMARY_FALLBACK_FAILED_KEY = Symbol.for("openclaw.summaryFallbackFailed");
+const summaryFallbackFailedRuns = resolveGlobalSingleton(
+  SUMMARY_FALLBACK_FAILED_KEY,
+  () => new Set<string>(),
+);
+
+export function markSummaryFallbackFailed(runId: string): void {
+  summaryFallbackFailedRuns.add(runId);
+}
+
+export function hasSummaryFallbackFailed(runId: string | undefined): boolean {
+  return runId !== undefined && summaryFallbackFailedRuns.has(runId);
+}
+
 export function clearBoundaryMaintenance(runId: string): void {
   deferredRuns.delete(runId);
   declinedRuns.delete(runId);
+  summaryFallbackFailedRuns.delete(runId);
 }

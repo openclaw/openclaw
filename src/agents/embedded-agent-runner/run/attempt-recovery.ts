@@ -8,6 +8,7 @@ import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../.
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
+import { markSummaryFallbackFailed } from "../../context-pressure.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   describeFailoverError,
@@ -20,7 +21,7 @@ import {
   inferSignalStatus,
 } from "../../failover/classification-rules.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
-import { getFailoverErrorCode } from "../../failover/error.js";
+import { FailoverError, getFailoverErrorCode } from "../../failover/error.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
@@ -494,9 +495,37 @@ export async function recoverEmbeddedRunAttempt(input: {
       log.warn("Retry status callback failed. Continuing recovery.");
     }
   };
+  const rotateAfterSummaryFailure = async (failure: FailoverError) => {
+    const failedProfileId = runtime.lastProfileId;
+    const rotated = await failoverRetryController
+      .advanceAuthProfile(failure.reason, {
+        failoverProvider: preparedRuntime.provider,
+        failoverModel: preparedRuntime.modelId,
+        logFallbackDecision: () => {},
+      })
+      .catch((error: unknown) => {
+        if (error instanceof FailoverError) {
+          return false;
+        }
+        throw error;
+      });
+    if (rotated) {
+      await failoverRetryController.maybeMarkAuthProfileFailure({
+        profileId: failedProfileId,
+        reason: failoverRetryController.resolveAuthProfileFailureReason(failure.reason),
+        modelId: preparedRuntime.modelId,
+      });
+    }
+    return rotated;
+  };
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
-    if (attempt.engineCompactionRequested) {
-      await compactForEngineRequest(commonRecoveryInput);
+    const summaryFailure = attempt.boundarySummaryFailure;
+    const rotated = summaryFailure ? await rotateAfterSummaryFailure(summaryFailure) : false;
+    if (attempt.engineCompactionRequested && !rotated) {
+      const compacted = await compactForEngineRequest(commonRecoveryInput);
+      if (summaryFailure && !compacted) {
+        markSummaryFallbackFailed(params.runId);
+      }
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({ transcript: attempt.messagesSnapshot });

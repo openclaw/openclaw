@@ -359,7 +359,6 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       }),
       getApiKeyInfo: () => null,
       advanceAttemptAuthProfile: vi.fn(async () => scenario.nextProfileAvailable ?? false),
-      hasUntriedAuthProfile: () => false,
     },
     getSessionId: () => "session:transport-drop",
   });

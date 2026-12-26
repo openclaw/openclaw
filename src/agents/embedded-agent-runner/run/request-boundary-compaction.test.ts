@@ -38,7 +38,11 @@ import {
 } from "../../../test-utils/plugin-registration.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { applyAgentCompactionSettingsFromConfig } from "../../agent-settings.js";
-import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
+import {
+  clearBoundaryMaintenance,
+  declineEngineCompaction,
+  markSummaryFallbackFailed,
+} from "../../context-pressure.js";
 import {
   extractObservedOverflowContextWindow,
   extractObservedOverflowTokenCount,
@@ -1456,66 +1460,60 @@ describe("warm text compaction at the request boundary", () => {
   it.each([
     { need: "optional", contextWindow: 32_000 },
     { need: "required", contextWindow: 8_000 },
-  ])(
-    "hands a failed $need summary to the fallback models once per run",
-    async ({ need, contextWindow }) => {
-      const onFallbackRequested = vi.fn(() => true);
-      const f = await oversizedHistory({
-        model: { ...model, contextWindow },
-        onFallbackRequested,
-      });
-      const before = structuredClone(f.sessionManager.getBranch());
-      replies = ["billing-error", "billing-error"];
+  ])("hands a failed $need summary on once per run", async ({ need, contextWindow }) => {
+    const onFallbackRequested = vi.fn();
+    const f = await oversizedHistory({
+      model: { ...model, contextWindow },
+      onFallbackRequested,
+    });
+    const before = structuredClone(f.sessionManager.getBranch());
+    replies = ["billing-error", "billing-error"];
 
-      const handedOver = await f.prepareRequest().catch((error: unknown) => error);
+    const handedOver = await f.prepareRequest().catch((error: unknown) => error);
 
-      expect(handedOver).toBeInstanceOf(RequestBoundaryCompactedSignal);
-      expect(requests.map(isSummaryRequest)).toEqual([true, true]);
-      expect(onFallbackRequested).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ reason: "billing", provider: model.provider, model: model.id }),
-      );
-      expect(f.sessionManager.getBranch()).toEqual(before);
+    expect(handedOver).toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+    expect(onFallbackRequested).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ reason: "billing", provider: model.provider, model: model.id }),
+    );
+    expect(f.sessionManager.getBranch()).toEqual(before);
 
-      declineEngineCompaction("warm-run");
-      replies = ["billing-error", "billing-error"];
-      const afterFallbacksFailed = f.prepareRequest();
-      if (need === "optional") {
-        await expect(afterFallbacksFailed).resolves.toBeUndefined();
-        expect(requests).toHaveLength(2);
-      } else {
-        await expect(afterFallbacksFailed).rejects.toThrow("Insufficient Balance");
-        expect(requests).toHaveLength(4);
-      }
-      expect(onFallbackRequested).toHaveBeenCalledOnce();
-    },
-  );
+    markSummaryFallbackFailed("warm-run");
+    replies = ["billing-error", "billing-error"];
+    const afterFallbacksFailed = f.prepareRequest();
+    if (need === "optional") {
+      await expect(afterFallbacksFailed).resolves.toBeUndefined();
+      expect(requests).toHaveLength(2);
+    } else {
+      await expect(afterFallbacksFailed).rejects.toThrow("Insufficient Balance");
+      expect(requests).toHaveLength(4);
+    }
+    expect(onFallbackRequested).toHaveBeenCalledOnce();
+  });
 
-  it("still asks for an optional summary after an unrelated decline without fallbacks", async () => {
-    const f = await oversizedHistory({ model: { ...model, contextWindow: 32_000 } });
+  it("hands off an optional summary after an unrelated engine decline", async () => {
+    const onFallbackRequested = vi.fn();
+    const f = await oversizedHistory({
+      model: { ...model, contextWindow: 32_000 },
+      onFallbackRequested,
+    });
     declineEngineCompaction("warm-run");
     replies = ["billing-error", "billing-error"];
 
-    await expect(f.prepareRequest()).resolves.toBeUndefined();
+    await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
     expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+    expect(onFallbackRequested).toHaveBeenCalledOnce();
   });
 
-  it.each<{ refusal: string; reply: Reply; allowed: boolean; asked: number }>([
-    { refusal: "a summary refused as too long", reply: "too-long", allowed: true, asked: 0 },
-    {
-      refusal: "a refusal another account can retry",
-      reply: "billing-error",
-      allowed: false,
-      asked: 1,
-    },
-  ])("keeps $refusal on the chat's model", async ({ reply, allowed, asked }) => {
-    const onFallbackRequested = vi.fn(() => allowed);
+  it("keeps a summary refused as too long on the chat's model", async () => {
+    const onFallbackRequested = vi.fn();
     const f = await oversizedHistory({ onFallbackRequested });
-    replies = [reply, reply];
+    replies = ["too-long", "too-long"];
 
     const failure = await f.prepareRequest().catch((error: unknown) => error);
 
     expect(failure).not.toBeInstanceOf(RequestBoundaryCompactedSignal);
-    expect(onFallbackRequested).toHaveBeenCalledTimes(asked);
+    expect(onFallbackRequested).not.toHaveBeenCalled();
   });
 
   it("does not reuse a fitting request's compaction error on a later oversized request", async () => {

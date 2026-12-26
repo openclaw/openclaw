@@ -581,16 +581,12 @@ export async function runEmbeddedAttemptPromptPhase(
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
                 },
-                ...(attempt.summaryFallbackAllowed
+                ...(attempt.summaryFallback
                   ? {
                       onFallbackRequested: (failure: FailoverError) => {
-                        if (!attempt.summaryFallbackAllowed?.(failure.reason)) {
-                          return false;
-                        }
                         requestBoundaryCompacted = true;
                         engineCompactionRequested = true;
                         promptState.boundarySummaryFailure = failure;
-                        return true;
                       },
                     }
                   : {}),

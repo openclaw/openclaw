@@ -13,6 +13,7 @@ import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
   deferBoundaryMaintenanceOnce,
+  hasSummaryFallbackFailed,
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
@@ -137,7 +138,7 @@ export function createRequestBoundaryCompaction(params: {
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
-  onFallbackRequested?: (failure: FailoverError) => boolean;
+  onFallbackRequested?: (failure: FailoverError) => void;
   beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
@@ -541,9 +542,8 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
-    const fallbackDeclined =
-      params.onFallbackRequested !== undefined && isEngineCompactionDeclined(params.runId);
-    if (fallbackDeclined && !historyGuard.shouldCompact && !overWindow) {
+    const fallbackFailed = hasSummaryFallbackFailed(params.runId);
+    if (fallbackFailed && !historyGuard.shouldCompact && !overWindow) {
       return undefined;
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
@@ -620,17 +620,21 @@ export function createRequestBoundaryCompaction(params: {
               },
       },
     );
+    const { onFallbackRequested } = params;
     const fallbackFailure =
-      params.onFallbackRequested && !fallbackDeclined && compactionError
+      onFallbackRequested && !fallbackFailed && compactionError
         ? resolveCompactionFailoverError(compactionError, model)
         : undefined;
     if (
+      onFallbackRequested &&
       fallbackFailure &&
       fallbackFailure.reason !== "timeout" &&
-      fallbackFailure.reason !== "context_overflow" &&
-      params.onFallbackRequested?.(fallbackFailure)
+      fallbackFailure.reason !== "context_overflow"
     ) {
-      log.warn("Request-boundary compaction failed; trying the configured fallback models");
+      onFallbackRequested(fallbackFailure);
+      log.warn(
+        "Request-boundary compaction failed; trying another account or the configured fallback models",
+      );
       throw new RequestBoundaryCompactedSignal();
     }
     const alreadyFailed = failed;

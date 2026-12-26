@@ -12,7 +12,9 @@ import {
   createAuthProfileStoreFixture,
 } from "./auth-profiles/credential-fixtures.test-support.js";
 import { installScriptedRunnerMocks } from "./embedded-agent-runner.mock-test-support.js";
+import { RequestBoundaryCompactedSignal } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
+import { FailoverError } from "./failover/error.js";
 import { model as modelDefinition } from "./model-catalog-fixtures.test-support.js";
 import {
   buildEmbeddedRunnerAssistant as buildAssistant,
@@ -33,15 +35,9 @@ const { computeBackoffMock, sleepWithAbortMock } = vi.hoisted(() => ({
   sleepWithAbortMock: vi.fn(async (_ms: number, _abortSignal?: AbortSignal) => undefined),
 }));
 
-const summaryFallbackForRateLimit: unknown[] = [];
-
 const installRunEmbeddedMocks = () => {
   installScriptedRunnerMocks({
-    runEmbeddedAttempt: (params) => {
-      const check = requireRecord(params, "embedded attempt params").summaryFallbackAllowed;
-      summaryFallbackForRateLimit.push(isFailoverReasonCheck(check) ? check("rate_limit") : check);
-      return runEmbeddedAttemptMock(params);
-    },
+    runEmbeddedAttempt: (params) => runEmbeddedAttemptMock(params),
     modelsConfig: "mock",
     backoff: {
       computeBackoff: (policy, attempt) => computeBackoffMock(policy, attempt),
@@ -136,7 +132,6 @@ beforeEach(async () => {
   runEmbeddedAttemptMock.mockImplementation(async () => {
     throw new Error("unexpected extra runEmbeddedAttempt call");
   });
-  summaryFallbackForRateLimit.length = 0;
   quotePricesMock.mockReset();
   resolveCopilotApiTokenMock.mockReset();
   resolveCopilotApiTokenMock.mockImplementation(async () => {
@@ -306,10 +301,6 @@ function expectAuthProfileAttempts(profileIds: string[]) {
       ([attempt]) => requireRecord(attempt, "embedded attempt params").authProfileId,
     ),
   ).toEqual(profileIds);
-}
-
-function isFailoverReasonCheck(value: unknown): value is (reason: "rate_limit") => boolean {
-  return typeof value === "function";
 }
 
 async function runAutoPinnedRotationCase(params: {
@@ -537,6 +528,39 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     expect((await readUsageStats(agentDir))["openai:p2"]?.lastUsed).toBe(2);
   });
 
+  it("moves a rate-limited automatic summary to the next account before the fallback models", async () => {
+    await writeAuthStore(agentDir);
+    runEmbeddedAttemptMock
+      .mockResolvedValueOnce(
+        makeAttempt({
+          terminal: {
+            kind: "failed",
+            source: "precheck",
+            error: new RequestBoundaryCompactedSignal(),
+          },
+          requestBoundaryCompacted: true,
+          engineCompactionRequested: true,
+          boundarySummaryFailure: new FailoverError("429 Too Many Requests", {
+            reason: "rate_limit",
+            provider: "openai",
+            model: "mock-1",
+          }),
+        }),
+      )
+      .mockResolvedValueOnce(makeSuccessfulAttempt());
+
+    await runTurn({
+      authProfileId: "openai:p1",
+      runId: "run:summary-rotation",
+      config: makeConfig({ fallbacks: ["openai/mock-2"] }),
+    });
+
+    expectAuthProfileAttempts(["openai:p1", "openai:p2"]);
+    expect((await readUsageStats(agentDir))["openai:p1"]).toMatchObject({
+      cooldownReason: "rate_limit",
+    });
+  });
+
   it("rotates from a rate-limited user pin to the next same-provider profile", async () => {
     await writeAuthStore(agentDir);
 
@@ -548,7 +572,7 @@ describe("runEmbeddedAgent auth profile rotation", () => {
       runId: "run:user",
     });
 
-    expect(summaryFallbackForRateLimit).toEqual([undefined, undefined]);
+    expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(2);
     const usageStats = await readUsageStats(agentDir);
     expect(usageStats["openai:p1"]?.cooldownUntil).toBeUndefined();
     expect(usageStats["openai:p2"]?.lastUsed).not.toBe(2);
@@ -730,11 +754,9 @@ describe("runEmbeddedAgent auth profile rotation", () => {
       sessionKey: "agent:test:rotate-skip-cooldown",
       runId: "run:rotate-skip-cooldown",
       authProfileId: "openai:p1",
-      config: makeConfig({ fallbacks: ["openai/mock-2"] }),
     });
 
     expectAuthProfileAttempts(["openai:p1", "openai:p3"]);
-    expect(summaryFallbackForRateLimit).toEqual([false, true]);
     expect(sleepWithAbortMock).not.toHaveBeenCalled();
     const usageStats = await readUsageStats(agentDir);
     expect(typeof usageStats["openai:p1"]?.lastUsed).toBe("number");

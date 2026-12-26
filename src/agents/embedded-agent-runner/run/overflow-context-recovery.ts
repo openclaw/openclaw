@@ -175,12 +175,12 @@ async function maintainAfterRecoveryCompaction(
 
 export async function compactForEngineRequest(
   input: EmbeddedRunCompactionRecoveryInput,
-): Promise<void> {
+): Promise<boolean> {
   const { provider, model } = input.modelSelection;
   if (!input.genericCompactionRecoveryAllowed || input.contextTokenBudget === undefined) {
     declineEngineCompaction(input.runParams.runId);
     log.warn(`[context-engine] requested compaction is not available for ${provider}/${model}`);
-    return;
+    return false;
   }
   input.assertRecoveryActive();
   const compaction = await compactEmbeddedRunForRecovery(input, {
@@ -195,13 +195,14 @@ export async function compactForEngineRequest(
   input.assertRecoveryActive();
   if (result.compacted) {
     input.runParams.onAutoCompactionSucceeded?.(input.state.autoCompactionCount);
-    return;
+    return true;
   }
   declineEngineCompaction(input.runParams.runId);
   log.warn(
     `[context-engine] requested compaction compacted nothing for ${provider}/${model}; ` +
       `ignoring further requests this run: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
   );
+  return false;
 }
 
 export async function recoverEmbeddedRunOverflow(

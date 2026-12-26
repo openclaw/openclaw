@@ -8,7 +8,6 @@ import type { ReplyMessageJoinObservation } from "../../../sessions/session-cont
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
 import type { AgentExecutionAuthBinding } from "../../execution-auth-binding.js";
-import type { FailoverReason } from "../../failover/signal.js";
 import type { ModelFallbackRouteResolution } from "../../model-fallback.types.js";
 import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import type { PreparedModelRuntimePluginGeneration } from "../../prepared-model-runtime.types.js";
@@ -125,7 +124,7 @@ export type EmbeddedRunAttemptInternalParams<
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     preserveActiveTurn?: true;
-    summaryFallbackAllowed?: (reason: FailoverReason) => boolean;
+    summaryFallback?: true;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;

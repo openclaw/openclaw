@@ -349,11 +349,6 @@ export async function runPreparedEmbeddedLoop(
           prepareAndDispatchEmbeddedRunAttempt(
             {
               permissionChange: permissionChanges.forAttempt(),
-              summaryFallbackAllowed:
-                attemptRunInput.fallbackConfigured &&
-                preparedRuntime.genericCompactionRecoveryAllowed
-                  ? (reason) => !failoverRetryController.canRotateAuthProfile(reason)
-                  : undefined,
               runInput: attemptRunInput,
               preparedRuntime,
               contextEngine,

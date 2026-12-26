@@ -555,7 +555,6 @@ export async function prepareEmbeddedRunTransport(input: {
       genericCompactionRecoveryAllowed,
       pluginHarnessOwnsAuthBootstrap,
       advanceAttemptAuthProfile,
-      hasUntriedAuthProfile: authController.hasUntriedAuthProfile,
       maybeRefreshRuntimeAuthForAuthError: authController.maybeRefreshRuntimeAuthForAuthError,
       stopRuntimeAuthRefreshTimer: authController.close,
       getApiKeyInfo: () => authState.apiKeyInfo,

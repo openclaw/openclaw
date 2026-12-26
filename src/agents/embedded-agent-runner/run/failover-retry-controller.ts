@@ -117,12 +117,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
   >;
   preparedRuntime: Pick<
     PreparedRuntime,
-    | "provider"
-    | "modelId"
-    | "profileFailureStore"
-    | "getApiKeyInfo"
-    | "advanceAttemptAuthProfile"
-    | "hasUntriedAuthProfile"
+    "provider" | "modelId" | "profileFailureStore" | "getApiKeyInfo" | "advanceAttemptAuthProfile"
   > & {
     snapshot: () => {
       lastProfileId?: string;
@@ -229,14 +224,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
     });
   };
 
-  const authProfileRotationBlocked = (reason: FailoverReason | null) =>
-    connectionFailureFallback ||
-    (params.retryTransientErrors === false &&
-      (reason === "rate_limit" ||
-        reason === "overloaded" ||
-        reason === "server_error" ||
-        reason === "timeout"));
-
   const advanceRateLimitAuthProfile = async (context: RateLimitAuthProfileContext) => {
     if (retries.sharedTpmFallback) {
       return false;
@@ -321,21 +308,20 @@ export function createEmbeddedRunFailoverRetryController(input: {
       }
     },
     advanceAuthProfile: (reason: FailoverReason | null, context: RateLimitAuthProfileContext) => {
-      if (authProfileRotationBlocked(reason)) {
+      if (
+        connectionFailureFallback ||
+        (params.retryTransientErrors === false &&
+          (reason === "rate_limit" ||
+            reason === "overloaded" ||
+            reason === "server_error" ||
+            reason === "timeout"))
+      ) {
         return Promise.resolve(false);
       }
       return reason === "rate_limit"
         ? advanceRateLimitAuthProfile(context)
         : advanceAttemptAuthProfile();
     },
-    canRotateAuthProfile: (reason: FailoverReason) =>
-      !authProfileRotationBlocked(reason) &&
-      (reason !== "rate_limit" ||
-        (!retries.sharedTpmFallback &&
-          !(
-            rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS && fallbackConfigured
-          ))) &&
-      preparedRuntime.hasUntriedAuthProfile(),
     maybeMarkAuthProfileFailure,
     resolveAuthProfileFailureReason: resolveProfileFailureReason,
     recoverThrownHarnessAuthFailure: async (error: unknown): Promise<AuthRetryTrace | null> => {
