@@ -246,6 +246,7 @@ export function startBuzzDirectoryRelay(params: {
           params.signal && activeSignal
             ? AbortSignal.any([params.signal, activeSignal])
             : (activeSignal ?? params.signal);
+        let timedOut = false;
         try {
           await queryBuzzDirectoryRooms({
             relay: params.relay,
@@ -253,7 +254,10 @@ export function startBuzzDirectoryRelay(params: {
             state: params.state,
             channelIds: [channelId],
             onRoomChanged: params.onRoomChanged,
-            onTimeout: reportError,
+            onTimeout: (error) => {
+              timedOut = true;
+              reportError(error);
+            },
             closeSubscriptionOnTimeout: true,
             signal: querySignal,
           });
@@ -265,7 +269,9 @@ export function startBuzzDirectoryRelay(params: {
             !params.signal?.aborted &&
             !roomRefreshSignals.get(channelId)?.aborted
           ) {
-            reportError(error);
+            if (!timedOut) {
+              reportError(error);
+            }
             continue;
           }
           throw error;

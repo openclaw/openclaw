@@ -1,6 +1,7 @@
 import { normalizeURL } from "nostr-tools/utils";
 import {
   type buildChannelInboundEventContext,
+  hasVisibleInboundReplyDispatch,
   logInboundDrop,
   recordDroppedChannelInboundHistory,
   createChannelInboundEnvelopeBuilderAsync,
@@ -329,41 +330,7 @@ export async function handleBuzzInbound(params: {
     },
   });
   if (result.dispatched) {
-    const dispatchResult = result.dispatchResult as
-      | {
-          queuedFinal?: boolean;
-          commandReply?: boolean;
-          observedReplyDelivery?: boolean;
-          noVisibleReplyFallbackDelivered?: boolean;
-          deliberateSilentTerminalReply?: boolean;
-          deferredToActiveRun?: string;
-          settledReceipt?: {
-            anyVisibleDelivered?: boolean;
-            counts?: {
-              final?: { delivered?: number };
-              block?: { delivered?: number };
-              tool?: { delivered?: number };
-            };
-          };
-          sessionMetadataChanges?: unknown[];
-          counts?: { final?: number; block?: number; tool?: number };
-        }
-      | undefined;
-    const receipt = dispatchResult?.settledReceipt;
-    const deliveredVisible = receipt
-      ? Boolean(
-          receipt.anyVisibleDelivered ||
-          (receipt.counts?.final?.delivered ?? 0) > 0 ||
-          (receipt.counts?.block?.delivered ?? 0) > 0 ||
-          (receipt.counts?.tool?.delivered ?? 0) > 0,
-        )
-      : Boolean(
-          dispatchResult?.queuedFinal ||
-          (dispatchResult?.counts &&
-            ((dispatchResult.counts.final ?? 0) > 0 ||
-              (dispatchResult.counts.block ?? 0) > 0 ||
-              (dispatchResult.counts.tool ?? 0) > 0)),
-        );
+    const dispatchResult = result.dispatchResult;
     const consumeHistory = () => {
       const remaining = historyMap
         .get(historyKey)
@@ -400,9 +367,8 @@ export async function handleBuzzInbound(params: {
     }
     const hasEffect = Boolean(
       turnAdopted ||
-      deliveredVisible ||
+      hasVisibleInboundReplyDispatch(dispatchResult) ||
       dispatchResult?.commandReply ||
-      dispatchResult?.observedReplyDelivery ||
       dispatchResult?.noVisibleReplyFallbackDelivered ||
       dispatchResult?.deliberateSilentTerminalReply ||
       dispatchResult?.deferredToActiveRun === "steer" ||
