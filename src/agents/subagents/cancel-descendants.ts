@@ -30,6 +30,7 @@ export async function abortControlledSubagents(params: {
   sessionOrigin?: SubagentRequestSessionOrigin;
   assertCurrent?: () => void;
   beforeKill?: Parameters<typeof killAllControlledSubagentRuns>[0]["beforeKill"];
+  onExecAborted?: () => void;
   stopParentAfterCapture?: boolean;
   parentStopAccepted?: () => boolean;
   stopSource?: ExplicitRunStopSource | "talk";
@@ -175,6 +176,9 @@ export async function abortControlledSubagents(params: {
       native = Promise.allSettled([cancelNative()]).then(([result]) => result);
       try {
         execAborted = commands.cancel();
+        if (execAborted) {
+          params.onExecAborted?.();
+        }
       } finally {
         await native;
       }

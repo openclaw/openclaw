@@ -365,26 +365,22 @@ describe("delegated abort authority", () => {
     expect(authorities.map(releaseAgentRunDelegatedAuthority)).toEqual([true, true]);
   });
 
-  it("prepares before cancellation and publishes only after exact authority retirement", () => {
+  it("marks the run before cancellation and publishes only after exact authority retirement", () => {
     const runId = "run-authority-abort";
     const { authority, chatRunState, ops, registration, abort } =
       createAuthorityAbortFixture("run-authority-abort");
     const entry = registration.entry!;
+    const markedAtAbort = vi.fn(() => chatRunState.hasAbortMarker(runId));
+    entry.input.abortSignal.addEventListener("abort", markedAtAbort);
     const expectRetired = () => {
       expect(validateAgentRunDelegatedAuthority(authority)).toBe(false);
       expect(entry.input.abortSignal.aborted).toBe(true);
     };
-    const onAbortPrepared = vi.fn(() => {
-      expect(validateAgentRunDelegatedAuthority(authority)).toBe(true);
-      expect(entry.input.abortSignal.aborted).toBe(false);
-      expect(chatRunState.hasAbortMarker(runId)).toBe(true);
-    });
     const onAbortCommitted = vi.fn(expectRetired);
     ops.onRunAborted = vi.fn(expectRetired);
 
-    expect(abort({ stopReason: "user", onAbortPrepared, onAbortCommitted })).toEqual({
-      aborted: true,
-    });
+    expect(abort({ stopReason: "user", onAbortCommitted })).toEqual({ aborted: true });
+    expect(markedAtAbort).toHaveReturnedWith(true);
     expect(ops.onRunAborted).toHaveBeenCalledOnce();
     expect(abort({ onAbortCommitted })).toEqual({ aborted: false });
     expect(onAbortCommitted).toHaveBeenCalledOnce();

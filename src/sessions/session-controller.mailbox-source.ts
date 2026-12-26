@@ -467,6 +467,7 @@ export function abortSessionControllerInput(
   reason: unknown,
   assertCurrent: () => void = () => {},
   stopDuringWithdrawal = false,
+  beforeAbort?: () => void,
 ): boolean {
   assertCurrent();
   if (
@@ -493,6 +494,7 @@ export function abortSessionControllerInput(
   let committed = !operation || operation.abortSignal.aborted;
   try {
     try {
+      beforeAbort?.();
       if (operation && !committed) {
         committed = operation.abort(reason);
       }

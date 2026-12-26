@@ -10,6 +10,7 @@ import { abortControlledSubagents } from "../../agents/subagents/cancel-descenda
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
 import { isConfiguredSessionStoreAgentId } from "../../config/sessions/targets-configured-agents.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
@@ -35,6 +36,7 @@ import { captureSessionTarget } from "../../sessions/session-controller.target.j
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiting-turns.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
+import { notifySessionRunStopped } from "../../sessions/session-run-stopped.js";
 import {
   waitForChatAbortAcknowledgment,
   waitForChatAbortTerminalPersistence,
@@ -223,6 +225,12 @@ export async function handleChatAbortRequestWithLifecycle(
     });
     return;
   }
+  const announceRunStopped = (sessionKey: string, agentId = abortAgentId) =>
+    notifySessionRunStopped({
+      source: "client-run",
+      sessions: [{ agentId, sessionKey }],
+      runIds: [runId],
+    });
   const resolveGatewayContext = context.resolveGatewayContext;
   const matchesGateway = captureGatewayScopeMatcher(resolveGatewayContext);
   const capturedSources = listRpcSourceEntries().filter(
@@ -507,6 +515,8 @@ export async function handleChatAbortRequestWithLifecycle(
           sessionId: activeIdentity.sessionId,
         },
         afterParent: cancelWorker,
+        beforeInputAbort: () =>
+          announceRunStopped(activeIdentity.sessionKey, activeIdentity.agentId),
         onCancelled: (target) => {
           if (target === reserved) {
             aborted = true;
@@ -611,6 +621,11 @@ export async function handleChatAbortRequestWithLifecycle(
           }
           await stopWithoutCapturedRun("rpc", cancelWorker);
           return true;
+        },
+        onExecAborted: () => {
+          if (!getAgentRunContext(runId)) {
+            announceRunStopped(canonicalAbortSessionKey);
+          }
         },
         stopSource: "client-run",
       });

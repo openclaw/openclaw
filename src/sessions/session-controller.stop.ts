@@ -166,6 +166,7 @@ type SessionStopRequestBase = {
   afterQueued?: () => void;
   afterParent?: (result: SessionControllerStopResult) => void;
   continueChildStop?: () => boolean;
+  beforeInputAbort?: () => void;
   onCancelled?: (target: SessionControllerInput | ReplyOperation) => void;
   onEffectCancelled?: (effect: SessionControllerStopRunEffect) => void;
   onError?: (
@@ -218,6 +219,7 @@ function applySessionControllerStop(
     | "cancelInput"
     | "cancelOperation"
     | "afterQueued"
+    | "beforeInputAbort"
     | "onCancelled"
     | "onEffectCancelled"
     | "onError"
@@ -326,6 +328,7 @@ function applySessionControllerStop(
               : createCausedAbortError(sourceCause)),
           assertCurrent,
           params.source === "access-loss",
+          params.beforeInputAbort,
         ),
       () =>
         (!hadResult && operation?.result?.kind === "aborted") ||

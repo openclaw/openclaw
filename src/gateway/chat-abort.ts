@@ -398,7 +398,6 @@ export function abortChatRunById(
     runId: string;
     stopReason?: string;
     diagnosticReason: ChatAbortDiagnosticReason;
-    onAbortPrepared?: () => (() => void) | void;
     onAbortCommitted?: () => void;
     expectedEntry?: RpcSourceRef;
     pendingInputEndCause?: "user-stop";
@@ -471,13 +470,6 @@ export function abortChatRunById(
     active.adapter.abortStopReason = stopReason;
   }
   active.adapter.abortDiagnosticReason = params.diagnosticReason;
-  let revokeAbortPreparation: (() => void) | undefined;
-  try {
-    const preparation = params.onAbortPrepared?.();
-    if (typeof preparation === "function") {
-      revokeAbortPreparation = preparation;
-    }
-  } catch {}
   setRpcSourceProjectSessionActive(active, false);
   if (!params.preserveTerminal) {
     setRpcSourceTerminalProjection(active, true);
@@ -485,7 +477,6 @@ export function abortChatRunById(
   }
   const restorePrevious = () => {
     terminal?.release();
-    revokeAbortPreparation?.();
     Object.assign(active.adapter, previous);
     setRpcSourceTerminalProjection(active, previousTerminalPending);
     setRpcSourceProjectSessionActive(active, previousProjectSessionActive);
