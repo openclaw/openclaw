@@ -29,7 +29,8 @@ export type PostgresErrorData = {
   constraint?: string;
   column?: string;
 };
-export type PostgresStatementTargets = string | (string | undefined)[];
+type StatementTarget = { operation: string; table: string };
+export type PostgresStatementTargets = StatementTarget | (StatementTarget | undefined)[];
 
 export type BridgeCommand =
   | { operation: "connect"; schema: string }
@@ -88,7 +89,7 @@ export function preparePostgresQuery(sql: string): {
   let statement = 0;
   let parenDepth = 0;
   let command: string | undefined;
-  let targets: (string | undefined)[] | undefined;
+  let targets: (StatementTarget | undefined)[] | undefined;
   let previousToken: string | undefined;
   let mutation: PostgresResult["mutation"];
   let ctes: Set<string> | undefined;
@@ -113,10 +114,11 @@ export function preparePostgresQuery(sql: string): {
       }
       const table = keyword ? raw.toLowerCase() : raw.slice(1, -1);
       if (
+        command &&
         table.length <= 63 &&
         (relation === "qualified" || command !== "SELECT" || !ctes?.has(table))
       ) {
-        (targets ??= [])[statement] = table;
+        (targets ??= [])[statement] = { operation: command, table };
       }
       relation = "found";
       return;
@@ -150,7 +152,7 @@ export function preparePostgresQuery(sql: string): {
   for (let i = 0; i < sql.length;) {
     const rest = sql.slice(i);
     const quoted =
-      /^(?:[eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|--[^\n]*(?:\n|$))/.exec(
+      /^(?:[eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|--[^\r\n]*)/.exec(
         rest,
       );
     const dollar = /^\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$/.exec(rest)?.[0];
@@ -199,7 +201,7 @@ export function preparePostgresQuery(sql: string): {
         statementStart = false;
         continue;
       }
-      const word = /^[A-Za-z_][A-Za-z_0-9$]*/.exec(rest)?.[0];
+      const word = /^[A-Za-z_\u0080-\uFFFF][A-Za-z_0-9$\u0080-\uFFFF]*/.exec(rest)?.[0];
       if (word) {
         const keyword = word.toUpperCase();
         identifier(word, keyword);

@@ -395,12 +395,17 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     const db = open(connection!, schema, { store: "agent" });
     exec(
       db,
-      "CREATE TEMP TABLE session_nodes (id integer); CREATE TEMP TABLE session_pending_inputs (id integer)",
+      "CREATE TEMP TABLE session_nodes (id integer); CREATE TEMP TABLE session_pending_inputs (id integer); CREATE TEMP TABLE session_nodesé (id integer)",
     );
     const { batch } = traced(() => {
       exec(
         db,
-        `CREATE RULE probe_rule AS ON INSERT TO session_nodes DO ALSO (
+        "SELECT 1; -- note\rSELECT * FROM session_nodes;\nSELECT * FROM session_pending_inputs",
+      );
+      exec(db, "SELECT * FROM session_nodesé");
+      exec(
+        db,
+        `CREATE RULE probe_rule AS ON INSERT TO session_nodesé DO ALSO (
         INSERT INTO session_pending_inputs VALUES (1);
         INSERT INTO session_pending_inputs VALUES (2)
       ); SELECT * FROM session_nodes; SELECT * FROM session_pending_inputs`,
@@ -409,6 +414,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       for (const sql of [
         "INSERT INTO session_pending_inputs VALUES (1 / 0);",
         "INSERT INTO session_pending_inputs VALUES (1 / (length(';') - 1))",
+        "WITH input AS (SELECT 0 AS n) INSERT INTO session_nodes SELECT 1 / n FROM input",
       ]) {
         expect(() => exec(db, sql)).toThrow(/division by zero/);
       }
@@ -420,12 +426,17 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         collection,
       ]),
     ).toEqual([
+      ["SELECT", "ok", undefined],
+      ["SELECT", "ok", "session_nodes"],
+      ["SELECT", "ok", "session_pending_inputs"],
+      ["SELECT", "ok", undefined],
       ["CREATE", "ok", undefined],
       ["SELECT", "ok", undefined],
       ["SELECT", "ok", undefined],
       ["SELECT", "error", undefined],
       ["INSERT", "error", "session_pending_inputs"],
       ["INSERT", "error", "session_pending_inputs"],
+      ["INSERT", "error", "session_nodes"],
     ]);
   });
 

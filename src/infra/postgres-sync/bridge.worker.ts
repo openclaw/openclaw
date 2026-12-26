@@ -341,16 +341,16 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     const record = (command: string | undefined, outcome: "ok" | "error") => {
       const end = performance.now();
       if (batch.statements.length < trace.remaining) {
-        const operation = statementOperation(command);
-        const target =
-          typeof trace.targets === "string"
-            ? trace.targets
-            : outcome === "ok"
-              ? trace.targets?.[batch.statements.length]
-              : undefined;
-        const collection = /^(?:SELECT|UPDATE|INSERT|DELETE|MERGE)$/.test(operation)
-          ? statementCollection(target)
-          : undefined;
+        const target = Array.isArray(trace.targets)
+          ? outcome === "ok"
+            ? trace.targets[batch.statements.length]
+            : undefined
+          : trace.targets;
+        const operation = statementOperation(
+          outcome === "error" && target ? target.operation : command,
+        );
+        const collection =
+          target?.operation === operation ? statementCollection(target.table) : undefined;
         batch.statements.push({
           operation,
           store: registeredStore ?? store,
