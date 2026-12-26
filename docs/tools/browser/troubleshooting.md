@@ -54,6 +54,22 @@ openclaw browser --browser-profile openclaw open https://example.com
 
 - `Chrome CDP websocket for profile "openclaw" is not reachable after start`
 - `Remote CDP for profile "<name>" is not reachable at <cdpUrl>`
+- `Remote CDP for profile "<name>" could not resolve its CDP hostname: <cdpUrl>`:
+  the resolver could not resolve the CDP host (for example `ENOTFOUND`). Check
+  DNS for that host; no policy change is involved.
+- `Remote CDP for profile "<name>" is blocked by the browser SSRF policy at
+  <cdpUrl>`: the CDP reachability policy rejected a CDP address before any
+  debugger connection was opened. The error says which phase applied. For the
+  configured endpoint, the host was never contacted and one of these causes
+  applies: a private or CGNAT address (for example Tailscale `100.64.0.0/10`)
+  needs `browser.ssrfPolicy.allowedHostnames`; a host on `blockedHostnames`
+  needs that rule reviewed. When the endpoint was reachable and Chrome advertised
+  a debugger address OpenClaw did not grant, the block names the advertised
+  socket instead, and fixing `cdpUrl` to match it (or allowing the discovered
+  authority change) is the remedy. `openclaw browser doctor` reports the same
+  block as its own failing state on its CDP checks — those checks read passive
+  HTTP inventory only, so a passing doctor check does not exercise debugger
+  WebSockets.
 - `Port <port> is in use for profile "<name>" but not by openclaw`: you run your own CDP
   service on loopback. Set `attachOnly: true` for that profile.
 

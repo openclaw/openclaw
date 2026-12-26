@@ -1,6 +1,7 @@
-import { redactCdpUrl } from "../cdp.helpers.js";
+import { formatCdpDiagnosticRemedy, redactCdpUrl } from "../cdp.helpers.js";
 import { countAriaSnapshotNodes } from "../cdp.js";
 import { getChromeMcpPid, probeChromeMcpSnapshot } from "../chrome-mcp.js";
+import type { ChromeCdpDiagnostic } from "../chrome.diagnostics.js";
 import { getBrowserExecutableError } from "../chrome.executable-probe.js";
 import { resolveBrowserExecutableForPlatform } from "../chrome.executables.js";
 import { getCachedChromeGraphicsDiagnostics } from "../chrome.graphics.js";
@@ -104,13 +105,23 @@ async function buildBrowserStatus(
   let cdpHttp: boolean;
   let cdpReady: boolean;
   let pageReady = false;
+  let passiveFailureDiagnostic: ChromeCdpDiagnostic | undefined;
   if (capabilities.usesChromeMcp) {
     cdpReady = await profileCtx.isTransportAvailable(STATUS_CDP_TRANSPORT_TIMEOUT_MS, signal, {
       onResult: (tabCount) => (pageReady = tabCount !== null),
     });
     cdpHttp = cdpReady;
   } else {
-    cdpReady = await profileCtx.isTransportAvailable(STATUS_CDP_TRANSPORT_TIMEOUT_MS, signal);
+    cdpReady = await profileCtx.isTransportAvailable(
+      STATUS_CDP_TRANSPORT_TIMEOUT_MS,
+      signal,
+      undefined,
+      (diagnostic) => {
+        if (!diagnostic.ok) {
+          passiveFailureDiagnostic = diagnostic;
+        }
+      },
+    );
     cdpHttp = cdpReady;
     pageReady = cdpReady;
   }
@@ -118,6 +129,22 @@ async function buildBrowserStatus(
   const profileState = current.profiles.get(profileCtx.profile.name);
   const lifecycle = profileState ? getProfileLifecycle(profileState) : null;
   const running = profileState?.running;
+  const passiveBlockReason =
+    !cdpReady &&
+    passiveFailureDiagnostic &&
+    !passiveFailureDiagnostic.ok &&
+    passiveFailureDiagnostic.policyReason
+      ? passiveFailureDiagnostic.policyReason
+      : undefined;
+  const cdpBlockedByPolicy = passiveBlockReason !== undefined;
+  const cdpBlockRemedy =
+    cdpBlockedByPolicy && passiveFailureDiagnostic && !passiveFailureDiagnostic.ok
+      ? formatCdpDiagnosticRemedy(
+          passiveFailureDiagnostic,
+          passiveBlockReason,
+          profileCtx.profile.name,
+        )
+      : undefined;
   const canInspectManagedGraphics =
     inspectGraphics &&
     capabilities.mode === "local-managed" &&
@@ -176,6 +203,8 @@ async function buildBrowserStatus(
     running: cdpReady,
     cdpReady,
     cdpHttp,
+    cdpBlockedByPolicy,
+    cdpBlockRemedy,
     pageReady,
     pid: capabilities.usesChromeMcp
       ? getChromeMcpPid(profileCtx.profile.name)

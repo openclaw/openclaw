@@ -155,9 +155,9 @@ function createProfileContext(
     },
     isHttpReachable: (timeoutMs, callerSignal) =>
       withLease(callerSignal, (signal) => rawAvailability.isHttpReachable(timeoutMs, signal)),
-    isTransportAvailable: (timeoutMs, callerSignal, pageProbe) =>
+    isTransportAvailable: (timeoutMs, callerSignal, pageProbe, onDiagnostic) =>
       withLease(callerSignal, (signal) =>
-        rawAvailability.isTransportAvailable(timeoutMs, signal, pageProbe),
+        rawAvailability.isTransportAvailable(timeoutMs, signal, pageProbe, onDiagnostic),
       ),
     isReachable: (timeoutMs, options) =>
       withLease(options?.signal, (signal) =>

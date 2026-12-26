@@ -39,6 +39,7 @@ import {
 } from "./cdp.helpers.js";
 import {
   type ChromeCdpDiagnostic,
+  chromeReachabilityFailureDiagnostic,
   diagnoseChromeCdp,
   formatChromeCdpDiagnostic,
   type ChromeVersion,
@@ -403,8 +404,10 @@ export async function isChromeReachable(
   timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
   ssrfPolicy?: SsrFPolicy,
   signal?: AbortSignal,
+  options?: { onDiagnostic?: (diagnostic: ChromeCdpDiagnostic) => void },
 ): Promise<boolean> {
   signal?.throwIfAborted();
+  const startedAt = Date.now();
   try {
     const configuredPin = await assertCdpEndpointAllowed(cdpUrl, ssrfPolicy);
     signal?.throwIfAborted();
@@ -414,7 +417,50 @@ export async function isChromeReachable(
     const discoveryUrl = isWebSocketUrl(cdpUrl)
       ? normalizeCdpHttpBaseForJsonEndpoints(cdpUrl)
       : cdpUrl;
-    const version = await fetchChromeVersion(discoveryUrl, timeoutMs, ssrfPolicy, signal);
+    let version: ChromeVersion | null;
+    try {
+      version = await readChromeVersionWithCredentialFallback(
+        discoveryUrl,
+        timeoutMs,
+        ssrfPolicy,
+        signal,
+      );
+    } catch (error) {
+      // Discovery failures are reachability failures in the discovery phase;
+      // report them instead of collapsing into a bare false result. A bare
+      // WebSocket endpoint still falls back to its validated direct socket
+      // (hosted CDP services can answer the socket while discovery fails).
+      // When that fallback also fails, keep the discovery diagnostic when it
+      // carries the observed denial (a refused handshake must not erase a
+      // policy denial); cancellation still propagates.
+      const discoveryDiagnostic = chromeReachabilityFailureDiagnostic(cdpUrl, startedAt, error, {
+        discoveryPhase: true,
+      });
+      if (isWebSocketUrl(cdpUrl)) {
+        try {
+          const socketReady = await canOpenWebSocket(
+            cdpUrl,
+            timeoutMs,
+            configuredPin?.lookup,
+            signal,
+          );
+          if (socketReady) {
+            return true;
+          }
+        } catch (fallbackError) {
+          // The fallback handshake failed; the discovery denial (with its
+          // policy reason) is still the more actionable diagnostic.
+          signal?.throwIfAborted();
+          void fallbackError;
+        }
+        options?.onDiagnostic?.(discoveryDiagnostic);
+        signal?.throwIfAborted();
+        return false;
+      }
+      options?.onDiagnostic?.(discoveryDiagnostic);
+      signal?.throwIfAborted();
+      return false;
+    }
     if (version) {
       return true;
     }
@@ -422,7 +468,8 @@ export async function isChromeReachable(
       return await canOpenWebSocket(cdpUrl, timeoutMs, configuredPin?.lookup, signal);
     }
     return false;
-  } catch {
+  } catch (error) {
+    options?.onDiagnostic?.(chromeReachabilityFailureDiagnostic(cdpUrl, startedAt, error));
     signal?.throwIfAborted();
     return false;
   }
@@ -791,9 +838,13 @@ async function launchOpenClawChromeLocked(
       launchHttpReachable ||=
         finalDiagnostic !== null &&
         (finalDiagnostic.ok ||
-          !["ssrf_blocked", "http_unreachable", "http_status_failed", "invalid_json"].includes(
-            finalDiagnostic.code,
-          ));
+          ![
+            "ssrf_blocked",
+            "dns_resolution_failed",
+            "http_unreachable",
+            "http_status_failed",
+            "invalid_json",
+          ].includes(finalDiagnostic.code));
       if (launchHttpReachable) {
         const cdpDeadline = performance.now() + resolved.localCdpReadyTimeoutMs;
         while (!finalDiagnostic?.ok && !hasExited() && performance.now() < cdpDeadline) {

@@ -378,4 +378,21 @@ describe("managed Chrome early child exit", () => {
     expect(error).toMatchObject({ running: { proc } });
     expectDetached(proc);
   });
+
+  it("ends the launch when the final diagnostic reports a DNS failure", async () => {
+    diagnoseMock.mockResolvedValue({
+      ok: false,
+      code: "dns_resolution_failed",
+      cdpUrl: profile.cdpUrl,
+      elapsedMs: 0,
+      message: "getaddrinfo ENOTFOUND 127.0.0.1",
+      dnsTerminal: true,
+    });
+    const error = await settleLaunch();
+    expect(String(error)).toContain("Failed to start Chrome CDP on port");
+    // Base behavior: a failed HTTP-phase probe whose final diagnostic reports a
+    // resolver failure ends the launch — it never enters the readiness window.
+    expect(diagnoseMock).toHaveBeenCalledTimes(1);
+    expect(String(error)).toContain("getaddrinfo ENOTFOUND");
+  });
 });
