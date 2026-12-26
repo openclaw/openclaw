@@ -353,6 +353,22 @@ it("composes run-history IDs, Gateway options, filters, and JSON output", async 
   expect(defaultRuntime.writeJson).toHaveBeenCalledOnce();
 });
 
+it("dispatches run history at the supported page-size boundary", async () => {
+  await runCronCommand(["cron", "runs", "job-1", "--limit", "200"]);
+
+  expect(callGatewayFromCli).toHaveBeenCalledWith("cron.runs", expect.anything(), {
+    id: "job-1",
+    limit: 200,
+  });
+});
+
+it("rejects oversized run-history pages before dispatch", async () => {
+  await expectCronCommandExit(["cron", "runs", "job-1", "--limit", "201"]);
+
+  expectRuntimeErrorContaining("--limit must be at most 200. Use --offset for another page.");
+  expect(callGatewayFromCli).not.toHaveBeenCalled();
+});
+
 it("lists jobs with normalized agent filter", async () => {
   await runCronCommand(["cron", "list", "--agent", " Ops "]);
   expect(rpcParams("cron.list")).toEqual({
