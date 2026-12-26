@@ -280,6 +280,31 @@ describe("flattenMarkdownToPlainText", () => {
       "A B Use one | two [docs](u). See more.",
     ],
     [
+      "a table header and delimiter inside multiline code",
+      "Use `one\nA | B\n--- | ---\n[docs](u)`.",
+      "Use one A | B --- | --- [docs](u).",
+    ],
+    [
+      "a literal table between an opening line with a pipe and a standalone closing marker",
+      "Use `one | two\nA | B\n--- | ---\n[docs](u)\n`",
+      "Use one | two A | B --- | --- [docs](u)",
+    ],
+    [
+      "two literal tables in consecutive code spans that share a line",
+      "Use `one\nA | B\n--- | ---\n[docs](u)` and `two\nC | D\n--- | ---\n[more](v)`.",
+      "Use one A | B --- | --- [docs](u) and two C | D --- | --- [more](v).",
+    ],
+    [
+      "bordered rows inside a wider span between real tables",
+      "A | B\n--- | ---\nUse ``one\n| C | D |\n| --- | --- |\n| `x` | [docs](u) |\ntwo``.\nE | F\n--- | ---\n`G` | [help](h)",
+      "A B Use one | C | D | | --- | --- | | `x` | [docs](u) | two. E F G help",
+    ],
+    [
+      "a real table between unmatched markers in different paragraphs",
+      "Start `one\nA | B\n--- | ---\n[C](u) | D\n\n[help](h)`.",
+      "Start `one A B C D help`.",
+    ],
+    [
       "a second table after prose with a literal pipe",
       "A | B\n--- | ---\nUse `a | b`.\nC | D\n--- | ---\nE | F",
       "A B Use a | b. C D E F",
@@ -318,6 +343,11 @@ describe("flattenMarkdownToPlainText", () => {
       "a bordered row separates an unmatched marker from later multiline code",
       "A | B\n--- | ---\nStart ` | [docs](u)\n| X | Y |\nUse `one\n[docs](u)`.",
       "A B Start ` docs X Y Use one [docs](u).",
+    ],
+    [
+      "a rejected span leaves the next opener available to protect literal table syntax",
+      "A | B\n--- | ---\nStart ` | [docs](u)\n| X | Y |\nUse `one | two\nC | D\n--- | ---\n[docs](u)`.",
+      "A B Start ` docs X Y Use one | two C | D --- | --- [docs](u).",
     ],
     [
       "a pipe inside code before a multiline example following a table",
@@ -439,6 +469,11 @@ describe("flattenMarkdownToPlainText", () => {
 
 describe("stripInlineLinks", () => {
   it.each([
+    [
+      "Use `one\r\nA | B\r\n--- | ---\r\n![pic](p)`. ![real](r)",
+      "Use `one\r\nA | B\r\n--- | ---\r\n![pic](p)`. real",
+      "Use `one\r\nA | B\r\n--- | ---\r\n![pic](p)`. ",
+    ],
     [
       "A | B\r\n--- | ---\r\nTry ``a `b` | c\r\n![pic](p)``. ![real](r)",
       "A | B\r\n--- | ---\r\nTry ``a `b` | c\r\n![pic](p)``. real",

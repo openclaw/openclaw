@@ -35,8 +35,8 @@ const INLINE_CODE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
 const INLINE_CODE_OR_NUL = new RegExp("\\0|(?<!`)" + INLINE_CODE.source, "g");
 const CODE_SPAN_OR_RUN = new RegExp(INLINE_CODE.source + "|`+", "y");
 
-type CodeRun = { index: number; width: number; paired: boolean };
-type TableRow = { raw: string[]; cells: string[]; runs?: CodeRun[] };
+type CodeRun = { index: number; close: number | undefined };
+type TableRow = { raw: string[]; cells: string[] };
 type TableSection = "header" | "body";
 
 function splitTableRow(line: string, recoverDetached?: TableSection): TableRow | undefined {
@@ -48,8 +48,7 @@ function splitTableRow(line: string, recoverDetached?: TableSection): TableRow |
     return undefined;
   }
   const pipes: number[] = [];
-  const runs: CodeRun[] | undefined = line.includes("`") ? [] : undefined;
-  scanInline(line, { pipes, recoverDetached, runs });
+  scanInline(line, { pipes, recoverDetached });
   const raw: string[] = [];
   let start = 0;
   for (const index of pipes) {
@@ -64,7 +63,7 @@ function splitTableRow(line: string, recoverDetached?: TableSection): TableRow |
   if (cells.at(-1) === "") {
     cells.pop();
   }
-  return cells.length > 0 ? { raw, cells, runs } : undefined;
+  return cells.length > 0 ? { raw, cells } : undefined;
 }
 
 function isTableDelimiter(row: TableRow | undefined) {
@@ -73,43 +72,80 @@ function isTableDelimiter(row: TableRow | undefined) {
 
 function tableRowCandidates(lines: string[]): (TableRow | undefined)[] {
   const rows = lines.map((line) => splitTableRow(line));
-  if (!rows.some((row) => row?.runs?.some((run) => !run.paired))) {
+  if (!rows.some(isTableDelimiter) || !lines.some((line) => line.includes("`"))) {
     return rows;
   }
-  const closingWidths = new Set<number>();
-  for (let index = lines.length - 1; index >= 0; index--) {
-    const line = lines[index] ?? "";
-    const row = rows[index];
-    const { startsBlock, separate } = readBlockLine(line, []);
-    const bordered = row && row.cells.length > 1 && !row.raw[0]?.trim() && !row.raw.at(-1)?.trim();
-    if (
-      startsBlock ||
-      separate ||
-      bordered ||
-      isTableDelimiter(row) ||
-      isTableDelimiter(rows[index + 1])
-    ) {
-      closingWidths.clear();
-      continue;
+  let parents: Container[] | undefined;
+  let start = 0;
+  const protectCode = (end: number) => {
+    if (end - start < 2) {
+      return;
     }
-    if (!line.includes("`")) {
-      continue;
+    const block = lines.slice(start, end).join("");
+    if (!block.includes("`") || !block.includes("|")) {
+      return;
     }
-    const runs = row?.runs ?? [];
-    if (!row) {
-      scanInline(line, { runs });
-    }
-    const firstPipe = row?.raw[0]?.length ?? line.length;
-    if (runs.some((run) => !run.paired && run.index < firstPipe && closingWidths.has(run.width))) {
-      rows[index] = undefined;
-    }
-    for (const run of runs) {
-      const attached = run.index > 0 && !/[\s|]/.test(line.charAt(run.index - 1));
-      if (!run.paired || !row || row.raw.length === 1 || attached) {
-        closingWidths.add(run.width);
+    let index = start;
+    let offset = 0;
+    let inTable = false;
+    const lineAt = (position: number) => {
+      while (index < end && offset + (lines[index]?.length ?? 0) <= position) {
+        const row = rows[index];
+        inTable = Boolean(row && (inTable || isTableDelimiter(row)));
+        offset += lines[index++]?.length ?? 0;
       }
+      return index;
+    };
+    const acceptSpan = (open: number, close: number) => {
+      const first = lineAt(open);
+      const opening = rows[first];
+      const column = open - offset;
+      const startsInTable = inTable && opening && opening.raw.length > 1;
+      const last = lineAt(close);
+      if (first === last) {
+        return true;
+      }
+      if (opening && column >= (opening.raw[0]?.length ?? 0)) {
+        return false;
+      }
+      const closing = rows[last];
+      const markers: CodeRun[] = [];
+      scanInline(lines[last] ?? "", { runs: markers });
+      const marker = markers.find((candidate) => candidate.index === close - offset);
+      const attached = !/[\s|]/.test(block.charAt(close - 1));
+      if (!marker) {
+        return true;
+      }
+      if (closing && closing.raw.length > 1 && marker.close !== undefined && !attached) {
+        return false;
+      }
+      if (startsInTable && !attached) {
+        const body = rows.slice(first, last + 1);
+        if (
+          body.some(
+            (row) =>
+              isTableDelimiter(row) ||
+              (row && row.cells.length > 1 && !row.raw[0]?.trim() && !row.raw.at(-1)?.trim()),
+          )
+        ) {
+          return false;
+        }
+      }
+      rows.fill(undefined, first, last + 1);
+      inTable = false;
+      return true;
+    };
+    scanInline(block, { acceptSpan });
+  };
+  for (const [index, line] of lines.entries()) {
+    const { startsBlock, separate, containers } = readBlockLine(line, parents);
+    if (startsBlock || separate) {
+      protectCode(index);
+      start = separate ? index + 1 : index;
+      parents = separate ? undefined : containers;
     }
   }
+  protectCode(lines.length);
   return rows;
 }
 
@@ -482,6 +518,7 @@ function scanInline(
     pipes?: number[];
     recoverDetached?: TableSection;
     runs?: CodeRun[];
+    acceptSpan?: (open: number, close: number) => boolean;
   },
 ): Map<number, number> {
   const { pipes, recoverDetached } = options;
@@ -497,7 +534,12 @@ function scanInline(
       const span = CODE_SPAN_OR_RUN.exec(text);
       if (span) {
         const [match, run] = span;
-        options.runs?.push({ index, width: (run ?? match).length, paired: Boolean(run) });
+        const close = run ? index + match.length - run.length : undefined;
+        if (close !== undefined && options.acceptSpan?.(index, close) === false) {
+          index = close - 1;
+          continue;
+        }
+        options.runs?.push({ index, close });
         const detached = recoverDetached && run && crossesTableCells(text, span, recoverDetached);
         index += (detached ? run : match).length - 1;
       }
