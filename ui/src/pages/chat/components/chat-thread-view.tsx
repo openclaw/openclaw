@@ -644,7 +644,7 @@ function ChatThreadContent(
           </For>
         </span>
         <Show when={current().projection.positionIndex.markers.length > 0}>
-          <ChatLazyBoundary recoveryTarget={t("chat.thread.positionRail")}>
+          <ChatLazyBoundary>
             <ChatPositionRail
               positions={current().projection.positionIndex}
               transcript={current().session}

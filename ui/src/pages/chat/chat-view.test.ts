@@ -615,8 +615,6 @@ describe("chat transcript rendering", () => {
   );
 
   it("keeps a prepended fallback quiet when it absorbs the first system notice", async () => {
-    // A cold transcript can yield before mounting rows. This test exercises the following prepend.
-    vi.stubGlobal("scheduler", { yield: () => Promise.resolve() });
     const transcript = createTestTranscript();
     const container = createComposerContainer();
     const messages = [

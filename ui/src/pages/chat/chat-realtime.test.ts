@@ -4,7 +4,6 @@ import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings, saveSettings } from "../../app/settings.ts";
-import { t } from "../../i18n/index.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
@@ -18,7 +17,6 @@ import {
 } from "./chat-realtime.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./talk/capture.ts";
 import { endedTalkPlacements } from "./talk/conversation-state.ts";
-import type { RealtimeTalkCameraDevice } from "./talk/input.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import type { RealtimeTalkCallbacks } from "./talk/shared.ts";
 
@@ -67,10 +65,6 @@ function read() {
 
 function entries() {
   return read().realtimeTalkConversationState.entries;
-}
-
-function videoInputs(devices: RealtimeTalkCameraDevice[]) {
-  return devices.map(({ deviceId, label }) => ({ deviceId, label, kind: "videoinput" }));
 }
 
 function preview(nextDeviceId: string, label: string) {
@@ -641,147 +635,6 @@ it("does not let a stale camera-off completion overwrite a newer camera stream",
   expect(setVideoEnabled).toHaveBeenCalledTimes(3);
   expect(loadSettings().talkCameraAutoEnable).toBe(true);
 });
-
-it.each(["cold", "known", "disabled", "disconnected"] as const)(
-  "keeps camera discovery recoverable after a failed download (%s)",
-  async (mode) => {
-    const { callbacks } = await startVideo();
-    callbacks.onStatus?.("listening");
-    const switchCamera = vi.spyOn(RealtimeTalkSession.prototype, "switchCamera");
-    const stream = preview("back", "Back Camera");
-    const devices = read().realtimeTalkCameraDevices;
-    if (mode !== "known") {
-      state.realtimeTalk.update({ realtimeTalkCameraDevices: [] });
-    }
-    // Earlier previews start discovery without awaiting it. Let the real import finish
-    // before replacing it so this preview cannot reuse an in-flight download.
-    await vi.dynamicImportSettled();
-    // mock-isolation: Reproduce a missing discovery chunk before any exports are available.
-    vi.doMock(import("./talk/device-discovery.ts"), () => {
-      throw new TypeError("Failed to fetch dynamically imported module");
-    });
-    try {
-      callbacks.onVideoStream?.(stream);
-      if (mode === "disabled") {
-        callbacks.onVideoStream?.(null);
-      } else if (mode === "disconnected") {
-        callbacks.onStatus?.("error", "Connection lost");
-      }
-      await vi.dynamicImportSettled();
-    } finally {
-      vi.doUnmock("./talk/device-discovery.ts");
-    }
-    if (mode === "disabled" || mode === "disconnected") {
-      expect(read().realtimeTalkCameraError).toBe(false);
-      expect(read().realtimeTalkDetail).toBe(mode === "disabled" ? null : "Connection lost");
-      return;
-    }
-    callbacks.onStatus?.("thinking");
-    expect(read().realtimeTalkCameraDevices).toEqual(mode === "known" ? devices : []);
-    expect(read().realtimeTalkCameraError).toBe("discovery");
-    expect(read().realtimeTalkDetail).toContain(t("chat.composer.switchCamera"));
-    expect(read().realtimeTalkDetail).toContain(t("lazyView.staleSubtitle"));
-    expect(read().realtimeTalkVideoStream).toBe(stream);
-    const enumerateDevices = vi.fn(async () => videoInputs(devices));
-    vi.stubGlobal("navigator", { mediaDevices: { enumerateDevices } });
-    enumerateDevices.mockRejectedValueOnce(new DOMException("Busy", "NotReadableError"));
-    await state.switchRealtimeTalkCamera();
-    expect(switchCamera).not.toHaveBeenCalled();
-    expect(read().realtimeTalkCameraError).toBe("discovery");
-    expect(read().realtimeTalkDetail).toContain(t("chat.composer.cameraBusy"));
-    expect(read().realtimeTalkVideoPending).toBe(false);
-
-    await state.switchRealtimeTalkCamera();
-    expect(enumerateDevices).toHaveBeenCalledTimes(2);
-    expect(switchCamera).toHaveBeenCalledExactlyOnceWith("back");
-    expect(read().realtimeTalkCameraError).toBe(false);
-    expect(read().realtimeTalkDetail).toBeNull();
-    expect(read().realtimeTalkActive).toBe(true);
-  },
-);
-
-it.each(["ready", "busy"] as const)(
-  "offers a retry on the first preview only if camera discovery failed (%s)",
-  async (mode) => {
-    const { callbacks } = await startVideo();
-    callbacks.onStatus?.("listening");
-    const stream = preview("usb", "USB Camera");
-    const devices = videoInputs(read().realtimeTalkCameraDevices);
-    state.realtimeTalk.update({ realtimeTalkCameraDevices: [] });
-    const enumerateDevices = vi.fn(async () => devices);
-    if (mode === "busy") {
-      enumerateDevices.mockRejectedValueOnce(new DOMException("Busy", "NotReadableError"));
-    } else {
-      enumerateDevices.mockResolvedValueOnce(devices.slice(0, 1));
-    }
-    vi.stubGlobal("navigator", { mediaDevices: { enumerateDevices } });
-    const switchCamera = vi.spyOn(RealtimeTalkSession.prototype, "switchCamera");
-    callbacks.onVideoStream?.(stream);
-    await vi.dynamicImportSettled();
-    expect(read().realtimeTalkVideoStream).toBe(stream);
-    if (mode === "busy") {
-      expect(read().realtimeTalkCameraError).toBe("discovery");
-      expect(read().realtimeTalkDetail).toContain(t("chat.composer.cameraBusy"));
-      await state.switchRealtimeTalkCamera();
-      expect(switchCamera).toHaveBeenCalledExactlyOnceWith("usb");
-    } else {
-      await state.switchRealtimeTalkCamera();
-      expect(enumerateDevices).toHaveBeenCalledOnce();
-      expect(switchCamera).not.toHaveBeenCalled();
-    }
-    expect(read().realtimeTalkCameraError).toBe(false);
-    expect(read().realtimeTalkDetail).toBeNull();
-  },
-);
-
-it.each(["unplugged", "call ended"] as const)(
-  "ignores an unavailable target during camera retry (%s)",
-  async (mode) => {
-    const { callbacks } = await startVideo();
-    callbacks.onStatus?.("listening");
-    const stream = preview("usb", "USB Camera");
-    state.realtimeTalk.update({ realtimeTalkCameraError: "discovery" });
-    const switchCamera = vi.spyOn(RealtimeTalkSession.prototype, "switchCamera");
-    const devices = read().realtimeTalkCameraDevices;
-    const pending = createDeferred();
-    const connected = mode === "unplugged" ? devices.slice(0, 1) : devices;
-    const enumerateDevices = vi.fn(async () => {
-      await pending.promise;
-      return videoInputs(connected);
-    });
-    vi.stubGlobal("navigator", { mediaDevices: { enumerateDevices } });
-    const retry = state.switchRealtimeTalkCamera();
-    await vi.dynamicImportSettled();
-    expect(switchCamera).not.toHaveBeenCalled();
-    expect(enumerateDevices).toHaveBeenCalledOnce();
-    expect(read().realtimeTalkVideoStream).toBe(stream);
-    expect(read().realtimeTalkVideoPending).toBe(true);
-    if (mode === "call ended") {
-      await state.toggleRealtimeTalk();
-    }
-    pending.resolve();
-    await retry;
-    expect(switchCamera).not.toHaveBeenCalled();
-    expect(loadSettings().realtimeTalkVideoDeviceId).toBeUndefined();
-    expect(read().realtimeTalkVideoPending).toBe(false);
-    if (mode === "unplugged") {
-      expect(read().realtimeTalkVideoStream).toBe(stream);
-      expect(read().realtimeTalkCameraDevices).toEqual(connected);
-      expect(read().realtimeTalkDetail).toBe(t("chat.composer.noCameras"));
-      callbacks.onStatus?.("thinking");
-      expect(read().realtimeTalkCameraError).toBe("discovery");
-      enumerateDevices.mockResolvedValueOnce(videoInputs(devices));
-      await state.switchRealtimeTalkCamera();
-      expect(switchCamera).toHaveBeenCalledExactlyOnceWith("usb");
-      expect(loadSettings().realtimeTalkVideoDeviceId).toBe("usb");
-      expect(read().realtimeTalkCameraError).toBe(false);
-      expect(read().realtimeTalkDetail).toBeNull();
-    } else {
-      expect(read().realtimeTalkCameraDevices).toEqual([]);
-      expect(read().realtimeTalkVideoStream).toBeNull();
-    }
-  },
-);
 
 it("cycles live cameras in enumeration order and persists the successful switch", async () => {
   const switchCamera = vi.spyOn(RealtimeTalkSession.prototype, "switchCamera");

@@ -1,11 +1,8 @@
-import { For, Show, createMemo } from "solid-js";
+import { Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
-import {
-  readToolApprovalReviews,
-  type resolveToolApprovalReviewOutcome,
-} from "../../../lib/chat/tool-approval-reviews.ts";
+import type { resolveToolApprovalReviewOutcome } from "../../../lib/chat/tool-approval-reviews.ts";
 import { isToolCardError, isToolCardSkipped } from "../../../lib/chat/tool-cards.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 
@@ -51,58 +48,6 @@ export function ToolReviewOutcome(props: { outcome: ReviewOutcome; reviewer?: st
           }
         />
       </span>
-    </Show>
-  );
-}
-
-export function ToolApprovalReviews(props: { card: ToolCard }) {
-  const reviews = createMemo(() => readToolApprovalReviews(props.card.details));
-  return (
-    <Show when={reviews().length > 0}>
-      <div class="chat-tool-reviews">
-        <For each={reviews()}>
-          {(review) => {
-            const adverse = ["denied", "timed_out", "aborted"].includes(review.status);
-            const key =
-              review.status === "in_progress"
-                ? "reviewing"
-                : review.status === "timed_out"
-                  ? "timedOut"
-                  : review.status;
-            return (
-              <div class="chat-tool-review" data-review-status={review.status}>
-                <div class="chat-tool-review__header">
-                  <span class="chat-tool-review__icon">
-                    <Icon name={adverse ? "shieldX" : "shieldCheck"} />
-                  </span>
-                  <span class="chat-tool-review__label">
-                    {t(`chat.toolCards.review.${key}`, { reviewer: review.label })}
-                  </span>
-                  <For
-                    each={[
-                      { kind: "risk", level: review.riskLevel },
-                      { kind: "authorization", level: review.userAuthorization },
-                    ]}
-                  >
-                    {(chip) => (
-                      <Show when={chip.level}>
-                        <span class="chat-tool-review__chip">
-                          {t(`chat.toolCards.review.${chip.kind}`, { level: chip.level! })}
-                        </span>
-                      </Show>
-                    )}
-                  </For>
-                </div>
-                <Show when={review.status !== "in_progress"}>
-                  <div class="chat-tool-review__rationale">
-                    {review.rationale ?? t("chat.toolCards.review.noRationale")}
-                  </div>
-                </Show>
-              </div>
-            );
-          }}
-        </For>
-      </div>
     </Show>
   );
 }

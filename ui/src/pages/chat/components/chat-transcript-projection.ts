@@ -178,7 +178,7 @@ export function projectChatTranscript(
     runActive: Boolean(props.runActive),
     subagentWait: subagents.placedWait,
     questionPrompts: props.questionPrompts,
-    loading: props.loading,
+    loading: props.loading && !realtimeConversation.hasEntries(),
     replyPeople,
     replyLocalPerson: localParticipantIdentityKey(props.userId),
     searchOpen: search.open,

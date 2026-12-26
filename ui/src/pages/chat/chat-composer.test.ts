@@ -17,8 +17,8 @@ import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import type { ChatQuestionCard } from "./components/chat-question-card.ts";
 import { RealtimeTalkInputOwner } from "./talk/capture.ts";
-import * as realtimeTalkInput from "./talk/device-discovery.ts";
 import { audioFixture, MockDictationAudioContext } from "./talk/input.test-support.ts";
+import * as realtimeTalkInput from "./talk/input.ts";
 
 const mockMicrophone = () => vi.spyOn(RealtimeTalkInputOwner.prototype, "open");
 

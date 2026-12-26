@@ -1,6 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, lazy, merge, Show, type ComponentProps } from "solid-js";
+import { createMemo, For, lazy, merge, Show } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -11,7 +11,7 @@ import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-ident
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
-import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+import { ActivityOperation } from "./chat-message-activity-operation.tsx";
 import { OmittedMedia } from "./chat-message-attachment-status-solid.tsx";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import type { MessageContentProps as ContentProps } from "./chat-message-bubble-presentation.ts";
@@ -21,42 +21,11 @@ import {
   ToolPreview,
 } from "./chat-message-deferred.tsx";
 import { ChatToolIcon, LoadingToolRow } from "./chat-tool-card-chrome.tsx";
-import { ToolCardRowPlaceholder } from "./chat-tool-card-placeholder.tsx";
 import type { ToolCardOptions } from "./chat-tool-card-types.ts";
-import {
-  ActivityOperation,
-  ChatToolCard,
-  runningLifecycleOperation,
-} from "./chat-tool-cards.solid.tsx";
-import { ToolApprovalReviews } from "./chat-tool-outcome-summary.solid.tsx";
+import { ChatToolCard, ToolApprovalReviews } from "./chat-tool-cards.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 
-export { ActivityOperation };
-
 registerEnglishCatalog(registerChatToolContentEnglish);
-
-const LifecycleRows = lazy(() => import("./chat-message-activity-operation.tsx"), {
-  export: "LifecycleOperations",
-});
-
-export function LifecycleOperations(
-  props: ComponentProps<typeof LifecycleRows> & { position: number; errorContent: JSX.Element },
-) {
-  const label = () => resolveToolDisplayIdentity(props.operations[0]?.group.card.name).label;
-  const current = createMemo(
-    () => runningLifecycleOperation(props.operations) ?? props.operations.at(-1)!,
-    { lazy: true },
-  );
-  return (
-    <ChatLazyBoundary
-      recoveryTarget={`${label()} (${props.position})`}
-      errorContent={props.errorContent}
-      fallback={<ToolCardRowPlaceholder card={current().group.card} options={current().options} />}
-    >
-      <LifecycleRows operations={props.operations} kind={props.kind} />
-    </ChatLazyBoundary>
-  );
-}
 
 const StandaloneToolRow = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
   export: "StandaloneToolRow",
@@ -92,10 +61,10 @@ export function InlineToolCards(props: {
           return (
             <Show
               when={props.options.toolCardOverrides?.has(card())}
-              fallback={<ChatToolCard card={card()} position={index() + 1} options={options} />}
+              fallback={<ChatToolCard card={card()} options={options} />}
             >
               <Show when={props.options.toolCardOverrides?.get(card())}>
-                {(operation) => <ActivityOperation {...operation()} position={index() + 1} />}
+                {(operation) => <ActivityOperation {...operation()} />}
               </Show>
             </Show>
           );

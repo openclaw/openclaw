@@ -3,12 +3,12 @@ import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
-import { ignoreOptionalImportFailure } from "../../app/stale-chunk-reload.ts";
 import { readyVoiceByAgent } from "../../lib/model-auth-request-state.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import {
+  discoverRealtimeTalkInputs,
   observeRealtimeTalkDevices,
   type RealtimeTalkDeviceIssue,
   type RealtimeTalkInputDevice,
@@ -36,7 +36,7 @@ export type MicrophonePickerProps = {
   open: boolean;
   selectedDeviceId: string;
   voiceActive: boolean;
-  issue: RealtimeTalkDeviceIssue | "load-failed" | null;
+  issue: RealtimeTalkDeviceIssue | null;
   showRealtimeCapability?: boolean;
   realtimeStatus: ComposerTalkCapabilityStatus;
   dictationStatus: ComposerTalkCapabilityStatus;
@@ -55,7 +55,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
   devices: RealtimeTalkInputDevice[] = [];
   loading = false;
   open = false;
-  issue: MicrophonePickerProps["issue"] = null;
+  issue: RealtimeTalkDeviceIssue | null = null;
   private deviceWatch: (() => void) | null = null;
   private discoveryRequest = 0;
   private catalogClient: GatewayBrowserClient | null = null;
@@ -182,17 +182,9 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.issue = null;
     const request = ++this.discoveryRequest;
     this.notify();
-    // This optional picker can show its own recovery while the Gateway is offline.
-    let result: Pick<MicrophonePickerProps, "devices" | "issue">;
-    try {
-      const { discoverRealtimeTalkInputs } = await import("./talk/device-discovery.ts");
-      result = await discoverRealtimeTalkInputs(
-        () => requestPermission && this.open && request === this.discoveryRequest,
-      ).catch(() => ({ devices: [], issue: "failed" as const }));
-    } catch (error) {
-      ignoreOptionalImportFailure(error);
-      result = { devices: [], issue: "load-failed" };
-    }
+    const result = await discoverRealtimeTalkInputs(
+      () => requestPermission && this.open && request === this.discoveryRequest,
+    ).catch(() => ({ devices: [], issue: "failed" as const }));
     if (request !== this.discoveryRequest) {
       return;
     }
