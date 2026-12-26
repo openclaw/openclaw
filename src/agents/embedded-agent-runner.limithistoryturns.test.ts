@@ -64,6 +64,9 @@ describe("limitHistoryTurns", () => {
     const messages = [...makeTurns(2), ...steered];
     expect(limitHistoryTurns(messages, 1)).toBe(messages);
     expect(limitHistoryTurns([...makeTurns(1), ...messages], 1)).toEqual(messages.slice(2));
+    const unanswered = steered.flatMap((message) => makeTurns(1).concat(message));
+    const options = { groupConsecutiveUserTurns: true };
+    expect(limitHistoryTurns(unanswered, 1, options)).toEqual(unanswered.slice(6));
   });
 
   it("keeps summary-only history", () => {

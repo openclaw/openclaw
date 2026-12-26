@@ -73,9 +73,13 @@ export function limitHistoryTurns<T extends { role?: string }>(
       noticeStart ??= i;
       continue;
     }
+    // A message sent into a running turn belongs to it, so the next question starts a new turn.
+    if (message?.role === "user" && isSteeredTurnInput(message)) {
+      noticeStart = undefined;
+      continue;
+    }
     if (
       message?.role === "user" &&
-      !isSteeredTurnInput(message) &&
       (!options.groupConsecutiveUserTurns || previousRole !== "user")
     ) {
       userTurnIndexes.push(noticeStart ?? i);
