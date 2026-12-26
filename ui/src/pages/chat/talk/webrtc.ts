@@ -80,7 +80,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly retiredAssistantTurns = new Map<string, RetiredAssistantTurn>();
   private stopDelegationEvents?: () => void;
   private pendingDelegationDeliveryId?: string;
-  private interruptedTurn?: { id?: string };
+  private interruptedTurn?: { id?: string; streamed?: string };
   private assistantTurn?: { id: string | undefined; delegationId?: string; streamed?: string };
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
@@ -249,11 +249,21 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     return "cancelled";
   }
 
+  get drainsTranscriptsOnStop(): boolean {
+    const turn = this.assistantTurn;
+    return Boolean(turn?.streamed?.trim() && (turn.id || turn.delegationId));
+  }
+
   stop(options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean }): void {
     const emitClosed = !this.closed && options?.emitClosed !== false;
     const disposition = options?.disposition ?? "detach";
     this.closed = true;
     try {
+      // An ambiguous final must not cut off live speech. At shutdown only
+      // the words streamed by this turn can still be attributed to it.
+      if (this.drainsTranscriptsOnStop) {
+        this.finishAssistantTurn();
+      }
       if (emitClosed) {
         this.ctx.callbacks.onTalkEvent?.({ type: "session.closed" });
       }
@@ -422,11 +432,20 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             return;
           }
           const pending = role === "assistant" && !active && this.pendingDelegationDeliveryId;
-          // A new turn.created does not identify a delayed final. If either
-          // side of the interruption lacks an ID, keep the final unbound.
+          // An ID-less snapshot can complete the current speech if it
+          // continues only that turn. A shared prefix is still ambiguous.
+          const snapshot = interrupted && !turnId ? text?.trim() : undefined;
+          const prefix = active?.streamed?.trim();
+          const completesActive =
+            snapshot &&
+            prefix &&
+            interrupted?.streamed &&
+            snapshot.startsWith(prefix) &&
+            !snapshot.startsWith(interrupted.streamed) &&
+            !interrupted.streamed.startsWith(prefix);
           if (
             (turnId && active && (active.id || active.delegationId) && turnId !== active.id) ||
-            (interrupted && (!turnId || (pending && !interrupted.id)))
+            (interrupted && !completesActive && (!turnId || (pending && !interrupted.id)))
           ) {
             if (interrupted && (!turnId || !interrupted.id)) {
               this.interruptedTurn = undefined;
@@ -695,7 +714,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   }
 
   private interruptAssistantTurn(): void {
-    this.interruptedTurn = { id: this.assistantTurn?.id };
+    this.interruptedTurn = {
+      id: this.assistantTurn?.id,
+      streamed: this.assistantTurn?.streamed?.trim(),
+    };
     this.finishAssistantTurn();
   }
 
@@ -705,6 +727,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     const active = this.assistantTurn;
     const buffered = active?.id || active?.delegationId ? active.streamed : undefined;
     const completed = text?.trim() ? text : (buffered ?? text);
+    // Publishing can synchronously stop the call. Do not drain these words twice.
+    if (active) {
+      active.streamed = undefined;
+    }
     this.emitTranscript("assistant", completed, true, turnId, "snapshot");
     const delegationItemId = this.assistantTurn?.delegationId;
     const retired = { delegationItemId, saved: Boolean(completed?.trim()) };
