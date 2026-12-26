@@ -145,11 +145,11 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
           addSurface(plugin.id, "manifest", plugin.error || undefined);
         }
         for (const diagnostics of [report.diagnostics, report.registryDiagnostics]) {
-          for (const { level, code, message, pluginId } of diagnostics) {
-            if (level === "warn" && isConfiguredPluginPathDiagnosticCode(code)) {
-              warnings.push({ code, message });
-            } else if (level === "error") {
-              addSurface(pluginId ?? "core", "inventory", message);
+          for (const entry of diagnostics) {
+            if (entry.level === "warn" && isConfiguredPluginPathDiagnosticCode(entry.code)) {
+              warnings.push({ code: entry.code, message: entry.message });
+            } else if (entry.level === "error") {
+              addSurface(entry.pluginId ?? "core", "inventory", entry.message);
             }
           }
         }
