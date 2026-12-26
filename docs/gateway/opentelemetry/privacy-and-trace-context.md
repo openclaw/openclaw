@@ -1,5 +1,5 @@
 ---
-summary: "Continue an upstream W3C trace through the Gateway WebSocket, and control what content leaves the process"
+summary: "Continue a W3C trace through Gateway HTTP, WebSocket and CLI requests, and control what content leaves the process"
 title: "Privacy and trace context"
 sidebarTitle: "Privacy and trace context"
 read_when:
@@ -7,6 +7,14 @@ read_when:
   - You need to know exactly what prompt, response, or tool content is exported
   - You are approving `captureContent` against a retention policy
 ---
+
+## Continue an HTTP or CLI trace
+
+Send a W3C `traceparent` header with each Gateway HTTP request, including webhooks and OpenAI-compatible requests. A valid header makes the HTTP server span a child of the caller's span. Missing or malformed headers start a new trace. For WebSocket upgrades the header applies only to the handshake, not to later requests.
+
+The Gateway reads the header before authentication. It can affect trace grouping and sampling, never access. If callers should not control these values, strip or replace `traceparent` at your proxy. The Gateway does not import `tracestate` or `baggage`.
+
+For scripts, set `TRACEPARENT` in the environment of the `openclaw` command. The CLI sends a valid value on each Gateway RPC after connecting. It ignores malformed values. This does not trace commands that run entirely locally.
 
 ## Continue an upstream WebSocket trace
 

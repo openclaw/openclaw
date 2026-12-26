@@ -638,6 +638,7 @@ export function createDiagnosticsOtelService(
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
             postgresTraceComment: otel.postgresTraceComment === true,
+            startGatewayHttpSpan: diagnosticsTrace.startGatewayHttpSpan,
             shouldPrepareEvent(event) {
               return (
                 event.type === "model.call.started" ||
@@ -679,9 +680,8 @@ export function createDiagnosticsOtelService(
                     exportEligible:
                       spanProcessor !== undefined &&
                       traceContext.spanId !== undefined &&
-                      diagnosticsTrace.activeTrustedSpans
-                        .get(traceContext.spanId)
-                        ?.isRecording() === true,
+                      diagnosticsTrace.activeExportedSpan(traceContext.spanId)?.isRecording() ===
+                        true,
                   }
                 : undefined;
             },

@@ -760,6 +760,33 @@ describe("GatewayClient connect auth payload", () => {
     return parseConnectRequest(ws);
   }
 
+  const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  it.each([
+    [GATEWAY_CLIENT_MODES.CLI, traceparent, traceparent],
+    [GATEWAY_CLIENT_MODES.CLI, "x".repeat(129), undefined],
+    [GATEWAY_CLIENT_MODES.BACKEND, traceparent, undefined],
+  ] as const)(
+    "sends valid TRACEPARENT only on CLI RPC frames (%s, %s)",
+    async (mode, value, expected) => {
+      const onHelloOk = vi.fn();
+      const client = createClient({ mode, env: { TRACEPARENT: value }, onHelloOk });
+      try {
+        const { ws, connect } = await startClientAndConnect({ client });
+        expect(connect).not.toHaveProperty("traceparent");
+        emitHelloOk(ws, connect.id);
+        await waitForFast(() => expect(onHelloOk).toHaveBeenCalledOnce());
+        const request = client.request("health");
+        const frame = JSON.parse(ws.sent.at(-1) ?? "null");
+        ws.receive({ type: "res", id: frame.id, ok: true, payload: {} });
+        await request;
+        expect(frame.method).toBe("health");
+        expect(frame.traceparent).toBe(expected);
+      } finally {
+        client.stop();
+      }
+    },
+  );
+
   async function advanceToNextReconnect(): Promise<MockWebSocket> {
     const previousCount = wsInstances.length;
     await vi.advanceTimersToNextTimerAsync();

@@ -6,7 +6,10 @@ import type {
   GatewayClientOptions as BaseGatewayClientOptions,
   GatewayClientRequestOptions,
 } from "../../packages/gateway-client/src/client.js";
-import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_MODES,
+} from "../../packages/gateway-protocol/src/client-info.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   clearDeviceAuthToken,
@@ -22,6 +25,10 @@ import {
   loadDeviceIdentityIfPresentAsync,
   loadOrCreateDeviceIdentityAsync,
 } from "../infra/device-identity-async.js";
+import {
+  formatDiagnosticTraceparent,
+  parseDiagnosticTraceparent,
+} from "../infra/diagnostic-trace-context.js";
 import {
   publicKeyRawBase64UrlFromEd25519Pem as publicKeyRawBase64UrlFromPem,
   signEd25519Payload as signDevicePayload,
@@ -224,8 +231,19 @@ export class GatewayClient {
         }
       };
     }
+    const traceparent =
+      baseOptions.mode === GATEWAY_CLIENT_MODES.CLI
+        ? formatDiagnosticTraceparent(
+            parseDiagnosticTraceparent((baseOptions.env ?? process.env).TRACEPARENT),
+          )
+        : undefined;
     return new BaseGatewayClient({
       ...baseOptions,
+      traceRequest:
+        baseOptions.traceRequest ??
+        (traceparent
+          ? (method) => (method === "connect" ? undefined : { traceparent, end() {} })
+          : undefined),
       ...((baseOptions.role ?? "operator") === "operator" &&
         !baseOptions.onEvent &&
         !baseOptions.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS) && {

@@ -2,10 +2,6 @@ import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Duplex } from "node:stream";
 import type { WebSocketServer } from "ws";
 import { getRuntimeConfig } from "../config/io.js";
-import {
-  createDiagnosticTraceContext,
-  runWithDiagnosticTraceContext,
-} from "../infra/diagnostic-trace-context.js";
 import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { isGatewaySuspendControlAvailable } from "../infra/gateway-suspend-coordinator.js";
 import { runHttpConnectionRequest } from "../infra/http-request-lifecycle.js";
@@ -48,6 +44,7 @@ import {
   shouldEnforceDefaultPluginGatewayAuth,
   type ResolvePluginNodeCapabilityRoute,
 } from "./server-http-plugin-auth.js";
+import { runWithGatewayHttpTrace } from "./server-http-trace.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { rejectGatewayUpgradeServiceUnavailable } from "./server/http-work-admission.js";
 import type { PluginHttpUpgradeHandler } from "./server/plugins-http.js";
@@ -446,7 +443,7 @@ export function attachGatewayUpgradeHandler(opts: {
     };
     await runHttpConnectionRequest(
       req,
-      () => runWithDiagnosticTraceContext(createDiagnosticTraceContext(), handleUpgrade),
+      () => runWithGatewayHttpTrace(req, undefined, handleUpgrade),
       "upgrade",
     ).catch((err: unknown) => {
       const remoteAddress = (socket as { remoteAddress?: string }).remoteAddress ?? "unknown";

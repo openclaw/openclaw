@@ -4,7 +4,9 @@ import {
   trace,
   type Link,
   type SpanContext,
-  type SpanKind,
+  ROOT_CONTEXT,
+  SpanKind,
+  SpanStatusCode,
   type Tracer,
 } from "@opentelemetry/api";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
@@ -21,11 +23,26 @@ import { redactOtelAttributes } from "./service-attributes.js";
 import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 
+const HTTP_METHODS = new Set([
+  "CONNECT",
+  "DELETE",
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "PATCH",
+  "POST",
+  "PUT",
+  "TRACE",
+]);
+
 export function createDiagnosticsTraceRuntime(
   tracer: Tracer,
   runtimeOptions: { captureContent?: boolean } = {},
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
+  const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
+  const activeExportedSpan = (spanId: string) =>
+    activeTrustedSpans.get(spanId) ?? activeGatewayHttpSpans.get(spanId);
   const activeTrustedSpanAliases = new Map<
     string,
     { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: string }
@@ -36,11 +53,13 @@ export function createDiagnosticsTraceRuntime(
     retainedTrustedSpanContexts.clear();
     for (const span of new Set([
       ...activeTrustedSpans.values(),
+      ...activeGatewayHttpSpans.values(),
       ...Array.from(activeTrustedSpanAliases.values(), (entry) => entry.span),
     ])) {
       span.end(stopAt);
     }
     activeTrustedSpans.clear();
+    activeGatewayHttpSpans.clear();
     activeTrustedSpanAliases.clear();
   };
   const spanWithDuration = (
@@ -65,12 +84,16 @@ export function createDiagnosticsTraceRuntime(
     return tracer.startSpan(
       name,
       {
-        attributes: redactOtelAttributes(attributes),
+        attributes: redactOtelAttributes(
+          options.parentContext === null
+            ? { ...attributes, "openclaw.parent_missing": true }
+            : attributes,
+        ),
         ...(options.kind !== undefined ? { kind: options.kind } : {}),
         ...(startTime !== undefined ? { startTime } : {}),
         ...(options.links?.length ? { links: options.links } : {}),
       },
-      options.parentContext ?? undefined,
+      options.parentContext === null ? ROOT_CONTEXT : options.parentContext,
     );
   };
   const trustedTraceContext = (evt: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) =>
@@ -148,12 +171,12 @@ export function createDiagnosticsTraceRuntime(
     }
     const owner = trustedSpanAliasOwner(evt);
     const activeParentSpan =
-      activeTrustedSpans.get(parentSpanId) ?? activeTrustedSpanAlias(parentSpanId, owner);
+      activeExportedSpan(parentSpanId) ?? activeTrustedSpanAlias(parentSpanId, owner);
     const spanContext =
       activeParentSpan?.spanContext() ??
       retainedTrustedSpanContext(traceContext, parentSpanId, owner);
     if (!spanContext) {
-      return undefined;
+      return null;
     }
     return trace.setSpanContext(otelContextApi.active(), spanContext);
   };
@@ -168,11 +191,11 @@ export function createDiagnosticsTraceRuntime(
     const owner = trustedSpanAliasOwner(evt);
     const activeSpan =
       (traceContext.spanId
-        ? (activeTrustedSpans.get(traceContext.spanId) ??
+        ? (activeExportedSpan(traceContext.spanId) ??
           activeTrustedSpanAlias(traceContext.spanId, owner))
         : undefined) ??
       (traceContext.parentSpanId
-        ? (activeTrustedSpans.get(traceContext.parentSpanId) ??
+        ? (activeExportedSpan(traceContext.parentSpanId) ??
           activeTrustedSpanAlias(traceContext.parentSpanId, owner))
         : undefined);
     if (activeSpan) {
@@ -181,9 +204,10 @@ export function createDiagnosticsTraceRuntime(
     const retainedSpanContext =
       retainedTrustedSpanContext(traceContext, traceContext.spanId, owner) ??
       retainedTrustedSpanContext(traceContext, traceContext.parentSpanId, owner);
-    return retainedSpanContext
-      ? trace.setSpanContext(otelContextApi.active(), retainedSpanContext)
-      : undefined;
+    if (!retainedSpanContext) {
+      return traceContext.parentSpanId ? null : undefined;
+    }
+    return trace.setSpanContext(otelContextApi.active(), retainedSpanContext);
   };
   const exportedSpanContextForDiagnosticTraceContext = (
     traceContext: DiagnosticTraceContext,
@@ -191,7 +215,7 @@ export function createDiagnosticsTraceRuntime(
     if (!traceContext.spanId) {
       return undefined;
     }
-    const activeSpan = activeTrustedSpans.get(traceContext.spanId);
+    const activeSpan = activeExportedSpan(traceContext.spanId);
     const spanContext =
       activeSpan?.spanContext() ?? retainedTrustedSpanContext(traceContext, traceContext.spanId);
     return spanContext && isSpanContextValid(spanContext) ? spanContext : undefined;
@@ -277,6 +301,45 @@ export function createDiagnosticsTraceRuntime(
     }
   };
 
+  const startGatewayHttpSpan = (
+    request: DiagnosticTraceContext,
+    method: string,
+    scheme: "http" | "https",
+  ) => {
+    const knownMethod = HTTP_METHODS.has(method);
+    const span = spanWithDuration(
+      knownMethod ? method : "HTTP",
+      {
+        "http.request.method": knownMethod ? method : "_OTHER",
+        "url.scheme": scheme,
+      },
+      undefined,
+      {
+        kind: SpanKind.SERVER,
+        parentContext: request.parentSpanId
+          ? contextForTraceContext({ ...request, spanId: request.parentSpanId })
+          : ROOT_CONTEXT,
+      },
+    );
+    if (request.spanId) {
+      activeGatewayHttpSpans.set(request.spanId, span);
+    }
+    return (statusCode?: number, failed?: boolean) => {
+      if (request.spanId && !activeGatewayHttpSpans.delete(request.spanId)) {
+        return;
+      }
+      if (statusCode !== undefined) {
+        span.setAttribute("http.response.status_code", statusCode);
+      }
+      const serverError = statusCode !== undefined && statusCode >= 500;
+      if (failed || serverError) {
+        span.setAttribute("error.type", serverError ? String(statusCode) : "_OTHER");
+        span.setStatus({ code: SpanStatusCode.ERROR });
+      }
+      completeTrackedLifecycleSpan(request, span, Date.now());
+    };
+  };
+
   const addRunAttrs = (
     spanAttrs: Record<string, string | number | boolean>,
     evt: {
@@ -322,9 +385,11 @@ export function createDiagnosticsTraceRuntime(
   return {
     tracer,
     activeTrustedSpans,
+    activeExportedSpan,
     activeTrustedSpanAliases,
     trustedSpanAliasKey,
     spanWithDuration,
+    startGatewayHttpSpan,
     trustedTraceContext,
     internalOrTrustedTraceContext,
     internalOrTrustedExplicitParentContext,
