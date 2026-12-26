@@ -39,7 +39,9 @@ it.each(["cancel", "timeout"])("settles a stalled selector probe on %s", async (
   const pending = readText({ ...target, signal: controller.signal });
   const outcome = pending.catch((error: unknown) => error);
   const rejected = expect(pending).rejects.toThrow(
-    reason === "cancel" ? "cancel text" : /Page text extraction timed out/i,
+    reason === "cancel"
+      ? "cancel text"
+      : /timed out after \d+ms while looking up the default text element/i,
   );
   try {
     await probe.started;
@@ -51,10 +53,10 @@ it.each(["cancel", "timeout"])("settles a stalled selector probe on %s", async (
     await vi.advanceTimersByTimeAsync(0);
     await rejected;
     if (reason === "timeout") {
+      expect(await outcome).not.toBeInstanceOf(BrowserActionError);
       expect(await outcome).toMatchObject({
-        code: "ACT_OPERATION_FAILED",
+        message: expect.stringContaining("sandbox browser is running"),
       });
-      expect(await outcome).toBeInstanceOf(BrowserActionError);
     }
   } finally {
     probe.resolve(1);
@@ -106,9 +108,10 @@ it("reports a missing selector locator timeout as an extraction failure", async 
   });
 });
 
-it("preserves a selector syntax error that contains the word timeout", async () => {
+it("returns a selector syntax error as a coded input error", async () => {
   const syntaxError = new Error(
-    'locator.innerText: Unexpected token "{" while parsing selector "#timeout{"',
+    'locator.innerText: Unsupported token "{" while parsing css selector "#timeout{". ' +
+      "Did you mean to CSS.escape it?\nCall log:\n  - waiting for #timeout{ >> nth=0",
   );
   installTextPage(
     {},
@@ -121,8 +124,14 @@ it("preserves a selector syntax error that contains the word timeout", async () 
   const error = await readText({ ...target, selector: "#timeout{" }).catch(
     (caught: unknown) => caught,
   );
-  expect(error).toBe(syntaxError);
-  expect(error).not.toBeInstanceOf(BrowserActionError);
+  expect(error).toBeInstanceOf(BrowserActionError);
+  expect(error).toMatchObject({
+    code: "ACT_OPERATION_FAILED",
+    message:
+      'Invalid selector "#timeout{": locator.innerText: Unsupported token "{" while ' +
+      'parsing css selector "#timeout{". Did you mean to CSS.escape it? Fix the ' +
+      "selector syntax or take a fresh snapshot to pick another selector.",
+  });
 });
 
 it("blames a stalled Playwright attach on the browser, not the selector", async () => {

@@ -37,11 +37,7 @@ export async function getPageTextViaPlaywright(
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, controller.signal])
     : controller.signal;
-  // The fixed reader deadline (PR #153420) bounds the whole read so a stalled
-  // browser cannot hang the tool, and its error must say which operation the
-  // deadline interrupted: only a selector wait is an ordinary action failure;
-  // a stalled attach or document check still points at the browser itself.
-  let phase: "attach" | "document-check" | "selector" = "attach";
+  let phase: "attach" | "document-check" | "default-lookup" | "selector" = "attach";
   const deadlineError = () => {
     if (phase === "selector") {
       return new BrowserActionError(
@@ -55,6 +51,14 @@ export async function getPageTextViaPlaywright(
         `Page text extraction timed out after ${timeout}ms while attaching to the browser page ` +
           "(Playwright attach did not complete). Check that the browser/CDP endpoint is running " +
           "and reachable; if this is a sandboxed session, check that the sandbox browser is running.",
+      );
+    }
+    if (phase === "default-lookup") {
+      return new Error(
+        `Page text extraction timed out after ${timeout}ms while looking up the default ` +
+          "text element (the article/main lookup did not complete). Check that the " +
+          "browser/CDP endpoint is running and reachable; if this is a sandboxed " +
+          "session, check that the sandbox browser is running.",
       );
     }
     return new Error(
@@ -76,9 +80,9 @@ export async function getPageTextViaPlaywright(
           frame: page.mainFrame(),
           signal,
           run: async (assertCurrent) => {
-            phase = "selector";
             let locator = page.locator(opts.selector ?? "body").first();
             if (!opts.selector) {
+              phase = "default-lookup";
               for (const selector of ["article", "main"]) {
                 const candidate = page.locator(selector).first();
                 const count = await candidate.count();
@@ -89,6 +93,7 @@ export async function getPageTextViaPlaywright(
                 }
               }
             }
+            phase = "selector";
             let text: string;
             try {
               // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
@@ -97,12 +102,21 @@ export async function getPageTextViaPlaywright(
                 signal,
               });
             } catch (error) {
-              // Playwright reconstructs real timeouts as a typed TimeoutError.
-              // Matching the message would also catch selector syntax errors
-              // that merely contain the selector text (e.g. "#timeout{").
               const timedOut = error instanceof Error && error.name === "TimeoutError";
               if (timedOut && !opts.signal?.aborted) {
                 throw deadlineError();
+              }
+              if (
+                opts.selector &&
+                error instanceof Error &&
+                /\bwhile parsing (?:css )?selector\b/i.test(error.message)
+              ) {
+                const detail = error.message.split("\n", 1)[0]?.trim() ?? "";
+                const separator = /[.!?]$/.test(detail) ? " " : ". ";
+                throw new BrowserActionError(
+                  `Invalid selector ${JSON.stringify(opts.selector)}: ${detail}${separator}` +
+                    "Fix the selector syntax or take a fresh snapshot to pick another selector.",
+                );
               }
               throw error;
             }
