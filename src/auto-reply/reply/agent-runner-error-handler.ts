@@ -17,7 +17,10 @@ import {
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
 import { isLikelyContextOverflowError } from "../../agents/failover/context-overflow.js";
-import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
+import {
+  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+  isCliPartialOutputRejected,
+} from "../../agents/failover/error.js";
 import { findLocalWorkerTaskFailure } from "../../agents/failover/local-preparation-error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
@@ -319,24 +322,30 @@ export async function handleAgentExecutionError(params: {
     outcome: "error",
     error: message,
   });
-  if (isAgentHarnessThreadBusyRefusal(err) && !params.nativeWorkStarted) {
+  const execSlotRefused =
+    run.internalEventExecution?.execCompletion === true &&
+    isFailoverError(err) &&
+    err.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE;
+  if (!params.nativeWorkStarted && (execSlotRefused || isAgentHarnessThreadBusyRefusal(err))) {
+    const exhausted = execSlotRefused
+      ? "The command finished, but all CLI sessions stayed busy. Ask the agent to check the process result."
+      : THREAD_BUSY_EXHAUSTED_TEXT;
     const delayMs = resolveThreadBusyRetryDelayMs(params.threadBusyRetry, Date.now());
     if (delayMs === undefined) {
       defaultRuntime.error(
-        `Agent thread stayed busy; giving up run ${params.runId} after ${params.threadBusyRetry.attempts} retries: ${message}`,
+        `Agent runtime stayed busy; giving up run ${params.runId} after ${params.threadBusyRetry.attempts} retries: ${message}`,
       );
-      return await settleFailure({ text: THREAD_BUSY_EXHAUSTED_TEXT });
+      return await settleFailure({ text: exhausted });
     }
     params.threadBusyRetry.attempts += 1;
     defaultRuntime.log(
-      `Agent thread busy before any native turn; retrying run ${params.runId} in ${delayMs}ms (retry ${params.threadBusyRetry.attempts}): ${message}`,
+      `Agent runtime busy before any native turn; retrying run ${params.runId} in ${delayMs}ms (retry ${params.threadBusyRetry.attempts}): ${message}`,
     );
     try {
       await sleepWithAbort(delayMs, turn.replyOperation?.abortSignal ?? turn.opts?.abortSignal);
     } catch (abortError) {
       return (
-        resolveReplyOperationAbortAction(abortError) ??
-        (await settleFailure({ text: THREAD_BUSY_EXHAUSTED_TEXT }))
+        resolveReplyOperationAbortAction(abortError) ?? (await settleFailure({ text: exhausted }))
       );
     }
     params.state.pendingLifecycleTerminal = undefined;
