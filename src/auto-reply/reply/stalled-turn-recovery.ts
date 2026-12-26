@@ -3,6 +3,7 @@ import {
   STALLED_TURN_NOTICE_TEXT,
   STALLED_TURN_SUMMARY,
 } from "../../sessions/session-controller.watchdog-error.js";
+import { REQUEST_TIMEOUT_USER_TEXT } from "../../shared/provider-run-failure-presentation.js";
 import type { FollowupRun } from "./queue/types.js";
 import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
 
@@ -33,8 +34,11 @@ export function resolveStalledTurnErrorText(
 }
 
 export function resolveStalledTurnNoticeText(operation: ReplyOperation | undefined): string {
-  return operation?.staleExpiryReason === "rate_limited"
-    ? RATE_LIMITED_TURN_NOTICE_TEXT
+  if (operation?.staleExpiryReason === "rate_limited") {
+    return RATE_LIMITED_TURN_NOTICE_TEXT;
+  }
+  return operation?.recoveryClassification === "execution_deadline"
+    ? REQUEST_TIMEOUT_USER_TEXT
     : STALLED_TURN_NOTICE_TEXT;
 }
 
