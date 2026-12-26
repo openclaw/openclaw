@@ -908,11 +908,11 @@ export function detachSessionPromptState(params: {
     return state;
   }
   const savedSurface = surface.split(":", 1)[0]!;
-  if (fallbackActive ? savedSurface === "exact-grant" : !chatSurfaces.includes(savedSurface)) {
+  if (savedSurface === "exact-grant" || !(fallbackActive || chatSurfaces.includes(savedSurface))) {
     return state;
   }
   const { restart } = resolveSessionSystemPromptSeries({
-    state: { ...state },
+    state: { ...state, pendingSystemPrompt: undefined, historyBoundary: undefined },
     routeKey: fallbackActive ? savedRouteKey : buildSystemPromptRouteKey({ ...route, surface }),
     entries,
     historyBoundaryCount,

@@ -285,8 +285,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           state: promptStateLease.state,
           ...prepared.sessionManager[sessionManagerReadPromptHistory](),
           route: promptRoute,
-          chatSurfaces:
-            toolSurface === "exact-grant" ? ["code-mode", toolSearchConfig.mode] : [toolSurface],
+          chatSurfaces: ["code-mode", toolSearchConfig.mode, toolSurface],
           fallbackActive: attempt.fallbackActive,
         })
       : promptStateLease.state;

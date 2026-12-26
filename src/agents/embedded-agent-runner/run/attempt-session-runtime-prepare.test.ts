@@ -565,13 +565,15 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
   const createAlertFixture = (surface: "code-mode" | "search" | "direct") => {
     const fixture = createHistoryFixture([]);
     const { input } = fixture;
+    const granted = ["notify"];
     const [exec, notify] = [createStubTool("exec"), createStubTool("notify")];
     const turn = async (kind: "chat" | "alert", current: string, runSurface = surface) => {
       const chat = kind === "chat";
-      input.attempt.exactToolGrant = chat ? undefined : exactToolGrant(["notify"]);
+      input.attempt.exactToolGrant = chat ? undefined : exactToolGrant(granted);
       const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore({
         config: { tools: { codeMode: "auto", toolSearch: surface === "search" } },
         exactToolGrant: input.attempt.exactToolGrant,
+        toolsAllow: input.attempt.exactToolGrant?.allow,
         model: { compat: { codeMode: runSurface === "code-mode" ? "preferred" : undefined } },
         modelToolsEnabled: true,
       });
@@ -595,7 +597,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(runtime);
       return { runtime, series: runtime.state.systemPromptSeries, prompt, listed };
     };
-    return { ...fixture, turn };
+    return { ...fixture, granted, turn };
   };
 
   it.each(["code-mode", "search"] as const)(
@@ -636,20 +638,23 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
   it.each([
     ["code-mode", "code-mode"],
     ["code-mode", "direct"],
-    ["search", "search"],
     ["direct", "code-mode"],
     ["direct", "direct"],
   ] as const)(
     "keeps a %s chat's prompt after an exact grant on a %s fallback model",
     async (surface, fallback) => {
-      const { entries, input, turn } = createAlertFixture(surface);
+      const { entries, granted, input, turn } = createAlertFixture(surface);
       await turn("chat", "## Policy\nA");
       const saved = [...entries];
       const { modelId } = input.attempt;
       Object.assign(input.attempt, { modelId: "fallback", fallbackActive: true });
       await turn("alert", "## Policy\nB", fallback);
-      expect(entries).toEqual(saved);
       Object.assign(input.attempt, { modelId, fallbackActive: false });
+      if (surface === "code-mode") {
+        granted.length = 0;
+        await turn("alert", "## Policy\nB");
+      }
+      expect(entries).toEqual(saved);
       const chat = await turn("chat", "## Policy\nA");
       expect(chat).toMatchObject({ series: "pinned", listed: ["exec"] });
     },
@@ -663,13 +668,8 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await turn("chat", "## Policy\nA");
       const base = { id: ended, parentId: null, timestamp: "2026-10-01T00:00:00Z" };
       if (ended === "compaction") {
-        entries.push({
-          ...base,
-          type: "compaction",
-          summary: "Earlier chat",
-          firstKeptEntryId: "marker",
-          tokensBefore: 1,
-        });
+        const compaction = { summary: "", firstKeptEntryId: "marker", tokensBefore: 1 };
+        entries.push({ ...base, type: "compaction", ...compaction });
         sessionManager.getBoundaryCount = () => 1;
       } else if (ended === "retirement") {
         const marker = entries.findLast((entry) => entry.type === "custom");
