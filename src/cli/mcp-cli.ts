@@ -730,6 +730,22 @@ export function registerMcpCli(program: Command) {
           fail("Specify --command for stdio or --url for HTTP.");
         }
         if (command) {
+          const httpOnlyFlags = [
+            opts.transport !== undefined ? "--transport" : null,
+            opts.header && opts.header.length > 0 ? "--header" : null,
+            opts.auth !== undefined ? "--auth" : null,
+            opts.oauthScope !== undefined ? "--oauth-scope" : null,
+            opts.oauthRedirectUrl !== undefined ? "--oauth-redirect-url" : null,
+            opts.oauthClientMetadataUrl !== undefined ? "--oauth-client-metadata-url" : null,
+            opts.sslVerify !== undefined ? "--ssl-verify" : null,
+            opts.clientCert !== undefined ? "--client-cert" : null,
+            opts.clientKey !== undefined ? "--client-key" : null,
+          ].filter((flag): flag is string => flag !== null);
+          if (httpOnlyFlags.length > 0) {
+            fail(
+              `HTTP-only option${httpOnlyFlags.length === 1 ? "" : "s"} ${httpOnlyFlags.join(", ")} cannot be used with --command; use --url instead.`,
+            );
+          }
           server.command = command;
           if (opts.arg && opts.arg.length > 0) {
             server.args = opts.arg;
@@ -738,6 +754,16 @@ export function registerMcpCli(program: Command) {
           setOptionalField(server, "cwd", readNonBlankString(opts.cwd));
         }
         if (url) {
+          const stdioOnlyFlags = [
+            opts.arg && opts.arg.length > 0 ? "--arg" : null,
+            opts.env && opts.env.length > 0 ? "--env" : null,
+            opts.cwd !== undefined ? "--cwd" : null,
+          ].filter((flag): flag is string => flag !== null);
+          if (stdioOnlyFlags.length > 0) {
+            fail(
+              `Stdio-only option${stdioOnlyFlags.length === 1 ? "" : "s"} ${stdioOnlyFlags.join(", ")} cannot be used with --url; use --command instead.`,
+            );
+          }
           server.url = url;
           setOptionalField(server, "transport", normalizeStringifiedOptionalString(opts.transport));
           setOptionalField(server, "headers", parseKeyValueEntries(opts.header, "--header", fail));
