@@ -44,6 +44,7 @@ function restartedAfterCommit() {
     requestId: "relay-request",
     accountId: "owner",
     method: "kit" as const,
+    operationId: "committed-before-restart" as string | undefined,
     peerKey: formatIrohEndpointKey(randomBytes(32)),
     keys: { ed25519: binary(), mlDsa87: binary(2592) },
   };
@@ -99,8 +100,14 @@ function restartedAfterCommit() {
     },
     postResult,
   };
-  const prepare = vi.fn(async () => null);
-  const refusal = vi.fn<() => EnrollmentRefusal | null>(() => null);
+  const decide = vi.fn(async (): Promise<{ refusal: EnrollmentRefusal | null }> => ({
+    refusal: null,
+  }));
+  /** Lists the same browser's request as new: not challenged, and its device not enrolled. */
+  const ask = () => {
+    item.operationId = undefined;
+    trust.subjects[0]!.devices = [];
+  };
   const state = { trust };
   const enrollment = createDeviceEnrollment({
     relay,
@@ -112,17 +119,17 @@ function restartedAfterCommit() {
     }),
     holder: () => "holder",
     trust: () => state.trust,
-    recovery: { prepare, refusal, complete: async () => false, deny: async () => false },
+    recovery: { decide, complete: async () => false, deny: async () => false },
     notify() {},
   });
-  return { enrollment, trust, state, relay, postResult, prepare, refusal, head, item };
+  return { enrollment, trust, state, relay, postResult, decide, ask, head, item };
 }
 
 it("delivers completion for a device committed before a restart once publication settles", async () => {
-  const { enrollment, trust, postResult, prepare, head, item } = restartedAfterCommit();
+  const { enrollment, trust, postResult, decide, head, item } = restartedAfterCommit();
   await enrollment.serve(signal);
   expect(postResult).not.toHaveBeenCalled();
-  expect(prepare).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
   trust.delivery = { accepted: head(2), pending: null };
   await enrollment.serve(signal);
   expect(postResult).toHaveBeenCalledExactlyOnceWith(
@@ -132,14 +139,14 @@ it("delivers completion for a device committed before a restart once publication
     { ok: true },
     signal,
   );
-  expect(prepare).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
 });
 
 it("prepares a fresh ceremony when the relayed keys are not yet enrolled", async () => {
-  const { enrollment, trust, postResult, prepare } = restartedAfterCommit();
-  trust.subjects[0]!.devices = [];
+  const { enrollment, postResult, decide, ask } = restartedAfterCommit();
+  ask();
   await enrollment.serve(signal);
-  expect(prepare).toHaveBeenCalledOnce();
+  expect(decide).toHaveBeenCalledOnce();
   expect(postResult).not.toHaveBeenCalled();
 });
 
@@ -171,9 +178,9 @@ const answers = (postResult: { mock: { calls: unknown[][] } }) =>
   postResult.mock.calls.map((call) => call.slice(2, 4));
 
 it("answers a setup request it cannot start with the reason, and still serves the next one", async () => {
-  const { enrollment, trust, relay, postResult, refusal, item } = restartedAfterCommit();
-  trust.subjects[0]!.devices = [];
-  refusal.mockReturnValue("device_limit");
+  const { enrollment, relay, postResult, decide, ask, item } = restartedAfterCommit();
+  ask();
+  decide.mockResolvedValue({ refusal: "device_limit" });
   const stranger = { ...item, requestId: "stranger", accountId: "stranger" };
   relay.listEnrollments = async () => [stranger, item];
   await enrollment.serve(signal);
@@ -185,8 +192,8 @@ it("answers a setup request it cannot start with the reason, and still serves th
 
 it("refuses a passing cause only after it has lasted, and starts again once it has passed", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  const { enrollment, trust, relay, postResult, prepare } = restartedAfterCommit();
-  trust.subjects[0]!.devices = [];
+  const { enrollment, relay, postResult, decide, ask } = restartedAfterCommit();
+  ask();
   const later = async (ms: number) => {
     vi.setSystemTime(Date.now() + ms);
     await enrollment.serve(signal);
@@ -194,23 +201,22 @@ it("refuses a passing cause only after it has lasted, and starts again once it h
   await enrollment.serve(signal);
   await later(44_000);
   expect(postResult).not.toHaveBeenCalled();
-  prepare.mockRejectedValueOnce(new Error("busy"));
+  decide.mockRejectedValueOnce(new Error("busy"));
   await later(2_000);
   expect(answers(postResult)).toEqual([
     ["relay-request", { ok: false, reason: "gateway_not_ready" }],
   ]);
   postResult.mockClear();
-  const list = relay.listEnrollments;
-  relay.listEnrollments = async () => [];
+  const listed = vi.spyOn(relay, "listEnrollments").mockResolvedValueOnce([]);
   await enrollment.serve(signal);
-  relay.listEnrollments = list;
+  expect(listed).toHaveBeenCalledOnce();
   await later(60_000);
   expect(postResult).not.toHaveBeenCalled();
 });
 
 it("never refuses an enrolled device because its result could not be delivered", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  const { enrollment, trust, postResult, head } = restartedAfterCommit();
+  const { enrollment, trust, postResult, head, item } = restartedAfterCommit();
   trust.delivery = { accepted: head(2), pending: null };
   postResult.mockRejectedValue(new Error("offline"));
   await enrollment.serve(signal);
@@ -218,12 +224,16 @@ it("never refuses an enrolled device because its result could not be delivered",
   await enrollment.serve(signal);
   postResult.mockResolvedValue();
   await enrollment.serve(signal);
-  expect(answers(postResult).every(([, result]) => (result as { ok: boolean }).ok)).toBe(true);
+  expect(answers(postResult)).toEqual(
+    Array.from({ length: 3 }, () => [item.requestId, { ok: true }]),
+  );
+  await expect(postResult.mock.results.at(-1)!.value).resolves.toBeUndefined();
 });
 
 it("answers during a reset that does not finish", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  const { enrollment, trust, postResult } = restartedAfterCommit();
+  const { enrollment, trust, postResult, ask } = restartedAfterCommit();
+  ask();
   const { binding, revision, digest } = trust;
   trust.pendingReset = {
     operationId: "reset",
@@ -245,10 +255,10 @@ it("answers during a reset that does not finish", async () => {
 it("logs each cause once however often Discovery lists the request", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   warn.mockClear();
-  const { enrollment, trust, postResult, prepare } = restartedAfterCommit();
-  trust.subjects[0]!.devices = [];
+  const { enrollment, postResult, decide, ask } = restartedAfterCommit();
+  ask();
   let attempt = 0;
-  prepare.mockImplementation(async () => {
+  decide.mockImplementation(async () => {
     throw new Error(`busy ${++attempt}`);
   });
   postResult.mockRejectedValue(new Error("offline"));
@@ -257,7 +267,38 @@ it("logs each cause once however often Discovery lists the request", async () =>
     await enrollment.serve(signal);
   }
   expect(warn.mock.calls.flat()).toEqual([
-    "openclaw-id: a browser setup request failed: Error: busy 1",
-    "openclaw-id: refused a browser setup request: gateway_not_ready",
+    "openclaw-id: a browser setup request failed: busy 1",
+    "openclaw-id: could not deliver a browser setup refusal (gateway_not_ready): offline",
+  ]);
+});
+
+it("refuses a new request from a browser that is already enrolled", async () => {
+  const { enrollment, trust, postResult, decide, head, item } = restartedAfterCommit();
+  trust.delivery = { accepted: head(2), pending: null };
+  item.operationId = undefined;
+  decide.mockResolvedValue({ refusal: "already_set_up" });
+  await enrollment.serve(signal);
+  expect(answers(postResult)).toEqual([[item.requestId, { ok: false, reason: "already_set_up" }]]);
+});
+
+it("sends only a plain refusal once a request has been challenged", async () => {
+  const { enrollment, postResult, item } = restartedAfterCommit();
+  item.operationId = "replaced";
+  await enrollment.serve(signal);
+  expect(answers(postResult)).toEqual([[item.requestId, { ok: false }]]);
+});
+
+it("logs a refusal only once Discovery has it", async () => {
+  warn.mockClear();
+  const { enrollment, postResult, decide, ask } = restartedAfterCommit();
+  ask();
+  decide.mockResolvedValue({ refusal: "device_limit" });
+  postResult.mockRejectedValueOnce(new Error("Discovery enrollment result failed: 503"));
+  await enrollment.serve(signal);
+  await enrollment.serve(signal);
+  expect(postResult).toHaveBeenCalledTimes(2);
+  expect(warn.mock.calls.flat()).toEqual([
+    "openclaw-id: could not deliver a browser setup refusal (device_limit): Discovery enrollment result failed: 503",
+    "openclaw-id: refused a browser setup request: device_limit",
   ]);
 });

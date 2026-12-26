@@ -559,36 +559,49 @@ export function createClientRecoveryOperations(owner: {
         return true;
       });
     },
-    prepare(
+    async prepare(connection: object, pair: BrowserDeviceKeys, selection: EnrollmentSelection) {
+      const decided = await this.decide(connection, pair, selection);
+      return "request" in decided ? decided.request : null;
+    },
+    /** Prepares a request, or says why not. A null refusal can still pass without a change to access. */
+    decide(
       connection: object,
       pair: BrowserDeviceKeys,
       { peerKey, method, askOwner }: EnrollmentSelection,
-    ) {
+    ): Promise<{ request: ClientRecoveryRequest } | { refusal: EnrollmentRefusal | null }> {
       const keys = { ed25519: pair.ed25519, mlDsa87: pair.mlDsa87 };
       return serialize(async () => {
         const current = await load();
         const trust = current?.client_trust;
-        if (
-          !current ||
-          !trust ||
-          trust.pendingReset ||
-          !availablePeer(trust, peerKey) ||
-          !available(trust, keys.mlDsa87, keys.ed25519)
-        ) {
-          return null;
-        }
-        const registered = registrationFor(trust.binding);
-        if (!registered) {
-          return null;
+        const registered = trust && registrationFor(trust.binding);
+        if (!current || !trust || trust.pendingReset || !registered) {
+          return { refusal: null };
         }
         const id = source?.authenticatedAccount(connection);
         const subject = trust.subjects.find((s) => s.registration.accountId === id);
         if (
-          !subject ||
-          deviceLimitReached(subject) ||
-          (method === "kit" && !subject.registration.recoveryKey)
+          subject?.devices.some(
+            (device) =>
+              device.peerKey === peerKey ||
+              device.keys.ed25519 === keys.ed25519 ||
+              device.keys.mlDsa87 === keys.mlDsa87,
+          )
         ) {
-          return null;
+          return { refusal: "already_set_up" };
+        }
+        if (
+          !subject ||
+          !availablePeer(trust, peerKey) ||
+          !available(trust, keys.mlDsa87, keys.ed25519) ||
+          (askOwner && (method !== "approval" || subject.registration.role !== "member"))
+        ) {
+          return { refusal: "not_available" };
+        }
+        if (deviceLimitReached(subject)) {
+          return { refusal: "device_limit" };
+        }
+        if (method === "kit" && !subject.registration.recoveryKey) {
+          return { refusal: "no_recovery_kit" };
         }
         const pending = prepareClientRecovery(
           readAttempt(trust, connection, subject).authority,
@@ -596,7 +609,7 @@ export function createClientRecoveryOperations(owner: {
           { peerKey, method, askOwner },
         );
         if (!pending) {
-          return null;
+          return { refusal: null };
         }
         const subjects = trust.subjects.map((s) => (s === subject ? { ...subject, pending } : s));
         await commit({ ...current, client_trust: { ...trust, subjects } }, () => {
@@ -613,42 +626,8 @@ export function createClientRecoveryOperations(owner: {
             throw new Error("Expired recovery request");
           }
         });
-        return structuredClone(pending);
+        return { request: structuredClone(pending) };
       });
-    },
-    /** Why `prepare` returned nothing. Null when it can still succeed without a change to access. */
-    refusal(
-      accountId: string,
-      keys: BrowserDeviceKeys,
-      { peerKey, method, askOwner }: EnrollmentSelection,
-    ): EnrollmentRefusal | null {
-      const trust = owner.current()?.client_trust;
-      if (!trust || trust.pendingReset || !registrationFor(trust.binding)) {
-        return null;
-      }
-      const subject = trust.subjects.find((s) => s.registration.accountId === accountId);
-      if (
-        subject?.devices.some(
-          (device) =>
-            device.peerKey === peerKey ||
-            device.keys.ed25519 === keys.ed25519 ||
-            device.keys.mlDsa87 === keys.mlDsa87,
-        )
-      ) {
-        return "already_set_up";
-      }
-      if (
-        !subject ||
-        !availablePeer(trust, peerKey) ||
-        !available(trust, keys.mlDsa87, keys.ed25519) ||
-        (askOwner && (method !== "approval" || subject.registration.role !== "member"))
-      ) {
-        return "not_available";
-      }
-      if (deviceLimitReached(subject)) {
-        return "device_limit";
-      }
-      return method === "kit" && !subject.registration.recoveryKey ? "no_recovery_kit" : null;
     },
     deny(request: ClientRecoveryRequest, guard: () => void) {
       return serialize(async () => {

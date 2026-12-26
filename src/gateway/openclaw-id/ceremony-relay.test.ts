@@ -41,7 +41,10 @@ it.each([
 ])("sends %j to a Discovery that doesn't know reasons", async (result, sent) => {
   const bodies: unknown[] = [];
   const relay = createCeremonyRelay("https://discovery.example.test", async (_, init) => {
-    const body = JSON.parse(String(init?.body));
+    if (typeof init?.body !== "string") {
+      throw new Error("expected a JSON request body");
+    }
+    const body = JSON.parse(init.body);
     bodies.push(body);
     return new Response(null, { status: "reason" in body ? 400 : 204 });
   });

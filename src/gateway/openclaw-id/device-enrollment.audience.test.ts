@@ -91,12 +91,11 @@ function fixture() {
       }),
       account: (connection, id) => members.set(connection, id),
       recovery: {
-        refusal: () => null,
-        async prepare(connection, keys, selection) {
+        async decide(connection, keys, selection) {
           const accountId = members.get(connection)!;
           const target = trust.subjects.find((s) => s.registration.accountId === accountId)!;
           const { registration } = target;
-          target.pending = prepareClientRecovery(
+          const request = prepareClientRecovery(
             {
               binding,
               authenticatedAccountId: accountId,
@@ -108,7 +107,11 @@ function fixture() {
             keys,
             selection,
           );
-          return target.pending;
+          if (!request) {
+            return { refusal: null };
+          }
+          target.pending = request;
+          return { request };
         },
         complete,
         async deny(request, check) {

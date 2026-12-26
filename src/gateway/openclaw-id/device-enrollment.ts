@@ -6,6 +6,7 @@ import {
   enrollmentChallengeBytes,
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import type { OpenClawIdAuthority } from "./authority.js";
@@ -59,10 +60,7 @@ export function createDeviceEnrollment(inputs: {
   signer(): V2GatewaySigner | undefined;
   holder(): string | null;
   trust(): ClientTrust | undefined;
-  recovery: Pick<
-    OpenClawIdAuthority["clientRecovery"],
-    "prepare" | "refusal" | "complete" | "deny"
-  >;
+  recovery: Pick<OpenClawIdAuthority["clientRecovery"], "decide" | "complete" | "deny">;
   notify(): void;
 }) {
   const listeners = new Set<() => void>();
@@ -75,7 +73,9 @@ export function createDeviceEnrollment(inputs: {
     const causes = logged.get(requestId) ?? new Set();
     if (!causes.has(cause)) {
       logged.set(requestId, causes.add(cause));
-      log.warn(`openclaw-id: ${cause}${error === undefined ? "" : `: ${String(error)}`}`);
+      log.warn(
+        `openclaw-id: ${cause}${error === undefined ? "" : `: ${formatErrorMessage(error)}`}`,
+      );
     }
   }
   function current(entry: Enrollment) {
@@ -292,18 +292,31 @@ export function createDeviceEnrollment(inputs: {
           await notReady(item);
         }
       }
-      async function refuse({ requestId, accountId }: (typeof items)[number], reason: string) {
+      async function refuse(
+        { requestId, accountId, operationId }: (typeof items)[number],
+        reason: string,
+      ) {
         if (!relay || !holder) {
           return;
         }
-        note(requestId, `refused a browser setup request: ${reason}`);
+        // Mac clients accept only a plain refusal once a request has been challenged.
+        const challenged = operationId !== undefined || open.get(accountId)?.id === requestId;
         try {
-          await relay.postResult(clawId, holder, requestId, { ok: false, reason }, signal);
-          open.delete(accountId);
-        } catch {
-          // Discovery takes no refusal for a kit request that was challenged and has no proof yet.
+          await relay.postResult(
+            clawId,
+            holder,
+            requestId,
+            challenged ? { ok: false } : { ok: false, reason },
+            signal,
+          );
+        } catch (error) {
+          // Sent again on the next poll. Discovery takes no refusal for a challenged kit without proof.
           assertHolder();
+          note(requestId, `could not deliver a browser setup refusal (${reason})`, error);
+          return;
         }
+        note(requestId, `refused a browser setup request: ${reason}`);
+        open.delete(accountId);
       }
       /** A challenged request keeps its own expiry, so a passing cause ends it only during a reset. */
       async function notReady(item: (typeof items)[number]) {
@@ -332,10 +345,11 @@ export function createDeviceEnrollment(inputs: {
         }
         const subject = latest.subjects.find((s) => s.registration.accountId === item.accountId);
         const operationId = item.operationId ?? entry?.request.operationId;
+        // Without an operation this is a new request, even if the browser is already enrolled.
         const committed =
           subject?.devices.some(
             (device) =>
-              (!operationId || device.operationId === operationId) &&
+              device.operationId === operationId &&
               device.peerKey === item.peerKey &&
               isDeepStrictEqual(device.keys, item.keys),
           ) ?? false;
@@ -372,14 +386,19 @@ export function createDeviceEnrollment(inputs: {
         if (!entry || entry.id !== id) {
           const connection = {};
           inputs.account(connection, item.accountId);
-          const request = item.operationId
-            ? inputs.trust()?.subjects.find((s) => s.registration.accountId === item.accountId)
-                ?.pending
-            : await recovery.prepare(connection, item.keys, item);
-          if (!request && !item.operationId) {
-            const reason = recovery.refusal(item.accountId, item.keys, item);
-            await (reason ? refuse(item, reason) : notReady(item));
-            return false;
+          let request: ClientRecoveryRequest | null | undefined;
+          if (item.operationId) {
+            request = inputs
+              .trust()
+              ?.subjects.find((s) => s.registration.accountId === item.accountId)?.pending;
+          } else {
+            const decided = await recovery.decide(connection, item.keys, item);
+            if ("refusal" in decided) {
+              const { refusal } = decided;
+              await (refusal ? refuse(item, refusal) : notReady(item));
+              return false;
+            }
+            request = decided.request;
           }
           if (
             !request ||
@@ -426,7 +445,7 @@ export function createDeviceEnrollment(inputs: {
           if (entry.result) {
             inputs.notify();
           } else {
-            entry.refusal = recovery.refusal(item.accountId, item.keys, item) ?? "not_committed";
+            entry.refusal = "not_committed";
           }
         }
         const settled = inputs.trust();
