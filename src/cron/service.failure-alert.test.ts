@@ -1335,6 +1335,45 @@ describe("CronService failure alerts", () => {
       ),
   );
 
+  it("gives a moved one-shot its full transient retry budget again", () =>
+    withAlerts(
+      async ({ cron, runIsolatedAgentJob, addJob }) => {
+        const errorResult = {
+          status: "error",
+          error: "503 overloaded",
+          errorClassification: { kind: "reason", reason: "overloaded" },
+        } as const;
+        runIsolatedAgentJob.mockResolvedValue(errorResult);
+        const job = await addJob("moved one-shot", {
+          schedule: { kind: "at", at: new Date(Date.now() + 60_000).toISOString() },
+        });
+        // One initial failure plus the three quick retries exhaust the budget.
+        for (let attempt = 1; attempt <= 4; attempt++) {
+          vi.setSystemTime(cron.getJob(job.id)!.state.nextRunAtMs!);
+          await expect(cron.run(job.id, "due")).resolves.toEqual({ ok: true, ran: true });
+          const state = cron.getJob(job.id)!;
+          expect(state.state.consecutiveErrors).toBe(attempt);
+          expect(state.enabled).toBe(attempt < 4);
+        }
+        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBeUndefined();
+
+        const movedAtMs = Date.now() + 60_000;
+        const moved = await cron.update(job.id, {
+          schedule: { kind: "at", at: new Date(movedAtMs).toISOString() },
+        });
+        expect(moved.enabled).toBe(true);
+        expect(moved.schedule).toEqual({ kind: "at", at: new Date(movedAtMs).toISOString() });
+        expect(moved.state.nextRunAtMs).toBe(movedAtMs);
+
+        vi.setSystemTime(movedAtMs);
+        await expect(cron.run(job.id, "due")).resolves.toEqual({ ok: true, ran: true });
+        const afterMovedFailure = cron.getJob(job.id)!;
+        expect(afterMovedFailure.enabled).toBe(true);
+        expect(afterMovedFailure.state.nextRunAtMs).toBe(movedAtMs + 30_000);
+      },
+      { failureAlert: undefined },
+    ));
+
   it.each([
     ["arbitrary permanent error", undefined, "Check automation history for details."],
     ["command exit", { kind: "command-exit", exitCode: 23 }, "Cause: command exited with code 23"],

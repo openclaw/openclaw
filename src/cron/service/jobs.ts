@@ -9,6 +9,7 @@ import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../de
 import { resolveScheduledPrincipal } from "../execution-context.js";
 import { clearNoticeRefusal } from "../notice-refusal.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
 import { createCronSourceIdentity } from "../source-schedule.js";
@@ -361,6 +362,7 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
+  const previousSchedule = job.schedule;
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
   }
@@ -519,6 +521,12 @@ export function applyJobPatch(
     job.state = { ...job.state, ...statePatch };
   }
   if (patch.enabled === true) {
+    resetJobFailureState(job);
+  } else if (
+    patch.schedule !== undefined &&
+    !cronSchedulingInputsEqual({ schedule: previousSchedule }, { schedule: job.schedule })
+  ) {
+    // Moving a job gives the new schedule a fresh retry budget.
     resetJobFailureState(job);
   }
   if ("agentId" in patch) {

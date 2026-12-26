@@ -102,6 +102,21 @@ export function finalizeUpdatedJob(params: {
 
   const schedulingInputsChanged =
     params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob);
+  const movedAutoDisabledOneShot =
+    params.scheduleChanged &&
+    job.enabled === false &&
+    job.state.autoDisabled === undefined &&
+    (job.state.consecutiveErrors ?? 0) > 0 &&
+    job.schedule.kind === "at" &&
+    nextJob.schedule.kind === "at" &&
+    !cronSchedulingInputsEqual({ schedule: job.schedule }, { schedule: nextJob.schedule });
+  if (movedAutoDisabledOneShot) {
+    // Moving a one-shot after its retry budget ran out gives it a fresh budget.
+    nextJob.enabled = true;
+    delete nextJob.state.autoDisabled;
+    nextJob.state.consecutiveErrors = 0;
+    nextJob.state.scheduleErrorCount = 0;
+  }
 
   const retryEdited =
     job.state.restartRetryConsumed &&
