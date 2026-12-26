@@ -112,7 +112,7 @@ export const sessionManagerReleaseTranscript = Symbol.for(
 type CommittedAppendSelection = {
   expectedMutationAt: number | null;
   expectedEntryId: string;
-  admittedUserId: string;
+  admittedUserId?: string;
 };
 
 export class SessionManagerCore extends SessionManagerNavigation {
@@ -374,7 +374,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
   protected reloadPersistedTranscriptAfterAppend(
     expectedMutationAt: number | null,
     expectedEntryId: string,
-    admittedUserId: string,
+    admittedUserId?: string,
   ): void {
     if (!this.persistenceTarget) {
       return;
@@ -404,7 +404,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
       return;
     }
     if (
-      append &&
+      append?.admittedUserId &&
       mutationAt !== append.expectedMutationAt &&
       !events.some((entry) => isIndexedSessionEntry(entry) && entry.id === append.expectedEntryId)
     ) {
@@ -419,14 +419,18 @@ export class SessionManagerCore extends SessionManagerNavigation {
     candidate.setLoadedSessionTarget(target, events, bounded, version);
     if (append) {
       const activeBranch = candidate[sessionManagerReadTranscriptBranch]();
-      const admittedUserIndex = activeBranch.findIndex(
-        (entry) => entry.id === append.admittedUserId,
+      const anchorIndex = activeBranch.findIndex(
+        (entry) => entry.id === (append.admittedUserId ?? append.expectedEntryId),
       );
-      const activeBranchHasNewerUser =
-        admittedUserIndex < 0 ||
-        activeBranch
-          .slice(admittedUserIndex + 1)
-          .some((entry) => entry.type === "message" && entry.message.role === "user");
+      const activeBranchHasNewerUser = append.admittedUserId
+        ? anchorIndex < 0 ||
+          activeBranch
+            .slice(anchorIndex + 1)
+            .some((entry) => entry.type === "message" && entry.message.role === "user")
+        : anchorIndex >= 0 &&
+          activeBranch
+            .slice(anchorIndex + 1)
+            .some((entry) => entry.type === "message" && entry.message.role === "user");
       if (activeBranchHasNewerUser) {
         candidate.adoptSelectedTranscriptPath(
           append.expectedEntryId,
@@ -539,15 +543,24 @@ export class SessionManagerCore extends SessionManagerNavigation {
         latestUserId = entry.id;
       }
     }
-    if (
-      append &&
-      (latestUserId !== append.admittedUserId ||
-        ((bounded ? bounded.transcriptMutationAt : version.updatedAt) !==
-          append.expectedMutationAt &&
-          !ids.has(append.expectedEntryId) &&
-          !this.byId.has(append.expectedEntryId)))
-    ) {
-      return false;
+    if (append) {
+      const expectedIndex = entries.findIndex((entry) => entry.id === append.expectedEntryId);
+      const hasNewerUserAfterExpected =
+        expectedIndex >= 0 &&
+        entries
+          .slice(expectedIndex + 1)
+          .some((entry) => entry.type === "message" && entry.message.role === "user");
+      if (
+        hasNewerUserAfterExpected ||
+        (append.admittedUserId &&
+          (latestUserId !== append.admittedUserId ||
+            ((bounded ? bounded.transcriptMutationAt : version.updatedAt) !==
+              append.expectedMutationAt &&
+              !ids.has(append.expectedEntryId) &&
+              !this.byId.has(append.expectedEntryId))))
+      ) {
+        return false;
+      }
     }
     for (const entry of entries) {
       this.fileEntries.push(entry);

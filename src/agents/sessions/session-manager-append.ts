@@ -485,7 +485,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     const adoptReload = (append?: {
       expectedMutationAt: number | null;
       expectedEntryId: string;
-      admittedUserId: string;
+      admittedUserId?: string;
     }) => {
       if (!reload) {
         throw new Error("Committed session append did not supply its transcript reload");
@@ -517,29 +517,29 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     reload: (append?: {
       expectedMutationAt: number | null;
       expectedEntryId: string;
-      admittedUserId: string;
+      admittedUserId?: string;
     }) => void,
   ): { entry: T; anchor?: TranscriptEntryAnchor; lifecycleRevision?: string; appended: boolean } {
     if (persistenceResult?.adoptedMessageId) {
-      reload();
+      reload({
+        expectedMutationAt: this.transcriptMutationAt ?? null,
+        expectedEntryId: persistenceResult.adoptedMessageId,
+        admittedUserId,
+      });
       canonicalEntry.id = persistenceResult.adoptedMessageId;
     } else if (
       persistenceResult?.reloadAfterAppend ||
       (persistenceResult?.effectiveParentId !== undefined &&
         persistenceResult.effectiveParentId !== canonicalEntry.parentId)
     ) {
-      if (admittedUserId) {
-        if (this.transcriptMutationAt === undefined) {
-          throw new Error("Session transcript append mutation fence was not returned");
-        }
-        reload({
-          expectedMutationAt: this.transcriptMutationAt,
-          expectedEntryId: canonicalEntry.id,
-          admittedUserId,
-        });
-      } else {
-        reload();
+      if (admittedUserId && this.transcriptMutationAt === undefined) {
+        throw new Error("Session transcript append mutation fence was not returned");
       }
+      reload({
+        expectedMutationAt: this.transcriptMutationAt ?? null,
+        expectedEntryId: canonicalEntry.id,
+        admittedUserId,
+      });
     } else if (
       this.boundedContextIncomplete &&
       transcriptEventContextEligibility(canonicalEntry) === 0 &&
