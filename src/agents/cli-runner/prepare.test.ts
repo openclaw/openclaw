@@ -3768,7 +3768,12 @@ describe("prepareCliRunContext", () => {
     expect(inputs.at(-1)).not.toContain("account A private history");
   });
 
-  it.each(["direct", "spawned"])("keeps a stopped first turn's PNG in a %s fork", async (kind) => {
+  it.each([
+    ["direct", "a partial reply"],
+    ["spawned", "a partial reply"],
+    ["direct", "no reply"],
+    ["spawned", "no reply"],
+  ])("keeps a stopped first turn's PNG in a %s fork after %s", async (kind, reply) => {
     const { dir, sessionTarget } = fixture.session;
     const parent = SessionManager.open(sessionTarget, dir);
     const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
@@ -3782,12 +3787,14 @@ describe("prepareCliRunContext", () => {
       },
     };
     await parent.appendMessageAsync(screenshot);
-    const partial = await appendInjectedAssistantMessageToTranscript({
-      ...sessionTarget,
-      message: "The card shows",
-      abortMeta: { aborted: true, origin: "rpc", runId: "first" },
-    });
-    expect(partial.ok).toBe(true);
+    if (reply === "a partial reply") {
+      const partial = await appendInjectedAssistantMessageToTranscript({
+        ...sessionTarget,
+        message: "The card shows",
+        abortMeta: { aborted: true, origin: "rpc", runId: "first" },
+      });
+      expect(partial.ok).toBe(true);
+    }
     const prompt = "What code did I give you earlier?";
     const ordinary = await fixture.prepare({ sessionKey: sessionTarget.sessionKey, prompt });
     expect(ordinary.openClawHistoryPrompt).toBeUndefined();
