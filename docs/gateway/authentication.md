@@ -118,6 +118,11 @@ Some providers retry a rate-limited request with another configured key. Keys ar
 
 Rotation happens only when the error mentions a rate limit, `429`, an exceeded quota, exhausted resources, or too many requests. Other errors are not retried with another key. If every key fails, you see the last error. Switching models or providers after failures is separate; see [Model failover](/concepts/model-failover).
 
+If a model fallback chain ends with an OAuth refresh failure, the reply distinguishes
+the primary attempt from the failed fallback. A fallback refresh timeout means the
+refresh did not finish; it does not establish that the login expired. Retry and
+check the Gateway logs for the original failure before changing credentials.
+
 ## Removing provider auth while the gateway is running
 
 Removing provider auth deletes its saved profiles and aborts active runs that use that provider. Aborted runs end with `stopReason: "auth-revoked"`.
