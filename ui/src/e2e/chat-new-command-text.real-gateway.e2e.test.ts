@@ -1,5 +1,6 @@
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
@@ -19,7 +20,24 @@ const firstMessage = "Write a checklist for moving house";
 const boardSessionKey = "agent:main:board-new-command";
 const boardWidget = "moving-board";
 let instance: OpenClawTestInstance;
-const providerInputs: { model: string; text: string }[] = [];
+const userInputs: string[] = [];
+const checklistPrompts = () => userInputs.filter((input) => input.includes(firstMessage));
+
+function screenshot(page: Page, name: string) {
+  return process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR
+    ? page.screenshot({ path: path.join(suite.artifactDir, `${name}.png`) })
+    : undefined;
+}
+
+function lastUserInput(body: string) {
+  const { input } = JSON.parse(body) as {
+    input?: { role?: string; content?: string | { text?: string }[] }[];
+  };
+  const content = input?.findLast((item) => item.role === "user")?.content;
+  return typeof content === "string"
+    ? content
+    : (content ?? []).map((part) => part.text ?? "").join("");
+}
 
 const suite = createControlUiE2eSuite({
   name: "Typed /new with text through a real Gateway",
@@ -32,12 +50,12 @@ const suite = createControlUiE2eSuite({
           response.writeHead(404).end();
           return;
         }
-        const parsed = JSON.parse(body) as { model: string };
-        providerInputs.push({ model: parsed.model, text: body });
+        const userInput = lastUserInput(body);
+        userInputs.push(userInput);
         writeOpenAiResponsesText(response, {
-          text: body.includes(firstMessage) ? "Checklist ready." : "Hello back.",
-          messageId: `new-command-message-${providerInputs.length}`,
-          responseId: `new-command-response-${providerInputs.length}`,
+          text: userInput.includes(firstMessage) ? "Checklist ready." : "Hello back.",
+          messageId: `new-command-message-${userInputs.length}`,
+          responseId: `new-command-response-${userInputs.length}`,
         });
       })();
     });
@@ -51,10 +69,7 @@ const suite = createControlUiE2eSuite({
           apiKey: "synthetic-unused-key",
           env: { OPENCLAW_SKIP_CANVAS_HOST: "0" },
           baseUrl: `http://127.0.0.1:${provider.port}/v1`,
-          models: [
-            { id: "echo", name: "Echo" },
-            { id: "spare-model", name: "Spare model" },
-          ],
+          models: [{ id: "echo", name: "Echo" }],
         }),
       provider.cleanup,
     );
@@ -63,16 +78,9 @@ const suite = createControlUiE2eSuite({
   },
 });
 
-async function sessionRows() {
-  const result = JSON.parse(await callGateway(instance, "sessions.list", {})) as {
-    sessions: { key: string; model?: string }[];
-  };
-  return result.sessions;
-}
-
 suite.define(() => {
   it(
-    "starts a new chat from the text after /new and applies /new <model>",
+    "starts a new chat with the text after /new as its first message",
     (test) =>
       suite.runScenario(test, {
         retainedState: () => instance.stateDir,
@@ -98,32 +106,20 @@ suite.define(() => {
                   { timeout: 30_000, interval: 1_000 },
                 )
                 .not.toBe(from);
-              return decodeURIComponent(pathname().split("/").at(-1) ?? "");
             };
 
             await composer.fill("Hello");
             await send.click();
             await bubble("Hello back.").waitFor({ timeout: 60_000 });
 
+            await composer.fill(`/new ${firstMessage}`);
+            await screenshot(page, "chat-1-typed-new-with-text");
             await submitNewChat(`/new ${firstMessage}`);
             await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
             await bubble(firstMessage).waitFor();
-            expect(
-              providerInputs.some(
-                (input) => input.model === "echo" && input.text.includes(firstMessage),
-              ),
-            ).toBe(true);
-
-            const modelSession = await submitNewChat("/new spare-model");
-            await expect
-              .poll(
-                async () =>
-                  (await sessionRows()).find((row) =>
-                    row.key.replaceAll("-", "").endsWith(modelSession),
-                  )?.model,
-                { timeout: 15_000 },
-              )
-              .toBe("spare-model");
+            await screenshot(page, "chat-2-text-is-first-message");
+            expect(checklistPrompts().length).toBeGreaterThan(0);
+            expect(checklistPrompts().filter((input) => input.includes("/new"))).toEqual([]);
           }),
       }),
     180_000,
@@ -166,10 +162,7 @@ suite.define(() => {
             const boardPath = new URL(page.url()).pathname;
             const { pane, composer, send } = chatControls(page);
             const bubbles = (text: string) => pane.locator(".chat-bubble").getByText(text);
-            const shot = (name: string) =>
-              process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR
-                ? page.screenshot({ path: path.join(suite.artifactDir, `${name}.png`) })
-                : undefined;
+            const shot = (name: string) => screenshot(page, name);
             const confirmReset = async (text: string) => {
               await composer.fill(text);
               const dialog = page.getByRole("dialog", { name: "Reset conversation?" });
@@ -192,8 +185,11 @@ suite.define(() => {
             await send.click();
             await bubbles("Hello back.").last().waitFor({ timeout: 60_000 });
 
+            const promptsBefore = checklistPrompts().length;
             await confirmReset(`/new ${firstMessage}`);
             await bubbles("Checklist ready.").last().waitFor({ timeout: 30_000 });
+            expect(checklistPrompts().length).toBeGreaterThan(promptsBefore);
+            expect(checklistPrompts().filter((input) => input.includes("/new"))).toEqual([]);
             expect(new URL(page.url()).pathname).toBe(boardPath);
             await expect.poll(() => bubbles("Hello back.").count()).toBe(0);
             expect(await boardWidgets()).toContain(boardWidget);

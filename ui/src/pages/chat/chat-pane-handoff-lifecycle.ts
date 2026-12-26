@@ -19,7 +19,6 @@ export type PaneSessionHandoff = {
   focus?: boolean;
   send?: boolean;
   dictate?: boolean;
-  forwardCommand?: true;
 };
 
 export type PendingPaneSessionHandoff = {

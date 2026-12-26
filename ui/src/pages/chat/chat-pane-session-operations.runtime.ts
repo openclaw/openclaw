@@ -117,8 +117,9 @@ export async function createCapturedChatSession({
   if (!expiredIncognito && !(await confirmReset())) {
     return false;
   }
-  const { clearChatHistory } =
-    preservesBoard && !newCommandText ? await import("./chat-history-clear.runtime.ts") : {};
+  const { clearChatHistory } = preservesBoard
+    ? await import("./chat-history-clear.runtime.ts")
+    : {};
   if (
     signal.aborted ||
     !isCurrent() ||
@@ -137,12 +138,11 @@ export async function createCapturedChatSession({
   }
 
   setChatError(state, null);
-  if (preservesBoard && newCommandText) {
-    await state.handleSendChat(`/new ${newCommandText}`, { forwardCommand: true });
-    return true;
-  }
   if (clearChatHistory) {
     const resetResult = await clearChatHistory(state);
+    if (resetResult === "completed" && newCommandText) {
+      await state.handleSendChat(newCommandText);
+    }
     return resetResult !== "failed";
   }
   const nextSessionKey = await sessions.create(createParams, {
@@ -168,13 +168,13 @@ export async function createCapturedChatSession({
   }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner(state.chatAttachments),
-    draft: newCommandText ? `/new ${newCommandText}` : state.chatMessage,
+    draft: newCommandText ?? state.chatMessage,
     ...(state.chatMentions?.length
       ? { mentions: state.chatMentions.map((mention) => ({ ...mention })) }
       : {}),
     ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
     ...(state.chatReplyTarget ? { replyTarget: state.chatReplyTarget } : {}),
-    ...(newCommandText ? { send: true, forwardCommand: true as const } : {}),
+    ...(newCommandText ? { send: true } : {}),
   });
   return true;
 }
