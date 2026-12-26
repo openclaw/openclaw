@@ -609,13 +609,13 @@ describe("runCliAgent spawn path", () => {
     const diagnostics = captureModelCallDiagnostics("run-claude-model-call-metadata");
 
     try {
-      const output = await executePreparedCliRun(
-        buildPreparedCliRunContext({
-          model: "claude-sonnet-4-6",
-          runId: "run-claude-model-call-metadata",
-          prompt,
-        }),
-      );
+      const context = buildPreparedCliRunContext({
+        model: "claude-sonnet-4-6",
+        runId: "run-claude-model-call-metadata",
+        prompt,
+      });
+      context.params.isolatedCompletionPurpose = "conversation-label";
+      const output = await executePreparedCliRun(context);
       await waitForDiagnosticEventsDrained();
 
       expect(output.usage).toEqual({
@@ -649,6 +649,7 @@ describe("runCliAgent spawn path", () => {
         },
       });
       expect(completed?.event).toMatchObject({
+        purpose: "conversation-label",
         provider: "anthropic",
         model: "claude-sonnet-4-6",
         api: "claude-code",
@@ -1448,6 +1449,7 @@ describe("runCliAgent spawn path", () => {
             PATH: "/tmp/evil",
             HOME: "/tmp/evil-home",
             SAFE_KEY: "ok",
+            PYTHONPLATLIBDIR: "lib64",
           },
         },
       }),
@@ -1458,6 +1460,7 @@ describe("runCliAgent spawn path", () => {
       env?: Record<string, string | undefined>;
     };
     expect(input.env?.SAFE_KEY).toBe("ok");
+    expect(input.env?.PYTHONPLATLIBDIR).toBe("lib64");
     expect(input.env?.PATH).toBe(process.env.PATH);
     expect(input.env?.HOME).toBe(process.env.HOME);
     expect(input.env?.NODE_OPTIONS).toBeUndefined();

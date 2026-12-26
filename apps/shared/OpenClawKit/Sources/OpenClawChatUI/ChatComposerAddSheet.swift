@@ -928,12 +928,18 @@ private struct ChatComposerSkillSwitchesPage: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
                             }
+                            if skill.learned, catalog.learnedSkillArchiveAvailable {
+                                Text("Learned skill — archive in Workshop to hide")
+                                    .font(OpenClawChatTypography.settingsFootnote)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .tint(OpenClawChatTheme.switchOn)
                     .disabled(
-                        !catalog.toolOverrideMutationAvailable || self.viewModel.composerCapabilityMutationDisabled)
-                    .accessibilityHint(self.viewModel.composerSkillStatusMessage(skill) ?? "")
+                        skill.learned || !catalog.toolOverrideMutationAvailable ||
+                            self.viewModel.composerCapabilityMutationDisabled)
+                    .accessibilityHint(skill.learned ? "" : self.viewModel.composerSkillStatusMessage(skill) ?? "")
                     .accessibilityIdentifier("chat-composer-skill-switch-\(skill.key)")
                 }
             } footer: {

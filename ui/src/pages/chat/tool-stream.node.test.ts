@@ -4,12 +4,13 @@ import { readToolApprovalReviews } from "../../lib/chat/tool-approval-reviews.ts
 import { readPreparedActivity, summarizeToolGroup } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../lib/chat/tool-cards.ts";
 import { readInlineToolExpansion } from "./chat-activity-segments.ts";
+import { persistedCurrentToolStreamIds } from "./chat-history-tool-reconciliation.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus, chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
-import { buildToolStreamIdentity, persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
+import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { reconcileWaitingApprovalsFromSnapshot } from "./tool-stream-snapshot.ts";
 import { resetToolStream, resetToolStreamRun } from "./tool-stream-state.ts";
 import {
