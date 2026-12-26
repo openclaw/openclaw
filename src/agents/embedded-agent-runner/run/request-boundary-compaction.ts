@@ -251,8 +251,8 @@ export function createRequestBoundaryCompaction(params: {
       agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
     const finishCompaction = async (
       compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
-      idle?: PromptCacheIdleCompaction,
-      active = !idle,
+      idle: PromptCacheIdleCompaction | undefined,
+      active: boolean,
     ) => {
       if (idle) {
         if (idleKey) {
@@ -339,7 +339,7 @@ export function createRequestBoundaryCompaction(params: {
       if (!compacted) {
         return compactionError;
       }
-      await finishCompaction(compacted, idle, source.tokensBefore !== undefined);
+      await finishCompaction(compacted, idle, !idle || source.tokensBefore !== undefined);
       return undefined;
     };
     let memoryCheckpoint: Promise<void> | undefined;
@@ -376,6 +376,7 @@ export function createRequestBoundaryCompaction(params: {
         }
       }
     };
+    let heldSummaryTried = false;
     const applyHeldSummary = async (active: boolean) => {
       const idle = idleKey
         ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
@@ -490,6 +491,7 @@ export function createRequestBoundaryCompaction(params: {
             await runBoundaryMemoryCheckpoint();
           }
           idle.applicationAttempted = true;
+          heldSummaryTried = true;
           await compact(undefined, {
             precomputed: idle,
             ...(active ? { tokensBefore: outgoing.estimatedPromptTokens } : {}),
@@ -593,7 +595,7 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
-    if (boundarySafe && !historyGuard.shouldCompact) {
+    if (boundarySafe && !historyGuard.shouldCompact && !heldSummaryTried) {
       await settleEarlySummary();
       await applyHeldSummary(true);
     }

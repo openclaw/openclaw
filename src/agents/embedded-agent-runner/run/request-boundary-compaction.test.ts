@@ -2625,6 +2625,22 @@ describe("idle summary held by keep-warm", () => {
     },
   );
 
+  it("records an ordinary compaction for the running turn", async () => {
+    const recordCompaction = vi.fn();
+    Object.assign(getProviderPromptState("warm-run"), {
+      persistentReasoning: { recordCompaction },
+    });
+    try {
+      const f = await fixture();
+      replies = ["summary", "done"];
+      await f.submit();
+      expect(completedCompactions(f.events)).toHaveLength(1);
+      expect(recordCompaction).toHaveBeenCalledOnce();
+    } finally {
+      clearProviderPromptState("warm-run");
+    }
+  });
+
   it("answers a fitting tool result without waiting for or applying a summary", async () => {
     const f = await idleSession({ endedAt: Date.now() });
     const evidence = "Release evidence. ".repeat(1_200);
