@@ -170,9 +170,9 @@ existing receipts, including when the full transcript is not resident. A reader
 borrows those totals only when the transcript version matches its native SQL
 snapshot; cold or changed snapshots retain their own accounting. Actor readmission
 also reuses the admitted connection's exact-version totals when its prior resident
-state is absent. Metadata rewrites advance that version, and uncommitted writes
-still compute their own totals. Usage reads stay bounded and never expand to the
-complete active history.
+state is absent. Metadata rewrites advance that version. Uncommitted writes cannot
+borrow or publish cached totals. Usage reads stay bounded and never expand to
+the complete active history.
 
 Entry reclamation derives each surviving row's transcript references once per
 synchronous deletion, even when several retained generations need a new owner.
@@ -1230,10 +1230,14 @@ including accepted-input custody and replay. Final admission and commit ordering
 still belong to the same writer and host closures.
 
 The actor retains exact context event and byte totals separately from its bounded
-transcript window. Cold admission counts once; ordinary appends and metadata-only
-rewrites update those totals in the writer transaction and publish them with its
-receipt. Context boundaries and uncovered historical rewrites recompute the totals
-through the history owner. Rollback preserves the previous totals. Completion
+transcript window. Cold admission never scans the transcript for missing totals.
+The first explicit size read can count on the history reader. For an unfenced read,
+the replica retains the result only for the same session and transcript version.
+The next actor command carries it with the existing entry reference. The writer
+checks the preimage and transcript version before applying it to the working copy.
+Ordinary appends and covered metadata rewrites advance known totals in that
+transaction. Context boundaries and uncovered historical rewrites leave a miss
+for the next explicit read. Rollback preserves the previous totals. Completion
 hydration retains at most 512 successful or failed receipts; an uncached retry uses
 its indexed durable completion record, preserving idempotency after eviction.
 
