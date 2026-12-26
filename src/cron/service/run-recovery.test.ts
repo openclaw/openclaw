@@ -716,6 +716,7 @@ describe("worker-owned startup recovery", () => {
       db.prepare(
         "UPDATE cron_run_receipts SET config_revision = ?, delivery_attempt_state = 'started' WHERE receipt_id = ?",
       ).run(stable.config, receipt.receiptId);
+      db.exec("DELETE FROM delivery_queue_entries");
       await enqueueDeliveryOnce(
         {
           channel: "telegram",
