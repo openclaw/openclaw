@@ -549,6 +549,21 @@ describe("delivery-queue recovery", () => {
       expect(auditEvents).toHaveLength(1);
     },
   );
+  it("lets the channel stop a previous failure before replaying a queued send", async () => {
+    const id = await enqueue();
+    setQueuedEntryState(tmpDir(), id, { retryCount: 1, lastError: "held for review" });
+    resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+      durableFinal: {
+        admitDeferredDelivery: ({ priorFailure }: { priorFailure?: { message: string } }) =>
+          priorFailure?.message === "held for review"
+            ? { status: "permanent_rejection", reason: "already held" }
+            : { status: "allowed" },
+      },
+    });
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+  });
   it("rejects blocked rows before backoff or reconciliation", async () => {
     const { auditEvents } = captureAuditEvents();
     const id = await enqueue({
@@ -868,6 +883,42 @@ describe("delivery-queue recovery", () => {
       deliveryProducerClaimId: expect.any(String),
     });
     expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
+  });
+  it("does not replay a confirmed final text when acknowledgment fails and the next lookup is inconclusive", async () => {
+    const id = await enqueue({ retryAmbiguousFinalText: true, requiresProducerClaim: true });
+    const claimId = await claimDeliveryPlatformSendAttempt(id, tmpDir());
+    await reserveDeliveryAttempt(id, 5, tmpDir(), claimId);
+    await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claimId);
+    setQueuedEntryState(tmpDir(), id, { retryCount: 0, availableAt: Date.now() - 1 });
+    const reconcile = vi
+      .fn()
+      .mockResolvedValueOnce(reconciledSent("original"))
+      .mockResolvedValue({ status: "unresolved", retryable: true });
+    installReconciler(reconcile);
+    const { summary } = await recoverWithFaults({
+      deliver,
+      markerFails: false,
+      ack: async () => {
+        throw new Error("ack unavailable");
+      },
+    });
+    expect(summary).toEqual(RECOVERY_SUMMARY.failed);
+    await expectPending({
+      id,
+      retryCount: 1,
+      lastError: expect.stringContaining("ack unavailable"),
+    });
+
+    await closeStateDatabaseForTest();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    try {
+      await recover({ deliver });
+      expect(reconcile).toHaveBeenCalledTimes(2);
+      expect(deliver).not.toHaveBeenCalled();
+      await expectPending({ id, recoveryState: "unknown_after_send" });
+    } finally {
+      clock.mockRestore();
+    }
   });
   it("acks unknown-after-send entries reconciled as already sent before commit hooks", async () => {
     const { auditEvents, unsubscribe } = captureAuditEvents();

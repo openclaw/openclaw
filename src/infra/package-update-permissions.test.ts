@@ -153,7 +153,7 @@ it.each([
       validateCandidate,
     }).finally(() => stageFault?.mockRestore());
     expect(validateCandidate).toHaveBeenCalledTimes(kind === "stage" ? 0 : 1);
-    const check = kind === "stage" ? "package-stage" : "package-update";
+    const check = kind === "stage" ? "package-stage" : "package-verify";
     expect(result.failedStep).toMatchObject({ name: check, exitCode: 1 });
     const failed = result.failedStep!;
     const facts = failed.failureFacts ?? [];

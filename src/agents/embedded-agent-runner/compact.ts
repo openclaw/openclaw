@@ -291,8 +291,9 @@ export async function compactNativeCliSession(params: {
 
 function resolveCompactionFallbacksOverride(
   params: CompactEmbeddedAgentSessionParams,
+  seedCompaction: CompactionAppendPersistenceAsync | undefined,
 ): string[] | undefined {
-  if (params.modelSelectionLocked) {
+  if (seedCompaction || params.modelSelectionLocked) {
     return [];
   }
   return (
@@ -444,9 +445,10 @@ export async function compactEmbeddedAgentSessionDirect(
               provider: selected.provider,
               model: selected.modelId,
               requestedRouteResolution: "resolved",
-              fallbacksOverride: seedCompaction
-                ? []
-                : resolveCompactionFallbacksOverride({ ...requestedParams, config }),
+              fallbacksOverride: resolveCompactionFallbacksOverride(
+                { ...requestedParams, config },
+                seedCompaction,
+              ),
             });
             return [
               {
@@ -501,13 +503,15 @@ export async function compactEmbeddedAgentSessionDirect(
         seedCompaction,
       };
       const compactPrepared = async () => {
-        if (
-          seedCompaction ||
-          (
-            resolveCompactionFallbacksOverride(params) ??
-            resolveAgentModelFallbackValues(params.config?.agents?.defaults?.model)
-          ).length === 0
-        ) {
+        const fallbacksOverride = resolveCompactionFallbacksOverride(params, seedCompaction);
+        const fallbacks =
+          fallbacksOverride ??
+          resolveAgentModelFallbackValues(params.config?.agents?.defaults?.model);
+        const primaryFailure = accountingRecorder?.primaryFailure;
+        if (fallbacks.length === 0) {
+          if (primaryFailure) {
+            throw primaryFailure;
+          }
           return await compactEmbeddedAgentSessionDirectOnce(params);
         }
         const resolvedCompactionTarget = resolveEmbeddedCompactionTarget({
@@ -529,7 +533,6 @@ export async function compactEmbeddedAgentSessionDirect(
         const primaryAuthProviders = new Set(
           [primaryProvider, requestedPrimaryProvider].map(resolveAuthProvider),
         );
-        const fallbacksOverride = resolveCompactionFallbacksOverride(params);
         const fallbackAgentId = resolveSessionAgentIds({
           sessionKey: params.sandboxSessionKey ?? params.sessionKey,
           config: params.config,
@@ -556,6 +559,9 @@ export async function compactEmbeddedAgentSessionDirect(
             !configuredFallbackProfileId &&
             resolvedPrimaryCandidate !== undefined &&
             sameRoute({ provider, model }, resolvedPrimaryCandidate);
+          if (isPrimaryCandidate && primaryFailure) {
+            throw primaryFailure;
+          }
           const preservesPrimaryAuth =
             (!configuredFallbackProfileId || params.authProfileIdSource === "user") &&
             (isPrimaryCandidate || primaryAuthProviders.has(resolveAuthProvider(provider)));
@@ -582,6 +588,7 @@ export async function compactEmbeddedAgentSessionDirect(
           params.sandboxSessionKey ?? params.sessionKey ?? params.sessionId;
         const fallbackResult = await runWithModelFallback<EmbeddedAgentCompactResult>({
           ...fallbackContext,
+          ...(primaryFailure ? { operatorAuthority: params.pluginExecutionAuthority } : {}),
           runId: params.runId ?? params.sessionId,
           agentDir: params.agentDir,
           sessionId: params.sessionId,

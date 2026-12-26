@@ -20,4 +20,3 @@ export const SkillResourceDeliverySchema = closedObject({
   ),
 });
 export type SkillResourceDelivery = Static<typeof SkillResourceDeliverySchema>;
-export const SKILL_RESOURCE_PROTOCOL_FEATURE = "skill-resources-v1";

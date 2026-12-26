@@ -29,6 +29,8 @@ export type ReplacementProjectionOptions = {
   agentId?: string;
   consumePendingReset?: boolean;
   requireWriteSuccess?: boolean;
+  skipChangedExactRows?: true;
+  signal?: AbortSignal;
   sessionKeys?: readonly string[];
   includeSessionWindowOwner?: string;
   includeLabelOwners?: string;

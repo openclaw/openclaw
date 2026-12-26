@@ -4,7 +4,7 @@ import Testing
 
 private struct CatalogUnavailable: Error {}
 
-private struct CacheTestTransport: OpenClawChatTransport {
+private struct CacheTestTransport: ChatTransportStub {
     var choices: [OpenClawChatModelChoice]?
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
@@ -16,14 +16,6 @@ private struct CacheTestTransport: OpenClawChatTransport {
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         .init(runId: idempotencyKey, status: "started")
-    }
-
-    func requestHealth(timeoutMs: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 
     func loadModelCatalog(sessionKey _: String, agentID _: String?) async throws -> OpenClawChatModelCatalogSnapshot {

@@ -682,6 +682,12 @@ export const createExtensionTestShards = () => [{
       (row: { task: string }) => row.task === "extensions-batch",
     );
     expect(mixedBatches.length).toBeGreaterThan(0);
+    const batchWorkers = (extensionId: string) =>
+      mixedBatches.find((row: { extensions_csv: string }) =>
+        row.extensions_csv.split(",").includes(extensionId),
+      )?.vitest_max_workers;
+    expect(batchWorkers("memory-core")).toBe(4);
+    expect(batchWorkers("memory-lancedb")).toBe(1);
     expect(
       mixedBatches.every((row: { runner_label: string }) => row.runner_label === "ubuntu-24.04"),
     ).toBe(true);
@@ -1019,8 +1025,6 @@ export const createExtensionTestShards = () => [{
     expect(fullReleaseSource).not.toContain(
       "has failed child jobs before the workflow completed; cancelling the remaining run.",
     );
-    expect(fullReleaseSource).not.toContain("trap cancel_child");
-    expect(fullReleaseSource).not.toContain("cancel_child_on_failure");
     expect(fullReleaseSource).not.toContain("exit_on_parent_signal");
     expect(fullReleaseSource).not.toContain("disable_child_cleanup");
     expect(fullReleaseSource).not.toContain("cancel_child");

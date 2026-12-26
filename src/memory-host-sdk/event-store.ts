@@ -5,7 +5,7 @@ import type {
   pluginStateEntriesInKeyRange,
   registerPluginStateSequencedJournalEntry,
 } from "../plugin-state/plugin-state-store.js";
-import type { MemoryHostEventRecord } from "./event-types.js";
+import type { LegacyMemoryHostEventRecord, MemoryHostEventRecord } from "./event-types.js";
 
 const MEMORY_HOST_EVENTS_PLUGIN_ID = "memory-core";
 const MEMORY_HOST_EVENTS_NAMESPACE = "memory-host.events";
@@ -140,7 +140,7 @@ function truncateUtf8(value: string, maxBytes: number): { value: string; truncat
 
 export function normalizeMemoryHostEventRecordForStorage(
   value: unknown,
-): MemoryHostEventRecord | null {
+): LegacyMemoryHostEventRecord | null {
   const parsed = memoryHostEventRecordSchema.safeParse(value);
   if (!parsed.success) {
     return null;
@@ -245,7 +245,7 @@ export async function registerMemoryHostEvent(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   const event = normalizeMemoryHostEventRecordForStorage(params.event);
-  if (!event) {
+  if (event?.type !== "memory.recall.recorded" && event?.type !== "memory.recall.skipped") {
     throw new TypeError("Memory host event is invalid");
   }
   const workspacePrefix = memoryHostWorkspacePrefix(params.workspaceDir);
@@ -282,15 +282,10 @@ export async function listStoredMemoryHostEvents(params: {
   type?: MemoryHostEventRecord["type"];
   env?: NodeJS.ProcessEnv;
 }): Promise<PersistedMemoryHostEvent[]> {
+  const capacity = maxMemoryHostEventsForTests ?? MAX_MEMORY_HOST_EVENTS;
   const limit = Number.isFinite(params.limit)
-    ? Math.max(
-        1,
-        Math.min(
-          maxMemoryHostEventsForTests ?? MAX_MEMORY_HOST_EVENTS,
-          Math.floor(params.limit as number),
-        ),
-      )
-    : (maxMemoryHostEventsForTests ?? MAX_MEMORY_HOST_EVENTS);
+    ? Math.max(1, Math.min(capacity, Math.floor(params.limit as number)))
+    : capacity;
   const workspacePrefix = memoryHostWorkspacePrefix(params.workspaceDir);
   const query: Parameters<typeof pluginStateEntriesInKeyRange>[0] = {
     pluginId: MEMORY_HOST_EVENTS_PLUGIN_ID,
@@ -303,12 +298,30 @@ export async function listStoredMemoryHostEvents(params: {
     ...(params.env ? { env: params.env } : {}),
   };
   const pluginState = await import("../plugin-state/plugin-state-store.js");
-  const entries = (await pluginState.pluginStateEntriesInKeyRange(query)).flatMap(
-    (entry): PersistedMemoryHostEvent[] => {
+  const entries: PersistedMemoryHostEvent[] = [];
+  let remaining = capacity;
+  while (remaining > 0) {
+    const batch = await pluginState.pluginStateEntriesInKeyRange(query);
+    for (const entry of batch) {
       const value = entry.value as StoredMemoryHostEvent;
-      return value.kind === "event" ? [{ ...entry, value }] : [];
-    },
-  );
+      if (
+        value.kind === "event" &&
+        (value.event.type === "memory.recall.recorded" ||
+          value.event.type === "memory.recall.skipped")
+      ) {
+        entries.push({ ...entry, value });
+        if (entries.length === limit) {
+          return entries.toReversed();
+        }
+      }
+    }
+    if (batch.length < query.limit) {
+      break;
+    }
+    remaining -= batch.length;
+    query.keyEndExclusive = batch[batch.length - 1]!.key;
+    query.limit = Math.min(remaining, query.limit * 2);
+  }
   return entries.toReversed();
 }
 

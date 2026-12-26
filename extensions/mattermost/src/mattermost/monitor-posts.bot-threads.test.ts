@@ -164,6 +164,13 @@ type Options = {
   request?: boolean;
 };
 const explicit = { activation: mention, commands: true };
+const onchar = { ...explicitOnly, chatmode: "onchar" } satisfies Partial<MattermostConfig>;
+const activatedChat = {
+  WasMentioned: true,
+  commandText: "",
+  CommandAuthorized: false,
+  CommandTurn: { kind: "normal" },
+};
 const noMention = threadPolicy(false);
 const noDetector = { botUsername: "", rootAuthor: "someone-else", engaged: false };
 const disabled = { ...noMention, groupPolicy: "disabled" } satisfies Partial<MattermostConfig>;
@@ -179,6 +186,37 @@ it.each([
   ["wildcard bot-thread override", relaxedThread, threadReply, { engaged: false }],
   ["explicit mention", explicitOnly, mentioned, explicit],
   ["authorized command", explicitOnly, commanded, { ...explicit, activation: "/reset" }],
+  [
+    "bang-prefixed chat from an authorized sender",
+    onchar,
+    { ...activatedChat, RawBody: "! hello team", BodyForAgent: "hello team" },
+    { ...explicit, activation: "! hello team" },
+  ],
+  [
+    "a slash command quoted after a custom chat trigger",
+    { ...onchar, oncharPrefixes: ["??"] },
+    { ...activatedChat, RawBody: "?? /reset", BodyForAgent: "/reset" },
+    { ...explicit, activation: "?? /reset" },
+  ],
+  ["an explicit command in onchar mode", onchar, commanded, { ...explicit, activation: "/reset" }],
+  [
+    "an explicit Bash request after a mention",
+    onchar,
+    { commandText: "/bash help", BodyForAgent: "/bash help", CommandAuthorized: true },
+    { ...explicit, activation: "@bot /bash help" },
+  ],
+  [
+    "an explicit command that also matches a chat prefix",
+    { ...onchar, oncharPrefixes: ["/"] },
+    { commandText: "/reset", CommandAuthorized: true, CommandSource: "text" },
+    { ...explicit, activation: "/reset" },
+  ],
+  [
+    "a bang outside the configured chat prefixes",
+    { ...onchar, oncharPrefixes: [">"] },
+    { commandText: "!poll", CommandAuthorized: true },
+    { ...explicit, activation: "@bot !poll" },
+  ],
   ["account bot-thread requirement", accountRequirement, true, { activation: mention }],
   ["exact group bot-thread requirement", groupRequirement, true, { activation: mention }],
   ["another author's thread without detectors", threadPolicy(true), true, noDetector],

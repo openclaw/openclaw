@@ -25,15 +25,16 @@ support.setupWorkerEnvironmentServiceSuite();
 const createRuntime = createRuntimeFactory(createGatewayWorkerPlacementRuntime, getRuntimeConfig);
 
 it.each([
-  { executionMode: "remote-exec", outcome: "completed", state: "reclaimed" },
-  { executionMode: "remote-exec", outcome: "completed", state: "failed" },
-  { executionMode: "worker-turn", outcome: "stopped", state: "reclaimed" },
-  { executionMode: "remote-exec", outcome: "stopped", state: "reclaimed" },
-  { executionMode: "worker-turn", outcome: "superseded", state: "reclaimed" },
-  { executionMode: "remote-exec", outcome: "superseded", state: "reclaimed" },
+  { runtime: "codex", outcome: "completed", state: "reclaimed" },
+  { runtime: "codex", outcome: "completed", state: "failed" },
+  { runtime: "openclaw", outcome: "stopped", state: "reclaimed" },
+  { runtime: "codex", outcome: "stopped", state: "reclaimed" },
+  { runtime: "openclaw", outcome: "superseded", state: "reclaimed" },
+  { runtime: "codex", outcome: "superseded", state: "reclaimed" },
 ] as const)(
-  "resumes $state $executionMode until $outcome",
-  async ({ executionMode, outcome, state }) => {
+  "resumes $state $runtime remote-exec until $outcome",
+  async ({ runtime: sessionRuntime, outcome, state }) => {
+    const executionMode = "remote-exec";
     const actual = await vi.importActual<
       typeof import("./worker-environments/placement-dispatch.js")
     >("./worker-environments/placement-dispatch.js");
@@ -45,7 +46,7 @@ it.each([
     const { root, stateDb, config: baseConfig } = support.testState;
     const storePath = path.join(root, "sessions.sqlite");
     const config = { ...baseConfig, session: { store: storePath } };
-    const runId = `resumed-${executionMode}-turn`;
+    const runId = `resumed-${sessionRuntime}-turn`;
     const entry = {
       sessionId: REQUEST.sessionId,
       lifecycleRevision: "resume-generation",
@@ -67,9 +68,7 @@ it.each([
     moveDestinationMocks.resolveCanonicalSession.mockReturnValue(entry);
     moveDestinationMocks.findManagedWorktree.mockReturnValue(worktree);
     moveDestinationMocks.resolveExecutionMode.mockReturnValue(executionMode);
-    moveDestinationMocks.resolveSessionRuntime.mockReturnValue(
-      executionMode === "remote-exec" ? "codex" : "openclaw",
-    );
+    moveDestinationMocks.resolveSessionRuntime.mockReturnValue(sessionRuntime);
     const targetOwner = await vi.importActual<
       typeof import("./server-worker-placement-session-target.js")
     >("./server-worker-placement-session-target.js");

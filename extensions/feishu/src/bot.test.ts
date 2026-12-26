@@ -560,45 +560,63 @@ describe("handleFeishuMessage command authorization", () => {
     setFeishuRuntime(botRuntime);
   });
 
-  it("retains host admission for a DM with distinct sender and chat IDs", async () => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const cfg = createFeishuTestConfig(
-        { dmPolicy: "allowlist", allowFrom: ["ou_sender"] },
-        { session: { dmScope: "per-channel-peer" } },
-      );
-      await withRegisteredChannelIngress(
-        { plugin: feishuPlugin, config: cfg, setRuntime: setFeishuRuntime },
-        async (runtime) => {
-          botRuntime.channel.inbound.ingress = runtime.channel.inbound.ingress;
-          botRuntime.channel.inbound.buildContext = runtime.channel.inbound.buildContext;
-          botRuntime.channel.routing.resolveAgentRoute = runtime.channel.routing.resolveAgentRoute;
-          setFeishuRuntime(botRuntime);
-          await receiveConfigured(
-            { messageId: "msg-dm-admission", senderOpenId: "ou_sender", chatId: "oc_chat" },
-            cfg,
-          );
-          const context = dispatchReply.mock.calls[0]?.[0].ctx;
-          expect(context).toMatchObject({
-            SessionKey: "agent:main:feishu:direct:ou_sender",
-            SenderId: "ou_sender",
-            MessageSid: "msg-dm-admission",
-            NativeChannelId: "oc_chat",
-          });
-          expect(
-            consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(context)),
-          ).toMatchObject({
-            ingressState: "present",
-            invoker: {
-              state: "present",
-              kind: "person",
-              rawPrincipalRef: JSON.stringify(["feishu", "default", "ou_sender"]),
-            },
-            decisionCoverage: "enforced",
-          });
-        },
-      );
-    });
-  });
+  it.each([
+    [{ open_id: "ou_sender" }, "verified"],
+    [{ user_id: "ou_sender" }, "asserted"],
+  ] as const)(
+    "retains host admission without promoting the sender identity: %j",
+    async (senderId, authentication) => {
+      const messageId = `msg-dm-admission-${authentication}`;
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const cfg = createFeishuTestConfig(
+          { dmPolicy: "allowlist", allowFrom: ["ou_sender"] },
+          {
+            session: { dmScope: "per-channel-peer" },
+            commands: { ownerAllowFrom: ["account:feishu:default:ou_sender"] },
+          },
+        );
+        await withRegisteredChannelIngress(
+          { plugin: feishuPlugin, config: cfg, setRuntime: setFeishuRuntime },
+          async (runtime) => {
+            const buildContext = vi.spyOn(runtime.channel.inbound, "buildContext");
+            botRuntime.channel.inbound.ingress = runtime.channel.inbound.ingress;
+            botRuntime.channel.inbound.buildContext = runtime.channel.inbound.buildContext;
+            botRuntime.channel.routing.resolveAgentRoute =
+              runtime.channel.routing.resolveAgentRoute;
+            setFeishuRuntime(botRuntime);
+            await receiveConfigured(
+              { messageId, sender: { sender_id: senderId }, chatId: "oc_chat" },
+              cfg,
+            );
+            const ingress = buildContext.mock.calls[0]?.[0].channelIngress;
+            expect(
+              ingress && typeof ingress === "object" && "state" in ingress
+                ? ingress.state.allowlists.dm.match.matchedPairs
+                : undefined,
+            ).toMatchObject([{ subjectAuthentication: authentication }]);
+            const context = dispatchReply.mock.calls[0]?.[0].ctx;
+            expect(context).toMatchObject({
+              SessionKey: "agent:main:feishu:direct:ou_sender",
+              SenderId: "ou_sender",
+              MessageSid: messageId,
+              NativeChannelId: "oc_chat",
+            });
+            expect(
+              consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(context)),
+            ).toMatchObject({
+              ingressState: "present",
+              invoker: {
+                state: "present",
+                kind: "person",
+                rawPrincipalRef: JSON.stringify(["feishu", "default", "ou_sender"]),
+              },
+              decisionCoverage: "enforced",
+            });
+          },
+        );
+      });
+    },
+  );
 
   it.each<{
     name: string;
@@ -1510,7 +1528,9 @@ describe("handleFeishuMessage command authorization", () => {
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
     expect(dispatchReply.mock.calls[0]![0]).toMatchObject({
       ctx: {
-        RawBody: "supplied transcript",
+        RawBody: "",
+        CommandBody: "supplied transcript",
+        Transcript: "supplied transcript",
         media: [{ path, kind: "audio", transcribed: true }],
       },
     });
@@ -1761,7 +1781,7 @@ describe("handleFeishuMessage command authorization", () => {
   );
 
   it.each([
-    [false, "msg-native-topic-first", "ou-topic-init", "omt_native_topic", "group_topic"],
+    [false, "om_native_topic_first", "ou-topic-init", "omt_native_topic", "group_topic"],
     [
       true,
       "om_reacted_deleted_group_topic_sender",
@@ -1797,6 +1817,11 @@ describe("handleFeishuMessage command authorization", () => {
         id: `oc-group:topic:${threadId}${synthetic ? `:sender:${senderOpenId}` : ""}`,
       };
       expectResolvedRouteCall(0, peer);
+      expect(inboundContext().MessageThreadId).toBe(messageId);
+      expect(
+        vi.mocked(botRuntime.channel.session.recordInboundSession).mock.calls.at(-1)?.[0]
+          .updateLastRoute,
+      ).toMatchObject({ to: "chat:oc-group", threadId: messageId });
       if (!synthetic) {
         await receiveConfigured(
           {
@@ -1825,6 +1850,7 @@ describe("handleFeishuMessage command authorization", () => {
       { groupSessionScope: "group" },
     );
 
+    expect(inboundContext().MessageThreadId).toBeUndefined();
     const dispatcherOptions = createReplyDispatcher.mock.calls[0]![0];
     expect(dispatcherOptions).toMatchObject({
       replyToMessageId: "om_quote_reply",
@@ -2002,7 +2028,7 @@ describe("handleFeishuMessage command authorization", () => {
         const context = inboundContext();
         expect(context).toMatchObject({
           BodyForAgent: `[message_id: ${messageId}]\nou-audio-dedup: voice transcript`,
-          RawBody: "voice transcript",
+          RawBody: "",
           CommandBody: "voice transcript",
           Transcript: "voice transcript",
           MediaPaths: ["/tmp/inbound-voice.ogg"],

@@ -1,10 +1,13 @@
 import childProcess from "node:child_process";
 import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
 import { constants as osConstants } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { ensureRepoNodeModulesLink } from "./local-check-runtime.mts";
+import { fileURLToPath } from "node:url";
+import {
+  ensureRepoNodeModulesLink,
+  resolveConfiguredModulesDir,
+  resolveTsxImport,
+} from "./local-check-runtime.mts";
 import { hasManagedCleanupParent } from "./managed-cleanup-handoff.mts";
 
 const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -19,36 +22,6 @@ const SHIM_CHECKOUT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.u
 
 export function resolveForwardedNodeCompilerArgs(execArgv = process.execArgv) {
   return execArgv.filter((arg) => FORWARDED_COMPILER_FLAGS.has(arg));
-}
-
-export function resolveConfiguredModulesDir(checkoutRoot) {
-  const modulesDir =
-    (process.env.PNPM_CONFIG_MODULES_DIR ?? process.env.pnpm_config_modules_dir) ||
-    process.env.npm_config_modules_dir;
-  return modulesDir ? path.resolve(checkoutRoot, modulesDir) : undefined;
-}
-
-export function resolveTsxImport(checkoutRoot) {
-  const localModulesDir = path.resolve(checkoutRoot, "node_modules");
-  const configuredModulesDir = resolveConfiguredModulesDir(checkoutRoot);
-  const candidates = configuredModulesDir
-    ? [configuredModulesDir, localModulesDir]
-    : [localModulesDir];
-  for (const selectedModulesDir of candidates) {
-    const tsxManifest = path.join(selectedModulesDir, "tsx", "package.json");
-    if (!existsSync(tsxManifest)) {
-      continue;
-    }
-    const require = createRequire(tsxManifest);
-    const importUrl = pathToFileURL(require.resolve("tsx/esm")).href;
-    if (selectedModulesDir === configuredModulesDir) {
-      ensureRepoNodeModulesLink(selectedModulesDir, { cwd: checkoutRoot });
-    }
-    return importUrl;
-  }
-  throw new Error(
-    `Repository dependencies are missing from ${localModulesDir}. Run pnpm install --frozen-lockfile in an independently owned checkout.`,
-  );
 }
 
 function configureToolingTsx() {

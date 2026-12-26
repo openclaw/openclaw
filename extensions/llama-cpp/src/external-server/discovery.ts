@@ -12,7 +12,7 @@ import { resolveLlamaServerEndpoint } from "./endpoint.js";
 import {
   isLlamaServerCatalogModel,
   mapLlamaServerModel,
-  readLlamaServerParameterCount,
+  readLlamaServerServingLimit,
 } from "./models.js";
 
 export type LlamaServerDiscoveryResult = Awaited<ReturnType<typeof discoverLlamaServer>>;
@@ -26,6 +26,7 @@ export async function discoverLlamaServer(params: {
   signal?: AbortSignal;
   useRuntimeDefaults?: boolean;
   requireAppListener?: boolean;
+  captureServingLimits?: boolean;
   availabilityOnly?: boolean;
   configuredModels?: readonly { id: string }[];
 }) {
@@ -51,6 +52,15 @@ export async function discoverLlamaServer(params: {
     discoverRuntimeContext: !params.availabilityOnly,
     timeoutMs: LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
     signal: params.signal,
+    captureServingLimits: params.captureServingLimits,
+    onDiscoveryResult(listing) {
+      // Publish the per-slot runtime budget separately from authored ceilings.
+      if (params.captureServingLimits && listing.kind === "success") {
+        for (const row of listing.catalogRows) {
+          row.servingTokens = readLlamaServerServingLimit(row.model, row.props, row.peers);
+        }
+      }
+    },
     rawResult: true,
   });
   if (result.kind !== "success") {
@@ -95,22 +105,29 @@ export async function discoverLlamaServer(params: {
         props,
         params.useRuntimeDefaults,
         configuredModelIds,
+        peers,
       );
       const entry = mapped && catalogById.get(mapped.config.id);
       if (!mapped || !entry) {
         return [];
       }
-      if (
-        mapped.config.parameterCount !== undefined &&
-        peers?.some((peer) => readLlamaServerParameterCount(peer) !== mapped.config.parameterCount)
-      ) {
-        delete mapped.config.parameterCount;
-      }
       if (result.matchedLocalListener && entry.name) {
         mapped.config.name = entry.name;
       }
       if (entry.inference) {
-        mapped.config.inference = entry.inference;
+        if (!entry.inference.chat) {
+          mapped.config.inference = entry.inference;
+          mapped.config.input = mapped.config.input.filter((modality) => modality !== "audio");
+          if (mapped.config.input.length === 0) {
+            mapped.config.input = ["text"];
+          }
+        } else {
+          mapped.config.inference =
+            mapped.config.inference?.audioInput === false &&
+            entry.inference.audioInput === undefined
+              ? { ...entry.inference, audioInput: false }
+              : entry.inference;
+        }
       }
       return [mapped];
     }),

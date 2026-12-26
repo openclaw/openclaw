@@ -45,11 +45,30 @@ type PostgresCatalogSource = {
   objects: readonly { table: string; kind: string; sql: string | null; category?: string }[];
 };
 
-export function expectedPostgresCatalog(data: PostgresCatalogSource): PostgresCatalogFact[] {
+export type PostgresCatalogTable = PostgresCatalogSource["tables"][number] & { checks: number };
+
+export function postgresCatalogTables(data: PostgresCatalogSource): PostgresCatalogTable[] {
+  const state = data.schema.endsWith("_state");
+  return data.tables.map((table) => {
+    const objects = data.objects.filter((item) => item.table === table.name);
+    return {
+      ...table,
+      indexes: state
+        ? objects.filter((item) => item.kind === "index" && item.category !== "pendingPromotion")
+            .length + (table.columns.some((column) => column.identity) ? 1 : 0)
+        : table.indexes,
+      checks: objects.filter((item) => item.kind === "check" && (state || item.sql)).length,
+    };
+  });
+}
+
+export function postgresCatalogFacts(
+  tables: readonly PostgresCatalogTable[],
+): PostgresCatalogFact[] {
   const expected: PostgresCatalogFact[] = [];
   const add = (table: string, kind: string, value: unknown) =>
     expected.push({ table, kind, value });
-  for (const table of data.tables) {
+  for (const table of tables) {
     add(table.name, "table", null);
     table.columns.forEach((column, position) =>
       add(table.name, "column", { ...column, position: position + 1 }),
@@ -59,24 +78,14 @@ export function expectedPostgresCatalog(data: PostgresCatalogSource): PostgresCa
     }
     table.unique.forEach((key) => add(table.name, "unique", key));
     table.foreignKeys.forEach((key) => add(table.name, "foreignKey", key));
-    const objects = data.objects.filter((item) => item.table === table.name);
-    add(
-      table.name,
-      "indexes",
-      data.schema.endsWith("_state")
-        ? objects.filter((item) => item.kind === "index" && item.category !== "pendingPromotion")
-            .length + (table.columns.some((column) => column.identity) ? 1 : 0)
-        : table.indexes,
-    );
-    add(
-      table.name,
-      "checks",
-      objects.filter(
-        (item) => item.kind === "check" && (data.schema.endsWith("_state") || item.sql),
-      ).length,
-    );
+    add(table.name, "indexes", table.indexes);
+    add(table.name, "checks", table.checks);
   }
   return expected;
+}
+
+export function expectedPostgresCatalog(data: PostgresCatalogSource): PostgresCatalogFact[] {
+  return postgresCatalogFacts(postgresCatalogTables(data));
 }
 
 function canonical(value: unknown): string {

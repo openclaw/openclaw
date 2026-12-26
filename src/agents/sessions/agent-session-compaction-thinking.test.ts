@@ -1,5 +1,7 @@
 import { PersistentResponsesTurn } from "@openclaw/ai/internal/openai";
 import { expect, it } from "vitest";
+import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
+import { normalizeResolvedModel } from "../embedded-agent-runner/model.provider-hooks.js";
 import {
   type ProviderPromptState,
   wrapStreamFnWithProviderPromptState,
@@ -21,18 +23,29 @@ import { SettingsManager } from "./settings-manager.js";
 registerAgentSessionLoopTestLifecycle();
 
 it.each([
-  [undefined, "low", undefined],
-  ["off", "off", new PersistentResponsesTurn()],
+  ["normal", undefined, "low", undefined],
+  ["disabled", "off", "off", new PersistentResponsesTurn()],
+  ["high-only", undefined, "high", undefined],
+  ["required", undefined, "low", undefined],
+  ["optional", undefined, undefined, undefined],
 ] as const)(
-  "uses fixed compaction effort %s as %s without starting or borrowing a Persistent task",
-  async (providerDefault, expected, activeTurn) => {
-    const model = {
+  "keeps %s compaction independent of Persistent and honors the final model",
+  async (profile, providerDefault, expected, activeTurn) => {
+    const contextWindow = 4_096;
+    const candidate: ProviderRuntimeModel = {
       ...testModel,
-      reasoning: true,
-      contextWindow: 4_096,
+      reasoning: profile !== "required" && profile !== "optional",
+      compat: {
+        ...(profile === "high-only" ? { thinkingLevels: ["high"] } : {}),
+        ...(profile === "required" || profile === "optional"
+          ? { thinkingRequired: profile === "required" }
+          : {}),
+      },
+      contextWindow,
       maxTokens: 512,
       ...(providerDefault ? { compactionThinkingDefault: providerDefault } : {}),
     };
+    const model = normalizeResolvedModel({ provider: candidate.provider, model: candidate });
     const sessionManager = SessionManager.inMemory();
     for (const [index, turn] of ["old", "latest"].entries()) {
       const timestamp = index * 2 + 1;
@@ -67,7 +80,7 @@ it.each([
       streamFn: session.agent.streamFn,
       state,
       persistent: true,
-      effectiveContextTokenBudget: model.contextWindow,
+      effectiveContextTokenBudget: contextWindow,
     });
     const outcome = await session[agentSessionAutomaticCompaction]();
 
@@ -137,5 +150,43 @@ it.each([true, false, undefined])(
       preserveSignedThinkingBeforeCompaction,
     });
     expect(restored.messages.at(-1)).toMatchObject({ role: "assistant", content: expected });
+  },
+);
+
+it.each([
+  { reasoning: true, contextWindow: 199_999, expected: 16_000 },
+  { reasoning: true, contextWindow: 200_000, expected: 24_000 },
+  { reasoning: false, contextWindow: 200_000, expected: 16_000 },
+  { reasoning: true, contextWindow: 200_000, historyTokens: 146_700, expected: 16_000 },
+])(
+  "allows $expected summary tokens (thinking: $reasoning, window: $contextWindow, history: $historyTokens)",
+  async ({ reasoning, contextWindow, historyTokens = 0, expected }) => {
+    const model = { ...testModel, reasoning, contextWindow, maxTokens: 64_000 };
+    const sessionManager = SessionManager.inMemory();
+    const oldPrompt = `old prompt ${"x".repeat(historyTokens * 4)}`;
+    for (const [index, prompt] of [oldPrompt, "latest prompt"].entries()) {
+      await sessionManager.appendMessageAsync({
+        role: "user",
+        content: prompt,
+        timestamp: index * 2 + 1,
+      });
+      await sessionManager.appendMessageAsync(createAssistant(model, "answer"));
+    }
+    streamMocks.streamSimple.mockImplementation((activeModel) =>
+      textStream(activeModel, checkpointText(), "stop", 30),
+    );
+    const { session } = await createTestSession({
+      model,
+      sessionManager,
+      settingsManager: SettingsManager.inMemory({
+        compaction: { enabled: true, reserveTokens: 20_000, keepRecentTokens: 1 },
+        retry: { enabled: false },
+      }),
+    });
+
+    expect((await session[agentSessionAutomaticCompaction]()).status).toBe("completed");
+    const [, context, options] = streamMocks.streamSimple.mock.calls[0]!;
+    expect(options?.maxTokens).toBe(expected);
+    expect(JSON.stringify(context.messages[0])).toContain(oldPrompt);
   },
 );

@@ -1,9 +1,10 @@
 /* @vitest-environment jsdom */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import * as confirmDialog from "../../components/confirm-dialog.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
@@ -15,10 +16,7 @@ import {
   sessionRow,
 } from "./sessions-page.test-support.ts";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 describe("sessions page cloud stop", () => {
   it.each(["active", "provisioning"] as const)(

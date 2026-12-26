@@ -2,11 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createWorkerSqliteSchemaBirthGate } from "../config/sessions/session-accessor.sqlite-integrity-counter.test-support.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -65,7 +62,7 @@ test.for(["new database", "interrupted empty database"])(
       gate: PromiseLike<T>,
       work: PromiseLike<unknown>,
       message: string,
-    ) => withinTest(awaitGateBeforeSettlement(gate, work, message), signal);
+    ) => waitForGate(gate, work, message, signal);
     const agentId = scenario === "new database" ? "firstbirth-new" : "firstbirth-interrupted";
     const stateDir = resolveStateDir();
     const storeAt = (id: string) => path.join(stateDir, "agents", id, "sessions", "sessions.json");

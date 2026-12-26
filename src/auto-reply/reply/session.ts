@@ -30,6 +30,7 @@ import {
 import { commitReplySessionInitialization } from "../../config/sessions/session-accessor.js";
 import { buildNewSessionCreationFields } from "../../config/sessions/session-diff-baseline-capture.js";
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "../../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { selectSessionModelOverride } from "../../config/sessions/session-entry-selection.js";
 import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
@@ -138,7 +139,7 @@ import {
   stopSessionResetWork,
 } from "./session-reset-cleanup.js";
 import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
-import { runReplySessionRolloverMutation } from "./session-rollover-mutation.js";
+import { runReplySessionRolloverMutation, type StopChildren } from "./session-rollover-mutation.js";
 import {
   resolveReplySessionFreshness,
   resolveReplySessionRolloverState,
@@ -193,7 +194,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
   while (rollover.kind !== "complete") {
     const candidate = rollover;
     let preparedOutcome: InitSessionStateAttemptOutcome | undefined;
-    let stopResetSubagents = async (applyParentStop: () => Promise<boolean>) => {
+    let stopResetSubagents: StopChildren = async (applyParentStop) => {
       await applyParentStop();
       return { stopped: 0, failed: 0 };
     };
@@ -207,7 +208,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
         assertOperatorAccessProgramAllowed(params.operatorAuthority, candidate.cyberAccessProgram);
         return preparedOutcome === undefined;
       },
-      stopChildren: async (applyParentStop) => await stopResetSubagents(applyParentStop),
+      stopChildren: async (...args) => await stopResetSubagents(...args),
       prepare: async () => {
         const currentEntry = await readSessionEntryReadOnlyInWorker({
           agentId: attemptContext.agentId,
@@ -222,7 +223,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           return;
         }
         if (candidate.resetTriggered) {
-          stopResetSubagents = async (applyParentStop) => {
+          stopResetSubagents = async (applyParentStop, onSaveWait) => {
             const current = await runLockedAttempt();
             if (
               current.kind === "complete" ||
@@ -243,6 +244,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
                 cfg: params.cfg,
                 sessionKey: candidate.sessionKey,
                 agentId: attemptContext.agentId,
+                storePath: attemptContext.storePath,
                 assertCurrent: cleanup.assertCurrent,
                 beforeKill: async () => {
                   assertOperatorAccessProgramAllowed(
@@ -251,6 +253,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
                   );
                   return await applyParentStop();
                 },
+                onSaveWait,
               });
             } finally {
               cleanup.release();
@@ -691,11 +694,7 @@ async function initSessionStateAttemptLocked(
     sessionEntry.totalTokens = 0;
     sessionEntry.totalTokensFresh = true;
     sessionEntry.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
-    sessionEntry.inputTokens = undefined;
-    sessionEntry.outputTokens = undefined;
-    sessionEntry.estimatedCostUsd = undefined;
-    sessionEntry.cacheRead = undefined;
-    sessionEntry.cacheWrite = undefined;
+    Object.assign(sessionEntry, SESSION_RUN_USAGE_CLEAR_PATCH);
     sessionEntry.contextTokens = undefined;
     sessionEntry.contextTokensSource = undefined;
     sessionEntry.contextBudgetStatus = undefined;

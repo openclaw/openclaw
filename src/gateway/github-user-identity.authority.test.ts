@@ -7,6 +7,7 @@ import {
   setUserProfileRole,
   syncGitHubIdentity,
 } from "../state/user-profile-writes.worker.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { authorizeWsControlUiGatewayConnect, resolveGatewayAuth } from "./auth.js";
 import { createAuthenticatedGitHubIdentitySync } from "./github-user-identity.js";
@@ -22,10 +23,7 @@ import { createOperatorWsClient } from "./server/ws-connection/authenticated-req
 import { resolveGatewayConnectProfileAdmission } from "./server/ws-connection/connect-user-profile.js";
 import { withTempConfig } from "./test-temp-config.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each(["tailscale", "onetimepin"])("gates %s privileged dispatch", async (provider) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {

@@ -13,18 +13,11 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
 import { startIncognitoSessionLifetime } from "./session-incognito-lifetime.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory lifetime opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory lifetime allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory lifetime opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory lifetime allocated a worker"));
 
 // mock-isolation: Keep unrelated OAuth state outside the memory lifetime startup fixture.
 vi.mock("./github-oauth-lifecycle.js", () => ({
@@ -147,20 +140,25 @@ it("keeps the creation deadline after activity and joins accepted expiry before 
   }
 });
 
-it("retries failed cleanup without extending the original lifetime", async () => {
-  const { owner } = await createSession(time.clock.now());
-  const cleanup = vi.spyOn(deletion, "deleteGatewaySession");
-  cleanup.mockRejectedValueOnce(new Error("Transient cleanup failure"));
-  cleanup.mockImplementation(deleteSession);
-  start();
-  await time.advanceBy(day);
-  expect(owner.readSession(sessionKey, authority)?.entry?.sessionId).toBe("original");
-  const warning = "Incognito session expiry could not finish cleanup; will retry.";
-  expect(logWarning).toHaveBeenCalledExactlyOnceWith(warning);
-  await time.advanceBy(60_000);
-  expect(owner.readSession(sessionKey, authority)).toBeUndefined();
-  expect(cleanup).toHaveBeenCalledTimes(2);
-});
+it.each([sessionKey, "agent:openclaw:internal-session-effects:incognito-worker"])(
+  "retries failed cleanup of %s without extending the original lifetime",
+  async (key) => {
+    const { owner } = await createSession(time.clock.now(), key);
+    const cleanup = vi.spyOn(deletion, "deleteGatewaySession");
+    cleanup.mockRejectedValueOnce(new Error("Transient cleanup failure"));
+    cleanup.mockImplementation(deleteSession);
+    start();
+    await time.advanceBy(day);
+    expect(owner.readSession(key, authority)?.entry?.sessionId).toBe("original");
+    const warning = "Incognito session expiry could not finish cleanup; will retry.";
+    expect(logWarning).toHaveBeenCalledExactlyOnceWith(warning);
+    await time.advanceBy(60_000);
+    expect(owner.readSession(key, authority)).toBeUndefined();
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    const lastRequest = cleanup.mock.lastCall![0];
+    expect(lastRequest.params.agentId).toBe(key === sessionKey ? "main" : undefined);
+  },
+);
 
 it("starts memory expiry with Gateway sidecars and preserves replacement deadlines", async () => {
   const first = await createSession(time.clock.now());

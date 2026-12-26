@@ -370,14 +370,6 @@ const reviewed = new Map([
     },
   ],
   [
-    "src/config/sessions/session-accessor.sqlite-display-position.ts",
-    {
-      priority: 99,
-      evidence:
-        "History workers share this query with plugin-sdk/session-transcript-runtime.readSessionTranscriptCatalogTitle -> readLegacySessionTranscriptCatalogTitle -> readSessionTranscriptHistoryEventPage. The synchronous SDK reader shipped in v2026.10.4 and remains deprecated through 2026-12-31.",
-    },
-  ],
-  [
     "src/config/sessions/session-accessor.sqlite-provenance.ts",
     {
       priority: 99,
@@ -564,6 +556,17 @@ const reviewedOperations = new Map([
         ],
         evidence:
           "inspectSqliteSource is called only by port-command.worker.ts inspectSqliteImage; migrateSqliteSource is called only by port.worker.ts migrateDatabasePortSource on the CLI's private source copy. Other descriptor consumers use admission/export operations, not these SQL callbacks.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-accessor.sqlite-display-position.ts",
+    [
+      {
+        tier: "W",
+        operations: ["positionTranscriptDisplayEvents"],
+        evidence:
+          "History query, interval and source positioning run in transcript history, preview, anchor and activity workers. The only synchronous SDK consumer, readLegacySessionTranscriptCatalogTitle, omits positioning on both fixed-offset pages. The projection also imports the SQL-free readTranscriptDisplaySource.",
       },
     ],
   ],
@@ -829,7 +832,7 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["clearSqliteSessionEntryPreservingWindows"],
         evidence:
-          "Only deleteSessionEntryRows calls this clearer. Its callers are the worker/maintenance lifecycle projection, reclamation, agent-purge and maintenance-finalization kernels, plus resetSessionStore from cleanup-utils.ts offline reset.",
+          "deleteSessionEntryRows and detachDeletedSessionStateInTransaction call this clearer. Their callers are the worker/maintenance lifecycle projection, reclamation, agent-purge and maintenance-finalization kernels, plus resetSessionStore from cleanup-utils.ts offline reset.",
       },
     ],
   ],
@@ -845,6 +848,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-accessor.sqlite-model-context.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readSessionForkTurnEntries"],
+        evidence:
+          "Only session-history-read-operation.worker.ts calls this ancestor walk, for a fork whose bounded context no longer holds the turn's input.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-active-events.ts",
     [
       {
@@ -852,8 +866,9 @@ const reviewedOperations = new Map([
         operations: [
           "readSessionTranscriptVisibleMessageDeltaCore",
           "resolveVisibleDeltaRange",
+          "readTouchedFilesVisibleDeltaPage",
           "readVisibleDeltaMetadata",
-          "readVisibleDeltaPayload",
+          "readVisibleDeltaPayloadRows",
         ],
         evidence:
           "Visible delta has only session-history-read-operation.worker.ts and the registered execution-worker visibleDelta operation as callers; the accessor reexport adds no native value caller. Its private range, metadata, and payload helpers are called only by the visible delta core.",
@@ -904,6 +919,16 @@ const reviewedOperations = new Map([
   [
     "src/config/sessions/session-transcript-report-read.ts",
     [
+      {
+        tier: "W",
+        operations: [
+          "readIndexedTranscriptHeader",
+          "readIndexedTranscriptReport",
+          "readIndexedCustomBranchSequences",
+        ],
+        evidence:
+          "Three worker paths reach readIndexedTranscriptReport (session-accessor.sqlite-transcript-reports.worker.ts, session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts). readIndexedCustomBranchSequences is called only by readSessionTranscriptMaintenance in session-transcript-hydration-read.worker.ts, and readIndexedTranscriptHeader is shared exclusively by those two indexed readers.",
+      },
       {
         tier: "W",
         operations: ["readTranscriptReportEvent"],
@@ -1677,6 +1702,38 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-deleted-state.kernel.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["detachDeletedSessionStateInTransaction"],
+        evidence:
+          "Only deleteSqliteSessionStateRows calls this detacher, under the reclamation kernel's worker or maintenance custody.",
+      },
+      {
+        tier: "T3",
+        operations: [
+          "selectDeletedSessionState",
+          "deleteDetachedSessionStateUnitInTransaction",
+          "deleteDetachedSessionStateUnitInTransaction.affected",
+        ],
+        evidence:
+          "session.deletedState.sweep runs this unit in the agent execution worker. The only other caller is finishDeletedSessionState's native branch, which requires maintenance custody.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-deleted-state.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["finishDeletedSessionState.run"],
+        evidence:
+          "The worker branch returns before this transaction. execution-scope.ts limits unsupported execution to maintenance or worker-native cleanup; incognito deletion returns through the memory path before cleanup.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-transcript-projection-writer.ts",
     [
       {
@@ -1941,6 +1998,17 @@ const reviewedOperations = new Map([
         operations: ["ensureLocal"],
         evidence:
           "Dispatch in placement-lifecycle.worker.ts and the placement-turn-claims.ts claim path run in workers; placement-store.ts uses the async worker facade.",
+      },
+    ],
+  ],
+  [
+    "src/gateway/session-group-membership.read.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readSessionGroupMembership"],
+        evidence:
+          "Runtime callers are session-group-catalog.kernel.ts in the shared-state worker and openclaw-state-read-handlers.ts in the read worker; other callers are tests.",
       },
     ],
   ],
@@ -2521,9 +2589,13 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
-        operations: ["loadMemorySourceFileState", "refreshMemorySessionSourceState"],
+        operations: [
+          "loadMemorySourceFileState",
+          "refreshMemorySourceState",
+          "restoreMemoryFileProvenance",
+        ],
         evidence:
-          "manager-publication.worker.ts source.state and manager-search.worker.ts source-state/recall-metadata are the only runtime callers. Source synchronization and inspection await MemoryIndexDatabase.readSourceState; the kernel remains directly callable only by isolated tests.",
+          "manager-publication.worker.ts and the reviewed PostgreSQL publication worker own source.refresh and source.restoreFileProvenance; manager-publication.worker.ts source.state and manager-search.worker.ts source-state/recall-metadata own reads. Source synchronization and inspection await MemoryIndexDatabase operations; the kernels remain directly callable only by isolated tests.",
       },
     ],
   ],
@@ -3638,11 +3710,9 @@ const reviewedOperations = new Map([
         operations: [
           "appendSqliteTrajectoryRuntimeEventsWithWriter",
           "prepareSqliteTrajectoryRuntimeWindow",
-          "trimGuardedTrajectoryWindow",
-          "trajectoryWindowBytes",
         ],
         evidence:
-          "Durable sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. Its append kernel is the sole caller of the private window preparation helper. Incognito sinks append through the session actor memory backend without SQLite. Synchronous fixture append and retention exist only in runtime-store.test-support.ts.",
+          "PostgreSQL sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. SQLite capture and retention use session logs. SQL fixtures seed legacy events in runtime-store.test-support.ts.",
       },
       {
         tier: "T3",
@@ -3676,6 +3746,7 @@ const workerModules = new Set([
   "src/config/sessions/session-transcript-replay.kernel.ts",
   "src/plugins/installed-plugin-snapshot-candidates.kernel.ts",
   "src/config/sessions/session-accessor.sqlite-compaction.ts",
+  "src/config/sessions/session-accessor.sqlite-parent-fork-read.ts",
   "src/agents/sandbox/persistent-exec-store.kernel.ts",
   "src/state/openclaw-agent-execution-maintenance.ts",
   "src/config/sessions/session-accessor.sqlite-entry-identity.ts",
@@ -3688,7 +3759,6 @@ const workerModules = new Set([
   "src/config/sessions/session-cold-storage-payload-read.ts",
   "src/boards/sqlite-board-store.kernel.ts",
   "src/infra/session-cost-usage-cache.kernel.ts",
-  "src/trajectory/runtime-retention.sqlite.ts",
   "src/config/sessions/session-reaction-store.read.ts",
   "src/config/sessions/session-sharing-store.native.ts",
   "src/config/sessions/session-participation-queue.kernel.ts",
@@ -3742,6 +3812,7 @@ const workerModules = new Set([
 
   "extensions/knowledge/src/identity-store.ts",
   "extensions/knowledge/src/recent-activity.ts",
+  "extensions/knowledge/src/recent-index.ts",
   "extensions/knowledge/src/registry-schema.ts",
   "extensions/knowledge/src/retrieval.ts",
   "extensions/knowledge/src/storage-base.ts",
@@ -3868,6 +3939,10 @@ const exceptionModules = new Set([
   "src/infra/sqlite-staging-token.ts",
 ]);
 const cliModules = new Map([
+  [
+    "extensions/knowledge/recovery-api.ts",
+    "Only scripts/knowledge-recover-device.ts reads and rebinds an accepted plan under exclusive offline Gateway ownership. Normal publication stays on the Knowledge worker.",
+  ],
   [
     "src/trajectory/runtime-archive-read.ts",
     "Only the owner-local export-trajectories command reads these bounded native SQLite snapshots; Gateway registration and acknowledgment use the agent execution worker.",

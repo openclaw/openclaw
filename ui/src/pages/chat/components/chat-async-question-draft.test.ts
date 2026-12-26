@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { t } from "../../../i18n/index.ts";
 import type { DurableQuestionDraft } from "../../../lib/chat/composer-draft-store.runtime.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
+import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
 import {
   createAsyncQuestionPanelProps,
@@ -37,11 +38,7 @@ const props = {
 function answeredMessages(id: string) {
   return [
     ...props.messages,
-    {
-      role: "user",
-      content: "> Which audience?\n\nEveryone",
-      __openclaw: { id, seq: 2 },
-    },
+    untimedMessage("user", "> Which audience?\n\nEveryone", { id, seq: 2 }),
   ];
 }
 

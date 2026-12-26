@@ -268,6 +268,45 @@ afterEach(() => {
 });
 
 describe("createCodexDynamicToolBridge", () => {
+  it("keeps receipt-bearing host reads callable without bypassing exclusions", async () => {
+    await withOpenClawTestState({ layout: "split", prefix: "codex-host-read-" }, async (state) => {
+      const source = "# Memory\n\nMaple Harbor reviews ship plans on Fridays.\n";
+      const file = path.join(state.workspaceDir, "MEMORY.md");
+      await writeFile(file, source);
+      const observe = vi.fn(async () => "final-read-receipt");
+      const tools = createOpenClawCodingTools({
+        workspaceDir: state.workspaceDir,
+        config: { tools: { allow: ["read"] } },
+        toolBindings: {
+          knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
+          knowledge_memory_import_progress: observe,
+        },
+      });
+      const call = {
+        ...createDynamicToolCall("read", { path: "MEMORY.md" }),
+        namespace: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+      };
+      const bridge = createBridge(filterCodexDynamicTools(tools, {}));
+      const response = await bridge.handleToolCall(call);
+      expect(response.success).toBe(true);
+      expect(firstInputText(response)).toContain(source.trim());
+      expect(firstInputText(response)).toContain('"readReceipt":"final-read-receipt"');
+      expect(observe).toHaveBeenCalledWith(
+        expect.objectContaining({
+          readPage: expect.objectContaining({
+            path: file,
+            sha256: createHash("sha256").update(source).digest("hex"),
+          }),
+        }),
+      );
+      const denied = createBridge(
+        filterCodexDynamicTools(tools, { codexDynamicToolsExclude: ["read"] }),
+      );
+      expect((await denied.handleToolCall(call)).success).toBe(false);
+      expect(observe).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it.each(["direct", "searchable"] as const)(
     "preserves Decision outcomes through the %s tool surface",
     async (loading) => {

@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
 import { resolveNpmCommand } from "../../infra/npm-command.js";
+import { applyNpmDependencySourceDefaults } from "../../infra/safe-package-install.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { MAX_WORKER_BUNDLE_ARCHIVE_BYTES } from "../../shared/worker-bundle-limits.js";
@@ -30,6 +32,7 @@ export async function prepareNodeBootstrapInstallLock(
       npm_config_userconfig: path.join(project, ".npmrc"),
     };
     await fs.writeFile(env.npm_config_userconfig, "");
+    applyNpmDependencySourceDefaults(env, { npmConfigCwd: project });
     const result = await runCommandWithTimeout(
       resolveNpmCommand([
         "install",
@@ -39,7 +42,12 @@ export async function prepareNodeBootstrapInstallLock(
         "--no-audit",
         "--no-fund",
       ]),
-      { cwd: project, baseEnv: env, timeoutMs: 120_000, maxOutputBytes: 64 * 1024 },
+      {
+        cwd: project,
+        baseEnv: resolveRuntimeScriptEnv(env),
+        timeoutMs: 120_000,
+        maxOutputBytes: 64 * 1024,
+      },
     );
     if (result.code !== 0 || result.termination !== "exit") {
       const code = /npm (?:error|ERR!) code ([A-Z0-9_]+)/u.exec(result.stderr)?.[1];

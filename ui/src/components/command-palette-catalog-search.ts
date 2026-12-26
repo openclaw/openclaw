@@ -8,6 +8,7 @@ import type {
   SkillStatusReport,
 } from "../api/types.ts";
 import {
+  DEFAULT_SETTINGS_ROUTE,
   SETTINGS_SEARCHABLE_SUBPAGE_ROUTES,
   subtitleForRoute,
   visibleSettingsNavigationGroups,
@@ -117,7 +118,9 @@ function getCommandPaletteBaseItems(
     navigationItem("skills", t("palette.items.skills"), "zap"),
     navigationItem("plugins", t("palette.items.plugins"), "plug"),
     navigationItem("apps", t("palette.items.apps"), "layoutGrid"),
-    navigationItem("appearance", t("palette.items.settings"), "settings", { id: "settings" }),
+    navigationItem(DEFAULT_SETTINGS_ROUTE, t("palette.items.settings"), "settings", {
+      id: "settings",
+    }),
     navigationItem("agents", t("palette.items.agents"), "folder"),
     {
       id: "slash:verbose",

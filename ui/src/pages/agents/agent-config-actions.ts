@@ -103,6 +103,10 @@ export function createAgentConfigActions(params: {
         setFallbacks(agentId, "utilityModel", fallbacks),
     },
     tools: {
+      onMachinesChange: (agentId: string, names: string[] | undefined) =>
+        edit(agentId, names !== undefined, (config, target) => {
+          stage(config, [...target.path, "tools", "exec", "allowMachines"], names);
+        }),
       onProfileChange: (agentId: string, profile: string | null, clearAllow: boolean) =>
         tools(
           agentId,

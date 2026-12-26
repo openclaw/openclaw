@@ -8,3 +8,7 @@ export function normalizeTerminalChatSendAckStatus(
     ? normalized
     : undefined;
 }
+
+export function isPreAdmissionRetryStopReason(reason: unknown): boolean {
+  return reason === "rpc" || reason === "timeout" || reason === "stop" || reason === "aborted";
+}

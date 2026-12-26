@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsAsync from "node:fs/promises";
 import path from "node:path";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import {
@@ -15,9 +16,13 @@ import {
   publishEncodedSessionTranscriptArchive,
   resolveSqliteTranscriptArchivePath,
 } from "../config/sessions/session-accessor.sqlite-archive-artifact.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
+import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { runWithSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
+import * as historyWorkers from "../config/sessions/session-transcript-worker-runtime.js";
 import {
   onInternalDiagnosticEvent,
   waitForDiagnosticEventsDrained,
@@ -31,6 +36,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { isStateDatabaseReadAdmissionInvalidatedError } from "../state/openclaw-state-db-async-lifecycle.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import {
@@ -59,6 +65,7 @@ import {
 } from "./managed-image-record-store.js";
 import * as managedSessionRead from "./managed-image-session-read.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
+import * as transcriptReaders from "./session-transcript-readers.js";
 import {
   readSessionMessageCountAsync,
   readSessionMessagesAsync,
@@ -148,6 +155,22 @@ const cleanup = (
   > = {},
 ) => cleanupManagedOutgoingMediaRecords({ stateDir, ...options });
 
+async function createAgedOrphan() {
+  const orphan = path.join(stateDir, "media", MANAGED_OUTGOING_ORIGINALS_SUBDIR, "orphan.png");
+  await fsAsync.writeFile(orphan, "orphan");
+  await fsAsync.utimes(orphan, new Date(0), new Date(0));
+  return orphan;
+}
+
+async function seedUnreferencedPair() {
+  const first = await fixture("missing");
+  const second = await fixture("missing");
+  for (const f of [first, second]) {
+    await seed(f, [message("different", null, "no attachment")]);
+  }
+  return { first, second };
+}
+
 async function expectRetained(f: Pick<Fixture, "attachmentId" | "originalPath">) {
   expect(await readManagedImageRecord(f.attachmentId, stateDir)).not.toBeNull();
   expect(fs.existsSync(f.originalPath)).toBe(true);
@@ -210,9 +233,7 @@ describe("managed attachment SQLite visibility", () => {
     await fsAsync.utimes(kept, new Date(nowMs), new Date(nowMs));
     await cleanAndCountReads(1);
 
-    const orphan = path.join(originals, "orphan.png");
-    await fsAsync.writeFile(orphan, "orphan");
-    await fsAsync.utimes(orphan, new Date(0), new Date(0));
+    const orphan = await createAgedOrphan();
     await fsAsync.utimes(kept, new Date(0), new Date(0));
     await cleanAndCountReads(2);
     expect(await fsAsync.readFile(kept, "utf8")).toBe("kept");
@@ -359,6 +380,216 @@ describe("managed attachment SQLite visibility", () => {
     },
   );
 
+  it.each([
+    { stage: "exact", pressure: "clears" },
+    { stage: "fallback", pressure: "persists" },
+    { stage: "exact", pressure: "returns" },
+  ])(
+    "keeps outgoing media when its scheduled $stage ownership read is refused and pressure $pressure",
+    async ({ stage, pressure }) => {
+      const stillFull = pressure === "persists";
+      const { first, second } = await seedUnreferencedPair();
+      const orphan = await createAgedOrphan();
+      const scheduledSweep = { intervalMs: 1, signal: new AbortController().signal };
+      const capacityAvailable = Promise.resolve();
+      const recheckCapacity = vi.fn(() =>
+        stillFull ? { message: "queue still full", capacityAvailable } : undefined,
+      );
+      const reads = vi.spyOn(managedSessionRead, "withManagedImageSessionRead");
+      onTestFinished(() => reads.mockRestore());
+      const refuse = async () => {
+        throw new WorkerTaskError("queue full", "overloaded", {
+          capacityAvailable,
+          recheckCapacity,
+        });
+      };
+      const readDatabases = historyWorkers.withSessionHistoryWorkerDatabases;
+      const database = vi.spyOn(historyWorkers, "withSessionHistoryWorkerDatabases");
+      onTestFinished(() => database.mockRestore());
+      const refuseNext = () =>
+        database.mockImplementationOnce((databases, consume, lane) =>
+          readDatabases(
+            databases,
+            (owners) =>
+              consume(
+                owners.map((owner) => ({
+                  ...owner,
+                  async readExactEntries(input) {
+                    if (stage === "exact") {
+                      return refuse();
+                    }
+                    return { ...(await owner.readExactEntries(input)), entries: [] };
+                  },
+                  readEntryResult: refuse,
+                })),
+              ),
+            lane,
+          ),
+        );
+      refuseNext();
+      if (pressure === "returns") {
+        refuseNext();
+      }
+
+      await cleanup({ scheduledSweep });
+
+      const firstBlocked = reads.mock.calls[0]?.[0].sessionKey === first.scope.sessionKey;
+      const retained = firstBlocked ? first : second;
+      const other = firstBlocked ? second : first;
+      expect(recheckCapacity).toHaveBeenCalledOnce();
+      expect(reads).toHaveBeenCalledTimes(stillFull ? 1 : 2);
+      expect(fs.existsSync(orphan)).toBe(false);
+      await expectRetained(retained);
+      if (pressure !== "clears") {
+        await expectRetained(other);
+      } else {
+        expect(await readManagedImageRecord(other.attachmentId, stateDir)).toBeNull();
+        expect(fs.existsSync(other.originalPath)).toBe(false);
+      }
+
+      await cleanup({ scheduledSweep });
+      expect(await readManagedImageRecord(retained.attachmentId, stateDir)).toBeNull();
+      expect(fs.existsSync(retained.originalPath)).toBe(false);
+    },
+  );
+
+  it("skips aged orphans when the final scheduled read is refused during shutdown", async () => {
+    const retained = await fixture();
+    await seed(retained, [message(retained.messageId, null, [retained.block])]);
+    const orphan = await createAgedOrphan();
+    const controller = new AbortController();
+    const read = vi.spyOn(transcriptReaders, "readSessionMessagesWithSourceAsync");
+    onTestFinished(() => read.mockRestore());
+    read.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new WorkerTaskError("queue full", "overloaded", {
+        capacityAvailable: Promise.resolve(),
+        recheckCapacity: () => undefined,
+      });
+    });
+
+    await cleanup({ scheduledSweep: { intervalMs: 1, signal: controller.signal } });
+
+    expect(read).toHaveBeenCalledOnce();
+    await expectRetained(retained);
+    expect(await fsAsync.readFile(orphan, "utf8")).toBe("orphan");
+    await cleanup();
+    expect(fs.existsSync(orphan)).toBe(false);
+    await expectRetained(retained);
+  });
+
+  it.each([false, true])(
+    "bounds scheduled media deferral across transcript reads (aborted: %s)",
+    async (aborted) => {
+      const { first, second } = await seedUnreferencedPair();
+      const third = await fixture("missing");
+      await seed(third, [message("different", null, "no attachment")]);
+      const controller = new AbortController();
+      const recheckCapacity = vi.fn(() => undefined);
+      const busy = new WorkerTaskError("queue full", "overloaded", {
+        capacityAvailable: Promise.resolve(),
+        recheckCapacity,
+      });
+      const read = vi.spyOn(transcriptReaders, "readSessionMessagesWithSourceAsync");
+      onTestFinished(() => read.mockRestore());
+      read.mockImplementation(async () => {
+        if (aborted) {
+          controller.abort();
+        }
+        throw busy;
+      });
+
+      const orphan = await createAgedOrphan();
+      await cleanup({ scheduledSweep: { intervalMs: 1, signal: controller.signal } });
+      expect(fs.existsSync(orphan)).toBe(aborted);
+      expect(read).toHaveBeenCalledTimes(aborted ? 1 : 2);
+      expect(recheckCapacity).toHaveBeenCalledTimes(aborted ? 0 : 1);
+      await expectRetained(first);
+      await expectRetained(second);
+      await expectRetained(third);
+    },
+  );
+
+  it("propagates manual and non-waitable media read failures without removing the original", async () => {
+    const f = await fixture("missing");
+    await seed(f, [message("different", null, "no attachment")]);
+    const reads = vi.spyOn(managedSessionRead, "withManagedImageSessionRead");
+    onTestFinished(() => reads.mockRestore());
+    const busy = new WorkerTaskError("queue full", "overloaded", {
+      capacityAvailable: Promise.resolve(),
+      recheckCapacity: () => undefined,
+    });
+    const oversized = new WorkerTaskError("input too large", "overloaded");
+    reads.mockRejectedValueOnce(busy).mockRejectedValueOnce(oversized);
+    await expect(cleanup()).rejects.toBe(busy);
+    await expect(
+      cleanup({ scheduledSweep: { intervalMs: 1, signal: new AbortController().signal } }),
+    ).rejects.toBe(oversized);
+    await expectRetained(f);
+  });
+
+  it("retries rebuilding transcripts next sweep without holding up other chats", async () => {
+    const { first, second } = await seedUnreferencedPair();
+    const scheduledSweep = { intervalMs: 1, signal: new AbortController().signal };
+    const read = vi.spyOn(transcriptReaders, "readSessionMessagesWithSourceAsync");
+    onTestFinished(() => read.mockRestore());
+    read.mockImplementationOnce(async (scope) => {
+      throw new SessionTranscriptProjectionUnavailableError(scope.sessionId);
+    });
+
+    await cleanup({ scheduledSweep });
+    const firstBlocked = read.mock.calls[0]?.[0].sessionId === first.scope.sessionId;
+    const retained = firstBlocked ? first : second;
+    const orphan = firstBlocked ? second : first;
+    await expectRetained(retained);
+    expect(await readManagedImageRecord(orphan.attachmentId, stateDir)).toBeNull();
+    expect(fs.existsSync(orphan.originalPath)).toBe(false);
+
+    const changed = new SessionTranscriptProjectionUnavailableError(
+      retained.scope.sessionId,
+      "window-changed",
+    );
+    read.mockRejectedValueOnce(changed);
+    await expect(cleanup({ scheduledSweep })).rejects.toBe(changed);
+    const rebuilding = new SessionTranscriptProjectionUnavailableError(retained.scope.sessionId);
+    read.mockRejectedValueOnce(rebuilding);
+    await expect(cleanup()).rejects.toBe(rebuilding);
+    await expectRetained(retained);
+
+    await cleanup({ scheduledSweep });
+    expect(await readManagedImageRecord(retained.attachmentId, stateDir)).toBeNull();
+    expect(fs.existsSync(retained.originalPath)).toBe(false);
+  });
+
+  it("uses only the normal source pages for scheduled incognito cleanup", async () => {
+    const agentId = "main";
+    const sessionKey = `agent:main:dashboard:incognito-${randomUUID()}`;
+    const location = {
+      agentId,
+      path: resolveIncognitoOpenClawAgentSqlitePath({ agentId, env: process.env }),
+    };
+    const owner = memorySessionActorOwners.get(location);
+    onTestFinished(() => memorySessionActorOwners.closeDatabase(location));
+    await replaceSessionEntry(
+      { agentId, sessionKey, storePath: owner.path },
+      { sessionId: randomUUID(), updatedAt: Date.now(), incognito: true },
+    );
+    const orphan = await createFixture(stateDir, { agentId, sessionKey, messageId: "absent" });
+    const read = vi.spyOn(transcriptReaders, "readSessionMessagesWithSourceAsync");
+    onTestFinished(() => read.mockRestore());
+
+    await cleanup({
+      sessionKey,
+      scheduledSweep: { intervalMs: 1, signal: new AbortController().signal },
+    });
+    expect(read.mock.calls.map(([, options]) => [options.mode, options.cursor?.kind])).toEqual([
+      ["page", undefined],
+      ["page", "off-path"],
+    ]);
+    expect(await readManagedImageRecord(orphan.attachmentId, stateDir)).toBeNull();
+    expect(fs.existsSync(orphan.originalPath)).toBe(false);
+  });
+
   it.each(["active", "off-path", "archive"] as const)(
     "preserves exactly the referenced attachments in generated %s history",
     async (source) => {
@@ -410,7 +641,18 @@ describe("managed attachment SQLite visibility", () => {
           );
         }
         expect(selected.toSorted()).toEqual(["message-a", "message-b"]);
-        await cleanup({ sessionKey: f.scope.sessionKey });
+        const read = vi.spyOn(transcriptReaders, "readSessionMessagesWithSourceAsync");
+        try {
+          await cleanup({
+            sessionKey: f.scope.sessionKey,
+            scheduledSweep: { intervalMs: 1, signal: new AbortController().signal },
+          });
+          const modes = read.mock.calls.map(([, options]) => options.mode);
+          expect(modes[0]).toBe("probe-active-ids");
+          expect(modes.includes("page")).toBe(source !== "active" || mask !== 3);
+        } finally {
+          read.mockRestore();
+        }
         const artifacts = [
           { ...f, body: Buffer.from("synthetic managed original\n") },
           { ...second, body: secondBody },

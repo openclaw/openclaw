@@ -9,6 +9,7 @@ import { normalizeChatChannelId } from "../channels/ids.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
 import { DEFAULT_PLUGINS_ENABLED } from "./default-enablement.js";
+import type { PluginOrigin } from "./plugin-origin.types.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { normalizeSlotValue, resolveSlotSelection } from "./slots.js";
 
@@ -40,6 +41,33 @@ export type NormalizedPluginsConfig = {
     }
   >;
 };
+
+export function omitRetiredDreamingConfig(
+  plugin: { id: string; origin: PluginOrigin },
+  value: unknown,
+): unknown {
+  if (plugin.origin !== "bundled" || !isRecord(value)) {
+    return value;
+  }
+  if (
+    plugin.id === "memory-wiki" &&
+    isRecord(value.bridge) &&
+    Object.hasOwn(value.bridge, "indexDreamReports")
+  ) {
+    const bridge = { ...value.bridge };
+    delete bridge.indexDreamReports;
+    return { ...value, bridge };
+  }
+  if (
+    (plugin.id !== "memory-core" && plugin.id !== "memory-lancedb") ||
+    !Object.hasOwn(value, "dreaming")
+  ) {
+    return value;
+  }
+  const current = { ...value };
+  delete current.dreaming;
+  return current;
+}
 
 export type NormalizePluginId = (id: string) => string;
 

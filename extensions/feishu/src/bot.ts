@@ -86,6 +86,7 @@ import { createFeishuReplyDispatcher } from "./reply-dispatcher.js";
 import { getFeishuRuntime } from "./runtime.js";
 import { getMessageFeishu, listFeishuThreadMessages, sendMessageFeishu } from "./send.js";
 import { getFeishuSyntheticDirectPreDispatchTarget } from "./synthetic-event-target.js";
+import { normalizeFeishuNativeMessageId } from "./threading-reply.js";
 import { isFeishuGroupChatType, type FeishuMessageContext } from "./types.js";
 export type { FeishuMessageEvent } from "./event-types.js";
 
@@ -157,6 +158,7 @@ export async function handleFeishuMessage(params: {
     ? getFeishuSyntheticDirectPreDispatchTarget(event)
     : undefined;
   const senderUserId = normalizeOptionalString(event.sender.sender_id.user_id);
+  const senderOpenId = event.sender.sender_id.open_id?.trim() ?? "";
   const localBotOpenId = botOpenId?.trim();
 
   if (ctx.senderType === "bot") {
@@ -405,7 +407,7 @@ export async function handleFeishuMessage(params: {
       accountId: account.accountId,
       chatId: ctx.chatId,
       allowFrom: effectiveGroupSenderAllowFrom,
-      senderOpenId: ctx.senderOpenId,
+      senderOpenId,
       senderUserId,
       requireMention,
       mentionedBot: ctx.mentionedBot,
@@ -500,7 +502,7 @@ export async function handleFeishuMessage(params: {
         dmPolicy: candidateDmPolicy,
         allowFrom: candidateConfigAllowFrom,
         readAllowFromStore: pairing.readAllowFromStore,
-        senderOpenId: ctx.senderOpenId,
+        senderOpenId,
         senderUserId,
         conversationId: ctx.senderOpenId,
         mayPair,
@@ -587,6 +589,9 @@ export async function handleFeishuMessage(params: {
       : isTopicSession || configReplyInThread
         ? topicReplyTargetMessageId
         : defaultReplyTargetMessageId;
+    const topicThreadId = isTopicSession
+      ? ctx.rootId || (ctx.threadId && normalizeFeishuNativeMessageId(replyTargetMessageId))
+      : undefined;
     const feishuAcpConversationSupported = !isGroup || isTopicSession;
 
     let route = core.channel.routing.resolveAgentRoute({
@@ -848,7 +853,7 @@ export async function handleFeishuMessage(params: {
                 accountId: account.accountId,
                 chatId: ctx.chatId,
                 allowFrom: commandAllowFrom,
-                senderOpenId: ctx.senderOpenId,
+                senderOpenId,
                 senderUserId,
                 requireMention: false,
                 mentionedBot: true,
@@ -862,7 +867,7 @@ export async function handleFeishuMessage(params: {
                 dmPolicy: effectiveDmPolicy,
                 allowFrom: effectiveConfigAllowFrom,
                 readAllowFromStore: pairing.readAllowFromStore,
-                senderOpenId: ctx.senderOpenId,
+                senderOpenId,
                 senderUserId,
                 conversationId: ctx.senderOpenId,
                 mayPair: false,
@@ -1088,13 +1093,13 @@ export async function handleFeishuMessage(params: {
             accountId: account.accountId,
             chatId: ctx.chatId,
             allowFrom: effectiveGroupSenderAllowFrom,
-            senderOpenId: ctx.senderOpenId,
+            senderOpenId,
             senderUserId,
             requireMention,
             mentionedBot: ctx.mentionedBot,
             contextBinding,
             parentId: parentPeer?.id,
-            threadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
+            threadId: topicThreadId,
           })
         : await resolveFeishuDmIngressAccess({
             cfg: effectiveCfg,
@@ -1102,7 +1107,7 @@ export async function handleFeishuMessage(params: {
             dmPolicy: effectiveDmPolicy,
             allowFrom: effectiveConfigAllowFrom,
             readAllowFromStore: pairing.readAllowFromStore,
-            senderOpenId: ctx.senderOpenId,
+            senderOpenId,
             senderUserId,
             conversationId: ctx.chatId,
             mayPair: false,
@@ -1138,7 +1143,7 @@ export async function handleFeishuMessage(params: {
           nativeChannelId: ctx.chatId,
           parentId: parentPeer?.id,
           label: isGroup && groupName && !isTopicSession ? groupName : undefined,
-          threadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
+          threadId: topicThreadId,
         },
         route: {
           ...route,
@@ -1149,7 +1154,7 @@ export async function handleFeishuMessage(params: {
         reply: {
           to: feishuTo,
           replyToId: ctx.parentId,
-          messageThreadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
+          messageThreadId: topicThreadId,
         },
         command: {
           kind: core.channel.commands.isControlCommandMessage(
@@ -1165,7 +1170,7 @@ export async function handleFeishuMessage(params: {
           body: combinedBody,
           bodyForAgent: messageBody,
           inboundHistory,
-          rawBody: commandFacingContent,
+          rawBody: audioTranscript === undefined ? ctx.content : "",
           commandBody: effectiveCommandProbeBody,
         },
         channelContext: {

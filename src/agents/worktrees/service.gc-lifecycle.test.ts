@@ -2,11 +2,7 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -30,6 +26,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { waitForGate, createTestCheckpoint } from "../entered-gate.test-support.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
 import { requireGit } from "./git.js";
 import { createManagedWorktreeOwnerPolicy } from "./owner-protection.js";
@@ -134,7 +131,7 @@ it("releases session mutation admission during Git while the registry claim fenc
   });
   void cleanup.catch(() => {});
   const waitForStage = (gate: Promise<void>, stage: string) =>
-    withinTest(awaitGateBeforeSettlement(gate, cleanup, `Cleanup settled before ${stage}`), signal);
+    waitForGate(gate, cleanup, `Cleanup settled before ${stage}`, signal);
   const identities = [sessionKey, entry.sessionId];
   try {
     await waitForStage(entered.promise, "snapshot capture");
@@ -325,7 +322,7 @@ it(
     const abort = new AbortController();
     const occupied = createDeferred();
     const publish = createDeferred();
-    const maintenanceWaiting = createDeferred();
+    const maintenanceWaiting = createTestCheckpoint();
     const withSlot = gitBudget.withContentGitSlot;
     let observeWait = false;
     vi.spyOn(gitBudget, "withContentGitSlot").mockImplementation(
@@ -363,12 +360,9 @@ it(
     const maintenance = createWorktreeGitMaintenance(env)({ signal: abort.signal });
     void maintenance.catch(() => {});
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          maintenanceWaiting.promise,
-          maintenance,
-          "Maintenance settled before waiting for content admission",
-        ),
+      await maintenanceWaiting.waitBefore(
+        maintenance,
+        "Maintenance settled before waiting for content admission",
         signal,
       );
       publish.resolve();

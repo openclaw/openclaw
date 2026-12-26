@@ -7,6 +7,7 @@ import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/sessi
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import * as sessionLifecycle from "../sessions/session-controller.lifecycle.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { initializeSessionReadContext } from "./server-methods/sessions-read-cache.test-support.js";
@@ -155,10 +156,7 @@ test.each(["transcript", "admission"] as const)(
     expect(sendSpy).toHaveBeenCalledOnce();
     expect(admissionSpy).toHaveBeenCalled();
     expect(Atomics.load(diskState, 1), JSON.stringify(created)).toBeGreaterThan(0);
-    expect(created).toMatchObject({
-      ok: true,
-      payload: { key, runStarted: false },
-    });
+    expectRpcSuccess(created, { key, runStarted: false });
     expect(created.payload).not.toHaveProperty("messageSeq");
     if (phase === "admission") {
       expect(created.payload?.runError).toMatchObject({ retryable: true });

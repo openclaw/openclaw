@@ -87,15 +87,16 @@ export function hasUnconfirmedChildLinks(
 }
 
 export function sanitizeSessionRow(row: GatewaySessionRow): GatewaySessionRow {
-  let next = row;
-  for (const [key, value] of Object.entries(row)) {
-    if (value === undefined) {
-      if (next === row) {
-        next = { ...row };
-      }
+  const values: unknown[] = Object.values(row);
+  if (!values.includes(undefined)) {
+    return row;
+  }
+  const next = { ...row };
+  Object.keys(row).forEach((key, index) => {
+    if (values[index] === undefined) {
       Reflect.deleteProperty(next, key);
     }
-  }
+  });
   return next;
 }
 
@@ -117,19 +118,22 @@ export function preserveRosterPresentationMetadata(
   ) {
     return incoming;
   }
-  const incomingAgentId = sessionAgentId(incoming, null);
-  const existingAgentId = sessionAgentId(existing, null);
-  if (incomingAgentId && existingAgentId && incomingAgentId !== existingAgentId) {
-    return incoming;
-  }
   let row = incoming;
   for (const field of ["derivedTitle", "lastMessagePreview", "lastAssistantMessage"] as const) {
-    if (incoming[field] === undefined && existing[field] !== undefined) {
-      if (row === incoming) {
-        row = { ...incoming };
-      }
-      Object.assign(row, { [field]: existing[field] });
+    const value = incoming[field] === undefined ? existing[field] : undefined;
+    if (value === undefined) {
+      continue;
     }
+    if (row === incoming) {
+      const incomingAgentId = sessionAgentId(incoming, null);
+      const existingAgentId = sessionAgentId(existing, null);
+      if (incomingAgentId && existingAgentId && incomingAgentId !== existingAgentId) {
+        return incoming;
+      }
+      row = { ...incoming };
+    }
+    const values: Record<string, unknown> = row;
+    values[field] = value;
   }
   return row;
 }
@@ -318,56 +322,55 @@ export function parseSessionChangedEvent(payload: unknown): ParsedSessionChanged
   ];
 }
 
-export function sessionChangedSnapshots(payload: unknown): unknown[] {
+export function sessionChangedSnapshots(
+  payload: unknown,
+  mode: "all" | "skip-refs" = "all",
+): unknown[] {
+  const snapshots = [payload];
   const event = recordOrNull(payload);
   if (!event || !Array.isArray(event.ancestorSessions)) {
-    return [payload];
+    return snapshots;
   }
-  return [
-    payload,
-    ...[
-      ...event.ancestorSessions.map((value) => [value, false] as const),
-      ...(Array.isArray(event.ancestorSessionRefs)
-        ? event.ancestorSessionRefs.map((value) => [value, true] as const)
-        : []),
-    ].flatMap(([value, reference]) => {
+
+  const append = (rows: unknown[], reference: boolean) => {
+    for (const value of rows) {
       const row = recordOrNull(value);
       const key = stringValue(row?.key);
-      if (!row || !key) {
-        return [];
-      }
-      return [
-        {
+      if (row && key) {
+        snapshots.push({
           session: row,
           agentId: stringValue(row.agentId) ?? parseAgentSessionKey(key)?.agentId,
           ts: event.ts,
           ancestorSessions: [],
           ...(reference ? { ancestorSessionRef: true } : {}),
-        },
-      ];
-    }),
-  ];
+        });
+      }
+    }
+  };
+  append(event.ancestorSessions, false);
+  if (mode === "all" && Array.isArray(event.ancestorSessionRefs)) {
+    append(event.ancestorSessionRefs, true);
+  }
+  return snapshots;
 }
 
 export function hasSessionChangedAncestorCoverage(
   rows: readonly GatewaySessionRow[],
   key: string,
   parentKeys: readonly (string | null | undefined)[],
-  snapshots?: readonly unknown[],
+  coversParent?: (parent: GatewaySessionRow) => boolean,
 ): boolean {
   const comparisonKey = normalizeDefaultMainSessionAliasForUi(key);
+  const matchesChild = (childKey: string) =>
+    normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey;
   const parents = new Set(parentKeys.map(normalizeDefaultMainSessionAliasForUi).filter(Boolean));
   return !rows.some(
     (parent) =>
       ((parents.size > 0 && parents.has(rowComparisonKey(parent))) ||
         (comparisonKey &&
-          parent.childSessions?.some(
-            (childKey) => normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey,
-          ))) &&
-      !snapshots?.some((snapshot) => {
-        const info = parseSessionChangedEvent(snapshot)?.[0];
-        return info && matchesExistingSession(parent, info.key, info.agentId);
-      }),
+          (parent.childSessions?.some(matchesChild) ||
+            parent.sidebarMoves?.added.some(matchesChild)))) &&
+      !coversParent?.(parent),
   );
 }
 
@@ -472,7 +475,8 @@ export function reconcileSessionRow(
   admittedRow = observation?.project?.(admittedRow, existing) ?? admittedRow;
   const retained = sessionMatchesArchivedFilter(admittedRow, options.archivedFilter ?? "active");
   if (existing && isShallowEqualSessionRow(admittedRow, existing) && retained) {
-    const confirmRead = isShallowEqualSessionRow(session, existing);
+    // A projected copy can match using borrowed fields that the read did not confirm.
+    const confirmRead = admittedRow === session || isShallowEqualSessionRow(session, existing);
     if (confirmRead) {
       observation?.observe?.(existing);
     }
@@ -583,6 +587,11 @@ export function reconcileParsedSessionChangedRow(
   const offered = {
     ...(fullSnapshot ? {} : existingFields),
     ...rowFields,
+    ...(existing &&
+    existing.sessionId === sessionId &&
+    (existing.sidebarMoves || rowFields.sidebarMoves)
+      ? { sidebarMoves: existing.sidebarMoves }
+      : {}),
     key: existing?.key ?? key,
     kind,
     updatedAt: updatedAt ?? null,
@@ -590,16 +599,21 @@ export function reconcileParsedSessionChangedRow(
     ...(fullSnapshot && snapshotAgentId ? { agentId: snapshotAgentId } : {}),
   };
   const clearedFields: string[] = [];
-  for (const [field, value] of Object.entries(rowFields)) {
+  const fields: string[] = [];
+  for (const field of Object.keys(rowFields)) {
+    const value = rowFields[field];
+    if (value === undefined) {
+      continue;
+    }
+    fields.push(field);
     if (value === null && !NULLABLE_SESSION_ROW_FIELDS.has(field)) {
       Reflect.deleteProperty(offered, field);
       clearedFields.push(field);
     }
   }
-  const fields = [
-    ...Object.keys(rowFields).filter((field) => rowFields[field] !== undefined),
-    ...(existingFields !== existing ? thinkingMetadataFields : []),
-  ];
+  if (existingFields !== existing) {
+    fields.push(...thinkingMetadataFields);
+  }
   const reduced = reconcileSessionRow(
     offered,
     existing,
@@ -610,19 +624,17 @@ export function reconcileParsedSessionChangedRow(
     },
     project && existing
       ? {
-          project: (row) =>
-            project(
-              row,
-              existing,
-              fullSnapshot
-                ? [
-                    ...fields,
-                    "childSessions",
-                    ...Object.keys(existing).filter((field) => !Object.hasOwn(row, field)),
-                  ]
-                : fields,
-              info,
-            ),
+          project: (row) => {
+            if (fullSnapshot) {
+              fields.push("childSessions");
+              for (const field of Object.keys(existing)) {
+                if (!Object.hasOwn(row, field)) {
+                  fields.push(field);
+                }
+              }
+            }
+            return project(row, existing, fields, info);
+          },
         }
       : undefined,
   );

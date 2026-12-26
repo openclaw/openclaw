@@ -22,20 +22,20 @@ import {
 import {
   isModelPickerOptionSelected,
   modelProviderId,
-  modelPickerOptionKey,
-  modelRowKey,
-  FAVORITES_GROUP,
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerOptionProps,
 } from "./chat-model-picker-options.ts";
 import {
   ChatModelPickerOption,
   ChatModelPickerTargets,
+  FAVORITES_GROUP,
   ModelList,
   modelOptionSearchRows,
+  modelPickerOptionKey,
+  modelRowKey,
   prepareChatModelPickerPanel,
 } from "./chat-model-picker-options.tsx";
-import { createChatModelSearchView } from "./chat-model-picker-search-view.ts";
+import { createChatModelSearchView, modelProviderTab } from "./chat-model-picker-search-view.ts";
 import {
   chatModelSearchState,
   ChatModelSearchContext,
@@ -98,10 +98,10 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
   const providerRuntime = (provider: string) => {
     const options = providerOptions().get(provider)!;
     const selected = options.find((option) =>
-      isModelPickerOptionSelected(option, selectedModelValue(), selectedAgentRuntime()),
+      selectedModelValue() ? option.value === selectedModelValue() : option.isDefault,
     );
     if (selected) {
-      return modelRuntimeId(selected);
+      return selectedAgentRuntime() ?? modelRuntimeId(selected);
     }
     const overrides = runtimeOverrides();
     return provider in overrides ? overrides[provider]! : modelRuntimeId(options[0]!);
@@ -243,6 +243,17 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         </>
       ),
     );
+  const tabs = createMemo(() =>
+    catalog().providers.filter((id) => {
+      const tab = modelProviderTab(id);
+      return tab === id || !providerOptions().has(tab);
+    }),
+  );
+  const activeTab = () => tabs().find((id) => searchView?.providerOpen(id));
+  const settingsProvider = () => {
+    const selected = state().activeProvider;
+    return selected && searchView?.providerOpen(selected) ? selected : activeTab();
+  };
   const prefetchAccounts = () => {
     const provider = state().activeProvider;
     return search?.open() &&
@@ -327,12 +338,17 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       event.preventDefault();
       return;
     }
-    void panel.params.onModelSelect(
-      entry.commitValue,
-      panel.params.sessionKey,
-      entry.runtimeOverride ??
-        (entry.isDefault || entry.agentRuntime !== undefined ? null : undefined),
-    );
+    if (
+      entry.resetsHiddenModel ||
+      !isModelPickerOptionSelected(entry, selectedModelValue(), selectedAgentRuntime())
+    ) {
+      void panel.params.onModelSelect(
+        entry.commitValue,
+        panel.params.sessionKey,
+        entry.runtimeOverride ??
+          (entry.isDefault || entry.agentRuntime !== undefined ? null : undefined),
+      );
+    }
     searchView?.closeAfterSelection(event);
   };
   const selectTarget = (groupId: string, value: string, event: MouseEvent) => {
@@ -572,21 +588,17 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
             <>
               <div
                 class="chat-controls__model-browser"
-                data-single-provider={catalog().providers.length === 1 ? "" : undefined}
+                data-single-provider={tabs().length === 1 ? "" : undefined}
               >
-                <Show when={catalog().providers.length !== 1 && !searchView?.filtering()}>
+                <Show when={tabs().length !== 1 && !searchView?.filtering()}>
                   <ChatModelProviderRail
                     favorites={state().orderedProviderGroups.some(
                       ([provider]) => provider === FAVORITES_GROUP,
                     )}
-                    providers={state()
-                      .orderedProviderGroups.filter(([provider]) => provider !== FAVORITES_GROUP)
-                      .map(([provider]) => provider)}
+                    providers={tabs().filter((id) => providerOptions().has(id))}
                     presentation={providerPresentation}
                     targets={state().targetGroups}
-                    active={catalog().providers.find((provider) =>
-                      searchView?.providerOpen(provider),
-                    )}
+                    active={activeTab()}
                     disabled={disabled()}
                     onSelect={(provider) => {
                       saveModelPickerFavoritesTab(provider === FAVORITES_GROUP);
@@ -662,9 +674,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                     <ChatModelSettings
                       params={panel.params}
                       providers={providerOptions()}
-                      provider={catalog().providers.find((provider) =>
-                        searchView?.providerOpen(provider),
-                      )}
+                      provider={settingsProvider()}
                       runtime={providerRuntime}
                       onRuntimeSelect={(provider, runtime, entry) => {
                         if (entry?.disabled) {

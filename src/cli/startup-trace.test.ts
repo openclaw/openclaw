@@ -138,9 +138,9 @@ it.each(["0", "1"])(
     await measureGatewayBootstrapStep(
       "cli.bootstrap.admission.database-readiness",
       () => {},
-      () => ({ stateSealCount: 1 }),
+      () => ({ schemaProcessCount: 1 }),
     );
-    expect(messages().at(-1)).toContain("stateSealCount=1");
+    expect(messages().at(-1)).toContain("schemaProcessCount=1");
     expect(messages().at(-1)).toMatch(/ rssMb=256\.0 heapUsedMb=\d+\.\d workers=0 /);
   },
 );

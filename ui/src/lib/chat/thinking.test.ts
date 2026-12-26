@@ -42,6 +42,17 @@ const roster = (
   sessions: [{ key: "agent:main:main", kind: "direct", updatedAt: 1, ...session }],
 });
 
+it("fills missing effort choices from the matching catalog without replacing the session default", () => {
+  const entry = model({
+    ...highProfile,
+    thinkingLevels: [{ id: "low", label: "Low" }, ...highProfile.thinkingLevels],
+  });
+  const session = { ...sessionFor(entry), thinkingDefault: "low" };
+  const state = select({ session, catalog: [entry] });
+  expect(state.selection).toMatchObject({ kind: "anchored", source: "default", value: "low" });
+  expect(state.options.map(({ value }) => value)).toEqual(["low", "high"]);
+});
+
 it("keeps an explicitly empty session profile and its saved override", () => {
   const state = select({
     sessionKey: "main",
@@ -162,8 +173,7 @@ it("keeps a saved Off on a non-reasoning model that also offers Ultra", () => {
   });
   const session = { modelProvider: entry.provider, model: entry.id, thinkingLevel: "off" };
   expect(select({ catalog: [entry], session })).toMatchObject({
-    options: [{ value: "off" }],
-    modes: [{ value: "ultra" }],
+    options: [{ value: "off" }, { value: "ultra" }],
     selection: { source: "override", value: "off" },
   });
 });
@@ -207,14 +217,15 @@ it.each([true, false])(
       catalog: [entry],
       sessionsResult: roster(session, { ...sessionFor(defaults), ...profile }),
     });
-    expect(state.options.map((option) => option.value)).toEqual(conflict ? [] : ["max"]);
-    expect(state.modes.map((mode) => mode.value)).toEqual(conflict ? [] : ["ultra"]);
+    expect(state.options.map((option) => option.value)).toEqual(conflict ? [] : ["max", "ultra"]);
     expect(state.inherited.value).toBe(conflict ? "" : "ultra");
   },
 );
 
-it("offers only confirmed effort levels and keeps Ultra apart from them", () => {
+it("offers only confirmed effort levels and puts Ultra last once, regardless of catalog order", () => {
   const confirmed = [
+    { id: "ultra", label: "ultra" },
+    { id: "low", label: "low", fallback: true },
     { id: "medium", label: "medium" },
     { id: "high", label: "high" },
     { id: "ultra", label: "ultra" },
@@ -227,15 +238,22 @@ it("offers only confirmed effort levels and keeps Ultra apart from them", () => 
     select({ session: { thinkingLevel: "high", thinkingDefault: "medium", thinkingLevels } });
 
   const first = route(confirmed);
-  expect(first.options.map(({ value }) => value)).toEqual(["medium", "high"]);
-  expect(first.modes).toEqual([{ value: "ultra", label: "Ultra" }]);
-  expect(first.defaultOnly).toBe(false);
+  expect(first.options.map(({ value }) => value)).toEqual(["medium", "high", "ultra"]);
+  expect(
+    select({ session: { thinkingDefault: "ultra", thinkingLevels: confirmed } }).selection,
+  ).toMatchObject({ kind: "anchored", index: 2, source: "default", value: "ultra" });
+  expect(route(confirmed.slice(1, 4)).options.map(({ value }) => value)).toEqual([
+    "medium",
+    "high",
+  ]);
   expect(first.selection).toMatchObject({ kind: "anchored", value: "high", index: 1 });
 
   const unknown = route(fallback);
-  expect(unknown.options).toEqual([]);
-  expect(unknown.modes).toEqual([{ value: "ultra", label: "Ultra" }]);
-  expect(unknown.defaultOnly).toBe(true);
+  expect(unknown.options).toEqual([
+    { value: "", label: "Default" },
+    { value: "ultra", label: "Ultra" },
+  ]);
+  expect(route(fallback.slice(0, -1)).options).toEqual([{ value: "", label: "Default" }]);
   expect(unknown.inherited).toMatchObject({ named: false, displayLabel: "Default" });
   expect(unknown.selection).toMatchObject({
     kind: "unanchored",
@@ -246,5 +264,5 @@ it("offers only confirmed effort levels and keeps Ultra apart from them", () => 
   expect(route(confirmed).selection).toMatchObject({ kind: "anchored", value: "high", index: 1 });
   expect(
     select({ session: { thinkingDefault: "medium", thinkingLevels: fallback } }).selection,
-  ).toMatchObject({ source: "default", displayLabel: "Default" });
+  ).toMatchObject({ kind: "anchored", index: 0, source: "default", displayLabel: "Default" });
 });

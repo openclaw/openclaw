@@ -151,6 +151,21 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
       expect([path.resolve(entry ?? ""), liveNodePath]).toEqual([recorded, nodePath]);
     }));
 
+  it("does not load a standalone executable that PATH lists as openclaw", async () =>
+    withTestDir({ prefix: "launcher-repair-standalone-" }, async (base) => {
+      const { home, packageRoot, launcher } = await pnpmHome(base);
+      await fs.truncate(launcher, 64 * 1024 * 1024);
+      const readFile = vi.spyOn(fs, "readFile");
+      const env = { PATH: path.join(home, "bin") };
+
+      expect(await repairPublishedPnpmLaunchers({ root: packageRoot, env })).toEqual({
+        repaired: [],
+        failed: [],
+      });
+      expect(await hasPublishedPnpmLauncherRepairWork({ root: packageRoot, env })).toBe(false);
+      expect(readFile.mock.calls.map(([file]) => file)).not.toContain(launcher);
+    }));
+
   it("leaves another account's launcher unchanged and reports why", async () =>
     withTestDir({ prefix: "launcher-repair-owner-" }, async (base) => {
       const { home, packageRoot, launcher } = await pnpmHome(base);

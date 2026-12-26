@@ -12,6 +12,7 @@ import {
   shouldHandleMSTeamsNativeApprovalRequest,
   shouldSuppressLocalMSTeamsExecApprovalPrompt,
 } from "./approval-native.js";
+import { msteamsPlugin } from "./channel.js";
 
 const APPROVER_ID = "40a1a0ed-4ff2-4164-a219-55518990c197";
 const OTHER_USER_ID = "b2d381f1-36dd-4120-b6fb-8dd37388ff11";
@@ -103,6 +104,20 @@ it.each([
   ["approvers lack Entra IDs", createConfig({ allowFrom: ["someone@example.com", "*"] })],
 ] as const)("does not enable native approvals when %s", (_name, cfg) => {
   expect(isMSTeamsNativeApprovalClientEnabled({ cfg })).toBe(false);
+});
+
+it("ignores a disabled bot with an unresolved password during approval checks", () => {
+  const cfg = createConfig({
+    accounts: {
+      legacy: {
+        enabled: false,
+        appId: "legacy-id",
+        appPassword: { source: "env", provider: "default", id: "LEGACY_PASSWORD" },
+      },
+    },
+  });
+  expect(isMSTeamsNativeApprovalClientEnabled({ cfg, accountId: "legacy" })).toBe(false);
+  expect(isMSTeamsNativeApprovalClientEnabled({ cfg, accountId: "default" })).toBe(true);
 });
 
 it("accepts a valid default destination as the configured approver", async () => {
@@ -208,4 +223,26 @@ it("maps Teams user ids to user direct targets", () => {
   expect(
     resolveMSTeamsDirectTarget({ senderId: "conversation:19:abc@thread.tacv2" }),
   ).toBeUndefined();
+});
+
+it("sends a channel turn's approval to its conversation when the turn reports the Graph path", async () => {
+  const toolContext = msteamsPlugin.threading?.buildToolContext?.({
+    cfg: createConfig(),
+    context: {
+      ChatType: "channel",
+      To: `conversation:${CONVERSATION_ID}`,
+      NativeChannelId: `team-1/${CONVERSATION_ID}`,
+    },
+  });
+  const turnSourceTo = toolContext?.currentMessagingTarget;
+  expect(turnSourceTo).toBe(`team-1/${CONVERSATION_ID}`);
+  const req = createExecRequest();
+  expect(
+    await msTeamsApprovalCapability.nativeAsync?.resolveOriginTarget?.({
+      cfg: createConfig(),
+      accountId: "default",
+      approvalKind: "exec",
+      request: { ...req, request: { ...req.request, turnSourceTo } },
+    }),
+  ).toEqual({ accountId: "default", to: `conversation:${CONVERSATION_ID}`, threadId: null });
 });

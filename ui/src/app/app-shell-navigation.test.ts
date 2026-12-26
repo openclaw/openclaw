@@ -21,7 +21,7 @@ it.each(["palette", "/settings/general", "/config"])(
     const router = createRouter<RouteId, ApplicationContext, unknown, RouteRedirect>({
       routes: [
         ...configPages.filter((page) => page.id === "config"),
-        ...(["chat", "appearance", "model-providers"] as const).map((id) =>
+        ...(["chat", "profile", "appearance", "model-providers"] as const).map((id) =>
           definePage<RouteId, ApplicationContext, unknown, RouteRedirect>({
             ...routePageSpec(id),
             component: async () => ({ renderSolid: () => null }),
@@ -76,7 +76,9 @@ it.each(["palette", "/settings/general", "/config"])(
     } else {
       await router.navigateLocation({ pathname: entry, search: "", hash: "" }, context);
     }
-    expect(router.getState().matches[0]?.routeId).toBe("appearance");
+    expect(router.getState().matches[0]?.routeId).toBe(
+      entry === "palette" ? "profile" : "appearance",
+    );
     shell.navigate("model-providers");
     await navigation;
     shell.exitSettings();

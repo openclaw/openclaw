@@ -322,9 +322,14 @@ describe("worker placement authority existing coverage", () => {
     it("claims and releases an existing worker placement with a NULL execution mode", async () => {
       const store = writer;
       const identity = sessionIdentity("legacy");
-      const active = await advancePlacementFixtureToActive(store, database, identity, {
-        environmentId: "legacy-environment",
-      });
+      const active = await advancePlacementFixtureToActive(
+        store,
+        database,
+        { ...identity, executionMode: "worker-turn" },
+        {
+          environmentId: "legacy-environment",
+        },
+      );
       database.db
         .prepare("UPDATE worker_session_placements SET execution_mode = NULL WHERE session_id = ?")
         .run(identity.sessionId);

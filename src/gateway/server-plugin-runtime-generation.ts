@@ -1,3 +1,4 @@
+import type { PluginHostCleanupFailure } from "../plugins/host-hook-cleanup.types.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { PluginServicesHandle } from "../plugins/services.js";
@@ -8,7 +9,35 @@ export function createGatewayPluginRuntimeGeneration(params: {
   setServices: (services: PluginServicesHandle | null) => void;
 }) {
   let reloadStatus: GatewayPluginReloadStatus | undefined;
+  const blocked = new Set<{
+    pluginId: string;
+    retirement: NonNullable<PluginHostCleanupFailure["retirement"]>;
+  }>();
   return {
+    recordBuildFailures(failures: readonly PluginHostCleanupFailure[]): unknown[] {
+      const errors: unknown[] = [];
+      for (const { pluginId, retirement, error } of failures) {
+        if (retirement) {
+          blocked.add({ pluginId, retirement });
+          errors.push(error);
+        }
+      }
+      return errors;
+    },
+    assertBuildsRetired(pluginIds: ReadonlySet<string>) {
+      for (const entry of blocked) {
+        const { pluginId, retirement } = entry;
+        if (retirement.state === "retired") {
+          blocked.delete(entry);
+        } else if (pluginIds.has(pluginId)) {
+          const action =
+            retirement.state === "pending" ? "Wait for cleanup to finish" : "Restart the Gateway";
+          throw new Error(
+            `Plugin ${pluginId} ${retirement.version} did not finish retiring. ${action} before reloading this plugin.`,
+          );
+        }
+      }
+    },
     getReloadStatus: () => reloadStatus,
     currentServices: params.getServices,
     setServices: params.setServices,

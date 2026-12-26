@@ -14,6 +14,7 @@ import * as builtInProfiles from "../agents/model-profiles/built-in.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import * as modelsConfig from "../agents/models-config-state.js";
 import * as preparedCatalog from "../agents/prepared-model-catalog.js";
+import { bindPreparedModelRuntimeAuth } from "../agents/prepared-model-runtime-auth.js";
 import {
   seedSubagentRunForReadTest,
   resetSubagentRegistryForTests,
@@ -26,12 +27,15 @@ import {
 import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
+  appendTranscriptEvent,
   appendTranscriptMessageSync,
   loadSessionEntryReadOnly,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "../config/sessions/session-entry-projection.js";
+import { projectSessionUsageSnapshot } from "../config/sessions/session-entry-usage.js";
 import {
   SessionTranscriptProjectionUnavailableError,
   SessionTranscriptStorageUnavailableError,
@@ -53,6 +57,7 @@ import {
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import * as pluginRuntime from "../plugins/runtime.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
@@ -169,6 +174,27 @@ describe("prepared status", () => {
     vi.restoreAllMocks();
     clearRuntimeConfigSnapshot();
     await state.cleanup();
+  });
+
+  it("renders session status without a configured model", async () => {
+    const cfg = {};
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: { entries: [], routeVariants: [] },
+    });
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(owner);
+
+    await expectText(
+      render({
+        cfg,
+        provider: "",
+        model: "",
+        modelAuthOverride: undefined,
+        activeModelAuthOverride: undefined,
+      }),
+      ["Session: agent:main:main"],
+      ["🔑 Auth:"],
+    );
   });
 
   it.each([undefined, "auto"])(
@@ -296,6 +322,8 @@ describe("prepared status", () => {
     ["google", "gemini-3.5-flash", "openclaw", "medium", 1],
     ["google", "gemini-3.5-flash", "google-gemini-cli", "low", 0],
     ["meta", "muse-spark-1.3", "muse", "high", 1],
+    ["meta", "muse-spark-1.2", "openclaw", "high", 1],
+    ["meta", "muse-spark-1.2-preview", "openclaw", "low", 1],
   ] as const)(
     "prepares automatic reasoning only for applicable %s/%s profiles on %s",
     async (provider, model, runtime, expected, preparations) => {
@@ -382,7 +410,7 @@ describe("prepared status", () => {
   });
 
   it.each([
-    { marked: true, expected: "medium (requested high; clamped)" },
+    { marked: true, expected: "medium (profile prefers high)" },
     { marked: true, excluded: true, expected: "off" },
     { marked: false, expected: "medium" },
     { marked: true, explicit: true, expected: "low" },
@@ -415,6 +443,9 @@ describe("prepared status", () => {
       ...(fixture.session ? { sessionEntry: entry({ thinkingLevel: "low" }) } : {}),
     });
     expect(result.text).toContain(`think ${fixture.expected}`);
+    expect(result.text.includes("profile prefers")).toBe(
+      fixture.expected.includes("profile prefers"),
+    );
     if (!fixture.marked || fixture.excluded) {
       expect(result.text).not.toContain("requested high");
     }
@@ -697,7 +728,7 @@ describe("prepared status", () => {
       name: "uses the selected row to clamp the requested default",
       owner: "captured",
       disablesHigh: true,
-      expected: "medium (requested high; clamped)",
+      expected: "medium (profile prefers high)",
     },
     {
       name: "uses the active owner for the selected alias and backing model",
@@ -1160,6 +1191,44 @@ describe("prepared status", () => {
     );
   });
 
+  it.each([false, true])("keeps mixed cache coverage after reopen (clear=%s)", async (clear) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "mixed",
+      sessionKey: "agent:main:mixed",
+      storePath: state.statePath("status.sqlite"),
+    };
+    const usage = {
+      input: 50,
+      output: 4,
+      cacheRead: 90,
+      cacheWrite: 60,
+      cacheTelemetry: { state: "unavailable" as const },
+      cacheUnmeasuredInput: 100,
+    };
+    const committed = {
+      ...entry({ sessionId: target.sessionId }),
+      ...modelEntry(selected),
+      ...tokenUsage,
+      ...projectSessionUsageSnapshot(usage, undefined),
+    };
+    await replaceSessionEntry(target, committed);
+    await appendTranscriptMessage(target, { message: { role: "assistant", content: "ok", usage } });
+    await waitForSessionTranscriptProjection(target);
+    if (clear) {
+      await replaceSessionEntry(target, { ...committed, ...SESSION_RUN_USAGE_CLEAR_PATCH });
+    }
+    await closeOpenClawAgentDatabasesAsync(state.root);
+    const sessionEntry = loadSessionEntryReadOnly(target);
+    expect(sessionEntry).toBeDefined();
+    const read = vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync");
+    const { text } = await prepared({ ...target, sessionEntry, includeTranscriptUsage: true });
+    expect(read).toHaveBeenCalledTimes(clear ? 1 : 0);
+    expect(text).toContain("Tokens: 50 in / 4 out");
+    expect(text).toContain("Cache: 90% hit");
+  });
+
   it("uses the latest transcript until complete committed usage is available", async () => {
     const target = {
       agentId: "main",
@@ -1221,6 +1290,49 @@ describe("prepared status", () => {
     readUsage.mockClear();
     expect((await renderUsage(committed)).text).toContain("Tokens: 60 in / 6 out");
     expect(readUsage).not.toHaveBeenCalled();
+  });
+
+  it("does not restore a compacted cache sample from visible transcript history", async () => {
+    const target = {
+      agentId: "main",
+      sessionId: "status-usage-after-compaction",
+      sessionKey: "agent:main:status-usage-after-compaction",
+      storePath: state.statePath("status.sqlite"),
+    };
+    const sessionEntry = entry({ sessionId: target.sessionId, ...modelEntry(selected) });
+    await replaceSessionEntry(target, sessionEntry);
+    const read = async () => {
+      await waitForSessionTranscriptProjection(target);
+      return (
+        await prepared({
+          sessionEntry,
+          sessionKey: target.sessionKey,
+          storePath: target.storePath,
+          includeTranscriptUsage: true,
+        })
+      ).text;
+    };
+    const append = async (usage: { input: number; output: number; cacheRead?: number }) =>
+      await appendTranscriptMessage(target, {
+        message: { role: "assistant", content: "reply", usage },
+      });
+    setRuntimeConfigSnapshot({});
+    const old = await append({ input: 10, output: 2, cacheRead: 90 });
+    expect(await read()).toContain("90% hit");
+    expect(
+      await appendTranscriptEvent(target, {
+        type: "compaction",
+        id: "compact-usage",
+        parentId: old.messageId,
+        firstKeptEntryId: old.messageId,
+        timestamp: "2026-10-11T00:00:00.000Z",
+        summary: "Earlier context",
+        tokensBefore: 102,
+      }),
+    ).toBe(true);
+    expect(await read()).not.toContain("% hit");
+    await append({ input: 40, output: 6, cacheRead: 10 });
+    expect(await read()).toContain("20% hit");
   });
 
   it.each([
@@ -1329,7 +1441,7 @@ describe("prepared status", () => {
         thinkingCatalog: [...catalog, modelLimits(provider, model, 128_000)],
       },
     });
-    await expectText(parts.text, [`Model: ${label}`, `Fallback: ${fallback}`], ["45k/1.0m"]);
+    await expectText(parts.text, [`Model: ${label}`, `Last reply: ${fallback}`], ["45k/1.0m"]);
     expect(parts.text).toContain("Context: 45k/128k");
   });
 
@@ -1345,7 +1457,7 @@ describe("prepared status", () => {
     ["unmatched active notice", { entry: notice({ activeModel: "fallback/other-model" }) }],
     ["stale selected notice", { entry: notice({ selectedModel: "deepseek/older-model" }) }],
   ])("does not project terminal fallback for %s", async (_name, patch) => {
-    await expectText(terminal(patch), ["Context: 45k/1.0m"], [`Fallback: ${fallback}`]);
+    await expectText(terminal(patch), ["Context: 45k/1.0m"], [`Last reply: ${fallback}`]);
   });
 
   it.each([false, true])("caps the terminal window (choice=%s)", async (choice) => {
@@ -1360,7 +1472,7 @@ describe("prepared status", () => {
         entry: { providerOverride: selected.provider, modelOverride: selected.model },
         status: { ...active, thinkingCatalog: [catalog[0]!, activeLimits] },
       }),
-      [`Fallback: ${fallback}`, `Context: 45k/${choice ? "50k" : "96k"}`],
+      [`Last reply: ${fallback}`, `Context: 45k/${choice ? "50k" : "96k"}`],
     );
   });
 
@@ -1381,7 +1493,7 @@ describe("prepared status", () => {
           },
           status: { includeTranscriptUsage: true },
         }),
-        [`Fallback: ${activeModel}`],
+        [`Last reply: ${activeModel}`],
       );
     },
   );
@@ -1394,7 +1506,7 @@ describe("prepared status", () => {
       sessionId: "terminal-fallback",
     });
     const parts = await terminal({ entry: { totalTokens: undefined, contextBudgetStatus } });
-    await expectText(parts.text, [`Fallback: ${fallback}`, "128k"]);
+    await expectText(parts.text, [`Last reply: ${fallback}`, "128k"]);
     expect(parts.text.includes("64k")).toBe(matching);
   });
 
@@ -1416,7 +1528,7 @@ describe("prepared status", () => {
       }),
     });
     if (unavailable) {
-      expect((await result).text).not.toContain("Fallback:");
+      expect((await result).text).not.toContain("Last reply:");
     } else {
       await expect(result).rejects.toBe(error);
     }

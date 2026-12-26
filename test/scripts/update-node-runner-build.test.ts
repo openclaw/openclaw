@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { build } from "tsdown";
+import type { InlineConfig } from "tsdown";
 import { expect, it } from "vitest";
 import { TSDOWN_UNIFIED_CONFIG_GROUP } from "../../scripts/lib/tsdown-config-groups.mts";
 import { writeUpdateCompatibilityChunks } from "../../scripts/lib/update-compat-chunks.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import buildConfigs from "../../tsdown.config.ts";
 import { createScriptTestHarness } from "./test-helpers.js";
+import { withFixtureBuild } from "./tsdown-build.test-support.js";
 import { previousReleaseInventory } from "./update-compat-chunks.test-support.js";
 
 const { createTempDir } = createScriptTestHarness();
@@ -27,15 +28,13 @@ it("loads published updater Node-runner bridges without the replaced dependency 
   const root = fs.realpathSync(createTempDir("openclaw-update-node-runner-build-"));
   const distDir = path.join(root, "dist");
   fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
-  const { bundles } = await build({
+  const buildOptions: InlineConfig = {
     ...selected,
-    config: false,
     entry: { [entryName]: source },
     outDir: distDir,
     dts: false,
-    logLevel: "silent",
-  });
-  try {
+  };
+  await withFixtureBuild(buildOptions, async () => {
     const releases = previousReleaseInventory.releases.flatMap((release) => {
       const chunks = release.chunks.filter(
         (chunk) => chunk.exports.length === 1 && chunk.exports[0]?.exported === "resolveNodeRunner",
@@ -76,9 +75,5 @@ console.log("published bootstrap passed");
       { cwd: root, encoding: "utf8", timeout: 30_000 },
     );
     expect(output.trim()).toBe("published bootstrap passed");
-  } finally {
-    for (const bundle of bundles) {
-      await bundle[Symbol.asyncDispose]();
-    }
-  }
+  });
 });

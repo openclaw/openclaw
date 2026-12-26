@@ -11,6 +11,7 @@ import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayEventFrame } from "../api/gateway.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { pendingReconnectDispatch } from "./connection-bootstrap.ts";
 import {
   invalidateQuestionList,
   registerQuestionClientOwner,
@@ -421,7 +422,19 @@ export function refreshPendingQuestionsWithRetry(
       void run();
     }, delayMs);
   };
-  void run();
+  const dispatch =
+    state.prompts.size === 0 &&
+    state.unmatchedResolutions.size === 0 &&
+    pendingReconnectDispatch(client);
+  if (dispatch) {
+    void dispatch.ready.then((resume) => {
+      if (resume) {
+        void run();
+      }
+    });
+  } else {
+    void run();
+  }
 }
 
 export function setQuestionPromptClient(

@@ -35,11 +35,31 @@ enum MacOpenClawIDJoinCompletion {
         return serves(url)
     }
 
+    /// The primary connection's claw signed its own retirement, so retrying cannot reach it.
+    static func primaryIsRetiredClaw(
+        state: AppState = AppStateStore.shared,
+        store: MacOpenClawIDDeviceStore = .shared) -> Bool
+    {
+        store.retirement() != nil && state.remoteTransport == .direct &&
+            self.primaryIsJoinedClaw(mode: state.connectionMode, remoteUrl: state.remoteUrl)
+    }
+
     /// The claw replaces this Mac's primary connection (Tailscale, token or SSH): its saved Gateway
     /// token and password are cleared in the same write, so they cannot bypass a revocation in
     /// OpenClaw ID. Tailscale itself is not touched.
     static func selectPrimary(_ claw: String, state: AppState = AppStateStore.shared) throws {
         guard let url = URL(string: "wss://\(claw)") else { throw URLError(.badURL) }
         try state.setPrimaryGateway(.direct(url: url, token: nil, password: nil, tlsFingerprint: nil))
+    }
+
+    /// Clears the primary connection if it is this claw. Another Gateway the person selected keeps
+    /// its address and credentials.
+    static func deselectPrimary(_ claw: String, state: AppState = AppStateStore.shared) throws {
+        guard state.remoteTransport == .direct,
+              self.primaryIsJoinedClaw(mode: state.connectionMode, remoteUrl: state.remoteUrl, serves: {
+                  $0.host?.lowercased() == claw.lowercased()
+              })
+        else { return }
+        try state.setPrimaryGateway(.clear)
     }
 }
