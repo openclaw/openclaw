@@ -1466,6 +1466,18 @@ it.each(["revoked", "replaced"])(
   },
 );
 
+it("binds the Scribe cursor to every projected message in one stored reply", async () => {
+  const first = { ...largeRow, role: "assistant", content: "c".repeat(12000) };
+  const final = { ...first, content: "f".repeat(24000) };
+  const { tool } = scribeFixture({ messages: [first, final] }, { modelContextWindowTokens: 98000 });
+  const partCursor = historyPart(await readHistory(tool, recovery))?.nextCursor;
+  expect(partCursor).toBeDefined();
+  final.content += "!";
+  expect(await readHistory(tool, { ...recovery, partCursor })).toMatchObject({ status: "error" });
+  final["__openclaw"] = { id: "other" };
+  expect(historyPart(await readHistory(tool, recovery))).toBeUndefined();
+});
+
 it("rejects stale parts", async () => {
   const page = { messages: [largeRow] };
   const { tool } = scribeFixture(page);
@@ -1556,6 +1568,40 @@ it("keeps value delivery whole while an ordinary Scribe read signals incomplete 
     (await runWithToolResultDelivery("value", () => readHistory(tool, recovery))).messages,
   ).toEqual([row]);
   expect((await readHistory(tool, { ...recovery, limit: 2 })).contentTruncated).toBe(true);
+});
+
+it("measures the intermediate Scribe envelope without page navigation", async () => {
+  const { olderCursor, newerCursor } = resolveChatHistoryPageCursors(
+    {
+      sessionId: "session",
+      source: "source",
+      oldestMessageId: "large",
+      newestMessageId: "large",
+      hasOlder: true,
+      hasNewer: true,
+    },
+    [],
+    [],
+  );
+  const page = {
+    messages: [{ ...largeRow, extra: "p".repeat(15400) }],
+    offset: 0,
+    hasMore: true,
+    nextOffset: 1,
+    olderCursor,
+    newerCursor,
+  };
+  const { tool } = scribeFixture(page, { modelContextWindowTokens: 98000 });
+  const first = await readHistory(tool, recovery);
+  const cursor = historyPart(first)?.nextCursor;
+  expect(cursor).toBeDefined();
+  expect(first.bytes).toBe(Buffer.byteLength(JSON.stringify(first)));
+  expect(JSON.stringify(first).length).toBeLessThanOrEqual(16000);
+  for (const field of ["hasMore", "nextOffset", "olderCursor", "newerCursor"]) {
+    expect(first).not.toHaveProperty(field);
+  }
+  const next = await readHistory(tool, { ...recovery, partCursor: cursor });
+  expect(historyPart(next)?.offset).toBe(Number(cursor?.split(".")[1]));
 });
 
 it("keeps Scribe incomplete when the reader cannot fit metadata", async () => {

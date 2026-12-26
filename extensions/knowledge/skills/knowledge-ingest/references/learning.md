@@ -96,8 +96,9 @@ owner's time zone).
    with its returned offset, not a retry of the original larger page.
    For `contentTruncated: true`, retry the same offset once with
    `conversationOnly: true`, `limit: 1`, `maxChars: 64000` (unless already tried).
-   Discard the incomplete attempt. If the replacement message has
-   `__openclaw.part`, read every part before following the page continuation.
+   Discard the incomplete attempt. If `messages[0].__openclaw.part` is present,
+   read every part before following the page continuation. One stored reply
+   can span several messages. Match them by position across parts.
    Start at part offset zero. While `part.nextCursor` is present, repeat the
    same request with that value as `partCursor`, keeping the page offset fixed.
    Intermediate parts intentionally set `contentTruncated`. Join corresponding

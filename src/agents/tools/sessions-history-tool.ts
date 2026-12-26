@@ -303,16 +303,19 @@ function sanitizeHistoryMessage(
 }
 
 function readConversationPart(
-  payload: { messages: unknown[] },
+  payload: { messages: unknown[]; bytes: number } & Pick<
+    HistoryPage,
+    "nextOffset" | "hasMore" | "olderCursor" | "newerCursor"
+  >,
   identity: unknown[],
   fits: HistoryPageBudget["fits"],
   cursor?: string,
 ) {
-  const row = asOptionalRecord(payload.messages[0]);
-  if (!row || (row.role !== "user" && row.role !== "assistant") || !readChatHistoryMessageId(row)) {
+  const id = readChatHistoryMessageId(payload.messages[0]);
+  if (!id) {
     return undefined;
   }
-  const copy = { ...row };
+  const messages: Record<string, unknown>[] = [];
   const fields: { field: Record<string, unknown>; key: string; text: string }[] = [];
   function collect(field: Record<string, unknown>, key: string) {
     const text = field[key];
@@ -320,36 +323,60 @@ function readConversationPart(
       fields.push({ field, key, text });
     }
   }
-  if (Array.isArray(row.content)) {
-    copy.content = row.content.map((block) => {
-      const record = asOptionalRecord(block);
-      if (!record || !isAssistantTextContentBlockType(record.type)) {
-        return block;
-      }
-      const field = { ...record };
-      collect(field, "text");
-      return field;
-    });
-  } else {
-    collect(copy, "content");
+  for (const message of payload.messages) {
+    const row = asOptionalRecord(message);
+    if (
+      !row ||
+      (row.role !== "user" && row.role !== "assistant") ||
+      readChatHistoryMessageId(row) !== id
+    ) {
+      return undefined;
+    }
+    const copy = { ...row };
+    messages.push(copy);
+    if (Array.isArray(row.content)) {
+      copy.content = row.content.map((block) => {
+        const record = asOptionalRecord(block);
+        if (!record || !isAssistantTextContentBlockType(record.type)) {
+          return block;
+        }
+        const field = { ...record };
+        collect(field, "text");
+        return field;
+      });
+    } else {
+      collect(copy, "content");
+    }
+    collect(copy, "text");
+    const fallback = asOptionalRecord(row.openclawStreamFallback);
+    if (fallback?.source === "segment" && payload.messages.length > 1) {
+      const metadata = { ...fallback };
+      delete metadata.replacementText;
+      copy.openclawStreamFallback = metadata;
+    }
   }
-  collect(copy, "text");
+  const first = messages[0]!;
+  const meta = asOptionalRecord(first["__openclaw"]);
+  const intermediate = { ...payload, messages, truncated: true, contentTruncated: true };
+  delete intermediate.nextOffset;
+  delete intermediate.hasMore;
+  delete intermediate.olderCursor;
+  delete intermediate.newerCursor;
   const sha256 = createHash("sha256")
-    .update(JSON.stringify([...identity, row]))
+    .update(JSON.stringify([...identity, ...payload.messages]))
     .digest("hex");
   const combined = fields.map((field) => field.text).join("");
   for (const { field, key } of fields) {
     field[key] = "";
   }
   const maxOffset = combined.length;
-  copy["__openclaw"] = {
-    ...asOptionalRecord(row["__openclaw"]),
+  first["__openclaw"] = {
+    ...meta,
     part: { offset: maxOffset, sha256, nextCursor: `${sha256}.${maxOffset}` },
   };
   const overhead = jsonUtf8Bytes({
-    ...payload,
+    ...intermediate,
     bytes: SESSIONS_HISTORY_MAX_BYTES,
-    messages: [copy],
   });
   const maxJsonBytesPerUtf16Unit = 6;
   const partLength = Math.min(
@@ -384,9 +411,10 @@ function readConversationPart(
     }
     const nextCursor = end < combined.length ? `${sha256}.${end}` : undefined;
     const part = { offset, sha256, ...(nextCursor ? { nextCursor } : {}) };
-    copy["__openclaw"] = { ...asOptionalRecord(row["__openclaw"]), part };
-    if (fits({ ...payload, messages: [copy] })) {
-      return { message: copy, nextCursor };
+    first["__openclaw"] = { ...meta, part };
+    const result = nextCursor ? intermediate : { ...payload, messages };
+    if (measureHistoryPayload(result) <= SESSIONS_HISTORY_MAX_BYTES && fits(result)) {
+      return result;
     }
   }
   return undefined;
@@ -1010,31 +1038,16 @@ export function createSessionsHistoryTool(opts?: {
               pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES &&
               (partCursor !== undefined || oversizedSingle) &&
               !contentTruncated &&
-              !windowReset &&
-              raw.length === 1 &&
-              payload.messages.length === 1
+              !windowReset
             ) {
-              const fragment = readConversationPart(
+              const result = readConversationPart(
                 payload,
                 [targetAgentId, resolvedKey, access.expectedSessionId, offset],
                 pageBudget.fits,
                 partCursor,
               );
-              if (fragment) {
-                const result = { ...payload, messages: [fragment.message] };
-                if (fragment.nextCursor) {
-                  result.contentTruncated = result.truncated = true;
-                  delete result.nextOffset;
-                  delete result.hasMore;
-                  delete result.olderCursor;
-                  delete result.newerCursor;
-                }
-                if (
-                  measureHistoryPayload(result) <= SESSIONS_HISTORY_MAX_BYTES &&
-                  pageBudget.fits(result)
-                ) {
-                  return jsonResult(read ? Object.assign(read, result) : result);
-                }
+              if (result) {
+                return jsonResult(read ? Object.assign(read, result) : result);
               }
             }
             if (partCursor && offset !== undefined) {
