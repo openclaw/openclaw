@@ -355,6 +355,7 @@ describe("runNodeDaemonInstall", () => {
     ["keeps a wrapper under an explicit runtime", "wrapper", { runtime: "node" as const }],
     ["does not save a standalone build", "standalone", {}],
     ["refuses a missing launcher", "missing", {}],
+    ["installs a chosen runtime over a missing launcher", "missing", { runtime: "node" as const }],
     ["refuses an unidentified launcher", "bad-manifest", {}],
     ["clears an unidentified launcher", "cleared", {}],
     ["clears a wrapper named like a runtime", "cleared-node", {}],
@@ -388,7 +389,7 @@ describe("runNodeDaemonInstall", () => {
       environment: {},
     });
     await runNodeDaemonInstall({ force: true, ...opts });
-    if (kind === "missing" || kind === "bad-manifest") {
+    if ((kind === "missing" && !("runtime" in opts)) || kind === "bad-manifest") {
       expect(mocks.runtime.error).toHaveBeenCalledWith(
         expect.stringContaining(
           `starts through ${launcher}, which ${kind === "missing" ? "is no longer an executable file" : "could not be identified"}`,

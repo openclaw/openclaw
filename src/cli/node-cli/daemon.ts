@@ -130,6 +130,7 @@ function classifyNodeRunLauncher(
 
 async function resolveUnsavedNodeWrapper(
   existing: ReturnType<typeof classifyNodeRunLauncher>,
+  runtimeChosen: boolean,
 ): Promise<{ path?: string; refusal?: string }> {
   if (!existing || existing.kind === "standalone") {
     return {};
@@ -144,6 +145,9 @@ async function resolveUnsavedNodeWrapper(
   try {
     return { path: await resolveOpenClawWrapperPath(launcher) };
   } catch {
+    if (runtimeChosen) {
+      return {};
+    }
     return {
       refusal: `Node service starts through ${launcher}, which is no longer an executable file. ${choose}`,
     };
@@ -200,7 +204,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     process.env.OPENCLAW_WRAPPER === undefined &&
     existingManagedCommand?.environment?.OPENCLAW_WRAPPER === undefined &&
     opts.restoreServiceCli === undefined
-      ? await resolveUnsavedNodeWrapper(existingLauncher)
+      ? await resolveUnsavedNodeWrapper(
+          existingLauncher,
+          opts.runtime !== undefined || opts.runtimePath !== undefined,
+        )
       : {};
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,

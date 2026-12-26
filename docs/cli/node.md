@@ -189,7 +189,8 @@ keeps the wrapper when you reinstall it, including with
 `npx -y openclaw@latest node install --force`, and the wrapper takes precedence over `--runtime`
 and `--runtime-path`. To stop using it, reinstall with `OPENCLAW_WRAPPER` set to an empty value:
 `OPENCLAW_WRAPPER= openclaw node install --force`. In PowerShell, set
-`$env:OPENCLAW_WRAPPER = " "` first; in Command Prompt, `set "OPENCLAW_WRAPPER= "`.
+`$env:OPENCLAW_WRAPPER = " "` first; in Command Prompt, `set "OPENCLAW_WRAPPER= "`. Remove the
+variable afterwards so a later Gateway install in the same window doesn't clear its wrapper too.
 
 If an older node service starts through a file that is missing or can't be identified, the
 reinstall stops without changing the service. Set `OPENCLAW_WRAPPER` to the wrapper or to an
