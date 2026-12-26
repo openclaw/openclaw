@@ -222,11 +222,6 @@ async function stopBrowserBridgeServerOnce(server: Server): Promise<void> {
   if (failed) {
     throw failed.reason;
   }
-  for (const { cdpUrl } of Object.values(state.resolved.profiles)) {
-    if (cdpUrl) {
-      sandboxDownloadDirs.delete(normalizeCdpUrl(cdpUrl));
-    }
-  }
   bridgeStates.delete(server);
 }
 
