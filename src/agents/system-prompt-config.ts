@@ -10,13 +10,18 @@ import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 import { buildTtsSystemPromptHintAsync } from "../tts/tts-settings.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { resolveMainSessionDelegationMode } from "./delegation-guidance.js";
+import type { ParticipationCeiling } from "./participation-ceiling.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { buildAgentSystemPrompt, buildAgentSystemPromptParts } from "./system-prompt.js";
-import { resolveEffectiveToolFsWorkspaceOnly } from "./tool-fs-policy.js";
+import { resolveOpenClawToolsFsPolicy } from "./tool-fs-policy.js";
+import type { PreparedSessionPermissionPolicy } from "./tool-fs-policy.types.js";
 
 type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPrompt>[0] & {
   config?: OpenClawConfig;
   agentId?: string;
+  sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
+  participationCeiling?: ParticipationCeiling;
+  requireWorkspaceOnly?: boolean;
   prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
   preparedTtsPreferences?: PreparedTtsPreferences;
   tools?: { name: string; parameters: unknown }[];
@@ -42,6 +47,9 @@ async function resolveConfiguredRenderParams(
   const {
     config,
     tools,
+    sessionPermissionPolicy,
+    participationCeiling,
+    requireWorkspaceOnly,
     agentId: explicitAgentId,
     preparedModelRuntime,
     preparedTtsPreferences,
@@ -69,6 +77,14 @@ async function resolveConfiguredRenderParams(
       server,
       instructions,
     }));
+  }
+  if (config || sessionPermissionPolicy || requireWorkspaceOnly || participationCeiling) {
+    // A participant ceiling limits this turn's reads, not the shared workspace banner.
+    renderParams.fsWorkspaceOnly =
+      requireWorkspaceOnly ||
+      Boolean(resolveOpenClawToolsFsPolicy({ cfg: config, agentId, sessionPermissionPolicy }));
+    renderParams.fsReadRoot = participationCeiling?.source?.root ?? sessionPermissionPolicy?.root;
+    renderParams.fsStrictWorkspaceRoot = participationCeiling !== undefined;
   }
   if (!config) {
     return renderParams;
@@ -119,7 +135,6 @@ async function resolveConfiguredRenderParams(
       : undefined,
     modelAliasLines: includeFullSections ? buildModelAliasLines(preparedModelRuntime) : [],
     memoryCitationsMode: config.memory?.citations,
-    fsWorkspaceOnly: resolveEffectiveToolFsWorkspaceOnly({ cfg: config, agentId }),
   };
 }
 

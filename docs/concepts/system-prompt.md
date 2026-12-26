@@ -149,6 +149,12 @@ is told to use these docs for questions about OpenClaw, and to check
 A sandboxed agent sees local docs only when they are already mounted. If it has neither
 local docs nor a web tool, it is told to say that it could not check.
 
+The same fallback applies to an unsandboxed agent with `tools.fs.workspaceOnly: true`
+and no `exec`: when the local docs sit outside its effective read root (the session or
+participation root when bound, otherwise the working directory), the prompt gives the
+public URL instead of a path `read` would refuse. Filesystem access is not widened for
+documentation.
+
 ## Related
 
 - [Agent loop](/concepts/agent-loop)

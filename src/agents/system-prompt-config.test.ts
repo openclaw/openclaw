@@ -1,4 +1,7 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
@@ -22,6 +25,7 @@ import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import * as gateway from "./tools/in-process-gateway.js";
+import { git, initializeGitFixture } from "./worktrees/git-fixture.test-support.js";
 
 vi.mock("../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../tts/tts-settings.js")>()),
@@ -125,6 +129,82 @@ function reasoningConfig(
 }
 
 describe("buildConfiguredAgentSystemPrompt", () => {
+  function docsPrompt(
+    sourcePath: string,
+    overrides: Partial<Parameters<typeof buildConfiguredAgentSystemPrompt>[0]> = {},
+  ) {
+    return buildConfiguredAgentSystemPrompt({
+      workspaceDir: "/workspace",
+      config: { tools: { fs: { workspaceOnly: true } } },
+      toolNames: ["read"],
+      sourcePath,
+      docsPath: path.join(sourcePath, "docs"),
+      ...overrides,
+    });
+  }
+
+  it("matches docs guidance to the available retrieval tools", async () => {
+    const local = "/opt/openclaw";
+    const offline = await docsPrompt(local);
+    expect(offline).not.toContain(local);
+    expect(offline).toContain("say the docs could not be checked and mark recall as unverified");
+    const web = await docsPrompt(local, { toolNames: ["read", "web_fetch"] });
+    expect(web).toContain("read the docs mirror first when a web tool exists");
+    expect(web).not.toContain(local);
+    const shell = await docsPrompt(local, { toolNames: ["read", "exec"] });
+    expect(shell).toContain(`Docs: ${path.join(local, "docs")}`);
+  });
+
+  it("uses the effective session policy and root instead of the configured flag", async () => {
+    const full = await docsPrompt("/opt/openclaw", {
+      sessionPermissionPolicy: { mode: "full", root: "/workspace" },
+    });
+    expect(full).toContain("Source: /opt/openclaw");
+    expect(full).not.toContain("tools.fs.workspaceOnly ON");
+    const confined = await docsPrompt("/repo", {
+      config: { tools: { fs: { workspaceOnly: false } } },
+      runtimeCwd: "/repo",
+      sessionPermissionPolicy: { mode: "workspace", root: "/repo/docs" },
+    });
+    expect(confined).toContain("tools.fs.workspaceOnly ON");
+    expect(confined).toContain(`Docs: ${path.join("/repo", "docs")}`);
+    expect(confined).toContain("Source: https://github.com/openclaw/openclaw");
+  });
+
+  it("uses the working directory, not the agent workspace, as the fallback root", async () => {
+    const cwd = { runtimeCwd: "/repo" };
+    expect(await docsPrompt("/workspace", cwd)).toContain("Docs: https://docs.openclaw.ai");
+    expect(await docsPrompt("/repo", cwd)).toContain("Source: /repo");
+  });
+
+  it("resolves aliases and registered siblings but respects strict participation", async () => {
+    const base = useAutoCleanupTempDirTracker(onTestFinished).make("openclaw-docs-");
+    const repo = await initializeGitFixture(base, "repo", "seed.txt", "fixture");
+    const root = path.join(base, "bound");
+    const sibling = path.join(base, "sibling");
+    const alias = path.join(base, "alias");
+    for (const tree of [root, sibling]) {
+      await git(repo, "worktree", "add", "--quiet", "--detach", tree);
+      await fs.mkdir(path.join(tree, "docs"));
+    }
+    await fs.symlink(root, alias, "junction");
+    for (const tree of [alias, sibling]) {
+      const prompt = await docsPrompt(tree, { runtimeCwd: root });
+      expect(prompt).toContain(`Docs: ${path.join(tree, "docs")}`);
+      expect(prompt).toContain(`Source: ${tree}`);
+    }
+    const strict = await docsPrompt(sibling, {
+      config: {},
+      runtimeCwd: root,
+      participationCeiling: { kind: "send", profileId: "guest", sessionKey: "agent:main:test" },
+    });
+    expect(strict).not.toContain(sibling);
+    expect(strict).toContain("Docs: https://docs.openclaw.ai");
+    const escape = path.join(root, "external");
+    await fs.symlink(repo, escape, "junction");
+    expect(await docsPrompt(escape, { runtimeCwd: root })).not.toContain(escape);
+  });
+
   it("suggests a project only when this conversation can move to a registered destination", async () => {
     const workspace = {
       id: "workspace:main",

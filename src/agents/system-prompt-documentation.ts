@@ -3,14 +3,14 @@ export function buildDocumentationSection(params: {
   sourcePath?: string;
   readToolName?: string;
   availableTools: ReadonlySet<string>;
-  sandboxed: boolean;
+  localDocsUnavailable: boolean;
 }): string[] {
   const docsPath = params.docsPath?.trim();
   const sourcePath = params.sourcePath?.trim();
   const webRetrieval = ["web_fetch", "web_search", "browser"].some((name) =>
     params.availableTools.has(name),
   );
-  const docsUnavailable = params.sandboxed && !docsPath && !webRetrieval;
+  const docsUnavailable = params.localDocsUnavailable && !docsPath && !webRetrieval;
   const capabilityChecks = [
     params.availableTools.has("session_status")
       ? "`session_status` with `capabilities=true`"

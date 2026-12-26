@@ -96,6 +96,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     | "sandboxSessionKey"
     | "sessionAgentId"
   > & {
+    sessionPermissionPolicy?: EmbeddedAttemptSetup["sessionPermissionPolicy"];
     prepStages?: Pick<EmbeddedAttemptSetup["prepStages"], "mark">;
     recordPrepWait?: EmbeddedAttemptSetup["recordPrepWait"];
     getProviderRuntimeHandle: () => import("../../../plugins/provider-hook-runtime.js").ProviderRuntimePluginHandle;
@@ -459,6 +460,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       agentId: params.setup.sessionAgentId,
       workspaceDir: params.setup.effectiveWorkspace,
       runtimeCwd: params.setup.effectiveCwd,
+      sessionPermissionPolicy: params.setup.sessionPermissionPolicy,
+      participationCeiling: readRunOperatorAuthority(attempt)?.participationCeiling,
+      requireWorkspaceOnly: attempt.requireWorkspaceOnly || attempt.trigger === "memory",
       reasoningLevel: attempt.reasoningLevel ?? "off",
       extraSystemPrompt,
       ownerNumbers: attempt.ownerNumbers,
