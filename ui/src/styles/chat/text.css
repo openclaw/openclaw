@@ -754,7 +754,7 @@
 
 .chat-text :where(.markdown-link-favicon:not(.is-loaded)) {
   background: center / contain no-repeat
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='1.7'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cellipse cx='12' cy='12' rx='4' ry='10'/%3E%3Cpath d='M2 12h20'/%3E%3C/svg%3E");
+    url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M2 12h20M12 2a4 10 0 0 0 0 20 4 10 0 0 0 0-20 10 10 0 0 0 0 20 10 10 0 0 0 0-20' fill='none' stroke='%23888' stroke-width='1.7'/></svg>");
 }
 
 .chat-text :where(a:has(> .markdown-link-favicon.is-loaded)) {
