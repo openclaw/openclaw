@@ -28,7 +28,10 @@ import { resolveCompatibleRuntimePluginRegistry } from "./active-runtime-registr
 import type { PluginCapabilityCatalogHostContext } from "./capability-catalog-context.types.js";
 import { withPluginMetadataSnapshotScope } from "./current-plugin-metadata-snapshot.js";
 import { isCachedPluginRegistryLoad, isPluginRegistryLoadInFlight } from "./loader-cache.js";
-import { resolvePluginLoadCacheContext } from "./loader-load-context.js";
+import {
+  type PluginLoadCacheContext,
+  resolvePluginLoadCacheContext,
+} from "./loader-load-context.js";
 import {
   bindBorrowedCachedRegistryView,
   loadOpenClawPluginsSteps,
@@ -202,19 +205,22 @@ function runPluginLoadStepsSync(steps: LoadSteps): PluginRegistry {
 }
 
 export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegistry {
+  let preparedContext: PluginLoadCacheContext | undefined;
   if (options.toolDiscovery && canShareAsyncPluginLoad(options)) {
     const pending = pendingCachedLoads.get(getPluginLoaderCacheState());
     if (pending?.size) {
-      const context = resolvePluginLoadCacheContext(options);
-      const finish = pending.get(context.cacheKey)?.toolLoad?.finish;
+      preparedContext = resolvePluginLoadCacheContext(options);
+      const finish = pending.get(preparedContext.cacheKey)?.toolLoad?.finish;
       if (finish) {
         const registry = finish();
         maybeThrowOnPluginLoadError(registry, options.throwOnLoadError);
-        return bindBorrowedCachedRegistryView(registry, options, context);
+        return bindBorrowedCachedRegistryView(registry, options, preparedContext);
       }
     }
   }
-  return runPluginLoadStepsSync(loadOpenClawPluginsSteps(options, loaderBindings));
+  return runPluginLoadStepsSync(
+    loadOpenClawPluginsSteps(options, loaderBindings, { preparedContext }),
+  );
 }
 
 type SuspendedToolLoad = {
@@ -247,11 +253,11 @@ export async function loadOpenClawPluginsAsync(
   options: PluginLoadOptions = {},
   retainCachedRegistry?: (registry: PluginRegistry) => void,
 ): Promise<PluginRegistry> {
-  const steps = loadOpenClawPluginsSteps(options, loaderBindings);
   if (!canShareAsyncPluginLoad(options)) {
-    return runPluginLoadStepsAsync(steps);
+    return runPluginLoadStepsAsync(loadOpenClawPluginsSteps(options, loaderBindings));
   }
   const cacheContext = resolvePluginLoadCacheContext(options);
+  let preparedContext: PluginLoadCacheContext | undefined = cacheContext;
   const { cacheState, cacheKey, onlyPluginIds } = cacheContext;
   let pending = pendingCachedLoads.get(cacheState);
   if (!pending) {
@@ -279,11 +285,13 @@ export async function loadOpenClawPluginsAsync(
     try {
       return bindBorrowedCachedRegistryView(await joined.promise, options, cacheContext);
     } catch {
+      preparedContext = undefined;
       if (pending.get(cacheKey) === joined) {
         pending.delete(cacheKey);
       }
     }
   }
+  const steps = loadOpenClawPluginsSteps(options, loaderBindings, { preparedContext });
   const first = steps.next();
   if (first.done && onlyPluginIds?.length !== 0) {
     retainCachedRegistry?.(first.value);
@@ -383,13 +391,9 @@ export async function loadAndActivateRootPluginRegistry(
   const cleanup: Promise<void>[] = [];
   try {
     return await runPluginLoadStepsAsync(
-      loadOpenClawPluginsSteps(
-        { ...options, activate: true },
-        loaderBindings,
-        undefined,
-        undefined,
-        (completion) => cleanup.push(completion),
-      ),
+      loadOpenClawPluginsSteps({ ...options, activate: true }, loaderBindings, {
+        trackActivationCleanup: (completion) => cleanup.push(completion),
+      }),
     );
   } finally {
     await Promise.allSettled(cleanup);
@@ -402,12 +406,9 @@ export async function acquirePluginRegistryForInspection(
   return acquireRegistryResources(
     (resources) =>
       runPluginLoadStepsAsync(
-        loadOpenClawPluginsSteps(
-          { ...options, activate: false, cache: false },
-          loaderBindings,
-          undefined,
-          resources,
-        ),
+        loadOpenClawPluginsSteps({ ...options, activate: false, cache: false }, loaderBindings, {
+          inspectionResources: resources,
+        }),
       ),
     options,
   );
@@ -526,7 +527,10 @@ function loadRegistryWithInternalOverridesSteps(
   delete runtimeDescriptors.modelAuth;
   delete runtimeDescriptors.modelConfig;
   Object.defineProperties(runtime, runtimeDescriptors);
-  return loadOpenClawPluginsSteps(options, loaderBindings, { ...overrides, runtime }, resources);
+  return loadOpenClawPluginsSteps(options, loaderBindings, {
+    overrides: { ...overrides, runtime },
+    inspectionResources: resources,
+  });
 }
 
 export function resolveNativePluginModelAuth(): PluginRuntime["modelAuth"] {
