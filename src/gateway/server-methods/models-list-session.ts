@@ -13,11 +13,8 @@ import {
 import { projectModelFastModeCatalog } from "../session-fast-mode-presentation.js";
 import { sessionModelRevision } from "../session-model-revision.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
-import {
-  projectSessionModelCatalog,
-  resolveSessionCatalogRuntime,
-} from "./chat-metadata-session-projection.js";
-import { preparedRecordingCatalog, type PreparedModelsListRequest } from "./models-list-context.js";
+import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
+import type { PreparedModelsListRequest } from "./models-list-context.js";
 import { buildModelsListResult } from "./models-list-result.js";
 import { projectModelsProviderPresentation } from "./models-provider-presentation.js";
 import { recordingDecision } from "./recording-decision.js";
@@ -71,16 +68,6 @@ export async function prepareSessionModelsList({
       : undefined;
   return (currentConfig: OpenClawConfig) => {
     const native = runtimeOwnership?.modelRef;
-    const runtime = native && resolveSessionCatalogRuntime(scope?.sessionEntry);
-    const prepare = preparedRecordingCatalog.get(result.models)?.project;
-    const rows =
-      native && runtime && prepare
-        ? result.models.map((row) =>
-            row.provider === native.provider && row.id === native.model
-              ? prepare(row, runtime)
-              : row,
-          )
-        : result.models;
     const projected =
       params.view !== "provider-config"
         ? {
@@ -96,7 +83,7 @@ export async function prepareSessionModelsList({
               : {}),
             models: projectSessionModelCatalog(
               scope ?? { agentId },
-              rows,
+              result.models,
               currentConfig,
               runtimeOwnership,
             ),

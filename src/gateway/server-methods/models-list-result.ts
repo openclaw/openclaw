@@ -801,10 +801,13 @@ export async function prepareModelsListResult({
         };
         if (view === "configured" && !providerFilter) {
           const project = ({ id, name, provider }: ModelChoice, runtime: string) => {
-            const { entry, evaluation } = projector.prepareRuntimeVariant(
-              { id, name, provider },
-              runtime,
-            )();
+            const matches = snapshotEntries.filter(
+              (row) => row.id === id && row.provider === provider,
+            );
+            const donor = matches[0] ?? { id, name, provider };
+            const variants = routeVariants.length ? undefined : matches;
+            const read = projector.prepareRuntimeVariant(donor, runtime, variants);
+            const { entry, evaluation } = read();
             return projectPublic(entry, evaluation, runtime);
           };
           preparedRecordingCatalog.set(result.models, {

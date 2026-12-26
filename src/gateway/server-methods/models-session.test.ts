@@ -49,6 +49,7 @@ import {
   createChatMetadataOwner,
   createOpenAIChatMetadataConfig,
 } from "./chat-metadata-runtime.test-support.js";
+import { prepareChatComposerMetadata } from "./models-list-session.js";
 import { modelsHandlers } from "./models.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -511,7 +512,10 @@ it("shares native selection revisions with rows without borrowing host auth", as
       ownership = next;
       const current = await read();
       if (next.modelRef && next.modelRef.model === f.snapshot.entries[0]?.id) {
-        expect(current.payload).toHaveProperty("models.0.agentRuntime.id", "catalog-native");
+        const input = { ...scope, sessionEntry: loadSessionEntry(scope) };
+        const render = await prepareChatComposerMetadata(f, input, () => {});
+        expect(render(f.config).currentModel?.agentRuntime?.id).toBe("catalog-native");
+        expect(current.payload).toHaveProperty("models.0.agentRuntime.id", "codex");
       }
       expect(current.revision).not.toBe(revision);
       revision = current.revision;

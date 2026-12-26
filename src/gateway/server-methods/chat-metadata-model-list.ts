@@ -4,9 +4,12 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { resolveProviderEnvAuthLookupMaps } from "../../agents/model-auth-env-vars.js";
-import { parseConfiguredModelVisibilityEntries } from "../../agents/model-selection-shared.js";
-import { resolveAdditionalConfiguredModelRefs } from "../../agents/model-visibility-policy.js";
+import {
+  createModelVisibilityPolicy,
+  resolveAdditionalConfiguredModelRefs,
+} from "../../agents/model-visibility-policy.js";
 import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
@@ -162,11 +165,17 @@ export function retainPublishedModelsList(
       });
       const supplied = Object.keys(vars).filter((id) => vars[id]?.some(present));
       const candidates = keys.concat(profiles, supplied).map(normalizeProviderId);
-      const policy = parseConfiguredModelVisibilityEntries({ cfg: config, agentId });
+      const policy = createModelVisibilityPolicy({
+        cfg: config,
+        agentId,
+        catalog: [],
+        defaultProvider: DEFAULT_PROVIDER,
+        manifestPlugins: recording.projector.metadataSnapshot,
+        allowManifestNormalization: true,
+      });
+      const allowed = policy.hasConfiguredEntries ? [...policy.allowedKeys] : [];
       const visible = (id: string) =>
-        policy.configPath === null ||
-        policy.providerWildcards.has(id) ||
-        policy.exactModelRefs.some((ref) => ref.startsWith(id + "/"));
+        policy.allowConfigPath === null || allowed.some((ref) => ref.startsWith(id + "/"));
       const rotating = candidates.filter((id) => visible(id) && !keep(id));
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
     },
