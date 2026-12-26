@@ -47,7 +47,7 @@
   border-radius: var(--radius-lg);
   background: var(--bg);
   color: var(--text);
-  text-align: left;
+  text-align: start;
   transition:
     border-color var(--duration-fast) var(--ease-out),
     background var(--duration-fast) var(--ease-out),
