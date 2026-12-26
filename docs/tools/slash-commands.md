@@ -187,11 +187,14 @@ The commands you see depend on your config, channel, plugins, and skills.
     | `/stop` | Abort the current run |
     | `/session idle <duration\|off>` | Manage thread-binding idle expiry |
     | `/session max-age <duration\|off>` | Manage thread-binding max-age expiry |
-    | `/export-session [path]` | Owner-only. Export the current session to HTML inside the workspace. Alias: `/export` |
+    | `/export-session [path]` | Owner-only. Export the current session to HTML inside the workspace. The Control UI downloads Markdown instead. Alias: `/export` |
     | `/export-trajectory [path]` | Export a JSONL trajectory bundle for the current session. Alias: `/trajectory` |
 
     `/export-session` with a path replaces an existing file. Omit the path to
-    get a new filename. Exports include messages marked hidden.
+    get a new filename. Exports include messages marked hidden. In the Control
+    UI, omit the path; your browser downloads the chat history as Markdown. See
+    the [session menu](/web/control-ui/sessions-and-sidebar#session-menu).
+    Review exports before sharing them.
 
     <Note>
       In the [Control UI](/web/control-ui/chat), `/new` normally opens a separate
