@@ -41,6 +41,7 @@ type BuzzRelaySnapshotParams<TResult> = {
   result: () => TResult;
   onTimeout?: (error: Error) => void;
   closeRelayOnTimeout?: boolean;
+  closeSubscriptionOnTimeout?: boolean;
 };
 
 export function openBuzzRelaySubscription(
@@ -117,6 +118,9 @@ async function queryBuzzRelaySnapshotNow<TResult>(
       return;
     }
     const error = new Error(params.timeoutMessage);
+    if (params.closeSubscriptionOnTimeout && !subscription.closed) {
+      subscription.close(params.closeReason);
+    }
     completed.reject(error);
     params.onTimeout?.(error);
     if (params.closeRelayOnTimeout !== false) {

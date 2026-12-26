@@ -21,6 +21,7 @@ async function queryBuzzDirectoryBatch(params: {
   filter: Filter;
   onEvent: (event: Event) => void;
   onTimeout?: (error: Error) => void;
+  closeSubscriptionOnTimeout?: boolean;
   signal?: AbortSignal;
 }): Promise<void> {
   params.signal?.throwIfAborted();
@@ -37,6 +38,7 @@ async function queryBuzzDirectoryBatch(params: {
     result: () => {},
     onTimeout: params.onTimeout,
     closeRelayOnTimeout: !params.onTimeout,
+    closeSubscriptionOnTimeout: params.closeSubscriptionOnTimeout,
   });
 }
 
@@ -69,6 +71,7 @@ export async function queryBuzzDirectoryRooms(params: {
   channelIds: string[];
   onRoomChanged?: (channelId: string) => void;
   onTimeout?: (error: Error) => void;
+  closeSubscriptionOnTimeout?: boolean;
   signal?: AbortSignal;
 }): Promise<void> {
   for (const roomIds of chunkItems(params.channelIds, BUZZ_ROOM_QUERY_CHUNK_SIZE)) {
@@ -90,6 +93,7 @@ export async function queryBuzzDirectoryRooms(params: {
         }
       },
       onTimeout: params.onTimeout,
+      closeSubscriptionOnTimeout: params.closeSubscriptionOnTimeout,
       signal: params.signal,
     });
   }
@@ -208,6 +212,8 @@ export function startBuzzDirectoryRelay(params: {
   };
 
   const roomRefreshes = new Map<string, Promise<void>>();
+  const pendingRoomRefreshes = new Set<string>();
+  const roomRefreshSignals = new Map<string, AbortSignal | undefined>();
 
   const refreshRoom = async (channelId: string, signal?: AbortSignal): Promise<void> => {
     if (closed || params.signal?.aborted || signal?.aborted) {
@@ -219,25 +225,42 @@ export function startBuzzDirectoryRelay(params: {
         return;
       }
     }
+    roomRefreshSignals.set(channelId, signal);
     const existing = roomRefreshes.get(channelId);
     if (existing) {
+      pendingRoomRefreshes.add(channelId);
       return existing;
     }
-    const querySignal =
-      params.signal && signal
-        ? AbortSignal.any([params.signal, signal])
-        : (signal ?? params.signal);
-    const pending = queryBuzzDirectoryRooms({
-      relay: params.relay,
-      relayPublicKey: params.relayPublicKey,
-      state: params.state,
-      channelIds: [channelId],
-      onRoomChanged: params.onRoomChanged,
-      onTimeout: reportError,
-      signal: querySignal,
-    }).finally(() => {
+    const pending = (async () => {
+      for (;;) {
+        pendingRoomRefreshes.delete(channelId);
+        const activeSignal = roomRefreshSignals.get(channelId);
+        if (closed || params.signal?.aborted || activeSignal?.aborted) {
+          return;
+        }
+        const querySignal =
+          params.signal && activeSignal
+            ? AbortSignal.any([params.signal, activeSignal])
+            : (activeSignal ?? params.signal);
+        await queryBuzzDirectoryRooms({
+          relay: params.relay,
+          relayPublicKey: params.relayPublicKey,
+          state: params.state,
+          channelIds: [channelId],
+          onRoomChanged: params.onRoomChanged,
+          onTimeout: reportError,
+          closeSubscriptionOnTimeout: true,
+          signal: querySignal,
+        });
+        if (!pendingRoomRefreshes.has(channelId)) {
+          return;
+        }
+      }
+    })().finally(() => {
       if (roomRefreshes.get(channelId) === pending) {
         roomRefreshes.delete(channelId);
+        roomRefreshSignals.delete(channelId);
+        pendingRoomRefreshes.delete(channelId);
       }
     });
     roomRefreshes.set(channelId, pending);
