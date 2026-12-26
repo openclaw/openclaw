@@ -565,14 +565,10 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   private readonly snapshotPage = new SidebarProjectionMemo<
     ReturnType<typeof restoreSnapshotNavigation>
   >();
-  private readonly routedSnapshotPage = new SidebarProjectionMemo<
+  private displayedSnapshotPage?: Record<
+    "page" | "displayed",
     ReturnType<typeof restoreSnapshotNavigation>
-  >();
-
-  private routedSnapshotRows: {
-    page?: ReturnType<typeof restoreSnapshotNavigation>;
-    rows: ReadonlySet<SidebarRecentSession>;
-  } = { rows: new Set() };
+  >;
 
   private readSnapshotNavigation(model: SidebarSnapshotModel) {
     const saved = this.snapshotNavigation.read(
@@ -593,22 +589,20 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     if (page.visibleRows.length === saved.visibleRows.length) {
       return page;
     }
-    // Only a chat outside the page changes its rows, and it stays when another chat opens.
+    // Only a chat that is not on screen changes the rows, and rows on screen stay beside it.
     const route = this.sidebarRouteSelection();
     const routed = saved.visibleRows.find(
       (row) => row.key === route.activeKey || sidebarRouteBelow(row, route),
     );
-    const kept = this.routedSnapshotRows.page === page ? this.routedSnapshotRows.rows : undefined;
-    if (routed && !page.visibleRows.includes(routed) && !kept?.has(routed)) {
-      this.routedSnapshotRows = { page, rows: new Set([...(kept ?? []), routed]) };
-    } else if (!kept) {
-      return page;
+    const previous =
+      this.displayedSnapshotPage?.page === page ? this.displayedSnapshotPage.displayed : undefined;
+    let displayed = previous ?? page;
+    if (routed && !displayed.visibleRows.includes(routed)) {
+      const required = new Set([...(previous?.visibleRows ?? []), routed]);
+      displayed = pageSnapshotNavigation(saved, collapsed, currentLimit, required);
     }
-    const { rows } = this.routedSnapshotRows;
-    return this.routedSnapshotPage.read(
-      () => [page, rows],
-      () => pageSnapshotNavigation(saved, collapsed, currentLimit, rows),
-    );
+    this.displayedSnapshotPage = { page, displayed };
+    return displayed;
   }
 
   /**

@@ -385,7 +385,11 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const grouped = this.sidebarAgentsMode === "roster" && sectionId.startsWith("agent:");
     const grouping = this.effectiveSessionsGrouping();
     const { key, initialLimit } = sidebarSessionPagination(grouping, sectionId);
-    if (this.sidebarSnapshot && this.sessionData.visibleSessionLimits.get(key) === limit) {
+    if (
+      this.sidebarSnapshot &&
+      limit > initialLimit &&
+      this.sessionData.visibleSessionLimits.get(key) === limit
+    ) {
       return; // Scrolling repeats this while cached rows cannot grow.
     }
     const previousLimit =

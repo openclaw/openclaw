@@ -1098,12 +1098,41 @@ describe("sidebar projection memo", () => {
     expect(visibleRows()).toBe(firstPage);
 
     await update(sidebar, { sessionKey: keys[19]! });
-    expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
+    expect(shown()).toEqual([...keys.slice(0, 15), keys[19]]);
     expect(visibleRows()[0]).toBe(firstPage[0]);
     const routedPage = visibleRows();
 
     await update(sidebar, { sessionKey: keys[1]! });
     expect(visibleRows()).toBe(routedPage);
+  });
+
+  it("keeps the last chat of a cached page on screen across a visit outside the page", async () => {
+    const { sidebar, keys, shown, pageButton } = await restoreClosedSection("category:Alpha", {
+      selected: 14,
+    });
+    for (const selected of [19, 14]) {
+      await update(sidebar, { sessionKey: keys[selected]! });
+      expect(shown()).toEqual([...keys.slice(0, 15), keys[19]]);
+    }
+    await pageButton();
+    for (let repeat = 0; repeat < 2; repeat++) {
+      await update(sidebar, { sessionKey: keys[19]! });
+      await update(sidebar, { sessionKey: keys[14]! });
+      expect(shown()).toHaveLength(16);
+      sidebar.querySelector<HTMLButtonElement>('button[aria-label="Collapse"]')!.click();
+      await settleLitElement(sidebar);
+      expect(shown()).toEqual(keys.slice(0, 15));
+    }
+  });
+
+  it("shows a cached chat that an off-page chat displaced on load", async () => {
+    const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 19,
+    });
+    expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
+
+    await update(sidebar, { sessionKey: keys[14]! });
+    expect(shown()).toEqual([...keys.slice(0, 15), keys[19]]);
   });
 
   it("redraws cached rows once for repeated requests at the same limit", async () => {
