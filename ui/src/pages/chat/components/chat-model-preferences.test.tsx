@@ -90,10 +90,7 @@ async function controls(overrides: Partial<Props>) {
     onThinkingSelect,
     onFastModeSelect,
     model: expectDefined(query<HTMLElement>("[data-chat-model-select]"), "model"),
-    option: expectDefined(
-      query<HTMLButtonElement>('[data-chat-model-option="example/other"]'),
-      "model option",
-    ),
+    option: query<HTMLButtonElement>('[data-chat-model-option="example/other"]'),
     effort: expectDefined(query<HTMLElement>("[data-chat-thinking-select]"), "effort"),
     slider: expectDefined(query<HTMLInputElement>("[data-chat-thinking-slider]"), "slider"),
     speed: expectDefined(query<HTMLButtonElement>("[data-chat-speed-option=on]"), "speed"),
@@ -108,7 +105,7 @@ it.each([
   const view = await controls(busy);
   expect(view.model.getAttribute("aria-disabled")).toBe("false");
   expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-  view.option.click();
+  expectDefined(view.option, "model option").click();
   expect(view.onModelSelect).toHaveBeenCalledWith("example/other", "main", undefined);
   expect(view.slider.disabled).toBe(false);
   view.slider.value = "0";
@@ -141,6 +138,414 @@ it.each([
   slider.dispatchEvent(new Event("change", { bubbles: true }));
   expect(onModelSelect).not.toHaveBeenCalled();
   expect(onThinkingSelect).not.toHaveBeenCalled();
+});
+
+function activeSessionRow(
+  sessions: ReturnType<typeof createSessionsListResult>,
+  options: { activeModel?: string; activeProvider?: string; runIds?: string[] } = {},
+) {
+  const { activeModel = "primary", activeProvider = "example", runIds = ["run-1"] } = options;
+  return {
+    ...sessions.sessions[0]!,
+    hasActiveRun: true,
+    activeRunIds: runIds,
+    activeModel,
+    activeModelProvider: activeProvider,
+  };
+}
+
+it("shows saving and next-turn cues during a reply, then clears them when the reply ends", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const activeRow = activeSessionRow(sessions);
+  const view = await controls({
+    activeRunId: "run-1",
+    sending: false,
+    stream: "Working",
+    selectedSession: activeRow,
+    sessionsResult: sessions,
+  });
+  const live = view.container.querySelector<HTMLElement>(
+    '.chat-controls__model [role="status"][aria-live="polite"]',
+  );
+  expect(live?.textContent).toBe("");
+  expect(view.model.querySelector('[role="status"]')).toBeNull();
+  expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+
+  // The confirmation dialog sets modelSwitching before any patch is sent.
+  view.update({ modelSwitching: true });
+  expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+  expect(view.model.getAttribute("aria-busy")).toBe("false");
+
+  view.update({ modelSwitching: false, modelSettingsPending: true });
+  await waitForSolid(() =>
+    expect(view.container.querySelector('[data-chat-model-timing-cue="saving"]')?.textContent).toBe(
+      "Saving…",
+    ),
+  );
+  expect(view.model.getAttribute("aria-busy")).toBe("true");
+  expect(
+    view.container.querySelector<HTMLElement>('[data-chat-model-timing-note="saving"]')
+      ?.textContent,
+  ).toBe("Saving the model choice…");
+  expect(live?.textContent).toBe("Saving…: Saving the model choice…");
+
+  const switched = createSessionsListResult({
+    model: "other",
+    modelProvider: "example",
+    modelOverrideSource: "user",
+  });
+  const switchedRow = activeSessionRow(switched, { activeModel: "primary" });
+  view.update({
+    modelSettingsPending: false,
+    selectedSession: switchedRow,
+    sessionsResult: switched,
+  });
+  await waitForSolid(() => {
+    expect(
+      view.container.querySelector('[data-chat-model-timing-cue="next-turn"]')?.textContent,
+    ).toBe("Next turn");
+    expect(view.model.textContent).toContain("other");
+    expect(view.model.getAttribute("aria-label")).toContain("Applies from the next turn.");
+    expect(view.model.getAttribute("aria-busy")).toBe("false");
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="next-turn"]',
+      )?.textContent,
+    ).toBe("This reply is using primary. Applies from the next turn.");
+  });
+  expect(live?.textContent).toBe(
+    "Next turn: This reply is using primary. Applies from the next turn.",
+  );
+
+  view.update({
+    activeRunId: null,
+    stream: null,
+    selectedSession: { ...switched.sessions[0]!, hasActiveRun: false, activeRunIds: [] },
+    sessionsResult: switched,
+  });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(view.container.querySelector("[data-chat-model-timing-note]")).toBeNull();
+  });
+  expect(live?.textContent).toBe("");
+});
+
+it("clears the next-turn cue when switching back to the model that is answering", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const activeRow = activeSessionRow(sessions);
+  const view = await controls({
+    activeRunId: "run-1",
+    stream: "Working",
+    selectedSession: activeRow,
+    sessionsResult: sessions,
+  });
+  const switched = createSessionsListResult({
+    model: "other",
+    modelProvider: "example",
+    modelOverrideSource: "user",
+  });
+  const switchedRow = activeSessionRow(switched, { activeModel: "primary" });
+  view.update({ modelSettingsPending: true });
+  await waitForSolid(() =>
+    expect(view.container.querySelector('[data-chat-model-timing-cue="saving"]')).not.toBeNull(),
+  );
+  view.update({
+    modelSettingsPending: false,
+    selectedSession: switchedRow,
+    sessionsResult: switched,
+  });
+  await waitForSolid(() =>
+    expect(
+      view.container.querySelector('[data-chat-model-timing-cue="next-turn"]')?.textContent,
+    ).toBe("Next turn"),
+  );
+
+  view.update({ modelSettingsPending: true });
+  await waitForSolid(() =>
+    expect(view.container.querySelector('[data-chat-model-timing-cue="saving"]')).not.toBeNull(),
+  );
+  view.update({
+    modelSettingsPending: false,
+    selectedSession: activeRow,
+    sessionsResult: sessions,
+  });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(view.container.querySelector("[data-chat-model-timing-note]")).toBeNull();
+  });
+});
+
+it("clears the next-turn cue when a queued reply starts on the saved model", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const activeRow = activeSessionRow(sessions);
+  const view = await controls({
+    stream: "Working",
+    selectedSession: activeRow,
+    sessionsResult: sessions,
+  });
+  const switched = createSessionsListResult({
+    model: "other",
+    modelProvider: "example",
+    modelOverrideSource: "user",
+  });
+  const switchedRow = activeSessionRow(switched, { activeModel: "primary" });
+  view.update({
+    modelSettingsPending: true,
+    selectedSession: switchedRow,
+    sessionsResult: switched,
+  });
+  await waitForSolid(() =>
+    expect(view.container.querySelector('[data-chat-model-timing-cue="saving"]')).not.toBeNull(),
+  );
+  view.update({ modelSettingsPending: false });
+  await waitForSolid(() =>
+    expect(
+      view.container.querySelector('[data-chat-model-timing-cue="next-turn"]')?.textContent,
+    ).toBe("Next turn"),
+  );
+
+  view.update({
+    selectedSession: {
+      ...switchedRow,
+      activeRunIds: ["run-1", "run-2"],
+      activeModel: "other",
+    },
+  });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(view.container.querySelector("[data-chat-model-timing-note]")).toBeNull();
+  });
+});
+
+it("explains an automatic fallback reply without promising a next-turn change", async () => {
+  const sessions = createSessionsListResult({
+    model: "primary",
+    modelProvider: "example",
+    modelOverrideSource: "user",
+  });
+  const selectedSession = activeSessionRow(sessions, { activeModel: "other" });
+  const view = await controls({ activeRunId: "run-1", selectedSession, sessionsResult: sessions });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(view.model.getAttribute("aria-label")).toContain("This reply is using other.");
+    expect(view.model.getAttribute("aria-label")).not.toContain("Applies from the next turn.");
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
+      )?.textContent,
+    ).toBe("This reply is using other.");
+  });
+});
+
+it("keeps the cue off when the running reply reports a dated provider model", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const selectedSession = activeSessionRow(sessions, { activeModel: "primary-20251201" });
+  const view = await controls({ activeRunId: "run-1", selectedSession, sessionsResult: sessions });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(view.container.querySelector("[data-chat-model-timing-note]")).toBeNull();
+  });
+});
+
+it("uses the catalog label for a dated fallback reply", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const selectedSession = activeSessionRow(sessions, { activeModel: "other-2025-11-13" });
+  const view = await controls({ activeRunId: "run-1", selectedSession, sessionsResult: sessions });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
+      )?.textContent,
+    ).toBe("This reply is using other.");
+  });
+});
+
+it("explains a fallback reply when the running provider differs for the same bare model id", async () => {
+  const sessions = createSessionsListResult({ model: "shared-id", modelProvider: "example" });
+  const selectedSession = activeSessionRow(sessions, {
+    activeModel: "shared-id",
+    activeProvider: "fallback",
+  });
+  const view = await controls({
+    activeRunId: "run-1",
+    modelCatalog: [
+      { id: "primary", name: "primary", provider: "example", supportsFastMode: true },
+      { id: "other", name: "other", provider: "example", supportsFastMode: true },
+      { id: "shared-id", name: "Shared", provider: "example", supportsFastMode: true },
+    ],
+    selectedSession,
+    sessionsResult: sessions,
+  });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
+      )?.textContent,
+    ).toBe("This reply is using shared-id.");
+  });
+});
+
+it("explains a fallback reply when only the running provider is in the catalog", async () => {
+  const sessions = createSessionsListResult({ model: "shared-id", modelProvider: "example" });
+  const selectedSession = activeSessionRow(sessions, {
+    activeModel: "shared-id",
+    activeProvider: "saved",
+  });
+  const view = await controls({
+    activeRunId: "run-1",
+    modelCatalog: [
+      { id: "primary", name: "primary", provider: "example", supportsFastMode: true },
+      { id: "other", name: "other", provider: "example", supportsFastMode: true },
+      { id: "shared-id", name: "Shared", provider: "saved", supportsFastMode: true },
+    ],
+    selectedSession,
+    sessionsResult: sessions,
+  });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
+      )?.textContent,
+    ).toBe("This reply is using Shared.");
+  });
+});
+
+it("keeps a Claude CLI reply from showing a cue for the canonical saved provider", async () => {
+  const sessions = createSessionsListResult({
+    model: "claude-sonnet-4-6",
+    modelProvider: "anthropic",
+  });
+  const selectedSession = activeSessionRow(sessions, {
+    activeModel: "claude-sonnet-4-6",
+    activeProvider: "claude-cli",
+  });
+  const view = await controls({
+    activeRunId: "run-1",
+    modelCatalog: [
+      {
+        id: "claude-sonnet-4-6",
+        name: "Claude Sonnet 4.6",
+        provider: "anthropic",
+        supportsFastMode: true,
+      },
+    ],
+    selectedSession,
+    sessionsResult: sessions,
+  });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(view.container.querySelector("[data-chat-model-timing-note]")).toBeNull();
+  });
+});
+
+it("keeps a dated model selectable separately from its undated sibling", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const selectedSession = activeSessionRow(sessions, { activeModel: "primary-20251201" });
+  const view = await controls({
+    activeRunId: "run-1",
+    modelCatalog: [
+      { id: "primary", name: "Primary", provider: "example", supportsFastMode: true },
+      {
+        id: "primary-20251201",
+        name: "Primary dated",
+        provider: "example",
+        supportsFastMode: true,
+      },
+    ],
+    selectedSession,
+    sessionsResult: sessions,
+  });
+  await waitForSolid(() => {
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
+      )?.textContent,
+    ).toBe("This reply is using Primary dated.");
+  });
+});
+
+it("keeps namespaced model routes distinct without catalog rows", async () => {
+  const sessions = createSessionsListResult({
+    model: "moonshotai/kimi-k2.6",
+    modelProvider: "openrouter",
+  });
+  const selectedSession = activeSessionRow(sessions, {
+    activeModel: "moonshotai/kimi-k2.6",
+    activeProvider: "proxy",
+  });
+  const view = await controls({
+    activeRunId: "run-1",
+    modelCatalog: [
+      { id: "primary", name: "primary", provider: "example", supportsFastMode: true },
+      { id: "other", name: "other", provider: "example", supportsFastMode: true },
+      {
+        id: "moonshotai/kimi-k2.6",
+        name: "Kimi K2.6",
+        provider: "openrouter",
+        supportsFastMode: true,
+      },
+    ],
+    selectedSession,
+    sessionsResult: sessions,
+  });
+  await waitForSolid(() => {
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
+      )?.textContent,
+    ).toBe("This reply is using moonshotai/kimi-k2.6.");
+  });
+});
+
+it("clears the saving cue without a next-turn cue when a model save fails", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const activeRow = activeSessionRow(sessions);
+  const view = await controls({
+    stream: "Working",
+    selectedSession: activeRow,
+    sessionsResult: sessions,
+  });
+  view.update({ modelSettingsPending: true });
+  await waitForSolid(() =>
+    expect(view.container.querySelector('[data-chat-model-timing-cue="saving"]')).not.toBeNull(),
+  );
+  view.update({ modelSettingsPending: false });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(view.container.querySelector("[data-chat-model-timing-note]")).toBeNull();
+  });
+});
+
+it("keeps showing the cue for a background reply after a local reply ends", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const view = await controls({
+    activeRunId: "run-1",
+    stream: "Working",
+    sessionsResult: sessions,
+  });
+  expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+
+  const backgroundRow = activeSessionRow(sessions, {
+    activeModel: "other",
+    runIds: ["run-2"],
+  });
+  view.update({
+    activeRunId: null,
+    stream: null,
+    selectedSession: backgroundRow,
+    sessionsResult: sessions,
+  });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
+      )?.textContent,
+    ).toBe("This reply is using other.");
+  });
 });
 
 it("retires and restores an unavailable context-window control with its access guard", async () => {
@@ -328,7 +733,7 @@ it("refreshes a retained session model when the containing frame changes", async
   view.update({ stream: "A new activity frame" });
   await waitForSolid(() => {
     expect(view.model.textContent).toContain("other");
-    expect(view.option.getAttribute("aria-selected")).toBe("true");
+    expect(expectDefined(view.option, "model option").getAttribute("aria-selected")).toBe("true");
   });
 });
 
