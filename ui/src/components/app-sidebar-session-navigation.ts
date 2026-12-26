@@ -562,9 +562,15 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   >();
 
   private readSnapshotNavigation(model: SidebarSnapshotModel) {
+    // The route is not an input, so switching chats keeps the cached rows.
     return this.snapshotNavigation.read(
-      () => [model],
-      () => restoreSnapshotNavigation(model),
+      () => [model, this.collapsedSessionSections],
+      () =>
+        restoreSnapshotNavigation(
+          model,
+          this.collapsedSessionSections,
+          this.sidebarRouteSelection(),
+        ),
     );
   }
 

@@ -993,6 +993,63 @@ describe("sidebar projection memo", () => {
     expect(localStorage.getItem(storageKey)).toBe(saved);
   });
 
+  it("pages a snapshot group saved closed only once it is open", async () => {
+    localStorage.setItem(
+      "openclaw:sidebar:sessions:collapsed-sections",
+      JSON.stringify(["category:Alpha"]),
+    );
+    const rows = Array.from({ length: 20 }, (_, index) =>
+      session(`alpha-${index}`, { category: "Alpha" }),
+    );
+    const mounted = await mount(rows);
+    const { sidebar } = mounted;
+    const open = rows[19]!;
+    sidebar.sessionKey = open.key;
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const navigation = sidebar.getSessionNavigationState();
+    const saved = snapshotSessions(rows.map((row) => navigation.toSidebarSession(row)));
+    saved[17] = { ...saved[17]!, state: { ...saved[17]!.state, attention: "error" } };
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+    owner.restoreSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(mounted.sessions.sessions.state)),
+      mode: "chip",
+      grouping: "category",
+      sections: [
+        {
+          id: "category:Alpha",
+          category: "Alpha",
+          rows: saved,
+          totalRowCount: 20,
+          visibleRowCount: 0,
+          visibleLimit: 15,
+          collapsedVisibleRowCount: 15,
+          renderHeader: true,
+        },
+      ],
+    });
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    const group = sidebar.querySelector('[data-session-section="category:Alpha"]')!;
+    const shown = () =>
+      [...group.querySelectorAll("[data-session-key]")].map((row) =>
+        row.getAttribute("data-session-key"),
+      );
+    expect(shown()).toEqual([]);
+    expect(group.querySelector(".sidebar-session-group-attention")).not.toBeNull();
+
+    group.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle")!.click();
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual([...rows.slice(0, 14), open].map((row) => row.key));
+
+    await vi.waitFor(() =>
+      expect(group.querySelector('button[aria-label="Show more"]')).not.toBeNull(),
+    );
+    group.querySelector<HTMLButtonElement>('button[aria-label="Show more"]')!.click();
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await vi.waitFor(() => expect(shown()).toHaveLength(20));
+  });
+
   it("reuses a held roster without enumerating it for each navigation read", async () => {
     const first = session("first");
     const { sidebar } = await mount([first]);

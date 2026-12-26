@@ -43,7 +43,7 @@ import {
 } from "../lib/sessions/session-key.ts";
 import type { ControlUiRegistration } from "../plugins/control-ui-capability.ts";
 import { sidebarPluginTabs } from "./app-sidebar-nav-menus.tsx";
-import type { SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
+import { sidebarRouteBelow, type SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import { isSidebarSessionChild } from "./app-sidebar-session-parent.ts";
 import {
   SIDEBAR_SESSION_NO_ATTENTION,
@@ -328,11 +328,25 @@ export function buildSidebarSessionNavigationState(input: {
   };
 }
 
-export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
-  const sections = model.sections.map((section) => ({
-    ...section,
-    rows: section.rows.map(restoreSnapshotSession),
-  }));
+export function restoreSnapshotNavigation(
+  model: SidebarSnapshotModel,
+  collapsedSections: ReadonlySet<string>,
+  route: SidebarRouteSelection,
+) {
+  const savedRows: SidebarRecentSession[] = [];
+  const sections = model.sections.map((section) => {
+    const saved = section.rows.map(restoreSnapshotSession);
+    savedRows.push(...saved);
+    if (section.visibleRowCount > 0 || collapsedSections.has(section.id)) {
+      return { ...section, rows: saved };
+    }
+    // A section saved closed keeps every row and counts none, so page it now that it is open.
+    const required = (row: SidebarRecentSession) =>
+      row.pinned || row.key === route.activeKey || sidebarRouteBelow(row, route);
+    let optionalSlots = section.visibleLimit - saved.filter(required).length;
+    const rows = saved.filter((row) => required(row) || optionalSlots-- > 0);
+    return { ...section, rows, visibleRowCount: rows.length };
+  });
   const visibleRows = sections.flatMap((section) => section.rows);
   const pins = model.pinnedSessions.map(restoreSnapshotSession);
   const ownerScopedPinKeys = model.ownerId ? new Set(model.ownerScopedPinKeys) : null;
@@ -349,7 +363,7 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
           ownerScopedPinKeys.has(entry.key),
       ),
       sidebarEntries: [...canonical.keys()],
-      sessionRows: new Map([...visibleRows, ...pins].map((row) => [row.key, row])),
+      sessionRows: new Map([...savedRows, ...pins].map((row) => [row.key, row])),
       pluginTabs: new Map(model.plugins.map((tab) => [tab.key, tab])),
     },
   };
