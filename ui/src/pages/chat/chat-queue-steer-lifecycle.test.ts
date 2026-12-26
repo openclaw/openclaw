@@ -13,6 +13,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { buildPendingInputQueueItems, getChatPendingInputs } from "./chat-pending-inputs.ts";
+import { steerableQueuedMessage } from "./chat-queue.ts";
 import { retryQueuedChatMessage, steerQueuedChatMessage } from "./chat-send-actions.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
@@ -384,3 +385,109 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
     }
   },
 );
+
+it("hides Steer for Gateway-queued server text slash commands while keeping early dispatch for browser-held commands and literal slash prompts", () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const serverCommand = {
+    id: "queued-command",
+    runId: "cmd-run",
+    acceptedAt: 2_000,
+    state: "queued" as const,
+    queued: true as const,
+    message: {
+      ...nativeMessage("user", "/restart", 2_000, { id: "pending:queued-command" }),
+      __openclaw: { id: "pending:queued-command", serverTextSlashCommand: true },
+    },
+  };
+  const literalSlashPrompt = {
+    id: "queued-literal",
+    runId: "literal-run",
+    acceptedAt: 3_000,
+    state: "queued" as const,
+    queued: true as const,
+    message: {
+      ...nativeMessage("user", "/literal-path", 3_000, { id: "pending:queued-literal" }),
+      __openclaw: { id: "pending:queued-literal", suppressCommandInterpretation: true },
+    },
+  };
+  const widgetSlashPrompt = {
+    id: "queued-widget",
+    runId: "widget-run",
+    acceptedAt: 4_000,
+    state: "queued" as const,
+    queued: true as const,
+    message: {
+      ...nativeMessage("user", "/widget-prompt", 4_000, { id: "pending:queued-widget" }),
+      __openclaw: { id: "pending:queued-widget", widgetPrompt: true },
+    },
+  };
+  const browserHeldCommand = {
+    id: "browser-held-status",
+    text: "/status",
+    createdAt: 5_000,
+    sendState: "waiting-idle" as const,
+  };
+  const markerPrefixedSlashPrompt = {
+    id: "queued-marker-slash",
+    runId: "marker-slash-run",
+    acceptedAt: 4_500,
+    state: "queued" as const,
+    queued: true as const,
+    message: nativeMessage("user", "[message_id: example]\n/status", 4_500, {
+      id: "pending:queued-marker-slash",
+    }),
+  };
+  const byteCappedCommand = {
+    id: "queued-oversized-command",
+    runId: "oversized-cmd-run",
+    acceptedAt: 4_750,
+    state: "queued" as const,
+    queued: true as const,
+    message: {
+      ...nativeMessage("user", "[chat.history omitted: message too large]", 4_750, {
+        id: "pending:queued-oversized-command",
+      }),
+      __openclaw: { id: "pending:queued-oversized-command", serverTextSlashCommand: true },
+    },
+  };
+  expect(steerableQueuedMessage([browserHeldCommand], undefined)?.id).toBe("browser-held-status");
+  const displayQueue = [
+    ...buildPendingInputQueueItems([
+      serverCommand,
+      literalSlashPrompt,
+      widgetSlashPrompt,
+      markerPrefixedSlashPrompt,
+      byteCappedCommand,
+    ]),
+    browserHeldCommand,
+  ];
+  mountSolid(
+    () =>
+      createComponent(renderChatQueueSolid, {
+        canAbort: true,
+        queue: [browserHeldCommand],
+        displayQueue,
+        onQueueSteer: vi.fn(),
+        onQueueRemove: vi.fn(),
+      }),
+    { container },
+  );
+  flush();
+  const rowFor = (id: string) =>
+    container.querySelector<HTMLElement>(`[data-chat-queue-item="${id}"]`);
+  expect(rowFor("pending-input:queued-command")?.textContent).toContain("/restart");
+  expect(rowFor("pending-input:queued-command")?.querySelector(".chat-queue__steer")).toBeNull();
+  expect(
+    rowFor("pending-input:queued-oversized-command")?.querySelector(".chat-queue__steer"),
+  ).toBeNull();
+  expect(
+    rowFor("pending-input:queued-literal")?.querySelector(".chat-queue__steer"),
+  ).not.toBeNull();
+  expect(rowFor("pending-input:queued-widget")?.querySelector(".chat-queue__steer")).not.toBeNull();
+  expect(rowFor("pending-input:queued-marker-slash")?.textContent).toContain("/status");
+  expect(
+    rowFor("pending-input:queued-marker-slash")?.querySelector(".chat-queue__steer"),
+  ).not.toBeNull();
+  expect(rowFor("browser-held-status")?.querySelector(".chat-queue__steer")).not.toBeNull();
+});

@@ -537,6 +537,8 @@ export type SessionControllerInput = {
     accepted?: boolean;
   };
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
+  /** Admitted turn classification for queued inputs before transcript hooks rewrite text. */
+  isInternalTextSlashCommandTurn?: boolean;
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
   scheduledAtAdmission?: true;

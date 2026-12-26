@@ -38,6 +38,7 @@ import {
 } from "./chat-queue-pause.ts";
 import {
   clearPendingQueueItemsForRun,
+  isNonSteerableTextSlashCommand,
   readQueuedMessageById,
   updateQueuedMessage,
 } from "./chat-queue.ts";
@@ -82,7 +83,8 @@ const resetRetryState = (
       ? chatSendDisplayTarget(
           host,
           entry.sendRunId,
-          entry.queueMode === "steer" || (!entry.queueMode && !entry.offlineTarget),
+          !isNonSteerableTextSlashCommand(entry) &&
+            (entry.queueMode === "steer" || (!entry.queueMode && !entry.offlineTarget)),
         )
       : {}),
     sendAttempts: attempted ? entry.sendAttempts : 0,

@@ -1,3 +1,4 @@
+import { sanitizeChatSendMessageInput } from "../../../../src/gateway/chat-input-sanitize.js";
 import { getControlUiSendTiming } from "../../app/interaction-timing.ts";
 import { compareChatQueueOrder, isMovableChatQueueItem } from "../../lib/chat/chat-queue-order.ts";
 import type {
@@ -29,9 +30,22 @@ type ChatQueueSessionHost = {
 } & ChatComposerScope & { sessionKey: string };
 export type ChatQueueScopedSessionHost = ChatQueueSessionHost & SessionScopeHost;
 
+export function isNonSteerableTextSlashCommand(item: {
+  text: string;
+  widgetPrompt?: true;
+  intent?: unknown;
+}): boolean {
+  if (item.widgetPrompt || item.intent) {
+    return false;
+  }
+  const sanitized = sanitizeChatSendMessageInput(item.text);
+  return sanitized.ok && sanitized.message.trim().startsWith("/");
+}
+
 export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
   if (item.serverQueued) {
     return (
+      !item.serverTextSlashCommand &&
       item.waitingFor !== "automation" &&
       Boolean(item.pendingRunId) &&
       !item.cancelled &&

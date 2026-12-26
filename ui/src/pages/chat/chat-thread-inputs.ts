@@ -8,6 +8,7 @@ import {
 } from "./chat-pending-input-display.ts";
 import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "./chat-progress.ts";
+import { isNonSteerableTextSlashCommand } from "./chat-queue.ts";
 import type { ChatThreadDisplayProps } from "./chat-thread-display.ts";
 import {
   buildMessageItems,
@@ -197,15 +198,24 @@ export function placeChatInputs(
     if (!shouldRenderQueuedSendInThread(queued)) {
       continue;
     }
-    const message = queuedSendThreadMessage(queued);
+    const nonSteerableCommand = isNonSteerableTextSlashCommand(queued);
+    const renderedQueued = nonSteerableCommand
+      ? {
+          ...queued,
+          queueMode: undefined,
+          displayTargetRunId: null,
+          waitingForInjection: undefined,
+        }
+      : queued;
+    const message = queuedSendThreadMessage(renderedQueued);
     if (!message) {
       continue;
     }
-    const key = queued.sendRunId
+    const key = renderedQueued.sendRunId
       ? buildMessageItems([message])[0]!.key
-      : `pending-send:${queued.id}`;
-    let target = queued.displayTargetRunId;
-    if (!target && queued.waitingForInjection) {
+      : `pending-send:${renderedQueued.id}`;
+    let target = renderedQueued.displayTargetRunId;
+    if (!target && renderedQueued.waitingForInjection) {
       target = previousTargets?.get(key);
       if (!target && queued.sendState === "sending" && queued.sendAttempts === 1) {
         let original = unresolved?.get(key);
@@ -237,6 +247,7 @@ export function placeChatInputs(
     } else if (target === undefined) {
       const canSteer =
         !queued.sendAttempts &&
+        !nonSteerableCommand &&
         (queued.queueMode === "steer" ||
           (!queued.queueMode && !queued.intent && !queued.offlineTarget));
       if (canSteer && props.runActive && !props.runFinishing && !activeRunId) {
@@ -259,7 +270,9 @@ export function placeChatInputs(
       initial: queued.id === props.initialTurnId,
       local: true,
       bypassesQueue:
-        Boolean(target) || queued.queueMode === "steer" || queued.queueMode === "interrupt",
+        Boolean(target) ||
+        (!nonSteerableCommand && queued.queueMode === "steer") ||
+        queued.queueMode === "interrupt",
     };
     hideSearchMiss(message, key);
     if (!activeInputKey && !isQueuedSendInlineState(queued)) {

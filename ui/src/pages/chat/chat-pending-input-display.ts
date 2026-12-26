@@ -70,6 +70,7 @@ export function preparePendingInputQueueItems(
       const { normalizedMessage, displayMarkdown, humanMentions } = prepareChatMessageRender(
         input.message,
       );
+      const metadata = asNullableRecord(asNullableRecord(input.message)?.["__openclaw"]);
       return {
         id: `pending-input:${input.id}`,
         text,
@@ -78,6 +79,8 @@ export function preparePendingInputQueueItems(
         pendingRunId: input.runId,
         serverQueued: true,
         waitingFor: input.waitingFor,
+        widgetPrompt: metadata?.widgetPrompt === true ? true : undefined,
+        serverTextSlashCommand: metadata?.serverTextSlashCommand === true ? true : undefined,
         sendError: input.stuck ? preparation.t("chat.pendingInputs.stuck") : undefined,
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,

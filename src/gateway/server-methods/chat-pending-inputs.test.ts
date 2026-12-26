@@ -869,3 +869,76 @@ it.each(["chat.history", "chat.startup"] as const)(
       expect((await call({ inputRunIds })).inputReceipts).toEqual([]);
     }),
 );
+
+it("projects serverTextSlashCommand solely from the live admitted turn classification including byte-capped rows", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const scope = await createScope("slash-cmd");
+    const context = await createHistoryReadContext();
+    await using inputs = pendingInputs(scope);
+    const stage = (
+      id: string,
+      content: string,
+      timestamp: number,
+      openclaw?: Record<string, unknown>,
+    ) =>
+      inputs.stage(id, {
+        timestamp,
+        content: [{ type: "text", text: content }],
+        ...(openclaw ? { __openclaw: openclaw } : {}),
+      });
+
+    await stage("cmd-normal", "/restart", 10);
+    await stage("cmd-oversized", `/restart ${"😀".repeat(6000)}`, 20);
+    for (let index = 0; index < 8; index += 1) {
+      await stage(`filler-${index}`, `note-${index}`, 21 + index);
+      queueSource(scope, `filler-${index}`).input.isInternalTextSlashCommandTurn = false;
+    }
+    await stage("hook-rewritten-ordinary", "/release-checklist", 40);
+    await stage("hook-stamped-ordinary", "ordinary prompt", 45, {
+      serverTextSlashCommand: true,
+    });
+    await stage("hook-rewritten-command", "rewritten plain text", 50);
+    await stage("persisted-without-source", "/restart", 60, {
+      serverTextSlashCommand: true,
+    });
+
+    queueSource(scope, "cmd-normal").input.isInternalTextSlashCommandTurn = true;
+    queueSource(scope, "cmd-oversized").input.isInternalTextSlashCommandTurn = true;
+    queueSource(scope, "hook-rewritten-ordinary").input.isInternalTextSlashCommandTurn = false;
+    queueSource(scope, "hook-stamped-ordinary").input.isInternalTextSlashCommandTurn = false;
+    queueSource(scope, "hook-rewritten-command").input.isInternalTextSlashCommandTurn = true;
+
+    const history = await read(context, { sessionKey: scope.sessionKey }, "chat.history");
+    const pendingItems =
+      typeof history.pendingInputs === "object" &&
+      history.pendingInputs !== null &&
+      "items" in history.pendingInputs &&
+      Array.isArray(history.pendingInputs.items)
+        ? (history.pendingInputs.items as Array<{
+            runId?: string;
+            message?: { ["__openclaw"]?: Record<string, unknown>; content?: unknown };
+          }>)
+        : [];
+    const byRunId = new Map(pendingItems.map((item) => [item.runId, item]));
+
+    expect(byRunId.get("cmd-normal")?.message).toMatchObject({
+      __openclaw: { serverTextSlashCommand: true },
+    });
+    expect(byRunId.get("cmd-oversized")?.message).toMatchObject({
+      content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+      __openclaw: { serverTextSlashCommand: true },
+    });
+    expect(byRunId.get("hook-rewritten-command")?.message).toMatchObject({
+      __openclaw: { serverTextSlashCommand: true },
+    });
+
+    for (const runId of [
+      "hook-rewritten-ordinary",
+      "hook-stamped-ordinary",
+      "persisted-without-source",
+    ]) {
+      const row = byRunId.get(runId);
+      expect(row, runId).toBeDefined();
+      expect(row?.message?.["__openclaw"]?.serverTextSlashCommand, runId).toBeUndefined();
+    }
+  }));
