@@ -24,6 +24,7 @@ export type SidebarAttentionStoreOwner = {
   readonly entries: readonly SidebarInboxEntry[];
   readonly reefReviews: ChannelCapability["state"]["reefReviews"];
   readonly hasFailedAutomation: boolean;
+  observeAutomations(): () => void;
   readonly mentions: MentionsCapability;
   dismiss(dismissal: SidebarAttentionDismissal): void;
   isAutomationResultRead(jobId: string, atMs: number): boolean;
@@ -36,6 +37,7 @@ export type SidebarAttentionStoreOwner = {
 type SidebarAttentionStoreOwnerConstructor = new (
   sources: SidebarAttentionStoreSources,
   onChange: () => void,
+  observeAutomations: boolean,
 ) => SidebarAttentionStoreOwner;
 
 export type SidebarAttentionStore = ReturnType<typeof createSidebarAttentionStore>;
@@ -54,8 +56,11 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
     get hasFailedAutomation() {
       return owner?.hasFailedAutomation ?? false;
     },
-    activate(Owner: SidebarAttentionStoreOwnerConstructor) {
-      owner ??= new Owner(sources, listeners.publish);
+    observeAutomations() {
+      return owner?.observeAutomations();
+    },
+    activate(Owner: SidebarAttentionStoreOwnerConstructor, observeAutomations = true) {
+      owner ??= new Owner(sources, listeners.publish, observeAutomations);
       return owner.mentions;
     },
     refreshOpenClawId() {

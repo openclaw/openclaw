@@ -132,7 +132,9 @@ export abstract class ChatPaneStateOwner {
       this.sessionDetailsDeferred
     ) {
       this.presentation.details = { scope, sessionKey: state.sessionKey };
-      this.refreshSessionPullRequests({ refresh: true });
+      void this.refreshSessionPullRequests({ refresh: true });
+    } else if (state?.connected && this.presented && this.isConnected) {
+      void this.refreshSessionPullRequests();
     }
   };
   updateComplete: Promise<boolean> = Promise.resolve(true);
@@ -767,7 +769,7 @@ export abstract class ChatPaneStateOwner {
   protected abstract refreshSessionPullRequests(options?: {
     refresh?: boolean;
     automatic?: boolean;
-  }): boolean;
+  }): boolean | Promise<boolean>;
   protected abstract commitSidebarLayout(
     layout: SidebarLayout,
     options?: Parameters<ChatPageHost["updateSidebarLayout"]>[1],

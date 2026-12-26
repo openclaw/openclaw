@@ -115,7 +115,22 @@ it("renders plugin artwork for accepted history absent from the capped session l
     { container },
   );
   onTestFinished(view.unmount);
+  const summary = await waitForSolid(() =>
+    expectDefined(
+      view.container.querySelector(".chat-tool-msg-summary, .chat-activity-group__summary"),
+      "tool summary",
+    ),
+  );
+  const artworkMethods = () =>
+    request.mock.calls.filter(
+      ([method]) => method === "plugins.list" || method === "tools.effective",
+    );
+  await Promise.resolve();
+  expect(artworkMethods()).toHaveLength(0);
+  summary.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+  summary.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
   await artworkRequested.promise;
+  expect(artworkMethods()).toHaveLength(2);
   expect(request).toHaveBeenCalledWith(
     "tools.effective",
     { sessionKey, agentId: "main" },

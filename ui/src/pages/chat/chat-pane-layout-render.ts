@@ -230,12 +230,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         return canShowNewMessages && chatProps.showNewMessages;
       },
       mobileActivities:
-        mobileHost ||
-        (this.inputRegion === "dock" &&
-          !this.subagentReader &&
-          this.context.assistantDock?.homeOpen)
-          ? this.mobileChatActivities(chatProps)
-          : undefined,
+        mobileHost || this.showingHomeActivities ? this.mobileChatActivities(chatProps) : undefined,
       mobileKeyboardVisible: mobileHost?.keyboardVisible,
       onComposerEditingChange: mobileHost?.onComposerEditingChange,
       error: conversationVisible ? chatProps.error : null,

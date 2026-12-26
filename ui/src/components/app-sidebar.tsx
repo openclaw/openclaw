@@ -15,6 +15,7 @@ import { sidebarViewForPage } from "../app-navigation.ts";
 import { pluginTabKey, pluginTabRefFromSearch } from "../app-route-paths.ts";
 import { selectShellRouteState } from "../app/app-host-route-state.ts";
 import { selectRenderedRouteMatch } from "../app/router-outlet-presentation.ts";
+import { ignoreOptionalImportFailure, retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { projectApplicationConfig } from "../lib/reactive/application.ts";
 import { useApplication, useOptionalApplication } from "../lib/reactive/context.ts";
 import { i18nRevision } from "../lib/reactive/i18n.ts";
@@ -33,7 +34,6 @@ import {
   type SidebarRouteRowFlags,
 } from "./app-sidebar-route-selection.ts";
 import { sameSidebarZone } from "./app-sidebar-session-navigation-logic.ts";
-import { createSessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
   SIDEBAR_HIDDEN_SESSION_CATALOGS_CHANGED_EVENT,
@@ -433,14 +433,46 @@ function AppSidebarContent(
     owner.sidebarMenus.bindCatalogMenuView(owner.sidebarMenus.catalogMenu.createView(hostView)),
   );
   [owner.sessionData, owner.sessionOrganizer, owner.people].forEach(observe);
-  owner.sessionPullRequests = createSessionPullRequestIndicators({
-    getConnected: () => prepared().isConnected && props.connected,
-    getPresented: () => props.navigationVisible && !prepared().sidebarSnapshot,
-    getRows: () => prepared().readSessionPullRequestRows(),
-    getSelectedAgentId: () => prepared().selectedAgentIdForSessions(),
-    getGateway: () => prepared().sessionDataContext?.gateway,
-    getSessions: () => prepared().sessionDataContext?.sessions,
-  });
+  const watchableRows = createMemo(() =>
+    prepared()
+      .readSessionPullRequestRows()
+      .filter(
+        (row) =>
+          row.pullRequest || row.worktreeId || row.workspaceKind || row.childLoadParentKeys?.length,
+      ),
+  );
+  const needsIndicators = createMemo(
+    () => props.connected && prepared().isConnected && watchableRows().length > 0,
+  );
+  const indicators = createMemo(
+    () =>
+      needsIndicators()
+        ? retryControlUiImport(() => import("./app-sidebar-session-pr-indicators.ts")).catch(
+            (error: unknown) => {
+              ignoreOptionalImportFailure(error);
+              return null;
+            },
+          )
+        : null,
+    { loadingValue: null },
+  );
+  const live = createMemo(() =>
+    indicators()?.createSessionPullRequestIndicators({
+      getConnected: () => prepared().isConnected && props.connected,
+      getPresented: () => props.navigationVisible && !prepared().sidebarSnapshot,
+      getRows: watchableRows,
+      getSelectedAgentId: () => prepared().selectedAgentIdForSessions(),
+      getGateway: () => prepared().sessionDataContext?.gateway,
+      getSessions: () => prepared().sessionDataContext?.sessions,
+    }),
+  );
+  owner.sessionPullRequests = {
+    count: (key) => live()?.count(key),
+    summary(key, worktree, initial) {
+      const current = live();
+      return current ? current.summary(key, worktree, initial) : worktree ? undefined : initial;
+    },
+  };
   const SessionBody = () => hostView.renderSessionsBody();
   const Sessions = () => (
     <PluginSurface

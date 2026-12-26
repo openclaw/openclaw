@@ -29,6 +29,7 @@ const emptySidebarAttentionStore = {
   entries: [],
   reefReviews: undefined,
   hasFailedAutomation: false,
+  observeAutomations: () => () => undefined,
   refreshOpenClawId: () => undefined,
   activate: () => unavailableMentionsCapability,
   dismiss: () => undefined,

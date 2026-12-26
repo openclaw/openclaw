@@ -5,7 +5,10 @@ import {
 } from "../../../src/gateway/control-ui-contract.js";
 import { controlUiSessionPath, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
-import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import {
+  focusSessionForPullRequests,
+  waitForWatchedSessionKey,
+} from "./chat-github-publication.test-support.ts";
 import { polledAttribute, polledCount, polledVisible } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -48,7 +51,9 @@ suite.define(() => {
             await link.focus();
             await link.press("Enter");
             await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(key));
+            await pane.locator(".agent-chat__input textarea").focus();
           }
+          await focusSessionForPullRequests(page, key);
           await waitForWatchedSessionKey(gateway, key);
           await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
             sessions: {
@@ -70,6 +75,7 @@ suite.define(() => {
               },
             },
           });
+          await page.keyboard.press("Escape");
           await pane.getByRole("button", { name: "Details", exact: true }).press("Enter");
           await polledAttribute(
             pane.locator('[data-details-group="pull-requests"]'),

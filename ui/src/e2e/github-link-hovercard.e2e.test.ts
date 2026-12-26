@@ -13,7 +13,8 @@ import {
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import { TEST_LINK_READER } from "../test-helpers/link-reader.ts";
-import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import { openChatDetails } from "./chat-details.test-support.ts";
+import { reviewHome, waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
 import { createLightDesktopControlUiContextOptions } from "./control-ui-browser-options.test-support.ts";
 import {
   createControlUiE2eSuite,
@@ -320,6 +321,7 @@ suite.define(() => {
     const repository = { owner: "openclaw", repo: "openclaw" };
     const namedRepository = { owner: "openclaw", repo: "clawsweeper" };
     const gateway = await installPreview(page, {
+      sessions: [reviewHome],
       featureMethods: [
         ...defaultControlUiFeatureMethods,
         SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
@@ -367,6 +369,7 @@ suite.define(() => {
       },
     });
     await page.goto(suite.server.baseUrl + "chat");
+    await openChatDetails(page);
     const key = await waitForWatchedSessionKey(gateway);
     await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
       sessions: { [key]: { repository, pullRequests: [], rateLimited: false, status: "ready" } },
@@ -428,6 +431,7 @@ suite.define(() => {
     const href = "https://github.com/synthetic/formatting-demo/pull/1576";
     const otherHref = "https://github.com/synthetic/other-project/pull/1576#issuecomment-1";
     const gateway = await installPreview(page, {
+      sessions: [reviewHome],
       featureMethods: [
         ...defaultControlUiFeatureMethods,
         SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
@@ -464,6 +468,7 @@ suite.define(() => {
       },
     });
     await page.goto(`${suite.server.baseUrl}chat`);
+    await openChatDetails(page);
     const key = await waitForWatchedSessionKey(gateway);
     await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
       sessions: { [key]: { repository, pullRequests: [], rateLimited: false, status: "ready" } },

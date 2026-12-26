@@ -79,6 +79,8 @@ export type ChatDetailsViewProps = {
   mobileBindings?: MobileDetailsBindings;
   contentPending?: boolean;
   onRequestDetails?: () => void;
+  onPresentPullRequests?: (open: boolean) => void;
+  hasPullRequestActivity?: boolean;
   deferDiscovery?: boolean;
   conversationVisible?: boolean;
   conversationMain?: boolean;
@@ -262,6 +264,17 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       sessionOpened(),
       isDesktopWaitingForDetails(),
       available(),
+      opened() ||
+        (!props.deferDiscovery && isDesktopWaitingForDetails()) ||
+        (isPresented() &&
+          Boolean(
+            props.hasPullRequestActivity ||
+            props.chat?.githubPublication?.result ||
+            (desktop() &&
+              (props.chat?.pullRequests?.length ||
+                (props.chat?.pullRequestsBranch && !props.chat?.pullRequestsBranchDismissed))),
+          )),
+      props.onPresentPullRequests,
     ] as const;
   const mountSurface = (layout: ReturnType<typeof readLayout>) => {
     const mobile = layout[3];
@@ -508,6 +521,18 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     if (surface.parentElement) {
       mountSurface(layout);
     }
+    const ownerChanged = layout[16] !== previous?.[16];
+    if (ownerChanged) {
+      previous?.[16]?.(false);
+    }
+    if (
+      ownerChanged ||
+      layout[15] !== previous?.[15] ||
+      identity !== previous?.[0] ||
+      layout[11] !== previous?.[11]
+    ) {
+      layout[16]?.(layout[15]);
+    }
     panel.hidden = !open;
     if (!layout[14] && previous?.[14] && presented && detailsFocus === identity) {
       detailsFocus = undefined;
@@ -595,6 +620,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         : []),
     ];
     return () => {
+      props.onPresentPullRequests?.(false);
       props.setRef(undefined);
       stopLayout();
       cancelLayout(destinationLayout);
@@ -655,6 +681,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
           <ChatDetailsObservers
             chat={props.chat}
             observing={observeDesktop()}
+            opened={opened()}
             visible={visible()}
             host={() => host}
             onReady={setObservers}

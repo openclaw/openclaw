@@ -7,7 +7,7 @@ import { t } from "../../i18n/index.ts";
 import { boardProviderCacheKey } from "../../lib/board/provider.ts";
 import { focusComposerInput, selectComposerInput } from "../../lib/composer-input.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.ts";
+import { existingPullRequests } from "../../lib/session-pull-request-source.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { runSessionNavigationIntent } from "../../lib/sessions/navigation-handoff.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
@@ -605,7 +605,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         void refreshChatBranches(state, { ifStale: true });
       }
       this.refreshSwarmRoster();
-      void this.refreshSessionPullRequests();
+      void this.refreshSessionPullRequests({ automatic: true });
       return;
     }
     if (this.state) {
@@ -615,7 +615,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     this.swarm.hydrator?.dispose();
     this.swarm.hydrator = null;
     this.retireTranscriptReads(true);
-    sessionPullRequestsForGateway(this.context.gateway).unwatch(this);
+    existingPullRequests(this.context.gateway)?.unwatch(this);
     this.syncActiveBindings();
     this.clearComposerPrefillAttention();
     this.settleResetConfirmation(false);

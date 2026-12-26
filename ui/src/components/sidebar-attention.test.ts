@@ -319,6 +319,7 @@ describe("sidebar attention refresh ownership", () => {
     overrides: Partial<
       Pick<ApplicationContext, "agentSelection" | "settingsAgentSelection" | "gateway" | "overlays">
     > = {},
+    chat = false,
   ) {
     const sources = {
       config: { current: { openclawIdEnabled: false }, subscribe: () => () => undefined },
@@ -337,13 +338,18 @@ describe("sidebar attention refresh ownership", () => {
       agents: { state: { agentsList: null }, subscribe: () => () => undefined },
     } as unknown as Parameters<typeof createSidebarAttentionStore>[0];
     const store = createSidebarAttentionStore(sources);
-    store.activate(SidebarAttentionStoreOwner);
+    if (!chat) {
+      store.activate(SidebarAttentionStoreOwner);
+    }
     stores.add(store);
     const provider = createApplicationContextProvider({
       ...sources,
       sidebarAttention: store,
     } as unknown as ApplicationContext);
     const element = document.createElement("openclaw-sidebar-attention");
+    if (chat) {
+      element.activeRouteId = "chat";
+    }
     provider.append(element);
     document.body.append(provider);
 
@@ -602,6 +608,33 @@ describe("sidebar attention refresh ownership", () => {
     const reconnectedTrigger = element.querySelector<HTMLButtonElement>(".sidebar-issues-button")!;
     expect(reconnectedTrigger.getAttribute("aria-expanded")).toBe("false");
     await openPanel(element, reconnectedTrigger);
+  });
+
+  it("reads automation attention only while Inbox is requested on chat", async () => {
+    const request = respond({
+      "cron.list": cronResponse("failed"),
+      "models.authStatus": authStatus(1),
+    });
+    const harness = createGatewayHarness(mockClient(request));
+    harness.update({ selfUser: { id: "alice", name: "Alice" } });
+    const { element, store, trigger } = await mountAttention(
+      { gateway: harness.gateway, agentSelection: selection("main", null) },
+      true,
+    );
+    const reads = () => request.mock.calls.filter(([method]) => method === "cron.list").length;
+    await waitForFast(() =>
+      expect(request.mock.calls.some(([method]) => method === "models.authStatus")).toBe(true),
+    );
+    expect(reads()).toBe(0);
+    await openPanel(element, trigger);
+    await waitForFast(() => expect(store.hasFailedAutomation).toBe(true));
+    expect(reads()).toBe(1);
+    element.dismissPanel();
+    flush();
+    harness.update({ client: mockClient(request) });
+    expect(reads()).toBe(1);
+    await openPanel(element, trigger);
+    await waitForFast(() => expect(reads()).toBe(2));
   });
 
   it("keeps loaded health attention across a view-only remount", async () => {

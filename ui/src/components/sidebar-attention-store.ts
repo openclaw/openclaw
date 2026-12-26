@@ -136,6 +136,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #loadGeneration = 0;
   #cronRefresh: { generation: number; requested: boolean } | null = null;
   #cronRefreshNeeded = false;
+  #automationObservers: number;
   #cronRetryAt?: number;
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
@@ -151,7 +152,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   constructor(
     private readonly sources: SidebarAttentionStoreSources,
     private readonly onChange: () => void,
+    observeAutomations = true,
   ) {
+    this.#automationObservers = Number(observeAutomations);
     this.mentions = createMentionsCapability(sources.gateway, {
       connectionBootstrap: sources.connectionBootstrap,
     });
@@ -252,6 +255,20 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   get reefReviews() {
     return this.#channels?.state.reefReviews;
+  }
+
+  observeAutomations() {
+    if (
+      ++this.#automationObservers === 1 &&
+      this.#cronRefresh?.generation !== this.#loadGeneration
+    ) {
+      this.#load(false);
+    }
+    return () => {
+      if (--this.#automationObservers === 0) {
+        this.#cronRetryAt = undefined;
+      }
+    };
   }
 
   get hasFailedAutomation(): boolean {
@@ -550,7 +567,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.onChange();
   }
 
-  #load(refreshModelAuth = true, refreshCron = true): void {
+  #load(refreshModelAuth = true, requestCron = true): void {
     const gateway = this.sources.gateway.snapshot;
     const client = gateway.client;
     if (
@@ -573,6 +590,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.sources.gateway.snapshot.client === client &&
       this.#ownerEquals(owner, this.#owner()) &&
       this.sources.agentSelection.state.scopeId === agentScope.scopeId;
+    const refreshCron = requestCron && this.#automationObservers > 0;
     if (refreshCron && this.#cronRefresh?.generation === generation) {
       this.#cronRefresh.requested = true;
     }
@@ -583,7 +601,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (refreshCron && !this.#cronRefreshNeeded && this.#cronRefresh?.generation !== generation) {
       const refresh = { generation, requested: true };
       this.#cronRefresh = refresh;
-      const canRefreshCron = () => current() && document.visibilityState !== "hidden";
+      const canRefreshCron = () =>
+        this.#automationObservers > 0 && current() && document.visibilityState !== "hidden";
       const run = async () => {
         try {
           while (refresh.requested && current()) {
@@ -599,7 +618,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             ).catch(() => null);
             if (current()) {
               this.#cronRefreshNeeded = !inventory || !canRefreshCron();
-              this.#cronRetryAt = inventory ? undefined : Date.now() + 60_000;
+              this.#cronRetryAt =
+                inventory || !this.#automationObservers ? undefined : Date.now() + 60_000;
               if (inventory && !this.#cronRefreshNeeded) {
                 this.#clearCronJobs();
                 if (inventory.jobs.some((job) => !job.enabled)) {

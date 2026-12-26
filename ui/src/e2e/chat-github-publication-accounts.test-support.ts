@@ -12,6 +12,7 @@ import {
 } from "./chat-details.test-support.ts";
 import { exactButton as publicationAction } from "./chat-flow.test-support.ts";
 import {
+  reviewHome,
   publicationMethods,
   publicationOptions,
   showPublicationBranch,
@@ -41,6 +42,7 @@ export function installPublicationGateway(
 ) {
   return installMockGateway(page, {
     operatorScopes: ["operator.read", "operator.write"],
+    sessions: [reviewHome],
     featureMethods: publicationMethods,
     ...options,
     methodResponses: {
@@ -68,6 +70,7 @@ export function defineGitHubPublicationAccountTests({
     }
     const gateway = await installPublicationGateway(page, options);
     await page.goto(`${suite.server.baseUrl}chat`);
+    await openChatDetails(page);
     await showPublicationBranch(gateway);
     return { page, gateway };
   }
@@ -175,6 +178,7 @@ export function defineGitHubPublicationAccountTests({
             '.sidebar-recent-session[data-session-key="agent:main:other"] a.sidebar-recent-session__link',
           )
           .click();
+        await openChatDetails(page);
         await showPublicationBranch(gateway, "openclaw/other-publication", "agent:main:other");
         const otherReview = await openChatPublication(page);
         await expect
@@ -202,6 +206,7 @@ export function defineGitHubPublicationAccountTests({
         `${name} publication workspace`,
         now,
         {
+          createdActor: reviewHome.createdActor,
           hasActiveRun: running,
           status: running ? "running" : "done",
           placement: {
@@ -230,6 +235,7 @@ export function defineGitHubPublicationAccountTests({
             `.sidebar-recent-session[data-session-key="${sessionKey}"] a.sidebar-recent-session__link`,
           )
           .click();
+        await openChatDetails(page);
         await showPublicationBranch(gateway, undefined, sessionKey);
       }
       const publication = await openChatPublication(page);

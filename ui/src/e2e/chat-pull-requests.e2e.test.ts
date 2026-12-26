@@ -24,6 +24,8 @@ import {
 } from "./chat-details.test-support.ts";
 import { selectPublicationAccount } from "./chat-github-publication-accounts.test-support.ts";
 import {
+  reviewHome,
+  focusSessionForPullRequests,
   publicationOptions,
   sharedPublisher,
   waitForWatchedSessionKey,
@@ -96,6 +98,7 @@ async function openPublicationChat(
   const context = await newBrowserContext(options);
   const page = await context.newPage();
   const gateway = await installMockGateway(page, {
+    ...(methodResponses["sessions.list"] ? {} : { sessions: [reviewHome] }),
     featureMethods: [...subscriptionMethods, "sessions.github.publish", "sessions.github.options"],
     ...scenario,
     methodResponses: { ...subscriptionResponses, ...methodResponses },
@@ -105,6 +108,7 @@ async function openPublicationChat(
       ? controlUiSessionUrl(suite.server.baseUrl, scenario.sessionKey)
       : `${suite.server.baseUrl}chat`,
   );
+  await openChatDetails(page);
   const watchedKey = await waitForWatchedSessionKey(gateway, scenario.sessionKey);
   return { page, gateway, watchedKey };
 }
@@ -153,6 +157,7 @@ suite.define(() => {
     await pollCount(pill).toBe(0);
 
     await emitPullRequests(gateway, watchedKey, publicationState("openclaw/ready"));
+    await closeChatDetails(page);
     await pill.click();
     await page.getByRole("button", { name: "Publish PR", exact: true }).click();
     await pollCount(page.locator('.chat-pr__publication-outcome[data-state="failed"]')).toBe(1);
@@ -183,6 +188,7 @@ suite.define(() => {
 
     await emitPullRequests(gateway, watchedKey, publicationState("openclaw/lifecycle"));
     await pollText(publication).toContain("Publish PR");
+    await closeChatDetails(page);
     await publication.click();
     await page.getByRole("button", { name: "Publish PR", exact: true }).click();
     await closeChatDetails(page);
@@ -252,6 +258,7 @@ suite.define(() => {
     const pills = page.locator(".activity-pill");
     const publication = page.locator('.activity-pill[data-family="publication"]');
     await emitPullRequests(gateway, watchedKey, publicationState("openclaw/hide"));
+    await closeChatDetails(page);
     await publication.click();
     await page.getByRole("button", { name: "Publish PR", exact: true }).click();
     await closeChatDetails(page);
@@ -276,12 +283,16 @@ suite.define(() => {
   it("shows detected PRs in Details with rate-limit staleness", async () => {
     const context = await newBrowserContext();
     const page = await context.newPage();
+    const sessionKey = "agent:main:review";
     const gateway = await installMockGateway(page, {
+      sessionKey,
       featureMethods: subscriptionMethods,
       methodResponses: subscriptionResponses,
     });
-    await page.goto(`${suite.server.baseUrl}chat`);
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+    await focusSessionForPullRequests(page, sessionKey);
     const watchedKey = await waitForWatchedSessionKey(gateway);
+    expect(watchedKey).toBe(sessionKey);
     await emitPullRequests(gateway, watchedKey, {
       pullRequests: [
         pullRequest(103469, {
@@ -305,6 +316,8 @@ suite.define(() => {
     });
 
     const chips = page.locator(".chat-pr");
+    await page.keyboard.press("Escape");
+    await page.locator(".session-progress-hovercard").waitFor({ state: "hidden" });
     expect(await page.locator(".chat-details-toggle").getAttribute("aria-expanded")).toBe("false");
     expect(await chips.count()).toBe(0);
     await openDetailsPullRequests(page);
@@ -416,11 +429,13 @@ suite.define(() => {
         { key: controlUiBundledSettingsStorageKey(suite.server.baseUrl), mode: theme },
       );
       const gateway = await installMockGateway(page, {
+        sessions: [reviewHome],
         featureMethods: subscriptionMethods,
         historyMessages: [{ role: "assistant", content: "The changes are ready to inspect." }],
         methodResponses: subscriptionResponses,
       });
       await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatDetails(page);
       const watchedKey = await waitForWatchedSessionKey(gateway);
       await expect
         .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
@@ -651,6 +666,7 @@ suite.define(() => {
           {
             contextTokens: null,
             hasActiveRun: false,
+            createdActor: reviewHome.createdActor,
             key: "main",
             kind: "direct",
             placement: { state: "active" },
@@ -787,8 +803,20 @@ suite.define(() => {
           defaults: { contextTokens: null, model: "gpt-5.5", modelProvider: "openai" },
           path: "",
           sessions: [
-            { key: sessionA, kind: "direct", label: "Publication A", updatedAt: 2 },
-            { key: sessionB, kind: "direct", label: "Publication B", updatedAt: 1 },
+            {
+              createdActor: reviewHome.createdActor,
+              key: sessionA,
+              kind: "direct",
+              label: "Publication A",
+              updatedAt: 2,
+            },
+            {
+              createdActor: reviewHome.createdActor,
+              key: sessionB,
+              kind: "direct",
+              label: "Publication B",
+              updatedAt: 1,
+            },
           ],
           ts: 1,
         },
@@ -807,6 +835,7 @@ suite.define(() => {
     expect(requestA.params).toMatchObject({ sessionKey: sessionA });
 
     await navigateToControlUiSession(page, sessionB);
+    await openChatDetails(page);
     await expect
       .poll(async () => {
         const requests = await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD);

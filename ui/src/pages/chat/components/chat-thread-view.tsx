@@ -236,6 +236,14 @@ function ChatThreadContent(
 ) {
   const mobile = useContext(ChatConversationMobile);
   const [templateIntent, setTemplateIntent] = createSignal<TemplateReference | null>(null);
+  function requestToolIcons(event: Event) {
+    if (
+      event.target instanceof Element &&
+      event.target.closest(".chat-tool-msg-summary, .chat-activity-group__summary")
+    ) {
+      input.props.pluginToolIcons?.activate?.();
+    }
+  }
   function handleTemplateReference(event: Event) {
     const anchor = anchorFromNavigationEvent(event);
     const client = input.props.gatewayClient;
@@ -527,6 +535,7 @@ function ChatThreadContent(
         tabindex={0}
         onPointerOver={handleTemplateReference}
         onFocusIn={(event) => {
+          requestToolIcons(event);
           handleTemplateReference(event);
           current().session.handleFocusIn(event);
         }}
@@ -569,6 +578,7 @@ function ChatThreadContent(
         onTouchEnd={(event) => input.props.onHistoryIntent?.(event)}
         onTouchCancel={(event) => input.props.onHistoryIntent?.(event)}
         onClick={(event) => {
+          requestToolIcons(event);
           handleMarkdownCodeBlockClick(event);
           handleMarkdownTableInteraction(event);
           const navigation = shouldHandleNavigationClick(event);
@@ -598,6 +608,7 @@ function ChatThreadContent(
           stopSelectionGesture = handleTranscriptSelectionMouseDown(event);
         }}
         onPointerDown={(event) => {
+          requestToolIcons(event);
           if (event.button === 2 && event.target instanceof Element) {
             event.target.setPointerCapture(event.pointerId);
           }

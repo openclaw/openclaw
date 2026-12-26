@@ -16,6 +16,7 @@ import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import {
   createGatewayBrowserClientFixture,
   createSessionContext,
@@ -33,6 +34,10 @@ import {
 import { resetChatHistoryProjection } from "./chat-history-state.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createRenderTestChatPane, createTestChatPane } from "./chat-pane.test-support.ts";
+import {
+  refreshPullRequestsForStreamedLinks,
+  refreshPullRequestsForFinalReply,
+} from "./chat-pull-request-refresh.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 
@@ -188,6 +193,74 @@ function createPublicationPane(
     settled,
   };
 }
+
+it.each(["stream", "final"] as const)(
+  "admits a confirmed %s link without overtaking a held reply",
+  async (source) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { pane, state, request } = createPullRequestPane();
+    const store = sessionPullRequestsForGateway(pane.context.gateway);
+    onTestFinished(() => store.unwatch(pane));
+    const release = holdReconnectReply(state.client!);
+    state.refreshSessionPullRequests = (options) => pane.refreshSessionPullRequests(options);
+    const link = pullRequest(7, "open").url;
+    if (source === "stream") {
+      refreshPullRequestsForStreamedLinks(state, "run", link.slice(0, -2));
+      await nextFrame();
+      expect(request).not.toHaveBeenCalled();
+      refreshPullRequestsForStreamedLinks(state, "run", link.slice(-2));
+    } else {
+      refreshPullRequestsForFinalReply(state, "run", {
+        role: "assistant",
+        content: [{ type: "text", text: link }],
+      });
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(request).not.toHaveBeenCalled();
+    release();
+    await nextFrame();
+    expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+      [
+        SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+        { sessionKeys: [state.sessionKey], refreshSessionKeys: [state.sessionKey] },
+      ],
+    ]);
+  },
+);
+
+it("uses a confirmed active-row PR to reveal Details without watching empty or unrelated rows", async () => {
+  const { pane, state, request, emitGatewayEvent } = createPullRequestPane();
+  const store = sessionPullRequestsForGateway(pane.context.gateway);
+  const hover = {};
+  const stop = store.subscribe(() => pane.refreshSessionPullRequests({ automatic: true }));
+  onTestFinished(() => {
+    stop();
+    store.unwatch(hover);
+    store.unwatch(pane);
+  });
+  const other = "agent:main:another";
+  store.watch(hover, [other], { foreground: true });
+  await nextFrame();
+  emitSnapshot(emitGatewayEvent, other, { pullRequests: [pullRequest(8, "open")] });
+  expect(pane.sessionPullRequests).toEqual([]);
+  store.watch(hover, [state.sessionKey], { foreground: true });
+  await nextFrame();
+  emitSnapshot(emitGatewayEvent, state.sessionKey, { pullRequests: [] });
+  store.unwatch(hover);
+  await nextFrame();
+  expect(request.mock.calls.at(-1)?.[1]).toEqual({ sessionKeys: [] });
+  store.watch(hover, [state.sessionKey], { foreground: true });
+  await nextFrame();
+  const selected = pullRequest(7, "open");
+  emitSnapshot(emitGatewayEvent, state.sessionKey, { pullRequests: [selected] });
+  store.unwatch(hover);
+  await nextFrame();
+  expect(pane.sessionPullRequests).toEqual([selected]);
+  expect(request.mock.calls.at(-1)?.[1]).toEqual({ sessionKeys: [state.sessionKey] });
+});
 
 it("keeps the pane quiet for unrelated PR snapshots while publishing its own changes", () => {
   const { pane, state, emitGatewayEvent } = createPullRequestPane();
