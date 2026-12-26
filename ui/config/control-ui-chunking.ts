@@ -538,7 +538,9 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
               // Normalized manifest keys collapse different versions of entities. Follow the
               // actual importers so the lazy HTML parser does not seed the chat boot chunk.
               const modules = new Set(
-                controlUiBootModules[route].filter((id) => !id.startsWith("node_modules/entities/")),
+                controlUiBootModules[route].filter(
+                  (id) => !id.startsWith("node_modules/entities/"),
+                ),
               );
               if (route === "chat") {
                 modules.add("ui/src/pages/chat/chat-live-events.runtime.ts");
