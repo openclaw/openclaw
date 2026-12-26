@@ -131,9 +131,7 @@ export type AgentEventHandlerOptions = {
   sessionMessageSubscribers: SessionMessageSubscriberRegistry;
   loadGatewaySessionLifecycleSnapshotForEvent?: SessionEventSnapshotDependencies["loadGatewaySessionLifecycleSnapshotForEvent"];
   getSessionRowProjection?: () => SessionRowProjection | undefined;
-  getLifecycleEventRow?: (
-    event: AgentEventRuntimePayload,
-  ) => ReturnType<SessionRowProjection["capture"]>;
+  getIncognitoRowReader?: (event: AgentEventRuntimePayload) => ChatDelivery["readIncognitoRow"];
   persistGatewaySessionLifecycleEventForEvent?: typeof persistGatewaySessionLifecycleEvent;
   lifecycleErrorRetryGraceMs?: number;
   delegateChatError?: (
@@ -186,6 +184,12 @@ type ChatDelivery = {
   readIncognitoRow?: () => ReturnType<SessionRowProjection["capture"]>;
 };
 
+// A terminal event must settle the run even if its original session is gone.
+// Only the captured private occurrence may receive the buffered text or final.
+function canPublishToSession(delivery?: Pick<ChatDelivery, "readIncognitoRow">): boolean {
+  return !delivery?.readIncognitoRow || Boolean(delivery.readIncognitoRow());
+}
+
 export function createAgentEventHandler({
   broadcast,
   broadcastToConnIds,
@@ -200,7 +204,7 @@ export function createAgentEventHandler({
   sessionMessageSubscribers,
   loadGatewaySessionLifecycleSnapshotForEvent = () => ({ row: null }),
   getSessionRowProjection,
-  getLifecycleEventRow,
+  getIncognitoRowReader,
   persistGatewaySessionLifecycleEventForEvent = persistGatewaySessionLifecycleEvent,
   lifecycleErrorRetryGraceMs = AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
   delegateChatError = () => false,
@@ -256,10 +260,7 @@ export function createAgentEventHandler({
           sourceRunId: evt.runId,
           seq: evt.seq,
           controlUiVisible: isControlUiVisible,
-          readIncognitoRow:
-            evt.stream === "lifecycle" && getLifecycleEventRow
-              ? () => getLifecycleEventRow(evt)
-              : undefined,
+          readIncognitoRow: evt.stream === "lifecycle" ? getIncognitoRowReader?.(evt) : undefined,
         }
       : undefined;
     return {
@@ -402,6 +403,7 @@ export function createAgentEventHandler({
       return;
     }
     clearPendingTerminalLifecycleError(evt.runId, evt.lifecycleGeneration);
+    const shouldPublish = () => opts.publishLifecycle && canPublishToSession(chatDelivery);
     const terminalPersistence =
       sessionKey && projectSessionLifecycle
         ? sessionLifecyclePublisher.persist({
@@ -416,7 +418,7 @@ export function createAgentEventHandler({
         chatRunState.registry.shift(evt.runId);
       }
       if (
-        opts.publishLifecycle &&
+        shouldPublish() &&
         !isAborted &&
         chatDelivery &&
         (isControlUiVisible || (projectSessionMessages && hasMessageSubscribers(chatDelivery)))
@@ -675,7 +677,7 @@ export function createAgentEventHandler({
           clientRunId,
           persistence: terminalPersistence,
           projection,
-          publishLifecycle: opts.publishLifecycle,
+          shouldPublish,
         });
       } else {
         settleTrackedTerminal?.({
@@ -713,6 +715,9 @@ export function createAgentEventHandler({
   };
 
   const broadcastChatDelta = (delivery: ChatDelivery, text: string) => {
+    if (!canPublishToSession(delivery)) {
+      return;
+    }
     const { sessionKey, agentId, clientRunId, sourceRunId, seq } = delivery;
     cancelPendingLiveTextFlush(chatRunState.runs.get(clientRunId), "chat");
     const run = chatRunState.getOrCreate(clientRunId);
@@ -809,7 +814,8 @@ export function createAgentEventHandler({
     event: "agent" | "chat",
     sessionKey: string | undefined,
     pending: ChatEvent | AgentEventPayload,
-    opts?: LivePayloadOptions & { readTerminalParent?: () => string | null },
+    opts?: LivePayloadOptions &
+      Pick<ChatDelivery, "readIncognitoRow"> & { readTerminalParent?: () => string | null },
   ) => {
     const state = event === "chat" && "state" in pending ? pending.state : undefined;
     const settle = state === "final" || state === "error";
@@ -821,8 +827,11 @@ export function createAgentEventHandler({
     ) {
       return;
     }
-    // Persistence, transcript publication or a failure notice may outlive the
-    // original session. Only disclose its parent once the terminal can be sent.
+    // Persistence, transcript publication or a failure notice can outlive the
+    // original session. Recheck the recipient when the frame can actually go out.
+    if (!canPublishToSession(opts)) {
+      return;
+    }
     const spawnedBy = opts?.readTerminalParent?.();
     const payload = spawnedBy ? { ...pending, spawnedBy } : pending;
     const visible = opts?.controlUiVisible ?? true;
@@ -1012,7 +1021,8 @@ export function createAgentEventHandler({
     if (lifecyclePhase !== null && lifecyclePhase !== "error") {
       clearPendingTerminalLifecycleError(evt.runId);
     }
-    const publishLifecycle = evt.admitLifecyclePublication?.() ?? true;
+    const publishLifecycle =
+      (evt.admitLifecyclePublication?.() ?? true) && canPublishToSession(chatDelivery);
     const last = unownedStatus ? 0 : (agentRunSeq.get(evt.runId) ?? 0);
     const hasSequenceGap = publishLifecycle && last > 0 && evt.seq !== last + 1;
     const isToolEvent = evt.stream === "tool";

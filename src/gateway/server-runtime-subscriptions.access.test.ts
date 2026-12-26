@@ -24,11 +24,13 @@ import {
   registerAgentRunContext,
 } from "../infra/agent-run-registry.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
+import * as logger from "../logger.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { requestRpcSourceCancellation } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import {
   emitSessionLifecycleEvent,
+  onSessionLifecycleEvent,
   onSessionIdentityMutation,
 } from "../sessions/session-lifecycle-events.js";
 import {
@@ -393,6 +395,11 @@ const incognitoDispatchCases = [
   ["end", "closed"],
   ["end", "replaced-after-emit"],
   ["end", "missing-at-emit"],
+  ["end", "mismatched"],
+  ["end", "failed-snapshot"],
+  ["end", "closed-during-snapshot"],
+  ["end", "reset-during-snapshot"],
+  ["end", "closed-after-fallback"],
   ["error", "current"],
   ["error", "reset"],
   ["error", "closed-after-dispatch"],
@@ -457,6 +464,49 @@ it.each(incognitoDispatchCases)(
         cleanup.defer(() => hold.mockRestore());
       }
       const input = await acquireIncognitoInput(agentId, sessionKey, storePath);
+      const failsSnapshot =
+        lifetime === "failed-snapshot" ||
+        lifetime === "closed-during-snapshot" ||
+        lifetime === "reset-during-snapshot" ||
+        lifetime === "closed-after-fallback";
+      const failureLogged = createDeferred();
+      let fallbacks = 0;
+      if (failsSnapshot) {
+        const failure = new Error("synthetic terminal preparation failure");
+        const report = logger.logError;
+        const log = vi.spyOn(logger, "logError").mockImplementation((message, runtime) => {
+          if (
+            message.includes("terminal session snapshot publication failed") &&
+            message.includes(failure.message)
+          ) {
+            failureLogged.resolve();
+          } else {
+            report(message, runtime);
+          }
+        });
+        cleanup.defer(() => log.mockRestore());
+        const prepare = vi.spyOn(rows, "withPreparedExactRows").mockImplementationOnce(async () => {
+          if (lifetime === "closed-during-snapshot") {
+            input.closeSession();
+          } else if (lifetime === "reset-during-snapshot") {
+            await write("reset");
+          }
+          throw failure;
+        });
+        cleanup.defer(() => prepare.mockRestore());
+        // The real subscriber captures first. Close after emission but before
+        // the lazy invalidation handler can deliver to this address.
+        cleanup.defer(
+          onSessionLifecycleEvent((evt) => {
+            if (evt.reason === "run-settled" && evt.sessionKey === sessionKey) {
+              fallbacks++;
+              if (lifetime === "closed-after-fallback") {
+                input.closeSession();
+              }
+            }
+          }),
+        );
+      }
       if (phase !== "model") {
         params.chatRunState.getOrCreate(runId).buffer = "unsent text";
       }
@@ -540,6 +590,18 @@ it.each(incognitoDispatchCases)(
       }
       await subscription.agentUnsub();
       await drainSessionEventPublications(rows);
+      if (failsSnapshot) {
+        // The rejection handler runs after row preparation drains. Its log
+        // follows emission, so all fallback dispatches have started by then.
+        await failureLogged.promise;
+        await Promise.all(
+          vi.mocked(runtimeDispatch.dispatchEventHandler).mock.results.map(({ value }) => value),
+        );
+        expect(rows.withPreparedExactRows).toHaveBeenCalledOnce();
+        expect(fallbacks).toBe(
+          lifetime === "failed-snapshot" || lifetime === "closed-after-fallback" ? 1 : 0,
+        );
+      }
       expect(
         vi
           .mocked(params.log.warn)
@@ -564,29 +626,36 @@ it.each(incognitoDispatchCases)(
         expect(params.agentRunSeq.has(runId)).toBe(false);
         expect(params.chatRunState.runs.has(runId)).toBe(false);
         expect(getAgentRunContext(runId)).toBeUndefined();
-        expect(agentEvents).toHaveLength(1);
-        expect(chat).toEqual([
-          expect.objectContaining({ runId, sessionKey, state: "delta", deltaText: "unsent text" }),
-          expect.objectContaining({
-            runId,
-            sessionKey,
-            state: phase === "end" ? "final" : "error",
-          }),
-        ]);
-        for (const payload of [agentEvents[0], ...chat]) {
-          if (
-            lifetime === "current" ||
-            (lifetime === "closed-after-dispatch" && payload !== chat[1])
-          ) {
-            expect(payload).toHaveProperty(
-              "spawnedBy",
-              "agent:main:dashboard:incognito-parent-original",
-            );
-          } else {
-            expect(payload).not.toHaveProperty("spawnedBy");
-          }
+        if (lifetime !== "current" && lifetime !== "closed-after-dispatch" && !failsSnapshot) {
+          expect(agentEvents).toEqual([]);
+          expect(chat).toEqual([]);
+          expect(changes).toEqual([]);
+          return;
         }
-        if (lifetime !== "current") {
+        expect(agentEvents).toHaveLength(1);
+        const delta = expect.objectContaining({
+          runId,
+          sessionKey,
+          state: "delta",
+          deltaText: "unsent text",
+        });
+        const terminal = expect.objectContaining({
+          runId,
+          sessionKey,
+          state: phase === "end" ? "final" : "error",
+        });
+        expect(chat).toEqual(lifetime === "closed-after-dispatch" ? [delta] : [delta, terminal]);
+        for (const payload of [agentEvents[0], ...chat]) {
+          expect(payload).toHaveProperty(
+            "spawnedBy",
+            "agent:main:dashboard:incognito-parent-original",
+          );
+        }
+        if (lifetime === "failed-snapshot") {
+          expect(changes).toEqual([
+            { agentId, sessionKey, reason: "run-settled", ts: expect.any(Number) },
+          ]);
+        } else if (lifetime !== "current") {
           expect(changes).toEqual([]);
         }
         return;

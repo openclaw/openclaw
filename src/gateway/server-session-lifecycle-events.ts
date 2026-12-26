@@ -63,7 +63,16 @@ export function createLifecycleEventBroadcastHandler(params: {
         : [emittedEvent.sessionKey],
       dropIfSlow: !runStatusChange,
     };
-    const broadcastInvalidation = (withoutRow: boolean) =>
+    const broadcastInvalidation = (withoutRow: boolean) => {
+      // A keyed fallback reaches plugins too. Lazy dispatch and failed row
+      // preparation can both outlive the session that emitted it.
+      if (
+        incognito &&
+        (routingAgentId !== incognito.query.agentId ||
+          !isCurrentIncognitoEvent(incognito, params.getSessionRowProjection?.(), "unprepared"))
+      ) {
+        return;
+      }
       params.broadcastToConnIds(
         "sessions.changed",
         {
@@ -78,6 +87,7 @@ export function createLifecycleEventBroadcastHandler(params: {
           ? { ...broadcastOptions, dropIfSlow: false, prepareSessionProjection: () => undefined }
           : broadcastOptions,
       );
+    };
     if (
       emittedEvent.reason === "delete" ||
       emittedEvent.reason === "run-settled" ||
@@ -137,16 +147,6 @@ export function createLifecycleEventBroadcastHandler(params: {
       !event.swarmGroupId && !event.catalogChanged && event.reason !== "run-capacity"
         ? `lifecycle:${event.reason}:${eventAgentId ?? ""}\0${routingAgentId}\0${event.sessionKey}`
         : undefined;
-    // A failed read may outlive its sender. Only its original session can receive
-    // the keyed fallback, just as for a prepared snapshot.
-    const onPreparationError = () => {
-      if (
-        !incognito ||
-        isCurrentIncognitoEvent(incognito, params.getSessionRowProjection?.(), "unprepared")
-      ) {
-        broadcastInvalidation(true);
-      }
-    };
     const publish = () =>
       withPreparedEventRow(
         projection,
@@ -209,7 +209,7 @@ export function createLifecycleEventBroadcastHandler(params: {
           );
         },
         coalesceKey,
-        runStatusChange ? onPreparationError : undefined,
+        runStatusChange ? () => broadcastInvalidation(true) : undefined,
         true,
       );
     try {

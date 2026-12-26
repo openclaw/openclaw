@@ -107,7 +107,7 @@ type SessionLifecyclePublication = SessionLifecycleEvent &
         phase: "end" | "error";
         persistence: Promise<void>;
         projection: SessionRowProjection | undefined;
-        publishLifecycle?: boolean;
+        shouldPublish?: () => boolean;
       }
   );
 
@@ -195,7 +195,7 @@ export function createSessionLifecyclePublisher(
         const { persistence, projection } = params;
         const broadcastSessionChange = (snapshotEvent?: AgentEventPayload) => {
           if (
-            params.publishLifecycle === false ||
+            params.shouldPublish?.() === false ||
             parseCronRunScopeSuffix(sessionKey).runId ||
             !hasSessionChangeReceivers(deps.sessionEventSubscribers.getAll())
           ) {
@@ -221,7 +221,11 @@ export function createSessionLifecyclePublisher(
             },
           )
           .catch((error: unknown) => {
-            emitSessionLifecycleEvent({ sessionKey, agentId, reason: "run-settled" });
+            // Check the event's original owner before a fallback captures
+            // whoever now occupies this key.
+            if (params.shouldPublish?.() !== false) {
+              emitSessionLifecycleEvent({ sessionKey, agentId, reason: "run-settled" });
+            }
             logError(
               `gateway: terminal session snapshot publication failed: ${formatErrorMessage(error)}`,
             );

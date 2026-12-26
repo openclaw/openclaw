@@ -258,7 +258,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             sessionEventSubscribers: params.sessionEventSubscribers,
             sessionMessageSubscribers: params.sessionMessageSubscribers,
             getSessionRowProjection: params.getSessionRowProjection,
-            getLifecycleEventRow,
+            getIncognitoRowReader: (event) =>
+              eventRowOwners.get(event)?.incognito ? () => getLifecycleEventRow(event) : undefined,
             loadGatewaySessionLifecycleSnapshotForEvent: (key, options) => {
               const event = options?.ownerEvent;
               const projection = params.getSessionRowProjection?.();
@@ -764,7 +765,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       true,
     )?.[1];
     const incognito =
-      agentId && event.reason !== "delete" && event.reason !== "run-settled"
+      agentId && event.reason !== "delete"
         ? captureIncognitoEventOwner(cfg, params.getSessionRowProjection?.(), {
             key: event.sessionKey,
             agentId,
