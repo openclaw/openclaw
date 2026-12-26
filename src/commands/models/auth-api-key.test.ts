@@ -32,7 +32,6 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { redactSensitiveText } from "../../logging/redact.js";
-import { redactRegisteredSecretValues } from "../../logging/secret-redaction-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -48,7 +47,6 @@ import {
 } from "../../state/user-model-account-authority.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
 import { removeModelAuthCredentials } from "./auth-logout.js";
-import { normalizePastedApiKey } from "./auth-manual-input.js";
 import * as configWriter from "./shared.js";
 
 const tempDirs = createTempDirTracker();
@@ -1024,66 +1022,6 @@ it("does not retry a pending credential write when its cleanup also failed", asy
   }
 });
 
-it.each([
-  ['export K="synthetic=="; # pragma: allowlist secret', "synthetic=="],
-  [" \r\nexport\t _K2='synthetic'\t# it's mine\r\n", "synthetic"],
-  ["export K=1yourxxx_@%+=:,./-1 ;", "1yourxxx_@%+=:,./-1"],
-  ["export K=synthetic\u00a0\n", "synthetic"],
-  ["tenant=synthetic # export K=1", "tenant=synthetic # export K=1"],
-  ["export synthetic-literal;", "export synthetic-literal;"],
-  ["export\u00e9=synthetic", "export\u00e9=synthetic"],
-  ["\u00e9export K=synthetic", "\u00e9export K=synthetic"],
-])("reads pasted %j as %j", (pasted, key) => {
-  expect(normalizePastedApiKey(pasted)).toBe(key);
-});
-
-it.each([
-  "\u200bexport K=synthetic",
-  "export\u200bK=synthetic",
-  "export\u00a0K=synthetic",
-  "export\nK=synthetic",
-  "export \\\nK=synthetic",
-  "export 2K=synthetic",
-  "export K =synthetic",
-  "export K= synthetic",
-  "export K=",
-  'export K="<sample-api-key>" # pragma: allowlist secret',
-  "export K=sk-...",
-  'export K="sk-\u2026"',
-  'export K="sk-***"',
-  "export K=sk-xxx",
-  "export K=your-sample-key",
-  "export K=sk-YOUR_KEY",
-  "export K=sk-example-key",
-  'export K="synthetic',
-  'export K="synthetic key"',
-  'export K="synthetic-\r\n1"',
-  'export K="synthetic\\"',
-  'export K="$OTHER_KEY"',
-  "export K=`key`",
-  "export K=synthetic#1",
-  "export K=~",
-  "export K=synthetic-{1,2}",
-  "export K=synthetic\u00a0-key",
-  "export K=synthetic-\n1",
-  "export K=synthetic OTHER=2",
-  "export K=synthetic; OTHER=2",
-  "export K=synthetic|note",
-  "export K=synthetic # note\nexport OTHER=2",
-])("reads no key from %j", (pasted) => {
-  expect(normalizePastedApiKey(pasted)).toBeUndefined();
-});
-
-it("keeps and masks the saved key when a pasted export line has only a placeholder", async () => {
-  await save('export SAMPLE_API_KEY="synthetic-exported"');
-  await expect(save('export SAMPLE_API_KEY="<your-sample-\r\napi-key>"')).rejects.toThrow(
-    "Paste only the key",
-  );
-  expect(savedProfile()).toEqual(keyCredential("synthetic-exported"));
-  const logged = 'synthetic-exported export SAMPLE_API_KEY="<your-sample-api-key>"';
-  expect(redactRegisteredSecretValues(logged, () => "***")).toBe("*** ***");
-});
-
 it("reports saved key material separately from failed config application and redacts it", async () => {
   vi.spyOn(configWriter, "updateConfig").mockRejectedValueOnce(new Error("config write failed"));
   await expect(save("ordinary-fixture\r\n-key-8304")).rejects.toThrow(
@@ -1094,6 +1032,26 @@ it("reports saved key material separately from failed config application and red
     "ordinary-fixture-key-8304",
   );
 });
+
+it.each([
+  'export SAMPLE_API_KEY="synthetic-exported"',
+  "\u200bexport\u00a0SAMPLE_API_KEY = synthetic-\r\nexported # note",
+  "export\tSAMPLE_API_KEY=synthetic-exported",
+  "export SAMPLE_API_KEY=",
+])("keeps the saved key when %j is pasted", async (pasted) => {
+  await save("synthetic-working-key");
+  await expect(save(pasted)).rejects.toThrow("Paste only the key");
+  expect(savedProfile()).toEqual(keyCredential("synthetic-working-key"));
+});
+
+it.each(["tenant=export synthetic=", "export synthetic;", "exported=synthetic"])(
+  "saves the literal key %j",
+  async (key) => {
+    await save(key);
+    expect(savedProfile()).toEqual(keyCredential(key));
+  },
+);
+
 it.each(["concurrent token", "concurrent reference", "durable token"])(
   "preserves a %s despite a stale API-key snapshot during removal",
   async (kind) => {

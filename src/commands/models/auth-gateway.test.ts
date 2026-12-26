@@ -1,6 +1,5 @@
 import { Readable } from "node:stream";
 import { expect, it } from "vitest";
-import { redactRegisteredSecretValues } from "../../logging/secret-redaction-registry.js";
 import { readGatewayApiKeyParams } from "./auth-gateway.js";
 
 async function withStdin<T>(stdin: Readable, run: () => Promise<T>): Promise<T> {
@@ -68,15 +67,4 @@ it("still aborts an unfinished piped credential read", async () => {
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });
-});
-
-it("leaves a pasted export line for the Gateway to read and masks its key", async () => {
-  const pasted = 'export SAMPLE_API_KEY="synthetic-1"\t# note';
-  await withStdin(Readable.from([`${pasted}\r\n`]), async () => {
-    await expect(
-      readGatewayApiKeyParams({ provider: "sample" }, new AbortController().signal),
-    ).resolves.toMatchObject({ apiKey: pasted });
-  });
-  expect(redactRegisteredSecretValues("saved synthetic-1", () => "***")).toBe("saved ***");
-  expect(redactRegisteredSecretValues(pasted, () => "***")).toBe("***");
 });

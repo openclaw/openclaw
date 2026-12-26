@@ -26,7 +26,6 @@ import {
   matchesProviderLoginMethod,
 } from "../../plugins/provider-login-options.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
-import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import { sleep } from "../../utils/sleep.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { WizardCancelledError, type WizardPrompter } from "../../wizard/prompts.js";
@@ -131,8 +130,7 @@ async function answerLoginStep(
     await prompter.note(sanitizeTerminalText(step.deviceCode.code), step.title ?? "Device code");
   }
   if (step.type === "text" && !process.stdin.isTTY && step.sensitive) {
-    const { apiKey } = await readGatewayApiKeyParams({ provider: "login" }, signal);
-    return normalizeSecretInput(apiKey);
+    return (await readGatewayApiKeyParams({ provider: "login" }, signal)).apiKey;
   }
   if (step.type === "progress") {
     await prompter.note(message, step.title);

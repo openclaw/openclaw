@@ -1124,12 +1124,9 @@ it.each<{
   );
 });
 
-it.each([
-  "sk-openai-\nchat-api-key-value\n",
-  'export OPENAI_API_KEY="sk-openai-chat-api-key-value"\t# note\n',
-])("writes the API key pasted as %j to the requested agent store", async (pasted) => {
+it("writes pasted API keys to the requested agent store", async () => {
   useCoderAgentConfig();
-  pipeInput(pasted);
+  pipeInput("sk-openai-\nchat-api-key-value\n");
 
   await modelsAuthPasteApiKeyCommand({ provider: "openai", agent: "coder" }, runtime);
 

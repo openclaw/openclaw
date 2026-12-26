@@ -1,4 +1,3 @@
-import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import type { WizardNextResult, WizardStep } from "../../../packages/gateway-protocol/src/index.js";
@@ -7,7 +6,6 @@ import {
   type GatewayRequestFunction,
 } from "../../gateway/call.js";
 import { GatewayTransportError } from "../../gateway/transport-error.js";
-import { redactRegisteredSecretValues } from "../../logging/secret-redaction-registry.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
@@ -102,17 +100,6 @@ async function expectRefresh(
     warnings: warning ? [[warning]] : [],
   });
 }
-
-it.each([
-  ['export SAMPLE_API_KEY="synthetic-1"\t# note', 'export SAMPLE_API_KEY="synthetic-1"# note'],
-  ['export SAMPLE_API_KEY="tenant=\r\nsynthetic', 'export SAMPLE_API_KEY="tenant=synthetic'],
-])("leaves the export line %j to the provider, masked", async (pasted, answer) => {
-  vi.spyOn(process, "stdin", "get").mockReturnValue(Readable.from([`${pasted}\r\n`]) as never);
-  const h = gateway([step({ id: "key", type: "text", sensitive: true }), done]);
-  await h.run();
-  expect(h.calls).toContainEqual(next("key", answer));
-  expect(redactRegisteredSecretValues(answer, () => "***")).toBe("***");
-});
 
 it("maps normalized API-key method and agent to the exact plugin choice", async () => {
   const opts = { provider: "OpenAI", method: "API-KEY", agent: "writer" };
