@@ -32,24 +32,47 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
-  it("places the catalog before an unconfigured provider without waiting for config", () => {
-    const initial = props({
-      cards: [card({ apiKey: undefined, availableModelCount: 0, unknownModelCount: 1 })],
-      configuredModels: [{ provider: "openai", id: "example", name: "Example" }],
-      defaultModels: { primary: "", fallbacks: [], utilityModel: null },
-      thinkingOverridden: false,
-      fastModeOverridden: false,
-      renderCatalog: () => document.createElement("section"),
-      initialConfigPending: true,
-    });
-    const container = mount(initial);
-    const providers = container.querySelector("#settings-model-providers");
-    const catalog = providers?.previousElementSibling;
-    expect(catalog?.localName).toBe("section");
-    mount({ ...initial, initialConfigPending: false }, container);
-    expect(container.querySelector("#settings-model-providers")).toBe(providers);
-    expect(providers?.previousElementSibling).toBe(catalog);
-  });
+  it.each([false, true])(
+    "keeps a listed provider in place when config arrives (saved: %s)",
+    (saved) => {
+      const listed = card({
+        id: "lmstudio",
+        displayName: "LM Studio",
+        credentialProviderIds: ["lmstudio"],
+        apiKey: undefined,
+        modelCount: 0,
+        availableModelCount: 0,
+        catalogStatus: "unavailable",
+      });
+      const initial = props({
+        cards: [listed],
+        configuredModels: [],
+        defaultModels: { primary: "", fallbacks: [], utilityModel: null },
+        thinkingOverridden: false,
+        fastModeOverridden: false,
+        renderCatalog: () => document.createElement("section"),
+        initialConfigPending: true,
+      });
+      const container = mount(initial);
+      const providers = container.querySelector("#settings-model-providers");
+      const catalog = providers?.previousElementSibling;
+      expect(catalog?.localName).toBe("section");
+      const settled = { ...listed, configKeys: saved ? [listed.id] : [] };
+      mount({ ...initial, initialConfigPending: false, cards: [settled] }, container);
+      expect(container.querySelector("#settings-model-providers")).toBe(providers);
+      expect(providers?.previousElementSibling).toBe(catalog);
+
+      mount(
+        {
+          ...initial,
+          initialConfigPending: false,
+          cards: [{ ...settled, catalogStatus: "ready", availableModelCount: 1, modelCount: 1 }],
+        },
+        container,
+      );
+      expect(providers?.nextElementSibling).toBe(catalog);
+    },
+  );
 
   it("keeps installed model choices visible while the empty catalog waits for config", () => {
     const initial = props({
