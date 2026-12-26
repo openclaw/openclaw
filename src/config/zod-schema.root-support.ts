@@ -249,14 +249,14 @@ export const NodeHostMcpServerNameSchema = McpServerNameSchema.refine(
   "MCP server name must be non-empty and must not have surrounding whitespace",
 );
 
-export type McpServersSchema = z.ZodPreprocess<
-  z.ZodRecord<z.ZodType<string>, typeof McpServerSchema>
+export type McpServersSchema<TServer extends z.ZodType = typeof McpServerSchema> = z.ZodPreprocess<
+  z.ZodRecord<z.ZodType<string>, TServer>
 >;
 
-function createMcpServersSchema(
+function createMcpServersSchema<TServer extends z.ZodType>(
   serverNameSchema: z.ZodType<string>,
-  serverSchema: typeof McpServerSchema = McpServerSchema,
-): McpServersSchema {
+  serverSchema: TServer,
+): McpServersSchema<TServer> {
   return z.preprocess(
     (value, ctx) => {
       if (
@@ -294,7 +294,7 @@ export function validateHttpOrigin(value: string): boolean {
 export const McpConfigSchema = z
   .strictObject({
     sessionIdleTtlMs: z.number().finite().min(0).optional(),
-    servers: createMcpServersSchema(McpServerNameSchema).optional(),
+    servers: createMcpServersSchema(McpServerNameSchema, McpServerSchema).optional(),
     traceparentOrigins: z
       .record(
         McpServerNameSchema,

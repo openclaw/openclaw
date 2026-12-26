@@ -194,3 +194,4 @@ export const NodeHostMcpServerSchema = McpServerSchema.safeExtend({
 });
 
 export type McpServerConfigInput = z.input<typeof McpServerSchema>;
+export type NodeHostMcpServerConfigInput = z.input<typeof NodeHostMcpServerSchema>;
