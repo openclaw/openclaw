@@ -266,6 +266,40 @@ struct ChatMessageQueueViewModelTests {
             String(localized: "Couldn’t delete the message. Try again."))
     }
 
+    @Test func `a send that waited at the tap keeps waiting when the outbox adopts it`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.staleHistoryRows = []
+        }
+        model.load()
+        await model.bootstrapTask?.value
+        await waitForObservedState { model.hasRestoredOutboxMessages && model.healthOK }
+        let command = outboxTestCommand(
+            id: UUID().uuidString, text: "Here is the clip", createdAt: Date().timeIntervalSince1970)
+        let optimistic = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "Here is the clip")],
+            timestamp: 1,
+            idempotencyKey: "\(command.id):user")
+        model.appendMessage(optimistic)
+        model.optimisticSendMessageID = optimistic.id
+        model.optimisticSendWaitsForReply = true
+        #expect(await store.enqueueCommand(command))
+        model.flushOutboxIfNeeded()
+        await gate.waitUntilStarted()
+        #expect(model.outboxSendContextByMessageID[optimistic.id]?.waitsForReply == true)
+        try await finishOutboxFlush(model, at: gate)
+    }
+
     @Test func `a send still preparing waits even after the reply ahead ends`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }

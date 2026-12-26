@@ -1023,9 +1023,10 @@ extension OpenClawChatViewModel {
         // reason for dimming on this row instead of consulting the current run at render time.
         let context = self.outboxSendContextByMessageID[messageID]
         if context == nil || (command.status == .queued && context?.waitsForReply == false) {
+            let waitedAtSend = self.optimisticSendMessageID == messageID && self.optimisticSendWaitsForReply
             self.outboxSendContextByMessageID[messageID] = (
                 command.queueMode,
-                command.status == .queued && !self.healthOK
+                waitedAtSend || command.status == .queued && !self.healthOK
                     || self.sendWaitsForReply(runID: command.id, queueMode: command.queueMode))
         }
         if command.status == .failed {

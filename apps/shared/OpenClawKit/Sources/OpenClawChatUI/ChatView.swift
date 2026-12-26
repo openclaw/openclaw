@@ -1708,7 +1708,7 @@ extension OpenClawChatView {
     /// The reply ahead ended and the next queued message left the strip: it arrives in the transcript the way a
     /// sent message does (`ChatReadingPosition.turnSent`), unless the reader is elsewhere in the history.
     private func queuedMessageJoinedTranscript(previous: [UUID], held: [UUID]) {
-        let left = Set(previous).subtracting(held)
+        let left = Set(previous).subtracting(held).filter { self.viewModel.outboxState(for: $0)?.isFailed != true }
         guard !left.isEmpty, self.hasPerformedInitialScroll, self.searchMessageID == nil,
               self.scroll.pinnedHistory == nil, self.scroll.isAtLiveEdge,
               let joined = self.viewModel.transcriptMessages.last(where: { left.contains($0.id) })
