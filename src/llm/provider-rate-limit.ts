@@ -8,6 +8,7 @@ import {
   hasSharedRateLimitEvidence,
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
+import { resolveSecretSentinel } from "../secrets/sentinel.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -40,6 +41,7 @@ type Waiter = WaitOptions & {
 
 type Gate = {
   keys: Set<string>;
+  providers: Set<string>;
   retryAt: number;
   nextAt: number;
   expiresAt: number;
@@ -66,6 +68,12 @@ const admissionContext = new AsyncContext<{ pendingUntil?: number; probe?: Targe
 
 const admittedSendLimit = new AsyncContext<number>(
   Symbol.for("openclaw.providerRateLimit.sendLimit"),
+);
+
+/** The credential a request already paced at admission; its first physical fetch uses that slot. */
+type AdmittedSend = { key?: string; consumed?: boolean };
+const admittedFirstSend = new AsyncContext<AdmittedSend>(
+  Symbol.for("openclaw.providerRateLimit.admittedFirstSend"),
 );
 
 function sendWaitLimit(
@@ -253,6 +261,9 @@ function merge(gate: Gate, other: Gate) {
   gate.retryAt = Math.max(gate.retryAt, other.retryAt);
   gate.nextAt = Math.max(gate.nextAt, other.nextAt);
   gate.expiresAt = Math.max(gate.expiresAt, other.expiresAt);
+  for (const provider of other.providers) {
+    gate.providers.add(provider);
+  }
   for (const key of other.keys) {
     gate.keys.add(key);
     gates.set(key, gate);
@@ -299,8 +310,14 @@ function rateLimitKey(
   return organization
     ? `${scope}:org:${sha256Hex(organization)}`
     : credential
-      ? `${scope}:credential:${sha256Hex(credential.replace(/^Bearer\s+/i, ""))}`
+      ? `${scope}:credential:${sha256Hex(plainCredential(credential))}`
       : undefined;
+}
+
+/** Secret refs are admitted as process-local sentinels and sent as the stored value. */
+function plainCredential(credential: string) {
+  const value = credential.replace(/^Bearer\s+/i, "");
+  return resolveSecretSentinel(value) ?? value;
 }
 
 function requestIdentity(
@@ -366,13 +383,68 @@ function waitAtGate(gate: Gate, options: WaitOptions): Promise<void> {
   });
 }
 
+export function listProviderRateLimitGateProviders(): string[] {
+  return [...new Set(Array.from(gates.values(), (gate) => [...gate.providers]).flat())];
+}
+
+/**
+ * Operator recovery for the given provider credentials only: end their learned floors and let the
+ * limiter pace any queued sends. A credential is released only for the provider that owns it.
+ * Shared limits, and gates another provider or credential also holds, keep their deadline.
+ */
+export function clearProviderRateLimitGates(
+  targets: Iterable<{ provider: string; credential: string }>,
+): void {
+  const owned = new Set(
+    Array.from(targets, ({ provider, credential }) =>
+      JSON.stringify([provider, rateLimitKey("", undefined, credential)]),
+    ),
+  );
+  for (const gate of new Set(gates.values())) {
+    const held = [...gate.keys].flatMap((key) => {
+      const at = key.indexOf(":credential:");
+      return at < 0 ? [] : [key.slice(at)];
+    });
+    if (
+      gate.probe === "shared" ||
+      !held.length ||
+      !held.every((key) =>
+        [...gate.providers].every((provider) => owned.has(JSON.stringify([provider, key]))),
+      )
+    ) {
+      continue;
+    }
+    if (!gate.queue.length) {
+      if (gate.nextAt > monotonicNow()) {
+        // Keep the reserved pacing slot; only the learned floor ends.
+        gate.retryAt = monotonicNow();
+        gate.expiresAt = gate.nextAt;
+        schedule(gate);
+        continue;
+      }
+      clearTimeout(gate.timer);
+      for (const key of gate.keys) {
+        gates.delete(key);
+      }
+      continue;
+    }
+    gate.retryAt = monotonicNow();
+    gate.expiresAt = gate.retryAt + 60_000;
+    for (const waiter of gate.queue.slice()) {
+      notify(waiter);
+    }
+    schedule(gate);
+  }
+}
+
 export function waitForOrdinaryProviderSend(
   model: Pick<Model, "id" | "provider" | "baseUrl">,
   headers: HeadersInit | undefined,
   signal: AbortSignal | undefined,
   timeoutMs: number | undefined,
 ): Promise<void> | undefined {
-  if (!gates.size || !headers || admissionContext.getStore()?.probe) {
+  const admitted = admittedFirstSend.getStore();
+  if (!headers || admissionContext.getStore()?.probe || (!gates.size && !admitted?.key)) {
     return undefined;
   }
   const physical = headers instanceof Headers ? headers : new Headers(headers);
@@ -381,8 +453,14 @@ export function waitForOrdinaryProviderSend(
     physical.get("openai-organization"),
     physical.get("authorization"),
   );
+  // The first fetch of an admitted request reuses the pacing slot taken at admission. A real
+  // resend, or a send whose floor was raised after admission, still waits behind the queue.
+  const firstSend = key !== undefined && admitted?.key === key && !admitted.consumed;
+  if (firstSend) {
+    admitted.consumed = true;
+  }
   const gate = key ? gates.get(key) : undefined;
-  if (!gate || gate.retryAt <= monotonicNow()) {
+  if (!gate || (gate.retryAt <= monotonicNow() && (firstSend || !hasActiveQueue(gate)))) {
     return undefined;
   }
   const context = getModelTransportContext();
@@ -406,6 +484,7 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   const inherited = key !== undefined && options?.[admittedAccount] === key;
   const retryDeadline = admissionContext.getStore();
   const admittedOptions = key && !inherited ? { ...options, [admittedAccount]: key } : options;
+  const admitted: AdmittedSend = {};
 
   return {
     runWithSendLimit<R>(run: (options: T) => R): R {
@@ -416,7 +495,7 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         getModelTransportContext(),
       );
       return admittedSendLimit.run(Math.min(limit, inheritedLimit ?? Infinity), () =>
-        run(admittedOptions),
+        admittedFirstSend.run(admitted, () => run(admittedOptions)),
       );
     },
     async wait(
@@ -461,6 +540,9 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         signal,
         onWait,
       });
+      if (key && !inherited) {
+        admitted.key = key;
+      }
       if (probe?.admission === "waiting") {
         probe.admission = { scope };
       }
@@ -468,11 +550,19 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         retryDeadline.pendingUntil = undefined;
       }
     },
-    observe: key && !inherited ? observeProviderRateLimit.bind(undefined, scope, key) : undefined,
+    observe:
+      key && !inherited
+        ? observeProviderRateLimit.bind(undefined, scope, key, model.provider)
+        : undefined,
   };
 }
 
-function observeProviderRateLimit(scope: string, key: string, message: AssistantMessage): void {
+function observeProviderRateLimit(
+  scope: string,
+  key: string,
+  provider: string,
+  message: AssistantMessage,
+): void {
   if (message.stopReason !== "error" || message.retryAfterMs === null) {
     return;
   }
@@ -498,11 +588,13 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
   const gate: Gate = existing ?? {
     keys: new Set([key]),
+    providers: new Set(),
     retryAt: 0,
     nextAt: 0,
     expiresAt: 0,
     queue: [],
   };
+  gate.providers.add(provider);
   gates.set(key, gate);
   const orgGate = orgKey ? gates.get(orgKey) : undefined;
   if (orgGate && orgGate !== gate) {
