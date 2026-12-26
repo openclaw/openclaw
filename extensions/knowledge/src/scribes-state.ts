@@ -149,7 +149,7 @@ function messageText(message: unknown): string {
 const STATUS_LINE =
   /^scribe status\s*:\s*(on|done|failed|needs[ -]attention)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
 
-export function statusFromText(text: string): ScribeResult | undefined {
+function statusFromText(text: string): ScribeResult | undefined {
   for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
     const match = STATUS_LINE.exec(
       line

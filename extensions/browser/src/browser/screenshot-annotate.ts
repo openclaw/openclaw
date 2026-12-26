@@ -43,7 +43,7 @@ interface PlanAnnotationsParams {
 }
 
 function refToNumber(ref: string): number {
-  const match = ref.match(/(\d+)/);
+  const match = ref.match(/(\d+)$/);
   if (!match) {
     return 0;
   }

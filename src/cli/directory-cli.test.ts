@@ -163,8 +163,11 @@ describe("registerDirectoryCli", () => {
       };
     });
 
-    await runDirectory(["self", "--channel", "slack", "--json"]);
+    await runDirectory(["self", "--channel", "slack"]);
 
+    expect(mocks.resolveInstallableChannelPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ rawChannel: "slack", allowInstall: true, json: false }),
+    );
     expect(mocks.replaceConfigFile).toHaveBeenCalledTimes(1);
     const replaceArgs = firstRecordArg(mocks.replaceConfigFile);
     expect(replaceArgs.sourceConfig).toEqual({
@@ -186,10 +189,56 @@ describe("registerDirectoryCli", () => {
         cfg: { ...runtimeConfig, channels: { slack: { botToken: "resolved-directory-token" } } },
       }),
     );
-    expect(runtimeState.defaultRuntime.log).toHaveBeenCalledWith(
-      JSON.stringify({ id: "self-1", name: "Family Phone" }, null, 2),
-    );
+    expect(runtimeState.runtimeLogs.join("\n")).toContain("Family Phone");
+    expect(runtimeState.defaultRuntime.writeJson).not.toHaveBeenCalled();
     expect(runtimeState.defaultRuntime.error).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, string[]]>([
+    ["self", ["self", "--channel", "telegram", "--json"]],
+    ["peers list", ["peers", "list", "--channel", "telegram", "--json"]],
+  ])("keeps %s plugin installation out of JSON output", async (_label, args) => {
+    mocks.resolveInstallableChannelPlugin.mockResolvedValue({
+      cfg: { channels: {} },
+      channelId: "telegram",
+      catalogEntry: { id: "telegram" },
+      plugin: undefined,
+      configChanged: false,
+    });
+    const message =
+      'Channel plugin "telegram" is not installed. Run openclaw channels add --channel telegram first.';
+
+    await expect(runDirectory(args)).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message,
+    });
+
+    expect(mocks.resolveInstallableChannelPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ rawChannel: "telegram", allowInstall: true, json: true }),
+    );
+    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+    expect(runtimeState.defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(runtimeState.defaultRuntime.exit).not.toHaveBeenCalled();
+  });
+
+  it("fails cleanly when an explicit channel plugin is missing without a terminal", async () => {
+    mocks.resolveInstallableChannelPlugin.mockResolvedValue({
+      cfg: { channels: {} },
+      channelId: "telegram",
+      catalogEntry: { id: "telegram" },
+      plugin: undefined,
+      configChanged: false,
+    });
+    const message =
+      'Channel plugin "telegram" is not installed. Run openclaw channels add --channel telegram first.';
+
+    await expect(runDirectory(["self", "--channel", "telegram"])).rejects.toThrow("exit:1");
+
+    expect(mocks.resolveInstallableChannelPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ rawChannel: "telegram", json: false }),
+    );
+    expect(runtimeState.runtimeErrors.join("\n")).toContain(message);
+    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
   });
 
   it("rejects blank group IDs before setup writes", async () => {

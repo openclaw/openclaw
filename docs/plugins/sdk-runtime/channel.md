@@ -11,16 +11,16 @@ Channel-specific runtime helpers, available when a channel plugin is loaded. Par
 
 ## Queued source replies
 
-A channel with a task-correlated reply destination can pass
-`replyOptions.onQueuedFollowupReplyBatch` to inbound dispatch. The callback stays
-attached to that input when it queues behind an active turn. Batches mark
-progress or completed, failed, and aborted execution; settle the source task only
-on a terminal batch, including a successful one with no payloads.
+A channel whose source task needs an explicit completion can pass
+`replyOptions.onQueuedFollowupReplyBatch` to inbound dispatch. The callback also
+receives replies for input that queued behind an active turn. Batches mark
+progress or completed, failed, and aborted execution. Settle the source task only
+on a terminal batch, including a successful one with no payloads, and make
+settlement idempotent.
 
-Set the callback's `ownsCompletion(channel)` predicate for the channel whose
-completion it handles, so matching replies go to this callback instead of a new
-outbound message. Leave it unset for ordinary channel replies. Make settlement
-idempotent.
+Set the callback's `ownsCompletion(channel)` predicate so matching replies go to
+this callback instead of a new outbound message. Leave it unset for ordinary
+channel replies.
 
 ## Channel namespaces
 
@@ -47,7 +47,7 @@ idempotent.
     | `threadBindings` | Adjust idle-timeout/max-age for bound session threads. |
     | `runtimeContexts` | Register, read, and watch process-local per-channel/account/capability context. |
 
-    Optional async `api.runtime.channel.commands.hasExecutableCommand(text, cfg, options)` conservatively recognizes command and directive forms using the complete built-in catalog, existing parsers and the routed reply runtime’s command and skill catalogs. The host supplies and scopes it; channel plugins do not implement it. Pass the routed agent, session key/store, group mention context, and the unchanged inspected binding route in `skillContext.route` when present. Binding facts select the published runtime without changing session storage or skill-read ownership. Session-disabled skills remain recognized, and both current and reset-preserved skill contexts contribute names; this does not predict a future session or authorize or execute commands. Older runtimes can omit the method; Telegram then keeps the original command-eligible batch. `shouldComputeCommandAuthorized` remains a broader authorization-preflight hint.
+    Optional async `api.runtime.channel.commands.hasExecutableCommand(text, cfg, options)` tells you whether text looks like a command or directive for the routed agent. Pass the routed agent, session key/store, group mention context, and the inspected binding route in `skillContext.route` when present. It does not authorize or run the command. Older runtimes omit it. `shouldComputeCommandAuthorized` remains a broader hint.
 
     `api.runtime.channel.media` is the preferred surface for channel media downloads and storage:
 
@@ -66,13 +66,13 @@ idempotent.
 
     Remote media options and `fetchWithSsrFGuard(...)` from `openclaw/plugin-sdk/ssrf-runtime` accept a synchronous `beforeRequest` callback that runs immediately before every request, including each redirect hop and retry. If it throws, the request is not sent and the error propagates. Promise or thenable results are rejected.
 
-    For `saveRemoteMedia(...)`, pass a synchronous `assertCurrent` callback when a read can lose permission while its body downloads. It is rechecked through requests, streaming, and saving the file, and unsaved files are cleaned up on failure. Also forward cancellation with `requestInit.signal`.
+    For `saveRemoteMedia(...)`, pass a synchronous `assertCurrent` callback when a read can lose permission while its body downloads. It is rechecked through requests, streaming, and saving the file. Also forward cancellation with `requestInit.signal`.
 
-    Guarded fetch also accepts a synchronous `resolveDispatcherPolicy(url)` override, evaluated for each redirect. An undefined result uses `dispatcherPolicy`, or direct routing when none is set. To keep operator-configured proxy routing, use `resolveEnvHttpProxyAgentOptions` and `matchesNoProxy` from `openclaw/plugin-sdk/fetch-runtime` for each hop. The `trusted_explicit_proxy` mode allows HTTP, HTTPS, `socks:`, and `socks5:` proxy URLs and lets the trusted proxy resolve target DNS; proxy-host and target-host policy still apply. Direct hops keep DNS pinning. Strict mode rejects SOCKS proxies, and the trusted-env-proxy mode is HTTP(S)-only.
+    Guarded fetch also accepts a synchronous `resolveDispatcherPolicy(url)` override, evaluated for each redirect. An undefined result uses `dispatcherPolicy`, or direct routing when none is set. To keep operator-configured proxy routing, use `resolveEnvHttpProxyAgentOptions` and `matchesNoProxy` from `openclaw/plugin-sdk/fetch-runtime` for each hop. The `trusted_explicit_proxy` mode allows HTTP, HTTPS, `socks:`, and `socks5:` proxy URLs and lets the trusted proxy resolve target DNS; proxy-host and target-host policy still apply. Strict mode rejects SOCKS proxies, and the trusted-env-proxy mode is HTTP(S)-only.
 
-    When returning a guarded response for streaming, wrap it with `responseWithRelease(response, release)` from `openclaw/plugin-sdk/fetch-runtime` so the request is released when the body completes, fails, or is cancelled. Consume or cancel bodies explicitly; garbage collection cleanup is best effort.
+    When returning a guarded response for streaming, wrap it with `responseWithRelease(response, release)` from `openclaw/plugin-sdk/fetch-runtime`. Always consume or cancel the body.
 
-    Guarded fetch accepts `streamTimeoutMs` for header and body inactivity, separate from the whole-request `timeoutMs`; when both are supplied, `timeoutMs` takes precedence. `createPinnedDispatcher` accepts `streamTimeoutMs` as its fifth argument. Connection deadlines still apply, and omitted values use the default transport policy.
+    Guarded fetch accepts `streamTimeoutMs` for header and body inactivity, separate from the whole-request `timeoutMs`; when both are supplied, `timeoutMs` takes precedence. `createPinnedDispatcher` accepts `streamTimeoutMs` as its fifth argument.
 
     `api.runtime.channel.mentions` is the shared inbound mention-policy surface for bundled channel plugins that use runtime injection:
 
@@ -116,7 +116,7 @@ idempotent.
   </Accordion>
 </AccordionGroup>
 
-Reply options accept `onVisibleWorkSessions(sessions)` to receive visible work sessions. For a new child created through the local Gateway, the host awaits this callback before the child's first turn, so plugins can store session context first. Sessions are also reported before final reply delivery, even when the run failed. Each descriptor carries `sessionKey`, the session `url`, and an optional `label`. A child can be reported twice; deduplicate by session key.
+Reply options accept `onVisibleWorkSessions(sessions)` to receive visible work sessions. For a new child created through the local Gateway, the host awaits this callback before the child's first turn, so you can store session context first. Each descriptor carries `sessionKey`, the session `url`, and an optional `label`. Sessions are reported again before the final reply, even when the run failed, so deduplicate by session key.
 
 ## Awaited conversation binding mutations
 
@@ -137,15 +137,13 @@ and `prepareConversationRouteOwners` is not available. See
 
 Await `getSessionBindingService().touchAsync(bindingId, at, scope)` when recording
 binding activity. Adapters implement `touchAsync` to return a Promise that
-settles when the write is accepted; failures propagate. Retired adapter
-registrations are skipped.
+settles when the write is accepted; failures propagate.
 
 Use `resolveRuntimeConversationBindingRouteAsync` for routing that records
-activity; it rechecks the binding before returning the route. For read-only
-ownership checks, await `service.inspectByConversationAsync(conversation)` and
-pass the result to `inspectRuntimeConversationBindingRoute({ route, inspection })`,
-which does not access storage. Inspection distinguishes a missing binding from
-an unavailable adapter and does not create stores or prune expired rows.
+activity. For read-only ownership checks, await
+`service.inspectByConversationAsync(conversation)` and pass the result to
+`inspectRuntimeConversationBindingRoute({ route, inspection })`. Inspection
+distinguishes a missing binding from an unavailable adapter.
 
 `inspectRuntimeConversationBindingRoute` and the synchronous
 `resolveRuntimeConversationBindingRoute` accept either a completed `route` or a
@@ -171,18 +169,14 @@ const result = inspectRuntimeConversationBindingRoute({
 });
 ```
 
-Import `resolveAgentRoute` from `openclaw/plugin-sdk/routing`. A bound agent can
-supply the route even when the roster requires an explicit selection.
-Agent-scoped session keys take precedence; unscoped targets can use
-`metadata.agentId`. Missing, ignored cron-run, and plugin-owned bindings, and
-unscoped targets without a metadata agent ID, leave `boundAgentId` undefined.
-Plugin bindings keep `bindingRecord` so a channel can tell a plugin fallback from
-an unbound parent. If an agent-owned binding selects a different agent, core
-rebuilds `mainSessionKey` and `lastRoutePolicy` for the bound agent; this also
-applies to completed routes. Keep these facts through context construction so
-reply admission can reject a revoked, reassigned, or unavailable owner. To keep
-a captured selection, await the scoped `touchAsync` after projection and use that
-route for admission.
+Import `resolveAgentRoute` from `openclaw/plugin-sdk/routing`. Agent-scoped
+session keys take precedence; unscoped targets can use `metadata.agentId`.
+Missing, ignored cron-run, and plugin-owned bindings, and unscoped targets
+without a metadata agent ID, leave `boundAgentId` undefined. Plugin bindings keep
+`bindingRecord` so a channel can tell a plugin fallback from an unbound parent.
+If the binding selects a different agent, core rebuilds `mainSessionKey` and
+`lastRoutePolicy` for it. Keep these facts through context construction so
+OpenClaw can reject a revoked, reassigned, or unavailable owner.
 
 Adapters provide `inspectByConversationAsync` for read-only inspection and
 `resolveByConversationAsync` for ordinary lookup; the host service exposes both.

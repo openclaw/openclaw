@@ -15,6 +15,7 @@ import android.graphics.Rect
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import android.widget.Magnifier
 import android.widget.TextView
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -61,6 +63,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.withKeyDown
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -1098,6 +1101,35 @@ class ChatMessageViewsTest {
     composeRule.onNodeWithText("site-visit.m4a", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithText("0:07", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onAllNodesWithText("See attached.", substring = true, useUnmergedTree = true).assertCountEquals(0)
+  }
+
+  @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun messageMenuOpensWhereTheFingerIs() {
+    val direction = mutableStateOf(LayoutDirection.Ltr)
+    composeRule.setContent {
+      CompositionLocalProvider(LocalLayoutDirection provides direction.value) {
+        ClawDesignTheme {
+          ChatMessageActionHost(text = "A long answer", onReply = {}) {
+            Box(Modifier.size(width = 360.dp, height = 700.dp).testTag("long-answer"))
+          }
+        }
+      }
+    }
+
+    for (side in LayoutDirection.entries) {
+      composeRule.runOnIdle { direction.value = side }
+      composeRule.onNodeWithTag("long-answer", useUnmergedTree = true).performTouchInput { longClick(Offset(80f, 500f)) }
+
+      composeRule.runOnIdle {
+        val menu =
+          WindowInspector.getGlobalWindowViews().map { it.layoutParams }.filterIsInstance<WindowManager.LayoutParams>().single {
+            it.type == WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL
+          }
+        assertEquals(side.name, 80 to 500, menu.x to menu.y)
+      }
+      composeRule.onNodeWithText("Reply").performClick()
+    }
   }
 
   @Test

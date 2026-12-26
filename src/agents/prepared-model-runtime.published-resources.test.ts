@@ -99,9 +99,13 @@ vi.mock("./prepared-model-runtime.js", async (importOriginal) => {
   };
 });
 
-it.each(["BTW parent close", "BTW parent close during acquisition"])(
-  "retains an acquired SQLite source through %s and replacement",
-  async (mode) => {
+it.each([
+  { mode: "BTW parent close", limit: "read-only", toolCalls: "deny" },
+  { mode: "BTW parent close during acquisition", limit: "coding profile", toolCalls: "deny" },
+  { mode: "BTW parent close", limit: "none", toolCalls: undefined },
+])(
+  "retains an acquired SQLite source through $mode and replacement with tool limit $limit",
+  async ({ mode, limit, toolCalls }) => {
     await withOpenClawTestState(
       { label: "published-runtime-resources", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
       async (state) => {
@@ -192,6 +196,7 @@ module.exports = {
 `,
         );
         const config: OpenClawConfig = {
+          ...(limit === "coding profile" ? { tools: { profile: "coding" as const } } : {}),
           agents: {
             entries: { main: {} },
             defaults: {
@@ -245,9 +250,9 @@ module.exports = {
               owner: "btw",
               prompt: "What is the answer?",
               tools: [],
-              // Native tools cannot be narrowed to this list, so read-only forks deny tool calls.
+              // Native tools cannot be narrowed to a list, so limited forks deny tool calls.
               optionalTools: ["read"],
-              readOnly: true,
+              ...(limit === "read-only" ? { readOnly: true as const } : {}),
               cfg: config,
               agentId: "main",
               agentDir: input.agentDir,
@@ -298,7 +303,7 @@ module.exports = {
           expect(original.database.isOpen).toBe(true);
           bridge.cleanupFinish.resolve();
           expect(await sideQuestion).toEqual({ text: "42" });
-          expect(bridge.toolCalls).toEqual(["deny"]);
+          expect(bridge.toolCalls).toEqual([toolCalls]);
           await bridge.abortObserved.promise;
           expect(bridge.abortRegistry.current === first.snapshot.pluginRegistry).toBe(true);
           await owner.drain();

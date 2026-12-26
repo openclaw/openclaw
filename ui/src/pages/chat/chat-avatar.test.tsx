@@ -239,6 +239,16 @@ it("renders a source-bound native portrait without borrowing the viewer's profil
   expect(sender.identity).toEqual(identity);
 });
 
+it("uses the Reef friend’s initial while keeping the agent label", () => {
+  const name = "@mira's agent";
+  const avatar = renderNativeAvatar({
+    name,
+    identity: { ...nativeSender().identity, pluginId: "reef", id: "mira" },
+  });
+  expect(avatar?.textContent?.trim()).toBe("M");
+  expect(avatar?.getAttribute("aria-label")).toBe(name);
+});
+
 it("keeps sender initials when a channel portrait belongs to another account", () => {
   const avatar = renderNativeAvatar(nativeSender("another-bot"));
   expect(avatar?.querySelector("openclaw-channel-avatar")).toBeNull();

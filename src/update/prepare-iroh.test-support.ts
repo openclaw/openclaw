@@ -24,7 +24,8 @@ export async function irohRepository(
   const { checkout, source } = await repository();
   const bare = path.join(root, "remote.git");
   const crate = path.join(source, irohCrate);
-  const git = (cwd: string, ...args: string[]) => exec("git", ["-C", cwd, ...args]);
+  const git = (cwd: string, ...args: string[]) =>
+    exec("git", ["-C", cwd, "-c", "maintenance.auto=false", ...args]);
   const publish = async (message: string) => {
     await git(source, "add", ".");
     await git(source, "commit", "-m", message);

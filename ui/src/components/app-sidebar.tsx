@@ -14,6 +14,7 @@ import {
 import { sidebarViewForPage } from "../app-navigation.ts";
 import { pluginTabKey, pluginTabRefFromSearch } from "../app-route-paths.ts";
 import { selectShellRouteState } from "../app/app-host-route-state.ts";
+import { selectRenderedRouteMatch } from "../app/router-outlet-presentation.ts";
 import { projectApplicationConfig } from "../lib/reactive/application.ts";
 import { useApplication, useOptionalApplication } from "../lib/reactive/context.ts";
 import { i18nRevision } from "../lib/reactive/i18n.ts";
@@ -128,6 +129,12 @@ function AppSidebarContent(
       return;
     }
     previousSelection = selection;
+    const pending = state.pendingMatches[0];
+    const awaitingDestination =
+      pending !== undefined && selectRenderedRouteMatch(state.matches[0], pending) !== pending;
+    if (awaitingDestination && !hidePortals) {
+      return;
+    }
     const nextView =
       (view === "portals" && !alongside ? undefined : view) ??
       (hidePortals ? "sessions" : undefined);
@@ -320,7 +327,11 @@ function AppSidebarContent(
     return source ? projectOwner(source, (current) => current.read()) : null;
   });
   const narrationState = createParkedProjection(
-    () => narrationProjection()?.read(),
+    () => {
+      const activity = narrationProjection()?.read();
+      owner.sessionProjection.refreshSubtitles(activity);
+      return activity;
+    },
     () => {
       projection.revision();
       return props.navigationVisible && owner.sessionsShowPreview;
@@ -460,8 +471,12 @@ function AppSidebarContent(
     </Show>,
   );
   const subtitleRefresh = createTimeout(() => {
-    owner.sessionProjection.invalidate();
-    owner.invalidate();
+    const source = narration()?.();
+    if (source) {
+      source.refresh();
+    } else {
+      owner.invalidate();
+    }
   });
   createEffect(
     () => {
@@ -482,7 +497,7 @@ function AppSidebarContent(
         synchronizePage();
       }
       const deadline = owner.sessionProjection.subtitleDeadline;
-      if (owner.isConnected && Number.isFinite(deadline)) {
+      if (owner.isConnected && owner.navigationVisible && Number.isFinite(deadline)) {
         subtitleRefresh.schedule(Math.max(0, deadline - Date.now()));
         return subtitleRefresh.cancel;
       }

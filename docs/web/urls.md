@@ -13,7 +13,7 @@ The Control UI uses readable paths for pages and session links. A configured `ga
 
 ## Session and dashboard URLs
 
-**Copy link** in the session menu uses `gateway.publicOrigin` and the base path when configured. Otherwise it uses the connected Gateway's address, so a link copied over an SSH tunnel works only through that tunnel. Through OpenClaw ID remote access, it uses the claw's own address, which only members can open; preview and public links keep the public address. Copied links contain no credentials. Recipients need Gateway access unless the thread has [public access](/web/urls#public-session-transcripts).
+**Copy link** in the session menu uses `gateway.publicOrigin` and the base path when configured. Otherwise it uses the connected Gateway's address, so a link copied over an SSH tunnel works only through that tunnel. Through OpenClaw ID remote access, it uses an address that only members can open. Copied links contain no credentials. Recipients need Gateway access unless the thread has [public access](/web/urls#public-session-transcripts).
 
 Chat and dashboard views share one path format:
 
@@ -36,13 +36,13 @@ Chat and dashboard views share one path format:
 
 - **Short ids** are the first 8 to 32 lowercase hexadecimal characters of the key's trailing UUID, without dashes. The Control UI generates all 32.
 - **Literal escapes:** segments equal to `.` or `..` become `~dot` and `~dotdot`; a leading `~` is doubled.
-- **Reserved single segments** `main`, `global`, `boot`, and `sessions` are always literal. The key `agent:research:global` uses `/chat/research/~key/global`; `/chat/research/global` still resolves to it. The raw `global` home session uses `/chat/research`.
-- **`session.mainKey`** is ignored. Setting it to `"workspace"` does not make `/chat/research/workspace` a main-session route.
+- **Reserved single segments** `main`, `global`, `boot`, and `sessions` are always literal. The key `agent:research:global` uses `/chat/research/~key/global`.
+- **`session.mainKey`** does not affect URLs.
 - **Incognito links** require administrator access and work until the Gateway restarts.
 - **`?dashboard=expanded`** on a chat link opens with the dashboard as the main view. **Restore split** brings the side panel back.
 - **`?draft=<text>`** fills the composer once on chat and dashboard paths.
 
-Opening `/` or `/chat` restores the browser's last session. If it no longer exists, the UI opens its agent's main session, or the current agent if that one was removed. If you cannot open that Home session, for example as an invited OpenClaw ID member, it opens **New Session**.
+Opening `/` or `/chat` restores the browser's last session, or else the agent's main session. If you cannot open that one, it opens **New Session**.
 
 To continue a link in the terminal or a coding harness, see [Session synchronization and attachment](/concepts/session-attachment).
 
@@ -52,9 +52,7 @@ These parts are stable: the `/chat` and `/dashboard` namespaces, the agent id wi
 
 - Renaming a session, or its agent's display name, does not break a link. Moving a session to another agent does; copy its current link.
 - The agent segment scopes the lookup. Changing it can select a different session or none.
-- The slug is decorative. When several sessions match a short id, a matching slug narrows them. If that does not settle it, the UI shows the matches instead of guessing; use a longer prefix. Gateways return at most ten recent candidates.
-- A single literal segment that matches no session key is also tried as a display name. Exact matches always win.
-- After resolving a link, the UI replaces the address with the standard path without adding browser history.
+- The slug is decorative. If several sessions match a short id, the UI shows the matches; use a longer prefix.
 
 If an old short-id link shows **Session not found**, reopen the session from the sidebar.
 
@@ -68,27 +66,25 @@ Native catalog threads use the agent path with URL-encoded query values, under `
 /chat/<agentId>?catalog=<catalogId>&host=<hostId>&thread=<threadId>
 ```
 
-The agent in the path owns the pane, so the same source under different agents keeps separate panes and drafts. Continuing a thread navigates to the adopted OpenClaw session link.
+Continuing the thread opens a new OpenClaw session link.
 
 ## Social previews
 
 Use **Advanced → Copy details → Preview link** in a session's menu to share a link with an OpenClaw social card. It opens a small public page with **Open dashboard** or **Open session**, which lead to the normal authenticated view. For example, `/share/dashboard/main/deploy-monitor-6db92d48` previews `/dashboard/main/deploy-monitor-6db92d48`.
 
-The card shows generic OpenClaw branding: a 1200 × 630 PNG at `/share/card.png` and a silent five-second video at `/share/preview-v1.mp4`. It never shows the session's title, messages, widgets, or screenshots, or reveals whether the target exists. The link itself still contains the session route and any catalog routing fields, which you are choosing to share.
+The card shows generic OpenClaw branding: an image at `/share/card.png` and a silent five-second video at `/share/preview-v1.mp4`. It never shows the session's title or content, or whether the target exists. The link itself still contains the session route.
 
 ### Animated cards and platform support
 
-The video uses Open Graph metadata, with the PNG as the fallback image. Platforms decide whether to play it: X receives a `summary_large_image` still card, not a Player Card. Test a real post on the platforms you use.
-
-Chat platforms cache previews. After a change, test with a fresh preview URL; existing posts can keep the old artwork.
+Each platform decides whether to play the video. X shows a still image. Platforms cache previews, so existing posts can keep the old artwork.
 
 ### Behind a login proxy
 
 Link crawlers cannot sign in to your proxy.
 
 1. Allow anonymous `GET` and `HEAD` requests **only** to `/share/*` under the base path, for example `/openclaw/share/*`. Keep the dashboard, WebSocket, bootstrap, API, and other routes protected. Do not grant crawlers authenticated access by User-Agent.
-2. On Cloudflare Access, use a separate application with a Bypass policy for that path, and keep the authenticated application for the rest of the host. See [application path rules](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/). OpenClaw does not change proxy policies.
-3. Set `gateway.publicOrigin` to your external origin. Without it, previews use the request's Host and direct connection protocol; forwarded headers are not trusted here.
+2. On Cloudflare Access, use a separate application with a Bypass policy for that path. See [application path rules](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/).
+3. Set `gateway.publicOrigin` to your external origin. Previews ignore forwarded headers.
 4. Verify that the preview URL, `/share/card.png`, and `/share/preview-v1.mp4` (`Content-Type: video/mp4`) return `200` without cookies, and that opening the dashboard still requires login.
 
 If a chat app shows the login page or no image, check for proxy redirects on these requests.
@@ -113,11 +109,11 @@ A saved, non-Incognito session's creator or a Gateway admin can open **Session s
 
 Public readers cannot send messages, invoke tools, or open private dashboards.
 
-**Signing in.** A visitor sees **Log in**, which returns to the same thread with that person's existing permissions. A signed-in person without private access can still read the public version. Operators with a saved token or paired-device credential, Tailscale Serve identity, or trusted-proxy sign-in continue into the Control UI automatically. Private, missing, and ambiguous targets show visitors the same unavailable page. If an access check fails, reload or log in.
+**Signing in.** A visitor sees **Log in**, which returns to the same thread with that person's existing permissions. A signed-in person without private access can still read the public version. Operators who are already signed in continue into the Control UI. Private and missing threads show visitors the same unavailable page.
 
-**Reading.** The latest view checks for updates about every 15 seconds while visible. **Refresh now** appears when updates are delayed. **Older messages** opens earlier pages of about 50 messages; **Back to latest** returns. The reader uses the saved Control UI language or the browser language; conversation content is never translated. The first page works without JavaScript.
+**Reading.** The page updates about every 15 seconds. **Older messages** opens earlier pages, and **Back to latest** returns.
 
-**Preview card.** Public links have a 1200 × 630 card with the session title and opening public request, or recorded change counts and PR/check details when available. Recipients can keep a cached card for five minutes after revocation. A [published-session card plugin](/plugins/sdk-overview/events-and-hooks#published-session-cards) can add a video, which HTTPS links also offer as an X Player Card.
+**Preview card.** The card shows the session title and first public request, or change counts and PR details when available. A cached card can stay visible for five minutes after you revoke access. A [published-session card plugin](/plugins/sdk-overview/events-and-hooks#published-session-cards) can add a video.
 
 ### Public session card appearance
 
@@ -147,14 +143,12 @@ To create the `artwork` value:
 node -e 'console.log("data:image/png;base64," + require("node:fs").readFileSync("card.png", "base64"))'
 ```
 
-These settings do not publish a session or change generic preview links or the recorded-changes card.
-
 ### Revocation and older links
 
 - **Disable public access** stops anonymous reads at the normal URL. Re-enabling makes the same URL readable again. It cannot recall copies readers already downloaded.
 - `/new`, `/reset`, and `sessions.reset` end publication until you enable it again. Automatic daily and idle rollovers keep it.
 - Replacing, forking, or deleting a session does not transfer its publication.
-- Older `/share/session` token links stay bound to their original publication. Re-enabling access does not revive them, and moving only an agent database to another installation invalidates them. A full backup preserves them.
+- Older `/share/session` token links stop working after you disable access. Re-enabling does not revive them.
 
 ### Login-proxy deployment
 
@@ -175,7 +169,7 @@ On non-secure ingress, public transcripts are unavailable, except on loopback HT
 | Page builds at once                  | 8, or 2 for one publication |
 | Queued builds                        | 32                          |
 
-Overload returns `503` with `Retry-After`. These fixed limits fit 20 readers behind one IP at the default refresh interval.
+You cannot change these limits. Overload returns `503` with `Retry-After`.
 
 ## Person activity URLs
 
@@ -186,9 +180,7 @@ Open a person's recent sessions with an Activity link:
 /activity/ada-12345678abcd?time=30d&q=release
 ```
 
-New links use the display-name slug and the first 12 lowercase hexadecimal characters of the profile UUID. The name is decorative. Prefixes from 8 through 32 characters, or the full dashed UUID, are accepted. If a prefix matches several profiles, Activity shows an error; use a longer one.
-
-Older `/activity?person=<profile-id>` links are replaced with the person path. Clearing the person filter returns to `/activity` and keeps the search and time filters.
+The name is decorative. The id is the first 8 to 32 hexadecimal characters of the profile UUID, or the full UUID. If it matches several profiles, use a longer one. Older `/activity?person=<profile-id>` links still work.
 
 ## Terminal URLs
 
@@ -227,13 +219,13 @@ A focus route shows one surface without the sidebar and application chrome. It d
 
 Encode desktop source and session-key values with `encodeURIComponent`. `control` requests initial control; it does not grant it. Each target keeps the authentication, permission, and capability checks of its normal surface. Do not put credentials in these URLs.
 
-`/focus` alone and unsupported targets show an error. The older `/?view=terminal` form still redirects to `/focus/terminal`, only at the application root; the old desktop and dashboard query forms are not accepted.
+The older `/?view=terminal` form still redirects to `/focus/terminal`. The old desktop and dashboard query forms do not work.
 
 ## Beam share URLs
 
 [Beam](/plugins/beam) uploads return a share path such as `/beam/fix-the-upload-flow-0123456789ab`. It opens the read-only transcript in chat under the default agent and requires normal Gateway authentication.
 
-The path is a decorative title slug plus the first 12 lowercase hexadecimal characters of the 32-character Beam id. Any prefix from 12 through 32 characters works, with or without a slug. A missing prefix shows recovery links; an ambiguous one lists the matches and asks for a longer id. Other suffixes and extra path segments are invalid.
+The title is decorative. The id is the first 12 to 32 characters of the Beam id. If it matches several transcripts, use a longer one.
 
 ## Route table
 
@@ -307,14 +299,11 @@ Other settings pages. Pages backed by configuration accept [setting links](#sett
 | This Mac permissions | `/settings/device/permissions` | -                 |
 | Updates              | `/settings/updates`            | -                 |
 
-- **Automations:** a `job` link opens that job even when list filters hide it. Adding `run` opens its history and highlights the run.
-- **Plugin tabs:** a generic `/plugin?plugin=<pluginId>&id=<tabId>` link is replaced with `/<slug>` when the tab has an available slug, keeping `p.*` parameters and the fragment. Unknown slugs fall back to chat.
-- **First-run setup** opens `/settings/model-providers?firstRun=1`: detected models, **Connect a provider**, and **Find local models**. `/settings/model-setup` and `/model-setup` redirect there with `?firstRun=1` or `?firstRun=explicit`, and otherwise to `/settings/model-providers?connect=1`, which opens the connection dialog.
-- If provider sign-in was saved but its status could not refresh, Models offers **Retry**.
+On Models, `?firstRun=1` opens first-run setup and `?connect=1` opens the connection dialog. An unknown plugin tab opens chat.
 
 ### Setting links
 
-Settings pages accept `?section=<section>`, `?advanced=1`, and `#<setting-id>`. A setting ID is its config path. The link opens the right section, focuses the row, and highlights it briefly, without changing anything. If the setting's parent is not configured yet, it lands on the nearest enclosing setting.
+Settings pages accept `?section=<section>`, `?advanced=1`, and `#<setting-id>`. A setting ID is its config path. The link opens and highlights the setting without changing it.
 
 | Link                                                              | Opens                                                                                   |
 | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -331,7 +320,7 @@ Settings pages accept `?section=<section>`, `?advanced=1`, and `#<setting-id>`. 
 
 `/settings/general` and `/config` redirect to `/settings/appearance?section=__appearance__#settings-language`, or to the Models behavior section for `#settings-general-model`.
 
-These links are replaced with the current path and keep the fragment and other query parameters:
+These links still open:
 
 | Older link                                                         | Current destination                                   |
 | ------------------------------------------------------------------ | ----------------------------------------------------- |
@@ -347,7 +336,7 @@ These links are replaced with the current path and keep the fragment and other q
 - `/ask/<questionId>` opens a standalone question page.
 - `/approve/<approvalId>`, or `<basePath>/approve/<approvalId>`, opens a standalone approval page. The id never authorizes the approval. Notification links can add `#gatewayUrl=<encoded-ws-url>` when the owning Gateway has `gateway.publicOrigin`; the [handoff](#remote-gateway-handoff) rules below apply.
 
-Plugin HTTP routes can own `/focus` and `/focus/*`. Unclaimed `GET` and `HEAD` requests there serve the Control UI; other methods return `404`. Plugins cannot own the approval path. When Control UI serving is disabled, the approval path and unclaimed `/focus` paths return `404`.
+Plugin HTTP routes can use `/focus` and `/focus/*`, but not the approval path. When the Control UI is disabled, the approval path returns `404`.
 
 ## Remote Gateway handoff
 
@@ -359,9 +348,9 @@ http://localhost:5173/?gatewayUrl=wss%3A%2F%2F<gateway-host>%3A18789#token=<gate
 ```
 
 - URL-encode a full `ws://` or `wss://` value. Use `wss://` behind TLS.
-- `gatewayUrl` works only in a top-level window. It is stored after load and removed from the address bar.
+- `gatewayUrl` works only in a top-level window. The UI saves it and removes it from the address bar.
 - Provide the remote Gateway's token or password explicitly; the UI does not fall back to local configuration or environment credentials.
-- Prefer `#token=`: fragments do not enter HTTP request logs or Referer headers. The older `?token=` still works and is stripped immediately. Passwords stay in memory only.
+- Use `#token=`, not the older `?token=`. Fragments do not appear in HTTP logs or Referer headers.
 
 ## Related
 

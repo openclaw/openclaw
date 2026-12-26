@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { matrixDiscoveryPlugin } from "../../test-helpers/plugins-e2e-fixtures.test-support.ts";
 
 const fetchIcon = vi.hoisted(() => vi.fn());
@@ -32,10 +33,7 @@ beforeEach(() => {
     onLoadingChange: () => events.push("loading"),
   });
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 it("publishes proxied catalog icons and revokes them when the entry leaves", async () => {
   fetchIcon.mockResolvedValue("blob:icon");

@@ -79,6 +79,15 @@ export type ControlUiAppearancePickerProps = {
 };
 
 export type ControlUiComponents = {
+  mountFilePreview?: (
+    container: HTMLElement,
+    preview: {
+      files: readonly ({ name: string } & ({ image: Blob } | { contents: string }))[];
+      index?: number;
+      returnFocusTarget: HTMLElement;
+      onClose: () => void;
+    },
+  ) => () => void;
   resolveAppearanceColor: (value: string | null | undefined) => string;
   mountAgentAvatar: (
     container: HTMLElement,

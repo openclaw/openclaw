@@ -297,7 +297,8 @@ function resolveReplyMessageInjectionRejection(params: {
   const directTurn = operationState.turnKind === "direct";
   if (
     directTurn &&
-    (params.inboundAudio || hasInboundAudio({ media: params.options?.media })) &&
+    (hasInboundAudio({ media: params.options?.media }) ||
+      (params.inboundAudio && backend?.kind === "cli")) &&
     !promptInputMedia(params.options).audio
   ) {
     return { reason: "audio_input_unsupported" };
@@ -389,6 +390,7 @@ async function beginPreparedReplyMessageInjectionTarget(
   }
   const {
     canAdmit,
+    waitForAutomation,
     toolAuthorityOverlay: incomingOverlay,
     allowCollaborativeSteering,
     requesterToolAuthority,
@@ -498,8 +500,9 @@ async function beginPreparedReplyMessageInjectionTarget(
           : {}),
       }
     : undefined;
-  const resolved: ReplyMessageInjectionResolution =
-    canAdmit?.() === false
+  const resolved: ReplyMessageInjectionResolution = waitForAutomation
+    ? { reason: "input_visibility_mismatch" }
+    : canAdmit?.() === false
       ? { reason: "injection_unavailable" }
       : owner.resolve({
           options: queueOptions,

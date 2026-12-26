@@ -6,10 +6,12 @@ import {
   resolveConfiguredAgentId,
   tryResolveAgentOperationAgentId,
 } from "../../agents/agent-scope-config.js";
+import { inspectChannelAccount } from "../../channels/account-inspection.js";
 import {
   describeChannelAccount,
   resolveChannelAccount,
 } from "../../channels/account-resolution.js";
+import { hasConfiguredUnavailableCredentialStatus } from "../../channels/account-snapshot-fields.js";
 import { getChannelPlugin, getLoadedChannelPlugin } from "../../channels/plugins/index.js";
 import { resolveChannelSetupExecutionAdapter } from "../../channels/plugins/setup-contract.js";
 import type { ChannelSetupPlugin } from "../../channels/plugins/setup-wizard-types.js";
@@ -267,13 +269,17 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
         for (const channel of selection) {
           const accountId = accountIds[channel] ?? DEFAULT_ACCOUNT_ID;
           const plugin = resolvedPlugins.get(channel) ?? getLoadedChannelPlugin(channel);
-          const account = (
-            plugin ? await resolveChannelAccount({ plugin, cfg: nextConfig, accountId }) : undefined
-          ) as { name?: string } | undefined;
-          const snapshot = plugin
-            ? await describeChannelAccount({ plugin, account, cfg: nextConfig })
-            : undefined;
-          const existingName = snapshot?.name ?? account?.name;
+          let existingName: string | undefined;
+          if (plugin) {
+            const inspected = await inspectChannelAccount({ plugin, cfg: nextConfig, accountId });
+            if (isRecord(inspected) && typeof inspected.name === "string") {
+              existingName = inspected.name;
+            } else if (!hasConfiguredUnavailableCredentialStatus(inspected)) {
+              const account = await resolveChannelAccount({ plugin, cfg: nextConfig, accountId });
+              const snapshot = await describeChannelAccount({ plugin, account, cfg: nextConfig });
+              existingName = snapshot?.name ?? (account as { name?: string } | undefined)?.name;
+            }
+          }
           const name = await prompter.text({
             message: `${channel} display name for account "${accountId}"`,
             initialValue: existingName,

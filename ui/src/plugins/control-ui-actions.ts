@@ -11,7 +11,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import type { ControlUiPluginCapability } from "./control-ui-capability.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
 
-export type ComposerMenuAction = {
+export type PluginActionItem = {
   key: string;
   pluginId: string;
   pluginName: string;
@@ -21,11 +21,12 @@ export type ComposerMenuAction = {
   running: boolean;
   run: () => void;
 };
-export type BindComposerActionMenu = (read: () => readonly ComposerMenuAction[]) => () => void;
+export type BindPluginActions = (read: () => readonly PluginActionItem[]) => () => void;
 
 export type ControlUiComposerDraft = {
   draft: string;
   getDraft?: () => string;
+  hasAttachments: () => boolean;
   onDraftChange: (next: string) => void;
   tasks: () => ComposerTasks | null;
   loadTasks: () => Promise<ComposerTasks>;
@@ -65,6 +66,7 @@ export async function runControlUiPluginAction(
   params: BoardGetParams & {
     runtime: ControlUiPluginCapability;
     id: string;
+    messageId?: string;
     placement: ControlUiAction["placement"];
     session?: ControlUiSession;
     composer?: ControlUiComposerDraft;
@@ -74,6 +76,9 @@ export async function runControlUiPluginAction(
     phase?: "run" | "attach";
   },
 ): Promise<void> {
+  if (params.placement === "message" && (!params.messageId || !params.sessionKey)) {
+    throw new Error(i18n.t("pluginUi.actionSessionUnavailable"));
+  }
   if (params.placement === "session" && !params.session) {
     throw new Error(i18n.t("pluginUi.actionSessionUnavailable"));
   }
@@ -100,6 +105,7 @@ export async function runControlUiPluginAction(
   };
   check();
   const context = {
+    ...(params.placement === "message" ? { messageId: params.messageId } : {}),
     sessionKey: params.sessionKey,
     agentId: params.agentId ?? params.session?.agentId,
     session: params.session ? structuredClone(params.session) : undefined,
@@ -140,6 +146,10 @@ export async function runControlUiPluginAction(
           get draft() {
             checkComposer();
             return composer.getDraft?.() ?? composer.draft;
+          },
+          get hasAttachments() {
+            checkComposer();
+            return composer.hasAttachments();
           },
           setDraft: (text: string) => {
             checkComposer();

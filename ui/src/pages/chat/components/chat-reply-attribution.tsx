@@ -48,7 +48,10 @@ export function ReplyLineView(props: {
         class={[
           "chat-reply-attribution",
           `chat-reply-attribution--${props.inline ? "inline" : "reply"}`,
-          { "chat-reply-attribution--pending": props.line.state === "reserved" },
+          {
+            "chat-reply-attribution--pending": props.line.state === "reserved",
+            "chat-reply-attribution--external": props.line.state === "external",
+          },
         ]}
         aria-hidden={props.line.state === "reserved" ? "true" : undefined}
       >
@@ -65,11 +68,18 @@ export function ReplyLineView(props: {
               <Icon name="cornerUpLeft" />
             </span>
           </Show>
-          <span class="chat-reply-attribution__label-text">
-            {t("chat.messages.replyingToLabel")}
-          </span>
+          <Show
+            when={props.line.externalReply}
+            fallback={
+              <span class="chat-reply-attribution__label-text">
+                {t("chat.messages.replyingToLabel")}
+              </span>
+            }
+          >
+            {(reply) => <span>{t("chat.messages.replyToExternalMessage", reply())}</span>}
+          </Show>
         </span>{" "}
-        <Show when={props.line.state !== "reserved"}>
+        <Show when={props.line.state !== "reserved" && props.line.state !== "external"}>
           <Show
             when={named() && props.line.openId && props.actions.onOpenReply}
             fallback={
@@ -115,9 +125,7 @@ export function ReplyLineConnector(props: {
   elements: ReplyConnectorElements;
 }) {
   return (
-    <Show
-      when={props.avatar && (props.line.state === "named" || props.line.state === "unavailable")}
-    >
+    <Show when={props.avatar && props.line.state !== "hidden" && props.line.state !== "reserved"}>
       <ReplyConnector elements={props.elements} />
     </Show>
   );

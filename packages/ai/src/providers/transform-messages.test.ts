@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { transformProviderMessages } from "../provider-transcript-transform.js";
+import {
+  supportsResponsesAudioInput,
+  transformProviderMessages,
+} from "../provider-transcript-transform.js";
 import type { ModelInputContent, ProviderMessage, ProviderModel } from "../provider-types.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import type { AssistantMessage, Message, ToolResultMessage } from "../types.js";
@@ -117,6 +120,8 @@ it("normalizes null or missing content before provider transforms", () => {
 it.each<[ProviderModel, ModelInputContent[]]>([
   [model, [omittedImage, omittedVideo]],
   [videoModel, [photo, video]],
+  [{ ...videoModel, api: "google-interactions" }, [photo, video]],
+  [{ ...videoModel, api: "google-generative-ai" }, [photo, omittedVideo]],
   [{ ...videoModel, api: "openai-responses" }, [photo, omittedVideo]],
 ])("projects user media for %j without exposing unsupported bytes", (target, expected) => {
   const content = [text("before"), photo, video, text("after")];
@@ -125,19 +130,27 @@ it.each<[ProviderModel, ModelInputContent[]]>([
   const transformed = transformProviderMessages(messages, target);
   expect(transformed[0]?.content).toEqual([text("before"), ...expected, text("after")]);
   expect(messages).toEqual(original);
-  if (target !== videoModel) {
+  if (expected.includes(omittedVideo)) {
     expect(JSON.stringify(transformed)).not.toContain(video.data);
   }
 });
 
 it.each([
-  ["openai-responses", true],
-  ["openclaw-openai-responses-transport", true],
-  ["openai-completions", true],
-  ["google-interactions", true],
-  ["google-generative-ai", true],
-  ["anthropic-messages", false],
-  ["google-vertex", false],
+  ["openai-responses", "responses"],
+  ["openclaw-openai-responses-transport", "responses"],
+  ["openai-chatgpt-responses", "responses"],
+  ["openclaw-openai-chatgpt-responses-transport", "responses"],
+  ["azure-openai-responses", "responses"],
+  ["openclaw-azure-openai-responses-transport", "responses"],
+  ["openai-completions", "blocks"],
+  ["google-interactions", "blocks"],
+  ["google-generative-ai", "blocks"],
+  ["openclaw-google-generative-ai-transport", "blocks"],
+  ["google-vertex", "blocks"],
+  ["mistral-conversations", "blocks"],
+  ["anthropic-messages", undefined],
+  ["bedrock-converse-stream", undefined],
+  ["custom", undefined],
 ] as const)("projects audio only on admitted %s routes", (api, supported) => {
   const audio = { type: "audio" as const, data: "audio-sentinel", mimeType: "audio/wav" };
   const omitted = text("(audio omitted: provider does not support audio input)");
@@ -146,6 +159,10 @@ it.each([
   ] satisfies ProviderMessage[];
   for (const declared of [true, false]) {
     const target: ProviderModel = { ...model, api, input: declared ? ["text", "audio"] : ["text"] };
+    expect(supportsResponsesAudioInput(api, target.input)).toBe(
+      declared && supported === "responses",
+    );
+
     expect(transformProviderMessages(messages, target)[0]?.content).toEqual([
       text("before"),
       supported && declared ? audio : omitted,

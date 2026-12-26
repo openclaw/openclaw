@@ -13,6 +13,7 @@ import {
   type DiagnosticEventPayload,
   type DiagnosticEventPrivateData,
 } from "../infra/diagnostic-events.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { MAX_PLUGIN_APPROVAL_TIMEOUT_MS } from "../infra/plugin-approvals.js";
 import { resetDiagnosticRunActivityForTest } from "../logging/diagnostic-run-activity.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
@@ -25,6 +26,7 @@ import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { createHookRunner, type HookRunner } from "../plugins/hooks.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { consumeRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
@@ -172,6 +174,27 @@ describe("before_tool_call diagnostics behavior", () => {
     }
     return record;
   }
+
+  it("executes MCP calls inside the span reported by the tool start event", async () => {
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    const active = vi.fn(getActiveDiagnosticTraceContext);
+    const source = asAgentTool({
+      name: "probe__ping",
+      execute: vi.fn(async () => {
+        active();
+        return { content: [] };
+      }),
+    });
+    setPluginToolMeta(source, { pluginId: "bundle-mcp", optional: false });
+    const tool = wrapToolWithBeforeToolCallHook(source, { trace, runId: "mcp-run" });
+    await withToolExecutionEvents(async (emitted) => {
+      await tool.execute("mcp-call", {}, undefined, undefined);
+      await waitForDiagnosticEventsDrained();
+      const started = expectEventFields(emitted[0], { type: "tool.execution.started" });
+      expect(started.trace).toMatchObject({ traceId: trace.traceId, parentSpanId: trace.spanId });
+      expect(active).toHaveReturnedWith(started.trace);
+    });
+  });
 
   it("emits diagnostic tool execution events without parameter values", async () => {
     const trace = {

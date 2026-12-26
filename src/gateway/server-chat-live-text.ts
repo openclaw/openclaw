@@ -70,9 +70,13 @@ export function projectChatStatusEvent(
   return Value.Check(ChatStatusEventSchema, payload) ? payload : undefined;
 }
 
-function projectChatWireDelta(value: unknown): ChatEvent {
+function chatDeliveryDelta(value: unknown) {
   // SAFETY: the private delivery key binds this callback to the typed chat producer.
-  const { message: _message, ...payload } = value as Extract<ChatEvent, { state: "delta" }>;
+  return value as Extract<ChatEvent, { state: "delta" }>;
+}
+
+function projectChatWireDelta(value: unknown): ChatEvent {
+  const { message: _message, ...payload } = chatDeliveryDelta(value);
   return payload;
 }
 
@@ -141,23 +145,17 @@ export function projectChatTerminalMessage(params: {
   idempotencyKey?: string;
 }) {
   const { text, displayText, timestamp, canvasBlocks, runId, idempotencyKey } = params;
-  return appendChatCanvasBlocksToMessage(
-    {
-      role: "assistant",
-      content: text ? [{ type: "text", text }] : [],
-      timestamp,
-      ...(displayText === undefined
-        ? {}
-        : {
-            [ASSISTANT_DISPLAY_CONTENT_FIELD]: appendChatCanvasBlocks(
-              displayText ? [{ type: "text", text: displayText }] : [],
-              canvasBlocks,
-            ),
-          }),
-      ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
-    },
-    canvasBlocks,
-  );
+  const content = (value: string) =>
+    appendChatCanvasBlocks(value ? [{ type: "text" as const, text: value }] : [], canvasBlocks);
+  return {
+    role: "assistant" as const,
+    content: content(text),
+    timestamp,
+    ...(displayText === undefined
+      ? {}
+      : { [ASSISTANT_DISPLAY_CONTENT_FIELD]: content(displayText) }),
+    ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
+  };
 }
 
 export function assistantWireProjection(
@@ -348,12 +346,11 @@ export function mergeAgentTextPayload(previous: unknown, next: unknown): AgentEv
 }
 
 export function mergeChatTextPayload(previous: unknown, next: unknown): ChatEvent {
-  type Delta = Extract<ChatEvent, { state: "delta" }>;
-  const payload = next as Delta;
+  const payload = chatDeliveryDelta(next);
   if (payload.replace) {
     return payload;
   }
-  const prior = previous as Delta;
+  const prior = chatDeliveryDelta(previous);
   return {
     ...payload,
     ...(prior.replace ? { replace: true } : {}),

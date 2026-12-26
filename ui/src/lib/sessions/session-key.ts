@@ -535,10 +535,6 @@ export function isSubagentSessionKey(sessionKey: string | undefined | null): boo
   );
 }
 
-export function isAcpSessionKey(sessionKey: string | undefined | null): boolean {
-  return hasSessionKeyPrefix(sessionKey, "acp:");
-}
-
 export function isDashboardSessionKey(sessionKey: string | undefined | null): boolean {
   return hasSessionKeyPrefix(sessionKey, "dashboard:");
 }

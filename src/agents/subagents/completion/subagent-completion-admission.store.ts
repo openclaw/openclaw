@@ -11,6 +11,7 @@ import {
 import { resolveSqliteScope } from "../../../config/sessions/session-accessor.sqlite-read-scope.js";
 import { toDatabaseOptions } from "../../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { matchesSessionTranscriptRef } from "../../../config/sessions/transcript-store-identity.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import { withSessionTranscriptWriteAssertion } from "../../../config/sessions/transcript-write-context.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
@@ -22,6 +23,8 @@ import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-cont
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
+import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
+import { findSessionControllerEntries } from "../../../sessions/session-controller.state.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -212,6 +215,40 @@ function canSettleChildStatus(expected: SubagentRunRecord): boolean {
   );
 }
 
+// Use the same turn ownership as isSessionRunActive. Appends still require a fresh store read.
+function hasRunningRequester(child: SubagentRunRecord): boolean {
+  const {
+    completionRequesterSessionId,
+    requesterAgentId,
+    requesterSessionKey,
+    requesterStorePath,
+  } = child;
+  if (
+    !completionRequesterSessionId ||
+    !requesterStorePath ||
+    !requesterAgentId ||
+    subagentRuns.get(child.runId) !== child
+  ) {
+    return false;
+  }
+  return findSessionControllerEntries(requesterSessionKey).some(
+    ({ target, active }) =>
+      target?.agentId === requesterAgentId &&
+      target.sessionKey === requesterSessionKey &&
+      active?.hasOwnedSessionId(completionRequesterSessionId) &&
+      (!active.resetTriggered ||
+        matchesSessionTranscriptRef(
+          { sessionKey: active.key, sessionId: active.sessionId },
+          requesterSessionKey,
+          completionRequesterSessionId,
+        )) &&
+      !active.abortSignal.aborted &&
+      (getReplyOperationSessionReader(active)?.database.path ??
+        target.physicalStorePath ??
+        target.storeScope) === requesterStorePath,
+  );
+}
+
 async function appendChildStatusToRequester(
   batch: readonly SubagentRunRecord[],
   reason: string | undefined,
@@ -221,6 +258,10 @@ async function appendChildStatusToRequester(
   const first = shown[0];
   if (!first) {
     return undefined;
+  }
+  if (hasRunningRequester(first)) {
+    assertCurrent();
+    return "requesterBusy";
   }
   const requester = {
     agentId: first.requesterAgentId,
@@ -386,24 +427,35 @@ function parseMutationReceipt(
   value: unknown,
   writeId: string,
   runIds: readonly string[],
+  transferred?: true,
 ): MutationReceipt {
+  const remaining = transferred ? new Set(runIds) : undefined;
+  const acceptRun = (id: string) => (remaining ? remaining.delete(id) : runIds.includes(id));
   if (
     !isRecord(value) ||
     value.writeId !== writeId ||
     (typeof value.applied !== "boolean" && value.applied !== null) ||
     !Array.isArray(value.records) ||
     !Array.isArray(value.retiredRunIds) ||
-    !value.retiredRunIds.every((id): id is string => typeof id === "string" && runIds.includes(id))
+    !value.retiredRunIds.every((id): id is string => typeof id === "string" && acceptRun(id))
   ) {
     throw new Error("Subagent completion mutation acknowledgment does not identify its write");
   }
   const records = value.records.map((record) => {
     const acknowledged = parseAcknowledgedRecord(record);
-    if (!runIds.includes(acknowledged.subagent.runId)) {
+    if (!acceptRun(acknowledged.subagent.runId)) {
       throw new Error("Subagent completion acknowledged another native owner");
     }
     return acknowledged;
   });
+  if (
+    remaining &&
+    (value.applied !== true ||
+      remaining.size ||
+      records.length + value.retiredRunIds.length !== runIds.length)
+  ) {
+    throw new Error("Requester completion transfer omitted an admitted run");
+  }
   return {
     writeId,
     applied: value.applied,
@@ -412,10 +464,22 @@ function parseMutationReceipt(
   };
 }
 
-function hasNewerGeneration(current: SubagentRunRecord): boolean {
-  return [...getSubagentRunsForChildSession(current.childSessionKey, current.childAgentId)].some(
-    (candidate) => compareSubagentRunGeneration(candidate, current) > 0,
-  );
+function assertLatestCompletionSource(
+  current: SubagentRunRecord,
+  retirement?: { now: number; endedAt: number },
+): void {
+  if (
+    (retirement && retiredCancellationEndedAt(current, retirement.now) !== retirement.endedAt) ||
+    [...getSubagentRunsForChildSession(current.childSessionKey, current.childAgentId)].some(
+      (candidate) => compareSubagentRunGeneration(candidate, current) > 0,
+    )
+  ) {
+    throw new SubagentCompletionSourceChangedError("Subagent completion source was replaced");
+  }
+}
+
+function sameDeliveryGeneration(current: SubagentRunRecord, expected: SubagentRunRecord): boolean {
+  return current.delivery?.generation === expected.delivery?.generation;
 }
 
 export async function admitSubagentCompletionDelivery(params: {
@@ -440,9 +504,7 @@ export async function admitSubagentCompletionDelivery(params: {
     [params.runId],
     (rows) => {
       const current = currentCompletionOwner(rows, expected);
-      if (hasNewerGeneration(current)) {
-        throw new SubagentCompletionSourceChangedError("Subagent completion source was replaced");
-      }
+      assertLatestCompletionSource(current);
       const prepared = params.plan(current);
       return {
         value: {
@@ -596,12 +658,16 @@ async function mutateCompletion(
           mutation: planned.mutation,
         };
         const receipt = await runSubagentRegistryWorkerWrite<MutationReceipt>(context, () => ({
-          kind: "completion",
+          kind:
+            input.mutation.kind === "requesterWake" || input.mutation.kind === "requesterBatch"
+              ? "requester"
+              : "completion",
           writeId: input.writeId,
           assertCurrent: authority.assertCurrent,
           execute: (scope) =>
             scope.execute({ type: "sessionDelivery.mutateSubagentCompletion", input }),
-          decodeCommitted: (value) => parseMutationReceipt(value, input.writeId, runIds),
+          decodeCommitted: (value, transferred) =>
+            parseMutationReceipt(value, input.writeId, runIds, transferred),
         }));
         const postimages = new Map<string, SubagentRunRecord | null>();
         for (const runId of receipt.retiredRunIds) {
@@ -644,7 +710,7 @@ export async function settleSubagentCompletionDelivery(
     [params.subagent],
     (rows) => {
       const current = currentCompletionOwner(rows, params.subagent);
-      if (current.delivery?.generation !== params.subagent.delivery?.generation) {
+      if (!sameDeliveryGeneration(current, params.subagent)) {
         throw new SubagentCompletionSourceChangedError(
           "Subagent completion delivery generation changed",
         );
@@ -838,9 +904,7 @@ export async function reconcileRetiredSubagentCancellation(
   try {
     const result = await mutateCompletion([expected], (rows) => {
       const current = currentCompletionOwner(rows, expected);
-      if (retiredCancellationEndedAt(current, now) !== endedAt || hasNewerGeneration(current)) {
-        throw new SubagentCompletionSourceChangedError("Subagent completion source was replaced");
-      }
+      assertLatestCompletionSource(current, { now, endedAt });
       return { kind: "reconcileCancelled", expected: current, now };
     });
     return result.applied ?? undefined;
@@ -898,7 +962,7 @@ function currentRequesterEntries(
     }
     if (
       !committed &&
-      (current.delivery?.generation !== expected.delivery?.generation ||
+      (!sameDeliveryGeneration(current, expected) ||
         !sameCompletionCancellationOwner(current, expected) ||
         (operation !== "settle" &&
           !isDeepStrictEqual(

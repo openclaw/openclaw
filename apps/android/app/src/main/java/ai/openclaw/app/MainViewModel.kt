@@ -529,10 +529,10 @@ class MainViewModel internal constructor(
     prefs.notificationForwardingMaxEventsPerMinute
 
   val isConnected: StateFlow<Boolean> = runtimeState(initial = false) { it.gatewayConnectionDisplay.map { display -> display.isConnected } }
-  val desktopCommands: Flow<NodeRuntime.DesktopCommandPresentation> =
+  val desktopCommands: Flow<DesktopCommandPresentation> =
     runtimeRef.flatMapLatest { it?.desktopCommands ?: emptyFlow() }
 
-  val gatewayControlPage: StateFlow<NodeRuntime.GatewayControlPage?> =
+  val gatewayControlPage: StateFlow<GatewayControlPage?> =
     runtimeState(initial = null) { it.gatewayControlPage }
   val desktopObserveAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.desktopObserveAvailable }

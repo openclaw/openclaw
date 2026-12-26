@@ -16,6 +16,7 @@ const answers: Record<string, unknown> = {
     store: "ready",
     snapshot: "s1",
     records: 614,
+    writesEnabled: true,
   },
   ontology: {
     view: "catalog",
@@ -68,6 +69,9 @@ function mount(
       await gates.get(name)?.promise;
       gates.delete(name);
       if (method !== "plugins.sessionAction") {
+        if (method === "knowledge.memoryImport.status") {
+          return actionAnswers[method] ?? {};
+        }
         if (method === "sessions.create") {
           return { key: "agent:main:dock:review" };
         }
@@ -91,12 +95,12 @@ function mount(
             ? (fixture.page ?? { sessions: [], hasMore: false })
             : { sessions: [] };
       }
+      const answer = actionAnswers[name];
       return name in actionAnswers && !failing.includes(name)
-        ? { ok: true, result: actionAnswers[name] }
+        ? { ok: true, result: typeof answer === "function" ? answer(params?.payload) : answer }
         : { ok: false, error: `${name} failed` };
     },
   );
-  const registerAction = vi.fn<UI.ControlUiHost["ui"]["registerAction"]>(() => () => {});
   const registerPage = vi.fn<(page: UI.ControlUiPage) => () => void>(() => () => {});
   const controller = new AbortController();
   const host = {
@@ -111,7 +115,7 @@ function mount(
     redact: (text: string) => text,
     request,
     onEvent: () => () => {},
-    subscribe: () => () => {},
+    subscribe: vi.fn<UI.ControlUiHost["subscribe"]>(() => () => {}),
     sessions: {
       get rows() {
         return roster();
@@ -121,7 +125,6 @@ function mount(
     navigation: { openPage: vi.fn() },
     ui: {
       registerPage,
-      registerAction,
       registerNavigation: () => () => {},
       registerPanel: () => () => {},
     },
@@ -143,7 +146,7 @@ function mount(
   const release = (name: string) => gates.get(name)?.resolve();
   const update = (nextProps: Record<string, string>) =>
     view?.update?.({ ...context, props: nextProps });
-  return { calls, release, gates, request, roster, host, registerAction, update };
+  return { calls, release, gates, request, roster, host, update };
 }
 
 const mountView = (props: Record<string, string>, actions: Record<string, unknown> = {}) =>
@@ -156,6 +159,28 @@ const tab = (name: string) =>
   )!;
 const shows = (text: string) =>
   vi.waitFor(() => expect($(".knowledge-content")!.textContent).toContain(text));
+
+it("uses the same agent names for import failures as the Knowledge page", async () => {
+  const { host } = mount(
+    [],
+    [],
+    {},
+    {
+      admin: true,
+      actions: {
+        "knowledge.memoryImport.status": { agents: [{ id: "main", status: "failed" }] },
+      },
+    },
+  );
+  Object.assign(host.agents, { rows: [{ id: "main", name: "main" }] });
+  const failure = () => $(".knowledge-memory-import")?.textContent;
+  await vi.waitFor(() => expect(failure()).toContain("main couldn’t copy all memories."));
+  Object.assign(host.agents, { rows: [{ id: "main", name: "Ember" }] });
+  for (const [notify] of vi.mocked(host.subscribe).mock.calls) {
+    notify();
+  }
+  await vi.waitFor(() => expect(failure()).toContain("Ember couldn’t copy all memories."));
+});
 
 it("schedules only weekly consolidation for a new writable store without running it at setup", async () => {
   const { request, calls } = mount(
@@ -272,81 +297,6 @@ it.each([
     });
   },
 );
-
-it.each([
-  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
-  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
-  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
-])("describes partial import failures ($name)", async (scenario) => {
-  const { name, identityName, snapshotName, label } = scenario;
-  const { host, registerAction } = mountView({});
-  const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
-  const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
-  const sends: unknown[] = [];
-  let queued = true;
-  const request = async (method: string, params: Record<string, unknown>) => {
-    if (method === "plugins.sessionAction") {
-      return {
-        ok: true,
-        result:
-          params.actionId === "stores_snapshot"
-            ? {
-                agents: ["ember", "birch"].map((id) => ({
-                  id,
-                  name: id === "birch" ? snapshotName : id,
-                  binding: `agent:${id}`,
-                })),
-              }
-            : { missing: [] },
-      };
-    }
-    if (method === "sessions.list") {
-      return {
-        sessions: [
-          {
-            key: "agent:ember:dock:old",
-            displayName: "Scribe · Learn from Memory",
-            model: "old-model",
-          },
-        ],
-      };
-    }
-    if (method === "chat.send") {
-      sends.push(params);
-      return { runId: params.agentId };
-    }
-    if (method === "agent.wait") {
-      if (queued) {
-        queued = false;
-        return { status: "pending" };
-      }
-      const state = params.runId === "ember" ? "done" : "needs attention";
-      return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
-    }
-    throw new Error(method);
-  };
-  const target = Object.assign({}, host, {
-    request,
-    connection: { ...host.connection, canWrite: true },
-    agents: {
-      ...host.agents,
-      rows: name === undefined ? [] : [{ id: "birch", name, identity: { name: identityName } }],
-    },
-    sessions: { ...host.sessions, create },
-  });
-  await expect(
-    action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow(`${label} couldn’t finish copying memories`);
-  expect(sends).toMatchObject(
-    ["ember", "birch"].map((agentId) => ({
-      agentId,
-      sessionKey: `agent:${agentId}:dock:new`,
-      toolBindings: {
-        knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
-      },
-    })),
-  );
-});
 
 it("reports unsuccessful links as counts on a completed maintenance result", async () => {
   const finishedAt = "2026-12-04T03:30:00Z";
@@ -775,16 +725,60 @@ it("lets Browse follow every returned page beyond offset 500", async () => {
     [...document.querySelectorAll<HTMLButtonElement>(".knowledge-pagination button")].find(
       (button) => button.textContent === "Next",
     )!;
+  const content = $(".knowledge-content")!;
+  const reveal = vi.fn();
+  content.scrollIntoView = reveal;
   for (let offset = 0; offset <= 550; offset += 50) {
     await shows(`${offset + 1}–${Math.min(offset + 50, 551)} of 551`);
     expect(next().disabled).toBe(offset === 550);
+    if (offset > 0) {
+      expect(document.activeElement).toBe(content);
+      expect(reveal).toHaveBeenCalledTimes(offset / 50);
+    }
     if (offset < 550) {
+      next().focus();
       next().click();
     }
   }
   expect($(".knowledge-content")!.textContent).toContain("Fictional project 550");
   expect($(".knowledge-pagination")!.textContent).toContain("complete list");
   expect($(".knowledge-content")!.textContent).not.toContain("cannot page beyond");
+});
+
+it("keeps suggestions reachable until focus leaves search for the date filters", async () => {
+  mountView(
+    { view: "search", since: "2026-11-01" },
+    {
+      lookup: {
+        hits: [{ record: { id: "river", title: "River project", type: "project", kind: "page" } }],
+      },
+    },
+  );
+  await shows("Search knowledge");
+  const input = document.querySelector<HTMLInputElement>(".knowledge-search input")!;
+  input.focus();
+  input.value = "River project";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.waitFor(() =>
+    expect($(".knowledge-suggestion")?.textContent?.trim()).toBe("River project"),
+  );
+  const suggestion = $(".knowledge-suggestion")!;
+  suggestion.focus();
+  expect(document.activeElement).toBe(suggestion);
+  const since = document.querySelector<HTMLInputElement>('input[name="since"]')!;
+  since.focus();
+  expect(document.activeElement).toBe(since);
+  expect($(".knowledge-suggestion")).toBeNull();
+  expect(input.value).toBe("River project");
+  expect(since.value).toBe("2026-11-01");
+  input.focus();
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const escape = () =>
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  expect(escape()).toBe(false);
+  expect(escape()).toBe(true);
 });
 
 it("explains the ranked search display limit when another page exists", async () => {
@@ -844,6 +838,7 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
           kind,
           type: kind === "page" ? "meeting" : "decision",
           title: "Fictional garden notes",
+          assertionOrigin: kind === "claim" ? "user_belief" : undefined,
           path: "fictional-garden.md",
           hash: "b".repeat(64),
           revision: 1,
@@ -860,6 +855,7 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
     },
   );
   await shows("Fictional garden notes");
+  expect($(".knowledge-content")?.textContent).not.toMatch(/Learned in|Session not recorded/);
   const badge = kind === "claim" ? ".knowledge-claim-meta" : ".knowledge-source-file";
   const citation = $(".knowledge-evidence .knowledge-source-reference")?.closest("figure");
   expect([
@@ -891,4 +887,159 @@ it("points to Recent or Browse when the selected record is unavailable", async (
   expect($(".knowledge-content .knowledge-empty p")?.textContent).toBe(
     "This record isn’t available in the store you’re viewing. Choose Recent or Browse to find another record.",
   );
+});
+
+it.each([
+  ["page", "active", 1],
+  ["page", "active", 2],
+  ["page", "withdrawn", 2],
+  ["claim", "active", 2],
+  ["relationship", "active", 2],
+])("offers earlier versions of a %s (%s) with %i saved", async (kind, lifecycle, count) => {
+  const saved = { id: "fictional_garden", path: "fictional-garden.md", provenance: "agent" };
+  const current =
+    "## State\nTwelve beds.\n\n## Notes\n- a\n- b\n- c\n- d\n- e\n- f\n- [Shed](old.md)\n";
+  const older =
+    "## State\nEight beds.\n\n## Notes\n- a\n- b\n- c\n- d\n- e\n- f\n- [Shed](new.md)\n";
+  const pages = [{ attemptedChars: 30000, budgetChars: 24000 }];
+  const saves = [
+    () => {
+      throw new Error("Edit conflict: record changed.");
+    },
+    () => ({ state: "rejected", message: "Nothing was saved.", budget: { pages } }),
+    () => ({ state: "published" }),
+  ];
+  const failing = ["history"];
+  const { calls, request, host, update } = mount(
+    [],
+    failing,
+    { record: saved.id },
+    {
+      admin: true,
+      actions: {
+        record_detail: {
+          view: "content",
+          record: {
+            ...saved,
+            kind,
+            type: "project",
+            title: "Fictional garden",
+            hash: `hash-${count}`,
+            revision: count,
+            lifecycle,
+            valid: true,
+            body: current,
+          },
+          content: { offset: 0, totalChars: 12, nextOffset: null },
+        },
+        history: {
+          entries: Array.from({ length: count }, (_, index) => ({
+            ...saved,
+            sequence: count - index,
+            at: `2026-12-11T12:00:0${count - index}.000Z`,
+            revision: count - index,
+            hash: `hash-${count}`,
+          })),
+          mutations: [],
+          nextOffset: null,
+        },
+        revision: ({ sequence }: { sequence: number }) => ({
+          title: sequence === count ? "Fictional garden" : "Old garden",
+          raw: sequence === count ? current : `---\naliases: [Old name]\n---\n${older}`,
+          content: { nextOffset: null },
+        }),
+        save_page: () => saves.shift()!(),
+      },
+    },
+  );
+  await shows("history failed");
+  await shows("Twelve beds.");
+  failing.pop();
+  [...document.querySelectorAll("button")].find((node) => node.textContent === "Retry")!.click();
+  await vi.waitFor(() =>
+    expect($(".knowledge-content")!.textContent).not.toContain("history failed"),
+  );
+  const rename = (name: string) => {
+    Object.assign(host.agents, { rows: [{ id: "main", name }] });
+    vi.mocked(host.subscribe).mock.calls.forEach(([notify]) => notify());
+  };
+  for (const [name, fails] of [
+    ["Ember", true],
+    ["Main", false],
+  ] as const) {
+    failing.splice(0, 1, ...(fails ? ["history"] : []));
+    rename(name);
+    await vi.waitFor(() =>
+      expect($(".knowledge-content")!.textContent!.includes("history failed")).toBe(fails),
+    );
+  }
+  expect(document.querySelectorAll('[title="Versions"]')).toHaveLength(count - 1);
+  expect($(".knowledge-inline-facts")!.hidden).toBe(false);
+  if (count > 1) {
+    HTMLElement.prototype.hidePopover = () => {};
+    const earlier = document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!;
+    expect(earlier.textContent).toContain("revision 1");
+    earlier.click();
+    await shows("Eight beds.");
+    expect($(".knowledge-entity-header h2")!.textContent).toBe("Old garden");
+    expect($(".knowledge-entity-grid")!.hidden).toBe(true);
+    expect($(".knowledge-inline-facts")!.hidden).toBe(true);
+    expect($(".knowledge-technical-details pre")!.textContent).toContain("Old name");
+    expect(request).toHaveBeenCalledWith(
+      "plugins.sessionAction",
+      expect.objectContaining({ payload: expect.objectContaining({ sequence: 1 }) }),
+    );
+    failing.splice(0, 1, "revision");
+    rename("Ember");
+    await vi.waitFor(() => expect($(".knowledge-page")!.textContent).toContain("Couldn’t refresh"));
+    expect($(".knowledge-content")!.textContent).toContain("Eight beds.");
+    const restoreButton = () =>
+      [...document.querySelectorAll("button")].find(
+        (node) => node.textContent === "Restore" && !node.hidden,
+      );
+    const restore = restoreButton();
+    expect(Boolean(restore)).toBe(kind === "page" && lifecycle === "active");
+    if (restore) {
+      HTMLDialogElement.prototype.showModal = () => {};
+      HTMLDialogElement.prototype.close = () => {};
+      restore.click();
+      expect($("dialog details")!.hasAttribute("open")).toBe(false);
+      expect($("dialog pre")!.textContent).toBe(
+        "− title: Fictional garden\n+ title: Old garden\n  ## State\n− Twelve beds.\n+ Eight beds.\n  \n  ## Notes\n  - a\n…\n  - d\n  - e\n  - f\n− - [Shed](old.md)\n+ - [Shed](new.md)\n  \n",
+      );
+      update({ record: "" });
+      expect($("dialog")).toBeNull();
+      expect(calls).not.toContain("save_page");
+      failing.length = 0;
+      update({ record: saved.id });
+      await shows("Twelve beds.");
+      await vi.waitFor(() => expect($(".knowledge-view-data")?.inert).toBeFalsy());
+      document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!.click();
+      await vi.waitFor(() => expect(restoreButton()).toBeDefined());
+      vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(171) });
+      restoreButton()!.click();
+      vi.unstubAllGlobals();
+      for (const reason of ["page just changed", "30,000 characters"]) {
+        $("dialog .knowledge-primary")!.click();
+        await vi.waitFor(() => expect($("dialog")!.textContent).toContain(reason));
+      }
+      $("dialog .knowledge-primary")!.click();
+      await vi.waitFor(() =>
+        expect(request).toHaveBeenCalledWith(
+          "plugins.sessionAction",
+          expect.objectContaining({
+            actionId: "save_page",
+            payload: expect.objectContaining({
+              requestId: "abababab-abab-abab-abab-abababababab",
+              title: "Old garden",
+              body: older,
+              expectedHash: "hash-2",
+              expectedRevision: 2,
+            }),
+          }),
+        ),
+      );
+      await shows("Twelve beds.");
+    }
+  }
 });
