@@ -75,7 +75,7 @@ Select **+** beside the composer to attach images, videos, and other files.
 
 - **Camera** takes a photo, directly on Android or with a preview on desktop.
 - Pastes over 1,000 characters replace mid-draft selections in place. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
-- Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
+- Type `#` and part of a session's title, or drag it from the sidebar, to insert a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
 
 #### Compress to fit
 
@@ -99,13 +99,6 @@ Highlight text in a message to attach it to a message:
 - **New session** starts a session with the passage quoted and linked to its source.
 
 Click a comment's marker to edit or delete it. **Remove all comments** cannot be undone.
-
-### Session references
-
-Type `#` and part of a session's title to link that session in your message. `#` alone lists
-recent sessions. Enter or Tab inserts the same [session link](#session-links-in-messages) as
-dragging it from the sidebar, and Escape closes the list. Issue numbers such as `#123`,
-headings, and code do not open it. Archived sessions are not listed.
 
 ### Emoji shortcodes
 
