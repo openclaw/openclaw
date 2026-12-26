@@ -10,6 +10,7 @@ import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import * as modelCatalog from "../../lib/model-catalog-store.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import {
   projectGateway,
   projectAgentSelection,
@@ -639,6 +640,10 @@ export function createModelProviders(
     );
     const { configuredDefaults, cards, noSelectableAgents, rosterError, agentLabel, values } =
       presentation();
+    const missingReadAccess =
+      gatewaySnapshot.phase === "connected" &&
+      state.data === null &&
+      !hasOperatorReadAccess(gatewaySnapshot.hello?.auth ?? null);
     const stageDefaults = (
       patch: Partial<DefaultsDraft>,
       field: ModelDefaultsSaveField = "defaults",
@@ -663,9 +668,16 @@ export function createModelProviders(
             }
           : null,
       connected: gatewaySnapshot.phase === "connected",
-      loading: state.data === null && !rosterError && !noSelectableAgents,
+      loading: state.data === null && !missingReadAccess && !rosterError && !noSelectableAgents,
+      missingReadAccess,
       refreshing: core.loading,
-      error: rosterError ?? (noSelectableAgents ? t("agents.noAgents") : data.error),
+      error:
+        rosterError ??
+        (noSelectableAgents
+          ? t("agents.noAgents")
+          : missingReadAccess
+            ? formatMissingOperatorReadScopeMessage("model providers")
+            : data.error),
       providerUsageFailed: data.providerUsageFailed,
       updatedAt: data.updatedAt,
       onOpenAgent: (agentId: string) => navigateToAgent(context, agentId, null, "overview"),
