@@ -33,7 +33,10 @@ import {
   readSessionEntryReplacementState,
   type SessionEntryReplacementState,
 } from "./session-accessor.sqlite-replacement-read.js";
-import { commitSessionEntryReplacementsInDatabase } from "./session-accessor.sqlite-replacement-state.js";
+import {
+  commitSessionEntryReplacementsInDatabase,
+  encodeTranscriptBlocks,
+} from "./session-accessor.sqlite-replacement-state.js";
 import type {
   SqliteSessionEntryReplacement,
   SessionEntryReplacementCommit,
@@ -503,7 +506,11 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
               consumePendingReset: params.consumePendingReset,
               ownerAssignment: params.ownerAssignment,
               labelClaim: params.labelClaim,
-              preparedTranscript: params.preparedTranscript,
+              preparedTranscript: params.preparedTranscript && {
+                sessionKey: params.preparedTranscript.sessionKey,
+                sessionId: params.preparedTranscript.sessionId,
+                encodedBlocks: encodeTranscriptBlocks(params.preparedTranscript.events),
+              },
               maintenance,
             };
             if (!useWorker) {
