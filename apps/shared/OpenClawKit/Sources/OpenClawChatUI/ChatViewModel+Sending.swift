@@ -25,14 +25,17 @@ extension OpenClawChatViewModel {
 
     public var canSend: Bool {
         if self.usesSuggestionComposer { return self.canSubmitSuggestion }
-        return !self.usesWebConversation &&
+        return self.canAcceptDraft && (self.hasDraftToSend || !self.composerPreparingAttachments.isEmpty)
+    }
+
+    var canAcceptDraft: Bool {
+        !self.usesWebConversation &&
             !isSubmittingDraft &&
             !isSending &&
             self.composerPreparationAllowsSend &&
             !self.isSwitchingSessionBranch &&
             (!self.hasBlockingRunActivity || self.canSendDuringRun) &&
-            self.composerModelAvailabilityMessage == nil &&
-            (self.hasDraftToSend || !self.composerPreparingAttachments.isEmpty)
+            self.composerModelAvailabilityMessage == nil
     }
 
     /// Text and attachments go out during a reply through the outbox, which carries the queue mode

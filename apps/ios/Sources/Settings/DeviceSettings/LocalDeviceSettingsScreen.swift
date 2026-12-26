@@ -26,6 +26,7 @@ struct LocalDeviceSettingsScreen: View {
     @State private var consent = IOSDeviceSettingsConsentPresenter()
     @State private var consentAnchor = UIView(frame: .zero)
     @State private var permissions = IOSDeviceSettingsPermissions()
+    @AppStorage(ChatDictationSource.key) private var dictationSource = ChatDictationSource.system.rawValue
     /// Empty is Automatic. Talk reads it each time it starts listening (TalkSpeechLocale).
     @AppStorage(TalkSpeechLocale.phoneSelectionKey) private var talkLanguage = ""
 
@@ -159,6 +160,16 @@ struct LocalDeviceSettingsScreen: View {
                 value: snapshot.voice.speakerphoneEnabled,
                 onlyOff: onlyOff)
             self.talkLanguagePicker
+            Picker(selection: self.$dictationSource) {
+                Text("System (Apple Speech)").tag(ChatDictationSource.system.rawValue)
+                Text("Gateway").tag(ChatDictationSource.gateway.rawValue)
+            } label: {
+                Text("Chat dictation").font(SettingsType.label)
+            }
+            .accessibilityIdentifier("LocalDeviceSettings.chatDictation")
+            Text(
+                "Gateway dictation shares audio with your gateway and possibly its provider.")
+                .font(SettingsType.footnote)
         } header: {
             SettingsSectionTitle("Voice")
         } footer: {

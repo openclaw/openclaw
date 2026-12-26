@@ -32,6 +32,7 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     private var tappedInputNode: AVAudioInputNode?
     private var voiceProcessingActive = false
     private var configurationObserver: NSObjectProtocol?
+    private var inputLossObservers: [NSObjectProtocol] = []
     private var onFailure: (@MainActor (String) -> Void)?
     /// Restarting the engine stops attached nodes; the owner of the reply player resumes it.
     var onEngineRestarted: (@MainActor () -> Void)?
@@ -101,7 +102,48 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
         try self.audioEngine.start()
     }
 
+    func observeInputLoss(_ onLoss: @escaping @MainActor @Sendable () -> Void) {
+        self.stopObservingInputLoss()
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        let inputID = session.currentRoute.inputs.first?.uid
+        let interruption = center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: session, queue: .main)
+        { @Sendable notification in
+            guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  raw == AVAudioSession.InterruptionType.began.rawValue else { return }
+            MainActor.assumeIsolated { onLoss() }
+        }
+        let engineChange = center.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: self.audioEngine, queue: .main)
+        { @Sendable [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.audioEngine.isRunning else { return }
+                onLoss()
+            }
+        }
+        let routeChange = center.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: session, queue: .main)
+        { @Sendable _ in
+            MainActor.assumeIsolated {
+                guard let inputID,
+                      !AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.uid == inputID })
+                else { return }
+                onLoss()
+            }
+        }
+        self.inputLossObservers = [interruption, engineChange, routeChange]
+    }
+
+    func stopObservingInputLoss() {
+        for observer in self.inputLossObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        self.inputLossObservers.removeAll()
+    }
+
     func stop() {
+        self.stopObservingInputLoss()
         if let configurationObserver {
             NotificationCenter.default.removeObserver(configurationObserver)
             self.configurationObserver = nil
@@ -137,7 +179,8 @@ extension RealtimeTalkRelayTransport {
                 let response = try await gateway.request(
                     method: method,
                     params: params,
-                    timeoutMs: timeoutMs,
+                    // GatewayChannel uses zero for requests whose timeout is owned by the server.
+                    timeoutMs: timeoutMs == .infinity ? 0 : timeoutMs,
                     ifCurrentRoute: route)
                 guard await gateway.currentRoute() == route else { throw CancellationError() }
                 return response

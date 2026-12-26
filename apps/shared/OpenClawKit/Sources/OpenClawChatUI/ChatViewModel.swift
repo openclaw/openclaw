@@ -157,6 +157,7 @@ public final class OpenClawChatViewModel {
     }
 
     public var errorText: String?
+    @ObservationIgnored var lastDictationError: (session: SessionSnapshot, message: String)?
     /// The last failed history read, while `errorText` still shows its text.
     var chatLoadFailure: ChatLoadFailure?
     public var attachments: [OpenClawPendingAttachment] = [] {

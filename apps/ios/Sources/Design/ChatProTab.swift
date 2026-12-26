@@ -803,11 +803,7 @@ struct ChatProTab: View {
                     : nil,
                 voiceNoteControl: self.voiceNoteControl,
                 speech: self.speech,
-                mediaPlaybackAllowed: {
-                    !self.appModel.talkMode.isEnabled &&
-                        !self.appModel.talkMode.hasActivePushToTalkSession &&
-                        !self.appModel.voiceNoteRecorder.ownsPendingChatAttachment
-                },
+                mediaPlaybackAllowed: { self.appModel.isChatMediaPlaybackAllowed },
                 firstConnectionNotice: self.startFirstGatewaySetup.map { start in
                     OpenClawChatFirstConnectionNotice(
                         title: String(localized: "Not connected yet"),
@@ -1162,6 +1158,7 @@ struct ChatProTab: View {
         OpenClawChatDictationControl(
             phase: appModel.chatDictationPhase,
             isAvailable: !appModel.isTalkCaptureActive || appModel.chatDictationPhase != .idle,
+            allowsSendWithoutPreview: appModel.allowsSendWithoutPreview,
             partialTranscript: appModel.chatDictationPartialTranscript,
             level: 0,
             levelProvider: { appModel.chatDictationLevel },

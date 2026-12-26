@@ -142,7 +142,9 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
 ### Attachments
 
-Hold the microphone and choose **Record Voice Note**. **Send** sends only audio; × discards it. Your draft stays intact. Recording has no time limit. Interruptions or leaving the app stop recording without sending. The note stays available.
+Tap the mic. **System (Apple Speech)** is the default. **Gateway** shares audio (five-minute limit) with your Gateway and possibly its provider. ✓ keeps a draft; ↑ sends unless edited.
+
+Hold for **Record Voice Note** (unlimited). **Send** sends only audio; × discards it. Interruptions and backgrounding stop recording but keep the note and draft.
 
 Add images from Photos, Camera, Files, paste, or the share sheet. Use **+ → File** for audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits apply:
 
@@ -179,11 +181,11 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 
 ## Settings
 
-Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work without a Dashboard connection.
+Sidebar **Settings**: **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work offline.
 
 - **Appearance**: **System** (default), **Light**, or **Dark**.
 - **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
-- **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
+- **Voice & Talk**: Voice Wake, Talk, background listening, speakerphone, and **Chat dictation**. Gateway Talk settings control provider, voice, and language (`talk.speechLocale`).
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
 - **Advanced**: Dashboard settings for full-access (`operator.admin`) connections, including channels, skills, providers, and credentials.
 
