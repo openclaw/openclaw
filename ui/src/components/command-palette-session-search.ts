@@ -14,7 +14,7 @@ import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 export const SESSION_ACTION_PREFIX = "session:";
 const SESSION_SEARCH_LIMIT = 10;
 const SESSION_CANDIDATE_LIMIT = 25;
-const ARCHIVED_SESSION_RESULT_LIMIT = 3;
+export const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
 

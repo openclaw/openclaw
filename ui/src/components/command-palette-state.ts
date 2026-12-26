@@ -45,6 +45,7 @@ import {
 } from "./command-palette-contract.ts";
 import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.ts";
 import {
+  ARCHIVED_SESSION_RESULT_LIMIT,
   buildCommandPaletteSessionItems,
   listCommandPaletteSessions,
   searchPaletteWords,
@@ -681,9 +682,6 @@ export class CommandPaletteState {
     });
     try {
       const reads = listCommandPaletteSessions(readSessionList, search);
-      const archivedSearch = reads.archived.then((archived) =>
-        archived ? messages(search, true) : null,
-      );
       const result = await reads.live;
       if (!isCurrent() || !result) {
         return;
@@ -717,12 +715,22 @@ export class CommandPaletteState {
           archivedRows,
           archivedMessages,
         });
-      void reads.archived.then((archived) => {
-        if (isCurrent() && archived?.sessions.length) {
+      const archivedSearch = reads.archived.then((archived) => {
+        if (!isCurrent() || !archived) {
+          return null;
+        }
+        if (archived.sessions.length) {
           archivedRows = archived.sessions;
           this.sessionItems = buildItems();
           this.changed();
+          if (
+            this.sessionItems.filter((item) => item.category === "archived").length ===
+            ARCHIVED_SESSION_RESULT_LIMIT
+          ) {
+            return null;
+          }
         }
+        return messages(search, true);
       });
       if (
         isCurrent() &&
