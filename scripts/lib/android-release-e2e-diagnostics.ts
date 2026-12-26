@@ -227,6 +227,59 @@ export function androidReleasePhoneReaderFacts(capture: unknown) {
   return { head: edge("HEAD SENTINEL"), tail: edge("TRAILING SENTINEL") };
 }
 
+// Only the failure handler calls this. Never copy the private capture or its marker maps.
+export function androidReleaseWearRelaunchFacts({
+  stage,
+  role,
+  captureName,
+  applicationId,
+  capture,
+}: {
+  stage: string;
+  role: string;
+  captureName: string;
+  applicationId: string;
+  capture: unknown;
+}) {
+  if (
+    stage !== "wear-relaunch" ||
+    role !== "wear" ||
+    captureName !== "wear-relaunch" ||
+    !isRecord(capture) ||
+    capture.phase !== "wear-relaunch"
+  ) {
+    return undefined;
+  }
+  const facts: Record<string, boolean | number> = {};
+  if (
+    typeof capture.activePackage === "string" &&
+    /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/u.test(capture.activePackage)
+  ) {
+    facts.foregroundMatch = capture.activePackage === applicationId;
+  }
+  if (typeof capture.stateObserved === "boolean") {
+    facts.stateObserved = capture.stateObserved;
+  }
+  // The stable test only collects state and both exact counts when it observes a ViewModel.
+  if (capture.stateObserved === true) {
+    for (const key of ["connected", "loading", "selectedSession"]) {
+      if (typeof capture[key] === "boolean") {
+        facts[key] = capture[key];
+      }
+    }
+    for (const [key, markers] of [
+      ["wearSecondModelCount", capture.exactAssistantMarkers],
+      ["wearSecondVisibleCount", capture.visibleExactMarkers],
+    ] as const) {
+      const count = isRecord(markers) ? markers.WEAR_SECOND : undefined;
+      if (typeof count === "number" && Number.isInteger(count) && count >= 0 && count <= 100) {
+        facts[key] = count;
+      }
+    }
+  }
+  return Object.keys(facts).length ? facts : undefined;
+}
+
 export function androidReleaseNativeFacts(text: string) {
   const classes = [
     "AssertionError",
