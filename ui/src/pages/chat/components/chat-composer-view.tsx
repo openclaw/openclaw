@@ -258,7 +258,12 @@ export function renderChatComposerView(
             dismissible: !context().mentionError,
           }
         : followUpReason()
-          ? { text: followUpReason(), tone: "info" as const, icon: <Icon name="clock" /> }
+          ? {
+              announcedByAttachmentStatus: context().runControlsProps.preparingAttachments,
+              text: followUpReason(),
+              tone: "info" as const,
+              icon: <Icon name="clock" />,
+            }
           : null,
   );
   const composerStatusEntry = createMemo(() => showComposerInput() && primaryComposerStatus(), {
@@ -290,6 +295,7 @@ export function renderChatComposerView(
                     status().dismissible || (expandable() && expanded()),
                 },
               ]}
+              aria-hidden={status().announcedByAttachmentStatus ? "true" : undefined}
               role={status().tone === "danger" ? "alert" : "status"}
               aria-live="polite"
               aria-busy={props.disabledReasonBusy ? "true" : "false"}

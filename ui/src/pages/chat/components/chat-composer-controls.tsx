@@ -316,16 +316,14 @@ function sendDisabledReason(controls: ChatRunControlsProps) {
 }
 
 export function blockedFollowUpReason(controls: ChatRunControlsProps) {
-  if (
-    !controls.canAbort ||
-    controls.voiceActive ||
-    controls.readDictation?.()?.active ||
-    !hasComposedContent(controls)
-  ) {
+  if (!controls.canAbort || controls.voiceActive || controls.readDictation?.()?.active) {
     return null;
   }
   if (controls.preparingAttachments) {
     return controls.videoPreparationStatus?.message ?? t("chat.composer.preparingAttachments");
+  }
+  if (!hasComposedContent(controls)) {
+    return null;
   }
   return (
     sendDisabledReason(controls) ??

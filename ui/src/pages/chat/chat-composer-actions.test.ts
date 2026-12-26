@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -12,6 +12,7 @@ import {
   resetComposerFixture,
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
+import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
 import { placeComposerDictation } from "./composer-dictation-session.ts";
@@ -195,6 +196,77 @@ describe("renderChatComposer controls", () => {
       }),
     );
     expect(statusText(container)).toContain("Loading conversation…");
+  });
+
+  it.each([
+    ["default", {}],
+    ["empty", { draft: "", getPendingAttachmentReads: () => 2 }],
+    ["whitespace", { draft: "  " }],
+    ["text", { draft: "Correction" }],
+    ["mixed", { attachments: [{ id: "ready", mimeType: "image/png", fileName: "ready.png" }] }],
+  ] as const)("pending %s shows preparation until Stop or the read ends", (_, overrides) => {
+    const { container, props } = renderComposer(
+      activeRun({ pendingAttachmentReads: 1, ...overrides }),
+    );
+    expect(statusText(container)).toContain(t("chat.composer.preparingAttachments"));
+    expect(
+      container.querySelector(".agent-chat__composer-status-band")?.getAttribute("aria-hidden"),
+    ).toBe("true");
+    expect(container.querySelector(".chat-attachments-status")?.textContent).toBe(
+      props.getPendingAttachmentReads ? "Preparing 2 attachments" : "Preparing 1 attachment",
+    );
+    renderComposerInto(container, { ...props, canAbort: false });
+    expect(statusText(container)).toBeUndefined();
+    renderComposerInto(container, {
+      ...props,
+      pendingAttachmentReads: 0,
+      getPendingAttachmentReads: undefined,
+    });
+    expect(statusText(container)).toBeUndefined();
+  });
+
+  it.each([
+    ["empty", activeRun(), true],
+    ["text", activeRun({ draft: "Correction" }), true],
+    ["idle", { canAbort: false }, false],
+    ["disabled", activeRun({ disabledReason: "Unavailable" }), false],
+    ["voice", activeRun({ realtimeTalkActive: true }), false],
+    ["dictation", activeRun({ onToggleRealtimeTalk: vi.fn() }), false],
+  ] as const)("announces each video phase once for %s", (mode, overrides, visible) => {
+    const reads = new ChatAttachmentReadLifecycle(vi.fn());
+    const [entry] = reads.begin([new File([], "clip.mp4", { type: "video/mp4" })], [], {
+      getAttachments: () => [],
+      onAttachmentsChange: vi.fn(),
+    });
+    assert.isDefined(entry);
+    entry.preparation = "offer";
+    const { container, props } = renderComposer({
+      ...overrides,
+      attachmentReads: reads,
+      pendingAttachmentReads: 1,
+    });
+    if (mode === "dictation") {
+      const dictation = getChatComposerState(props.paneId).dictation;
+      assert.isDefined(dictation);
+      vi.spyOn(dictation, "active", "get").mockReturnValue(true);
+    }
+    for (const phase of ["offer", "compressing"] as const) {
+      entry.preparation = phase;
+      reads.revision++;
+      renderComposerInto(container, { ...props });
+      const message = t(
+        phase === "offer"
+          ? "chat.attachments.compressionRequired"
+          : "chat.attachments.compressingVideo",
+      );
+      expect(statusText(container)?.includes(message) ?? false).toBe(visible);
+      const live = container.querySelectorAll(
+        '[role="status"]:not([aria-hidden="true"]), [aria-live="polite"]:not([aria-hidden="true"])',
+      );
+      expect(Array.from(live).filter((node) => node.textContent?.includes(message))).toHaveLength(
+        1,
+      );
+    }
   });
 
   it("keeps desktop and mobile Stop available with a pending attachment", () => {
