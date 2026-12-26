@@ -18,7 +18,6 @@ import {
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import {
   type PreparedGatewayModelCatalogSnapshot,
   registerGatewayModelCatalogPrivateAccess,
@@ -26,6 +25,7 @@ import {
 import { createGatewayRequestContext } from "../server-request-context.js";
 import { makeContextParams } from "../server-request-context.test-support.js";
 import {
+  createModelsListTestContext,
   listModels,
   providerCatalogEntry,
   requestModelsList,
@@ -454,16 +454,13 @@ describe("models.list plugin metadata handoff", () => {
       ).toBe(true);
       if (view === "configured" && !cliOnly) {
         const cfg: OpenClawConfig = { agents: { entries: { main: { models: claudeModels() } } } };
-        const context = createDirectChatContext({
-          getRuntimeConfig: () => cfg,
-          readPreparedModelsList: async () => result,
-        });
+        const context = createModelsListTestContext({ cfg, catalog: [] });
+        context.readPreparedModelsList = async () => result;
         const options = { context, client: null };
         const selected = async (model: string, unsupportedChat?: true) => {
           const turnModel = { provider: "claude-cli", model, unsupportedChat };
           const scope = { agentId: "main", sessionKey: "agent:main:composer", turnModel };
-          const read = await prepareChatComposerMetadata(options, scope, () => {});
-          return read(cfg);
+          return (await prepareChatComposerMetadata(options, scope, () => {}))(cfg);
         };
         const id = "claude-opus-5";
         const expected = { provider: "anthropic", id, agentRuntime: { id: "claude-cli" } };

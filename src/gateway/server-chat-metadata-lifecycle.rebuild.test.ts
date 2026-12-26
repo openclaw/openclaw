@@ -24,9 +24,8 @@ const config = createMetadataConfig();
 config.plugins = { allow: [] };
 const defaults = expectDefined(config.agents?.defaults, "fixture");
 defaults.modelPolicy = { allow: ["openai/gpt-5.4", "extra/*"] };
-const route = expectDefined(defaults.models?.["openai/gpt-5.4"], "fixture");
-route.agentRuntime = { id: "codex" };
-route.pickerRuntimes = ["codex"];
+const route = { agentRuntime: { id: "codex" }, pickerRuntimes: ["codex"] };
+defaults.models = { "openai/gpt-5.4": route };
 const providerOwners = mocks.pluginMetadataSnapshot.owners.providers;
 const signedIn = {
   version: 1,
@@ -98,17 +97,16 @@ it("retains unchanged providers during discovery and immediately applies auth an
       clearTimeout(timer);
     }
   };
-  const context = createDirectChatContext({
-    getRuntimeConfig: () => activeConfig,
-    readPreparedModelsList: lifecycle.readModelsList,
-  });
+  const getRuntimeConfig = () => activeConfig;
+  const { readModelsList: readPreparedModelsList } = lifecycle;
+  const context = createDirectChatContext({ getRuntimeConfig, readPreparedModelsList });
   const turnModel = { provider: model.provider, model: model.id };
   const sessionEntry = { agentRuntimeOverride: "openclaw" };
   const scope = { agentId: "main", sessionKey: "agent:main:rebuild", turnModel, sessionEntry };
   const preview = async () =>
     (await prepareChatComposerMetadata({ context, client: null }, scope, () => {}))(activeConfig);
-  const saved = (await preview()).currentModel;
-  expect(saved).toMatchObject({ id: model.id, agentRuntime: { id: "openclaw" } });
+  const currentModel = { id: model.id, agentRuntime: { id: "openclaw" } };
+  expect(await preview()).toMatchObject({ currentModel });
   expect(await read()).toContain("openai/gpt-5.4");
   const discovery = createDeferredCore<{ entries: (typeof model)[]; routeVariants: [] }>();
   mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(() => discovery.promise);
@@ -124,8 +122,7 @@ it("retains unchanged providers during discovery and immediately applies auth an
     expect(await read()).toContain("openai/gpt-5.4");
     activeConfig = config;
     const rotated = { ...signedIn.profiles["openai:default"], key: "replacement" };
-    const extra = { ...rotated, provider: "extra" };
-    const profiles = { ...signedIn.profiles, "extra:default": extra };
+    const profiles = { ...signedIn.profiles, "extra:default": { ...rotated, provider: "extra" } };
     mocks.preparedAuthStore = { version: 1, profiles };
     expect((await preview()).pending).toBe(true);
     mocks.preparedAuthStore = { version: 1, profiles: { "openai:default": rotated } };

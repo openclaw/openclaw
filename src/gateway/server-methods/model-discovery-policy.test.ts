@@ -186,8 +186,7 @@ describe("operator model discovery at registered reads", () => {
         modelOverrideFallbackOriginProvider: source === "auto" ? "example" : undefined,
         modelOverrideFallbackOriginModel: source === "auto" ? "restricted-model" : undefined,
       });
-      type Choice = ModelsListResult["models"][number];
-      const voice: Choice = { provider: "example", id: "custom", name: "Voice" };
+      const voice: ModelsListResult["models"][number] = { ...primary, id: "custom", name: "Voice" };
       if (source === "alternate") {
         voice.available = false;
         voice.agentRuntime = { id: "other", source: "model" };
@@ -214,8 +213,8 @@ describe("operator model discovery at registered reads", () => {
       expect(composer.modelSelectionPolicy).toMatchObject({ defaultModel: "example/primary" });
       const currentModel = { provider: "example", id: "custom", input: ["text", "audio"] };
       expect(composer.recording).toEqual({ supported: true, revision: expect.any(String) });
-      const pending = source !== "role" && source !== "user";
-      expect(composer).toMatchObject({ currentModel, hasChoices: !native, pending });
+      expect(composer).toMatchObject({ currentModel, hasChoices: !native });
+      expect(composer.pending).toBe(source !== "role" && source !== "user");
       expect(composer.recording).toEqual(full.recording);
       expect(composer.sessionModelRevision).toEqual(full.sessionModelRevision);
       expect(composer).not.toHaveProperty("accountSelection");

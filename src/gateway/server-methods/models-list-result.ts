@@ -694,6 +694,8 @@ export async function prepareModelsListResult({
       };
     }
     const turn = scope?.turnModel;
+    const saved = turn?.probeFallback;
+    const fallbackRef = saved && buildModelCatalogRef(saved.provider, saved.model);
     const evaluations = new Map<string, ModelAuthAvailabilityEvaluation>();
     const variantsByKey = new Map<string, ModelCatalogEntry>();
     const projectRuntimes = new Map<string, (row: ModelChoice) => void>();
@@ -744,7 +746,8 @@ export async function prepareModelsListResult({
           }
           const ref = buildModelCatalogRef(entry.provider, entry.id);
           const selected = turn?.provider === entry.provider && turn.model === entry.id;
-          const pin = selected ? turn.pinnedRuntime : undefined;
+          const fallback = ref === fallbackRef ? profiles.runtimeOverride : undefined;
+          const pin = selected ? turn.pinnedRuntime : fallback;
           const pinned = pin ? projector.prepareRuntimeVariant(entry, pin, variants) : undefined;
           const { host, project } = prepareModelPickerRuntimeProjection({
             cfg,
