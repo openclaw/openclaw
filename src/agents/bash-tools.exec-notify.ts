@@ -7,7 +7,10 @@ import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
   enqueueSessionEventForHost as enqueueSessionEvent,
 } from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
+import {
+  readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetRuntimePolicySessionKey,
+} from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
@@ -36,6 +39,7 @@ import {
 import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
+  getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
@@ -51,7 +55,7 @@ import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
 } from "../sessions/user-turn-transcript-processing.js";
-import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
+import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
@@ -376,7 +380,6 @@ export async function captureOwedRequesterTarget(
   source: unknown,
   context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
-  producerPolicy?: Pick<SessionEventTarget, "toolsAllow" | "settings">,
 ): Promise<{ target: SessionEventTarget; release: () => void }> {
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
@@ -395,7 +398,6 @@ export async function captureOwedRequesterTarget(
   try {
     target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
       operatorAuthority: admitted.authority,
-      producerPolicy,
       assertCurrent: () => {
         assertCurrent();
         assertAuthorized();
@@ -418,6 +420,22 @@ export async function captureOwedRequesterTarget(
   assertAuthorized = authorized.assertCurrent;
   bindGatewayContextResolver(target, context.resolveGatewayContext);
   return { target, release: authorized.release };
+}
+
+/** The requester's new permission, with every limit of the run that started the command. */
+async function keepProducerLimits(
+  admitted: SessionEventTarget,
+  producer: SessionEventTarget,
+  to: ChatRef,
+): Promise<SessionEventTarget> {
+  const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
+    operatorAuthority: readSessionEventTargetOperatorAuthority(admitted),
+    runtimePolicySessionKey: readSessionEventTargetRuntimePolicySessionKey(producer),
+    producerPolicy: producer,
+    assertCurrent: admitted.assertCurrent,
+  });
+  bindGatewayContextResolver(target, getGatewayContextResolver(admitted));
+  return target;
 }
 
 const CRON_RETRY_MS = 1_000;
@@ -443,7 +461,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   };
   const withdrawn = new AbortController();
   const stopped = execRequestAbortSignal(readExecRequestOwners(options ?? {}), withdrawn.signal);
-  let release: (() => void) | undefined;
+  const admissions = openAdmissions();
   let target: SessionEventTarget;
   /** Returns nothing while the chat's queue is full. */
   const enqueue = () => {
@@ -469,10 +487,10 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   };
   let receipt: ReturnType<typeof enqueue>;
   try {
-    ({ target, release } = await admit());
+    target = await admissions.admit(admit);
     receipt = enqueue();
   } catch (error) {
-    release?.();
+    admissions.release();
     await endUnread(endCause(error));
     throw error;
   }
@@ -506,7 +524,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
       await endUnread(cause);
       return false;
     })
-    .finally(() => release?.());
+    .finally(admissions.release);
   const withdraw = () => {
     withdrawn.abort();
     return receipt ? receipt.cancel() : true;
@@ -607,17 +625,15 @@ async function notifyOnExit(
                   captureOwedRequesterTarget(owed.to, savedSource, context, () =>
                     target.assertCurrent?.(),
                   )
-              : async () => {
+              : async (share) => {
                   const held = holdRequester();
-                  return held
-                    ? { target, ...held }
-                    : await captureOwedRequesterTarget(
-                        owed.to,
-                        operatorSource,
-                        context,
-                        () => {},
-                        target,
-                      );
+                  if (!authority || held) {
+                    return { target, ...held };
+                  }
+                  const requester = await share(authority, () =>
+                    captureOwedRequesterTarget(owed.to, operatorSource, context, () => {}),
+                  );
+                  return { target: await keepProducerLimits(requester.target, target, owed.to) };
                 },
             options: eventOptions,
           };

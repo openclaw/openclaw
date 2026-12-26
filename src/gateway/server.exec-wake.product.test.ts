@@ -636,12 +636,12 @@ it.skipIf(process.platform === "win32").each([
 );
 
 it.skipIf(process.platform === "win32").each([
-  { name: "delivers a result when", startOver: false },
-  { name: "closes a result when a person starts over after", startOver: true },
+  { name: "delivers two results when", startOver: false },
+  { name: "closes two results when a person starts over after", startOver: true },
 ])("$name an automatic reset comes at that moment", { timeout: 300_000 }, ({ startOver }) =>
   withBackgroundCommands(
     `exec-wake-expired-${startOver}`,
-    1,
+    2,
     async (chat) => {
       const reset = Promise.withResolvers<void>();
       beforeTurnStart.run = async () => {
@@ -651,16 +651,16 @@ it.skipIf(process.platform === "win32").each([
         }
         reset.resolve();
       };
-      chat.finish(1);
+      chat.finish(1, 2);
       await reset.promise;
       if (startOver) {
         expect(await chat.waiting()).toBe(0);
-        expect(chat.seen(await chat.ask("Something new."))).toEqual([0]);
+        expect(chat.seen(await chat.ask("Something new."))).toEqual([0, 0]);
         await quiet(5_000);
         expect(chat.wakes()).toEqual([]);
       } else {
         await eventually(() => expect(chat.wakes()).toHaveLength(1));
-        expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
+        expect(chat.seen(await chat.ask("Did the commands finish?"))).toEqual([1, 1]);
         expect(await chat.waiting()).toBe(0);
       }
     },

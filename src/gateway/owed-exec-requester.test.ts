@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
@@ -12,7 +12,10 @@ import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagen
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
 import * as handoff from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
+import {
+  readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetRuntimePolicySessionKey,
+} from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   loadTranscriptEvents,
@@ -888,10 +891,7 @@ describe("a running command's result", () => {
     gateway: gatewayWithRole("member", { scopes, agents: "*", sessions: { others: "none" } }),
   });
 
-  async function runningExec(
-    stateDir: string,
-    options: { requester: boolean; toolsAllow?: string[] },
-  ) {
+  async function runningExec(stateDir: string, options: { requester: boolean }) {
     const config = role(["operator.write"]);
     setRuntimeConfigSnapshot(config);
     const requester = ensureProfileForEmail("running-exec@example.test");
@@ -912,7 +912,8 @@ describe("a running command's result", () => {
       exitCode: 0,
       notifySessionTarget: await handoff.captureSessionEventTargetForHost(agentId, sessionKey, {
         operatorAuthority: options.requester ? exec.sourceAuthority : undefined,
-        producerPolicy: options.toolsAllow && { toolsAllow: exactToolGrant(options.toolsAllow) },
+        runtimePolicySessionKey: "agent:main:sandboxed-policy",
+        producerPolicy: { toolsAllow: exactToolGrant(["read"]), deliver: false },
       }),
     });
     addSession(process);
@@ -945,15 +946,20 @@ describe("a running command's result", () => {
     }));
 
   it.each([
-    { requester: true, name: "keeps the tool limits of the run that started it" },
+    { requester: true, name: "keeps the limits of the run that started it" },
     { requester: false, name: "arrives without a saved requester" },
   ])("$name after an automatic reset", ({ requester }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-      const exec = await runningExec(stateDir, { requester, toolsAllow: ["read"] });
+      const exec = await runningExec(stateDir, { requester });
       const [wake, ...others] = await exec.finish();
       expect(others).toEqual([]);
-      expect(() => wake?.target?.assertCurrent?.()).not.toThrow();
-      expect(wake?.target?.toolsAllow).toEqual(exactToolGrant(["read"]));
+      const target = wake?.target;
+      assert.isDefined(target);
+      expect(target.toolsAllow).toEqual(exactToolGrant(["read"]));
+      expect(target.deliver).toBe(false);
+      expect(readSessionEventTargetRuntimePolicySessionKey(target)).toBe(
+        "agent:main:sandboxed-policy",
+      );
     }),
   );
 });

@@ -195,7 +195,7 @@ export async function captureSessionEventTargetForHost(
     assertCurrent?: () => void;
     assertCaptureCurrent?: () => void;
     requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
-    producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
+    producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings" | "deliver">>;
     operatorAuthority?: AdmittedRunOperatorAuthority;
     operatorSource?: RestartRecoveryOperatorSource;
     /** Mode of the narrower session whose request this event resumes. */
@@ -254,6 +254,7 @@ export async function captureSessionEventTargetForHost(
     resolveSessionEventKey(agentId, caller.sessionKey);
   }
   const deliver =
+    options.producerPolicy?.deliver === false ||
     (interaction && !interaction.context.To) ||
     (callerAgentMatches &&
       (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false))
