@@ -433,8 +433,7 @@ export async function prepareSessionsSendCommunication(params: {
         params.source.sessionKey !== currentTarget.sessionKey) &&
       context.isSessionOrchestrator?.(params.source.agentId) &&
       destination?.sessionId &&
-      !destination.incognito &&
-      !destination.sandbox
+      !destination.incognito
         ? captureOrchestratorGrant(
             { agentId: params.source.agentId, sessionKey: params.source.sessionKey },
             context,
@@ -445,32 +444,37 @@ export async function prepareSessionsSendCommunication(params: {
       throw new SessionCommunicationDeniedError(asUserRefusal);
     }
     if (ownerRequest && grant && context && destination) {
-      const snapshot =
-        caller?.operatorAuthority?.recoverySnapshot ??
-        source[0]?.entry?.operatorSources?.[grant.profileId];
-      if (
-        snapshot
-          ? snapshot.profileId !== grant.profileId || snapshot.participationCeiling
-          : grant.profileId !== GATEWAY_OWNER_PROFILE_ID
-      ) {
+      const [
+        { captureQueuedOperatorRecoverySource },
+        { restoreGatewayQueuedOperatorRecovery },
+        { prepareSessionPrincipalRunAuthority },
+      ] = await Promise.all([
+        import("../../gateway/operator-run-recovery-source.js"),
+        import("../../gateway/operator-run-recovery.js"),
+        import("../../gateway/session-sharing-authorization-async.js"),
+      ]);
+      const live = captureQueuedOperatorRecoverySource(caller?.operatorAuthority);
+      const saved = source[0]?.entry?.operatorSources?.[grant.profileId];
+      const signIn =
+        live && live.kind !== "unavailable" && live.kind !== "local-owner"
+          ? live
+          : saved && !saved.participationCeiling
+            ? { kind: "gateway" as const, snapshot: saved }
+            : undefined;
+      if (!signIn && grant.profileId !== GATEWAY_OWNER_PROFILE_ID) {
         throw new SessionCommunicationDeniedError(
           "Cannot verify your current sign-in. Send a message in the coordinator chat while signed in, then retry.",
         );
       }
-      const [{ restoreGatewayOperatorSource }, { prepareSessionPrincipalRunAuthority }] =
-        await Promise.all([
-          import("../../gateway/operator-run-recovery.js"),
-          import("../../gateway/session-sharing-authorization-async.js"),
-        ]);
       const assertCurrent = () => {
         assertSource();
         ownerRequest();
       };
       const restored =
-        snapshot &&
-        (await restoreGatewayOperatorSource({
+        signIn &&
+        (await restoreGatewayQueuedOperatorRecovery({
           context,
-          snapshot,
+          source: signIn,
           agentId: targetAgentId,
           assertCurrent,
         }));

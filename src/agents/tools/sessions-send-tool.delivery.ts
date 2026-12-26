@@ -4,7 +4,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { MessageInjectionWithdrawnError } from "../../auto-reply/reply/message-injection-authority.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
-import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
+import {
+  prepareSteeringDelivery,
+  shouldWaitForAutomation,
+} from "../../auto-reply/reply/steering-delivery-preparation.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { captureOwnedTranscriptSenderAssertion } from "../../config/sessions/transcript-write-context.js";
@@ -242,10 +245,10 @@ const FALLBACK_STEER_REJECTIONS = new Set<
 async function canSteerAsOwner(
   params: SessionsSendDeliveryParams,
   operation: ReplyOperation,
+  target: ReturnType<typeof captureReplyMessageInjectionTarget>,
   caller: ReplyToolAuthorityOverlay,
   assertCurrent: () => void,
 ): Promise<boolean> {
-  const target = captureReplyMessageInjectionTarget(operation);
   if (!target) {
     return true;
   }
@@ -378,10 +381,17 @@ export async function trySessionsSendActiveRunDelivery(
         activeOperation.requesterPrincipalKey !== undefined &&
         activeOperation.requesterPrincipalKey !== resolveRequesterPrincipalKey(ownerInput);
       const collaborative = otherPerson && queuePolicy?.allowCollaborativeSteering === true;
+      const target = ownerInput && captureReplyMessageInjectionTarget(activeOperation);
+      if (
+        ownerInput &&
+        shouldWaitForAutomation(target?.runId, INTERNAL_MESSAGE_CHANNEL, activeOperation)
+      ) {
+        return {};
+      }
       if (
         ownerInput &&
         !collaborative &&
-        !(await canSteerAsOwner(params, activeOperation, ownerInput, assertInputCurrent))
+        !(await canSteerAsOwner(params, activeOperation, target, ownerInput, assertInputCurrent))
       ) {
         if (otherPerson && queuePolicy?.collaborativeSteeringFallback === "reject") {
           throw new Error(
