@@ -8,7 +8,9 @@ import type { SessionStopSource } from "./session-controller.stop.js";
 
 const log = createSubsystemLogger("sessions/stop");
 
-type SessionRunStoppedListener = (event: PluginHookRunStoppedEvent) => void;
+type SessionRunStoppedEvent = PluginHookRunStoppedEvent & { exactRun: boolean };
+
+type SessionRunStoppedListener = (event: SessionRunStoppedEvent) => void;
 
 const SESSION_RUN_STOPPED_LISTENERS = resolveGlobalSet<SessionRunStoppedListener>(
   Symbol.for("openclaw.sessionRunStoppedListeners"),
@@ -52,7 +54,8 @@ export function notifySessionRunStopped(params: {
     sessions: [...sessions.values()],
     runIds: [...new Set([...params.runIds].map((runId) => runId.trim()).filter(Boolean))],
   };
-  notifyListeners(SESSION_RUN_STOPPED_LISTENERS, event, (error) => {
+  const listenerEvent = { ...event, exactRun: params.source === "client-run" };
+  notifyListeners(SESSION_RUN_STOPPED_LISTENERS, listenerEvent, (error) => {
     log.warn(`run stopped listener failed: ${formatErrorMessage(error)}`);
   });
   const runner = getGlobalHookRunner();

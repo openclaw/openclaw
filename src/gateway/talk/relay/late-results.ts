@@ -38,7 +38,7 @@ export class RelayLateResults {
   private readonly unsubscribe = onInternalSessionTranscriptUpdate((update) =>
     this.observe(update),
   );
-  private readonly unsubscribeStop = onSessionRunStopped(({ sessions }) => {
+  private readonly unsubscribeStop = onSessionRunStopped(({ exactRun, runIds, sessions }) => {
     const session = this.getSession();
     const target = session?.sessionTarget;
     if (
@@ -50,7 +50,7 @@ export class RelayLateResults {
     ) {
       this.discard();
       this.stopped = true;
-      stopRelayToolCalls(session);
+      stopRelayToolCalls(session, exactRun ? runIds : undefined);
     }
   });
 

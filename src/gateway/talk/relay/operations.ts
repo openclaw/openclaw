@@ -338,19 +338,27 @@ export function submitTalkRealtimeRelayToolResult(params: {
     .find((handle) => handle.id === params.callId);
 
   const final = params.options?.willContinue !== true;
-  const options =
-    final && session.toolCalls.isStopped(params.callId)
-      ? (suppressedToolResultOptions(session) ?? params.options)
-      : params.options;
+  const stopped = session.toolCalls.isStopped(params.callId);
+  if (stopped && !final) {
+    return;
+  }
+  const quiet = stopped ? suppressedToolResultOptions(session) : undefined;
+  const options = quiet ?? params.options;
+  const submitted =
+    stopped && !quiet
+      ? buildRealtimeVoiceAgentCancelProviderResult(
+          "The person stopped this request in the chat. Do not restart it.",
+        )
+      : params.result;
   const { result, onAccepted: onLateResultAccepted } =
-    final && !cancelledAgentCall && options?.suppressResponse !== true
-      ? session.lateResults.settle(session.activeAgentToolCalls.get(params.callId), params.result)
-      : { result: params.result, onAccepted: undefined };
+    final && !cancelledAgentCall && !stopped && options?.suppressResponse !== true
+      ? session.lateResults.settle(session.activeAgentToolCalls.get(params.callId), submitted)
+      : { result: submitted, onAccepted: undefined };
 
   if (forcedConsult) {
     return submitForcedTalkRealtimeRelayToolResult(session, forcedConsult, {
       result,
-      options,
+      options: stopped ? { suppressResponse: true } : options,
       onAccepted: onLateResultAccepted,
     });
   }
