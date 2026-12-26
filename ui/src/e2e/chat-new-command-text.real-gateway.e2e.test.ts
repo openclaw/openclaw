@@ -135,6 +135,7 @@ suite.define(() => {
             await submitNewChat(`/new ${firstMessage}`);
             await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
             await bubble(firstMessage).waitFor();
+            expect(await pane.locator(".chat-bubble").getByText(firstMessage).count()).toBe(1);
             await screenshot(page, "chat-2-text-is-first-message");
             expect(checklistPrompts().length).toBeGreaterThan(0);
             expect(checklistPrompts().filter((input) => input.includes("/new"))).toEqual([]);
@@ -206,6 +207,7 @@ suite.define(() => {
             const promptsBefore = checklistPrompts().length;
             await confirmReset(`/new ${firstMessage}`);
             await bubbles("Checklist ready.").last().waitFor({ timeout: 30_000 });
+            expect(await bubbles(firstMessage).count()).toBe(1);
             expect(checklistPrompts().length).toBeGreaterThan(promptsBefore);
             expect(checklistPrompts().filter((input) => input.includes("/new"))).toEqual([]);
             expect(new URL(page.url()).pathname).toBe(boardPath);
@@ -336,6 +338,7 @@ suite.define(() => {
             .not.toBe(from);
           await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
           await bubble(firstMessage).waitFor();
+          expect(await pane.locator(".chat-bubble").getByText(firstMessage).count()).toBe(1);
           expect(checklistPrompts().length).toBeGreaterThan(promptsBefore);
           expect(await pane.getByText("not authorized to reset").count()).toBe(0);
           await screenshot(page, "write-only-1-text-is-first-message");

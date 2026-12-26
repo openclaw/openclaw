@@ -140,8 +140,18 @@ export async function createCapturedChatSession({
   setChatError(state, null);
   if (clearChatHistory) {
     const resetResult = await clearChatHistory(state);
-    if (resetResult === "completed" && newCommandText) {
-      await state.handleSendChat(newCommandText);
+    if (
+      newCommandText &&
+      resetResult !== "failed" &&
+      !signal.aborted &&
+      isCurrent() &&
+      areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey)
+    ) {
+      state.handleChatDraftChange(newCommandText, []);
+      state.composerDraftChanged?.();
+      if (resetResult === "completed") {
+        await state.handleSendChat();
+      }
     }
     return resetResult !== "failed";
   }
@@ -169,7 +179,7 @@ export async function createCapturedChatSession({
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner(state.chatAttachments),
     draft: newCommandText ?? state.chatMessage,
-    ...(state.chatMentions?.length
+    ...(!newCommandText && state.chatMentions?.length
       ? { mentions: state.chatMentions.map((mention) => ({ ...mention })) }
       : {}),
     ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
