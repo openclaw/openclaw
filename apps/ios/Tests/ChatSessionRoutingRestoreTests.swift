@@ -293,6 +293,49 @@ struct ChatSessionRoutingRestoreTests {
         #expect(await store.loadComposerDraft(key: originalKey) == .empty)
     }
 
+    @Test @MainActor func `a rejected video follows the New Chat caption across an agent change`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            app.focusChatSession(nil)
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        owner.sync(appModel: app)
+        let draft = try #require(owner.viewModel)
+        try #require(draft.startNewChatDraft(agentID: "main"))
+        await draft.composerDraftSync.load?.value
+        let original = draft.visibleComposerKey
+        draft.input = "Keep this caption"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let budget = OpenClawPendingAttachment(
+            url: nil, data: Data(count: GatewayAttachmentLimits.legacyClientFallback.maxBytes),
+            fileName: "existing.pdf", mimeType: "application/pdf", preview: nil)
+        draft.attachments = [budget]
+        let tile = try #require(draft.beginAttachmentPreparation(fileName: "clip.mp4", mimeType: "video/mp4"))
+        await draft.addVideoAttachment(url: url, fileName: "clip.mp4", mimeType: "video/mp4", preparation: tile)
+        draft.removeAttachment(budget.id)
+        try #require(draft.composerPreparingAttachments.first?.isRejectedVideo == true)
+        try #require(draft.startNewChatDraft(agentID: "reviewer"))
+        #expect(draft.rejectedVideoTilesByDraft[original] == nil)
+        #expect(draft.composerPreparingAttachments.map(\.id) == [tile])
+        #expect(!draft.composerPreparationAllowsSend)
+        owner.sync(appModel: app)
+        let replacement = try #require(owner.viewModel)
+        #expect(replacement !== draft)
+        #expect(replacement.input == "Keep this caption")
+        #expect(replacement.composerPreparingAttachments.map(\.id) == [tile])
+        #expect(!replacement.composerPreparationAllowsSend)
+        replacement.removeAttachment(tile)
+        #expect(replacement.input == "Keep this caption")
+        #expect(replacement.composerPreparationAllowsSend)
+    }
+
     @Test @MainActor func `pending caption follows its draft across model replacements`() async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
