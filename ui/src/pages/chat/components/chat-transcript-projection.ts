@@ -1,4 +1,4 @@
-import { createMemo, merge } from "solid-js";
+import { merge } from "solid-js";
 import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
@@ -100,10 +100,6 @@ export function projectChatTranscript(
       : undefined,
   });
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
-  const talkHistory = createMemo(() => placeTalkCaptions(props, state), {
-    equals: (left, right) =>
-      left.messages === right.messages && left.displayedTails === right.displayedTails,
-  })();
   const realtimeConversation = projectRealtimeTalkConversation(
     props,
     () => ({
@@ -111,8 +107,10 @@ export function projectChatTranscript(
       mediaReadAllowed: props.mediaReadAllowed,
       show: avatarPlacement === "gutter",
     }),
-    talkHistory,
+    (readRealtimeTalkConversation) =>
+      placeTalkCaptions(merge(props, { readRealtimeTalkConversation }), state),
   );
+  const talkHistory = realtimeConversation.history;
   const { asyncQuestions, selectedSession: activeSession } = props;
   const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);

@@ -1,10 +1,11 @@
 import { createMemo } from "solid-js";
+import { readChatThreadMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { resolveTalkRowAnchor, savedMessageAnchors } from "../chat-talk-anchors.ts";
 import { displayChatHistory } from "../chat-thread-facts.ts";
-import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { isPendingSendMessage, persistedMessageEntryId } from "../chat-thread-items.ts";
 import { endedTalkPlacements } from "../talk/conversation-state.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
@@ -33,6 +34,12 @@ function savedCaptionPosition(
     const row = result[to - 1];
     const previous = persistedMessageEntryId(row);
     if (!previous) {
+      // The typed bubble can still be waiting for its own history receipt.
+      const input = readChatThreadMessageIdentity(row);
+      if (input?.role === "user" && (input.id || isPendingSendMessage(row))) {
+        to--;
+        continue;
+      }
       return from;
     }
     if (previous === anchor) {
@@ -189,15 +196,17 @@ export function projectRealtimeTalkConversation(
     mediaReadAllowed?: boolean;
     show: boolean;
   },
-  history?: ReturnType<typeof placeTalkCaptions>,
+  place?: (
+    read: NonNullable<ChatThreadProps["readRealtimeTalkConversation"]>,
+  ) => ReturnType<typeof placeTalkCaptions>,
 ) {
-  const displayedTails = history?.displayedTails;
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
   const savedIds = () => savedMessageAnchors(props.messages);
   const captions = createParkedProjection(() => {
     const replaced = new Set<string>();
-    const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
+    const entries = props.readRealtimeTalkConversation?.() ?? [];
+    const turns = entries.map((entry) => {
       const id = entry.transcriptId;
       const replacement = id && savedIds().has(id) ? id : undefined;
       if (replacement) {
@@ -205,10 +214,21 @@ export function projectRealtimeTalkConversation(
       }
       return { entry, replacement };
     });
-    return { turns, replaced };
+    return { entries, turns, replaced };
   }, presented);
+  // Placement and keyed rows must use the same snapshot while the pane is hidden.
+  const history = createMemo(
+    () =>
+      place?.(() => captions().entries) ?? { messages: props.messages, displayedTails: undefined },
+    {
+      equals: (left, right) =>
+        left.messages === right.messages && left.displayedTails === right.displayedTails,
+    },
+  )();
+  const { displayedTails } = history;
   const hasEntries = createMemo(() => captions().turns.some((turn) => !turn.replacement));
   return {
+    history,
     hasEntries,
     presented,
     // Live content is placed between whole rows. Keep later messages from
@@ -261,11 +281,7 @@ export function projectRealtimeTalkConversation(
           if (anchor) {
             anchor = visibleTalkAnchor(props, anchor, displayedTails);
             if (anchor) {
-              anchor = resolveTalkRowAnchor(
-                history?.messages ?? props.messages,
-                anchor,
-                messageRowKeysById,
-              );
+              anchor = resolveTalkRowAnchor(history.messages, anchor, messageRowKeysById);
             }
           }
           if (anchor !== undefined && saved.size) {
