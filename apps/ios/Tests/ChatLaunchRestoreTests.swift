@@ -91,9 +91,7 @@ struct ChatLaunchRestoreTests {
             #expect(!chat.isLoading)
             #expect(chat.showsLatestRowsOnly)
 
-            #expect(app.launchLegacyImport == nil)
             app.setScenePhase(.active)
-            #expect(app.launchLegacyImport != nil)
             app.chatPresentation.sync(appModel: app)
             #expect(chat.isLoading)
             #expect(!chat.showsLatestRowsOnly)

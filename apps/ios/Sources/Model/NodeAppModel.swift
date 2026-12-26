@@ -828,7 +828,6 @@ final class NodeAppModel {
         (id: UUID, task: Task<OpenClawClientDatabases?, Never>)?
     private(set) var hasPreparedClientDatabases = false
     @ObservationIgnored private var launchRestoredClientDatabases = false
-    @ObservationIgnored private(set) var launchLegacyImport: Task<Void, Never>?
     private var isResettingClientDatabases = false
     @ObservationIgnored private var chatTranscriptCachesByGatewayID:
         [GatewayStableIdentifier.Key: OpenClawChatSQLiteTranscriptCache] = [:]
@@ -1825,12 +1824,9 @@ final class NodeAppModel {
             if let clientDatabases, !self.isResettingClientDatabases {
                 let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
                 self.resolvePendingChatOfflineRemovals(clientDatabases, registeredGatewayIDs: registeredGatewayIDs)
-                if self.launchRestoredClientDatabases {
-                    self.launchRestoredClientDatabases = false
-                    self.launchLegacyImport = Task.detached(priority: .utility) {
-                        clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
-                    }
-                } else {
+                let justImported = self.launchRestoredClientDatabases
+                self.launchRestoredClientDatabases = false
+                if !justImported || clientDatabases.hasUnreadLegacyDatabase {
                     clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
                 }
             } else {
