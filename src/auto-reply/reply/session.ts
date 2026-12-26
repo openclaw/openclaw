@@ -96,6 +96,7 @@ import type { FinalizedTemplateContext as TemplateContext } from "../templating.
 import { resolveEffectiveResetTargetSessionKey } from "./acp-reset-target.js";
 import { readBeforeResetMessages } from "./commands-reset-hooks.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
+import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
 import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import {
   assertPreparedConversationBindingRouteCurrent,
@@ -677,9 +678,7 @@ async function initSessionStateAttemptLocked(
     sessionEntry.displayName = threadLabel;
   }
   const alreadyForked = sessionEntryForkedFromParent(sessionEntry);
-  if (params.signal?.aborted === true) {
-    throw new Error("reply session initialization aborted");
-  }
+  assertReplyPreprocessingActive(params.signal);
   if (isNewSession) {
     sessionEntry.compactionCount = 0;
     sessionEntry.memoryFlush = undefined;
@@ -770,9 +769,7 @@ async function initSessionStateAttemptLocked(
       maintenanceConfig,
       prepareSessionEntry: prepareParentFork
         ? async ({ readEntry, sessionEntry: entryToCommit }) => {
-            if (params.signal?.aborted === true) {
-              throw new Error("reply session initialization aborted");
-            }
+            assertReplyPreprocessingActive(params.signal);
             return await prepareReplySessionParentFork({
               ...sessionTarget,
               alreadyForked,
@@ -786,9 +783,7 @@ async function initSessionStateAttemptLocked(
         : undefined,
       ...(resetBoundary ? { resetBoundary } : {}),
       beforeEntryMutation: async ({ currentEntry, sessionEntry: entryToCommit }) => {
-        if (params.signal?.aborted === true) {
-          throw new Error("reply session initialization aborted");
-        }
+        assertReplyPreprocessingActive(params.signal);
         if (!previousSessionEntry || !currentEntry) {
           return;
         }

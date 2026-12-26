@@ -52,7 +52,11 @@ import { resolveControllerSessionKey } from "./subagent-registry-read-topology.j
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
-import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import {
+  compareSubagentRunGeneration,
+  isSameSubagentRunOwner,
+  isSameSubagentTask,
+} from "./subagent-run-generation.js";
 
 type KillBinding = {
   entry: SubagentRunRecord;
@@ -65,6 +69,8 @@ type KillBinding = {
 
 export type KillTree = KillBinding & {
   children: KillTree[];
+  captureResumed?: () => PendingKillTree[];
+  release?: () => void;
   detachRequester?: boolean;
   errors: Set<string>;
   completedCleanupError?: string;
@@ -78,6 +84,7 @@ export type KillSelection = {
   runs: Iterable<SubagentRunRecord>;
   includeInteractive?: "root" | "all";
   exactRunSelection?: boolean;
+  followResumed?: false;
   assertCurrent?: () => void;
   prepareRead?: () => Promise<void> | undefined;
   ownsRoot?: (entry: SubagentRunRecord) => boolean;
@@ -276,6 +283,25 @@ export async function withSubagentKillScope<T>(
           [parent?.prepareRead, hasClaimedKill(selectedEntry()) ? undefined : session?.prepareRead],
           () => assertSubagentRegistryWriteSourceCurrent(stateContext),
         );
+      let followsResume =
+        !params.exactRunSelection &&
+        params.followResumed !== false &&
+        entry.execution.lifecycleGeneration !== lifecycleGeneration;
+      const captureResumed = () => {
+        const resumed = followsResume ? latest() : undefined;
+        const captured: PendingKillTree[] = [];
+        if (
+          resumed &&
+          !isSameSubagentRunOwner(resumed, entry) &&
+          isSameSubagentTask(resumed, entry)
+        ) {
+          followsResume = false;
+          tree.release?.();
+          capture(captured, [resumed], trees, controller, parent);
+          captureResidentDescendants(captured);
+        }
+        return captured;
+      };
       const tree: KillTree = {
         get entry() {
           return selectedEntry() ?? entry;
@@ -284,6 +310,11 @@ export async function withSubagentKillScope<T>(
         ownsRun,
         canTraverse,
         prepareRead,
+        captureResumed,
+        release: () => {
+          selectedForChild.delete(selectedOwner);
+          tree.children.forEach((child) => child.release?.());
+        },
         session,
         detachRequester,
         children: [],
@@ -428,10 +459,16 @@ export async function withSubagentKillScope<T>(
     };
     let hasRetainedWork = captureSubagentRetainedWork();
     for (const tree of siblings) {
-      if (tree.discoveryFailed || tree.detachRequester) {
+      if (tree.detachRequester) {
         continue;
       }
       try {
+        for (const resumed of tree.captureResumed?.() ?? []) {
+          await resumed.prepare();
+        }
+        if (tree.discoveryFailed) {
+          continue;
+        }
         const prepareDeferred = deferredRoots.get(tree);
         if (prepareDeferred && !hasRetainedWork(tree.entry)) {
           continue;
@@ -511,7 +548,7 @@ export async function withSubagentKillScope<T>(
     return batch.promise;
   };
   const withPublication = async (publish: () => void) => {
-    const publicationSession = captureResult ? trees[0]?.session : undefined;
+    const publicationSession = captureResult ? trees.at(-1)?.session : undefined;
     if (publicationSession) {
       await publicationSession.withPublication(async () => publish());
     } else {

@@ -63,7 +63,10 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
-import { registerWaitingRestartTurn } from "../sessions/session-restart-waiting-turns.js";
+import {
+  registerWaitingRestartTurn,
+  type WaitingRestartTurn,
+} from "../sessions/session-restart-waiting-turns.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -89,6 +92,7 @@ import {
   resolveStartupRestartMarker,
   type PreparedRestartSession,
   type PreparedRestartStore,
+  type PreparedRestartTurn,
   type RestartResumeParams,
   type RestartStoreTarget,
 } from "./session-restart-resume-discovery.js";
@@ -436,6 +440,47 @@ export async function prepareAgentRestartRecovery(
   return createPreparedRestartRecovery(params, params.agentId, prepared);
 }
 
+function registerPreparedRestartTurn(
+  { context, signal }: RestartResumeParams,
+  turn: Pick<WaitingRestartTurn, "agentId" | "sessionKey" | "runId">,
+): PreparedRestartTurn {
+  const stop = new AbortController();
+  const attempted = createDeferredCore();
+  void attempted.promise.catch(() => {});
+  let clear: (() => Promise<void>) | undefined;
+  const unregister = registerWaitingRestartTurn(
+    {
+      ...turn,
+      stop: async () => {
+        stop.abort(new Error("The interrupted turn was stopped."));
+        await attempted.promise;
+        await clear?.();
+      },
+    },
+    context.resolveGatewayContext,
+  );
+  const finish = (error?: unknown) => {
+    unregister();
+    signal.removeEventListener("abort", onAbort);
+    if (error === undefined) {
+      attempted.resolve();
+    } else {
+      attempted.reject(error);
+    }
+  };
+  const onAbort = () => finish(signal.reason);
+  signal.addEventListener("abort", onAbort, { once: true });
+  return {
+    stop,
+    finish,
+    waitForAccess: (retry) => {
+      clear = retry;
+      attempted.resolve();
+    },
+    waitingForAccess: () => clear !== undefined,
+  };
+}
+
 function createPreparedRestartRecovery(
   { context, signal, log }: RestartResumeParams,
   agentId: string,
@@ -451,7 +496,29 @@ function createPreparedRestartRecovery(
         earlier ? Promise.all([earlier, ready.promise]).then(() => {}) : ready.promise,
       );
     }
+    for (const { sessionKey, entry } of store.entries) {
+      const session = store.sessions.get(sessionKey);
+      if (session) {
+        session.turn = registerPreparedRestartTurn(
+          { context, signal, log },
+          {
+            agentId: parseAgentSessionKey(sessionKey)?.agentId ?? store.target.agentId,
+            sessionKey,
+            runId: entry.resumeAfterRestart?.sourceRunId ?? entry.lifecycleRunId,
+          },
+        );
+      }
+    }
   }
+  const finishTurns = (error?: unknown) => {
+    for (const store of prepared) {
+      for (const { turn } of store.sessions.values()) {
+        if (!turn?.waitingForAccess()) {
+          turn?.finish(error);
+        }
+      }
+    }
+  };
   const ready = getRestartRecovery(context).ready.promise;
   return {
     sessions,
@@ -462,21 +529,27 @@ function createPreparedRestartRecovery(
       }
     },
     run: async () => {
-      await racePromiseWithAbortSignal(ready, signal);
-      await runWithGatewayIndependentRootWorkAdmission(
-        () =>
-          withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
-            signal.throwIfAborted();
-            await resumePreparedRestartStores(
-              { context, signal, log },
-              agentId,
-              prepared,
-              deferred,
-            );
-          }),
-        "startup:agent-session-resume",
-        signal,
-      );
+      try {
+        await racePromiseWithAbortSignal(ready, signal);
+        await runWithGatewayIndependentRootWorkAdmission(
+          () =>
+            withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
+              signal.throwIfAborted();
+              await resumePreparedRestartStores(
+                { context, signal, log },
+                agentId,
+                prepared,
+                deferred,
+              );
+            }),
+          "startup:agent-session-resume",
+          signal,
+        );
+        finishTurns();
+      } catch (error) {
+        finishTurns(error);
+        throw error;
+      }
     },
   };
 }
@@ -570,6 +643,32 @@ async function resumeRestartStore(
       predecessors,
       (agentId, sessionKey, reason) => summary.record(agentId, sessionKey, reason),
     );
+    const admit = async (
+      stop: AbortSignal | undefined,
+      ...request: [isHuman: () => boolean, kind?: "session" | "custody"]
+    ): Promise<() => void> => {
+      try {
+        return await admissions.acquire(
+          stop ? AbortSignal.any([signal, stop]) : signal,
+          ...request,
+        );
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!stop?.aborted) {
+          throw error;
+        }
+        return () => {};
+      }
+    };
+    const untilStopped = async (stop: AbortSignal | undefined, work: Promise<unknown>) => {
+      try {
+        await (stop ? racePromiseWithAbortSignal(work, stop) : work);
+      } catch (error) {
+        if (!stop?.aborted) {
+          throw error;
+        }
+      }
+    };
     const createCustodyPreparation = (sessionKey: string): RestartCustodyPreparation => {
       const previous = predecessors.get(sessionKey);
       const sharedBy = new Set<() => boolean>();
@@ -589,8 +688,8 @@ async function resumeRestartStore(
             if (sharedBy.size === 0) {
               return prepare();
             }
-            const release = await admissions.acquire(
-              signal,
+            const release = await admit(
+              sessions.get(sessionKey)?.turn?.stop.signal,
               () => [...sharedBy].some((human) => human()),
               "custody",
             );
@@ -669,7 +768,9 @@ async function resumeRestartStore(
     }
     const settledMetadata = await metadataSettlement;
     for (const key of settledMetadata) {
-      sessions.get(key)?.ready.resolve();
+      const session = sessions.get(key);
+      session?.turn?.finish();
+      session?.ready.resolve();
     }
     const resumeEntry = async (
       sessionKey: string,
@@ -1175,9 +1276,10 @@ async function resumeRestartStore(
       { sessionKey, own, isHuman }: (typeof plannedAdmissions)[number],
       entry: InternalSessionEntry,
       reason: unknown,
+      turn: PreparedRestartTurn,
     ) => {
+      const { stop } = turn;
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
-      const stop = new AbortController();
       const finished = createDeferredCore();
       let waiting = true;
       let flight: Promise<void> | undefined;
@@ -1188,8 +1290,7 @@ async function resumeRestartStore(
           throw blocked.accessUnavailable;
         }
         waiting = false;
-        unregister();
-        signal.removeEventListener("abort", unregister);
+        turn.finish();
         try {
           const queued = queuedByKey.get(sessionKey);
           if (queued) {
@@ -1210,7 +1311,7 @@ async function resumeRestartStore(
         (flight ??= runInDetachedAsyncContext(() =>
           runWithGatewayIndependentRootWorkAdmission(
             async () => {
-              const release = await admissions.acquire(signal, isHuman);
+              const release = await admit(stop.signal, isHuman);
               try {
                 await withAgentInputRecovery(
                   context.agentDatabaseStartup,
@@ -1238,23 +1339,12 @@ async function resumeRestartStore(
         },
         { settled: finished.promise },
       );
-      const marker = entry.resumeAfterRestart;
-      const unregister = registerWaitingRestartTurn(
-        {
-          agentId,
-          sessionKey,
-          runId: marker?.sourceRunId ?? entry.lifecycleRunId,
-          stop: async () => {
-            stop.abort(new Error("The interrupted turn was stopped."));
-            await flight?.catch(() => {});
-            if (waiting) {
-              await attempt();
-            }
-          },
-        },
-        context.resolveGatewayContext,
-      );
-      signal.addEventListener("abort", unregister, { once: true });
+      turn.waitForAccess(async () => {
+        await flight?.catch(() => {});
+        if (waiting) {
+          await attempt();
+        }
+      });
       waitingForAccess.add(own);
       deferred.set(sessionKey, retry);
       deferred.track(finished.promise);
@@ -1282,17 +1372,29 @@ async function resumeRestartStore(
             own.sharedBy.add(isHuman);
             await own.prepare();
           }
+          const { turn } = session;
           for (const preparation of shared) {
-            await preparation.prepare();
+            await untilStopped(turn?.stop.signal, preparation.prepare());
           }
-          const release = await admissions.acquire(signal, isHuman);
+          const release = await admit(turn?.stop.signal, isHuman);
           try {
             signal.throwIfAborted();
             const custody = await own.prepare();
-            const blocked = entry && (await resumeEntry(sessionKey, entry, custody));
-            if (blocked) {
-              retryWhenAccessReturns(planned, entry, blocked.accessUnavailable);
-              return;
+            if (entry && turn) {
+              try {
+                const blocked = await resumeEntry(sessionKey, entry, custody, turn.stop.signal);
+                if (blocked) {
+                  retryWhenAccessReturns(planned, entry, blocked.accessUnavailable, turn);
+                  return;
+                }
+              } catch (error) {
+                if (signal.aborted || !turn.stop.signal.aborted) {
+                  throw error;
+                }
+                retryWhenAccessReturns(planned, entry, error, turn);
+                return;
+              }
+              turn.finish();
             }
             const queued = queuedByKey.get(sessionKey);
             if (queued) {
@@ -1301,7 +1403,12 @@ async function resumeRestartStore(
           } finally {
             release();
           }
-        })().finally(session.ready.resolve),
+        })()
+          .catch((error: unknown) => {
+            session.turn?.finish(error);
+            throw error;
+          })
+          .finally(session.ready.resolve),
       );
     }
     throwIfSettledRejected(await Promise.allSettled(pending), "Restart session recovery failed");

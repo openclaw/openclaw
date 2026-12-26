@@ -621,20 +621,35 @@ export async function handleChatAbortRequestWithLifecycle(
       {
         sessionKeys: [canonicalAbortSessionKey],
         agentId: abortAgentId,
+        runIds: [runId],
       },
       resolveGatewayContext,
     );
-    if (waitingTurns.runIds.includes(runId)) {
+    if (waitingTurns.turns.length > 0) {
       if (!canRequesterAbortChatRun({}, runRequester)) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
         return;
       }
       let aborted = false;
-      await stopWithoutCapturedRun("rpc", () => {
-        aborted = waitingTurns.stop();
+      const descendants = await abortControlledSubagents({
+        cfg: abortCfg,
+        sessionKey: canonicalAbortSessionKey,
+        agentId: abortAgentId,
+        sessionId: abortSessionEntry?.sessionId,
+        requesterTurnRunId: runId,
+        lifecycleRevision: abortSessionEntry?.lifecycleRevision,
+        assertCurrent,
+        beforeKill: async () => {
+          assertCurrent();
+          await stopWithoutCapturedRun("rpc", () => {
+            aborted = waitingTurns.stop();
+          });
+          return true;
+        },
+        stopSource: "client-run",
       });
       await waitForChatAbortAcknowledgment(waitingTurns.settle());
-      respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });
+      await respondRunStop(descendants, aborted);
       return;
     }
     if (!workerCancellation?.runIds.length) {

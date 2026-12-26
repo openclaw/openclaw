@@ -16,6 +16,7 @@ import { createAgentDedupeLifecycle } from "../../../gateway/agent-turn/agent-de
 import { registerChatAbortController } from "../../../gateway/chat-abort.js";
 import { createDirectChatContext } from "../../../gateway/server-chat.agent-events.test-helpers.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
+import { createAbortError, waitForAbortSignal } from "../../../infra/abort-signal.js";
 import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { PluginRegistryInspectionResources } from "../../../plugins/registry-inspection-resources.js";
@@ -44,9 +45,11 @@ import {
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { markReplyOperationExecutionStarted } from "../../../sessions/session-controller.state.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
+import { registerWaitingRestartTurn } from "../../../sessions/session-restart-waiting-turns.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { observeSettlement } from "../../promise-settlement.test-support.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
+import { updateRun } from "./subagent-announcement.test-support.js";
 import * as subagentKillSettlement from "./subagent-control-kill-settlement.js";
 import { killSessionSubagentRuns } from "./subagent-control-kill.js";
 import {
@@ -61,7 +64,10 @@ import {
   retireSubagentGatewayBinding,
 } from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
-import { markSubagentRunTerminated } from "./subagent-registry.js";
+import {
+  markSubagentRunTerminated,
+  replaceSubagentRunAfterSteerCore,
+} from "./subagent-registry.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { resolveSubagentSessionStatus } from "./subagent-session-metrics.js";
@@ -555,6 +561,149 @@ it.for(["canonical", "raw"] as const)(
     }
   },
 );
+
+it("stops a helper's pending restart resume and waits for it to settle", async () => {
+  const target = await seedExecutionTarget("restart-resume");
+  const settled = createDeferred();
+  const stop = vi.fn(() => settled.promise);
+  const unregister = registerWaitingRestartTurn(
+    { agentId: "main", sessionKey: target.sessionKey, stop },
+    undefined,
+  );
+  try {
+    const kill = killSubagentRunAdmin({
+      cfg: getRuntimeConfig(),
+      sessionKey: target.sessionKey,
+    });
+    const isSettled = observeSettlement(kill);
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(subagentRuns.get(target.runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED),
+    );
+    expect(isSettled()).toBe(false);
+    settled.resolve();
+    await expect(kill).resolves.toMatchObject({ killed: true });
+  } finally {
+    settled.resolve();
+    unregister();
+  }
+});
+
+it("stops only the matching interrupted run when one helper run is stopped", async () => {
+  const target = await seedExecutionTarget("exact-restart-resume");
+  const waiting = [target.runId, undefined, "another-run"].map((runId) => ({
+    runId,
+    stop: vi.fn(async () => {}),
+  }));
+  const unregister = waiting.map((turn) =>
+    registerWaitingRestartTurn(
+      { agentId: "main", sessionKey: target.sessionKey, ...turn },
+      undefined,
+    ),
+  );
+  try {
+    await expect(
+      killSubagentRunAdmin({
+        cfg: getRuntimeConfig(),
+        sessionKey: target.sessionKey,
+        expectedRunId: target.runId,
+      }),
+    ).resolves.toMatchObject({ killed: true });
+    expect(waiting.map(({ stop }) => stop.mock.calls.length)).toEqual([1, 1, 0]);
+  } finally {
+    unregister.forEach((remove) => remove());
+  }
+});
+
+it.each([
+  { interrupted: true, outcome: "stops an interrupted helper's resumed run and its own helper" },
+  { interrupted: false, outcome: "keeps a helper's newer run and its own helper" },
+])("$outcome when it starts during Stop", async ({ interrupted }) => {
+  const target = await seedExecutionTarget(interrupted ? "resumed-during-stop" : "new-during-stop");
+  const nextRunId = `${target.runId}-next`;
+  const nestedRunId = `${target.runId}-nested`;
+  await register(nestedRunId, await writeSession(nestedRunId), {
+    requesterSessionKey: target.sessionKey,
+  });
+  if (interrupted) {
+    await updateRun(target.runId, (draft) => {
+      draft.execution.lifecycleGeneration = "previous-gateway";
+    });
+  }
+  const result = await killAllControlledSubagentRuns({
+    cfg: getRuntimeConfig(),
+    controller: controlController,
+    runs: [subagentRuns.get(target.runId)!],
+    beforeKill: async () => {
+      await replaceSubagentRunAfterSteerCore({
+        previousRunId: target.runId,
+        nextRunId,
+        preserveRequesterSettleWake: true,
+      });
+      return true;
+    },
+  });
+  expect(result).toMatchObject({ status: "ok", killed: interrupted ? 2 : 0 });
+  for (const runId of [nextRunId, nestedRunId]) {
+    expect(subagentRuns.get(runId)).toMatchObject(
+      interrupted
+        ? { endedReason: SUBAGENT_ENDED_REASON_KILLED }
+        : { execution: { status: "running" } },
+    );
+  }
+});
+
+it("stops the resumed run without an error when one helper is stopped as it resumes", async () => {
+  const target = await seedExecutionTarget("single-resumed-during-stop");
+  await updateRun(target.runId, (draft) => {
+    draft.execution.lifecycleGeneration = "previous-gateway";
+  });
+  const nextRunId = `${target.runId}-next`;
+  let resumed = false;
+  const result = await killSubagentRunAdmin(
+    { cfg: getRuntimeConfig(), sessionKey: target.sessionKey },
+    {
+      assertCurrent: () => {},
+      prepareRead: () => {
+        if (resumed) {
+          return undefined;
+        }
+        resumed = true;
+        return replaceSubagentRunAfterSteerCore({
+          previousRunId: target.runId,
+          nextRunId,
+          preserveRequesterSettleWake: true,
+        }).then(() => {});
+      },
+    },
+  );
+  expect(result).toMatchObject({ found: true, killed: true, runId: nextRunId });
+  expect(result).not.toHaveProperty("error");
+  expect(subagentRuns.get(nextRunId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+});
+
+it.each([
+  { failure: createAbortError("Reply canceled during preprocessing"), reported: false },
+  { failure: new Error("source cleanup failed"), reported: true },
+])("reports only real cleanup failures after Stop ($failure.message)", async (scenario) => {
+  const target = await seedExecutionTarget("stopped-source");
+  const registration = registerAbort(target);
+  const { abortSignal } = registration.entry!.input;
+  await startSourceExecution(
+    registration.entry!,
+    async () => {
+      await waitForAbortSignal(abortSignal);
+      throw scenario.failure;
+    },
+    registration.cleanup,
+  );
+  const result = await killSubagentRunAdmin({
+    cfg: getRuntimeConfig(),
+    sessionKey: target.sessionKey,
+  });
+  expect(result).toMatchObject({ found: true, killed: true });
+  expect(JSON.stringify(result).includes(scenario.failure.message)).toBe(scenario.reported);
+});
 
 it("joins an execution registered while its accepted Stop awaits kill-claim persistence", async () => {
   const { sessionKey, sessionId, sessionEntry, runId, storePath, context, resolveGatewayContext } =

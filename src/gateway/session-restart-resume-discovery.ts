@@ -40,10 +40,18 @@ export type RestartStoreTarget = {
   storePath: string;
   env?: NodeJS.ProcessEnv;
 };
+export type PreparedRestartTurn = {
+  stop: AbortController;
+  finish: (error?: unknown) => void;
+  waitForAccess: (clear: () => Promise<void>) => void;
+  waitingForAccess: () => boolean;
+};
+
 export type PreparedRestartSession = {
   ready: Deferred;
   requested: boolean;
   predecessors?: ReadonlySet<PreparedRestartSession>;
+  turn?: PreparedRestartTurn;
 };
 
 export type PreparedRestartStore = {

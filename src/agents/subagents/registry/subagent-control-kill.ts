@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { chatRef } from "../../../sessions/chat-ref.js";
 import type { SessionControllerStopCapture } from "../../../sessions/session-controller.stop.js";
+import type { captureWaitingRestartTurns } from "../../../sessions/session-restart-waiting-turns.js";
 import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -77,6 +78,7 @@ async function settleSubagentKill(
     targetState: resolveSubagentKillTargetState(params.entry),
   };
   let cleanup: SessionControllerStopCapture | undefined;
+  let waitingTurns: ReturnType<typeof captureWaitingRestartTurns> | undefined;
   let settlement: Awaited<ReturnType<typeof settleSubagentKillSources>> | undefined;
   try {
     result = await mutateSubagentRunForKill(
@@ -86,8 +88,9 @@ async function settleSubagentKill(
         return captured;
       },
       stopAcceptance,
-      (capture) => {
+      (capture, waiting) => {
         cleanup = capture;
+        waitingTurns = waiting;
       },
     );
   } finally {
@@ -100,7 +103,7 @@ async function settleSubagentKill(
       (!result.declined &&
         (execution?.input.abortSignal.aborted || execution?.input.retirementRequested))
     ) {
-      settlement = await settleSubagentKillSources({ cleanup, execution });
+      settlement = await settleSubagentKillSources({ cleanup, execution, waitingTurns });
     }
   }
   if (captured) {
@@ -799,6 +802,7 @@ export async function killSubagentRunAdmin(
       runs: [entry],
       includeInteractive: "root",
       exactRunSelection,
+      ...(params.expectedGeneration === undefined ? {} : { followResumed: false as const }),
       assertCurrent: control?.assertCurrent,
       prepareRead: control?.prepareRead,
       ownsRoot:
@@ -813,20 +817,31 @@ export async function killSubagentRunAdmin(
               return !current || isSameSubagentRunOwner(current, candidate);
             },
     },
-    async (scope, [tree]) => {
+    async (scope, trees) => {
+      let tree = trees[0];
       if (!tree) {
         return { found: false as const, killed: false as const };
       }
-      const stopped = await killSubagentRoot({
-        tree,
-        scope,
-        exactRunSelection,
-        suppressTaskDelivery: params.suppressTaskDelivery,
-        beforeSessionKill: control?.beforeSessionKill,
-        requiredSessionId: control?.requiredSessionId,
-        expectedGeneration: params.expectedGeneration,
-        expectedOwnerKey: params.expectedOwnerKey?.trim() || undefined,
-      });
+      const stopRoot = (root: KillTree) =>
+        killSubagentRoot({
+          tree: root,
+          scope,
+          exactRunSelection,
+          suppressTaskDelivery: params.suppressTaskDelivery,
+          beforeSessionKill: control?.beforeSessionKill,
+          requiredSessionId: control?.requiredSessionId,
+          expectedGeneration: params.expectedGeneration,
+          expectedOwnerKey: params.expectedOwnerKey?.trim() || undefined,
+        });
+      let stopped = await stopRoot(tree);
+      if (!stopped.result.killed) {
+        await scope.refresh();
+      }
+      for (let resumed = trees.at(-1)!; resumed !== tree; resumed = trees.at(-1)!) {
+        tree = resumed;
+        stopped = await stopRoot(tree);
+        await scope.refresh();
+      }
       const { result: stopResult, cascade } = stopped;
       rootStop = stopResult;
       const targetState = resolveSubagentKillTargetState(tree.entry) ?? stopResult.targetState;
@@ -859,7 +874,8 @@ export async function killSubagentRunAdmin(
         cascadeLabels: cascade.killed > 0 ? cascade.labels : undefined,
       };
     },
-    (result, [tree]) => {
+    (result, trees) => {
+      const tree = trees.at(-1);
       if (!result.found || !tree) {
         return result;
       }
