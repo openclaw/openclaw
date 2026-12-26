@@ -224,6 +224,20 @@ final class TalkRealtimeWebRTCSession: NSObject {
         let error: String?
         let stopReason: String?
         let providerStarted: Bool?
+        let reply: RealtimeTalkAgentWaitReply
+
+        init(from decoder: Decoder) throws {
+            enum CodingKeys: String, CodingKey {
+                case status, startedAt, error, stopReason, providerStarted
+            }
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.status = try container.decodeIfPresent(String.self, forKey: .status)
+            self.startedAt = try container.decodeIfPresent(Double.self, forKey: .startedAt)
+            self.error = try container.decodeIfPresent(String.self, forKey: .error)
+            self.stopReason = try container.decodeIfPresent(String.self, forKey: .stopReason)
+            self.providerStarted = try container.decodeIfPresent(Bool.self, forKey: .providerStarted)
+            self.reply = try RealtimeTalkAgentWaitReply(from: decoder)
+        }
     }
 
     init(
@@ -878,7 +892,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
         let runId = run.id
         let target = run.target
         return try await withThrowingTaskGroup(of: String.self) { group in
-            group.addTask { [runId, target] in
+            group.addTask { [gateway, runId, target] in
                 for await evt in stream {
                     guard let payload = evt.payload,
                           payload.dictionaryValue?["runId"]?.stringValue == runId
@@ -900,7 +914,10 @@ final class TalkRealtimeWebRTCSession: NSObject {
                         continue
                     }
                     if chatEvent.state == "final" {
-                        return OpenClawChatEventText.assistantText(from: chatEvent) ?? "OpenClaw finished with no text."
+                        if let text = OpenClawChatEventText.assistantText(from: chatEvent) {
+                            return text
+                        }
+                        return await Self.replyForEmptyFinal(gateway: gateway, runId: runId)
                     }
                     if chatEvent.state == "aborted" {
                         throw Self.failure(9, "OpenClaw realtime tool call aborted")
@@ -974,6 +991,14 @@ final class TalkRealtimeWebRTCSession: NSObject {
         }
         let phase = sawProviderStart ? "provider" : "queue"
         throw Self.failure(16, "OpenClaw realtime tool call timed out in \(phase)")
+    }
+
+    static func replyForEmptyFinal(gateway: GatewayNodeSession, runId: String) async -> String {
+        let wait = try? await Self.agentWait(
+            gateway: gateway,
+            runId: runId,
+            timeoutSeconds: Self.agentWaitSliceSeconds)
+        return wait?.reply.visibleText ?? "OpenClaw finished with no text."
     }
 
     private static func agentWait(

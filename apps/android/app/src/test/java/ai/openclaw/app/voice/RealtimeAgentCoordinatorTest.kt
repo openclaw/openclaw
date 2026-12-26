@@ -200,6 +200,42 @@ class RealtimeAgentCoordinatorTest {
     }
 
   @Test
+  fun `empty final submits the run's reply from agent wait`() =
+    runTest {
+      val answer = "The violet badger is ready."
+      for (
+      (terminalReply, spoken) in
+      listOf(
+        """{"disposition":"visible","text":"$answer"}""" to answer,
+        """{"disposition":"empty"}""" to "",
+      )
+      ) {
+        val coordinator =
+          coordinator(
+            responses = { method ->
+              when (method) {
+                "talk.client.toolCall" -> """{"runId":"queued-run"}"""
+                "agent.wait" -> """{"status":"ok","terminalReply":$terminalReply}"""
+                else -> "{}"
+              }
+            },
+          )
+        coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+        coordinator.consult("call-1")
+        runCurrent()
+
+        assertTrue(coordinator.handleChatEvent("session-1", "queued-run", "final", null))
+        runCurrent()
+
+        val wait = calls.single { it.method == "agent.wait" }
+        assertTrue(wait.params.contains("\"runId\":\"queued-run\""))
+        val result = calls.single { it.method == "talk.session.submitToolResult" }
+        assertTrue(result.params, result.params.contains("\"text\":\"$spoken\""))
+        coordinator.endSession()
+      }
+    }
+
+  @Test
   fun `early completion waits for run metadata`() =
     runTest {
       val response = CompletableDeferred<String>()
