@@ -130,6 +130,27 @@ describe("list preparation", () => {
     });
   });
 
+  it("identifies grouped children outside the selected agent's sidebar page", async () => {
+    const config = { agents: { entries: { main: {}, other: {} } } };
+    await withListState(async () => {
+      const parent = "agent:main:parent";
+      const child = "agent:other:dashboard:child";
+      writeRow(parent);
+      writeRow(child, { parentSessionKey: parent, category: "Research" }, "other");
+      using projection = await createTestProjection({ cfg: config, modelCatalog: [] });
+      await projection.ensureMaterialized();
+      const list = () =>
+        listRows(projection, { agentId: "main", rowMode: "sidebar", source: "sidebar" });
+      expect((await list()).sessions).toMatchObject([
+        { key: parent, childSessions: [child], categorizedChildSessions: [child] },
+      ]);
+      writeRow(child, { parentSessionKey: parent }, "other");
+      const [updated] = (await list()).sessions;
+      expect(updated?.childSessions).toEqual([child]);
+      expect(updated?.categorizedChildSessions).toBeUndefined();
+    }, config);
+  });
+
   it("retains prepared child metadata across publication and cached archive views", async () => {
     await withListState(async () => {
       const parent = "agent:main:dashboard:archive-parent";

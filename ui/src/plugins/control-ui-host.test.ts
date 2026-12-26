@@ -199,8 +199,16 @@ describe("native UI roster refresh", () => {
     };
     const request = vi
       .fn()
-      .mockResolvedValueOnce(primary)
-      .mockResolvedValueOnce(found)
+      .mockResolvedValueOnce(
+        sessionList("agent:main:current", 1, { categorizedChildSessions: ["agent:other:child"] }),
+      )
+      .mockResolvedValueOnce({
+        ...found,
+        sessions: found.sessions.map((row) => ({
+          ...row,
+          categorizedChildSessions: ["agent:other:child"],
+        })),
+      })
       .mockResolvedValueOnce(research);
     const fixture = createRosterHost(request);
     const linkedListener = sessionListener();

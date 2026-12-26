@@ -178,10 +178,12 @@ export function createSessionRowProvenance() {
         const links = fromOffer ? offered : current;
         if (links !== newer) {
           next ??= { ...current };
-          if (links.childSessions) {
-            next.childSessions = links.childSessions;
-          } else {
-            delete next.childSessions;
+          for (const field of ["childSessions", "categorizedChildSessions"] as const) {
+            if (links[field]) {
+              next[field] = links[field];
+            } else {
+              delete next[field];
+            }
           }
           if (links.sidebarMoves) {
             next.sidebarMoves = links.sidebarMoves;

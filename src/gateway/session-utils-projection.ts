@@ -135,6 +135,7 @@ function projectChildLinkEntry(entry: SessionEntry) {
     lifecycleRevision: entry.lifecycleRevision,
     updatedAt: entry.updatedAt,
     archivedAt: entry.archivedAt,
+    category: entry.category,
     status: entry.status,
     startedAt: entry.startedAt,
     endedAt: entry.endedAt,

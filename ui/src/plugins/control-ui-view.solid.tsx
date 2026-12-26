@@ -25,7 +25,7 @@ import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.
 import { ContentPresentation } from "../lib/solid/presentation.ts";
 import type { ControlUiRegistration } from "./control-ui-capability.ts";
 import { observeSolidBridgeProperties } from "./control-ui-properties.ts";
-import { scopeControlUiHost } from "./control-ui-scope.ts";
+import { clonePluginSession, scopeControlUiHost } from "./control-ui-scope.ts";
 
 type ViewKind =
   | "pages"
@@ -159,6 +159,11 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     }),
   );
   const scopedProps = (signal: AbortSignal): unknown => {
+    if (host.kind === "replacements" && host.surface === "session-list") {
+      // SAFETY: the session-list surface supplies the corresponding SDK props.
+      const value = host.props as ControlUiSurfaceProps["session-list"];
+      return { ...value, sessions: value.sessions.map(clonePluginSession) };
+    }
     if (host.kind !== "replacements" || host.surface !== "composer") {
       return structuredClone(host.props);
     }

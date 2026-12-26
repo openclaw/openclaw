@@ -875,19 +875,29 @@ export function prepareProjectedSessionPresentation(
       row.childSessions = undefined;
       row.hasActiveSubagentRun = undefined;
     }
-    if (
-      row.childSessions?.length &&
-      options.childArchiveFilter !== undefined &&
-      options.childArchiveFilter !== "all"
-    ) {
+    if (row.childSessions?.length) {
+      const filter = options.childArchiveFilter;
       let excluded: Set<string> | undefined;
-      for (const { key: childKey, entry } of record.materialized.source.childLinks ?? []) {
-        if (!matchesSessionArchiveFilter(entry, options.childArchiveFilter)) {
-          (excluded ??= new Set()).add(childKey);
+      let categorized: Set<string> | undefined;
+      for (const { key, entry } of record.materialized.source.childLinks ?? []) {
+        if (
+          filter !== undefined &&
+          filter !== "all" &&
+          !matchesSessionArchiveFilter(entry, filter)
+        ) {
+          (excluded ??= new Set()).add(key);
+        } else if (entry.category?.trim() && !isSubagentSessionKey(key)) {
+          (categorized ??= new Set()).add(key);
         }
       }
       if (excluded) {
-        row.childSessions = row.childSessions.filter((childKey) => !excluded.has(childKey));
+        row.childSessions = row.childSessions.filter((key) => !excluded.has(key));
+      }
+      if (categorized) {
+        const keys = row.childSessions.filter((key) => categorized.has(key));
+        if (keys.length) {
+          row.categorizedChildSessions = keys;
+        }
       }
     }
     if (views && signature !== undefined) {
