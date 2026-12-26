@@ -1011,6 +1011,41 @@ describe("Codex app inventory across physical process restart", () => {
     expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
   });
 
+  it("attests only verified Mail when optional Calendar recovery times out", async () => {
+    const f = await continuation(false, "warm", codexPluginConfig({ allow_all_plugins: true }), {
+      [mailId]: { enabled: true },
+    });
+    expect(Object.keys(f.first.pluginAppPolicyContext?.apps ?? {}).toSorted()).toEqual(
+      [appId, mailId].toSorted(),
+    );
+    const release = createDeferred<void>();
+    const refresh = vi.fn(() => release.promise);
+    f.process.faults.missingInventoryThreadId = f.first.threadId;
+    f.process.faults.beforeAccountRefresh = refresh;
+    f.appServer.requestTimeoutMs = 400;
+    const boundary = f.calls.length;
+    try {
+      const second = await f.process.run();
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(second.threadId).not.toBe(f.first.threadId);
+      expect(Object.keys(second.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
+      expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
+      const apps = f.process.loadedThreads.get(second.threadId)?.apps;
+      expect(apps).toMatchObject({ [mailId]: { enabled: true } });
+      expect(apps).not.toMatchObject({ [appId]: { enabled: true } });
+      expect(
+        f.calls
+          .slice(boundary)
+          .some(
+            ({ method, params }) =>
+              method === "app/installed" && params.threadId === second.threadId,
+          ),
+      ).toBe(true);
+    } finally {
+      release.resolve();
+    }
+  });
+
   it("keeps only verified Mail when account inventory fails during warm replacement", async () => {
     const f = await continuation(false, "warm", codexPluginConfig({ allow_all_plugins: true }), {
       [mailId]: { enabled: true },

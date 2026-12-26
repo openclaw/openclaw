@@ -467,6 +467,7 @@ export async function startOrResumeThread(
         ).some((app) => app.source !== "account");
         const unavailable = refreshedPluginThreadConfig.diagnostics.some(
           ({ code }) =>
+            (!params.params.scheduledRuntimeAuthority && code === "plugin_config_timeout") ||
             code === "account_app_inventory_unavailable" ||
             (needsPluginInventory &&
               (code === "app_inventory_missing" || code === "app_inventory_stale")),
@@ -515,10 +516,7 @@ export async function startOrResumeThread(
         return prebuiltPluginThreadConfig;
       }
       const recovered = await recoverLostApps(current);
-      return recovered === prebuiltPluginThreadConfig ||
-        recovered?.diagnostics.some(({ code }) => code === "plugin_config_timeout")
-        ? appliedConfig
-        : recovered;
+      return recovered === prebuiltPluginThreadConfig ? appliedConfig : recovered;
     };
     const webSearchBindingChanged =
       binding?.threadId &&
