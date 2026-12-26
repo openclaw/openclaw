@@ -22,11 +22,12 @@ export type BackupCommandCreateOptions = BackupCreateOptions &
     to?: string;
     namespace?: string;
     claimNamespace?: boolean;
+    outputFlag?: string;
   };
 
 export async function backupCreateCommand(
   runtime: RuntimeEnv,
-  opts: BackupCommandCreateOptions = {},
+  { outputFlag = "--output", ...opts }: BackupCommandCreateOptions = {},
 ): Promise<OffsiteBackupResult> {
   if (
     opts.to === undefined &&
@@ -39,7 +40,9 @@ export async function backupCreateCommand(
     );
   }
   if (opts.output !== undefined && !opts.output.trim()) {
-    throwExpectedCliError("--output must not be blank");
+    throwExpectedCliError(
+      `${outputFlag} must not be blank. Provide a path or omit ${outputFlag} to use the default.`,
+    );
   }
   let archivePath = opts.output ?? (opts.to === undefined ? process.cwd() : `storage://${opts.to}`);
   const releaseCustody = opts.dryRun ? undefined : beginLifecycleWriteCustody("backup");

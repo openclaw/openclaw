@@ -328,6 +328,7 @@ describe("migrateApplyCommand", () => {
       if (consent) {
         expect(mocks.backupCreateCommand).toHaveBeenCalledWith(expect.any(Object), {
           output: undefined,
+          outputFlag: "--backup-output",
           verify: true,
         });
         expect(firstApplyContext().backupPath).toBe("/tmp/openclaw-backup.tgz");

@@ -50,7 +50,7 @@ openclaw migrate apply codex --yes --plugin google-calendar
 | `--plugin <name>`        | Import only this Codex plugin, by name or item ID. Repeatable.                                                    |
 | `--item <id>`            | Import only this item from the plan, for example `auth:openai`. Repeatable.                                       |
 | `--verify-plugin-apps`   | Codex only. Check that the apps of each plugin are accessible before importing it. Slower.                        |
-| `--backup-output <path>` | File or folder for the backup. Defaults to the current directory.                                                 |
+| `--backup-output <path>` | File or folder for the backup. Omit the flag for the current directory; a blank value is rejected.                |
 | `--no-backup`            | Skip the backup. Needs `--force` when you already have OpenClaw data.                                             |
 | `--force`                | Confirm `--no-backup`.                                                                                            |
 | `--json`                 | Print JSON. Without `--yes`, `apply` prints the plan and changes nothing.                                         |

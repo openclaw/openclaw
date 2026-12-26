@@ -287,11 +287,19 @@ describe("backup commands", () => {
     backupCase(async (output) => {
       await expect(create({ output })).rejects.toMatchObject({
         name: "ExpectedCliError",
-        message: "--output must not be blank",
+        message: "--output must not be blank. Provide a path or omit --output to use the default.",
       });
       expect(backupWalkMock).not.toHaveBeenCalled();
     }),
   );
+
+  it("names the caller's flag when a migration backup destination is blank", async () => {
+    await expect(create({ output: "", outputFlag: "--backup-output" })).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message:
+        "--backup-output must not be blank. Provide a path or omit --backup-output to use the default.",
+    });
+  });
 
   it(
     "backupCreateCommand omits volatile files and keeps notices out of JSON output",

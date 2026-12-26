@@ -30,6 +30,7 @@ async function createPreMigrationBackup(
       },
       {
         output,
+        outputFlag: "--backup-output",
         preferHomeOutput,
         verify: true,
       },

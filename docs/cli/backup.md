@@ -52,7 +52,7 @@ openclaw backup record --status ok --target host-restic --bytes 1048576
 | `--exclude-worktree-templates`                    | Leave out worktree templates that OpenClaw can rebuild.                             |
 | `--exclude-migration-backups`                     | Leave out Doctor's [pre-migration originals](#pre-migration-originals).             |
 
-- By default the archive is a timestamped `.tar.gz` in the current directory, or in your home directory if the current directory is being backed up.
+- By default the archive is a timestamped `.tar.gz` in the current directory, or in your home directory if the current directory is being backed up. Omit `--output` for that default; an empty `--output` is rejected.
 - Existing files are never overwritten. You cannot write the archive inside a directory it backs up.
 - Each database is consistent on its own, but the archive is not one snapshot across all databases and config.
 - If a file changes during the backup, the command can fail. Retry when the workspace is idle.
