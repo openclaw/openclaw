@@ -85,9 +85,15 @@ it("labels short secondary windows in hours", async () => {
   expect(result.billing).toBeUndefined();
 });
 
-it.each([undefined, 0, -1, 1.5, "1"])(
-  "omits resetCredits for non-positive or invalid count %s",
-  async (count) => {
+it("preserves confirmed zero resetCredits and omits missing or invalid counts", async () => {
+  const zeroFetch = createProviderUsageFetch(async () =>
+    makeResponse(200, { rate_limit_reset_credits: { available_count: 0 } }),
+  );
+  const zeroResult = await fetchCodexUsage("token", undefined, 5000, zeroFetch);
+  expect(zeroResult.resetCredits).toStrictEqual({ availableCount: 0 });
+  expect(zeroFetch).toHaveBeenCalledTimes(1);
+
+  for (const count of [undefined, -1, 1.5, "1"]) {
     const fetchFn = createProviderUsageFetch(async () =>
       makeResponse(
         200,
@@ -97,5 +103,5 @@ it.each([undefined, 0, -1, 1.5, "1"])(
     const result = await fetchCodexUsage("token", undefined, 5000, fetchFn);
     expect(result).not.toHaveProperty("resetCredits");
     expect(fetchFn).toHaveBeenCalledTimes(1);
-  },
-);
+  }
+});

@@ -282,3 +282,38 @@ it("keeps a failed non-codex model bucket reset across a refresh that omits that
   expect(result?.message).toContain("Next reset in 5 hours");
   expect(result?.message).not.toContain("does not report an exhausted limit");
 });
+
+it("does not declare model recovery while spendControlReached remains active", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const failedModel = {
+    ordinaryUsageAllowed: false,
+    rateLimitsByLimitId: {
+      model: {
+        limitId: "model",
+        primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 },
+      },
+    },
+  };
+  const refreshed = {
+    ordinaryUsageAllowed: true,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 10, resetsAt: nowSec + 3600 } },
+      model: {
+        limitId: "model",
+        spendControlReached: null,
+        primary: { usedPercent: 50, resetsAt: nowSec + 5 * 3600 },
+      },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  };
+  const { client, startup, read } = quotaFailure(refreshed);
+  rememberCodexRateLimitsRead(client, {
+    rateLimitsByLimitId: { model: { limitId: "model", spendControlReached: true } },
+  });
+  const result = await startup(failedModel);
+  expect(read).toHaveBeenCalledOnce();
+  expect(result?.rateLimitsForProfile).toEqual(failedModel);
+  expect(result?.message).toContain("Next reset in 5 hours");
+  expect(result?.message).not.toContain("does not report an exhausted limit");
+  expect(result?.message).not.toMatch(/banked reset|redeem/i);
+});

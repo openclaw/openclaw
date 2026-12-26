@@ -110,7 +110,7 @@ export async function fetchCodexUsage(
 
   const availableResetCredits = asSafeIntegerInRange(
     asOptionalRecord(data.rate_limit_reset_credits)?.available_count,
-    { min: 1 },
+    { min: 0 },
   );
 
   return {
@@ -119,6 +119,8 @@ export async function fetchCodexUsage(
     windows,
     plan,
     ...(billing ? { billing } : {}),
-    ...(availableResetCredits ? { resetCredits: { availableCount: availableResetCredits } } : {}),
+    ...(availableResetCredits !== undefined
+      ? { resetCredits: { availableCount: availableResetCredits } }
+      : {}),
   };
 }

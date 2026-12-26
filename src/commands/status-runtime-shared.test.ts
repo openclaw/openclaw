@@ -274,6 +274,30 @@ describe("status-runtime-shared", () => {
     });
     expect(distinctLogin.providers[0]).not.toHaveProperty("billing");
     expect(distinctLogin.providers[0]).not.toHaveProperty("accountEmail");
+
+    mocks.loadProviderUsageSummary
+      .mockResolvedValueOnce(usageSummary(1, [wham]))
+      .mockResolvedValueOnce(
+        usageSummary(2, [{ ...openaiUsage(10), authProfileId: "openai:work" }]),
+      );
+    const warmSameLogin = await resolveStatusUsageSummary(usageParams());
+    expect(warmSameLogin.providers[0]).toMatchObject({
+      windows: [{ label: "5h", usedPercent: 10 }],
+      resetCredits: { availableCount: 2 },
+    });
+
+    mocks.loadProviderUsageSummary
+      .mockResolvedValueOnce(usageSummary(1, [wham]))
+      .mockResolvedValueOnce(
+        usageSummary(2, [
+          { ...openaiUsage(10), authProfileId: "openai:work", resetCredits: { availableCount: 0 } },
+        ]),
+      );
+    const zeroSameLogin = await resolveStatusUsageSummary(usageParams());
+    expect(zeroSameLogin.providers[0]).toMatchObject({
+      windows: [{ label: "5h", usedPercent: 10 }],
+      resetCredits: { availableCount: 0 },
+    });
   });
 
   it.each(["openclaw", "codex"] as const)(

@@ -48,6 +48,33 @@ describe("mergeUsageSummaries", () => {
     expect(merged.providers[0]).not.toHaveProperty("resetCredits");
   });
 
+  it("inherits banked resets on a verified same profile only when preferred omits inventory", () => {
+    const inherited = mergeOpenAIUsage(
+      { ...week, authProfileId: "openai:work", resetCredits: { availableCount: 2 } },
+      { ...shortWindow, authProfileId: "openai:work" },
+    );
+    expect(inherited.providers[0]?.resetCredits).toEqual({ availableCount: 2 });
+
+    const confirmedZero = mergeOpenAIUsage(
+      { ...week, authProfileId: "openai:work", resetCredits: { availableCount: 2 } },
+      { ...shortWindow, authProfileId: "openai:work", resetCredits: { availableCount: 0 } },
+    );
+    expect(confirmedZero.providers[0]?.resetCredits).toEqual({ availableCount: 0 });
+
+    const mismatchedEmail = mergeOpenAIUsage(
+      {
+        ...week,
+        authProfileId: "openai:work",
+        accountEmail: "a@example.com",
+        billing: [balance],
+        resetCredits: { availableCount: 2 },
+      },
+      { ...shortWindow, authProfileId: "openai:work", accountEmail: "b@example.com" },
+    );
+    expect(mismatchedEmail.providers[0]).not.toHaveProperty("resetCredits");
+    expect(mismatchedEmail.providers[0]).not.toHaveProperty("billing");
+  });
+
   it("keeps balances and account metadata with the winning login when accounts are unverified", () => {
     const merged = mergeOpenAIUsage(
       {

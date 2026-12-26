@@ -41,10 +41,13 @@ it("formats reset buckets and clamps remaining percentages", () => {
 
 it("limits compact windows and includes available resets", () => {
   const provider = snapshot([window("A", 10, now + 60_000), window("B", 20), window("C", 30)]);
+  const zeroProvider = { ...provider, resetCredits: { availableCount: 0 } };
   expect(formatUsageWindowSummary(provider)).toBe("A 90% left ⏱1m · B 80% left");
-  expect(formatUsageWindowSummary({ ...provider, resetCredits: { availableCount: 0 } })).toBe(
-    "A 90% left ⏱1m · B 80% left",
-  );
+  expect(formatUsageWindowSummary(zeroProvider)).toBe("A 90% left ⏱1m · B 80% left");
+  expect(report(zeroProvider)).toEqual(report(provider));
+  expect(
+    report(snapshot([], { displayName: "OpenAI", resetCredits: { availableCount: 0 } })),
+  ).toEqual(["Usage:", "  OpenAI: no data"]);
 });
 
 it.each([

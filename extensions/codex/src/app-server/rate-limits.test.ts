@@ -168,7 +168,11 @@ describe("buildCodexAppServerUsageSnapshot", () => {
     expect(buildCodexAppServerUsageSnapshot({ rateLimitResetCredits }).resetCredits).toStrictEqual({
       availableCount: 2,
     });
-    for (const availableCount of [0, -1, 1.5, "1", null]) {
+    expect(
+      buildCodexAppServerUsageSnapshot({ rateLimitResetCredits: { availableCount: 0 } })
+        .resetCredits,
+    ).toStrictEqual({ availableCount: 0 });
+    for (const availableCount of [-1, 1.5, "1", null]) {
       expect(
         buildCodexAppServerUsageSnapshot({ rateLimitResetCredits: { availableCount } }),
       ).not.toHaveProperty("resetCredits");
@@ -244,17 +248,23 @@ describe("buildCodexAppServerUsageSnapshot", () => {
     expect(result.windows).toEqual([{ label: "5h", usedPercent: 35, resetAt: 1_900_000_000_000 }]);
   });
 
-  it("keeps Luna Reserve grouped when the ordinary codex bucket has no measured windows", () => {
-    const result = buildCodexAppServerUsageSnapshot(
-      byLimitId(bucket({ planType: "pro", credits: { hasCredits: true, balance: "12.5" } }), {
+  it("keeps saved-account billing and extra quota groups tied to a windowless codex bucket", () => {
+    const payload = byLimitId(
+      bucket({ planType: "pro", credits: { hasCredits: true, balance: "12.5" } }),
+      {
+        model: bucket({
+          limitId: "model",
+          limitName: "Model quota",
+          primary: window(35, 1_900_000_000),
+        }),
         base_model_inference: bucket({
           limitId: "base_model_inference",
           limitName: "gpt-reserve",
           secondary: window(0, 1_900_000_000, 10_080),
         }),
-      }),
-      { accountDetails: true },
+      },
     );
+    const result = buildCodexAppServerUsageSnapshot(payload, { accountDetails: true });
     expect(result).toMatchObject({
       plan: "pro",
       billing: [{ type: "balance", amount: 12.5, unit: "credits" }],
@@ -265,8 +275,17 @@ describe("buildCodexAppServerUsageSnapshot", () => {
           usedPercent: 0,
           resetAt: 1_900_000_000_000,
         },
+        {
+          label: "5h",
+          groupLabel: "Model quota",
+          usedPercent: 35,
+          resetAt: 1_900_000_000_000,
+        },
       ],
     });
+    expect(buildCodexAppServerUsageSnapshot(payload).windows).toEqual([
+      { label: "5h", usedPercent: 35, resetAt: 1_900_000_000_000 },
+    ]);
   });
 });
 

@@ -76,6 +76,22 @@ function billingEntryKey(entry: ProviderUsageBilling): string {
   return [entry.type, entry.label ?? "", entry.unit, period].join("\0");
 }
 
+function hasVerifiedSameProfile(
+  left: ProviderUsageSnapshot,
+  right: ProviderUsageSnapshot,
+): boolean {
+  const leftProfile = left.authProfileId?.trim();
+  const rightProfile = right.authProfileId?.trim();
+  const leftEmail = normalizeOptionalLowercaseString(left.accountEmail);
+  const rightEmail = normalizeOptionalLowercaseString(right.accountEmail);
+  return Boolean(
+    leftProfile &&
+    rightProfile &&
+    leftProfile === rightProfile &&
+    !(leftEmail && rightEmail && leftEmail !== rightEmail),
+  );
+}
+
 function canCombineAccountScopedFields(
   left: ProviderUsageSnapshot,
   right: ProviderUsageSnapshot,
@@ -87,12 +103,7 @@ function canCombineAccountScopedFields(
   if (!leftProfile && !rightProfile && !leftEmail && !rightEmail) {
     return true;
   }
-  return Boolean(
-    leftProfile &&
-    rightProfile &&
-    leftProfile === rightProfile &&
-    !(leftEmail && rightEmail && leftEmail !== rightEmail),
-  );
+  return hasVerifiedSameProfile(left, right);
 }
 
 function mergeUsageSnapshots(
@@ -120,9 +131,13 @@ function mergeUsageSnapshots(
   }
   const billing = entries.size > 0 ? [...entries.values()] : undefined;
   const { resetCredits: _resetCredits, ...secondaryWithoutResetCredits } = secondary;
+  const resetCredits =
+    preferred.resetCredits ??
+    (hasVerifiedSameProfile(preferred, secondary) ? secondary.resetCredits : undefined);
   return {
     ...secondaryWithoutResetCredits,
     ...preferred,
+    ...(resetCredits ? { resetCredits } : {}),
     ...(billing ? { billing } : {}),
     ...(preferred.summary?.trim()
       ? { summary: preferred.summary }
