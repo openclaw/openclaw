@@ -5,9 +5,12 @@ import {
   type RealtimeTranscriptionWebSocketTransport,
 } from "openclaw/plugin-sdk/realtime-transcription-provider";
 import {
+  createStreamingPcmResampler,
+  mulawToPcm,
   realtimeVoiceAudioDurationMs,
   toOpenAICompatibleRealtimeAudioFormat,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { isLoopbackHost } from "openclaw/plugin-sdk/request-url";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import {
   asFiniteNumberInRange,
@@ -78,12 +81,43 @@ function normalizeProviderConfig(
   };
 }
 
+function compatibleEndpoint() {
+  const raw = process.env.OPENAI_COMPATIBLE_TRANSCRIPTION_URL?.trim();
+  const model = process.env.OPENAI_COMPATIBLE_TRANSCRIPTION_MODEL?.trim();
+  if (!raw || !model || !URL.canParse(raw)) {
+    return;
+  }
+  const url = new URL(raw);
+  if (
+    url.username ||
+    url.password ||
+    url.hash ||
+    (url.search && url.search !== "?intent=transcription") ||
+    !(url.protocol === "wss:" || (url.protocol === "ws:" && isLoopbackHost(url.hostname)))
+  ) {
+    return;
+  }
+  return { url: url.href, model, key: process.env.OPENAI_COMPATIBLE_TRANSCRIPTION_API_KEY?.trim() };
+}
+
+export function buildOpenAICompatibleTranscriptionProvider(
+  runtime: OpenAIRealtimeHost,
+): RealtimeTranscriptionProviderPlugin {
+  return buildTranscriptionProvider(runtime, {
+    id: "openai-compatible",
+    label: "OpenAI-compatible Realtime Transcription",
+    resolveConfig: () => ({ model: compatibleEndpoint()?.model }),
+    isConfigured: ({ selectedExplicitly }) =>
+      selectedExplicitly === true && Boolean(compatibleEndpoint()),
+    isConfiguredAsync: async ({ selectedExplicitly }) =>
+      selectedExplicitly === true && Boolean(compatibleEndpoint()),
+  });
+}
+
 export function buildOpenAIRealtimeTranscriptionProvider(
   runtime: OpenAIRealtimeHost,
 ): RealtimeTranscriptionProviderPlugin {
-  const { inputAudio, segmentation } = OPENAI_REALTIME_TRANSCRIPTION_DEFAULTS;
-  const turnDetectionType = { "server-vad": "server_vad" }[segmentation.mode];
-  return {
+  return buildTranscriptionProvider(runtime, {
     id: "openai",
     label: "OpenAI Realtime Transcription",
     local: false,
@@ -113,24 +147,53 @@ export function buildOpenAIRealtimeTranscriptionProvider(
           profileTypes: ["api_key"],
         })),
       ),
+  });
+}
+
+function buildTranscriptionProvider(
+  runtime: OpenAIRealtimeHost,
+  provider: Omit<RealtimeTranscriptionProviderPlugin, "createSession">,
+): RealtimeTranscriptionProviderPlugin {
+  const { inputAudio, segmentation } = OPENAI_REALTIME_TRANSCRIPTION_DEFAULTS;
+  const turnDetectionType = { "server-vad": "server_vad" }[segmentation.mode];
+  return {
+    ...provider,
     createSession: (req) => {
-      const config = { ...req, ...normalizeProviderConfig(req.providerConfig) };
+      const compatible = provider.id === "openai-compatible";
+      const endpoint = compatible ? compatibleEndpoint() : undefined;
+      if (compatible && !endpoint) {
+        throw new Error(
+          "Set OPENAI_COMPATIBLE_TRANSCRIPTION_URL to a wss: or loopback ws: endpoint and OPENAI_COMPATIBLE_TRANSCRIPTION_MODEL to the served model",
+        );
+      }
+      if (endpoint && req.providerConfig.model !== endpoint.model) {
+        throw new Error("Compatible transcription model changed before connection");
+      }
+      const resampler = endpoint ? createStreamingPcmResampler(8_000, 24_000) : undefined;
+      const config = {
+        ...req,
+        ...normalizeProviderConfig(endpoint ? { model: endpoint.model } : req.providerConfig),
+      };
       const session = {
         type: "transcription",
         audio: {
           input: {
-            format: toOpenAICompatibleRealtimeAudioFormat(inputAudio),
+            format: endpoint
+              ? { type: "audio/pcm", rate: 24000 }
+              : toOpenAICompatibleRealtimeAudioFormat(inputAudio),
             transcription: {
               model: config.model ?? OPENAI_REALTIME_TRANSCRIPTION_DEFAULT_MODEL,
               ...(config.language ? { language: config.language } : {}),
               ...(config.prompt ? { prompt: config.prompt } : {}),
             },
-            turn_detection: {
-              type: turnDetectionType,
-              threshold: config.vadThreshold ?? segmentation.threshold,
-              prefix_padding_ms: segmentation.prefixPaddingMs,
-              silence_duration_ms: config.silenceDurationMs ?? segmentation.silenceDurationMs,
-            },
+            turn_detection: endpoint
+              ? null
+              : {
+                  type: turnDetectionType,
+                  threshold: config.vadThreshold ?? segmentation.threshold,
+                  prefix_padding_ms: segmentation.prefixPaddingMs,
+                  silence_duration_ms: config.silenceDurationMs ?? segmentation.silenceDurationMs,
+                },
           },
         },
       };
@@ -349,11 +412,22 @@ export function buildOpenAIRealtimeTranscriptionProvider(
         return flushCompletedTranscripts(transport);
       };
 
+      const appendAudio = (audio: Buffer, transport: RealtimeTranscriptionWebSocketTransport) =>
+        audio.length === 0 ||
+        transport.sendJson({ type: "input_audio_buffer.append", audio: audio.toString("base64") });
+
       return runtime.createRealtimeTranscriptionWebSocketSession<RealtimeEvent>({
-        providerId: "openai",
+        providerId: provider.id,
         callbacks: config,
-        url: OPENAI_REALTIME_TRANSCRIPTION_URL,
+        url: endpoint?.url ?? OPENAI_REALTIME_TRANSCRIPTION_URL,
         headers: async () => {
+          if (endpoint) {
+            const headers: Record<string, string> = {};
+            if (endpoint.key) {
+              headers.Authorization = `Bearer ${endpoint.key}`;
+            }
+            return headers;
+          }
           let bearer = config.apiKey;
           if (!bearer) {
             const authToken = await runtime.resolveProviderAuthProfileApiKey({
@@ -388,18 +462,17 @@ export function buildOpenAIRealtimeTranscriptionProvider(
           );
         },
         connectTimeoutMs: 10_000,
-        maxReconnectAttempts: 5,
+        maxReconnectAttempts: endpoint ? 0 : 5,
         reconnectDelayMs: 1000,
         connectTimeoutMessage: "OpenAI realtime transcription connection timeout",
         connectClosedBeforeReadyMessage:
           "OpenAI realtime transcription connection closed before ready",
-        reconnectLimitMessage: "OpenAI realtime transcription reconnect limit reached",
+        reconnectLimitMessage: endpoint
+          ? "Dictation interrupted. Please start a new recording."
+          : "OpenAI realtime transcription reconnect limit reached",
         sendAudio: (audio, transport) => {
-          const sent = transport.sendJson({
-            type: "input_audio_buffer.append",
-            audio: audio.toString("base64"),
-          });
-          if (sent) {
+          const frame = resampler ? resampler.process(mulawToPcm(audio)) : audio;
+          if (appendAudio(frame, transport)) {
             appendedAudioBytes += audio.byteLength;
           }
         },
@@ -408,7 +481,10 @@ export function buildOpenAIRealtimeTranscriptionProvider(
           const appendedMs = realtimeVoiceAudioDurationMs(inputAudio, appendedAudioBytes);
           const ownedMs = Math.max(committedAudioMs, lastVadBoundary?.audioEndMs ?? 0);
           if (appendedMs - ownedMs >= OPENAI_REALTIME_TRANSCRIPTION_MIN_COMMIT_DURATION_MS) {
-            if (!transport.sendJson({ type: "input_audio_buffer.commit" })) {
+            if (
+              (resampler && !appendAudio(resampler.flush(), transport)) ||
+              !transport.sendJson({ type: "input_audio_buffer.commit" })
+            ) {
               failTerminal(
                 new Error(
                   "OpenAI realtime transcription could not send its final audio commit; check the provider connection",
