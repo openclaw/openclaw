@@ -647,7 +647,7 @@ export function streamOpenAICompletionsRequest(
               const bounded = overflow === undefined;
               return {
                 bounded,
-                bufferedChunkCount: chunks.length,
+                bufferedChunkCount: chunks.length + (overflow ? 1 : 0),
                 failed,
                 finishReason,
                 stream: {

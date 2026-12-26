@@ -191,6 +191,42 @@ it("stops marking replayed chunks when the context buffer gives way to live outp
   expect(deltas[1]).not.toHaveProperty("buffered");
 });
 
+it("marks the first output in the context budget overflow chunk but not the next read", async () => {
+  await withServer(
+    (_request, response) => {
+      startSse(response);
+      response.write('data: {"choices":[]}\n\n'.repeat(8192));
+      writeSse(response, makeCompletionsChunk({ content: "held" }));
+      writeSse(
+        response,
+        makeCompletionsChunk(makeCompletionsToolDelta("call_1", "read", "{}"), "tool_calls"),
+      );
+      response.end("data: [DONE]\n\n");
+    },
+    async (baseUrl) => {
+      const { events, result } = await collectStream(
+        createOpenAICompletionsTransportStreamFn()(
+          makeCompletionsModel({
+            baseUrl,
+            provider: "local",
+            contextWindow: 10000,
+            maxTokens: 9000,
+          }),
+          replyContext("x".repeat(4000)),
+          { apiKey: "synthetic" },
+        ),
+      );
+      expect(result.stopReason).toBe("toolUse");
+      const deltas = events.filter((event) => "delta" in event);
+      expect(deltas).toMatchObject([
+        { type: "text_delta", delta: "held", buffered: true },
+        { type: "toolcall_delta", delta: "{}" },
+      ]);
+      expect(deltas[1]).not.toHaveProperty("buffered");
+    },
+  );
+});
+
 it("marks successful delayed context-budget replay as buffered", async () => {
   let finished = false;
   let release: Promise<void> | undefined;

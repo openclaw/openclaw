@@ -1,3 +1,4 @@
+import { copyAssistantEventTimes } from "@openclaw/llm-core/event-stream";
 import {
   getRuntimeContextDataRanges,
   getRuntimeContextDataText,
@@ -119,6 +120,7 @@ function transformAssistantEventText(
     return event as AssistantMessageEvent;
   }
   const next = { ...event };
+  copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
     next.delta = applyPluginTextReplacements(next.delta, replacements);
   }

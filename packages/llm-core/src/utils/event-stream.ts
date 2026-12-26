@@ -31,6 +31,13 @@ export function getAssistantEventTimes(event: object) {
   return assistantEventTimes.get(event);
 }
 
+export function copyAssistantEventTimes(source: object, target: object): void {
+  const times = assistantEventTimes.get(source);
+  if (times) {
+    assistantEventTimes.set(target, times);
+  }
+}
+
 export function getEventStreamCompletion(stream: object): Promise<unknown> | undefined {
   return eventStreamCompletions.get(stream);
 }

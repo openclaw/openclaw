@@ -36,6 +36,7 @@ import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtur
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
+import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { log } from "../logger.js";
@@ -464,15 +465,25 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
-  it.each([true, false])(
-    "times queued output before consumer backpressure (first buffered=%s)",
-    async (buffered) => {
+  it.each([
+    { buffered: true, transform: false },
+    { buffered: false, transform: false },
+    { buffered: false, transform: true },
+  ])(
+    "times queued output before consumer backpressure (first buffered=$buffered, transform=$transform)",
+    async ({ buffered, transform }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const partial = makeAssistantMessageFixture({ stopReason: "stop" });
       const producer = createAssistantMessageEventStream();
       const events = await collect(async () => {
-        const stream = await wrap(() => producer)(responsesModel(), { messages: [] });
+        const source = transform
+          ? wrapStreamFnTextTransforms({
+              streamFn: () => producer,
+              output: [{ from: "first", to: "changed" }],
+            })
+          : () => producer;
+        const stream = await wrap(source)(responsesModel(), { messages: [] });
         const reader = stream[Symbol.asyncIterator]();
         now += 10;
         producer.push({ type: "start", partial });
@@ -494,7 +505,9 @@ describe("model diagnostic lifecycle", () => {
         now += 10;
         producer.push({ type: "done", reason: "stop", message: partial });
         now += 1000;
-        expect((await reader.next()).value).toMatchObject({ delta: "firstlast" });
+        expect((await reader.next()).value).toMatchObject({
+          delta: transform ? "changedlast" : "firstlast",
+        });
         now += 1000;
         await reader.next();
         await stream.result();
@@ -528,6 +541,38 @@ describe("model diagnostic lifecycle", () => {
         await stream.result();
       });
       expect(events[1]).toMatchObject({ durationMs: 1070, timeToFirstTokenUpperBoundMs: 70 });
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
+    },
+  );
+
+  it.each(["thinking_end", "text_end", "toolcall_end"] as const)(
+    "bounds a first %s snapshot before live text",
+    async (type) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+      const events = await collect(async () => {
+        const source = createAssistantMessageEventStream();
+        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+        now += 30;
+        if (type === "toolcall_end") {
+          source.push({
+            type,
+            contentIndex: 0,
+            toolCall: { type: "toolCall", id: "call", name: "read", arguments: {} },
+            partial,
+          });
+        } else {
+          source.push({ type, contentIndex: 0, content: "summary", partial });
+        }
+        now += 40;
+        source.push({ type: "text_delta", contentIndex: 1, delta: "live" });
+        source.end(partial);
+        await drain(stream);
+        await stream.result();
+      });
+      expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
+      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
       expect(events[1]).not.toHaveProperty("generationDurationMs");
     },
   );

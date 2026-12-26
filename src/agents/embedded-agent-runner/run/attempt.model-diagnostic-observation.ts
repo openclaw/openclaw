@@ -255,6 +255,16 @@ function observeOutputMessageContent(
   let message: unknown;
   try {
     const type = chunk.type;
+    if (
+      state.timeToFirstTokenMs === undefined &&
+      state.timeToFirstTokenUpperBoundMs === undefined &&
+      (((type === "thinking_end" || type === "text_end") &&
+        typeof chunk.content === "string" &&
+        chunk.content.trim().length > 0) ||
+        (type === "toolcall_end" && isNormalizedToolCall(chunk.toolCall)))
+    ) {
+      state.timeToFirstTokenUpperBoundMs = elapsed;
+    }
     message = type === "done" ? chunk.message : type === "error" ? chunk.error : undefined;
   } catch {
     return;
