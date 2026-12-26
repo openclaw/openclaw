@@ -989,8 +989,11 @@ an earlier warning can still be visible while the item is protected.
   run of `ci.yml` queues CI authorization. Barnacle checks the head SHA, source
   repository and branch, and PR number when GitHub supplies it. Failed, queued,
   waiting and skipped runs do not establish an approval block. GitHub can update
-  a fork run in place when authorized. Its update time bounds the restart of
-  inactivity conservatively, so a fork CI rerun can delay a notice too.
+  a fork run in place when authorized. Barnacle uses the earliest job that
+  actually ran on [attempt one](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
+  as the latest possible time of authorization. This can include time spent
+  queued, but later retries cannot restart the clock. Missing execution evidence
+  preserves the PR rather than guessing when authorization ended.
 
 The summary shows the items inspected in **this scan**, oldest first, with one
 row per item. After seven days a reminder is due; after fourteen days the row

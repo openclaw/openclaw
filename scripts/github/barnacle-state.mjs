@@ -412,6 +412,98 @@ async function contentEdits(io, contents) {
   return { edits, activityProtection: protection };
 }
 
+export function sourceMatches(pr, run) {
+  return (
+    Number.isSafeInteger(pr.head.repo?.id) &&
+    pr.head.repo.id > 0 &&
+    typeof pr.head.ref === "string" &&
+    pr.head.ref.length > 0 &&
+    run.head_repository?.id === pr.head.repo.id &&
+    run.head_branch === pr.head.ref
+  );
+}
+
+export function ciHandoff({ pr, workflowRuns }) {
+  if (!pr.head) {
+    return {};
+  }
+  const required = (run) =>
+    run.status === "action_required" || run.conclusion === "action_required";
+  const candidates = (workflowRuns ?? []).filter(
+    (run) =>
+      run.event === "pull_request" &&
+      run.path === ".github/workflows/ci.yml" &&
+      run.head_sha === pr.head.sha &&
+      (!run.pull_requests?.length || run.pull_requests.some((ref) => ref.number === pr.number)) &&
+      (!run.head_repository?.id ||
+        !pr.head.repo?.id ||
+        run.head_repository.id === pr.head.repo.id) &&
+      (!run.head_branch || !pr.head.ref || run.head_branch === pr.head.ref) &&
+      (!time(run.created_at) || time(run.created_at) >= time(pr.created_at)),
+  );
+  const unknown = { protection: "unknown-ci-authorization" };
+  if (
+    candidates.some((run) => required(run) && (!sourceMatches(pr, run) || !time(run.created_at)))
+  ) {
+    return unknown;
+  }
+  const latest = candidates
+    .filter((run) => sourceMatches(pr, run))
+    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
+  if (!latest) {
+    return {};
+  }
+  if (
+    !time(latest.created_at) ||
+    !latest.status ||
+    (latest.status === "completed" && !latest.conclusion)
+  ) {
+    return unknown;
+  }
+  if (required(latest)) {
+    return { task: "authorize CI", since: time(latest.created_at) };
+  }
+  if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
+    return { forkRun: latest };
+  }
+  return {};
+}
+
+async function firstAttemptStart(io, run) {
+  if (!Number.isSafeInteger(run.id) || run.id <= 0) {
+    return 0;
+  }
+  let jobs;
+  try {
+    jobs = await io.pages(
+      io.github.rest.actions.listJobsForWorkflowRunAttempt,
+      { run_id: run.id, attempt_number: 1 },
+      "jobs",
+    );
+  } catch (error) {
+    if (error.status === 404) {
+      return 0;
+    }
+    throw error;
+  }
+  const starts = jobs
+    .filter(
+      (job) =>
+        job.run_id === run.id &&
+        job.run_attempt === 1 &&
+        job.head_sha === run.head_sha &&
+        time(job.started_at) >= time(run.created_at) &&
+        job.steps?.some(
+          (step) =>
+            step.status === "completed" &&
+            ["success", "failure"].includes(step.conclusion) &&
+            time(step.started_at) >= time(job.started_at),
+        ),
+    )
+    .map((job) => time(job.started_at));
+  return starts.length ? Math.min(...starts) : 0;
+}
+
 export async function snapshotOf(
   github,
   checksGithub,
@@ -530,6 +622,8 @@ export async function snapshotOf(
   ) {
     editHistory.activityProtection = "unknown-activity-identity";
   }
+  const ci = inspectChecks ? ciHandoff({ pr, workflowRuns }) : {};
+  const firstStartedAt = ci.forkRun ? await firstAttemptStart(io, ci.forkRun) : 0;
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||
@@ -544,6 +638,8 @@ export async function snapshotOf(
     timeline,
     runs,
     workflowRuns,
+    ci,
+    firstStartedAt,
     statuses,
     checkRollup,
     ownershipProtection: ownerProtection,

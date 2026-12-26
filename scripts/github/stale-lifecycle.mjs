@@ -4,6 +4,8 @@ import { hasVerifiedResponseClosure } from "./barnacle-auto-response.mjs";
 import {
   BARNACLE,
   READY_FOR_MAINTAINER,
+  ciHandoff,
+  sourceMatches,
   trustedClawSweeper,
   time,
   trustedBarnacle,
@@ -81,17 +83,6 @@ function latestWarning(snapshot) {
 const warningWasEdited = (snapshot, comment) =>
   comment.created_at !== comment.updated_at ||
   snapshot.edits?.some((edit) => edit.commentId === comment.id);
-
-function sourceMatches(pr, run) {
-  return (
-    Number.isSafeInteger(pr.head.repo?.id) &&
-    pr.head.repo.id > 0 &&
-    typeof pr.head.ref === "string" &&
-    pr.head.ref.length > 0 &&
-    run.head_repository?.id === pr.head.repo.id &&
-    run.head_branch === pr.head.ref
-  );
-}
 
 function headWitnesses(snapshot) {
   const { pr } = snapshot;
@@ -249,54 +240,6 @@ function labelHandoff(snapshot, witnesses) {
   return { since, task: marker.decision ? "proof decision" : "review" };
 }
 
-function ciHandoff(snapshot) {
-  const { pr } = snapshot;
-  if (!pr.head) {
-    return {};
-  }
-  const required = (run) =>
-    run.status === "action_required" || run.conclusion === "action_required";
-  const candidates = (snapshot.workflowRuns ?? []).filter(
-    (run) =>
-      run.event === "pull_request" &&
-      run.path === ".github/workflows/ci.yml" &&
-      run.head_sha === pr.head.sha &&
-      (!run.pull_requests?.length || run.pull_requests.some((ref) => ref.number === pr.number)) &&
-      (!run.head_repository?.id ||
-        !pr.head.repo?.id ||
-        run.head_repository.id === pr.head.repo.id) &&
-      (!run.head_branch || !pr.head.ref || run.head_branch === pr.head.ref) &&
-      (!time(run.created_at) || time(run.created_at) >= time(pr.created_at)),
-  );
-  const unknown = { protection: "unknown-ci-authorization" };
-  if (
-    candidates.some((run) => required(run) && (!sourceMatches(pr, run) || !time(run.created_at)))
-  ) {
-    return unknown;
-  }
-  const latest = candidates
-    .filter((run) => sourceMatches(pr, run))
-    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
-  if (!latest) {
-    return {};
-  }
-  if (
-    !time(latest.created_at) ||
-    !latest.status ||
-    (latest.status === "completed" && !latest.conclusion)
-  ) {
-    return unknown;
-  }
-  if (required(latest)) {
-    return { task: "authorize CI", since: time(latest.created_at) };
-  }
-  if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
-    const released = time(latest.updated_at);
-    return released ? { released } : unknown;
-  }
-  return {};
-}
-
 function activityAt(snapshot, witnesses, released, ignoredComment) {
   let latest = Math.max(humanActivityAt(snapshot, ignoredComment), released);
   const earliest = witnesses[0];
@@ -333,7 +276,7 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
     return result("preserve", protectedReason);
   }
   const witnesses = head ? headWitnesses(snapshot).toSorted((a, b) => a.at - b.at) : [];
-  const ci = ciHandoff(snapshot);
+  const ci = snapshot.ci ?? ciHandoff(snapshot);
   const handoff = labelHandoff(snapshot, witnesses);
   const pending = ci.task ? ci : handoff;
   if (pending.task) {
@@ -368,7 +311,10 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
     return result("preserve", "executed-ci-proof");
   }
   const warning = latestWarning(snapshot);
-  const released = Math.max(ci.released ?? 0, handoff.released ?? 0);
+  if (ci.forkRun && !snapshot.firstStartedAt) {
+    return result("preserve", "unknown-ci-authorization");
+  }
+  const released = Math.max(snapshot.firstStartedAt ?? 0, handoff.released ?? 0);
   const activity = activityAt(snapshot, witnesses, released, ignoredComment);
   const ownClose =
     warning &&

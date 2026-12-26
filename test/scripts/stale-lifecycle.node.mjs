@@ -606,13 +606,80 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(seed, NOW).action, "preserve");
   });
 
-  it("restarts inactivity when a fork run is authorized in place and fails", async () => {
+  function forkRun(jobStart) {
     const h = harness();
     h.state.pr.base = { repo: { id: 88 } };
-    h.state.workflowRuns = [blockedCi()];
+    const run = { ...blockedCi(), run_attempt: 2, updated_at: RECENT, conclusion: "failure" };
+    const job = {
+      run_id: run.id,
+      run_attempt: 1,
+      head_sha: HEAD,
+      status: "completed",
+      conclusion: "success",
+      started_at: jobStart,
+      steps: [{ status: "completed", conclusion: "success", started_at: jobStart }],
+    };
+    h.state.workflowRuns = [run];
+    const reads = [];
+    h.options.github.rest.actions.listJobsForWorkflowRunAttempt = async ({
+      run_id,
+      attempt_number,
+    }) => {
+      reads.push([run_id, attempt_number]);
+      return { data: { jobs: [job], total_count: 1 } };
+    };
+    return { ...h, run, job, reads };
+  }
+
+  it("does not invalidate an expired warning when the same fork run is retried", async () => {
+    const h = forkRun("2026-07-02T00:05:00Z");
+    const scan = () => runStaleLifecycle({ ...h.options, dryRun: false });
+    assert.equal((await scan()).closed, 1);
+    assert.deepEqual(h.writes, ["close-comment", "close"]);
+    assert.deepEqual(h.reads, [
+      [900, 1],
+      [900, 1],
+      [900, 1],
+    ]);
+  });
+
+  it("preserves a fork rerun when the first attempt lacks execution evidence", async () => {
+    for (const change of [
+      { run_id: 901 },
+      { run_attempt: 2 },
+      { head_sha: "b".repeat(40) },
+      { steps: [] },
+      { started_at: OLD },
+    ]) {
+      const h = forkRun("2026-07-02T00:05:00Z");
+      Object.assign(h.job, change);
+      const result = await runStaleLifecycle({ ...h.options, dryRun: false });
+      assert.equal(result.decisions[0].reason, "unknown-ci-authorization");
+      assert.deepEqual(h.writes, []);
+    }
+  });
+
+  it("preserves missing attempt history without stopping the scan", async () => {
+    const h = forkRun(OLD);
+    h.options.github.rest.actions.listJobsForWorkflowRunAttempt = async () => {
+      throw Object.assign(new Error("not found"), { status: 404 });
+    };
+    const next = harness(snapshot(11));
+    const result = await runStaleLifecycle(batchHarness(h, next));
+    assert.deepEqual(
+      result.decisions.map(({ action }) => action),
+      ["preserve", "close"],
+    );
+    assert.deepEqual(h.writes, []);
+  });
+
+  it("restarts inactivity when a fork run is authorized in place and fails", async () => {
+    const h = forkRun(RECENT);
+    Object.assign(h.run, { run_attempt: 1, conclusion: "action_required" });
     const scan = () => runStaleLifecycle({ ...h.options, targets: [], dryRun: false });
     assert.equal((await scan()).decisions[0].action, "preserve");
-    Object.assign(h.state.workflowRuns[0], { conclusion: "failure", updated_at: RECENT });
+    assert.deepEqual(h.reads, []);
+    Object.assign(h.run, { conclusion: "failure", updated_at: "2026-10-14T11:30:00Z" });
     assert.equal((await scan()).decisions[0].eligibleAt, "2026-10-21T10:00:00.000Z");
     assert.deepEqual(h.writes, ["unlabel"]);
   });

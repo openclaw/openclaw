@@ -1,6 +1,13 @@
 export const BARNACLE: Map<number, number>;
 export const READY_FOR_MAINTAINER: string;
 export function trustedClawSweeper(comment: unknown): boolean;
+export function sourceMatches(pr: unknown, run: unknown): boolean;
+export function ciHandoff(snapshot: unknown): {
+  protection?: string;
+  task?: string;
+  since?: number;
+  forkRun?: unknown;
+};
 export function time(value?: string): number;
 export function trustedBarnacle(comment: unknown): boolean;
 export function verifiedComment(
