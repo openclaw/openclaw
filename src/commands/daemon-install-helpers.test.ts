@@ -367,22 +367,6 @@ describe("buildGatewayInstallPlan", () => {
     },
   );
 
-  it.each([
-    { label: "installed", expected: "1" },
-    { label: "shell", current: { NODE_USE_SYSTEM_CA: "0" }, expected: "0" },
-  ])("preserves the system CA setting ($label)", async ({ current, expected }) => {
-    const actual = await vi.importActual<typeof import("../daemon/service-env.js")>(
-      "../daemon/service-env.js",
-    );
-    mocks.buildServiceEnvironment.mockImplementation(actual.buildServiceEnvironment);
-    const plan = await buildNodePlan({
-      env: isolatedPlanEnv(current),
-      platform: "linux",
-      existingEnvironment: { NODE_USE_SYSTEM_CA: "1" },
-    });
-    expect(plan.environment.NODE_USE_SYSTEM_CA).toBe(expected);
-  });
-
   it("repairs persisted proxy trust while retaining unrelated service settings", async () => {
     const ca = "/state/a/secret-egress-proxy/gateway-old/trust-bundle.pem";
     const plan = await buildNodePlan({

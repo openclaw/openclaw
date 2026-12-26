@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isStandaloneRuntimeExecutable } from "../../../cli-invocation.mjs";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
-import { resolveRetainedNodeCaEnvironment } from "../../bootstrap/node-startup-env.js";
+import { resolveRetainedNodeExtraCaCerts } from "../../bootstrap/node-startup-env.js";
 import {
   resolveDaemonInstallPlanInputs,
   resolveDaemonRuntimeBinDir,
@@ -45,6 +45,7 @@ import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
 import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
@@ -405,13 +406,15 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     warn,
     title: "Node daemon runtime",
   });
+  const shellCaEnv = omitProcessLocalServiceEnv(process.env);
+  const installedCaEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
-      ...resolveRetainedNodeCaEnvironment(
-        omitProcessLocalServiceEnv(process.env),
-        omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {}),
-      ),
+      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedCaEnv),
+      NODE_USE_SYSTEM_CA:
+        resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
+        resolveEnvironmentValue(installedCaEnv, "NODE_USE_SYSTEM_CA"),
       ...(wrapperPath?.trim() ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
