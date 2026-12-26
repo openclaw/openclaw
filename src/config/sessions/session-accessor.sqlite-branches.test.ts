@@ -467,65 +467,81 @@ describe("SQLite session branches", () => {
     );
   });
 
-  async function startHeldBranchRead(phase: "queued" | "running") {
-    const { scope } = await createSession();
+  async function createBranchReadHarness() {
+    const { env, scope } = await createSession();
     const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
-    const entered = createTestCheckpoint();
-    const release = createDeferredCore();
-    const reads = vi
-      .spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest")
-      .mockImplementationOnce(async (...args) => {
-        const snapshot = phase === "running" ? await read(...args) : undefined;
+    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+    const viewer = new AbortController();
+    const list = (signal?: AbortSignal) => listSessionBranches({ ...scope, signal });
+    const startHeld = async (signal?: AbortSignal) => {
+      const [entered, release] = [createTestCheckpoint(), createDeferredCore()];
+      reads.mockImplementationOnce(async (...args) => {
+        const snapshot = await read(...args);
         entered.resolve();
         await release.promise;
-        return snapshot ?? (await read(...args));
+        return snapshot;
       });
-    const viewer = new AbortController();
-    const first = listSessionBranches({ ...scope, signal: viewer.signal });
-    await entered.waitBefore(first, "Branch scan did not start");
-    const list = () => listSessionBranches({ ...scope, signal: new AbortController().signal });
-    const append = () =>
-      appendTranscriptMessage(scope, {
-        eventId: "during-scan",
-        message: { role: "user", content: "During the scan" },
-      });
-    return { append, first, list, reads, release, viewer };
+      const reply = list(signal);
+      await entered.waitBefore(reply, "Branch scan did not finish");
+      return { reply, release: release.resolve };
+    };
+    const append = (content: string) =>
+      appendTranscriptMessage(scope, { eventId: content, message: { role: "user", content } });
+    return { append, env, list, reads, startHeld, viewer };
   }
 
-  it.each([
-    ["serves a retry from a running scan", "running", 1],
-    ["cancels a queued scan", "queued", 2],
-  ] as const)("%s after its viewer times out", async (_name, phase, expectedReads) => {
-    const { first, list, reads, release, viewer } = await startHeldBranchRead(phase);
+  it("serves a retry from the scan that its viewer stopped waiting for", async () => {
+    const { list, reads, startHeld, viewer } = await createBranchReadHarness();
+    const scan = await startHeld(viewer.signal);
     viewer.abort();
-    await expect(first).resolves.toEqual({ status: "failed" });
-    release.resolve();
-    const [scan] = await Promise.allSettled([reads.mock.results[0]!.value]);
-    expect(scan.status).toBe(phase === "running" ? "fulfilled" : "rejected");
+    await expect(scan.reply).resolves.toEqual({ status: "failed" });
+    scan.release();
+    await reads.mock.results[0]!.value;
     requireBranches(await list());
-    expect(reads).toHaveBeenCalledTimes(expectedReads);
+    expect(reads).toHaveBeenCalledOnce();
   });
 
-  it("reads only the new tail when a write lands during an abandoned scan", async () => {
-    const { append, first, list, reads, release, viewer } = await startHeldBranchRead("running");
+  it("never delays or replaces a newer branch read with an older one", async () => {
+    const { append, list, reads, startHeld, viewer } = await createBranchReadHarness();
+    const abandoned = await startHeld(viewer.signal);
     viewer.abort();
-    await first;
-    await append();
-    const retry = list();
-    release.resolve();
-    expectActiveBranch(await retry, "during-scan", "During the scan");
-    expect(reads).toHaveBeenCalledTimes(2);
-    expect(reads.mock.lastCall?.[0].previous).toBeDefined();
+    await append("second");
+    const second = await startHeld();
+    abandoned.release();
+    await reads.mock.results[0]!.value;
+    await append("third");
+    expectActiveBranch(await list(), "third", "third");
+    second.release();
+    expectActiveBranch(await second.reply, "second", "second");
+    expectActiveBranch(await list(), "third", "third");
+    expect(reads).toHaveBeenCalledTimes(3);
   });
 
-  it("does not hold a newer read behind a scan that still has its viewer", async () => {
-    const { append, first, list, reads, release } = await startHeldBranchRead("running");
-    await append();
-    expectActiveBranch(await list(), "during-scan", "During the scan");
-    release.resolve();
-    requireBranches(await first);
-    expectActiveBranch(await list(), "during-scan", "During the scan");
-    expect(reads).toHaveBeenCalledTimes(2);
+  it("never dispatches a queued branch scan after its viewer times out", async () => {
+    const { env, list, viewer } = await createBranchReadHarness();
+    await waitForSessionTranscriptIndexReconcilesInStateDir(env.OPENCLAW_STATE_DIR);
+    const { path: databasePath } = openOpenClawAgentDatabase({ agentId, env });
+    const release = createDeferredCore<boolean>();
+    const { pool } = sessionStoreLane;
+    const hold = () =>
+      transcriptWorker.withSessionHistoryWorkerDatabase(
+        { agentId, env, path: databasePath },
+        (owner) =>
+          owner.searchTranscripts({ agentId, env, query: "answer" }, () => release.promise),
+        sessionStoreLane,
+      );
+    const held = Array.from({ length: pool.getSnapshot().maxWorkers }, hold);
+    try {
+      await vi.waitFor(() => expect(pool.getSnapshot().activeTasks).toBe(held.length));
+      const reply = list(viewer.signal);
+      await vi.waitFor(() => expect(pool.getSnapshot().pendingTasks).toBe(held.length + 1));
+      viewer.abort();
+      await expect(reply).resolves.toEqual({ status: "failed" });
+      await vi.waitFor(() => expect(pool.getSnapshot().pendingTasks).toBe(held.length));
+    } finally {
+      release.resolve(false);
+      await Promise.all(held);
+    }
   });
 
   it("cancels queued cold branch reads and reuses summaries after restoration", async ({

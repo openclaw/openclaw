@@ -18,13 +18,15 @@ import { normalizeStoreSessionKey } from "./store-entry.js";
 type PendingBranchRead = {
   writeToken: string | undefined;
   snapshot: Promise<SessionBranchSummaryReadResult>;
+  controller: AbortController;
   callers: number;
   dispatched: boolean;
-  superseded: boolean;
-  cancel: () => void;
 };
 
-const pendingBranchReads = new Map<string, PendingBranchRead>();
+type BranchReads = Record<"started" | "settled" | "published", number> & {
+  shared?: PendingBranchRead;
+};
+const branchReads = new Map<string, BranchReads>();
 
 function startBranchRead(
   key: string,
@@ -32,41 +34,36 @@ function startBranchRead(
   request: SessionBranchSummaryReadRequest,
 ): PendingBranchRead {
   const controller = new AbortController();
-  const evict = () => {
-    if (pendingBranchReads.get(key) === pending) {
-      pendingBranchReads.delete(key);
-    }
-  };
+  const reads = branchReads.get(key) ?? { started: 0, settled: 0, published: 0 };
+  branchReads.set(key, reads);
+  const order = ++reads.started;
   const read = async () => {
     const { runSessionBranchSummaryWorkerRequest } =
       await import("./session-transcript-worker-runtime.js");
     const snapshot = await runSessionBranchSummaryWorkerRequest(request, controller.signal, () => {
       pending.dispatched = true;
     });
-    if (snapshot.status === "ok" && !pending.superseded) {
-      const older = pendingBranchReads.get(key);
-      if (older && older !== pending) {
-        older.superseded = true;
-      }
+    if (snapshot.status === "ok" && order > reads.published) {
+      reads.published = order;
       cacheSessionBranchSummaries(request.database.path, request.sessionKey, writeToken, snapshot);
     }
     return snapshot;
   };
-  const pending: PendingBranchRead = {
-    writeToken,
-    snapshot: read(),
-    callers: 0,
-    dispatched: false,
-    superseded: false,
-    cancel: () => {
-      evict();
-      controller.abort();
-    },
+  const pending = { writeToken, snapshot: read(), controller, callers: 0, dispatched: false };
+  reads.shared ??= pending;
+  const unshare = () => {
+    if (reads.shared === pending) {
+      reads.shared = undefined;
+    }
   };
-  if (!pendingBranchReads.has(key)) {
-    pendingBranchReads.set(key, pending);
-  }
-  void pending.snapshot.then(evict, evict);
+  const settle = () => {
+    unshare();
+    if (++reads.settled === reads.started) {
+      branchReads.delete(key);
+    }
+  };
+  controller.signal.addEventListener("abort", unshare, { once: true });
+  void pending.snapshot.then(settle, settle);
   return pending;
 }
 
@@ -75,10 +72,9 @@ async function awaitBranchRead(key: string, pending: PendingBranchRead, signal?:
   try {
     return await racePromiseWithAbortSignal(pending.snapshot, signal);
   } finally {
-    pending.callers--;
-    const servesRetry = pending.dispatched && pendingBranchReads.get(key) === pending;
-    if (signal?.aborted && pending.callers === 0 && !servesRetry) {
-      pending.cancel();
+    const servesRetry = pending.dispatched && branchReads.get(key)?.shared === pending;
+    if (--pending.callers === 0 && signal?.aborted && !servesRetry) {
+      pending.controller.abort();
     }
   }
 }
@@ -126,26 +122,17 @@ export async function listSessionBranches(
     const options = toDatabaseOptions(resolved);
     const database = { agentId: options.agentId, path: resolveOpenClawAgentSqlitePath(options) };
     const key = JSON.stringify([database.path, sourceKey]);
-    let restored = false;
-    for (;;) {
+    for (let restored = false; ; restored = true) {
       const writeToken = readSqliteDatabaseWriteTokenForPath(database.path);
       const cached = readCachedSessionBranchSummaries(database.path, sourceKey, writeToken);
       if (writeToken !== undefined && cached?.writeToken === writeToken) {
         return { status: "ok", branches: cached.branches };
       }
-      let pending = pendingBranchReads.get(key);
-      if (pending && pending.writeToken !== writeToken) {
-        if (pending.dispatched && pending.callers === 0) {
-          await racePromiseWithAbortSignal(Promise.allSettled([pending.snapshot]), params.signal);
-          continue;
-        }
-        pending = undefined;
+      let pending = branchReads.get(key)?.shared;
+      if (!pending || pending.writeToken !== writeToken) {
+        const request = { database, sessionKey: sourceKey, previous: cached };
+        pending = startBranchRead(key, writeToken, request);
       }
-      pending ??= startBranchRead(key, writeToken, {
-        database,
-        sessionKey: sourceKey,
-        previous: cached,
-      });
       try {
         const snapshot = await awaitBranchRead(key, pending, params.signal);
         return snapshot.status === "ok"
@@ -163,7 +150,6 @@ export async function listSessionBranches(
           undefined,
           params.signal,
         );
-        restored = true;
       }
     }
   } catch {
