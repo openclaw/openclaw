@@ -1,4 +1,4 @@
-import { InMemoryTransport, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
+import { Client, InMemoryTransport, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { openMcpTraceProbe as openProbe } from "../../test/helpers/mcp-trace-probe.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
@@ -198,6 +198,37 @@ it("records a timeout after the handshake write succeeds but no reply arrives", 
     ),
   ).rejects.toBe(timeout);
   expect(end.mock.calls).toEqual([[{ type: "timeout" }]]);
+});
+
+it("does not report success before the SDK accepts the initialize reply", async () => {
+  const end = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      startMcpRequest: () => end,
+      resolveTraceContext: () => undefined,
+    }),
+  );
+  const [transport, peer] = InMemoryTransport.createLinkedPair();
+  const client = new Client(
+    { name: "probe", version: "1" },
+    { versionNegotiation: { mode: "legacy" } },
+  );
+  onTestFinished(() => client.close());
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+  peer.onmessage = (message) => {
+    if ("method" in message && message.method === "initialize" && "id" in message) {
+      void peer.send({ jsonrpc: "2.0", id: message.id, result: {} });
+    }
+  };
+  await peer.start();
+  await expect(
+    runWithDiagnosticTraceContext(first, () =>
+      traceMcpHandshake({ transport, transportType: "stdio", serverName: "probe" }, () =>
+        client.connect(transport),
+      ),
+    ),
+  ).rejects.toThrow();
+  expect(end.mock.calls).toEqual([[{ type: "_OTHER" }]]);
 });
 
 it("keeps a configured parent instead of an exported one", async () => {

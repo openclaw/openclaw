@@ -70,6 +70,7 @@ export async function traceMcpHandshake(
   } = transport;
   const send = methods.send;
   let pending: ((failure?: { type: string; rpcCode?: string }) => void) | undefined;
+  let receivedResult = false;
   const tracedSend: Transport["send"] = async (message, options) => {
     if (
       !("method" in message && "id" in message) ||
@@ -77,7 +78,8 @@ export async function traceMcpHandshake(
     ) {
       return send.call(transport, message, options);
     }
-    pending?.({ type: "timeout" });
+    pending?.({ type: receivedResult ? "_OTHER" : "timeout" });
+    receivedResult = false;
     const span = startDiagnosticMcpRequest(
       { serverName, transport: transportType, method: message.method },
       parent,
@@ -99,8 +101,12 @@ export async function traceMcpHandshake(
     };
     const onReply: NonNullable<Transport["onmessage"]> = (reply, extra) => {
       if ("id" in reply && reply.id === message.id && !("method" in reply)) {
-        const code = "error" in reply ? String(reply.error.code) : undefined;
-        finish(code ? { type: code, rpcCode: code } : undefined);
+        if ("error" in reply) {
+          const code = String(reply.error.code);
+          finish({ type: code, rpcCode: code });
+        } else {
+          receivedResult = true;
+        }
       }
       receive?.(reply, extra);
     };
@@ -117,11 +123,11 @@ export async function traceMcpHandshake(
   methods.send = tracedSend;
   try {
     await connect();
+    pending?.(receivedResult ? undefined : { type: "_OTHER" });
   } catch (error) {
     pending?.(isMcpConnectTimeout(error) ? { type: "timeout" } : failureForError(error, undefined));
     throw error;
   } finally {
-    pending?.({ type: "_OTHER" });
     if (methods.send === tracedSend) {
       methods.send = send;
     }
