@@ -7,6 +7,7 @@ import type { GatewayClientRegistry } from "./client-registry.js";
 import type { GatewayWsClient } from "./ws-types.js";
 
 const log = createSubsystemLogger("gateway/presence");
+const PREPARATION_RETRY_DELAYS_MS = [200, 400, 800, 1_600, 3_200, 5_000];
 
 export function createPresencePublisher(params: {
   scheduler: GatewayScheduler;
@@ -17,59 +18,59 @@ export function createPresencePublisher(params: {
   prepare: () => Promise<void> | undefined;
 }) {
   const scheduler = params.scheduler.scope();
-  let pending = false;
+  let pending: "publication" | "retry" | undefined;
   let version = 0;
-  let preparationRetryDelay = 0;
-  const schedule = (delayMs = 200) => {
-    if (!scheduler.signal.aborted && !pending) {
-      pending = true;
-      scheduler.schedule({ id: "presence/publication", delayMs, run: () => flush() });
+  const schedule = (client?: GatewayWsClient, attempt = 0) => {
+    if (scheduler.signal.aborted || (client ? pending : pending === "publication")) {
+      return;
     }
-  };
-  const scheduleRefresh = (client: GatewayWsClient, requested: number, delayMs: number) => {
+    const delayMs = attempt ? PREPARATION_RETRY_DELAYS_MS[attempt - 1] : client ? 0 : 200;
+    if (delayMs === undefined) {
+      return;
+    }
+    const requestedVersion = version;
+    if (!client) {
+      pending = attempt ? "retry" : "publication";
+    }
     scheduler.schedule({
-      id: `presence/initial/${client.connId}`,
+      id: client ? `presence/initial/${client.connId}` : "presence/publication",
       delayMs,
-      run: () => flush(client, requested, delayMs),
+      mode: "earliest",
+      run: () => flush(client, requestedVersion, attempt),
     });
   };
-  const refresh = (client: GatewayWsClient) => {
-    if (!pending && !scheduler.signal.aborted) {
-      const requested = version;
-      scheduleRefresh(client, requested, 0);
+  const flush = async (
+    client: GatewayWsClient | undefined,
+    requestedVersion: number,
+    attempt: number,
+  ) => {
+    if (!client) {
+      pending = "publication";
     }
-  };
-  const flush = async (client?: GatewayWsClient, requestedVersion?: number, retryDelayMs = 0) => {
+    const recipients = params.recipients;
+    const isCurrent = () =>
+      !scheduler.signal.aborted &&
+      (!client ||
+        (!pending &&
+          version === requestedVersion &&
+          !client.invalidated &&
+          !client.connectionSignal?.aborted &&
+          recipients?.clients.getByConnectionId(client.connId) === client));
     let publishedVersion = version;
     let prepared = false;
-    let preparationFailed = false;
+    let retry = false;
     try {
-      if (
-        client &&
-        (pending ||
-          version !== requestedVersion ||
-          client.invalidated ||
-          client.connectionSignal?.aborted ||
-          params.recipients?.clients.getByConnectionId(client.connId) !== client)
-      ) {
+      if (!isCurrent()) {
         return;
       }
       for (let preparation = params.prepare(); preparation; preparation = params.prepare()) {
         await preparation;
-        if (scheduler.signal.aborted) {
+        if (!isCurrent()) {
           return;
         }
       }
       prepared = true;
-      const recipients = params.recipients;
-      if (
-        client &&
-        (pending ||
-          version !== requestedVersion ||
-          client.invalidated ||
-          client.connectionSignal?.aborted ||
-          recipients?.clients.getByConnectionId(client.connId) !== client)
-      ) {
+      if (!isCurrent()) {
         return;
       }
       publishedVersion = version;
@@ -81,37 +82,20 @@ export function createPresencePublisher(params: {
       if (client) {
         recipients?.broadcastToConnIds("presence", payload, new Set([client.connId]), opts);
       } else {
-        const excludeConnIds = recipients?.clients.initialPresence.exclude(refresh);
+        const excludeConnIds = recipients?.clients.initialPresence.exclude(schedule);
         params.broadcast("presence", payload, excludeConnIds ? { ...opts, excludeConnIds } : opts);
       }
     } catch (error) {
       log.warn(`Presence publication failed: ${formatErrorMessage(error)}`);
-      preparationFailed = !prepared;
-      if (
-        client &&
-        preparationFailed &&
-        requestedVersion !== undefined &&
-        !pending &&
-        version === requestedVersion &&
-        !scheduler.signal.aborted &&
-        !client.invalidated &&
-        !client.connectionSignal?.aborted &&
-        params.recipients?.clients.getByConnectionId(client.connId) === client
-      ) {
-        scheduleRefresh(client, requestedVersion, Math.min(Math.max(200, retryDelayMs * 2), 5_000));
-      }
+      retry = !prepared && isCurrent();
     } finally {
       if (!client) {
-        pending = false;
-        if (preparationFailed) {
-          preparationRetryDelay = Math.min(Math.max(200, preparationRetryDelay * 2), 5_000);
-          schedule(preparationRetryDelay);
-        } else {
-          preparationRetryDelay = 0;
-          if (version !== publishedVersion) {
-            schedule();
-          }
-        }
+        pending = undefined;
+      }
+      if (!client && version !== publishedVersion) {
+        schedule();
+      } else if (retry) {
+        schedule(client, attempt + 1);
       }
     }
   };
