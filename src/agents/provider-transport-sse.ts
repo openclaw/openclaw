@@ -88,6 +88,7 @@ export function prepareOpenAISdkSseResponse(
   const encoder = new TextEncoder();
   const reader = response.body.getReader();
   let buffer = "";
+  let eventPrefix = "";
   let scanOffset = 0;
   let totalBytes = 0;
   let commentLine: boolean | undefined;
@@ -97,9 +98,14 @@ export function prepareOpenAISdkSseResponse(
     let consumed = 0;
     let batch = "";
     while (!batch || consumed < SSE_SANITIZE_BATCH_MAX_CHARS) {
-      const end = findSseEventEnd(buffer, scanOffset);
+      let end = findSseEventEnd(buffer, scanOffset);
       if (end === -1) {
         break;
+      }
+      if (eventPrefix) {
+        end += eventPrefix.length;
+        buffer = eventPrefix + buffer;
+        eventPrefix = "";
       }
       if (batch && end > SSE_SANITIZE_BATCH_MAX_CHARS) {
         break;
@@ -116,11 +122,16 @@ export function prepareOpenAISdkSseResponse(
       controller.enqueue(encoder.encode(batch));
       return true;
     }
-    scanOffset = Math.max(0, buffer.length - 3);
-    if (buffer.length > SSE_SANITIZE_BUFFER_MAX_CHARS) {
+    if (eventPrefix.length + buffer.length > SSE_SANITIZE_BUFFER_MAX_CHARS) {
       throw new Error(
         `SSE response exceeded max buffer size (${SSE_SANITIZE_BUFFER_MAX_CHARS} chars) without event boundary`,
       );
+    }
+    scanOffset = Math.max(0, buffer.length - 3);
+    if (buffer.length >= SSE_SANITIZE_BATCH_MAX_CHARS) {
+      eventPrefix += buffer.slice(0, scanOffset);
+      buffer = buffer.slice(scanOffset);
+      scanOffset = 0;
     }
     return false;
   };
@@ -134,7 +145,8 @@ export function prepareOpenAISdkSseResponse(
           }
           const chunk = await reader.read();
           if (chunk.done) {
-            buffer += decoder?.decode() ?? "";
+            buffer = eventPrefix + buffer + (decoder?.decode() ?? "");
+            eventPrefix = "";
             if (synthesizeJson) {
               const json = buffer.trim();
               if (json) {

@@ -520,13 +520,30 @@ describe("buildGuardedModelFetch", () => {
     expect(refreshTimeout).toHaveBeenCalledTimes(3);
   });
 
+  it("bounds regex input while a fragmented SSE event waits for its delimiter", async () => {
+    const part = "x".repeat(4096);
+    const tail = `data: 🦞${part.repeat(9)}`;
+    const chunks = ["data: ", ...Array<string>(32).fill(part), "\r\n\r", `\n: ping\n\n${tail}`];
+    mockStream(chunks, "text/event-stream");
+    const response = await request();
+    using checks = vi.spyOn(RegExp.prototype, "test");
+    const body = await response.text();
+    const characters = checks.mock.calls.reduce(
+      (sum, [text]) => sum + (typeof text === "string" ? text.length : 0),
+      0,
+    );
+    expect(body).toBe(`data: ${part.repeat(32)}\r\n\r\n${tail}`);
+    expect(characters).toBeLessThan(body.length * 8);
+  });
+
   it.for([
     { contentType: "text/event-stream", error: /exceeded max buffer size/i },
     { contentType: "application/json", error: /exceeded.*bytes while synthesizing SSE/i },
   ])(
     "reports oversized $contentType and releases resources while a clone stays unread",
     async ({ contentType, error }, { signal }) => {
-      const upstream = new Response(makeStallingStream([new Uint8Array(17 * 1024 * 1024)]), {
+      const half = new Uint8Array(8 * 1024 * 1024 + 1);
+      const upstream = new Response(makeStallingStream([half, half]), {
         headers: { "content-type": contentType },
       });
       const unreadClone = upstream.clone();

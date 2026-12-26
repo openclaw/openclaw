@@ -15,6 +15,7 @@ const { values } = parseArgs({
     mode: { type: "string", default: "timing" },
     turns: { type: "string", default: "20" },
     owner: { type: "string" },
+    sanitizer: { type: "string" },
     events: { type: "string", default: "3000" },
     "snapshot-every": { type: "string", default: "0" },
     "chunk-size": { type: "string", default: "1024" },
@@ -29,6 +30,7 @@ const { values } = parseArgs({
 });
 assert(values.output, "--output is required");
 assert(values.mode === "timing" || values.mode === "allocation");
+assert(!values.sanitizer || !values["frames-only"], "--sanitizer requires the Responses client");
 const turns = Number(values.turns);
 assert(Number.isSafeInteger(turns) && turns > 0);
 const eventCount = Number(values.events);
@@ -168,12 +170,14 @@ await writeFile(`${values.output}.sse`, fixture);
 const chunks = Array.from({ length: Math.ceil(fixture.length / chunkSize) }, (_, index) =>
   fixture.subarray(index * chunkSize, (index + 1) * chunkSize),
 );
+const sanitizer: typeof import("../../src/agents/provider-transport-sse.js") | undefined =
+  values.sanitizer ? await import(pathToFileURL(path.resolve(values.sanitizer)).href) : undefined;
 const client = new OpenAI({
   apiKey: "synthetic-fixture-key",
   maxRetries: 0,
   fetch: async () => {
     let index = 0;
-    return new Response(
+    const response = new Response(
       new ReadableStream<Uint8Array>(
         {
           pull(controller) {
@@ -189,6 +193,12 @@ const client = new OpenAI({
       ),
       { headers: { "content-type": "text/event-stream" } },
     );
+    return sanitizer
+      ? sanitizer.prepareOpenAISdkSseResponse(response, {
+          sanitize: true,
+          synthesizeJsonAsSse: false,
+        })
+      : response;
   },
 });
 const model: Model<"openai-responses"> = {
@@ -283,6 +293,7 @@ try {
   const result = {
     mode: values.mode,
     framesOnly: values["frames-only"],
+    ...(sanitizer && { sanitized: true }),
     turns,
     events,
     bytes: fixture.byteLength * turns,
