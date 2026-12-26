@@ -23,6 +23,7 @@ import {
   verifyQualificationAdmission,
   resolveQualificationAdmissionDescriptor,
 } from "../release-qualification-admission.mjs";
+import { isReleaseUiMatrixJob } from "../release-qualification-coverage.mjs";
 import { readBoundedRegularFile } from "./actions-artifact-archive.mjs";
 import { isRecord as isJsonRecord } from "./record-shared.mjs";
 import { sleep } from "./sleep.mjs";
@@ -412,6 +413,24 @@ export function observeQualificationAdmission(
   record: DispatchRecord,
   client: QualificationDispatchClient,
 ) {
+  const observed = readQualificationAdmission(record, client);
+  if (
+    record.request.inputs.rerun_group === "all" &&
+    observed?.authenticated.coverage.profile === "beta" &&
+    !record.request.effectiveSoak
+  ) {
+    const independent = observed.authenticated.coverage.children.find(
+      (child) => child.key === "releaseChecksIndependent",
+    );
+    requireDispatch(
+      !independent?.requiredJobs.some(isReleaseUiMatrixJob),
+      `Admission SHA ${observed.authenticated.producer.workflowSha} requires unscheduled UI jobs for beta without soak; select a soak-aware admission revision and start a new request`,
+    );
+  }
+  return observed;
+}
+
+function readQualificationAdmission(record: DispatchRecord, client: QualificationDispatchClient) {
   const admission = record.admission;
   requireDispatch(
     admission && admission.phase !== "prepared" && admission.phase !== "rejected",
