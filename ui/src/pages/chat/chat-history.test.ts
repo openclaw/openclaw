@@ -955,35 +955,11 @@ describe("full tail after a long live turn", () => {
 });
 
 it.each([
-  {
-    name: "past them",
-    first: 1901,
-    held: 1950,
-    total: 2090,
-    older: 1935,
-    limit: 76,
-    retainedPrefix: true,
-  },
-  {
-    name: "exactly where they end",
-    first: 1901,
-    held: 1950,
-    total: 2030,
-    older: 1935,
-    limit: 16,
-    retainedPrefix: true,
-  },
-  {
-    name: "with fewer than 16",
-    first: 1944,
-    held: 1951,
-    total: 2090,
-    older: 1944,
-    limit: 67,
-    retainedPrefix: false,
-  },
+  { name: "past them", first: 1901, held: 1950, total: 2090, limit: 110 },
+  { name: "exactly where they end", first: 1901, held: 1950, total: 2030, limit: 50 },
+  { name: "with fewer than 16", first: 1944, held: 1951, total: 2090, limit: 67 },
 ])("joins positioned answers and imported tool rows reopened $name", async (testCase) => {
-  const { first: firstHeld, held, total, older, limit, retainedPrefix } = testCase;
+  const { first: firstHeld, held, total, limit } = testCase;
   const rows = (first: number, last: number) =>
     Array.from({ length: last - first + 1 }, (_, index) => {
       const seq = first + index;
@@ -1007,12 +983,16 @@ it.each([
   state.chatMessages = rows(firstHeld, held);
   state.chatHistoryPagination = { hasMore: true, olderCursor: "older:held", totalMessages: held };
   const sessionInfo = { ...historySession, activeLeafEntryId: `leaf-${total}` };
-  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) =>
-    (params as { cursor?: string }).cursor === "older:tail"
+  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) => {
+    const pageStart = total - 80;
+    const olderStart = pageStart - limit + 1;
+    return (params as { cursor?: string }).cursor === "older:tail"
       ? {
-          messages: rows(older, total - 80),
+          messages: rows(olderStart, pageStart),
           hasMore: true,
           olderCursor: "older:gap",
+          nextOffset: limit + 80,
+          totalMessages: total,
           sessionInfo,
         }
       : {
@@ -1022,20 +1002,65 @@ it.each([
           nextOffset: 80,
           totalMessages: total,
           sessionInfo,
-        },
-  );
+        };
+  });
   await loadChatHistory(state);
   expect(request).toHaveBeenLastCalledWith(
     "chat.history",
     expect.objectContaining({ cursor: "older:tail", limit }),
     expect.anything(),
   );
-  expect(state.chatMessages).toEqual(rows(Math.min(firstHeld, older), total));
-  expect(state.chatHistoryPagination).toEqual(
-    retainedPrefix
-      ? { hasMore: true, needsBoundary: true, totalMessages: total }
-      : { hasMore: true, olderCursor: "older:gap", totalMessages: total },
+  expect(state.chatMessages).toEqual(rows(firstHeld, total));
+  expect(state.chatHistoryPagination).toEqual({
+    hasMore: true,
+    olderCursor: "older:gap",
+    nextOffset: limit + 80,
+    totalMessages: total,
+  });
+});
+
+it("bridges a fully cached chat within the older-page budget", async () => {
+  const row = (seq: number) =>
+    message("assistant", `row ${seq}`, {
+      id: `row-${seq}`,
+      seq,
+      transcriptPosition: { source: "transcript", rawSeq: seq },
+    });
+  const rows = (first: number, last: number) =>
+    Array.from({ length: last - first + 1 }, (_, index) => row(first + index));
+  const state = createState({ messages: [] });
+  state.currentSessionId = "session";
+  state.chatDisplayedLeafEntryId = "leaf-old";
+  state.chatMessages = rows(1, 1050);
+  state.chatHistoryPagination = { hasMore: false, totalMessages: 1050 };
+  const sessionInfo = { ...historySession, activeLeafEntryId: "leaf-new" };
+  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) => {
+    if ((params as { cursor?: string }).cursor === "older:tail") {
+      return {
+        messages: rows(1035, 1090),
+        hasMore: true,
+        olderCursor: "older:gap",
+        nextOffset: 136,
+        totalMessages: 1170,
+        sessionInfo,
+      };
+    }
+    return {
+      messages: rows(1091, 1170),
+      hasMore: true,
+      olderCursor: "older:tail",
+      nextOffset: 80,
+      totalMessages: 1170,
+      sessionInfo,
+    };
+  });
+  await loadChatHistory(state);
+  expect(request).toHaveBeenCalledWith(
+    "chat.history",
+    expect.objectContaining({ cursor: "older:tail", limit: 56 }),
+    expect.anything(),
   );
+  expect(state.chatMessages).toEqual(rows(1, 1170));
 });
 
 it("refreshes the whole cached range and keeps a late import in order", async () => {

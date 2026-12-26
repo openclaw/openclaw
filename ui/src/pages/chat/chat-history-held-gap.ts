@@ -577,20 +577,6 @@ function heldHistoryStart(pagination: ChatHistoryPagination, messages: unknown[]
   if (totalMessages === undefined) {
     return null;
   }
-  let oldest: number | undefined;
-  for (const message of messages) {
-    const raw =
-      nativeHistoryMessagePosition(message)?.rawSeq ??
-      asSafeIntegerInRange(asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.seq, {
-        min: 1,
-      });
-    if (raw !== undefined && (oldest === undefined || raw < oldest)) {
-      oldest = raw;
-    }
-  }
-  if (oldest !== undefined) {
-    return oldest;
-  }
   return messages.length > 0
     ? (asSafeIntegerInRange(totalMessages - messages.length + 1, { min: 1 }) ?? null)
     : null;
@@ -627,15 +613,20 @@ function heldHistoryGap(options: {
     ) {
       return null;
     }
-    const heldStart = previous.hasMore
-      ? heldHistoryStart(previous, options.previousMessages)
-      : null;
-    const overlapBase = previous.hasMore
-      ? Math.max(
-          heldStart !== null ? heldStart - 1 : 0,
-          Math.max(0, previous.totalMessages - HELD_HISTORY_OVERLAP),
-        )
-      : 0;
+    const heldStart = previous.hasMore ? heldHistoryStart(previous, options.previousMessages) : 1;
+    if (heldStart !== null) {
+      const fullLimit = pageStart - (heldStart - 1);
+      if (fullLimit > 0 && fullLimit <= CHAT_HISTORY_OLDER_PAGE_LIMIT) {
+        return { cursor: next.olderCursor, limit: fullLimit };
+      }
+    }
+    const heldDepth = previous.hasMore
+      ? (previous.nextOffset ?? options.previousMessages.length)
+      : options.previousMessages.length;
+    const overlapBase = Math.max(
+      0,
+      previous.totalMessages - Math.min(HELD_HISTORY_OVERLAP, heldDepth),
+    );
     const limit = pageStart - overlapBase;
     return limit > 0 && limit <= CHAT_HISTORY_OLDER_PAGE_LIMIT
       ? { cursor: next.olderCursor, limit }

@@ -1281,7 +1281,7 @@ it("anchors the first scroll up at the oldest displayed row after a partial refi
 
   await loadChatHistory(state);
 
-  expect(request.mock.calls[1]?.[1]).toMatchObject({ cursor: "older:tail", limit: 37 });
+  expect(request.mock.calls[1]?.[1]).toMatchObject({ cursor: "older:tail", limit: 45 });
   expect(state.chatHistoryPagination).toEqual({
     hasMore: true,
     needsBoundary: true,
