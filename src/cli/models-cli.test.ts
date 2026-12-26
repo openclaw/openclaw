@@ -155,6 +155,18 @@ describe("models cli", () => {
     expectCommandOptions(mocks[command], { agent: "poe", ...expected });
   });
 
+  it.each([
+    ["auth order set --provider anthropic a:1 a:2 --json", true],
+    ["--json auth order set --provider anthropic a:1 a:2", true],
+    ["auth order clear --provider anthropic --json", true],
+    ["--json auth order clear --provider anthropic", true],
+    ["auth order set --provider anthropic a:1 a:2", false],
+    ["auth order clear --provider anthropic", false],
+  ])("forwards JSON mode for models %s", async (args, json) => {
+    await runModelsCommand(`models ${args}`);
+    expectCommandOptions(mocks.modelsAuthOrderUpdateCommand, { json });
+  });
+
   it("maps --device-code and rejects a conflicting --method as an expected error", async () => {
     await runModelsCommand("models auth login --provider openai --device-code");
     expectCommandOptions(mocks.modelsAuthLoginCommand, {

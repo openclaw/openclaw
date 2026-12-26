@@ -460,4 +460,28 @@ describe("models auth order", () => {
     ).rejects.toThrow("Failed to update auth state");
     expect(mocks.refreshRunningGatewayAuthState).not.toHaveBeenCalled();
   });
+
+  it("writes the committed order as JSON for set and clear", async () => {
+    await modelsAuthOrderUpdateCommand(
+      { provider: "anthropic", agent: "ops", order: ["anthropic:b", "anthropic:a"], json: true },
+      runtime,
+    );
+    expect(runtime.log).not.toHaveBeenCalled();
+    expect(vi.mocked(runtime.writeJson).mock.calls.map(([v]) => v)).toEqual([
+      { agentId: "ops", provider: "anthropic", order: ["anthropic:b", "anthropic:a"] },
+    ]);
+    expect(mocks.refreshRunningGatewayAuthState).toHaveBeenCalledExactlyOnceWith(
+      "ops",
+      "update",
+      runtime,
+    );
+
+    vi.mocked(runtime.writeJson).mockClear();
+    mocks.ensureAuthProfileStore.mockReturnValue(store(order));
+    await modelsAuthOrderUpdateCommand({ provider: "anthropic", order: null, json: true }, runtime);
+    expect(runtime.log).not.toHaveBeenCalled();
+    expect(vi.mocked(runtime.writeJson).mock.calls.map(([v]) => v)).toEqual([
+      { agentId: "main", provider: "anthropic", order: null },
+    ]);
+  });
 });

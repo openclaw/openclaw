@@ -717,11 +717,12 @@ export function registerModelsCli(program: Command) {
     .description("Set per-agent auth profile order override")
     .requiredOption("--provider <name>", "Provider id (e.g. anthropic)")
     .option("--agent <id>", mutationAgentHelp)
+    .option("--json", "Output JSON", false)
     .argument("<profileIds...>", "Auth profile ids (e.g. anthropic:default)")
     .action((profileIds: string[], opts: ModelsAuthOrderOptions, command) =>
       runAuthModelCommand(
         command,
-        (agent) => ({ ...opts, agent, order: profileIds }),
+        (agent) => ({ ...opts, agent, order: profileIds, json: hasJsonOutput(opts) }),
         async () => (await import("../commands/models/auth-order.js")).modelsAuthOrderUpdateCommand,
       ),
     );
@@ -731,10 +732,11 @@ export function registerModelsCli(program: Command) {
     .description("Clear per-agent auth profile order override")
     .requiredOption("--provider <name>", "Provider id (e.g. anthropic)")
     .option("--agent <id>", mutationAgentHelp)
+    .option("--json", "Output JSON", false)
     .action((opts: ModelsAuthOrderOptions, command) =>
       runAuthModelCommand(
         command,
-        (agent) => ({ ...opts, agent, order: null }),
+        (agent) => ({ ...opts, agent, order: null, json: hasJsonOutput(opts) }),
         async () => (await import("../commands/models/auth-order.js")).modelsAuthOrderUpdateCommand,
       ),
     );

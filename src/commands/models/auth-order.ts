@@ -162,7 +162,7 @@ export async function saveModelAuthProfileOrder(params: {
 }
 
 export async function modelsAuthOrderUpdateCommand(
-  opts: { provider: string; agent?: string; order: string[] | null },
+  opts: { provider: string; agent?: string; order: string[] | null; json?: boolean },
   runtime: RuntimeEnv,
 ) {
   const context = await resolveAuthOrderContext(opts, runtime, "mutation");
@@ -211,6 +211,17 @@ export async function modelsAuthOrderUpdateCommand(
     throw new Error(
       `Failed to update auth state; the auth state lock may be busy. Wait a moment and rerun ${formatCliCommand(command)}.`,
     );
+  }
+
+  if (opts.json) {
+    await refreshRunningGatewayAuthState(agentId, "update", runtime);
+    const order = requested ? describeOrder(updated.store, provider, cfg) : [];
+    writeRuntimeJson(runtime, {
+      agentId,
+      provider,
+      order: order.length > 0 ? order : null,
+    });
+    return;
   }
 
   runtime.log(`Agent: ${agentId}`);

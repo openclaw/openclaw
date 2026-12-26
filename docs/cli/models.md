@@ -274,8 +274,8 @@ openclaw models auth paste-api-key --provider <id>
 openclaw models auth setup-token --provider <id>
 openclaw models auth paste-token --provider <id>
 openclaw models auth order get --provider <id>
-openclaw models auth order set --provider <id> <profileIds...>
-openclaw models auth order clear --provider <id>
+openclaw models auth order set --provider <id> <profileIds...> [--json]
+openclaw models auth order clear --provider <id> [--json]
 ```
 
 | Command                | Effect                                                                                                                                               |
