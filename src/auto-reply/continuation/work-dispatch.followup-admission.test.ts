@@ -64,6 +64,7 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
     onAgentEvent?: (event: { stream: string; data: Record<string, unknown> }) => unknown;
     onExecutionPhase?: (info: { phase: "turn_accepted" }) => void;
   }) => {
+    await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
     const refusal = world.label(params.prompt) === "wake" ? world.wakeRefusals.shift() : undefined;
     if (refusal) {
       if (refusal.nativeWorkStarted) {
@@ -71,7 +72,6 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
       }
       throw new HeldThreadRefusal("a background command still holds the native thread");
     }
-    await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
     world.effects.push(world.label(params.prompt));
     if (world.label(params.prompt) === "wake") {
       world.wakeRunIds.push(params.runId);
