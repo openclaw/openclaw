@@ -400,6 +400,11 @@ export async function captureSessionEventTargetForHost(
           liveAuthority: requesterAuthority,
         }
       : undefined;
+    if (options.pinnedSessionId && !queuedRequester) {
+      throw new Error(
+        "Pinned results require an authenticated requester whose access can be checked again.",
+      );
+    }
     const target: SessionEventTarget = {
       agentId,
       sessionKey,

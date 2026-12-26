@@ -792,6 +792,20 @@ describe("session event target custody", () => {
     }
   });
 
+  it("refuses pinned capture for a channel sender with provenance but no operator grant", async ({
+    state: { env },
+  }) => {
+    await expect(
+      withGatewayToolCallerIdentity(
+        {
+          ...eventScope,
+          requesterOrigin: { sessionKey, messageProvider: "telegram", senderId: "789" },
+        },
+        () => captureTarget("main", sessionKey, { env, pinnedSessionId: "original-session" }),
+      ),
+    ).rejects.toThrow("authenticated requester");
+  });
+
   it("does not fall back to the session owner when a direct operator cannot be readmitted", async ({
     state: { env },
   }) => {

@@ -247,7 +247,18 @@ export async function initiateCall(
       }
       const next = copyCallRecord(callRecord);
       next.providerCallId = result.providerCallId;
-      await persistCallRecord(ctx.storePath, next, ctx.stateRuntime);
+      try {
+        await persistCallRecord(ctx.storePath, next, ctx.stateRuntime);
+      } catch (error) {
+        if (!opts.resultTarget) {
+          throw error;
+        }
+        ctx.providerCallIdMap.set(result.providerCallId, callId);
+        console.warn(
+          `[voice-call] Carrier accepted ${callId}; awaiting callback to persist its provider binding.`,
+        );
+        return;
+      }
       Object.assign(callRecord, next);
       ctx.providerCallIdMap.set(result.providerCallId, callId);
     });

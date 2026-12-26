@@ -98,7 +98,9 @@ and does not authorize new actions. The result and agent reply stay in the
 requesting session's transcript, not in a direct channel post.
 This option is off by default and does not change call reports. It does not follow
 session resets or survive a Voice Call service restart. Direct HTTP tool requests
-cannot opt in. Use an agent turn or authenticated Gateway WebSocket instead.
+cannot opt in. The host also refuses the option before dialing if it cannot
+recheck the requester's access. Use a signed-in agent turn or authenticated
+Gateway WebSocket instead.
 
 In the requesting session, `get_status` shows `call.continuation.status` as
 `pending`, `completed`, or `failed`. A failed follow-up does not mean the call
