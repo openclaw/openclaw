@@ -1,3 +1,4 @@
+import path from "node:path";
 import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { describe, expect, it, vi } from "vitest";
 import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "../agents/context-window-guard.js";
@@ -5,10 +6,15 @@ import { configForProviders } from "../agents/model-auth.fixtures.test-support.j
 import * as providerModelNormalizationRuntime from "../agents/provider-model-normalization.runtime.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { applyModelDefaults } from "../config/defaults.js";
+import { createConfigIO } from "../config/io.factory.js";
+import { hasDefaultedMaxTokens } from "../config/model-provider-rows.js";
+import { captureRuntimeConfigWithSource } from "../config/runtime-config-capture-state.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import * as currentPluginMetadataSnapshot from "../plugins/current-plugin-metadata-snapshot.js";
 import * as manifestContractEligibility from "../plugins/manifest-contract-eligibility.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import {
   applyCustomApiConfig,
   buildAnthropicVerificationProbeRequest,
@@ -20,6 +26,7 @@ import {
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
 const EXPECTED_CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
+const tempDirs = useStateDatabaseTempDirs();
 
 function localProviderConfig(saved: ModelProviderConfig) {
   return configForProviders({
@@ -405,13 +412,53 @@ describe("applyCustomApiConfig", () => {
     expect(() => applyCustomApiConfig(params)).toThrow(expectedMessage);
   });
 
-  it("seeds new non-Azure models with the shared output default", () => {
-    const result = applyCustomApiConfig({ config: {}, ...customModel });
-    expect(result.config.models?.providers?.custom?.models?.[0]).toMatchObject({
-      contextWindow: EXPECTED_CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS,
-      maxTokens: 32_768,
-    });
-  });
+  it.each([
+    [undefined, undefined, 32_768, true, true],
+    [undefined, undefined, 32_768, true, false],
+    [32_768, undefined, 32_768, false, true],
+    [undefined, 8192, 8192, false, true],
+  ] as const)(
+    "preserves authored output limits across setup and reload (model=%s, provider=%s, runtime=%s, defaulted=%s, captured=%s)",
+    async (modelLimit, providerLimit, runtimeLimit, defaulted, captured) => {
+      const home = tempDirs.make("openclaw-custom-output-");
+      const io = createConfigIO({
+        env: { HOME: home, OPENCLAW_STATE_DIR: home },
+        configPath: path.join(home, "openclaw.json"),
+        homedir: () => home,
+        pluginValidation: "core-only",
+      });
+      let config: OpenClawConfig = {};
+      if (modelLimit !== undefined || providerLimit !== undefined) {
+        const model = createTestModelDefinition(customModel.modelId, { contextWindow: 128_000 });
+        Reflect.deleteProperty(model, "maxTokens");
+        if (modelLimit !== undefined) {
+          model.maxTokens = modelLimit;
+        }
+        config = configForProviders({
+          custom: { baseUrl: customModel.baseUrl, maxTokens: providerLimit, models: [model] },
+        });
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        const result = applyCustomApiConfig({ config, ...customModel, compatibility: "anthropic" });
+        await io.writeConfigFile(result.config);
+        const snapshot = await io.readConfigFileSnapshot();
+        expect(snapshot.valid).toBe(true);
+        const saved = snapshot.sourceConfig.models?.providers?.custom;
+        expect(saved?.maxTokens).toBe(providerLimit);
+        expect(saved?.models[0]?.maxTokens).toBe(modelLimit);
+        const runtime = applyModelDefaults(snapshot.sourceConfig, {
+          manifestRegistry: { plugins: [] },
+        });
+        const model = runtime.models?.providers?.custom?.models[0];
+        expect(model?.maxTokens).toBe(runtimeLimit);
+        expect(hasDefaultedMaxTokens(model)).toBe(defaulted);
+        config = captured
+          ? captureRuntimeConfigWithSource(runtime, snapshot.sourceConfig)
+          : runtime;
+        expect(model?.contextWindow).toBe(128_000);
+      }
+    },
+  );
 
   it("produces azure-specific config for Azure OpenAI URLs with reasoning model", () => {
     const result = applyCustomApiConfig({
@@ -663,6 +710,7 @@ describe("applyCustomApiConfig", () => {
     expect(provider?.api).toBe("azure-openai-responses");
     expect(provider?.authHeader).toBe(false);
     expect(provider?.headers).toEqual({ "api-key": "key789" });
+    expect(provider?.models[0]?.maxTokens).toBe(1);
   });
 
   it.each([
