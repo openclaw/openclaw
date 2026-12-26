@@ -14,7 +14,6 @@ import {
   retryStaleChunkReloadWhenReachable,
 } from "../../../app/stale-chunk-reload.ts";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
 
 export function ChatImportBoundary(props: {
   children: Element;
@@ -22,7 +21,6 @@ export function ChatImportBoundary(props: {
   fallback: () => Element;
   connected?: () => boolean;
   inline?: boolean;
-  recoveryTarget?: string;
   subtitle?: string;
 }) {
   const [attempt, setAttempt] = createSignal(0);
@@ -86,11 +84,6 @@ export function ChatImportBoundary(props: {
                     {recovered()}
                     <LazyViewError
                       error={failure}
-                      actionLabel={
-                        props.recoveryTarget
-                          ? `${stale ? t("common.reload") : t("lazyView.retry")} · ${props.recoveryTarget}`
-                          : undefined
-                      }
                       inline={props.inline}
                       stale={stale}
                       subtitle={props.subtitle}

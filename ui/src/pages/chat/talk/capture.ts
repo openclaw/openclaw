@@ -2,8 +2,12 @@ import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { t } from "../../../i18n/index.ts";
 import { UserFacingError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { deviceIssueFromError, mediaDeviceErrorName } from "./device-errors.ts";
-import { realtimeTalkDeviceIssueMessage, type RealtimeTalkDeviceKind } from "./input.ts";
+import {
+  deviceIssueFromError,
+  mediaDeviceErrorName,
+  realtimeTalkDeviceIssueMessage,
+  type RealtimeTalkDeviceKind,
+} from "./input.ts";
 
 function realtimeTalkAbortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error

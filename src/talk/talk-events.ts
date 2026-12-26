@@ -10,18 +10,6 @@ export { TALK_EVENT_TYPES };
 
 export type TalkEventType = (typeof TALK_EVENT_TYPES)[number];
 
-export type TalkDelegationConsultDelivery = {
-  delegationItemId: string;
-  runId: string;
-  messageId: string;
-};
-
-// Both transcript writers receive the same order for a provider delivery.
-// Missing order denotes the original readback.
-export type TalkConsultReadback = Pick<TalkDelegationConsultDelivery, "runId" | "messageId"> & {
-  spokenResponseOrder?: number;
-};
-
 export type TalkMode = ProtocolTalkEvent["mode"];
 
 export type TalkTransport = ProtocolTalkEvent["transport"];

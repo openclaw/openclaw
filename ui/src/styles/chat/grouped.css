@@ -2030,7 +2030,7 @@ button.chat-reply-attribution__target:disabled {
   .chat-group.assistant:not(.chat-group--forwarded)
   .chat-bubble:not(.chat-bubble--tool-shell) {
   padding: 14px 18px;
-  border: 1px solid transparent;
+  border: var(--chat-assistant-border, 1px solid transparent);
   border-radius: var(--chat-bubble-top-left, 18px) var(--chat-bubble-top-right, 18px) 18px 18px;
   background: var(--chat-assistant-bubble-bg);
   box-shadow: none;
@@ -2224,41 +2224,16 @@ button.chat-reply-attribution__target:disabled {
   }
 }
 
-.chat-spoken-response {
-  position: relative;
-  box-sizing: border-box;
+.chat-group.assistant .chat-bubble.chat-spoken-response {
+  --chat-assistant-border: 1px dashed var(--danger);
   width: 100%;
-  max-width: 100%;
+  border: var(--chat-assistant-border);
   padding: 9px 13px;
-  border: 1px dashed var(--danger);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-  font-size: var(--chat-text-size);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-
-  > span.chat-text {
-    display: block;
-    white-space: pre-line;
-  }
 }
 
 .chat-spoken-response__label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   margin-bottom: 4px;
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
-
-  svg {
-    width: 15px;
-    height: 15px;
-  }
-}
-
-.chat-spoken-response .agent-chat__voice-turn-text .agent-chat__voice-turn-stream {
-  inset-block-start: 15px;
-  inset-inline: auto 13px;
 }

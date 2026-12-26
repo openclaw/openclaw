@@ -75,22 +75,22 @@ export class TranscriptLayoutOwner {
     avatarPlacement: string,
     transient: boolean,
     messages = props.messages,
+    consultId = props.realtimeTalkConsultRunId,
   ): void {
     this.ready = !props.loading;
     // Saved history can replace the live row key after the consult ends. Measure
     // the new row before paint while Talk is still following that answer.
-    const tail =
-      props.realtimeTalkActive || props.realtimeTalkConsultRunId ? messages.at(-1) : undefined;
+    const tail = props.realtimeTalkActive || consultId ? messages.at(-1) : undefined;
     const tailRunId = transcriptRunId(tail);
     this.talkConsultActive = Boolean(
-      props.realtimeTalkConsultRunId || (props.realtimeTalkActive && isTalkConsultRun(tailRunId)),
+      consultId || (props.realtimeTalkActive && isTalkConsultRun(tailRunId)),
     );
     // A progress segment and its tool result can arrive together or separately.
     // Release the gap on the final answer, before the readback takes over.
     this.showingTalkProgress =
       tailRunId !== undefined &&
       !transient &&
-      tailRunId === props.realtimeTalkConsultRunId &&
+      tailRunId === consultId &&
       !hasTerminalRunOutcome(tail, tailRunId);
     this.initialSubmission = props.initialSubmission === true;
     this.restoring = props.restoring === true;

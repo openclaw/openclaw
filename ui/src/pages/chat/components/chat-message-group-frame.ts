@@ -10,7 +10,6 @@ import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
 import { DEFAULT_AGENT_ID } from "../../../lib/sessions/session-key.ts";
 import {
   assistantMessageCanOwnTurnActions,
-  isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "../chat-assistant-reply.ts";
 import { readPendingSendStatus } from "../chat-thread-items.ts";
@@ -172,8 +171,6 @@ export function prepareMessageGroupFrame(
       group.visibleContent === "none" &&
       group.messages.length > 0 &&
       group.messages.every(({ message }) => Boolean(extractThinkingCached(message)))) ||
-    (group.messages.length > 0 &&
-      group.messages.every(({ message }) => isProviderVoiceTranscript(message))) ||
     (normalizedRole === "assistant" &&
       !opts.searchResult &&
       !ownsRunFrame &&

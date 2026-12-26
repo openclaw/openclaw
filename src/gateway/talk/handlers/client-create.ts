@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_CLIENT_IDS } from "../../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -38,7 +37,6 @@ import {
   type InternalRealtimeVoiceBrowserSessionCreateRequest,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
-import { CONTROL_UI_LINKED_READBACKS_CAP } from "../../control-ui-bootstrap-contract.js";
 import { admitOperatorTurnModel } from "../../operator-admission.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
 import { readGatewayRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
@@ -53,7 +51,7 @@ import {
   type TalkClientRunAuthority,
 } from "../client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
-import { appendTalkClientTranscript, findTalkConsultReply } from "../client-transcript.js";
+import { appendTalkClientTranscript } from "../client-transcript.js";
 import { talkRequestError } from "../request-error.js";
 import {
   assertTalkClientSessionEntryDeadline,
@@ -120,7 +118,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
     const brain = params.brain ?? realtimeConfig.brain ?? "agent-consult";
     const transport = params.transport ?? realtimeConfig.transport;
     const wantsCameraFrames = params.capabilities?.includes("camera-frame") === true;
-    const wantsVoiceTranscript = params.capabilities?.includes("voice-transcript") === true;
     const wantsGatewayControl = params.capabilities?.includes("gateway-control-v1") === true;
     const clientControl = wantsGatewayControl ? { owner: "gateway" as const } : undefined;
     const transportError = resolveTalkClientLaunchError({
@@ -221,13 +218,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       const requestedVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
       const ownsProvider =
         wantsGatewayControl || providerCapabilities?.handlesAgentConsult === true;
-      // Native and older browser clients can save transcripts without consuming linked readbacks.
-      const tracksBrowserDelegation =
-        client?.connect.client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
-        client.connect.caps?.includes(CONTROL_UI_LINKED_READBACKS_CAP) === true &&
-        wantsVoiceTranscript &&
-        !clientControl &&
-        controlSource === "delegation";
       const activeVoiceSessionId = requestedVoiceSessionId ?? randomUUID();
       let logicalSessionCreated = false;
       let unregisterVoiceSession: (() => void) | undefined;
@@ -349,10 +339,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         getVoiceSessionId: () => activeVoiceSessionId,
         getVoiceSessionSource: () => (logicalSessionCreated ? voiceSessionSource : undefined),
         initialItems,
-        includeDeliveryRunId: tracksBrowserDelegation,
-        onDelegationConsultAdmitted: tracksBrowserDelegation
-          ? (runId) => gatewayControlOwner.publishDelegationConsultAdmission(runId)
-          : undefined,
       });
       const gatewayControlOwner = createTalkClientGatewayControlOwner({
         voiceSessionId: activeVoiceSessionId,
@@ -374,7 +360,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         runAgentConsult: consultRunner.runOwnedArgs,
         getToolAuthorityOverlay: (source) =>
           consultRunner.getToolAuthorityOverlay(undefined, source),
-        appendTranscript: ({ entryId, role, text, consultDelivery }) =>
+        appendTranscript: ({ entryId, role, text }) =>
           closingFailure
             ? Promise.reject(toErrorObject(closingFailure.error, "Voice session close failed"))
             : withVoiceWriter((writer) =>
@@ -387,12 +373,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
                     entryId,
                     role,
                     text,
-                    // Browser Talk keeps unmatched speech visible. Only native readbacks
-                    // use the collapsed provider transcript presentation.
-                    providerOwned: controlSource === "delegation" && !tracksBrowserDelegation,
-                    ...(consultDelivery
-                      ? { consultDelivery, findConsultReply: findTalkConsultReply }
-                      : {}),
+                    providerOwned: controlSource === "delegation",
                     config: runtimeConfig,
                   },
                   context,
@@ -484,9 +465,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         ...(effectiveBrain === "none"
           ? {}
           : { runAgentConsult: gatewayControlOwner.runAgentConsult }),
-        ...(tracksBrowserDelegation
-          ? { onDelegationConsultDelivery: gatewayControlOwner.publishDelegationConsultDelivery }
-          : {}),
         ...controlRequest,
         ...(tools.length > 0 ? { tools } : {}),
         ...launchOptions,
@@ -590,7 +568,9 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
                       sessionKey,
                       provider: resolution.provider.id,
                       origin: "client",
-                      transcriptCapable: wantsGatewayControl || wantsVoiceTranscript,
+                      transcriptCapable:
+                        wantsGatewayControl ||
+                        params.capabilities?.includes("voice-transcript") === true,
                       voiceSessionId: activeVoiceSessionId,
                       requester: requester.assertCurrent,
                       source: {

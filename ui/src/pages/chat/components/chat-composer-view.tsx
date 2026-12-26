@@ -75,9 +75,6 @@ const GoalComposerMode = lazy(() => import("./chat-composer-goal-mode-view.tsx")
   export: "GoalComposerMode",
 });
 
-const ChatCameraPreview = lazy(() => import("./chat-camera-preview.tsx"), {
-  export: "ChatCameraPreview",
-});
 const ChatActivityPills = lazy(() => import("./chat-activity-pills.tsx"), {
   export: "ChatActivityPills",
 });
@@ -154,6 +151,15 @@ export function renderChatComposerView(
       : (context().slashArgsHint ??
         t("chat.composer.placeholder", { name: props.assistantName || "agent" })),
   );
+  const mirrorCameraPreview = createMemo(
+    () =>
+      props.realtimeTalkVideoStream?.getVideoTracks?.()[0]?.getSettings?.().facingMode !==
+      "environment",
+  );
+  const canSwitchCamera = createMemo(
+    () =>
+      (props.realtimeTalkCameraDevices?.length ?? 0) >= 2 && Boolean(props.onSwitchRealtimeCamera),
+  );
   const slashMenuAnnouncementId = () => paneDomId(props.paneId, "slash-active-announcement");
   const disabledBanner = (
     <Show
@@ -195,11 +201,6 @@ export function renderChatComposerView(
   const composerAlerts = createMemo(() =>
     showComposerInput() ? (
       <>
-        <Show when={props.realtimeTalkVideoStream}>
-          <ChatLazyBoundary>
-            <ChatCameraPreview composer={props} />
-          </ChatLazyBoundary>
-        </Show>
         <ChatVoiceStatus
           status={props.realtimeTalkCameraError ? "error" : props.realtimeTalkStatus}
           detail={props.realtimeTalkDetail}
@@ -592,6 +593,35 @@ export function renderChatComposerView(
                 disabled={!context().canCompose || props.suggestionComposer}
                 cameraActive={props.cameraActive !== false}
               />
+              {props.realtimeTalkVideoStream ? (
+                <div class="agent-chat__video-preview">
+                  <video
+                    class={{ "agent-chat__video-preview-mirrored": mirrorCameraPreview() }}
+                    autoplay
+                    muted
+                    ref={(video) => (video.muted = true)}
+                    playsinline
+                    aria-label={t("chat.composer.cameraPreview")}
+                    prop:srcObject={props.realtimeTalkVideoStream}
+                  />
+                  {canSwitchCamera() ? (
+                    <openclaw-tooltip
+                      class="agent-chat__video-preview-switch-tooltip"
+                      prop:content={t("chat.composer.switchCamera")}
+                    >
+                      <button
+                        type="button"
+                        class="agent-chat__video-preview-switch"
+                        aria-label={t("chat.composer.switchCamera")}
+                        disabled={props.realtimeTalkVideoPending}
+                        onClick={() => props.onSwitchRealtimeCamera?.()}
+                      >
+                        {<Icon name="switchCamera" />}
+                      </button>
+                    </openclaw-tooltip>
+                  ) : undefined}
+                </div>
+              ) : undefined}
             </div>
 
             <div class="agent-chat__composer-input-row">

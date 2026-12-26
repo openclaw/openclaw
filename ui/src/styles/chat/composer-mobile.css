@@ -1,11 +1,5 @@
 .agent-chat__composer-float {
   display: contents;
-
-  /* Give the preview and any later recovery notice a shared sizing box. */
-  &:has(.agent-chat__video-preview) {
-    display: grid;
-    gap: inherit;
-  }
 }
 
 .agent-chat__capability-menu-panel[data-picker-phone-sheet] {

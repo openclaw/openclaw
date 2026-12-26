@@ -1,13 +1,11 @@
 /* @vitest-environment jsdom */
-import { createRoot, createSignal } from "solid-js";
 import { expect, it } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
-import { flush } from "../../../test-helpers/solid-settle.ts";
 import {
   createRealtimeTalkConversationState,
   type RealtimeTalkConversationEntry,
 } from "../talk/conversation-state.ts";
-import { placeTalkCaptions, projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
+import { placeTalkCaptions } from "./chat-realtime-controls.ts";
 import { RealtimeTalkConversation } from "./chat-realtime-controls.tsx";
 import { getTranscriptState } from "./chat-thread-interactions.ts";
 
@@ -22,7 +20,6 @@ it("keeps voice rows keyed through streaming updates and reordered speaker turns
     id: "assistant-a",
     role: "assistant",
     text: "Checking",
-    findConsultReply: () => undefined,
     isStreaming: true,
   };
   const props = {
@@ -70,38 +67,6 @@ it("trims caption text like the saved message it becomes", () => {
   expect(view.container.querySelector(".agent-chat__voice-turn-text")?.textContent).toBe(
     "No problem.",
   );
-});
-
-it("keeps a retained answer subscribed after its transcript projection is replaced", () => {
-  const [entries, publish] = createSignal<RealtimeTalkConversationEntry[]>([]);
-  const props = {
-    assistantName: "Scout",
-    messages: [{ role: "assistant", content: "The linked article.", __openclaw: { id: "answer" } }],
-    readRealtimeTalkConversation: entries,
-  };
-  const { read, dispose } = createRoot((disposeProjection) => {
-    const projection = projectRealtimeTalkConversation(props);
-    return { read: projection.liveSpeech, dispose: disposeProjection };
-  });
-  expect(read("answer")).toBeUndefined();
-  dispose();
-  publish([
-    {
-      id: "voice",
-      transcriptId: "voice:call:1",
-      role: "assistant",
-      text: "Here's the story.",
-      isStreaming: true,
-      findConsultReply: () => ({ id: "answer", hasSpeech: false }),
-    },
-  ]);
-  flush();
-  expect(read("answer")?.text).toBe("Here's the story.");
-  props.messages = [
-    ...props.messages,
-    { role: "assistant", content: "Here's the story.", __openclaw: { id: "voice:call:1" } },
-  ];
-  expect(read("answer")).toBeUndefined();
 });
 
 it.each(["saved", "reset", "other session"])(
@@ -169,45 +134,4 @@ it("keeps consecutive captions together after an earlier saved caption moved", (
   expect(
     placeTalkCaptions({ sessionKey: "main", messages: [...messages] }, state).messages,
   ).toEqual(expected);
-});
-
-it("keeps an introduction anchored to the last progress row before its written answer", () => {
-  const runId = "talk-realtime-consult-news";
-  const progress = {
-    role: "assistant",
-    content: "Looking up the news.",
-    stopReason: "toolUse",
-    __openclaw: { id: "progress", runId },
-  };
-  const answer = {
-    role: "assistant",
-    content: "News summary.",
-    stopReason: "stop",
-    __openclaw: { id: "reply", runId, runTerminal: true },
-  };
-  const intro = {
-    role: "assistant" as const,
-    content: "Here's the context.",
-    provenance: { kind: "realtime_voice", sourceChannel: "talk" },
-    __openclaw: { id: "voice:call:2" },
-  };
-  const state = getTranscriptState("intro-after-progress");
-  const { messages } = placeTalkCaptions(
-    {
-      sessionKey: "main",
-      messages: [progress, answer, intro],
-      readRealtimeTalkConversation: () => [
-        {
-          id: "intro",
-          role: intro.role,
-          text: intro.content,
-          isStreaming: false,
-          afterMessageId: "progress",
-          transcriptId: "voice:call:2",
-        },
-      ],
-    },
-    state,
-  );
-  expect(messages).toEqual([progress, intro, answer]);
 });

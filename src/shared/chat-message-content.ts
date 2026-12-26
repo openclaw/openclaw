@@ -37,28 +37,6 @@ export function isAssistantTextContentBlockType(value: unknown): boolean {
   return value === "text" || value === "input_text" || value === "output_text";
 }
 
-function isFallbackTextBlock(value: unknown) {
-  const block = asOptionalRecord(value);
-  return block?.openclawFallback === true && isAssistantTextContentBlockType(block.type);
-}
-
-export function omitAssistantFallbackText(projected: unknown) {
-  const entry = asOptionalRecord(projected);
-  const content = entry?.content;
-  if (
-    entry?.role !== "assistant" ||
-    !Array.isArray(content) ||
-    !content.some(isFallbackTextBlock)
-  ) {
-    return projected;
-  }
-  return {
-    ...entry,
-    content: content.filter((block) => !isFallbackTextBlock(block)),
-    text: undefined,
-  };
-}
-
 export function normalizeAssistantPhase(value: unknown): AssistantPhase | undefined {
   return value === "commentary" || value === "final_answer" ? value : undefined;
 }

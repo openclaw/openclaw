@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
@@ -8,9 +9,9 @@ import { participantPalette } from "../../../lib/reactive/participant-palette.ts
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
 import { ChatAvatar, type ChatAvatarProps } from "../chat-avatar-view.tsx";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
-import { ChatSpokenResponse, Caption } from "./chat-spoken-response.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -63,23 +64,33 @@ export function RealtimeTalkConversation(props: {
                 />
               </Show>
               <div class="chat-group-messages">
-                <span class="sr-only agent-chat__voice-turn-speaker">
-                  {entry().role === "user"
-                    ? props.userName?.trim() || t("chat.reactions.you")
-                    : props.assistantName}
-                </span>{" "}
-                <Show
-                  when={entry().role === "assistant"}
-                  fallback={
-                    <div class="chat-bubble chat-bubble--first">
-                      <Caption entry={entry()} />
-                    </div>
+                <div
+                  class={
+                    entry().role === "assistant"
+                      ? "chat-bubble chat-bubble--first chat-spoken-response"
+                      : "chat-bubble chat-bubble--first"
                   }
                 >
-                  <ChatSpokenResponse>
-                    <Caption entry={entry()} />
-                  </ChatSpokenResponse>
-                </Show>
+                  <Show when={entry().role === "assistant"}>
+                    <div class="chat-spoken-response__label">
+                      {t("chat.messages.spokenResponse")}
+                    </div>
+                  </Show>
+                  <span class="sr-only agent-chat__voice-turn-speaker">
+                    {entry().role === "user"
+                      ? props.userName?.trim() || t("chat.reactions.you")
+                      : props.assistantName}
+                  </span>{" "}
+                  <span class="agent-chat__voice-turn-text">
+                    {entry().text.trim()}
+                    {entry().isStreaming ? (
+                      <span
+                        class="agent-chat__voice-turn-stream"
+                        aria-label={t("chat.composer.stillListening")}
+                      />
+                    ) : undefined}
+                  </span>
+                </div>
               </div>
               <div class="chat-group-footer" aria-hidden="true" />
             </div>

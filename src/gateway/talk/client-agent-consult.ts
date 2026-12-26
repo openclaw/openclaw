@@ -31,7 +31,6 @@ import {
 } from "../../sessions/session-controller.state.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { TALK_CLIENT_CONSULT_RUN_PREFIX } from "../../talk/agent-consult-identity.js";
 import {
   buildRealtimeVoiceAgentToolAuthorityOverlay,
   consultRealtimeVoiceAgentInSessionRuntime,
@@ -56,7 +55,6 @@ import {
   resolveTalkAgentConsultAuthority,
   type TalkAgentConsultAuthority,
 } from "./client-tool-authority.js";
-import { findTalkConsultReply } from "./client-transcript.js";
 import { isTalkConsultSourceCurrent } from "./run-ownership.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
@@ -106,8 +104,6 @@ export function createTalkClientAgentConsultRunner(params: {
   getVoiceSessionId: () => string | undefined;
   getVoiceSessionSource?: () => ClientVoiceSessionSource | undefined;
   initialItems: Array<{ role: "user" | "assistant"; text: string }>;
-  includeDeliveryRunId?: boolean;
-  onDelegationConsultAdmitted?: (runId: string) => () => void;
   runIdPrefix?: string;
   surface?: string;
   registerRun?: (params: { runId: string; assertCurrent: () => void }) => Promise<{
@@ -139,7 +135,6 @@ export function createTalkClientAgentConsultRunner(params: {
     backendOwnerReady: Promise<void>;
     resolveBackendOwner: () => void;
     cleanup?: () => void;
-    finishUnboundDelegation?: () => void;
     identity?: { runId: string; sessionId: string };
     isCurrent?: (sessionId?: string, phase?: "active" | "completion") => boolean;
     lifecycleGeneration: string;
@@ -256,8 +251,7 @@ export function createTalkClientAgentConsultRunner(params: {
     if (!admission) {
       throw new GatewayDrainingError();
     }
-    let deliveryRunId: string | undefined;
-    const result = await admission
+    return await admission
       .run(() =>
         consultRealtimeVoiceAgentInSessionRuntime({
           cfg: config,
@@ -268,7 +262,7 @@ export function createTalkClientAgentConsultRunner(params: {
           storePath,
           messageProvider: "webchat",
           lane: "talk",
-          runIdPrefix: params.runIdPrefix ?? TALK_CLIENT_CONSULT_RUN_PREFIX,
+          runIdPrefix: params.runIdPrefix ?? "talk-realtime-consult",
           args: parsedArgs,
           transcript: params.initialItems,
           surface: params.surface ?? "a browser Talk session",
@@ -305,12 +299,6 @@ export function createTalkClientAgentConsultRunner(params: {
             };
           },
           abortSignal: signal,
-          onSpeakableAnswer:
-            params.includeDeliveryRunId && owner?.source === "native-delegation"
-              ? (runId) => {
-                  deliveryRunId = runId;
-                }
-              : undefined,
           onRunStarted: async ({ runId, sessionId, timeoutMs }) => {
             currentSessionId = sessionId;
             let registeredRun:
@@ -401,9 +389,6 @@ export function createTalkClientAgentConsultRunner(params: {
               }
               assertConsultCurrent();
               if (owner) {
-                if (owner.source === "native-delegation") {
-                  owner.finishUnboundDelegation = params.onDelegationConsultAdmitted?.(runId);
-                }
                 owner.identity = { runId, sessionId };
                 owner.completionClaim = prepareEmbeddedAgentRunCompletionClaim(
                   sessionId,
@@ -423,6 +408,8 @@ export function createTalkClientAgentConsultRunner(params: {
                   owner.requesterFinalRegistration = finalRegistration;
                   requesterFinalRegistration = finalRegistration;
                 }
+              }
+              if (owner) {
                 owner.cleanup = () => {
                   try {
                     releaseVoice?.();
@@ -461,25 +448,6 @@ export function createTalkClientAgentConsultRunner(params: {
         registeredSource = undefined;
         admission.release();
       });
-    if (!deliveryRunId || !currentSessionId) {
-      return result;
-    }
-    // Terminal writes have drained. Resolve before the provider shortens or paraphrases the answer.
-    const reply = await findTalkConsultReply(
-      { agentId, sessionKey: canonicalKey, sessionId: currentSessionId, storePath },
-      deliveryRunId,
-      { text: result.text },
-    ).catch(() => {
-      params.context.logGateway.warn(
-        "[talk] could not identify the saved answer, retaining speech",
-      );
-      return undefined;
-    });
-    // A bound readback completes placement when the provider delivers its item.
-    if (reply && owner) {
-      owner.finishUnboundDelegation = undefined;
-    }
-    return { ...result, runId: deliveryRunId, messageId: reply?.id };
   };
   const isOwnerCurrent = (
     owner: PromptOwner,
@@ -653,7 +621,6 @@ export function createTalkClientAgentConsultRunner(params: {
       throw error;
     } finally {
       signal?.removeEventListener("abort", revokeRegistrationOnAbort);
-      owner.finishUnboundDelegation?.();
     }
   };
   const lifecycleMethods = params.ownerConnId

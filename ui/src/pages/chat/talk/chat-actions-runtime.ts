@@ -1,7 +1,6 @@
 import type { TalkConfigResult, TalkVoiceChangeEvent } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { loadSettings, patchSettings } from "../../../app/settings.ts";
-import { ignoreOptionalImportFailure } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
@@ -12,14 +11,13 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { createTranscriptMemo } from "../components/chat-transcript-memo.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
-import { carryTalkPlacements, continueRealtimeTalkConversation } from "./conversation-state.ts";
+import { carryTalkPlacements } from "./conversation-state.ts";
 import {
   bindEndedTalkPlacement,
-  bindRealtimeTalkDelivery,
   orderRealtimeTalkConversation,
   updateRealtimeTalkConversation,
 } from "./conversation.ts";
-import { realtimeTalkDeviceIssueMessage } from "./input.ts";
+import { discoverRealtimeTalkCameras } from "./input.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
@@ -59,47 +57,11 @@ const showCameraError = (state: ChatRealtimeState, error: unknown) => {
     realtimeTalkCameraError: true,
   });
 };
-function isCurrentPreview(
-  state: ChatRealtimeState,
-  session: RealtimeTalkSession,
-  stream: MediaStream,
-) {
-  const current = state.realtimeTalk.snapshot;
-  return (
-    current.realtimeTalkSession === session &&
-    current.realtimeTalkVideoStream === stream &&
-    !talkStatusIsError(state)
-  );
-}
-
-async function refreshCameraDevices(
-  state: ChatRealtimeState,
-  session: RealtimeTalkSession,
-  stream: MediaStream,
-) {
-  let result;
-  try {
-    const { discoverRealtimeTalkCameras } = await import("./device-discovery.ts");
-    result = await discoverRealtimeTalkCameras(() => false);
-  } catch (error) {
-    ignoreOptionalImportFailure(error);
+async function refreshCameraDevices(state: ChatRealtimeState, session: RealtimeTalkSession) {
+  const result = await discoverRealtimeTalkCameras(() => false);
+  if (state.realtimeTalk.snapshot.realtimeTalkSession === session) {
+    state.realtimeTalk.update({ realtimeTalkCameraDevices: result.devices });
   }
-  if (!isCurrentPreview(state, session, stream)) {
-    return undefined;
-  }
-  if (!result || result.issue) {
-    // Keep the last usable list. Switch camera can retry discovery without restarting capture.
-    const detail = result?.issue
-      ? realtimeTalkDeviceIssueMessage(result.issue, "videoinput")
-      : t("lazyView.staleSubtitle");
-    state.realtimeTalk.update({
-      realtimeTalkCameraError: "discovery",
-      realtimeTalkDetail: `${t("chat.composer.switchCamera")} — ${detail}`,
-    });
-    return undefined;
-  }
-  state.realtimeTalk.update({ realtimeTalkCameraDevices: result.devices });
-  return result.devices;
 }
 
 export async function setRealtimeTalkCameraEnabled(
@@ -150,46 +112,32 @@ export async function setRealtimeTalkCameraEnabled(
 }
 
 export async function switchRealtimeTalkCamera(state: ChatRealtimeState) {
-  const {
-    realtimeTalkSession: session,
-    realtimeTalkVideoStream: stream,
-    realtimeTalkCameraDevices: devices,
-    realtimeTalkCameraError,
-    realtimeTalkVideoPending,
-  } = state.realtimeTalk.snapshot;
+  const session = state.realtimeTalk.snapshot.realtimeTalkSession;
+  const stream = state.realtimeTalk.snapshot.realtimeTalkVideoStream;
+  const devices = state.realtimeTalk.snapshot.realtimeTalkCameraDevices;
   if (
     !session ||
     !stream ||
-    realtimeTalkVideoPending ||
-    talkStatusIsError(state) ||
-    (devices.length < 2 && realtimeTalkCameraError !== "discovery")
+    devices.length < 2 ||
+    state.realtimeTalk.snapshot.realtimeTalkVideoPending
   ) {
     return;
   }
-  state.realtimeTalk.update({ realtimeTalkVideoPending: true });
+  const activeDeviceId =
+    stream.getVideoTracks()[0]?.getSettings?.().deviceId?.trim() ||
+    loadSettings().realtimeTalkVideoDeviceId?.trim();
+  const activeIndex = devices.findIndex((device) => device.deviceId === activeDeviceId);
+  const nextDevice = devices[(activeIndex + 1) % devices.length];
+  if (!nextDevice) {
+    return;
+  }
+
+  state.realtimeTalk.update({
+    realtimeTalkVideoPending: true,
+    realtimeTalkCameraError: false,
+    realtimeTalkDetail: null,
+  });
   try {
-    // Switching releases the live track first, so recheck cached cameras after discovery fails.
-    const available =
-      realtimeTalkCameraError === "discovery"
-        ? await refreshCameraDevices(state, session, stream)
-        : devices;
-    if (!available || !isCurrentPreview(state, session, stream)) {
-      return;
-    }
-    if (available.length < 2) {
-      // A disconnected camera may return during this call. Keep the discovery action available.
-      state.realtimeTalk.update({ realtimeTalkDetail: t("chat.composer.noCameras") });
-      return;
-    }
-    const activeDeviceId =
-      stream.getVideoTracks()[0]?.getSettings?.().deviceId?.trim() ||
-      loadSettings().realtimeTalkVideoDeviceId?.trim();
-    const activeIndex = available.findIndex((device) => device.deviceId === activeDeviceId);
-    const nextDevice = available[(activeIndex + 1) % available.length];
-    if (!nextDevice) {
-      return;
-    }
-    state.realtimeTalk.update({ realtimeTalkCameraError: false, realtimeTalkDetail: null });
     await session.switchCamera(nextDevice.deviceId);
     if (state.realtimeTalk.snapshot.realtimeTalkSession === session) {
       state.settings = patchSettings({ realtimeTalkVideoDeviceId: nextDevice.deviceId });
@@ -229,55 +177,25 @@ export function resolveSplitTalkOptions(
   };
 }
 
-// Only an active call can change voices. Keep its handoff in the Talk
-// runtime and close the old transport synchronously after Chat admits the restart.
-function prepareVoiceReplacement(
-  state: ChatRealtimeState,
-  voiceChange: TalkVoiceChangeEvent,
-  generation: number,
-) {
-  const { realtimeTalkSession: previous, realtimeTalkVoiceController: voiceController } =
-    state.realtimeTalk.snapshot;
-  const replacementTransport = previous?.getTransport();
-  if (!previous || !replacementTransport) {
-    throw new Error(t("chat.voice.selectionFailed"));
-  }
-  const closed = previous.stop();
-  const conversation = continueRealtimeTalkConversation(
-    state.realtimeTalk.snapshot.realtimeTalkConversationState,
-  );
-  state.realtimeTalk.update({
-    realtimeTalkSession: null,
-    realtimeTalkConsultRunId: null,
-    realtimeTalkVideoStream: null,
-    realtimeTalkCameraDevices: [],
-    realtimeTalkConversationState: conversation,
-  });
-  return {
-    voiceChange,
-    voiceController,
-    replacementTransport,
-    closed,
-    itemPrefix: `voice-${generation}:`,
-    orderOffset: conversation.entries.length,
-  };
-}
-
-export type TalkVoiceReplacement = ReturnType<typeof prepareVoiceReplacement>;
-
 type RealtimeTalkStart = {
   client: GatewayBrowserClient;
   sessionKey: string;
+  voiceController: RealtimeTalkVoiceSelection | null;
   useSystemDefault: boolean;
-  replacement?: TalkVoiceReplacement;
-  talkSettings: ReturnType<typeof loadSettings>;
+  voiceChange?: TalkVoiceChangeEvent;
+  replacementTransport: ReturnType<RealtimeTalkSession["getTransport"]>;
+  inputDeviceId?: string;
+  videoDeviceId?: string;
   split?: SplitTalkOptions;
   playback: GatewaySpeechPlayback;
+  autoEnableCamera: boolean;
   talkChimes?: TalkChimePreferences;
+  itemPrefix: string;
+  orderOffset: number;
   stopRealtimeTalk: typeof stopChatRealtimeTalk;
   startRealtimeTalk: (
     useSystemDefault: boolean,
-    prepareReplacement?: () => TalkVoiceReplacement,
+    voiceChange?: TalkVoiceChangeEvent,
   ) => Promise<RealtimeTalkSession | undefined>;
 };
 
@@ -286,25 +204,24 @@ export async function startChatRealtimeSession(
   {
     client,
     sessionKey,
+    voiceController: initialVoiceController,
     useSystemDefault,
-    replacement,
-    talkSettings,
+    voiceChange,
+    replacementTransport,
+    inputDeviceId,
+    videoDeviceId,
     split,
     playback,
+    autoEnableCamera,
     talkChimes,
+    itemPrefix,
+    orderOffset,
     startRealtimeTalk,
     stopRealtimeTalk,
   }: RealtimeTalkStart,
 ): Promise<RealtimeTalkSession | undefined> {
-  const { voiceChange, replacementTransport, itemPrefix = "", orderOffset = 0 } = replacement ?? {};
-  const inputDeviceId = useSystemDefault
-    ? undefined
-    : talkSettings.realtimeTalkInputDeviceId?.trim() || undefined;
-  const videoDeviceId = talkSettings.realtimeTalkVideoDeviceId?.trim() || undefined;
-  const autoEnableCamera = talkSettings.talkCameraAutoEnable === true;
-  let voiceController = replacement?.voiceController;
+  let voiceController = initialVoiceController;
   if (!voiceChange) {
-    let generation = 0;
     const controller: RealtimeTalkVoiceSelection = new RealtimeTalkVoiceSelection({
       client,
       sessionKey,
@@ -314,10 +231,7 @@ export async function startChatRealtimeSession(
         state.sessionKey === sessionKey &&
         state.connected,
       currentCall: () => state.realtimeTalk.snapshot.realtimeTalkSession,
-      restart: (request) =>
-        startRealtimeTalk(useSystemDefault, () =>
-          prepareVoiceReplacement(state, request, ++generation),
-        ),
+      restart: (request) => startRealtimeTalk(useSystemDefault, request),
       cancel: (message) => {
         stopRealtimeTalk(state, { preserveConversation: true });
         state.realtimeTalk.update({
@@ -373,18 +287,11 @@ export async function startChatRealtimeSession(
           }
           return;
         }
-        const keepDiscoveryError =
-          snapshot.realtimeTalkCameraError === "discovery" &&
-          snapshot.realtimeTalkVideoStream &&
-          (status === "listening" || status === "thinking");
         state.realtimeTalk.update({
           realtimeTalkStatus: status,
-          realtimeTalkDetail: keepDiscoveryError
-            ? snapshot.realtimeTalkDetail
-            : status === "error" && detail
-              ? formatUiExternalText(detail)
-              : (detail ?? null),
-          realtimeTalkCameraError: keepDiscoveryError ? "discovery" : false,
+          realtimeTalkDetail:
+            status === "error" && detail ? formatUiExternalText(detail) : (detail ?? null),
+          realtimeTalkCameraError: false,
           realtimeTalkActive: status !== "idle",
         });
         if (status === "idle" || status === "error") {
@@ -477,15 +384,6 @@ export async function startChatRealtimeSession(
           ),
         });
       },
-      onTranscriptDelivery: forCurrentSession((itemId, delivery) => {
-        const conversation = state.realtimeTalk.snapshot.realtimeTalkConversationState;
-        state.realtimeTalk.update({
-          realtimeTalkConversationState: carryTalkPlacements(
-            conversation,
-            bindRealtimeTalkDelivery(conversation, itemId, delivery),
-          ),
-        });
-      }),
       onTranscriptOrder: forCurrentSession((orders) => {
         const conversation = state.realtimeTalk.snapshot.realtimeTalkConversationState;
         state.realtimeTalk.update({
@@ -510,12 +408,13 @@ export async function startChatRealtimeSession(
         state.realtimeTalk.update({
           realtimeTalkVideoStream: stream,
         });
-        if (stream || state.realtimeTalk.snapshot.realtimeTalkCameraError === "discovery") {
-          state.realtimeTalk.update({ realtimeTalkDetail: null, realtimeTalkCameraError: false });
-        }
         if (stream) {
           persistCameraPreference(state, true);
-          void refreshCameraDevices(state, session, stream);
+          state.realtimeTalk.update({
+            realtimeTalkDetail: null,
+            realtimeTalkCameraError: false,
+          });
+          void refreshCameraDevices(state, session);
         }
       }),
       onVideoError: forCurrentSession((error) => {
@@ -527,14 +426,7 @@ export async function startChatRealtimeSession(
         if (state.client !== client || state.sessionKey !== sessionKey) {
           return;
         }
-        if (event.type === "tool.call") {
-          // Gateway-owned consults need placement before the first status, not local adoption.
-          state.realtimeTalk.update({ realtimeTalkConsultRunId: event.runId });
-        } else if (event.type === "tool.result") {
-          if (state.realtimeTalk.snapshot.realtimeTalkConsultRunId === event.runId) {
-            state.realtimeTalk.update({ realtimeTalkConsultRunId: null });
-          }
-        } else if (event.type === "session.ready") {
+        if (event.type === "session.ready") {
           voiceController?.ready(session);
         } else if (event.type === "session.closed") {
           voiceController?.failed(session);

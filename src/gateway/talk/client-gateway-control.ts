@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { retireUnadoptedReplySource } from "../../auto-reply/reply/reply-source-binding.js";
 import { formatErrorMessage as formatError, readErrorName } from "../../infra/errors.js";
-import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -30,7 +29,7 @@ import {
   createRealtimeVoiceSessionHarness,
   handleRealtimeVoiceHarnessBridgeEvent,
 } from "../../talk/realtime-session-harness.js";
-import type { TalkConsultReadback, TalkEvent } from "../../talk/talk-events.js";
+import type { TalkEvent } from "../../talk/talk-events.js";
 import { voiceTranscriptEventId } from "../../talk/voice-transcript.js";
 import type {
   TalkClientGatewayControlOptions,
@@ -47,7 +46,6 @@ import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 const owners = new Map<string, GatewayControlOwner>();
 const pendingOwners = new Set<GatewayControlOwner>();
 const MAX_ACCEPTED_TALK_CONSULTS = 9;
-const MAX_DELEGATION_DELIVERIES = 1_024;
 
 export function createTalkClientGatewayControlOwner(
   params: TalkClientGatewayControlOptions,
@@ -55,9 +53,6 @@ export function createTalkClientGatewayControlOwner(
   let commands: GatewayControlCommands | undefined;
   let ready = false;
   let retainedExactSpeechTexts: string[] = [];
-  const delegationDeliveries = new Map<string, TalkConsultReadback>();
-  let deliverySequence = 0;
-  let pendingReadback: TalkConsultReadback | undefined;
   let closeProvider: (() => Promise<void>) | undefined;
   let closing: Promise<void> | undefined;
   const lifetime = new AbortController();
@@ -376,14 +371,8 @@ export function createTalkClientGatewayControlOwner(
       return;
     }
     if (final ? !text.trim() : !text) {
-      if (final) {
-        pendingReadback = undefined;
-      }
       return;
     }
-    // Publish the same binding on the first delta and the final. WebRTC
-    // delivery can race the earlier tool.result on the browser's other socket.
-    const consultDelivery = role === "assistant" ? pendingReadback : undefined;
     const entryId = final ? `${entryPrefix}-${++transcriptSequence}` : undefined;
     if (!signal.aborted) {
       const turnId = harness.ensureTurn();
@@ -398,10 +387,9 @@ export function createTalkClientGatewayControlOwner(
               : "transcript.delta",
         turnId,
         payload: {
-          text,
           ...(role === "user" ? { role } : {}),
-          ...(consultDelivery ? { consultDelivery } : {}),
-          ...(entryId && params.controlSource === "delegation"
+          text,
+          ...(entryId
             ? { transcriptId: voiceTranscriptEventId(params.voiceSessionId, entryId) }
             : {}),
         },
@@ -411,14 +399,10 @@ export function createTalkClientGatewayControlOwner(
     if (!entryId || !acceptingProviderTranscripts) {
       return;
     }
-    // The sideband flushes pre-delivery speech before publishing the binding.
-    // A user final interrupts it. Provider close can still drain the last reply.
-    pendingReadback = undefined;
     void appendTranscript({
       entryId,
       role,
       text,
-      ...(consultDelivery ? { consultDelivery } : {}),
     }).then(undefined, (error: unknown) => {
       transcriptReadiness.fail(error);
       warn(`talk Gateway control transcript failed: ${formatError(error)}`);
@@ -439,60 +423,6 @@ export function createTalkClientGatewayControlOwner(
       params.assertConnectionOpen?.();
     },
     runAgentConsult,
-    publishDelegationConsultAdmission: (runId) => {
-      assertActive();
-      harness.emit({
-        type: "tool.call",
-        turnId: runId,
-        final: false,
-        payload: { name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME, runId },
-      });
-      return () => {
-        try {
-          assertActive();
-        } catch {
-          return;
-        }
-        harness.emit({
-          type: "tool.result",
-          turnId: runId,
-          final: true,
-          payload: { name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME, result: { runId } },
-        });
-      };
-    },
-    publishDelegationConsultDelivery: (delivery) => {
-      try {
-        assertActive();
-      } catch {
-        return;
-      }
-      // WebRTC can finish the readback before this event reaches the browser.
-      // Resolve the provider item here so the browser need not supply answer IDs.
-      // A replay uses a new provider item for the same answer. Order attempts
-      // at delivery, before browser and sideband writes can arrive out of order.
-      const previous = delegationDeliveries.get(delivery.delegationItemId);
-      const order = previous ? (previous.spokenResponseOrder ?? 1) : ++deliverySequence;
-      const result = {
-        runId: delivery.runId,
-        messageId: delivery.messageId,
-        ...(order > 1 ? { spokenResponseOrder: order } : {}),
-      };
-      pendingReadback = result;
-      delegationDeliveries.set(delivery.delegationItemId, result);
-      pruneMapToMaxSize(delegationDeliveries, MAX_DELEGATION_DELIVERIES);
-      harness.emit({
-        type: "tool.result",
-        turnId: delivery.runId,
-        itemId: delivery.delegationItemId,
-        final: true,
-        payload: {
-          name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-          result,
-        },
-      });
-    },
-    getDelegationConsultDelivery: (delegationItemId) => delegationDeliveries.get(delegationItemId),
     sendSpeech: (text) => {
       assertActive();
       if (!ready || !commands?.sendUserMessage) {
@@ -619,7 +549,6 @@ export function createTalkClientGatewayControlOwner(
       }
       ready = false;
       retainedExactSpeechTexts = [];
-      delegationDeliveries.clear();
       const preserveRuns = options?.preserveRuns ?? true;
       acceptingProviderTranscripts = !options?.skipProvider && closeProvider !== undefined;
       pendingOwners.add(owner);
@@ -693,13 +622,12 @@ export function assertTalkClientVoiceConsultSupported(voiceSessionId: string): v
   }
 }
 
-type GatewayControlTarget = {
+export function sendTalkClientGatewayControlSpeech(params: {
   voiceSessionId: string;
   sessionTarget: PreparedTalkSessionTarget;
   connId?: string;
-};
-
-function requireGatewayControlOwner(params: GatewayControlTarget): GatewayControlOwner {
+  text: string;
+}): void {
   const owner = owners.get(params.voiceSessionId);
   if (!owner) {
     throw new Error("Gateway-controlled voice session is not active");
@@ -714,26 +642,7 @@ function requireGatewayControlOwner(params: GatewayControlTarget): GatewayContro
   ) {
     throw new Error("Gateway-controlled voice session is not owned by this client");
   }
-  return owner;
-}
-
-export function sendTalkClientGatewayControlSpeech(
-  params: GatewayControlTarget & { text: string },
-): void {
-  requireGatewayControlOwner(params).sendSpeech(params.text);
-}
-
-export function resolveTalkClientConsultDelivery(
-  params: GatewayControlTarget & { delegationItemId: string },
-) {
-  try {
-    const owner = requireGatewayControlOwner(params);
-    owner.assertOpen();
-    return owner.getDelegationConsultDelivery(params.delegationItemId);
-  } catch {
-    // Unverified readbacks remain ordinary speech, including retries after disconnect.
-    return undefined;
-  }
+  owner.sendSpeech(params.text);
 }
 
 export async function closeTalkClientGatewayControlSession(params: {

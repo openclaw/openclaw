@@ -1,9 +1,6 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
-import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
-import { TalkEventSchema } from "../../../packages/gateway-protocol/src/schema/channels.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import type { TalkClientGatewayControlOptions } from "./client-agent-consult.types.js";
 import {
   activate,
   controlOptions,
@@ -47,135 +44,6 @@ function responseEvent(owner: ControlOwner, type: string, responseId: string) {
 }
 
 describe("Talk client Gateway control owner", () => {
-  it("sequences admission and delivery of the same delegation for the active browser", async () => {
-    const voiceSessionId = "voice-delegation";
-    const events: unknown[] = [];
-    const context: TalkClientGatewayControlOptions["context"] = controlContext(undefined, (event) =>
-      events.push(event),
-    );
-    const owner = createOwner({
-      voiceSessionId,
-      providerId: "openai",
-      controlSource: "delegation",
-      connId: "conn-browser",
-      context,
-    });
-    const delivery = { delegationItemId: "delegation-1", runId: "run-1", messageId: "answer-1" };
-    await activate(owner);
-    owner.control.onReady?.();
-    owner.publishDelegationConsultAdmission(delivery.runId);
-    owner.publishDelegationConsultDelivery(delivery);
-    await owner.close();
-    owner.publishDelegationConsultDelivery(delivery);
-
-    expect(context.broadcastToConnIds).toHaveBeenCalledTimes(3);
-    expect(Value.Check(TalkEventSchema, events[1])).toBe(true);
-    expect(events[1]).toMatchObject({ type: "tool.call", turnId: "run-1", seq: 2 });
-    expect(Value.Check(TalkEventSchema, events[2])).toBe(true);
-    expect(context.broadcastToConnIds).toHaveBeenLastCalledWith(
-      "talk.event",
-      {
-        voiceSessionId,
-        talkEvent: {
-          type: "tool.result",
-          sessionId: voiceSessionId,
-          id: "voice-delegation:3",
-          seq: 3,
-          timestamp: expect.any(String),
-          mode: "realtime",
-          transport: "webrtc",
-          provider: "openai",
-          brain: "agent-consult",
-          turnId: "run-1",
-          final: true,
-          itemId: "delegation-1",
-          payload: {
-            name: "openclaw_agent_consult",
-            result: { runId: "run-1", messageId: "answer-1" },
-          },
-        },
-      },
-      new Set(["conn-browser"]),
-      { dropIfSlow: false },
-    );
-  });
-
-  it("broadcasts the same public readback identity from first word through persistence", async () => {
-    const events: unknown[] = [];
-    const { owner, appendTranscript } = createControlFixture({
-      voiceSessionId: "voice-live",
-      controlSource: "delegation",
-      connId: "conn-browser",
-      context: controlContext(undefined, (event) => events.push(event)),
-    });
-    await activate(owner);
-    const binding = { runId: "run-1", messageId: "answer-1" };
-    owner.publishDelegationConsultDelivery({ ...binding, delegationItemId: "hours" });
-    const speech = owner.control.onTranscript!;
-    speech("assistant", "Open", false);
-    speech("assistant", "Open on Sundays", true);
-    speech("assistant", "Next", false);
-    const retry = { ...binding, delegationItemId: "retry" };
-    owner.publishDelegationConsultDelivery(retry);
-    owner.publishDelegationConsultDelivery(retry);
-    speech("assistant", "Noon.", true);
-    await owner.close();
-    expect(appendTranscript.mock.calls[1]![0].consultDelivery).toEqual({
-      ...binding,
-      spokenResponseOrder: 2,
-    });
-    const entry = appendTranscript.mock.calls[0]![0];
-    expect(entry.consultDelivery).toEqual(binding);
-    expect(events).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: "output.text.delta",
-          payload: { text: "Open", consultDelivery: binding },
-        }),
-        expect.objectContaining({
-          type: "output.text.done",
-          payload: {
-            text: "Open on Sundays",
-            consultDelivery: binding,
-            transcriptId: "voice:voice-live:" + entry.entryId,
-          },
-        }),
-        expect.objectContaining({ type: "output.text.delta", payload: { text: "Next" } }),
-      ]),
-    );
-  });
-
-  it("binds only the next sideband readback, including a final delivered during close", async () => {
-    const { owner, appendTranscript } = createControlFixture({
-      voiceSessionId: "voice-sideband",
-      controlSource: "delegation",
-      connId: "conn-browser",
-    });
-    const transcript = owner.control.onTranscript!;
-    await activate(owner, async () => {
-      transcript("assistant", "It's sunny.", true);
-    });
-    const binding = { runId: "run-1", messageId: "answer-1" };
-    owner.publishDelegationConsultDelivery({ ...binding, delegationItemId: "interrupted" });
-    transcript("user", "Wait.", true);
-    transcript("assistant", "Okay.", true);
-    owner.publishDelegationConsultDelivery({ ...binding, delegationItemId: "silent" });
-    transcript("assistant", "", true);
-    transcript("assistant", "Please repeat.", true);
-    owner.publishDelegationConsultDelivery({ ...binding, delegationItemId: "weather" });
-    transcript("assistant", "It's ", false);
-    transcript("assistant", "sunny.", false);
-    await owner.close();
-    expect(
-      appendTranscript.mock.calls.map(([{ text, consultDelivery }]) => [text, consultDelivery]),
-    ).toEqual([
-      ["Wait.", undefined],
-      ["Okay.", undefined],
-      ["Please repeat.", undefined],
-      ["It's sunny.", { ...binding, spokenResponseOrder: 3 }],
-    ]);
-  });
-
   it.each(["failed", "incomplete"] as const)(
     "keeps Gateway-controlled browser Talk reusable after a %s response",
     async (status) => {
@@ -242,11 +110,13 @@ describe("Talk client Gateway control owner", () => {
         }
         return result;
       });
+      const onEvent = vi.fn();
       const { owner, bridge, closeProvider, appendTranscript, closeLogicalSession } =
         createControlFixture({
           voiceSessionId: "voice-gateway",
           supportsToolCalls: true,
           connId: "conn-gateway",
+          context: controlContext(undefined, onEvent),
           runToolAgentConsult: runAgentConsult,
           runAgentConsult,
           controlAgentRun,
@@ -283,6 +153,16 @@ describe("Talk client Gateway control owner", () => {
         role: "user",
         text: "check the repository",
       });
+      expect(onEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "transcript.done",
+          payload: {
+            role: "user",
+            text: "check the repository",
+            transcriptId: `voice:voice-gateway:${appendTranscript.mock.calls[0]![0].entryId}`,
+          },
+        }),
+      );
       if (outcome === "cancelled") {
         await nextEventLoopTurn();
         owner.control.onTranscript?.("user", "cancel", true);

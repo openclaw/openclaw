@@ -17,6 +17,7 @@ import { projectChatReasoning } from "../chat-reasoning.ts";
 import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
 import { groupReadsHandoffRoster, projectSubagentStatus } from "../chat-subagent-wait.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
+import { isTalkConsultRun } from "../chat-thread-run-identity.ts";
 import {
   buildCachedChatItems,
   getExpansionStateVersion,
@@ -32,11 +33,7 @@ import { userMessageDelivery } from "./chat-message-group-frame.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
-import {
-  pendingTalkAnchors,
-  placeTalkCaptions,
-  projectRealtimeTalkConversation,
-} from "./chat-realtime-controls.ts";
+import { placeTalkCaptions, projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 import {
   getTranscriptState,
@@ -104,6 +101,23 @@ export function projectChatTranscript(
       : undefined,
   });
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
+  const talkHistory = createMemo(
+    () => placeTalkCaptions(props, state, transcript.savedTalkCaptions),
+    {
+      equals: (left, right) =>
+        left.messages === right.messages && left.displayedTails === right.displayedTails,
+    },
+  )();
+  const realtimeConversation = projectRealtimeTalkConversation(
+    props,
+    () => ({
+      assistant: assistantIdentity,
+      mediaReadAllowed: props.mediaReadAllowed,
+      show: avatarPlacement === "gutter",
+    }),
+    talkHistory,
+    transcript.savedTalkCaptions,
+  );
   const { asyncQuestions, selectedSession: activeSession } = props;
   const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);
@@ -124,14 +138,6 @@ export function projectChatTranscript(
     !searchFiltering
       ? activeSession.yieldWaitReasons
       : undefined;
-  // Speech updates affect saved rows only when the order or answer placement changes.
-  const talkHistory = createMemo(
-    () => placeTalkCaptions(props, state, transcript.savedTalkCaptions),
-    {
-      equals: (left, right) =>
-        left.messages === right.messages && left.displayedTails === right.displayedTails,
-    },
-  )();
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -142,11 +148,7 @@ export function projectChatTranscript(
     locale,
     messages: talkHistory.messages,
     messagesInDisplayOrder: talkHistory.displayedTails !== undefined,
-    breakAfterMessageIds: pendingTalkAnchors(
-      props,
-      talkHistory.displayedTails,
-      transcript.savedTalkCaptions,
-    ),
+    breakAfterMessageIds: realtimeConversation.pendingAnchors(),
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
@@ -181,7 +183,7 @@ export function projectChatTranscript(
     runActive: Boolean(props.runActive),
     subagentWait: subagents.placedWait,
     questionPrompts: props.questionPrompts,
-    loading: props.loading,
+    loading: props.loading && !realtimeConversation.hasEntries(),
     replyPeople,
     replyLocalPerson: localParticipantIdentityKey(props.userId),
     searchOpen: search.open,
@@ -197,18 +199,9 @@ export function projectChatTranscript(
         }
       : undefined,
   } satisfies Parameters<typeof buildCachedChatItems>[0];
-  const { snapshot, live, liveAnswerRunId, resolveLiveStream, liveReplyMissesSearch } =
-    createTranscriptStreamSource(chatItemsInput, searchFiltering);
-  const realtimeConversation = projectRealtimeTalkConversation(
-    props,
-    () => ({
-      assistant: assistantIdentity,
-      mediaReadAllowed: props.mediaReadAllowed,
-      show: avatarPlacement === "gutter",
-    }),
-    liveAnswerRunId,
-    talkHistory,
-    transcript.savedTalkCaptions,
+  const { snapshot, live, resolveLiveStream, liveReplyMissesSearch } = createTranscriptStreamSource(
+    chatItemsInput,
+    searchFiltering,
   );
   const chatItems = snapshot.items;
   const activeInputRunId =
@@ -227,7 +220,10 @@ export function projectChatTranscript(
   const expandedUserMessages = getExpandedUserMessages(props.sessionKey);
   // A Gateway admission can precede both Chat and session run IDs. Only its first
   // active interval may use that admission to place an anonymous indicator.
-  const consultId = props.realtimeTalkConsultRunId ?? undefined;
+  const activeId = props.runId ?? chatItemsInput.soleActiveRunId;
+  const consultId =
+    props.realtimeTalkConsultRunId ??
+    (props.realtimeTalkActive && isTalkConsultRun(activeId) ? activeId : undefined);
   const pendingConsultId =
     props.runActive &&
     !activeRunIds?.length &&
@@ -235,9 +231,7 @@ export function projectChatTranscript(
       ? consultId
       : undefined;
   const statusRunId =
-    props.runActive || props.runWorking
-      ? (props.runId ?? chatItemsInput.soleActiveRunId ?? pendingConsultId)
-      : undefined;
+    props.runActive || props.runWorking ? (activeId ?? pendingConsultId) : undefined;
   if (
     state.talkStatusPlacement?.sessionKey !== props.sessionKey ||
     state.talkStatusPlacement.runId !== statusRunId
@@ -369,6 +363,7 @@ export function projectChatTranscript(
     avatarPlacement,
     searchFiltering || recovery.revision > 0,
     talkHistory.messages,
+    consultId,
   );
   const isLoading =
     props.loading &&
@@ -465,7 +460,6 @@ export function projectChatTranscript(
     const continuation = continuations.get(item.key);
     return {
       ...sharedMessageRenderOptions,
-      liveSpeech: realtimeConversation.liveSpeech,
       activeInputRunId,
       pendingSteer: pendingSteerForMessage,
       onSteerNow: actions.onSteerNow,
@@ -562,7 +556,6 @@ export function projectChatTranscript(
     props.showToolCalls,
     props.inlineCommands,
     props.chatBubbleMode,
-    props.readRealtimeTalkConversation,
     Boolean(props.runActive),
     [...transcriptChain.interruptedRunIds].join(" "),
     activityRunId,
@@ -830,7 +823,6 @@ export function projectChatTranscript(
       : (contentRows.find((content) => content.key === row.key)?.content ?? row.content);
   return {
     isDirectThread,
-    spokenAnnouncement: realtimeConversation.spokenAnnouncement,
     pendingDeliveryKeys: unpersistedUsers.flatMap(({ message, key }) =>
       userMessageDelivery(message, pendingSteerForMessage, activeInputRunId).pendingDelivery
         ? [key]

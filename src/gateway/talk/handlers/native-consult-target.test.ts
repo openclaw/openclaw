@@ -1,7 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { validateTalkClientMutationResult } from "../../../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import type { RunEmbeddedAgentParams } from "../../../agents/embedded-agent-runner/run/params.js";
 import {
@@ -12,10 +11,8 @@ import {
 } from "../../../agents/embedded-agent-runner/runs.test-support.js";
 import { REALTIME_VOICE_AGENT_CONTEXT_INSTRUCTIONS } from "../../../agents/realtime-bootstrap-context.test-support.js";
 import * as workspace from "../../../agents/workspace.js";
-import { setReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
-  appendTranscriptMessage,
   loadSessionEntry,
   listSessionEntriesReadOnly,
   readSessionTranscriptMessageEvents,
@@ -47,8 +44,10 @@ import {
 } from "../../../talk/client-voice-session.js";
 import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
 import type { RealtimeVoiceBridgeCreateRequest } from "../../../talk/provider-contexts.js";
-import type { InternalRealtimeVoiceBrowserSessionCreateRequest } from "../../../talk/provider-internal.js";
-import type { RealtimeVoiceProviderCapabilities } from "../../../talk/provider-types.js";
+import type {
+  RealtimeVoiceGatewayControl,
+  RealtimeVoiceProviderCapabilities,
+} from "../../../talk/provider-types.js";
 import { makeBridge } from "../../../talk/session-runtime.test-support.js";
 import {
   createOpenClawTestState,
@@ -62,9 +61,7 @@ import { resolveSessionMutationAuthorizationAsync } from "../../session-sharing-
 import { sharingPolicyClient } from "../../session-sharing.test-utils.js";
 import { adoptRpcSourceSessionKeyForTest } from "../../test-helpers.rpc-source.js";
 import type { GatewayControlOwner } from "../client-agent-consult.types.js";
-import { createControlFixture } from "../client-control-fixture.test-support.js";
 import { closeTalkClientGatewayControlSession } from "../client-gateway-control.js";
-import * as clientTranscript from "../client-transcript.js";
 import { drainingRelaySessions } from "../relay/state.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import {
@@ -118,12 +115,7 @@ let callback: GatewayControlOwner["runAgentConsult"] | undefined;
 let relayRequest: RealtimeVoiceBridgeCreateRequest | undefined;
 let providerInstructions: string | undefined;
 const browserVoiceSessionIds = new Set<string>();
-let browserRequest:
-  | Pick<
-      InternalRealtimeVoiceBrowserSessionCreateRequest,
-      "gatewayControl" | "onDelegationConsultDelivery"
-    >
-  | undefined;
+let browserControl: RealtimeVoiceGatewayControl | undefined;
 const submitProviderResult = vi.fn();
 const context = {
   getRuntimeConfig: () => config,
@@ -326,7 +318,7 @@ beforeEach(async () => {
   relayRequest = undefined;
   providerInstructions = undefined;
   browserVoiceSessionIds.clear();
-  browserRequest = undefined;
+  browserControl = undefined;
   vi.clearAllMocks();
   mocks.runEmbeddedAgent.mockReset();
   rpcSourceTesting.clear();
@@ -341,8 +333,8 @@ beforeEach(async () => {
     createBrowserSession: async (request) => {
       providerInstructions = request.instructions;
       callback = request.runAgentConsult;
-      browserRequest = request;
-      request.gatewayControl?.bindBridge(makeConsultBridge(submitProviderResult));
+      browserControl = request.gatewayControl;
+      browserControl?.bindBridge(makeConsultBridge(submitProviderResult));
       return {
         provider: "synthetic-voice",
         transport: "webrtc",
@@ -865,265 +857,6 @@ it("restores bounded relay history after the original voice provider finishes cl
   }
 });
 
-const readbackOrders = ["browser first", "sideband first", "sideband only", "new delivery"];
-it.each(readbackOrders)("stores one public readback (%s)", async (order) => {
-  client.connect.caps = ["talk-linked-readbacks"];
-  const voiceSessionId = expectDefined(
-    (
-      await createNativeTalkCall(dispatch, true, {
-        capabilities: ["voice-transcript"],
-      })
-    ).voiceSessionId,
-    "browser voice session",
-  );
-  const target = resolveTalkVoiceSession({
-    kind: "client",
-    connId: client.connId,
-    voiceSessionId,
-  }).sessionTarget;
-  const scope = sessionScope(target);
-  const sessionId = expectDefined(loadSessionEntry(scope)?.sessionId, "backing session");
-  const runId = "weather-run";
-  const release = await registerClientVoiceConsultRun({
-    agentId: target.agentId,
-    sessionKey: "main",
-    voiceSessionId,
-    runId,
-  });
-  onTestFinished(release);
-  const content = [{ type: "text", text: "[Forecast](https://example.test): sunny." }];
-  const { messageId } = await appendTranscriptMessage(
-    { ...scope, sessionId },
-    {
-      eventId: "weather-reply",
-      message: { role: "assistant", content, stopReason: "stop", __openclaw: { runId } },
-      now: 5,
-    },
-  );
-  const text = "It is sunny this afternoon.";
-  const partial = "It is sunny";
-  const deliver = expectDefined(browserRequest?.onDelegationConsultDelivery, "delivery callback");
-  deliver({ delegationItemId: "weather", runId, messageId });
-  const browserFinal = async (entryId: string, delegationItemId: string, words: string) => {
-    expectOk(
-      await dispatch("talk.client.transcript", {
-        sessionKey: "main",
-        voiceSessionId,
-        role: "assistant",
-        entryId,
-        text: words,
-        delegationItemId,
-      }),
-    );
-  };
-  const sideband = expectDefined(
-    browserRequest?.gatewayControl?.onTranscript,
-    "provider transcript",
-  );
-  if (order === "browser first") {
-    await browserFinal("1", "weather", text);
-  }
-  sideband("assistant", partial, true);
-  sideband("user", "What about tomorrow?", true);
-  sideband("assistant", "Let me check.", true);
-  let spokenResponse = order === "sideband only" ? partial : text;
-  if (order === "sideband first") {
-    await browserFinal("1", "weather", text);
-  } else if (order === "new delivery") {
-    spokenResponse = "Sunny.";
-    deliver({ delegationItemId: "retry", runId, messageId });
-    await browserFinal("2", "retry", spokenResponse);
-    // Even a complete browser copy of the first attempt must not replace the retry.
-    await browserFinal("1", "weather", text);
-  }
-  expectOk(await dispatch("talk.client.close", { sessionKey: "main", voiceSessionId }));
-  const saved = readSessionTranscriptMessageEvents({ ...scope, sessionId });
-  expect(saved).toMatchObject([
-    { event: { message: { content, __openclaw: { runId, spokenResponse } } } },
-    {
-      event: {
-        message: { role: "user", content: [{ type: "text", text: "What about tomorrow?" }] },
-      },
-    },
-    {
-      event: { message: { role: "assistant", content: [{ type: "text", text: "Let me check." }] } },
-    },
-  ]);
-  expect(saved.at(-1)).not.toHaveProperty("event.message.__openclaw.voiceTranscript");
-});
-
-it("trusts only consult deliveries issued to this browser for transcript attachment", async () => {
-  const voiceSessionId = "voice-delivery";
-  const { owner } = createControlFixture({
-    voiceSessionId,
-    connId: client.connId,
-    sessionTarget: await prepareTalkSessionTarget(config, "main"),
-    controlSource: "delegation",
-  });
-  owner.activate();
-  onTestFinished(() => owner.close());
-  const append = vi
-    .spyOn(clientTranscript, "appendTalkClientTranscript")
-    .mockResolvedValue(undefined);
-  onTestFinished(() => append.mockRestore());
-  const delivery = { runId: "run-1", messageId: "answer-1" };
-  const submit = async (delegationItemId = "item-1") => {
-    const respond = await dispatch("talk.client.transcript", {
-      sessionKey: "main",
-      voiceSessionId,
-      entryId: String(append.mock.calls.length + 1),
-      role: "assistant",
-      text: "Spoken answer.",
-      delegationItemId,
-    });
-    expect(validateTalkClientMutationResult(respond.mock.calls.at(-1)?.[1])).toBe(true);
-    expectOk(respond, { ok: true });
-    return append.mock.calls.at(-1)?.[0].consultDelivery;
-  };
-  expect(await submit()).toBeUndefined();
-  owner.publishDelegationConsultDelivery({ ...delivery, delegationItemId: "item-1" });
-  append.mockResolvedValueOnce({ duplicateOf: delivery.messageId });
-  expect(await submit()).toEqual(delivery);
-  expect(await submit("different-item")).toBeUndefined();
-  const previous = client;
-  client = { ...previous, connId: "other-connection" };
-  try {
-    expect(await submit()).toBeUndefined();
-  } finally {
-    client = previous;
-  }
-  await owner.close();
-  expect(await submit()).toBeUndefined();
-});
-
-it.each([
-  "browser",
-  "legacy browser",
-  "fallback",
-  "unbound",
-  "failure",
-  "cancelled",
-  "gateway",
-  "ios",
-  "no-transcript",
-] as const)(
-  "announces only admitted browser delegations before agent dispatch (%s)",
-  async (mode) => {
-    if (mode !== "legacy browser") {
-      client.connect.caps = ["talk-linked-readbacks"];
-    }
-    if (mode === "ios") {
-      client.connect.client = {
-        ...client.connect.client,
-        id: "openclaw-ios",
-        mode: "ui",
-        platform: "ios",
-      };
-    }
-    const lookup = vi.spyOn(clientTranscript, "findTalkConsultReply");
-    onTestFinished(() => lookup.mockRestore());
-    if (mode === "browser") {
-      lookup.mockResolvedValueOnce({ id: "answer", text: "Synthetic consult answer" });
-    } else if (mode === "fallback") {
-      const note = setReplyPayloadMetadata(
-        { text: "Earlier answer." },
-        { precedingInputAnswer: true },
-      );
-      mocks.runEmbeddedAgent.mockResolvedValueOnce({ payloads: [note], meta: { durationMs: 0 } });
-    } else if (mode === "failure") {
-      mocks.runEmbeddedAgent.mockRejectedValueOnce(new Error("Consult failed"));
-    }
-    const { voiceSessionId } = await createNativeTalkCall(dispatch, true, {
-      capabilities:
-        mode === "gateway"
-          ? ["gateway-control-v1"]
-          : mode === "no-transcript"
-            ? []
-            : ["voice-transcript"],
-    });
-    if (mode === "legacy browser") {
-      expect(browserRequest?.onDelegationConsultDelivery).toBeUndefined();
-    }
-    const run = expectDefined(callback, "browser delegation");
-    const caller = new AbortController();
-    const broadcast = vi.mocked(context.broadcastToConnIds);
-    broadcast.mockClear();
-    const register = voiceSessions.registerClientVoiceConsultRun;
-    const registration = vi
-      .spyOn(voiceSessions, "registerClientVoiceConsultRun")
-      .mockImplementationOnce(async (params) => {
-        const release = await register(params);
-        expect(broadcast).not.toHaveBeenCalled();
-        if (mode === "cancelled") {
-          caller.abort(new Error("Cancelled during registration"));
-        }
-        return release;
-      });
-    onTestFinished(() => registration.mockRestore());
-    run.adoptCompletionClaims?.();
-    const pending = run({ prompt: "Check my calendar", signal: caller.signal });
-    if (mode === "cancelled") {
-      await expect(pending).rejects.toThrow("Cancelled during registration");
-      run.claimFailureAppend?.();
-      expect(broadcast).not.toHaveBeenCalled();
-      expect(mocks.runEmbeddedAgent).not.toHaveBeenCalled();
-      return;
-    }
-    if (mode === "failure") {
-      await expect(pending).rejects.toThrow("Consult failed");
-      run.claimFailureAppend?.();
-    } else {
-      const result = await pending;
-      run.claimAppend?.();
-      if (mode === "fallback") {
-        expect(result).toEqual({ text: "I couldn't find an answer to that." });
-      }
-    }
-    const runId = expectDefined(mocks.runEmbeddedAgent.mock.calls[0]?.[0].runId, "admitted run");
-    if (mode === "fallback" || mode === "unbound" || mode === "failure") {
-      expect(broadcast).toHaveBeenCalledTimes(2);
-      expect(broadcast).toHaveBeenLastCalledWith(
-        "talk.event",
-        {
-          voiceSessionId,
-          talkEvent: expect.objectContaining({
-            type: "tool.result",
-            turnId: runId,
-            final: true,
-            payload: { name: "openclaw_agent_consult", result: { runId } },
-          }),
-        },
-        new Set([client.connId]),
-        { dropIfSlow: false },
-      );
-      return;
-    }
-    if (mode !== "browser") {
-      expect(broadcast).not.toHaveBeenCalled();
-      expect(lookup).not.toHaveBeenCalled();
-      return;
-    }
-    expect(lookup).toHaveBeenCalledOnce();
-    expect(broadcast).toHaveBeenCalledExactlyOnceWith(
-      "talk.event",
-      {
-        voiceSessionId,
-        talkEvent: expect.objectContaining({
-          sessionId: voiceSessionId,
-          type: "tool.call",
-          turnId: runId,
-          transport: "webrtc",
-          final: false,
-          payload: { name: "openclaw_agent_consult", runId },
-        }),
-      },
-      new Set([client.connId]),
-      { dropIfSlow: true },
-    );
-    expect(broadcast).toHaveBeenCalledBefore(mocks.runEmbeddedAgent);
-  },
-);
-
 it.for(["status", "cancelled", "successor"] as const)(
   "keeps a native relay consult bound while voice registration waits (%s)",
   async (phase, { signal }) => {
@@ -1298,7 +1031,7 @@ it.each([
 registerNativeConsultExactControlTests({
   getConfig: () => config,
   getCallback: () => callback!,
-  getBrowserControl: () => browserRequest!.gatewayControl!,
+  getBrowserControl: () => browserControl!,
   runEmbeddedAgent: mocks.runEmbeddedAgent,
   context,
   dispatch,

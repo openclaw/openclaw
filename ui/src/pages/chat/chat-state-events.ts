@@ -1,11 +1,5 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ChatMessageGetResult } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import {
-  readAssistantSpokenResponse,
-  readAssistantSpokenResponseOrder,
-  shouldUpdateSpokenResponse,
-} from "../../../../src/shared/assistant-display-content.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
@@ -18,14 +12,11 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import type { SessionChangedRowResult } from "../../lib/sessions/session-row-reconcile.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
-import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { invalidateChatBranches, refreshChatBranches } from "./chat-history-branches.ts";
-import { commitCurrentChatHistorySnapshot } from "./chat-history-snapshot.ts";
 import {
   getAcceptedChatHistorySession,
   getChatHistoryLoadState,
   invalidateChatInputHistory,
-  matchesChatHistoryTarget,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
@@ -47,7 +38,6 @@ import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.t
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import {
   advanceProjectedInputLeaf,
-  publishChatSessionProjectionMessages,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
   retireChatSubmissionDisplay,
@@ -59,7 +49,7 @@ import {
 } from "./run-lifecycle.ts";
 import { applySessionApprovalEvent } from "./session-approval-projection.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
-import { readChatHistoryCursor, setChatHistoryCursor } from "./session-message-cache.ts";
+import { readChatHistoryCursor } from "./session-message-cache.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { rememberAuthoritativeTerminal } from "./terminal-message-identity.ts";
 
@@ -323,73 +313,6 @@ function handleSessionMessageEvent(
   return matchesChat;
 }
 
-async function refreshSpokenResponse(
-  state: ChatPageHost,
-  messageId: string,
-  presented: boolean,
-): Promise<void> {
-  const { client, sessionKey, currentSessionId: sessionId } = state;
-  const agentId = resolveChatAgentId(state);
-  const matches = (message: unknown) => readSessionMessageIdentity(message)?.id === messageId;
-  // The reply may be many pages behind the append cursor. Keep the loaded window intact.
-  if (client && state.connected && sessionId && state.chatMessages.some(matches)) {
-    const ownsConnection = captureChatConnectionOwner(state);
-    const history = getChatHistoryLoadState(state);
-    const result = await client
-      .request<ChatMessageGetResult>("chat.message.get", {
-        sessionKey,
-        agentId,
-        sessionId,
-        messageId,
-        // Only metadata is needed. Reserve the full written answer for Review.
-        maxChars: 1,
-      })
-      .catch(() => undefined);
-    // Let an older history snapshot publish its messages and cursor before patching the reply.
-    if (history.phase === "in-flight") {
-      await history.promise;
-    }
-    if (
-      !ownsConnection() ||
-      !matchesChatHistoryTarget(state, sessionKey, agentId) ||
-      state.currentSessionId !== sessionId
-    ) {
-      return;
-    }
-    const index = state.chatMessages.findIndex(matches);
-    const current = asNullableRecord(state.chatMessages[index]);
-    const message = result?.ok && matches(result.message) ? result.message : undefined;
-    const spokenResponse = readAssistantSpokenResponse(message);
-    if (current?.role === "assistant" && spokenResponse) {
-      const spokenResponseOrder = readAssistantSpokenResponseOrder(message);
-      if (
-        !shouldUpdateSpokenResponse(
-          readAssistantSpokenResponse(current),
-          spokenResponse,
-          readAssistantSpokenResponseOrder(current),
-          spokenResponseOrder,
-        )
-      ) {
-        return;
-      }
-      // Keep the current history preview and its display-cap marker together.
-      const updated = {
-        ...current,
-        __openclaw: {
-          ...asNullableRecord(current["__openclaw"]),
-          spokenResponse,
-          ...(spokenResponseOrder ? { spokenResponseOrder } : {}),
-        },
-      };
-      publishChatSessionProjectionMessages(state, state.chatMessages.with(index, updated));
-      commitCurrentChatHistorySnapshot(state);
-      return;
-    }
-  }
-  setChatHistoryCursor(state, undefined);
-  refreshChatEventHistory(state, presented, true);
-}
-
 function handleSessionsChangedEvent(
   state: ChatPageHost,
   payload: unknown,
@@ -472,14 +395,10 @@ function handleSessionsChangedEvent(
     matchesChat &&
     source?.phase === "message" &&
     source.message === undefined &&
-    source.messageSeq === undefined &&
-    (source.messageId === undefined || source.reason === "message.refresh")
+    source.messageId === undefined &&
+    source.messageSeq === undefined
   ) {
     invalidateChatBranches(state);
-    if (source.reason === "message.refresh" && typeof source.messageId === "string") {
-      void refreshSpokenResponse(state, source.messageId, presented);
-      return true;
-    }
     refreshChatEventHistory(state, presented, true);
     return true;
   }

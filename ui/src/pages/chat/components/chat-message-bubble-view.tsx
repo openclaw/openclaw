@@ -15,7 +15,6 @@ import {
   useContext,
 } from "solid-js";
 import { readMessageWorkContext } from "../../../../../src/chat/work-context.js";
-import { readAssistantSpokenResponse } from "../../../../../src/shared/assistant-display-content.ts";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -34,7 +33,6 @@ import "../../../components/solid/person-reference.tsx";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
-import { ChatBubbleActivity } from "./chat-bubble-activity-view.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { OmittedMedia, PairingQrNotices } from "./chat-message-attachment-status-solid.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
@@ -73,9 +71,7 @@ import {
 } from "./chat-message-text-view.tsx";
 import { ReplyLineView } from "./chat-reply-attribution.tsx";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
-import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
-import { ChatSpokenResponse, ChatSpokenResponseLabel, Caption } from "./chat-spoken-response.tsx";
 import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 import { WorkspaceConflictTranscriptMessage } from "./chat-workspace-conflict.tsx";
 import { SubmittedAppContext } from "./submitted-app-context.tsx";
@@ -94,14 +90,6 @@ const PluginInlineView = lazy(() => import("../../../plugins/control-ui-inline-v
   export: "PluginInlineView",
 });
 
-function SavedSpeech(props: { text: string | null | undefined }) {
-  return (
-    <span class="chat-text" ref={elementRef(registerChatSearchTextBlock)}>
-      {props.text}
-    </span>
-  );
-}
-
 export function GroupedMessage(props: {
   preparation: ChatMessageRenderPreparation;
   messageKey: string;
@@ -114,9 +102,6 @@ export function GroupedMessage(props: {
     prepareGroupedMessage(props.preparation, props.messageKey, props.options, props.onOpenSidebar),
   );
   const messageElements = useContext(TranscriptMessageElementsContext);
-  const liveSpeech = () =>
-    props.options.liveSpeech?.(persistedMessageEntryId(props.preparation.message));
-  const savedSpeech = () => readAssistantSpokenResponse(props.preparation.message);
   const initialMessageKey = untrack(() => props.messageKey);
   createEffect(
     () => [props.options.mediaOwner, props.messageKey, state().nextPairingQrExpiresAt] as const,
@@ -189,23 +174,6 @@ export function GroupedMessage(props: {
                           />
                         </ForwardedDescriptionDisclosure>
                       </Match>
-                      <Match when={state().voiceTranscript || state().talkProgress}>
-                        <ChatBubbleActivity
-                          label={
-                            state().voiceTranscript
-                              ? t("chat.messages.voiceTranscript")
-                              : t("chat.messages.talkProgress")
-                          }
-                          open={props.options.searchResult}
-                        >
-                          <BubbleContents
-                            state={state}
-                            messageKey={props.messageKey}
-                            options={props.options}
-                            onOpenSidebar={props.onOpenSidebar}
-                          />
-                        </ChatBubbleActivity>
-                      </Match>
                       <Match when={state().onlyToolCards}>
                         <InlineToolCards
                           cards={state().toolCards}
@@ -220,8 +188,10 @@ export function GroupedMessage(props: {
                         />
                       </Match>
                       <Match when={true}>
-                        <Show when={state().standaloneSpeech}>
-                          <ChatSpokenResponseLabel />
+                        <Show when={state().voiceTranscript}>
+                          <div class="chat-spoken-response__label">
+                            {t("chat.messages.spokenResponse")}
+                          </div>
                         </Show>
                         <BubbleContents
                           state={state}
@@ -246,13 +216,6 @@ export function GroupedMessage(props: {
                     </Show>
                     {props.reactions}
                   </div>
-                  <Show when={savedSpeech() || liveSpeech()}>
-                    <ChatSpokenResponse>
-                      <Show when={liveSpeech()} fallback={<SavedSpeech text={savedSpeech()} />}>
-                        {(entry) => <Caption entry={entry()} />}
-                      </Show>
-                    </ChatSpokenResponse>
-                  </Show>
                   <Show when={props.options.pendingDelivery}>
                     <span class="chat-pending-description sr-only">
                       {t("chat.queue.states.waitingToSend")}

@@ -16,7 +16,7 @@ import {
   RealtimeTalkPcmInputPump,
 } from "./talk/audio.ts";
 import { RealtimeTalkInputOwner } from "./talk/capture.ts";
-import { describeRealtimeTalkInputError } from "./talk/device-errors.ts";
+import { describeRealtimeTalkInputError } from "./talk/input.ts";
 import { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
 registerEnglishCatalog(registerChatDictationEnglish);

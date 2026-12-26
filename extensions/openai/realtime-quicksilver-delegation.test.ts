@@ -292,17 +292,15 @@ it("consumes bounded transcript context once and in event order", async () => {
 });
 
 it("consumes aborted ownership before starting the pending replacement", async () => {
-  const firstResult = deferred<{ text: string; runId: string; messageId: string }>();
+  const firstResult = deferred<{ text: string }>();
   const runAgentConsult = vi
     .fn<ConsultRunner>()
     .mockImplementationOnce(async () => await firstResult.promise)
-    .mockResolvedValue({ text: "latest result", runId: "latest-run", messageId: "latest-answer" });
+    .mockResolvedValue({ text: "latest result" });
   const claimAppend = vi.fn(() => true);
-  const onDelegationConsultDelivery = vi.fn();
   const { controller, socket } = createDelegationHarness({
     claimAppend,
     runAgentConsult,
-    onDelegationConsultDelivery,
   });
 
   delegate(controller, "delegation-first", "first task");
@@ -310,7 +308,7 @@ it("consumes aborted ownership before starting the pending replacement", async (
   delegate(controller, "delegation-latest", "latest task");
   expect(runAgentConsult.mock.calls[0]?.[0].signal?.aborted).toBe(true);
 
-  firstResult.resolve({ text: "stale result", runId: "stale-run", messageId: "stale-answer" });
+  firstResult.resolve({ text: "stale result" });
   await vi.waitFor(() => expect(runAgentConsult).toHaveBeenCalledTimes(2));
   await waitForAppend(socket, "delegation-latest", "latest result");
 
@@ -319,101 +317,13 @@ it("consumes aborted ownership before starting the pending replacement", async (
     runAgentConsult.mock.invocationCallOrder[1] ?? Number.POSITIVE_INFINITY,
   );
   expect(readAppends(socket)).toHaveLength(1);
-  expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
-    delegationItemId: "delegation-latest",
-    runId: "latest-run",
-    messageId: "latest-answer",
-  });
-});
-
-it("replays a bound answer for a new item on the same voice turn without rerunning the task", async () => {
-  const runAgentConsult = vi.fn<ConsultRunner>().mockResolvedValue({
-    text: "Here are the links.",
-    runId: "run",
-    messageId: "answer",
-  });
-  const onDelegationConsultDelivery = vi.fn();
-  const { controller, socket } = createDelegationHarness({
-    runAgentConsult,
-    onDelegationConsultDelivery,
-  });
-  function request(id: string, turn: string | undefined, text = "Fetch me all news items") {
-    frame(controller, {
-      type: "delegation.created",
-      item: {
-        id,
-        type: "delegation",
-        target: "client",
-        user_bidi_turn_id: turn,
-        content: inputText(text),
-      },
-    });
-  }
-  request("first", "voice-1");
-  await waitForAppend(socket, "first", "Here are the links.");
-  request("retry", "voice-1");
-  request("retry", "voice-1");
-  await nextEventLoopTurn();
-  expect(runAgentConsult).toHaveBeenCalledOnce();
-  expect(readAppends(socket)).toEqual([
-    delegationAppend("first", "Here are the links."),
-    delegationAppend("retry", "Here are the links."),
-  ]);
-  expect(onDelegationConsultDelivery).toHaveBeenCalledTimes(2);
-  expect(onDelegationConsultDelivery).toHaveBeenLastCalledWith({
-    delegationItemId: "retry",
-    runId: "run",
-    messageId: "answer",
-  });
-  request("next", "voice-2");
-  await waitForAppend(socket, "next", "Here are the links.");
-  request("change", "voice-2", "Include article links");
-  await waitForAppend(socket, "change", "Here are the links.");
-  request("missing", undefined);
-  await waitForAppend(socket, "missing", "Here are the links.");
-  request("unknown", undefined);
-  await waitForAppend(socket, "unknown", "Here are the links.");
-  runAgentConsult.mockResolvedValueOnce({ text: "Still working." });
-  request("unbound", "voice-3");
-  await waitForAppend(socket, "unbound", "Still working.");
-  request("try-again", "voice-3");
-  await waitForAppend(socket, "try-again", "Here are the links.");
-  expect(runAgentConsult).toHaveBeenCalledTimes(7);
-});
-
-it("binds a completed answer to the delegation that received it after steering", async () => {
-  const steerAgentConsult = vi
-    .fn<NonNullable<ConsultRunner["steer"]>>()
-    .mockResolvedValue({ text: "" });
-  const onDelegationConsultDelivery = vi.fn();
-  const { controller, socket, result } = pendingHarness({
-    steerAgentConsult,
-    onDelegationConsultDelivery,
-  });
-
-  delegate(controller, "delegation-original", "first task");
-  delegate(controller, "delegation-steered", "revised task");
-  await vi.waitFor(() => expect(steerAgentConsult).toHaveBeenCalledOnce());
-  result.resolve({ text: "Consult answer", runId: "original-run", messageId: "original-answer" });
-
-  await waitForAppend(socket, "delegation-steered", "Consult answer");
-  expect(readAppends(socket, "delegation-original")).toEqual([]);
-  expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
-    delegationItemId: "delegation-steered",
-    runId: "original-run",
-    messageId: "original-answer",
-  });
 });
 
 it("sends each yielded result once to the latest steered delegation", async () => {
   const steerAgentConsult = vi
     .fn<NonNullable<ConsultRunner["steer"]>>()
     .mockResolvedValue({ text: "" });
-  const onDelegationConsultDelivery = vi.fn();
-  const { controller, socket, result, runAgentConsult } = pendingHarness({
-    steerAgentConsult,
-    onDelegationConsultDelivery,
-  });
+  const { controller, socket, result, runAgentConsult } = pendingHarness({ steerAgentConsult });
 
   delegate(controller, "delegation-first", "first task");
   delegate(controller, "delegation-second", "second task");
@@ -426,14 +336,8 @@ it("sends each yielded result once to the latest steered delegation", async () =
   expect(steerAgentConsult.mock.calls[0]?.[0].prompt).toContain("latest task");
   expect(steerAgentConsult.mock.calls[0]?.[0].prompt).not.toContain("second task");
 
-  result.resolve({
-    text: "work continues",
-    yielded: true,
-    runId: "pending-run",
-    messageId: "progress",
-  });
+  result.resolve({ text: "work continues", yielded: true });
   await waitForAppend(socket, "delegation-latest", "work continues");
-  expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
   expect(request?.requesterFinal?.append("first result", true)).toBe(true);
   expect(appendFinal(runAgentConsult, 0, "latest result")).toBe(true);
   expect(appendFinal(runAgentConsult, 0, "duplicate result")).toBe(false);
@@ -535,11 +439,7 @@ it("returns a speakable failure for a delegated Unicode failure", async () => {
   const expectedReason = "x".repeat(179);
   const error = new Error(`${expectedReason}🤖`);
   const runAgentConsult = vi.fn<ConsultRunner>().mockRejectedValue(error);
-  const onDelegationConsultDelivery = vi.fn();
-  const { controller, logger, socket } = createDelegationHarness({
-    runAgentConsult,
-    onDelegationConsultDelivery,
-  });
+  const { controller, logger, socket } = createDelegationHarness({ runAgentConsult });
 
   delegate(controller, "delegation-failed", "do work");
 
@@ -554,7 +454,6 @@ it("returns a speakable failure for a delegated Unicode failure", async () => {
     }),
   );
   expect(socket.sent.join("\n")).not.toContain(error.message);
-  expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
   expect(logger.warn).toHaveBeenCalledWith(
     `OpenAI GPT-Live delegation consult failed: ${expectedReason}`,
   );

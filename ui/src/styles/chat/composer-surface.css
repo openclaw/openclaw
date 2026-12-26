@@ -109,7 +109,7 @@
   margin: var(--chat-composer-top-margin) auto 0;
 }
 
-.chat-footer .agent-chat__composer-shell > :not(.agent-chat__composer-float) {
+.chat-footer .agent-chat__composer-shell > :not(.chat-footer__context) {
   flex-shrink: 0;
 }
 

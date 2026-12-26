@@ -30,10 +30,7 @@ import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-suppor
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
-import {
-  commitCurrentChatHistorySnapshot,
-  type ChatHistoryResult,
-} from "./chat-history-snapshot.ts";
+import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { historyBudget, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { removeQueuedMessage, keepVolatileQueuedMessage } from "./chat-queue.ts";
@@ -70,11 +67,6 @@ import {
 } from "./queued-message-edit.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
-import {
-  readChatHistoryCursor,
-  readChatSessionSnapshot,
-  setChatHistoryCursor,
-} from "./session-message-cache.ts";
 import { createHost as createToolStreamHost } from "./tool-stream.test-helpers.ts";
 
 function textMessage(text: string, role = "assistant") {
@@ -814,150 +806,6 @@ describe("canonical session message recovery", () => {
   });
 
   it.each([
-    { reason: "same delivery", previous: "Sunny", current: "Sunny until noon.", order: undefined },
-    {
-      reason: "shorter retry",
-      previous: "The library opens on Sunday",
-      current: "Doors open at noon.",
-      order: 2,
-    },
-  ])(
-    "keeps the latest readback when an older refresh arrives last ($reason)",
-    async ({ previous, current, order }) => {
-      const answer = { ...textMessage("Linked answer"), __openclaw: { id: "reply", seq: 1 } };
-      const result = (spokenResponse: string, spokenResponseOrder?: number) => ({
-        ok: true,
-        message: {
-          ...answer,
-          __openclaw: {
-            ...answer["__openclaw"],
-            spokenResponse,
-            ...(spokenResponseOrder ? { spokenResponseOrder } : {}),
-          },
-        },
-      });
-      const { state, request } = createSessionEventState({
-        connected: true,
-        chatMessages: [order ? result(previous).message : answer],
-        chatHistoryPagination: { hasMore: false },
-      });
-      const earlier = createDeferred<ReturnType<typeof result>>();
-      const complete = result(current, order);
-      request.mockReturnValueOnce(earlier.promise).mockResolvedValueOnce(complete);
-      const refresh = () =>
-        emitGatewayEvent(state, "sessions.changed", {
-          sessionKey: state.sessionKey,
-          agentId: "main",
-          phase: "message",
-          reason: "message.refresh",
-          messageId: "reply",
-        });
-      refresh();
-      refresh();
-      await vi.waitFor(() => expect(state.chatMessages[0]).toEqual(complete.message));
-      earlier.resolve(result(previous));
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-      expect(state.chatMessages[0]).toEqual(complete.message);
-    },
-  );
-
-  it("keeps a spoken response when an older full history request finishes last", async () => {
-    const answer = { ...textMessage("Linked answer"), __openclaw: { id: "reply", seq: 1 } };
-    const refreshed = {
-      ...answer,
-      __openclaw: { ...answer["__openclaw"], spokenResponse: "Spoken only" },
-    };
-    const { state, request } = createSessionEventState({
-      connected: true,
-      chatMessages: [answer],
-      chatHistoryPagination: { hasMore: false },
-    });
-    const history = createDeferred<ChatHistoryResult>();
-    request
-      .mockReturnValueOnce(history.promise)
-      .mockResolvedValueOnce({ ok: true, message: refreshed });
-    const olderRead = loadChatHistory(state, { fresh: true });
-    expect(request.mock.calls[0]?.[0]).toBe("chat.history");
-    emitGatewayEvent(state, "sessions.changed", {
-      sessionKey: state.sessionKey,
-      agentId: "main",
-      phase: "message",
-      reason: "message.refresh",
-      messageId: "reply",
-    });
-    expect(request.mock.calls[1]?.[0]).toBe("chat.message.get");
-    await request.mock.results[1]?.value;
-    history.resolve({ messages: [answer], sessionId: "selected-session", deltaCursor: "new-page" });
-    await olderRead;
-    expect(state.chatMessages[0]).toEqual(refreshed);
-    const cached = readChatSessionSnapshot(state.chatMessagesBySession!, state, {
-      sessionKey: state.sessionKey,
-    });
-    expect(cached?.messages[0]).toEqual(refreshed);
-    expect(cached?.deltaCursor).toBe("new-page");
-  });
-
-  it("keeps an older reply capped and the cursor intact when Talk attaches speech", async () => {
-    const full = "x".repeat(12_000);
-    const answer = {
-      ...textMessage(full.slice(0, 8_000) + "\n...(truncated)..."),
-      __openclaw: { id: "early", seq: 1, truncated: true, reason: "display-cap" },
-    };
-    const newer = Array.from({ length: 85 }, (_, index) => ({
-      ...textMessage("Later reply"),
-      __openclaw: { id: `later-${index}`, seq: index + 2 },
-    }));
-    const { state, request } = createSessionEventState({
-      connected: true,
-      chatMessages: [answer, ...newer],
-      chatHistoryPagination: { hasMore: true },
-      chatRunId: "active-run",
-    });
-    const refreshed = {
-      ...answer,
-      __openclaw: { ...answer["__openclaw"], spokenResponse: "Spoken only" },
-    };
-    request.mockResolvedValueOnce({
-      ok: true,
-      message: {
-        ...textMessage(full),
-        __openclaw: { id: "early", seq: 1, spokenResponse: "Spoken only" },
-      },
-    });
-    commitCurrentChatHistorySnapshot(state, "latest-page");
-    emitGatewayEvent(state, "sessions.changed", {
-      sessionKey: state.sessionKey,
-      agentId: "main",
-      phase: "message",
-      reason: "message.refresh",
-      messageId: "early",
-    });
-    await vi.waitFor(() =>
-      expect(state.chatMessages[0]).toHaveProperty("__openclaw.spokenResponse", "Spoken only"),
-    );
-    expect(state.chatMessages[0]).toEqual(refreshed);
-    expect(request).toHaveBeenCalledExactlyOnceWith(
-      "chat.message.get",
-      expect.objectContaining({
-        sessionKey: state.sessionKey,
-        sessionId: state.currentSessionId,
-        messageId: "early",
-        maxChars: 1,
-      }),
-    );
-    expect(state.chatMessages.slice(1)).toEqual(newer);
-    expect(state.chatRunId).toBe("active-run");
-    expect(readChatHistoryCursor(state)).toBe("latest-page");
-    const cached = readChatSessionSnapshot(state.chatMessagesBySession!, state, {
-      sessionKey: state.sessionKey,
-    });
-    expect(cached?.messages[0]).toEqual(refreshed);
-    expect(cached?.deltaCursor).toBe("latest-page");
-  });
-
-  it.each([
     {
       name: "disconnected pending transcript",
       connected: false,
@@ -977,14 +825,11 @@ describe("canonical session message recovery", () => {
       ...(!connected ? { chatMessages: [selectedUser] } : {}),
       ...(!otherSession && !identified && connected ? { chatRunId: "active-run" } : {}),
     });
-    setChatHistoryCursor(state, "before-metadata-update");
     emitGatewayEvent(state, "sessions.changed", {
       sessionKey: otherSession ? "agent:other:main" : state.sessionKey,
       agentId: otherSession ? "other" : "main",
       phase: "message",
-      ...(identified
-        ? { messageId: "already-authoritative-user", messageSeq: 3 }
-        : { reason: "message.refresh", messageId: "not-loaded" }),
+      ...(identified ? { messageId: "already-authoritative-user", messageSeq: 3 } : {}),
     });
     if (!connected) {
       expect(state.chatMessages).toEqual([selectedUser]);

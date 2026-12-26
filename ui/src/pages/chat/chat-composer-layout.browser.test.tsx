@@ -2,7 +2,6 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import { loadDragPreview } from "../../app/drag-preview.ts";
-import { t } from "../../i18n/index.ts";
 import {
   createComposerContainer,
   createComposerProps,
@@ -16,12 +15,10 @@ import {
 import { prepareComposerWidthEdge } from "./components/chat-composer-width-ref.tsx";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import baseStyles from "../../styles/base.css?inline";
-import mobileStyles from "../../styles/chat/composer-mobile.css?inline";
 import surfaceStyles from "../../styles/chat/composer-surface.css?inline";
 import composerStyles from "../../styles/chat/composer.css?inline";
 import layoutStyles from "../../styles/chat/layout.css?inline";
 import startupStyles from "../../styles/chat/startup-layout.css?inline";
-import componentStyles from "../../styles/components.css?inline";
 
 const settled = () =>
   new Promise<void>((resolve) => {
@@ -82,46 +79,6 @@ describe("composer layout", () => {
         input: () => container.querySelector<HTMLElement>(".agent-chat__input")!,
       };
     }
-
-    it.each([390, 1280])(
-      "keeps the camera recovery message clear of the live preview at %ipx",
-      async (width) => {
-        await page.viewport(width, 844);
-        styles.prepend(componentStyles);
-        styles.append(mobileStyles);
-        const f = fixture();
-        f.props.mobileComposer = width === 390;
-        f.props.realtimeTalkActive = true;
-        f.props.realtimeTalkStatus = "listening";
-        f.props.realtimeTalkVideoCapable = true;
-        f.props.realtimeTalkVideoStream = new MediaStream();
-        f.props.onToggleRealtimeTalk = vi.fn();
-        f.props.onToggleRealtimeCamera = vi.fn();
-        f.props.onSwitchRealtimeCamera = vi.fn();
-        f.draw();
-        await expect.element(page.getByLabelText(t("chat.composer.cameraPreview"))).toBeVisible();
-        const preview = container.querySelector(".agent-chat__video-preview")!;
-        f.props.realtimeTalkCameraError = "discovery";
-        f.props.realtimeTalkDetail = `${t("chat.composer.switchCamera")} — ${t("lazyView.staleSubtitle")}`;
-        f.draw();
-        await settled();
-        const alert = container.querySelector(".agent-chat__composer-alert")!;
-        expect(container.querySelector(".agent-chat__video-preview")).toBe(preview);
-        expect(preview.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-          alert.getBoundingClientRect().top,
-        );
-        expect(alert.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-          f.input().getBoundingClientRect().top,
-        );
-        const video = preview.querySelector("video")!.getBoundingClientRect();
-        const camera = page.getByRole("button", { name: t("chat.composer.switchCamera") });
-        const control = camera.element().getBoundingClientRect();
-        expect(control.bottom).toBeLessThanOrEqual(video.bottom);
-        expect(control.right).toBeLessThanOrEqual(video.right);
-        await camera.click();
-        expect(f.props.onSwitchRealtimeCamera).toHaveBeenCalledOnce();
-      },
-    );
 
     it.each([1440, 1600])(
       "grows beyond six lines, caps the whole footer, and shrinks at %ipx",

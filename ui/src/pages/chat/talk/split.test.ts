@@ -18,7 +18,6 @@ import { createStorageMock } from "../../../test-helpers/storage.ts";
 import { stopChatRealtimeTalk, type ChatRealtimeState } from "../chat-realtime.ts";
 import { createChatPageStateContext } from "../chat-state-context.test-support.ts";
 import { createPageState } from "../chat-state-page.ts";
-import { RealtimeTalkConversation } from "../components/chat-realtime-row.ts";
 import { TalkChimes } from "./chimes.ts";
 
 type AudioProcessor = {
@@ -278,15 +277,10 @@ it.each([
 ])(
   "routes configured split Talk through STT, chat and Gateway speech (provider: $provider)",
   async ({ provider, leaf }) => {
-    const preload = vi
-      .spyOn(RealtimeTalkConversation, "preload")
-      .mockRejectedValue(new Error("Captions unavailable"));
-    onTestFinished(() => preload.mockRestore());
     const h = harness(provider);
     h.state.chatDisplayedLeafEntryId = leaf;
     await h.state.toggleRealtimeTalk();
     expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("listening");
-    expect(preload).not.toHaveBeenCalled();
     expect(h.request).toHaveBeenCalledWith("talk.session.create", {
       sessionKey,
       mode: "transcription",

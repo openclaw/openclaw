@@ -1,7 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
-import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -21,7 +20,6 @@ import {
   projectToolCardActivityOutcome,
   resolveToolCardOutcome,
 } from "../../../lib/chat/tool-cards.ts";
-import { resolveToolDisplayIcon } from "../../../lib/chat/tool-display-icon.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { ownSessionLaunchCalls, readSubagentCancellation } from "../chat-spawned-subagent.ts";
@@ -40,15 +38,18 @@ import {
   type ProjectedActivity,
 } from "./chat-activity-projection.ts";
 import { ChatCompactionActivity } from "./chat-compaction-activity.tsx";
-import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+import {
+  ActivityOperation,
+  PreparedActivityRow,
+  LifecycleOperations,
+} from "./chat-message-activity-operation.tsx";
 import type {
   ActivityOperationProps,
   ActivityOperationGroup,
 } from "./chat-message-bubble-options.ts";
-import { ActivityOperation, LifecycleOperations } from "./chat-message-bubble-tools.tsx";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { ChatStatusNote } from "./chat-status-note.tsx";
-import { ChatToolIcon, syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
+import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
 
@@ -404,70 +405,6 @@ type ActivityGroupContentProps = {
   renderEntries: ActivityEntries;
 };
 
-function PreparedActivityRow(props: {
-  activity: AgentActivityItem;
-  options: Pick<ActivityOperationProps["options"], "pluginToolIcons">;
-}) {
-  const operationCopy = createToolOperationCopy();
-  const recordedTitle = () =>
-    props.activity.title || resolveToolDisplayIdentity(props.activity.name ?? "").label;
-  const isDeliveryReport = () => props.activity.kind === "subagent-delivery";
-  const detail = () =>
-    props.activity.error || props.activity.summary || props.activity.progressText;
-  return (
-    <div class="chat-tool-msg-collapse">
-      <div class="chat-tool-msg-summary chat-tool-row">
-        <span class="chat-tool-msg-summary__icon" aria-hidden="true">
-          <ChatToolIcon
-            name={
-              isDeliveryReport()
-                ? "bot"
-                : props.activity.commandBearing
-                  ? "squareTerminal"
-                  : resolveToolDisplayIcon(props.activity.name ?? "")
-            }
-            tool={{
-              toolName: props.activity.name ?? "",
-              pluginToolIcons: props.options.pluginToolIcons,
-            }}
-            style={{ display: "contents" }}
-          />
-        </span>
-        <span class="chat-tool-disclosure__content">
-          <span class="chat-tool-row__title">
-            <Show when={!isDeliveryReport()} fallback={t("chat.toolCards.subagentResult")}>
-              <ChatLazyBoundary fallback={recordedTitle()} errorContent={recordedTitle()} hideError>
-                {operationCopy.preparedAutomationLabel(props.activity.name, props.activity.title) ??
-                  recordedTitle()}
-              </ChatLazyBoundary>
-            </Show>
-          </span>
-        </span>
-        <Show when={!isDeliveryReport() && props.activity.kind !== "helper-update"}>
-          <span
-            class={{
-              "chat-tool-failure": props.activity.status === "failed",
-              "chat-tool-skipped": props.activity.status === "skipped",
-              muted: props.activity.status !== "failed" && props.activity.status !== "skipped",
-            }}
-          >
-            {t(
-              `chat.toolCards.${!props.activity.status ? "outcomeUnknown" : props.activity.status}`,
-            )}
-          </span>
-        </Show>
-      </div>
-      <Show when={detail()}>
-        {(text) => (
-          <div class={isDeliveryReport() ? "chat-tool-card__block-content" : "chat-tool-msg-body"}>
-            {text()}
-          </div>
-        )}
-      </Show>
-    </div>
-  );
-}
-
 function ActivityOperationSegments(props: ActivityGroupContentProps & { data: ActivityGroupData }) {
   const operationCopy = createToolOperationCopy();
   const segments = createMemo(() => {
@@ -481,14 +418,10 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
         data.entries.some(({ message }) => transcriptRunId(message) === options.activityRunId)),
     );
     let boundary: string | undefined;
-    // Standalone messages split the disclosure, but recovery actions share one group.
-    let nextPosition = 1;
     return source.map((segment, index) => {
-      const firstPosition = nextPosition;
-      nextPosition += segment.entries.length;
       if (segment.standalone) {
         boundary = segment.key;
-        return { segment, boundary, firstPosition, prepared: undefined };
+        return { segment, boundary, prepared: undefined };
       }
       const { context, entries } = segment;
       const operations = entries.flatMap((entry) =>
@@ -512,7 +445,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
         visibleActivity: selected,
         key: segment.key,
       });
-      return { segment, boundary, firstPosition, prepared };
+      return { segment, boundary, prepared };
     });
   });
   const activeSegment = () => segments().at(-1);
@@ -554,7 +487,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
           const prepared = () => item().prepared;
           const entries = () => (
             <For each={segment().entries} keyed={(entry) => entry.key}>
-              {(entry, index) => (
+              {(entry) => (
                 <Show
                   when={entry().operation}
                   fallback={
@@ -592,9 +525,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
                     </Show>
                   }
                 >
-                  {(operation) => (
-                    <ActivityOperation {...operation()} position={item().firstPosition + index()} />
-                  )}
+                  {(operation) => <ActivityOperation {...operation()} />}
                 </Show>
               )}
             </For>
@@ -626,8 +557,6 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
             >
               <Show when={segment().lifecycle} fallback={entries()}>
                 <LifecycleOperations
-                  errorContent={entries()}
-                  position={item().firstPosition}
                   kind={segment().lifecycle!}
                   operations={segment().entries.flatMap((entry) =>
                     entry.operation ? [entry.operation] : [],

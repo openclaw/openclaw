@@ -26,14 +26,12 @@ export function isProviderVoiceTranscript(message: unknown): boolean {
   );
 }
 
-// A voice turn without a delivery stays in its own row when history replaces
-// the live caption. Similar wording does not establish a link to an answer.
-export function isStandaloneTalkSpeech(message: unknown): boolean {
+// Recognize saved Talk speech by its source, even if it repeats the written answer.
+export function isTalkSpeech(message: unknown): boolean {
   const record = asRecord(message);
   return (
     record?.role === "assistant" &&
-    isTalkTranscriptMessage(message) &&
-    !isProviderVoiceTranscript(message)
+    (isTalkTranscriptMessage(message) || isProviderVoiceTranscript(message))
   );
 }
 
@@ -157,7 +155,7 @@ export function assistantMessageKind(
   if (isProviderVoiceTranscript(message)) {
     return "voice-transcript";
   }
-  if (isStandaloneTalkSpeech(message)) {
+  if (isTalkSpeech(message)) {
     return "talk-speech";
   }
   return (

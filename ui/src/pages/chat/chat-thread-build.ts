@@ -24,7 +24,7 @@ import {
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { formatCompactTokenCount } from "../../lib/format.ts";
-import { isStandaloneTalkSpeech } from "./chat-assistant-reply.ts";
+import { isTalkSpeech } from "./chat-assistant-reply.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
 import { promptTokens } from "./chat-context-growth.ts";
@@ -694,7 +694,7 @@ export function buildChatItems(
     let index = minimum;
     while (index < maximum) {
       const item = items[index]!;
-      if (item.kind !== "message" || !isStandaloneTalkSpeech(item.message)) {
+      if (item.kind !== "message" || !isTalkSpeech(item.message)) {
         break;
       }
       index++;

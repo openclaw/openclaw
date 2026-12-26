@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Icon } from "../../components/solid/icon.tsx";
 import { t } from "../../i18n/index.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
-import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   findComposerButton as button,
   renderComposerFixture as renderComposer,
@@ -33,13 +32,6 @@ function cameraStream(facingMode: string): MediaStream {
 }
 afterEach(() => resetComposerFixture());
 
-const waitForPreview = (container: ParentNode) =>
-  waitForSolid(() => {
-    const preview = container.querySelector("video");
-    expect(preview).not.toBeNull();
-    return preview!;
-  });
-
 it("enables the camera only for a healthy video-capable talk session", () => {
   const onToggleRealtimeCamera = vi.fn();
   const { container, props } = talk({ onToggleRealtimeCamera });
@@ -58,7 +50,7 @@ it("enables the camera only for a healthy video-capable talk session", () => {
   expect(button(failed.container, t("chat.composer.turnCameraOn")).disabled).toBe(true);
 });
 
-it("switches multiple cameras and mirrors a user-facing preview", async () => {
+it("switches multiple cameras and mirrors a user-facing preview", () => {
   const onSwitchRealtimeCamera = vi.fn();
   const stream = cameraStream("user");
   const front = { deviceId: "front", label: "Front Camera" };
@@ -67,7 +59,6 @@ it("switches multiple cameras and mirrors a user-facing preview", async () => {
     onSwitchRealtimeCamera,
     realtimeTalkCameraDevices: [front, { deviceId: "back", label: "Back Camera" }],
   });
-  await waitForPreview(container);
   const switchButton = button(container, switchLabel());
   switchButton.click();
   expect(onSwitchRealtimeCamera).toHaveBeenCalledOnce();
@@ -80,39 +71,22 @@ it("switches multiple cameras and mirrors a user-facing preview", async () => {
   expect(onSwitchRealtimeCamera).toHaveBeenCalledOnce();
   expect(container.querySelector("video")?.classList).toContain(previewClass);
   const single = renderComposer({ ...props, realtimeTalkCameraDevices: [front] });
-  await waitForPreview(single.container);
   expect(single.container.querySelector(`button[aria-label="${switchLabel()}"]`)).toBeNull();
 });
 
-it("keeps Switch camera actionable only for discovery failures with no known devices", async () => {
-  const onSwitchRealtimeCamera = vi.fn();
-  const { container, props } = talk({
-    realtimeTalkVideoStream: cameraStream("user"),
-    realtimeTalkCameraDevices: [],
-    realtimeTalkCameraError: "discovery",
-    onSwitchRealtimeCamera,
-  });
-  await waitForPreview(container);
-  button(container, switchLabel()).click();
-  expect(onSwitchRealtimeCamera).toHaveBeenCalledOnce();
-  props.realtimeTalkCameraError = true;
-  renderComposerInto(container, props);
-  expect(container.querySelector(`button[aria-label="${switchLabel()}"]`)).toBeNull();
-});
-
-it("does not mirror an environment-facing preview", async () => {
+it("does not mirror an environment-facing preview", () => {
   const { container } = renderComposer({ realtimeTalkVideoStream: cameraStream("environment") });
-  expect((await waitForPreview(container)).classList).not.toContain(previewClass);
+  expect(container.querySelector("video")?.classList).not.toContain(previewClass);
 });
 
-it("reattaches only a changed camera stream, not on unrelated rerenders", async () => {
+it("reattaches only a changed camera stream, not on unrelated rerenders", () => {
   const stream = { getVideoTracks: () => [] } as unknown as MediaStream;
   const replacement = { getVideoTracks: () => [] } as unknown as MediaStream;
   const { container, props } = renderComposer({
     realtimeTalkStatus: "listening",
     realtimeTalkVideoStream: stream,
   });
-  const preview = await waitForPreview(container);
+  const preview = container.querySelector<HTMLVideoElement>("video")!;
   expect(preview.getAttribute("aria-label")).toBe(t("chat.composer.cameraPreview"));
   let attachedStream = preview.srcObject;
   const setSrcObject = vi.fn((next: HTMLVideoElement["srcObject"]) => {

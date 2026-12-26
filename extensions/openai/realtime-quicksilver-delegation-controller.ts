@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeVoiceAgentConsultRunner,
@@ -10,7 +9,6 @@ import {
   rawDataToString,
   toErrorObject,
   truncateUtf16Safe,
-  type InternalRealtimeVoiceBrowserSessionCreateRequest,
   type RealtimeVoiceAgentConsultTranscriptEntry,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { RawData } from "ws";
@@ -24,7 +22,6 @@ import { OpenAIQuicksilverTranscript } from "./realtime-quicksilver-transcript.j
 import {
   boundOpenAIQuicksilverDelegationResult,
   chunkOpenAIQuicksilverAppendText,
-  OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES,
   parseOpenAIQuicksilverEvent,
   type OpenAIQuicksilverInboundEvent,
 } from "./realtime-quicksilver-wire.js";
@@ -43,8 +40,6 @@ const NATURAL_DELEGATION_ACK_MESSAGE = [
   "Do not guess an answer or promise one.",
 ].join("\n");
 
-type ConsultBinding = { runId: string; messageId: string };
-
 type PendingDelegation = {
   id: string;
   prompt: string;
@@ -57,12 +52,7 @@ type InternalAgentConsultRequest = Parameters<RealtimeVoiceAgentConsultRunner>[0
 };
 
 interface LifecycleBoundAgentConsultRunner {
-  (request: InternalAgentConsultRequest): Promise<{
-    text: string;
-    yielded?: true;
-    runId?: string;
-    messageId?: string;
-  }>;
+  (request: InternalAgentConsultRequest): Promise<{ text: string; yielded?: true }>;
   adoptCompletionClaims?: () => void;
   claimAppend?: () => boolean;
   claimFailureAppend?: () => boolean;
@@ -70,10 +60,7 @@ interface LifecycleBoundAgentConsultRunner {
   steer?: RealtimeVoiceAgentConsultRunner;
 }
 
-type OpenAIQuicksilverDelegationControllerOptions = Pick<
-  InternalRealtimeVoiceBrowserSessionCreateRequest,
-  "onDelegationConsultDelivery"
-> & {
+type OpenAIQuicksilverDelegationControllerOptions = {
   getSocket: () => OpenAIQuicksilverSocket | undefined;
   logger: Pick<PluginLogger, "debug" | "warn">;
   model: string;
@@ -132,12 +119,6 @@ export class OpenAIQuicksilverDelegationController {
   private readonly onSessionAbort = () => {
     const reason = this.options.signal.reason;
     this.stop(reason instanceof Error ? reason : new Error("GPT-Live session stopped"));
-  };
-  private lastVoiceRequest?: {
-    id: string;
-    turn: string;
-    input: string;
-    answer?: { text: string; binding: ConsultBinding };
   };
   private pendingDelegation: PendingDelegation | undefined;
   private requesterFinalOwner: { delegationId: string; generation: number } | undefined;
@@ -273,24 +254,6 @@ export class OpenAIQuicksilverDelegationController {
         );
         return;
       }
-      // A socket write does not confirm acceptance. Rebind the saved answer
-      // to the new item without repeating the user's action on the same turn.
-      const last = this.lastVoiceRequest;
-      if (last?.answer && last.turn === event.userTurnId && last.input === input) {
-        try {
-          this.appendConsultResult(event.id, last.answer.text, last.answer.binding);
-        } catch (error) {
-          this.fail(toErrorObject(error, "OpenAI GPT-Live answer replay failed"));
-        }
-        return;
-      }
-      this.lastVoiceRequest =
-        this.options.onDelegationConsultDelivery &&
-        event.userTurnId &&
-        event.prompt &&
-        Buffer.byteLength(input) <= OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES
-          ? { id: event.id, turn: event.userTurnId, input }
-          : undefined;
       this.startDelegation(event.id, input);
     }
   }
@@ -489,7 +452,6 @@ export class OpenAIQuicksilverDelegationController {
     this.revokeRequesterFinal();
     this.options.signal.removeEventListener("abort", this.onSessionAbort);
     this.pendingDelegation = undefined;
-    this.lastVoiceRequest = undefined;
     this.transcript.clear();
     return true;
   }
@@ -501,7 +463,6 @@ export class OpenAIQuicksilverDelegationController {
   ): Promise<void> {
     let text: string;
     let failed = false;
-    let binding: ConsultBinding | undefined;
     const runner = this.options.runAgentConsult;
     try {
       if (this.options.handleDelegationInput) {
@@ -520,9 +481,6 @@ export class OpenAIQuicksilverDelegationController {
         return;
       }
       text = boundOpenAIQuicksilverDelegationResult(result.text);
-      if (!result.yielded && text.trim() && result.runId && result.messageId) {
-        binding = { runId: result.runId, messageId: result.messageId };
-      }
     } catch (error) {
       if (
         signal.aborted ||
@@ -570,29 +528,8 @@ export class OpenAIQuicksilverDelegationController {
       this.revokeRequesterFinal();
       return;
     }
-    this.appendConsultResult(delegationId, text, binding);
-  }
-
-  private appendConsultResult(delegationId: string, text: string, binding?: ConsultBinding): void {
-    const delivery = this.options.onDelegationConsultDelivery;
-    const eventIds =
-      binding && delivery && isOpenAIGptLiveApiModel(this.options.model)
-        ? new Set<string>()
-        : undefined;
-    if (!this.sendAppend(text, "speakable", delegationId, this.options.getSocket(), eventIds)) {
+    if (!this.sendAppend(text, "speakable", delegationId)) {
       this.revokeRequesterFinal();
-    } else if (binding) {
-      // A successful steer keeps the run but changes the item that receives
-      // its answer. Bind the readback to the same item as the outgoing append.
-      if (this.lastVoiceRequest?.id === delegationId) {
-        this.lastVoiceRequest.answer = { text, binding };
-      }
-      const deliver = () => delivery?.({ delegationItemId: delegationId, ...binding });
-      if (eventIds) {
-        this.transcript.queuePublicReadback({ eventIds, deliver });
-      } else {
-        deliver();
-      }
     }
   }
 
@@ -625,7 +562,6 @@ export class OpenAIQuicksilverDelegationController {
     channel: "speakable" | "commentary",
     delegationId?: string,
     socket = this.options.getSocket(),
-    eventIds?: Set<string>,
   ): boolean {
     for (const chunk of chunkOpenAIQuicksilverAppendText(text)) {
       if (
@@ -638,20 +574,16 @@ export class OpenAIQuicksilverDelegationController {
       ) {
         return false;
       }
-      const append = buildOpenAIQuicksilverContextAppend({
-        model: this.options.model,
-        text: chunk,
-        channel,
-        delegationId,
-      });
-      const eventId = eventIds ? randomUUID() : undefined;
-      if (eventId) {
-        eventIds?.add(eventId);
-      }
-      socket.send(JSON.stringify(eventId ? { ...append, event_id: eventId } : append));
-    }
-    if (channel === "speakable" && !eventIds && isOpenAIGptLiveApiModel(this.options.model)) {
-      this.transcript.expectPublicSpeech();
+      socket.send(
+        JSON.stringify(
+          buildOpenAIQuicksilverContextAppend({
+            model: this.options.model,
+            text: chunk,
+            channel,
+            delegationId,
+          }),
+        ),
+      );
     }
     return true;
   }

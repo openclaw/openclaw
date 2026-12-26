@@ -14,8 +14,8 @@ import type {
   RealtimeVoiceBrowserSession,
   RealtimeVoiceCloseOptions,
 } from "../../../../../src/talk/provider-types.js";
-import type { TalkConsultReadback, TalkEvent } from "../../../../../src/talk/talk-events.js";
-import type { GatewayBrowserClient } from "../../../api/gateway.ts";
+import type { TalkEvent } from "../../../../../src/talk/talk-events.js";
+import type { GatewayBrowserClient, GatewayEventFrame } from "../../../api/gateway.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { RealtimeTalkInputOwner } from "./capture.ts";
@@ -27,15 +27,11 @@ export type RealtimeTalkTranscript = {
   role: "user" | "assistant";
   text: string;
   final: boolean;
-  textMode?: "verbatim" | "snapshot" | "standalone";
+  textMode?: "verbatim" | "snapshot";
   itemId?: string;
   transcriptId?: string;
   order?: number;
-  delegationItemId?: string;
-  consultDelivery?: RealtimeTalkConsultDelivery;
 };
-
-export type RealtimeTalkConsultDelivery = TalkConsultReadback;
 
 export type RealtimeTalkTranscriptItem =
   | {
@@ -55,18 +51,10 @@ export type RealtimeTalkCallbacks = {
   onVideoCapability?: (capable: boolean) => void;
   onInputLevel?: (level: number) => void;
   onTranscript?: (entry: RealtimeTalkTranscript) => void;
-  onTranscriptDelivery?: (itemId: string, delivery: RealtimeTalkConsultDelivery) => void;
   onTranscriptOrder?: (items: ReadonlyArray<RealtimeTalkTranscriptOrder>) => void;
   onTranscriptItem?: (item: RealtimeTalkTranscriptItem) => void;
   onTalkEvent?: (
-    event:
-      | { type: "session.ready" }
-      | { type: "session.closed"; outcome?: "completed" }
-      | {
-          type: "tool.call" | "tool.result";
-          name: typeof REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME;
-          runId: string;
-        },
+    event: { type: "session.ready" } | { type: "session.closed"; outcome?: "completed" },
   ) => void;
   onVideoStream?: (stream: MediaStream | null) => void;
   onVideoError?: (error: unknown) => void;
@@ -176,18 +164,6 @@ function getTerminalAgentWaitError(result: AgentWaitResult | undefined): Error |
     : undefined;
 }
 
-export function subscribeTalkGatewayEvent(
-  client: GatewayBrowserClient,
-  name: "chat" | "talk.event",
-  listener: (payload: unknown) => void,
-): () => void {
-  return client.addEventListener((frame) => {
-    if (frame.event === name) {
-      listener(frame.payload);
-    }
-  });
-}
-
 export function waitForChatResult(params: {
   client: GatewayBrowserClient;
   runId: string;
@@ -259,8 +235,11 @@ export function waitForChatResult(params: {
           settle(error instanceof Error ? error : new Error(String(error)));
         });
     };
-    unsubscribe = subscribeTalkGatewayEvent(params.client, "chat", (value) => {
-      const payload = value as ChatPayload | undefined;
+    unsubscribe = params.client.addEventListener((evt: GatewayEventFrame) => {
+      if (evt.event !== "chat") {
+        return;
+      }
+      const payload = evt.payload as ChatPayload | undefined;
       if (!payload || payload.runId !== params.runId) {
         return;
       }
@@ -467,15 +446,6 @@ export async function submitRealtimeTalkConsult(params: {
     });
   } finally {
     disposeAbort?.();
-    // Browser-owned consults do not receive the delegation result event that
-    // releases caption placement, even when the run ends without a written reply.
-    if (run) {
-      ctx.callbacks.onTalkEvent?.({
-        type: "tool.result",
-        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-        runId: run.runId,
-      });
-    }
     if (
       submissionCompleted &&
       !aborted &&

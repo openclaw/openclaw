@@ -14,9 +14,7 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { readSessionMethodScopeAccess } from "../../../lib/session-method-access.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { ownedChatPaneSessionKey } from "../chat-page-navigation.ts";
-import { chatQuoteContent } from "./chat-comment-anchor.ts";
 import {
-  CHAT_BUBBLE_SELECTOR,
   type ChatSelectionPopupActions,
   registerChatSelectionPopup,
   removeChatSelectionPopup,
@@ -80,15 +78,11 @@ export function showChatSelectionToolbar(
   const range = selection.getRangeAt(0);
   const container = range.commonAncestorContainer;
   const selectionElement = container instanceof Element ? container : container.parentElement;
-  const bubble = selectionElement?.closest<HTMLElement>(CHAT_BUBBLE_SELECTOR);
+  const bubble = selectionElement?.closest<HTMLElement>(".chat-bubble");
   if (!bubble || !threadRoot.contains(bubble)) {
     return;
   }
   // Only Add to chat places a pin in this transcript. Other destinations accept a quote.
-  const content = chatQuoteContent(bubble);
-  if (!content.contains(container)) {
-    return;
-  }
   const canPin = Boolean(bubble.dataset.messageId || bubble.dataset.entryId);
   const addToHome = actions.onAddToHomeAgent ?? homeQuoteAction(actions, threadRoot);
   const currentRange = (text = selection.toString()) => {
@@ -96,7 +90,7 @@ export function showChatSelectionToolbar(
       return null;
     }
     const current = selection.getRangeAt(0);
-    return content.contains(current.commonAncestorContainer) ? current : null;
+    return bubble.contains(current.commonAncestorContainer) ? current : null;
   };
   const anchor = range.getBoundingClientRect();
   let popup!: HTMLDivElement;
@@ -108,7 +102,7 @@ export function showChatSelectionToolbar(
       return;
     }
     const prefix = current.cloneRange();
-    prefix.selectNodeContents(content);
+    prefix.selectNodeContents(bubble);
     prefix.setEnd(current.startContainer, current.startOffset);
     const start = prefix.toString().length;
     const parts = selectedRenderedMathParts(selection);

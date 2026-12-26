@@ -505,7 +505,7 @@ export class RealtimeTalkSession {
     const transcripts = new ClientVoiceTranscriptQueue(
       this.transcriptQueue,
       owningVoiceSessionId,
-      async (entryId, role, text, delegationItemId) => {
+      async (entryId, role, text) => {
         await retryVoiceTranscriptPersistence(
           transcriptSignal,
           () =>
@@ -518,7 +518,6 @@ export class RealtimeTalkSession {
                 role,
                 text,
                 timestamp: Date.now(),
-                ...(delegationItemId ? { delegationItemId } : {}),
               },
               {
                 signal: transcriptSignal,

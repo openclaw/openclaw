@@ -251,7 +251,6 @@ export function createDelegationHarness(params?: {
   runAgentConsult?: ConsultRunner;
   steerAgentConsult?: ConsultRunner["steer"];
   handleDelegationInput?: DelegationOptions["handleDelegationInput"];
-  onDelegationConsultDelivery?: DelegationOptions["onDelegationConsultDelivery"];
   getSocket?: () => FakeSocket;
   onWireEventType?: (eventType: string) => void;
   onTranscript?: DelegationOptions["onTranscript"];

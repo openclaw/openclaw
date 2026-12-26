@@ -22,7 +22,6 @@ type ReservedTranscript = {
   settled: boolean;
   written?: boolean;
   text?: string;
-  delegationItemId?: string;
 };
 
 const MAX_TRANSCRIPT_ITEM_IDENTITIES = 1_024;
@@ -42,7 +41,6 @@ export class ClientVoiceTranscriptQueue {
       entryId: string,
       role: "user" | "assistant",
       text: string,
-      delegationItemId?: string,
     ) => Promise<void>,
     private readonly onFailure: (error: unknown) => void,
   ) {}
@@ -79,8 +77,7 @@ export class ClientVoiceTranscriptQueue {
   }
 
   publish(entry: RealtimeTalkTranscript): RealtimeTalkTranscript | undefined {
-    // A Gateway-owned final already has a write identity. It only updates Chat.
-    if (entry.transcriptId) {
+    if (entry.final && entry.transcriptId) {
       return entry;
     }
     if (entry.itemId !== undefined) {
@@ -92,7 +89,6 @@ export class ClientVoiceTranscriptQueue {
         return undefined;
       }
       if (entry.final) {
-        reservation.delegationItemId = entry.delegationItemId;
         this.settle(reservation, normalizeVoiceTranscriptText(entry.text) || undefined);
       }
       return {
@@ -107,10 +103,7 @@ export class ClientVoiceTranscriptQueue {
       const text = normalizeVoiceTranscriptText(entry.text);
       if (text) {
         const entryId = String(++this.sequence);
-        this.enqueue(
-          () => this.write(entryId, entry.role, text, entry.delegationItemId),
-          text.length,
-        );
+        this.enqueue(() => this.write(entryId, entry.role, text), text.length);
         return { ...entry, transcriptId: voiceTranscriptEventId(this.voiceSessionId, entryId) };
       }
     }
@@ -190,7 +183,7 @@ export class ClientVoiceTranscriptQueue {
       next.text = undefined;
       if (text && next.role !== null) {
         try {
-          await this.write(String(next.order), next.role, text, next.delegationItemId);
+          await this.write(String(next.order), next.role, text);
         } catch (error) {
           failure ??= { error };
           this.onFailure(error);

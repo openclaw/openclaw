@@ -11,9 +11,9 @@ export type OpenAIQuicksilverInboundEvent =
     }
   | { kind: "audio-cleared" }
   | { kind: "audio"; data: string }
-  | { kind: "transcript-delta"; role: "user" | "assistant"; text: string; clientEventId?: string }
+  | { kind: "transcript-delta"; role: "user" | "assistant"; text: string }
   | { kind: "transcript-done"; role: "user" | "assistant"; text: string }
-  | { kind: "delegation"; id: string; prompt?: string; userTurnId?: string }
+  | { kind: "delegation"; id: string; prompt?: string }
   | { kind: "error"; fatalAuth: boolean }
   | { kind: "unknown"; eventType: string };
 
@@ -72,14 +72,12 @@ const framelessSchemas = new Map<string, z.ZodType<OpenAIQuicksilverInboundEvent
           type: z.literal("delegation"),
           target: z.literal("client"),
           id: z.string().min(1),
-          user_bidi_turn_id: z.string().min(1).max(512).optional().catch(undefined),
           content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional(),
         }),
       })
       .transform(({ item }) => ({
         kind: "delegation",
         id: item.id,
-        ...(item.user_bidi_turn_id?.trim() ? { userTurnId: item.user_bidi_turn_id } : {}),
         prompt: (item.content ?? [])
           .filter((part) => part.type === "input_text")
           .map((part) => part.text ?? "")
@@ -95,14 +93,7 @@ const liveSchemas = new Map<string, z.ZodType<OpenAIQuicksilverInboundEvent>>([
   ],
   [
     "session.output_transcript.delta",
-    liveTranscriptSchema
-      .extend({ client_event_id: z.string().nullish() })
-      .transform(({ delta, client_event_id }) => ({
-        kind: "transcript-delta",
-        role: "assistant",
-        text: delta,
-        ...(client_event_id ? { clientEventId: client_event_id } : {}),
-      })),
+    liveTranscriptSchema.transform(({ delta }) => transcriptDelta("assistant", delta)),
   ],
   [
     "session.output_audio.delta",

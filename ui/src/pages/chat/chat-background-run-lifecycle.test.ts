@@ -62,29 +62,6 @@ const frames = (chain: ReturnType<typeof projectTranscriptChain>) =>
   chain.transcriptItems.filter((item) => item.kind === "agent-run-frame");
 
 describe("background run lifecycle projection", () => {
-  it("keeps unique Talk stream keys while Find bypasses agent frames", () => {
-    const runId = "talk-realtime-consult-42";
-    const { options } = fixture([], [runId], runId);
-    const items = buildChatItems(
-      createProps({
-        sessionKey: options.sessionKey,
-        runId,
-        runActive: true,
-        runWorking: true,
-        stream: "Checking the calendar.",
-        streamStartedAt: 1,
-      }),
-    );
-    const { transcriptItems } = projectTranscriptChain(items, {
-      ...options,
-      searchActive: true,
-      consultRunId: runId,
-      standaloneStatusRunId: runId,
-    });
-    const keys = transcriptItems.map((item) => item.key);
-    expect(new Set(keys).size).toBe(keys.length);
-  });
-
   it.each([
     { status: "completed", active: false, prompt: true, frame: undefined },
     { status: "completed", active: false, prompt: false, frame: undefined },

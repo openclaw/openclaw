@@ -1,22 +1,6 @@
 import { selectedMathParts } from "../../../components/markdown-math-element.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 
-// The spoken label is outside the transcript. Measure and restore quotes
-// against the same text so saved pins stay on the words the user selected.
-export function chatQuoteContent(bubble: HTMLElement) {
-  if (bubble.classList.contains("chat-spoken-response")) {
-    for (const child of bubble.children) {
-      if (
-        child.classList.contains("chat-text") ||
-        child.classList.contains("agent-chat__voice-turn-text")
-      ) {
-        return child;
-      }
-    }
-  }
-  return bubble;
-}
-
 export function resolveChatCommentAnchor(
   bubbles: Iterable<HTMLElement>,
   source: ChatSelectionSource,
@@ -31,10 +15,7 @@ export function resolveChatCommentAnchor(
   if (!bubble) {
     return null;
   }
-  const walker = bubble.ownerDocument.createTreeWalker(
-    chatQuoteContent(bubble),
-    NodeFilter.SHOW_TEXT,
-  );
+  const walker = bubble.ownerDocument.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   while (walker.nextNode()) {
     if (walker.currentNode instanceof Text) {

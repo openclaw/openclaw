@@ -644,7 +644,7 @@ function ChatThreadContent(
           </For>
         </span>
         <Show when={current().projection.positionIndex.markers.length > 0}>
-          <ChatLazyBoundary recoveryTarget={t("chat.thread.positionRail")}>
+          <ChatLazyBoundary>
             <ChatPositionRail
               positions={current().projection.positionIndex}
               transcript={current().session}
@@ -669,15 +669,6 @@ function ChatThreadContent(
             )}
           </Show>
         </div>
-        <span
-          class="chat-spoken-announcement sr-only"
-          role="status"
-          aria-label={t("chat.messages.spokenResponse")}
-          aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
-          aria-atomic="false"
-        >
-          {current().projection.spokenAnnouncement()}
-        </span>
         <Show when={commentPins() ? getTranscriptState(paneId()) : undefined} keyed>
           {(threadState) => (
             <Loading>

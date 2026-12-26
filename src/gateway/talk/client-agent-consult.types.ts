@@ -7,7 +7,6 @@ import type {
   RealtimeVoiceAgentConsultRunner,
   RealtimeVoiceGatewayControl,
 } from "../../talk/provider-types.js";
-import type { TalkConsultReadback, TalkDelegationConsultDelivery } from "../../talk/talk-events.js";
 import type { GatewayRequestContext } from "../server-methods/shared-types.js";
 import type { TalkRunCancelContext } from "./realtime-run-control.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
@@ -37,7 +36,7 @@ type LifecycleBoundTalkAgentConsult = ((
   assertCurrent?: () => void,
   requesterFinal?: TalkRequesterFinalBinding,
   source?: TalkAgentConsultSource,
-) => Promise<{ text: string; yielded?: true; runId?: string; messageId?: string }>) &
+) => Promise<{ text: string; yielded?: true }>) &
   TalkAgentConsultLifecycleMethods;
 
 export type ReusableTalkAgentConsult = (
@@ -66,9 +65,6 @@ export type GatewayControlOwner = {
   connId: string;
   control: RealtimeVoiceGatewayControl & Required<Pick<RealtimeVoiceGatewayControl, "bindControl">>;
   runAgentConsult: GatewayTalkAgentConsultRunner & TalkAgentConsultLifecycleMethods;
-  publishDelegationConsultAdmission: (runId: string) => () => void;
-  getDelegationConsultDelivery: (delegationItemId: string) => TalkConsultReadback | undefined;
-  publishDelegationConsultDelivery: (delivery: TalkDelegationConsultDelivery) => void;
   sendSpeech: (text: string) => void;
   sessionTarget: PreparedTalkSessionTarget;
   voiceSessionId: string;
@@ -93,8 +89,7 @@ export type TalkClientGatewayControlOptions = {
     entryId: string;
     role: "user" | "assistant";
     text: string;
-    consultDelivery?: TalkConsultReadback;
-  }) => Promise<unknown>;
+  }) => Promise<void>;
   flushTranscript: () => Promise<void>;
   closeLogicalSession: () => Promise<void>;
   withCloseSettlement?: (run: () => Promise<void>) => Promise<void>;

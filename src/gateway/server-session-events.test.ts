@@ -280,45 +280,6 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     });
   });
 
-  it("keeps a broad history refresh when a batch publishes only its last message ID", async () => {
-    loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry());
-    const { broadcastToConnIds, handler } = createHandler(false);
-    await handler({
-      target: transcriptTarget("/tmp/changed-sessions.sqlite"),
-      messageId: "last-of-batch",
-    });
-    expectBroadcast(
-      broadcastToConnIds,
-      { sessionKey: "agent:main:main", phase: "message" },
-      "sessions.changed",
-    );
-    expectAbsentFields(
-      broadcastToConnIds.mock.calls[0]?.[1],
-      "message messageId messageSeq reason",
-    );
-  });
-
-  it("identifies a changed message without sending its body", async () => {
-    loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry());
-    const { broadcastToConnIds, handler } = createHandler(false);
-    await handler({
-      target: transcriptTarget("/tmp/changed-sessions.sqlite"),
-      messageId: "existing-answer",
-      singleMessageRewrite: true,
-    });
-    expectBroadcast(
-      broadcastToConnIds,
-      {
-        sessionKey: "agent:main:main",
-        phase: "message",
-        reason: "message.refresh",
-        messageId: "existing-answer",
-      },
-      "sessions.changed",
-    );
-    expectAbsentFields(broadcastToConnIds.mock.calls[0]?.[1], "message messageSeq");
-  });
-
   it("invalidates broad and targeted subscribers once for an identity-only commit", async () => {
     const { broadcastToConnIds, handler } = routedHandler(
       { "agent:main:main": ["conn-targeted", "conn-shared"] },

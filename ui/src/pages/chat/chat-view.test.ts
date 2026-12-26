@@ -616,8 +616,6 @@ describe("chat transcript rendering", () => {
   );
 
   it("keeps a prepended fallback quiet when it absorbs the first system notice", async () => {
-    // A cold transcript can yield before mounting rows. This test exercises the following prepend.
-    vi.stubGlobal("scheduler", { yield: () => Promise.resolve() });
     const transcript = createTestTranscript();
     const container = createComposerContainer();
     const messages = [
@@ -1014,16 +1012,12 @@ describe("chat loading skeleton", () => {
     await waitForElement(container, ".agent-chat__voice-turn");
     const turns = [...container.querySelectorAll(".agent-chat__voice-turn")];
     expect(turns).toHaveLength(2);
-    expect(
-      turns.map((turn) =>
-        turn.querySelector(".agent-chat__voice-turn-speaker")?.textContent?.trim(),
-      ),
-    ).toEqual(["You", "Val"]);
-    expect(
-      turns.map((turn) => turn.querySelector(".agent-chat__voice-turn-text")?.textContent),
-    ).toEqual(["Repeated words", "Still speaking"]);
+    expect(turns[0]?.textContent?.trim()).toBe("You Repeated words");
     expect(turns[1]?.querySelector(".chat-spoken-response__label")?.textContent).toBe(
       "Spoken response",
+    );
+    expect(turns[1]?.querySelector(".agent-chat__voice-turn-text")?.textContent).toBe(
+      "Still speaking",
     );
   });
 
@@ -1220,7 +1214,7 @@ describe("chat loading skeleton", () => {
 });
 
 describe("chat voice controls", () => {
-  it("toggles camera inside a video-capable voice session and renders the preview", async () => {
+  it("toggles camera inside a video-capable voice session and renders the preview", () => {
     const onToggleRealtimeCamera = vi.fn();
     const stream = {} as MediaStream;
     let container = renderChatView({
@@ -1245,9 +1239,11 @@ describe("chat voice controls", () => {
     requireElement(container, '[aria-label="Turn camera off"]', "camera off button").dispatchEvent(
       new MouseEvent("click", { bubbles: true }),
     );
-    const preview = (await waitForSolid(() =>
-      requireElement(container, 'video[aria-label="Camera preview"]', "camera preview"),
-    )) as HTMLVideoElement;
+    const preview = requireElement(
+      container,
+      'video[aria-label="Camera preview"]',
+      "camera preview",
+    ) as HTMLVideoElement;
     expect(onToggleRealtimeCamera).toHaveBeenCalledTimes(2);
     expect(preview.srcObject).toBe(stream);
     expect(preview.autoplay).toBe(true);

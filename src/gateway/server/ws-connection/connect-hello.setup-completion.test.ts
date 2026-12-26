@@ -348,20 +348,12 @@ it.each([
 });
 
 it("emits legacy, full and compact feature catalogs through the hello response", async () => {
-  const sendHello = async (
-    helloFeatureCatalogRevision?: string,
-    caps?: string[],
-    clientId = "openclaw-control-ui",
-  ) => {
+  const sendHello = async (helloFeatureCatalogRevision?: string, caps?: string[]) => {
     const base = createFailedHelloContext(async () => {});
     const context = {
       ...base,
       helloFeatureCatalogRevision,
-      connectParams: {
-        ...base.connectParams,
-        client: { ...base.connectParams.client, id: clientId },
-        caps,
-      },
+      connectParams: { ...base.connectParams, caps },
       handler: { ...base.handler, gatewayMethods: ["chat.history"], events: ["chat"] },
     };
     const state = {
@@ -410,17 +402,6 @@ it("emits legacy, full and compact feature catalogs through the hello response",
   ]) {
     expect(Value.Check(HelloOkSchema, { ...compact, features })).toBe(false);
   }
-
-  expect(legacy.features.capabilities).not.toContain("talk-linked-readbacks");
-  const linked = await sendHello(catalogRevision, ["talk-linked-readbacks"]);
-  expect(linked.features.capabilities).toContain("talk-linked-readbacks");
-  expect(linked.features.catalogRevision).not.toBe(catalogRevision);
-  const cached = await sendHello(linked.features.catalogRevision, ["talk-linked-readbacks"]);
-  expect(cached.features.catalogUnchanged).toBe(true);
-  const native = await sendHello("", ["talk-linked-readbacks"], "openclaw-ios");
-  expect(native.features.capabilities).not.toContain("talk-linked-readbacks");
-  const unlinked = await sendHello(linked.features.catalogRevision);
-  expect(unlinked.features).toEqual(full.features);
 
   const changed = await sendHello(catalogRevision, [
     GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS,
