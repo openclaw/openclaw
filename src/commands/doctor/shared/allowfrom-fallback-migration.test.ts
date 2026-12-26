@@ -92,6 +92,38 @@ it.each([
   expectUnchanged(channels),
 );
 
+it("skips only the account that limits open DMs with a list and its parent", () => {
+  const work = { dmPolicy: "open" as const, allowFrom: accountDm };
+  const root = { dmPolicy: "allowlist" as const, allowFrom: channelDm };
+  expectUnchanged({ telegram: { ...root, accounts: { work } } });
+  expectUnchanged({ telegram: { ...root, accounts: { work: { ...work, enabled: false } } } });
+
+  const { config } = migrate({
+    telegram: { ...root, accounts: { work, personal: { allowFrom: ["personal-dm"] } } },
+  });
+  expect(config.channels?.telegram).toEqual({
+    ...root,
+    accounts: { work, personal: { allowFrom: ["personal-dm"], groupAllowFrom: ["personal-dm"] } },
+  });
+});
+
+it.each([["work-dm", "*"], ["*"]])(
+  "does not copy an account wildcard Telegram ignores: %s",
+  (...list) => {
+    const root = { dmPolicy: "allowlist" as const, allowFrom: channelDm };
+    expectUnchanged({
+      telegram: { ...root, accounts: { work: { dmPolicy: "open", allowFrom: list } } },
+    });
+
+    const work = { dmPolicy: "allowlist" as const, allowFrom: list };
+    const { config } = migrate({ telegram: { ...root, accounts: { work } } });
+    expect(config.channels?.telegram?.accounts?.work).toEqual({
+      ...work,
+      groupAllowFrom: list.length > 1 ? ["work-dm"] : channelDm,
+    });
+  },
+);
+
 it.each(["account", "channel", "defaults"] as const)("preserves disabled %s policy", (scope) => {
   expectUnchanged({
     ...(scope === "defaults" ? { defaults: { groupPolicy: "disabled" } } : {}),
