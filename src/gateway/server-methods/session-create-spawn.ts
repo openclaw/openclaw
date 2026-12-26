@@ -26,10 +26,7 @@ import {
 } from "../local-user-ingress.js";
 import type { createGatewaySession } from "../session-create-service.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
-import {
-  independentCreatorSessionKey,
-  type TrustedSessionCreation,
-} from "../session-creation-provenance.js";
+import type { TrustedSessionCreation } from "../session-creation-provenance.js";
 import { sessionLog } from "./sessions-shared.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
@@ -228,12 +225,7 @@ export function validateSessionCreateSpawnRequest(
   const parent = normalizeOptionalString(params.parentSessionKey);
   const requester =
     creation.via === "spawn" ? normalizeOptionalString(creation.requesterSessionKey) : undefined;
-  const creator = independentCreatorSessionKey(creation);
-  if (creator && parent) {
-    return errorShape(ErrorCodes.INVALID_REQUEST, "an independent session cannot name a parent");
-  }
-  const source = parent ?? creator;
-  if (creation.inheritedToolPolicy && source !== requester) {
+  if (creation.inheritedToolPolicy && parent !== requester) {
     return errorShape(
       ErrorCodes.INVALID_REQUEST,
       "spawn parent must match the trusted agent caller",
@@ -242,8 +234,8 @@ export function validateSessionCreateSpawnRequest(
   if (
     creation.childSessionPublication &&
     (creation.via !== "spawn" ||
-      requester !== source ||
-      creation.childSessionPublication.requesterSessionKey !== source ||
+      requester !== parent ||
+      creation.childSessionPublication.requesterSessionKey !== parent ||
       params.fork === true ||
       params.forkFrom !== undefined ||
       params.incognito === true ||
@@ -311,8 +303,7 @@ export function resolveSessionCreateSpawnContext(params: {
   if (
     !requester ||
     requester.sessionKey !== requesterSessionKey ||
-    requesterSessionKey !==
-      (params.parentSessionKey ?? independentCreatorSessionKey(params.creation)) ||
+    requesterSessionKey !== params.parentSessionKey ||
     normalizeAgentId(params.creation.actor.id) !== requester.agentId
   ) {
     if (params.creation.inheritedPermissionMode) {

@@ -104,7 +104,7 @@ import {
   validateSessionCreateIncognitoTarget,
 } from "./session-create-target.js";
 import { resolveSessionCreateVisibility } from "./session-create-visibility.js";
-import { independentCreatorSessionKey } from "./session-creation-provenance.js";
+import { createsIndependentSession } from "./session-creation-provenance.js";
 import {
   prepareGatewaySessionLifecycleTargets,
   projectPreparedSessionWorkspace,
@@ -199,8 +199,6 @@ async function createGatewaySessionInScope(
   const label = normalizeOptionalString(params.label);
   const requestedKey = normalizeOptionalString(params.key);
   const parentSessionKey = normalizeOptionalString(params.parentSessionKey);
-  const creatorSessionKey = independentCreatorSessionKey(params.creation);
-  const sourceSessionKey = parentSessionKey ?? creatorSessionKey;
   const projectId = normalizeOptionalString(params.projectId);
   const pendingProjectGitUrl = normalizeOptionalString(params.pendingProjectGitUrl);
   const requestedToolOverrides = params.toolOverrides !== undefined;
@@ -260,7 +258,7 @@ async function createGatewaySessionInScope(
     return initialTargetError;
   }
 
-  const childIntentError = resolveSessionCreateChildIntentError(params, sourceSessionKey);
+  const childIntentError = resolveSessionCreateChildIntentError(params, parentSessionKey);
   if (childIntentError) {
     return { ok: false, error: childIntentError };
   }
@@ -268,12 +266,12 @@ async function createGatewaySessionInScope(
   let parentSessionEntry: SessionEntry | undefined;
   let parentSelectedAgentId: string | undefined;
   let parentSessionTarget: GatewaySessionStoreTarget | undefined;
-  if (sourceSessionKey) {
+  if (parentSessionKey) {
     const parentRequestedAgent = sessionAgent.resolveRequestedSessionAgentId(
       params.cfg,
-      sourceSessionKey,
-      !parseAgentSessionKey(sourceSessionKey) &&
-        ["global", "unknown"].includes(sourceSessionKey.toLowerCase())
+      parentSessionKey,
+      !parseAgentSessionKey(parentSessionKey) &&
+        ["global", "unknown"].includes(parentSessionKey.toLowerCase())
         ? params.agentId
         : undefined,
     );
@@ -283,7 +281,7 @@ async function createGatewaySessionInScope(
     parentSelectedAgentId = parentRequestedAgent.agentId;
     const parent = await prepareSessionCreateParent({
       params,
-      key: sourceSessionKey,
+      key: parentSessionKey,
       agentId: parentSelectedAgentId,
       assertCurrent: commitGuard,
     });
@@ -352,8 +350,9 @@ async function createGatewaySessionInScope(
       return initializingSessionFailure();
     }
   }
+  const independent = createsIndependentSession(params.creation);
   const standaloneRoot = isStandaloneSessionCreate(params, {
-    parentSessionKey,
+    parentSessionKey: independent ? undefined : parentSessionKey,
     incognito,
     targetSessionKey,
     mainSessionKey: resolveAgentMainSessionKey({ cfg: params.cfg, agentId }),
@@ -429,7 +428,7 @@ async function createGatewaySessionInScope(
     params.emitCommandHooks === true ||
     params.fork === true ||
     params.authorizedPluginId !== undefined;
-  const creatorSessionId = creatorSessionKey ? parentSessionEntry?.sessionId : undefined;
+  const creatorSessionId = independent ? parentSessionEntry?.sessionId : undefined;
   const creatorSession =
     canonicalParentSessionKey && creatorSessionId
       ? {

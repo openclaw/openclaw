@@ -73,10 +73,10 @@ describe("sessions_create", () => {
     expect(method).toBe("sessions.create");
     expect(params).toMatchObject({
       task: "draft the notes",
+      parentSessionKey: channelKey,
       projectId: "widget",
       worktree: true,
     });
-    expect(params).not.toHaveProperty("parentSessionKey");
     expect(creation).toMatchObject({
       via: "spawn",
       createdIndependently: true,

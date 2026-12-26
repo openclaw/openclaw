@@ -19,7 +19,7 @@ import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
 import { readResidentUserProfileId } from "../state/user-profile-list.js";
 import type { CreateGatewaySessionParams } from "./session-create-service.types.js";
-import { independentCreatorSessionKey } from "./session-creation-provenance.js";
+import { createsIndependentSession } from "./session-creation-provenance.js";
 import { resolvePluginSessionOwnershipError } from "./session-plugin-ownership.js";
 import { invalidSessionRequest } from "./session-request-error.js";
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
@@ -220,7 +220,7 @@ export function resolveSpawnPolicy(
   const deny = normalizeInheritedToolDenylist(params.spawnToolPolicy.deny);
   const telegramPostingRestrictions = inheritTelegramPostingLimits(parent, params.spawnToolPolicy);
   return {
-    ...(independentCreatorSessionKey(params.creation) ? {} : { spawnedBy: parentSessionKey }),
+    ...(createsIndependentSession(params.creation) ? {} : { spawnedBy: parentSessionKey }),
     ...(completionOwnerSessionKey ? { completionOwnerSessionKey } : {}),
     inheritedToolPolicyVersion: 1,
     ...(telegramPostingRestrictions?.length

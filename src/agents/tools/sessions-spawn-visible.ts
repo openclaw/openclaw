@@ -22,11 +22,7 @@ import {
 import { readExecRequestOwners, withExecRequestOwners } from "../../infra/exec-request-context.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { getCanonicalGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
-import {
-  isIncognitoSessionKey,
-  isValidAgentId,
-  normalizeAgentId,
-} from "../../routing/session-key.js";
+import { isValidAgentId, normalizeAgentId } from "../../routing/session-key.js";
 import { recordSessionParticipantBestEffort } from "../../sessions/session-participant-recording.js";
 import { resolveUserPath } from "../../utils.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
@@ -486,11 +482,7 @@ export async function maybeSpawnVisibleSession(
           runTimeoutSeconds === 0
             ? 0
             : resolveAgentTimeoutMs({ cfg, overrideSeconds: runTimeoutSeconds }),
-        ...(independent
-          ? isIncognitoSessionKey(requesterKey)
-            ? { incognito: true }
-            : {}
-          : { parentSessionKey: requesterKey }),
+        parentSessionKey: requesterKey,
         spawnDepth: callerDepth + 1,
         ...(params.raw.context === "fork" ? { fork: true } : {}),
         ...(spawnedCwd ? { cwd: spawnedCwd } : {}),
