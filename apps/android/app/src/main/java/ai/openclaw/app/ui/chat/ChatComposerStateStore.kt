@@ -7,18 +7,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
-internal enum class ChatComposerAttachmentNotice {
+internal enum class ChatComposerAttachmentNotice(
+  private val unsupported: Boolean = false,
+  private val unreadable: Boolean = false,
+) {
   Attachment,
   Image,
-  UnsupportedType,
-  MixedOmissions,
+  UnsupportedType(unsupported = true),
+  MixedOmissions(unsupported = true),
+  UnreadableMetadata(unreadable = true),
+  UnsupportedAndUnreadable(unsupported = true, unreadable = true),
   ;
 
   fun combinedWith(other: ChatComposerAttachmentNotice): ChatComposerAttachmentNotice =
     when {
       this == other -> this
-      this == MixedOmissions || other == MixedOmissions -> MixedOmissions
-      this == UnsupportedType || other == UnsupportedType -> MixedOmissions
+      unreadable || other.unreadable -> if (unsupported || other.unsupported) UnsupportedAndUnreadable else UnreadableMetadata
+      unsupported || other.unsupported -> MixedOmissions
       else -> Attachment
     }
 }
@@ -210,10 +215,11 @@ internal class ChatComposerStateStore(
     candidates: List<PendingAttachment>,
     omittedBeforeAdmission: Int = 0,
     unsupportedCount: Int = 0,
+    metadataReadFailed: Boolean = false,
   ): Int =
     synchronized(lock) {
       attachmentStore.add(owner, candidates).also { omitted ->
-        recordImportOmissionsLocked(owner, omittedBeforeAdmission + omitted, unsupportedCount)
+        recordImportOmissionsLocked(owner, omittedBeforeAdmission + omitted, unsupportedCount, metadataReadFailed)
       }
     }
 
@@ -281,10 +287,11 @@ internal class ChatComposerStateStore(
     candidates: List<PendingAttachment>,
     failedCount: Int,
     unsupportedCount: Int = 0,
+    metadataReadFailed: Boolean = false,
   ) {
     synchronized(lock) {
       attachmentStore.completeImport(importId, candidates)?.let { (owner, omitted) ->
-        recordImportOmissionsLocked(owner, omitted + failedCount, unsupportedCount)
+        recordImportOmissionsLocked(owner, omitted + failedCount, unsupportedCount, metadataReadFailed)
       }
     }
   }
@@ -302,6 +309,7 @@ internal class ChatComposerStateStore(
     owner: ChatComposerOwner,
     omitted: Int,
     unsupportedCount: Int,
+    metadataReadFailed: Boolean,
   ) {
     val notice =
       when {
@@ -309,7 +317,8 @@ internal class ChatComposerStateStore(
         unsupportedCount == omitted -> ChatComposerAttachmentNotice.UnsupportedType
         else -> ChatComposerAttachmentNotice.MixedOmissions
       }
-    recordAttachmentOmissionLocked(owner, omitted, notice)
+    val combined = if (metadataReadFailed) notice.combinedWith(ChatComposerAttachmentNotice.UnreadableMetadata) else notice
+    recordAttachmentOmissionLocked(owner, omitted, combined)
   }
 
   /** Migrates every state surface and returns aliases owned by external queues. */

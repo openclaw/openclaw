@@ -893,6 +893,14 @@ internal fun ChatScreen(
         )
       }
 
+      ChatComposerAttachmentNotice.UnreadableMetadata -> {
+        unreadableAttachmentGuidance()
+      }
+
+      ChatComposerAttachmentNotice.UnsupportedAndUnreadable -> {
+        joinedNativeText(separator = " ", parts = listOf(unsupportedAttachmentTypeGuidance(), unreadableAttachmentGuidance()))
+      }
+
       ChatComposerAttachmentNotice.Image -> {
         nativeText("Some shared images were omitted or could not be added.")
       }
@@ -971,6 +979,7 @@ internal fun ChatScreen(
         staged.attachments,
         omittedBeforeAdmission = staged.failedAttachmentCount + staged.droppedAttachmentCount,
         unsupportedCount = staged.unsupportedAttachmentCount,
+        metadataReadFailed = staged.metadataReadFailed,
       )
       viewModel.acknowledgeChatShareDraft(share.id, ownerSnapshot)
     }
@@ -3845,6 +3854,8 @@ private fun ChatComposer(
     }
   }
 }
+
+private fun unreadableAttachmentGuidance(): NativeText = nativeText("Could not read the file name to determine its type. Select the file again.")
 
 private fun unsupportedAttachmentTypeGuidance(): NativeText = nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
 

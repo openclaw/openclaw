@@ -151,6 +151,7 @@ data class ChatShareDraft(
   val attachments: List<SharedAttachment>,
   val droppedAttachmentCount: Int,
   val unsupportedAttachmentCount: Int = 0,
+  val metadataReadFailed: Boolean = false,
 )
 
 internal const val MAX_PENDING_CHAT_SHARES = 16
@@ -1175,6 +1176,7 @@ class MainViewModel internal constructor(
           attachments = request.attachments,
           droppedAttachmentCount = request.droppedAttachmentCount,
           unsupportedAttachmentCount = request.unsupportedAttachmentCount,
+          metadataReadFailed = request.metadataReadFailed,
         ),
         owner,
       )
@@ -2022,12 +2024,16 @@ class MainViewModel internal constructor(
     return viewModelScope.launch(Dispatchers.IO) {
       try {
         var unsupportedCount = 0
+        var metadataReadFailed = false
         val loaded =
           uris.take(CHAT_COMPOSER_MAX_ATTACHMENTS).mapNotNull { uri ->
             try {
               load(uri)
             } catch (err: CancellationException) {
               throw err
+            } catch (_: AttachmentMetadataReadException) {
+              metadataReadFailed = true
+              null
             } catch (_: UnsupportedSharedAttachmentException) {
               unsupportedCount += 1
               null
@@ -2040,6 +2046,7 @@ class MainViewModel internal constructor(
           candidates = loaded,
           failedCount = uris.size - loaded.size,
           unsupportedCount = unsupportedCount,
+          metadataReadFailed = metadataReadFailed,
         )
       } catch (err: CancellationException) {
         chatComposerState.cancelMediaImport(importId)

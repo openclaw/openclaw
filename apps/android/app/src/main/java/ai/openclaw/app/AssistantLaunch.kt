@@ -43,6 +43,7 @@ data class ShareLaunchRequest(
   val attachments: List<SharedAttachment>,
   val droppedAttachmentCount: Int,
   val unsupportedAttachmentCount: Int = 0,
+  val metadataReadFailed: Boolean = false,
 )
 
 enum class SharedAttachmentKind {
@@ -142,12 +143,19 @@ internal fun parseShareLaunchIntent(
       .distinct()
   val resolved = mutableListOf<SharedAttachment>()
   var unsupportedAttachmentCount = 0
+  var metadataReadFailed = false
   for (uri in validUris) {
     if (resolved.size >= MAX_SHARED_ATTACHMENT_COUNT) break
-    val providerMimeType = optionalShareMetadata { resolveMimeType(uri) }
     val mimeType =
-      sharedAttachmentMimeTypeForAdmission(providerMimeType, intent.type) {
-        optionalShareMetadata { resolveDisplayName(uri) }
+      try {
+        sharedAttachmentMimeTypeForAdmission(resolveMimeType(uri), intent.type) { resolveDisplayName(uri) }
+      } catch (error: CancellationException) {
+        throw error
+      } catch (_: AttachmentMetadataReadException) {
+        metadataReadFailed = true
+        continue
+      } catch (_: Exception) {
+        continue
       }
     val kind = sharedAttachmentKindForMimeType(mimeType)
     if (kind == null) {
@@ -162,8 +170,13 @@ internal fun parseShareLaunchIntent(
     attachments = resolved,
     droppedAttachmentCount = validUris.size - resolved.size,
     unsupportedAttachmentCount = unsupportedAttachmentCount,
+    metadataReadFailed = metadataReadFailed,
   )
 }
+
+internal class AttachmentMetadataReadException(
+  cause: Exception,
+) : IllegalStateException("could not read the file name", cause)
 
 internal class UnsupportedSharedAttachmentException : IllegalStateException("unsupported attachment")
 
@@ -197,7 +210,15 @@ internal fun sharedAttachmentMimeTypeForAdmission(
       filters.all { ClipDescription.compareMimeTypes(documentType, it) }
     }
   if (extensions.isEmpty()) return null
-  return displayName()
+  val name =
+    try {
+      displayName()
+    } catch (error: CancellationException) {
+      throw error
+    } catch (error: Exception) {
+      throw AttachmentMetadataReadException(error)
+    }
+  return name
     ?.trim()
     ?.substringAfterLast('.', "")
     ?.lowercase(Locale.US)
@@ -217,22 +238,11 @@ internal fun sharedAttachmentDisplayName(
   resolver: ContentResolver,
   uri: Uri,
 ): String? =
-  optionalShareMetadata {
-    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-      if (!cursor.moveToFirst()) return@use null
-      val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-      if (index < 0 || cursor.isNull(index)) return@use null
-      cursor.getString(index)?.trim()?.takeIf { it.isNotEmpty() }
-    }
-  }
-
-private inline fun <T> optionalShareMetadata(read: () -> T): T? =
-  try {
-    read()
-  } catch (error: CancellationException) {
-    throw error
-  } catch (_: Exception) {
-    null
+  resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+    if (!cursor.moveToFirst()) return@use null
+    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+    if (index < 0 || cursor.isNull(index)) return@use null
+    cursor.getString(index)?.trim()?.takeIf { it.isNotEmpty() }
   }
 
 internal fun normalizeSharedAttachmentMimeType(mimeType: String?): String? =

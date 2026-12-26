@@ -706,6 +706,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.d621ca65646dfc97","source":"Copy diagnostics"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.fb3cb3b1a1a6de5c","source":"Could not load Talk configuration. Check the selected Gateway and try again."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.92071a5d42c58f2a","source":"Could not load messages. Try again."},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.d1c96dd146deab41","source":"Could not read the file name to determine its type. Select the file again."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.e19e19523f89efbb","source":"Couldn’t check the previous chat name. Rename to “$title”?"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.696ecaab65644ddb","source":"Current branch"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.04f46f44fbd21f2a","source":"Dashboard"},

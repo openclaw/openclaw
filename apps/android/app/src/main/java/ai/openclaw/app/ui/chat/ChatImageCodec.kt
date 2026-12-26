@@ -21,6 +21,7 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.LruCache
 import androidx.core.graphics.scale
+import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -143,7 +144,15 @@ private fun sharedAttachmentFileName(
   resolver: ContentResolver,
   uri: Uri,
 ): String {
-  val raw = sharedAttachmentDisplayName(resolver, uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
+  val displayName =
+    try {
+      sharedAttachmentDisplayName(resolver, uri)
+    } catch (error: CancellationException) {
+      throw error
+    } catch (_: Exception) {
+      null
+    }
+  val raw = displayName ?: uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
   return raw
     .replace(Regex("[\\p{Cc}/\\\\]"), "_")
     .trim()

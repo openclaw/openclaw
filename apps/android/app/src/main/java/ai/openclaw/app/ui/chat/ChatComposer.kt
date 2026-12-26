@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.AttachmentMetadataReadException
 import ai.openclaw.app.ChatDraft
 import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.ChatShareDraft
@@ -398,6 +399,7 @@ internal data class StagedChatShare(
   val failedAttachmentCount: Int,
   val droppedAttachmentCount: Int,
   val unsupportedAttachmentCount: Int = 0,
+  val metadataReadFailed: Boolean = false,
 )
 
 internal const val CHAT_COMPOSER_MAX_ATTACHMENTS = 8
@@ -494,6 +496,7 @@ internal suspend fun stageChatShareDraft(
   var failedAttachmentCount = 0
   var droppedAttachmentCount = draft.droppedAttachmentCount
   var unsupportedAttachmentCount = draft.unsupportedAttachmentCount
+  var metadataReadFailed = draft.metadataReadFailed
   for (sharedAttachment in draft.attachments) {
     try {
       val candidate = loadAttachment(sharedAttachment)
@@ -503,6 +506,9 @@ internal suspend fun stageChatShareDraft(
     } catch (error: CancellationException) {
       // Screen disposal must leave the queue head unacknowledged for the next ChatScreen.
       throw error
+    } catch (_: AttachmentMetadataReadException) {
+      failedAttachmentCount += 1
+      metadataReadFailed = true
     } catch (_: UnsupportedSharedAttachmentException) {
       droppedAttachmentCount += 1
       unsupportedAttachmentCount += 1
@@ -516,6 +522,7 @@ internal suspend fun stageChatShareDraft(
     failedAttachmentCount = failedAttachmentCount,
     droppedAttachmentCount = droppedAttachmentCount,
     unsupportedAttachmentCount = unsupportedAttachmentCount,
+    metadataReadFailed = metadataReadFailed,
   )
 }
 
