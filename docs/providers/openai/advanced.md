@@ -157,6 +157,13 @@ OpenClaw instead of Codex. Fast mode settings do not. See
     `ultrafast`, depending on the account and model. A session or per-message speed
     wins over this setting.
 
+    `flex` is OpenAI's slower, discounted tier, which OpenAI is
+    [winding down](https://developers.openai.com/api/docs/guides/flex-processing)
+    (not on GPT-6.2 Astra or Sol, nor future models). Flex responses can
+    outlast the 120-second first-event and idle watchdogs: raise
+    `models.providers.openai.timeoutSeconds` (OpenAI's examples use 900). It
+    applies to every `openai/*` model; lower run or agent timeouts still win.
+
     <Warning>
     Native Codex ignores `params.serviceTier`. Set
     `plugins.entries.codex.config.appServer.serviceTier` for Codex instead.
