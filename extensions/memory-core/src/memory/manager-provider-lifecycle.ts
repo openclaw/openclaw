@@ -217,7 +217,13 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       if (keywordOnlyIndex) {
         this.requestIndexRecovery({ full: true });
       }
-      onDebug?.({ backend: "builtin", embeddingBootstrap: failure });
+      onDebug?.({
+        backend: "builtin",
+        embeddingBootstrap: {
+          ...failure,
+          reason: "Embedding provider retry is pending until the memory index rebuild finishes.",
+        },
+      });
       return true;
     }
     if (currentIdentity.status !== "valid") {
