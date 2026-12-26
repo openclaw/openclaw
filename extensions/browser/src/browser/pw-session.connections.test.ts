@@ -56,7 +56,7 @@ describe("bridge browser downloads", () => {
     const { resolveBrowserConfig } = await import("./config.js");
     const browserPath = "/tmp/playwright-artifacts-container/guid";
     const bytes = Buffer.from([0, 255, 10]);
-    const startBridge = (takeDownload: (file: string) => Promise<Buffer>) =>
+    const startBridge = (takeDownload: (file: string) => Promise<Buffer | undefined>) =>
       startBrowserBridgeServer({
         resolved: resolveBrowserConfig({
           attachOnly: true,
@@ -84,9 +84,7 @@ describe("bridge browser downloads", () => {
       return download;
     };
 
-    const retired = await startBridge(async () => {
-      throw new Error("the turn that opened this bridge has ended");
-    });
+    const retired = await startBridge(async () => undefined);
     await getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "A" });
     await stopBrowserBridgeServer(retired.server);
     await expect(emitDownload().path()).rejects.toThrow("Browser bridge stopped");
@@ -99,6 +97,8 @@ describe("bridge browser downloads", () => {
       }
       return content;
     });
+    // A newer turn that has ended still holds a bridge until the next turn retires it.
+    const ended = await startBridge(async () => undefined);
     const saved: string[] = [];
     try {
       await getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "A" });
@@ -111,6 +111,7 @@ describe("bridge browser downloads", () => {
         await expect(fs.readFile(file)).resolves.toEqual(bytes);
       }
     } finally {
+      await stopBrowserBridgeServer(ended.server);
       await stopBrowserBridgeServer(bridge.server);
       await Promise.all(saved.map((file) => fs.rm(file, { force: true })));
     }

@@ -581,6 +581,11 @@ async function ensureSandboxBrowserContainer(
         authPassword: desiredAuthPassword,
         onEnsureAttachTarget,
         takeDownload: async (browserPath) => {
+          try {
+            params.assertCurrent?.();
+          } catch {
+            return undefined;
+          }
           const command = 'cat -- "$1" && rm -f -- "$1"';
           const args = ["exec", containerName, "sh", "-c", command, "sh", browserPath];
           return (await execDockerRaw(args, commandGuard)).stdout;

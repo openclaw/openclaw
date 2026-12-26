@@ -238,7 +238,11 @@ export function ensurePageState(page: Page): PageState {
           return;
         }
         taken = true;
-        await fs.writeFile(outputPath, await takeDownload(await browserPath()));
+        const bytes = await takeDownload(await browserPath());
+        if (!bytes) {
+          throw new Error("Browser bridge stopped before the download was saved.");
+        }
+        await fs.writeFile(outputPath, bytes);
       };
     }
     if (state.downloadWaiterDepth > 0) {

@@ -46,7 +46,7 @@ Open the page that matches your task:
 
 - Tab control, clicks, typing, snapshots, screenshots, and PDFs.
 - Answers about a page without returning the whole page.
-- Downloads, saved to the managed downloads directory.
+- Downloads, saved to the managed downloads directory. From a Docker sandbox browser, one download can be at most 100 MiB.
 - A [Browser panel](/tools/browser/profiles#browser-handoff) where you can sign in when the agent asks. **Take control** pauses the agent for steps such as CAPTCHAs.
 - Several profiles, such as `openclaw`, `work`, and `remote`.
 
