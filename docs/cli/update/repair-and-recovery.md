@@ -32,7 +32,7 @@ mkdir -p ~/Backups/openclaw
 openclaw backup create --output ~/Backups/openclaw --verify
 ```
 
-The archive can contain credentials, so store it with owner-only permissions. See [Backup](/cli/backup) for omitted files. For a byte-for-byte copy, stop the Gateway and take a filesystem, volume, or VM snapshot.
+The archive can contain credentials, so store it with owner-only permissions. See [Backup](/cli/backup) for omitted files. For a byte-for-byte copy, stop the Gateway and snapshot the filesystem, volume, or VM.
 
 A migration of a large old history needs room for the old files and the new database at once. See [Session SQLite migration](/cli/doctor#session-sqlite-migration).
 
@@ -60,7 +60,7 @@ After a failed update in a terminal, choose **Diagnose update failure**, **Repor
 
 Unattended updates save diagnostics and print `openclaw triage --run --update-result <path>`.
 
-To start it yourself, run `openclaw triage`. See [Triage](/cli/triage).
+To start it yourself: [`openclaw triage`](/cli/triage).
 
 ### Recover in the Control UI
 
@@ -70,7 +70,7 @@ To start it yourself, run `openclaw triage`. See [Triage](/cli/triage).
 2. Open **View details** and fix the failing step.
 3. Select **Retry update**. Running sessions are interrupted. If only the plugin step failed, use the plugin command shown instead.
 
-**Diagnose update** investigates and never retries. **Copy debug report** gives redacted text. **Report update failure** shows a redacted report before it is posted. Only the Gateway owner or an internal system administrator can post it through the host's `gh`.
+**Diagnose update** investigates and never retries. **Copy debug report** gives redacted text. **Report update failure** shows a redacted report before posting. Only the Gateway owner or an internal system administrator can post it through the host's `gh`.
 
 ### If you are stuck
 
@@ -93,13 +93,13 @@ To repair with a model configured in OpenClaw, run `openclaw triage --run` on th
 
 Ctrl-C during `activating`, `restarting`, or `verifying` rolls back an update that has not finished activating.
 
-If the updater was killed, run `openclaw update status`, then `openclaw update repair`. The next `openclaw update` also finishes the work when it can, or names the command to run.
+If the updater was killed, run `openclaw update status`, then `openclaw update repair`. The next `openclaw update` finishes the work when it can, or names the command.
 
 ## Rollback
 
 ### Protected release rollback
 
-Updates migrate copies of your databases. If the new release fails, the previous release and the original data return. Anything written while the new release was being tried is lost.
+Updates migrate copies of your databases. If the new release fails, the previous release and the original data return. Anything written while trying the new release is lost.
 
 <Warning>
 Larger PostgreSQL stores migrate in place without data rollback. The update output names them. Back them up first.
@@ -281,7 +281,7 @@ For `candidate-migration-rehearsal: <step> exceeded budget` or `candidate-checks
 
 ### Headless nodes waiting on 2026.9.6
 
-A headless node on 2026.9.6 with default plugins never activates its automatic update and logs `node auto-update <version> is ready; waiting for active work to finish`. Run `openclaw update` once, then `openclaw node restart`. Restart a foreground `openclaw node run` yourself.
+A headless node on 2026.9.6 with default plugins never activates its automatic update and logs `node auto-update <version> is ready; waiting for active work to finish`. [Update the node by hand](/install/updating/automatic-updates#update-a-node-by-hand), using the procedure for how the node was installed.
 
 ### Candidate Doctor stack overflow
 
@@ -370,11 +370,9 @@ An update tries to keep a copy of your original config, databases, and plugin da
 Captures are not a rollback point. The update proceeds after **NO ORIGINAL-STATE SNAPSHOT** or, when space is short, **this update has no original-state snapshot to restore from**. Take a [verified backup](#before-updating-create-a-verified-backup).
 </Warning>
 
-Preview what can be removed with [`openclaw update cleanup --dry-run`](#update-cleanup). Never delete protected captures by hand.
+Preview removals with [`openclaw update cleanup --dry-run`](#update-cleanup). Never delete protected captures by hand.
 
 ### Inspect migration preservation
-
-To compare captures from before and after a migration:
 
 ```bash
 openclaw database verify-preservation /path/to/original/manifest.json /path/to/candidate/manifest.json \
@@ -399,13 +397,13 @@ openclaw update repair --channel beta
 | `--full-integrity-check`                         | Run full database integrity checks during migrations.                                                                  |
 | `--yes`                                          | Skip prompts. Does not accept capability changes.                                                                      |
 | `--accept-capabilities`                          | Accept reviewed plugin capability changes for this run.                                                                |
-| `--no-restart`                                   | No effect. Repair always restarts a Gateway that it or the update stopped.                                             |
+| `--no-restart`                                   | No effect. Repair always restarts a Gateway that it stopped itself.                                                    |
 
 ### What repair does
 
 Repair finishes an interrupted update. It runs `openclaw doctor --fix`, syncs tracked plugins, and reinstalls missing plugin files, which needs registry access. It does not install a new core package. Use the same profile, state overrides, and account as the failed update.
 
-It stops the managed Gateway, then restarts and verifies it, even when Doctor fails. It also starts a Gateway that the update stopped (`restart: true`), but not one you stopped.
+It stops the managed Gateway, then restarts and verifies it, even when Doctor fails. It also starts a Gateway that the update stopped (`restart: true`), but not one you stopped. After a failed update from an older version, the Gateway can stay stopped. If repair succeeded, run `openclaw gateway start`.
 
 If only an old history entry was unfinished, repair closes it and leaves the service alone.
 
@@ -448,7 +446,7 @@ Otherwise repair changes nothing and names the problem. Run `openclaw triage`, o
 | `2`           | Not finished: another OpenClaw process uses the state or owns the update. Stop it, then rerun. |
 | other nonzero | `repair-failed`, an unverified Gateway, unreadable state, or invalid configuration.            |
 
-In JSON, `coreUpdate: "completed"` means everything finished and `"pending"` means work remains. After a timeout, `stuckPhase`, `phaseTimings`, `doctorOutput`, and `childProcesses` show where it stopped. Include them when you report a problem.
+In JSON, `coreUpdate: "completed"` means everything finished and `"pending"` means work remains. After a timeout, `stuckPhase`, `phaseTimings`, `doctorOutput`, and `childProcesses` show where it stopped.
 
 ### Plugins during repair
 
@@ -517,8 +515,9 @@ It deletes only files that the updater recorded. It keeps:
 | `awaiting-later-completed-update`, `awaiting-later-verified-update` | Removed after a later successful update.                             |
 | `unfinished-update-run`, `pending-update-recovery`                  | An update or rollback is not finished. Run `openclaw update repair`. |
 | `unresolved-failed-update`                                          | You may need it to recover a failed update.                          |
+| `chats-not-in-database`                                             | Some of its chats are missing from the database.                     |
 | `retained-doctor-capture`                                           | The newest Doctor copy.                                              |
-| `superseded-unsealed-capture`, `orphan-update-capture`              | No matching update. Select it by path, as shown below.               |
+| `superseded-unsealed-capture`, `orphan-update-capture`              | No matching update. Select it by path.                               |
 | `unmanifested-update-capture`, `unreadable-update-history`          | The copy or the update history cannot be read.                       |
 | `orphan-database-snapshot`                                          | A snapshot without a record. It cannot be selected.                  |
 

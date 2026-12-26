@@ -36,6 +36,7 @@ type DefaultModelAuthStatus = Awaited<
 >;
 
 const runExec = vi.hoisted(() => vi.fn());
+const hasOrphanedGatewayLauncher = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("node:fs", async (importOriginal) =>
   (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
     await importOriginal<typeof import("node:fs")>(),
@@ -88,6 +89,14 @@ const {
 });
 
 const healthCommand = vi.hoisted(() => vi.fn(async () => {}));
+const installGatewayTerminalCli = vi.hoisted(() =>
+  vi.fn<typeof import("../daemon/terminal-cli.js").installGatewayTerminalCli>(),
+);
+// mock-isolation: Wizard fixtures do not publish host launchers or edit host PATH.
+vi.mock("../daemon/terminal-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/terminal-cli.js")>()),
+  installGatewayTerminalCli,
+}));
 const resolveDefaultModelAuthStatus = vi.hoisted(() =>
   vi.fn<
     (
@@ -183,6 +192,12 @@ vi.mock("../daemon/service.js", async (importOriginal) => ({
   })),
 }));
 
+// mock-isolation: Leftover detection reads Windows Task Scheduler.
+vi.mock("../daemon/schtasks-layout.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/schtasks-layout.js")>()),
+  hasOrphanedGatewayLauncher,
+}));
+
 vi.mock("../daemon/systemd.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/systemd.js")>()),
   isSystemdUserServiceAvailable,
@@ -261,6 +276,7 @@ describe("finalizeSetupWizard", () => {
     runExec.mockReset().mockResolvedValue(createRuntimeProbeResult());
     resetFinalizeMocks();
     healthCommand.mockReset().mockResolvedValue(undefined);
+    installGatewayTerminalCli.mockReset().mockResolvedValue(undefined);
     buildGatewayInstallPlan.mockClear();
     inspectWindowsGatewayFirewall.mockReset().mockResolvedValue({
       applies: false,
@@ -757,6 +773,9 @@ describe("finalizeSetupWizard", () => {
 
   it("waits for gateway install warnings before installing the service", async () => {
     const warningAcknowledged = createDeferred();
+    installGatewayTerminalCli.mockImplementationOnce(async ({ warn }) => {
+      warn("Terminal command warning");
+    });
     const prompter = buildWizardPrompter({
       select: vi.fn(async () => "later") as never,
       confirm: vi.fn(async () => false),
@@ -789,6 +808,7 @@ describe("finalizeSetupWizard", () => {
     await finalizePromise;
 
     expect(gatewayServiceInstall).toHaveBeenCalledTimes(1);
+    expect(prompter.note).toHaveBeenCalledWith("Terminal command warning", "Terminal command");
   });
 
   it("shows gateway install warnings when planning fails", async () => {
@@ -814,22 +834,22 @@ describe("finalizeSetupWizard", () => {
       buildGatewayInstallPlan.mockRejectedValueOnce(new Error("replacement plan failed"));
       probeGatewayReachable.mockResolvedValue({ ok: true });
       const prompter = buildWizardPrompter({
-        select: vi.fn().mockResolvedValueOnce("reinstall").mockResolvedValueOnce("tui"),
+        select: vi.fn().mockResolvedValueOnce("reinstall"),
       });
 
-      await finalizeSetupWizard(
+      const result = await finalizeSetupWizard(
         createFinalizeArgs("quickstart", {
-          opts: { installDaemon: true, skipHealth },
+          opts: { installDaemon: true, skipHealth, skipUi: false },
           prompter,
         }),
       );
 
+      expect(result).toEqual({ launchedTui: false, requestedServiceFailed: true });
+      expectNoCalls(resolveControlUiHandoffTarget, waitForControlUiDocument);
       expectNoCalls(gatewayServiceUninstall, gatewayServiceInstall, waitForGatewayReachable);
       expect(probeGatewayReachable).toHaveBeenCalledOnce();
       expect(healthCommand).toHaveBeenCalledTimes(skipHealth ? 0 : 1);
-      expect(runTui).toHaveBeenCalledWith(
-        expect.objectContaining({ boundGateway: { url: "ws://127.0.0.1:18789" } }),
-      );
+      expect(runTui).not.toHaveBeenCalled();
       expectNoteContains(prompter, "replacement plan failed", "Gateway");
       expectNoteNotContains(prompter, "Gateway: not detected");
       expect(prompter.outro).toHaveBeenCalledWith(expect.stringContaining("setup failed"));
@@ -852,12 +872,14 @@ describe("finalizeSetupWizard", () => {
         { defaultSelect: "restart" },
       );
       const runtime = createRuntime();
-      await finalize("advanced", {
-        opts: { installDaemon: true, skipHealth: false },
+      const result = await finalize("advanced", {
+        opts: { installDaemon: true, skipHealth: false, skipUi: false },
         prompter,
         runtime,
       });
 
+      expect(result).toEqual({ launchedTui: false, requestedServiceFailed: true });
+      expect(runTui).not.toHaveBeenCalled();
       expect(progressStop).not.toHaveBeenCalledWith("Gateway service restarted.");
       expect(progressStop).not.toHaveBeenCalledWith("Gateway service installed.");
       expect(waitForGatewayReachable).not.toHaveBeenCalled();
@@ -874,6 +896,41 @@ describe("finalizeSetupWizard", () => {
       expectNoteNotContains(prompter, "openclaw gateway restart");
     },
   );
+
+  it("keeps local chat when the default QuickStart service install fails", async () => {
+    gatewayServiceInstall.mockRejectedValueOnce(new Error("service install exploded"));
+    const prompter = createLaterPrompter();
+
+    const result = await finalize("quickstart", { opts: { installDaemon: undefined }, prompter });
+
+    expect(result).toEqual({ launchedTui: true });
+    expect(runTui).toHaveBeenCalledOnce();
+    expectNoteContains(prompter, "service install exploded", "Gateway");
+  });
+
+  it("skips Gateway checks when service startup, health and UI are skipped", async () => {
+    const prompter = createLaterPrompter();
+    const requestWelcome = vi.fn<typeof requestOnboardingWelcome>();
+
+    const result = await finalize("quickstart", {
+      opts: { installDaemon: false, skipHealth: true, skipUi: true },
+      prompter,
+      requestWelcome,
+    });
+
+    expect(result).toEqual({ launchedTui: false });
+    expectNoCalls(
+      probeGatewayReachable,
+      waitForGatewayReachable,
+      healthCommand,
+      startOnboardingGatewayProcess,
+      requestWelcome,
+      runTui,
+    );
+    expectNoteNotContains(prompter, "Gateway: not detected");
+    expectNoteNotContains(prompter, "Gateway: reachable");
+    expect(prompter.outro).not.toHaveBeenCalled();
+  });
 
   it("waits for the installed Gateway without a health check or a second probe", async () => {
     const prompter = createLaterPrompter();
@@ -1063,6 +1120,37 @@ describe("finalizeSetupWizard", () => {
     expect(buildGatewayInstallPlan).toHaveBeenCalledOnce();
     expect(gatewayServiceInstall).toHaveBeenCalledOnce();
     expect(gatewayServiceRestart).not.toHaveBeenCalled();
+  });
+
+  it.each(["resume", "restart"] as const)(
+    "reinstalls a leftover Windows service instead of starting it (%s)",
+    async (loadedAction) => {
+      hasOrphanedGatewayLauncher.mockResolvedValueOnce(true);
+      gatewayServiceIsLoaded.mockResolvedValue(true);
+
+      const result = await withMockedPlatform("win32", () =>
+        ensureGatewayServiceForOnboarding(createServiceSetupArgs({ loadedAction })),
+      );
+
+      expect(result.gateway).toEqual({ status: "ready", action: "installed" });
+      expect(gatewayServiceInstall).toHaveBeenCalledOnce();
+      expectNoCalls(startGatewayService, gatewayServiceRestart);
+    },
+  );
+
+  it("resumes the Windows service normally when the leftover check fails", async () => {
+    hasOrphanedGatewayLauncher.mockRejectedValueOnce(new Error("Startup entry unreadable"));
+    startGatewayService.mockResolvedValueOnce({
+      outcome: "started",
+      state: { installed: true, loaded: true, running: true, env: process.env, command: null },
+    });
+
+    const result = await withMockedPlatform("win32", () =>
+      ensureGatewayServiceForOnboarding(createServiceSetupArgs({ loadedAction: "resume" })),
+    );
+
+    expect(result.gateway).toEqual({ status: "ready", action: "started" });
+    expectNoCalls(gatewayServiceRestart, gatewayServiceInstall);
   });
 
   it("reuses a running gateway while resuming without restarting it", async () => {

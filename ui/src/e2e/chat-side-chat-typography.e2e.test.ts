@@ -1,7 +1,7 @@
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { visibleChats } from "./chat-side-fork.test-support.ts";
+import { openSideDraft, visibleChats } from "./chat-side-fork.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { themeConfigResponse } from "./theme-typography.test-support.ts";
 
@@ -61,7 +61,14 @@ suite.define(() => {
         page.getByRole("textbox", { name: "Chat composer", exact: true }),
       );
       await scale("1");
-      await page.keyboard.press("ControlOrMeta+Shift+S");
+      const openSide = () => page.keyboard.press("ControlOrMeta+Shift+S");
+      if (width > 1000) {
+        const draft = await openSideDraft(page, openSide);
+        await draft.fill("Side question");
+        await draft.press("Enter");
+      } else {
+        await openSide();
+      }
       await expect.poll(() => page.url()).toContain("side-type-fork");
       const pane = visibleChats(page).last();
       const side = pane.locator(".chat-thread");

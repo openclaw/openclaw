@@ -10,6 +10,7 @@ import {
   formatUsageTokens,
   formatDayLabel,
   formatFullDate,
+  formatTotalCost,
 } from "./metrics.ts";
 import { type ProviderSeries, UNASSIGNED_SERIES_COLOR } from "./provider-series.ts";
 import type { CostDailyEntry, UsageProps, UsageTotals } from "./types.ts";
@@ -151,7 +152,8 @@ export function DailyChartCompact(props: {
     dates().map((_, index) => series().reduce((sum, entry) => sum + (entry.values[index] ?? 0), 0)),
   );
   const scale = createMemo(() => niceCeiling(Math.max(...totals(), 0)));
-  const sharesKnown = () => props.range.complete;
+  const sharesKnown = () =>
+    props.range.complete && (isTokens() || !days().some((day) => day.missingCostEntries > 0));
   const shares = createMemo(() => {
     const sum = totals().reduce((total, value) => total + value, 0);
     return series().map((entry) => ({
@@ -177,7 +179,11 @@ export function DailyChartCompact(props: {
       return `${dateLabel}: ${t("usage.daily.pending")}`;
     }
     const tokens = `${formatUsageTokens(day?.totalTokens ?? 0)} ${t("usage.metrics.tokens").toLowerCase()}`;
-    return `${dateLabel}: ${tokens}, ${formatAnalysisCost(day?.totalCost ?? 0)}`;
+    return `${dateLabel}: ${tokens}, ${day ? formatTotalCost(day) : formatAnalysisCost(0)}`;
+  };
+  const tipTotal = (index: number) => {
+    const day = days()[index];
+    return day && !isTokens() ? formatTotalCost(day) : measure(dayTotal(day));
   };
   const tipPosition = (index: number) => {
     const share = (index + 0.5) / Math.max(1, dates().length);
@@ -281,7 +287,7 @@ export function DailyChartCompact(props: {
                     {formatFullDate(dates()[active().index] ?? "")} ·{" "}
                     {calendar().pending.has(dates()[active().index] ?? "")
                       ? t("usage.daily.pending")
-                      : measure(dayTotal(days()[active().index]))}
+                      : tipTotal(active().index)}
                   </strong>
                   <Show when={series().length > 1}>
                     <For each={series().filter((entry) => (entry.values[active().index] ?? 0) > 0)}>
@@ -340,7 +346,14 @@ export function CostBreakdownCompact(props: { totals: UsageTotals; mode: "tokens
   return (
     <div class="cost-breakdown cost-breakdown-compact">
       <div class="cost-breakdown-header">
-        {state().isTokenMode ? t("usage.breakdown.tokensByType") : t("usage.breakdown.costByType")}
+        {t(
+          state().isTokenMode
+            ? "usage.breakdown.tokensByType"
+            : state().totals.missingCostEntries > 0
+              ? // Coverage is per entry, so a single type cannot be called unpriced.
+                "usage.breakdown.knownCostByType"
+              : "usage.breakdown.costByType",
+        )}
       </div>
       <div class="cost-breakdown-bar">
         <For each={state().categories}>
@@ -367,7 +380,7 @@ export function CostBreakdownCompact(props: { totals: UsageTotals; mode: "tokens
         {t("usage.breakdown.total")}:{" "}
         {state().isTokenMode
           ? formatUsageTokens(state().totals.totalTokens)
-          : formatAnalysisCost(state().totals.totalCost)}
+          : formatTotalCost(state().totals)}
       </div>
     </div>
   );

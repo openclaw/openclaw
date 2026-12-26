@@ -493,11 +493,10 @@ Other check stages still run normally.
 
 If an explicitly requested full local run fails, isolate the failed tests with
 `pnpm test <path/to/test>` and investigate the owner; a passing replay does not
-prove a repair. For a PR CI failure, read its published classification, fix new
-failures, run `pnpm test:ci-failed <pr> --run` until those pass locally, then push
-once. Pre-existing failures follow the
-[failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).
-Never rerun CI just to chase green. For memory-constrained hosts explicitly
+prove a repair. For failed PR checks, follow [CI failure handling](../../../.agents/skills/openclaw-testing/SKILL.md#ci-failures)
+to select a permitted host and rerun affected tests.
+
+For memory-constrained hosts explicitly
 running the full local suite:
 
 - `OPENCLAW_VITEST_MAX_WORKERS=1 pnpm test`

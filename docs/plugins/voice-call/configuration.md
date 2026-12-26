@@ -218,3 +218,19 @@ To choose what happens when a machine answers, see
 | `main`                | Every call joins the agent's main session and shares its history. Use it only when you want that shared context.                             |
 
 `main` uses `agent:<agentId>:main`, or `global` when core `session.scope` is `"global"`. It ignores a custom `session.mainKey`.
+
+### Shared session for inbound realtime consults
+
+Set `realtime.inboundConsultSessionKey` to the exact key of an existing session
+owned by the routed agent, such as `agent:support:phone-desk`. Ordinary inbound
+calls then use that session for live agent consults, even with `per-call` scope.
+
+Use a dedicated session. A later caller can hear details from staff notes and
+earlier callers, even with read-only tools. Keep only information that every
+caller may hear in this session. A caller ID allowlist cannot verify who is
+speaking.
+
+Pinned consults skip fast context. If the session is missing or unavailable,
+the consult fails without creating a replacement or falling back. Each call
+still opens a fresh carrier connection. Callbacks, outbound calls, and post-call
+reports keep their usual routing.

@@ -4,7 +4,7 @@ import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { ApplicationGateway } from "../../../app/context-types.ts";
 import { BROWSER_PANEL_TOGGLE_EVENT } from "../../../components/panel-toggle-contract.ts";
 import { registerBrowserEnglish } from "../../../i18n/locales/en-browser.ts";
-import { latestBrowserTabCards } from "../../../lib/chat/browser-tab-preview.ts";
+import { hasBrowserToolHistory } from "../../../lib/chat/browser-tab-preview.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../../lib/gateway-availability.ts";
 import { createPageRequestDelay } from "../../../lib/page-request.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
@@ -38,7 +38,7 @@ export default function ChatBrowserSignIn(props: { chat: ChatProps; sessionKey: 
           client={session.client}
           source={source}
           sessionKey={session.sessionKey}
-          recover={latestBrowserTabCards(props.chat.messages, props.chat.toolMessages).size > 0}
+          recover={hasBrowserToolHistory(props.chat.messages, props.chat.toolMessages)}
         />
       )}
     </Show>

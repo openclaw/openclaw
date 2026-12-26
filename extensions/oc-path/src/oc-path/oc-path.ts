@@ -374,7 +374,7 @@ export function parsePredicateSeg(seg: string): PredicateSpec | null {
         continue;
       }
       if (i + op.length >= inner.length) {
-        continue;
+        return null;
       }
       return { key: inner.slice(0, i), op, value: inner.slice(i + op.length) };
     }
@@ -610,7 +610,7 @@ function validateSubSegment(sub: string, input: string): void {
       fail(`Empty alternative in union "${sub}": ${printable(input)}`, "OC_PATH_MALFORMED_UNION");
     }
     for (const alternative of alternatives) {
-      if (isUnionSeg(alternative)) {
+      if (isUnionSeg(alternative) || isPredicateSeg(alternative)) {
         validateSubSegment(alternative, input);
       }
     }

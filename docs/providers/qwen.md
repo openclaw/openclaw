@@ -35,7 +35,8 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 
 ## Getting started
 
-Choose your plan type and follow the setup steps.
+In **Settings → Models**, connect **Qwen Cloud** and choose the plan and region that match your key.
+For command-line setup, follow the steps for your plan below.
 
 If you supply only `QWEN_API_KEY` (or `MODELSTUDIO_API_KEY` / `DASHSCOPE_API_KEY`),
 without `models.providers.qwen.baseUrl`, OpenClaw uses the Global Coding Plan
@@ -248,7 +249,7 @@ your plan allows as custom model refs. Image-generation models are not included.
 
 ## Thinking controls
 
-Levels a model does not support map to the nearest one it does.
+Use [`/think`](/tools/thinking) to choose an effort your current model supports.
 
 | Models                                                         | Levels                                                          | Default |
 | -------------------------------------------------------------- | --------------------------------------------------------------- | ------- |
@@ -260,8 +261,16 @@ Levels a model does not support map to the nearest one it does.
 | Token Plan GLM 5.2                                             | `minimal` through `max`                                         | `high`  |
 | Token Plan GLM 5.1, GLM 5                                      | `minimal` through `xhigh`                                       | `high`  |
 
-For `qwen3.8-*`, `high` maps to `xhigh`, not `medium`. Both models support
-131,072 output tokens.
+On the bundled Qwen 3.8 models, `/think max` is an alias for `/think xhigh`.
+Both send `xhigh`. The menu also includes `ultra` for OpenClaw's planning and
+verification mode.
+
+OpenClaw rejects `/think high` and keeps your previous setting. If you switch
+to Qwen 3.8 with `high` already saved, OpenClaw uses `medium` and keeps `high`
+for when you switch back.
+
+Integrations that pass `high` directly to the Qwen 3.8 plugin request `xhigh`.
+Both Qwen 3.8 models support 131,072 output tokens.
 
 An explicit `thinking_budget` in request parameters replaces the mapped
 `reasoning_effort`, because Qwen rejects requests with both. See the

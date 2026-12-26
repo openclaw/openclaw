@@ -23,7 +23,10 @@ import { commitConfigWithPendingPluginInstalls } from "../plugins/install-record
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { formatCliCommand } from "./command-format.js";
-import { formatUnsupportedChannelActionMessage } from "./error-format.js";
+import {
+  formatChannelPluginNotInstalledMessage,
+  formatUnsupportedChannelActionMessage,
+} from "./error-format.js";
 
 type ChannelAuthOptions = {
   agent?: string;
@@ -144,7 +147,13 @@ async function resolveChannelPluginForMode(
     );
   }
   const plugin = resolved.plugin;
-  if (!plugin || !supportsChannelAuthMode(plugin, mode)) {
+  if (!plugin) {
+    if (resolved.catalogEntry) {
+      throw new Error(formatChannelPluginNotInstalledMessage({ id: resolved.catalogEntry.id }));
+    }
+    throw unsupportedChannelAuth(channelId, mode);
+  }
+  if (!supportsChannelAuthMode(plugin, mode)) {
     throw unsupportedChannelAuth(channelId, mode);
   }
   if (resolved.configChanged) {

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
@@ -34,6 +35,7 @@ export interface TwilioProviderOptions {
   allowNgrokFreeTierLoopbackBypass?: boolean;
   publicUrl?: string;
   streamPath?: string;
+  ringTimeoutSec?: number;
   skipVerification?: boolean;
   webhookSecurity?: WebhookSecurityConfig;
 }
@@ -501,7 +503,7 @@ export class TwilioProvider implements VoiceCallProvider {
       From: input.from,
       StatusCallback: statusUrl.toString(),
       StatusCallbackEvent: ["initiated", "ringing", "answered", "completed"],
-      Timeout: "30",
+      Timeout: String(this.options.ringTimeoutSec ?? 30),
       ...(this.record ? { Record: "true" } : {}),
     };
 
@@ -631,7 +633,10 @@ export class TwilioProvider implements VoiceCallProvider {
       }, CHUNK_DELAY_MS);
 
       let muLawAudio: Buffer;
-      const synthTimeoutMs = ttsProvider.synthesisTimeoutMs;
+      const synthTimeoutMs = Math.max(
+        ttsProvider.synthesisTimeoutMs,
+        resolveTimerTimeoutMs(tts?.timeoutMs, ttsProvider.synthesisTimeoutMs),
+      );
       try {
         muLawAudio = await raceWithTimeout(
           ttsProvider.synthesizeForTelephony(text, tts),

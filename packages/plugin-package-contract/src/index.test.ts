@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { declaredPluginCapabilities, parsePluginCapabilities } from "./capabilities.js";
 import {
   PLUGIN_CATEGORY_SLUGS,
   listMissingExternalCodePluginFieldPaths,
@@ -16,6 +17,21 @@ describe("@openclaw/plugin-package-contract", () => {
         " ",
       ),
     );
+  });
+
+  it("matches ClawHub web capability slugs for declared contracts and URLs", () => {
+    expect(
+      declaredPluginCapabilities({
+        webSearchProviders: ["finder"],
+        webFetchProviders: ["reader"],
+        tools: [" "],
+      }),
+    ).toEqual(["web-fetch", "web-search"]);
+    expect(parsePluginCapabilities("web-search,unknown, web-fetch,tools,web-search")).toEqual([
+      "tools",
+      "web-fetch",
+      "web-search",
+    ]);
   });
 
   it("validates ordered package-owned plugin categories", () => {
