@@ -3899,7 +3899,7 @@ internal fun resolveChatEffortPosition(
   return ChatEffortPosition(optionIndex = selectedIndex, fraction = fraction)
 }
 
-internal fun chatEffortNeedleAngle(position: ChatEffortPosition): Float? = position.fraction?.let { 180f + it * 120f }
+internal fun chatEffortNeedleAngle(position: ChatEffortPosition): Float? = position.fraction?.let { 180f + it * 180f }
 
 internal fun chatEffortVisualFraction(
   fraction: Float,
@@ -3966,11 +3966,10 @@ private fun ChatThinkingLevelPicker(
             modifier =
               Modifier
                 .align(AbsoluteAlignment.TopLeft)
-                .absoluteOffset(x = 16.75.dp, y = 13.dp)
-                .size(7.dp)
+                .absoluteOffset(x = 16.75.dp, y = 21.25.dp)
+                .size(6.5.dp)
                 .testTag("chat-fast-mode-badge"),
           ) {
-            // Use the wedge width: the stock Bolt vector is mostly transparent at this scale.
             val bolt =
               Path().apply {
                 moveTo(size.width * 0.58f, 0f)
