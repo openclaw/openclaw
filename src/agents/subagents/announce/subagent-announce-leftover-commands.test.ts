@@ -5,6 +5,7 @@ import {
   resetSystemEventsForTest,
 } from "../../../infra/system-events.js";
 import {
+  acknowledgeNotifyOnExitFrom,
   addSession,
   clearFinishedSessionsForScopes,
   getFinishedSession,
@@ -17,6 +18,7 @@ import { createProcessSessionFixture } from "../../bash-process-registry.test-he
 import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
 import { maybeNotifyOnExit } from "../../bash-tools.exec-notify.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { settlePendingSubagentProcessTask } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "../registry/subagent-registry.test-helpers.js";
 import { readChildCompletionFindings } from "./subagent-announce-output.js";
@@ -185,4 +187,49 @@ it("counts pruned and retained results together until the original expiry", asyn
   expect(beforeLastExpiry).toContain("- check 5 (code 5)");
   expect(beforeLastExpiry).not.toContain("- check 4");
   expect(beforeLastExpiry).not.toContain("more not shown");
+});
+
+it("drops an evicted exit whose pending task lookup is rejected", async () => {
+  const lint = startCommand("lint", "pnpm lint", startedAt);
+  lint.taskOwnershipChecked = true;
+  lint.pendingSubagentTask = {
+    taskRunId: "leftover-run",
+    runtimeKey: {},
+    binding: Promise.resolve(true),
+  };
+  exitCommand(lint, 3, startedAt + 1);
+  finishUnrelatedCommands(50);
+  expect(await readFindings()).toContain("- pnpm lint (code 3)");
+
+  settlePendingSubagentProcessTask(lint);
+  await vi.waitFor(() => expect(lint.pendingSubagentTask).toBeUndefined());
+  expect(await readFindings()).not.toContain("Commands left behind");
+});
+
+it("lists an evicted command that exited at task end under its status", async () => {
+  const lint = startCommand("lint", "pnpm lint", startedAt);
+  exitCommand(lint, 3, endedAt);
+  finishUnrelatedCommands(50);
+  expect(getFinishedSession(lint.id)).toBeUndefined();
+  const text = await readFindings();
+  expect(text).toMatch(/Command status:\n- pnpm lint \(ran \w+, exited, code 3\)/);
+  expect(text).not.toContain("never received the result");
+});
+
+it("frees the place of a subagent whose evicted exits were all read", async () => {
+  exitCommand(startCommand("lint", "pnpm lint", startedAt), 3, startedAt + 1);
+  const read = Array.from({ length: 127 }, (_, i) => {
+    const scope = `agent:main:subagent:read-${i}`;
+    const session = startCommand(`read-${i}`, "pnpm read", startedAt + 2 + i, scope);
+    exitCommand(session, 0, startedAt + 3 + i);
+    return session;
+  });
+  finishUnrelatedCommands(50);
+  for (const session of read) {
+    acknowledgeNotifyOnExitFrom(session, { agentId: "main", sessionKey: session.sessionKey! });
+  }
+  const last = startCommand("last", "pnpm last", startedAt + 200, "agent:main:subagent:last");
+  exitCommand(last, 1, startedAt + 201);
+  finishUnrelatedCommands(100);
+  expect(await readFindings()).toContain("- pnpm lint (code 3)");
 });

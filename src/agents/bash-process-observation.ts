@@ -185,9 +185,16 @@ export function describeEndedTaskCommands(
       !session.requestCancelled &&
       !hasDeliveredExit(session),
   );
+  const pruned = listPrunedTaskExits(childSessionKey).filter(matches);
+  const prunedAtTaskEnd = pruned.filter(
+    (exit) => exit.endedAt >= endedAt && exit.startedAt <= endedAt,
+  );
+  const status = [...stopped, ...prunedAtTaskEnd].toSorted(
+    (a, b) => -compareProcessSessionStartOrder(a, b),
+  );
   const unread = [
     ...results.filter((session) => !session.durable?.restoredResult),
-    ...listPrunedTaskExits(childSessionKey).filter(matches),
+    ...pruned.filter((exit) => !prunedAtTaskEnd.includes(exit)),
   ].toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
   const section = <T extends { command: string } | { label: string }>(
     heading: string,
@@ -209,18 +216,20 @@ export function describeEndedTaskCommands(
             : []),
         ].join("\n");
   const sections = [
-    section("Command status:", stopped, (session) => {
+    section("Command status:", status, (session) => {
       const ranUntil = session.endedAt ?? Date.now();
       return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
-        session.cleanupUncertain || session.finalizationFailed
-          ? "stop not confirmed"
-          : session.exited
-            ? isConfirmedRequestedStop(session)
-              ? "stopped"
-              : `exited, ${renderExecExitLabel(session)}`
-            : session.cancellationRequested
-              ? "stopping"
-              : "still running"
+        "label" in session
+          ? `exited, ${renderExecExitLabel(session)}`
+          : session.cleanupUncertain || session.finalizationFailed
+            ? "stop not confirmed"
+            : session.exited
+              ? isConfirmedRequestedStop(session)
+                ? "stopped"
+                : `exited, ${renderExecExitLabel(session)}`
+              : session.cancellationRequested
+                ? "stopping"
+                : "still running"
       }`;
     }),
     section(

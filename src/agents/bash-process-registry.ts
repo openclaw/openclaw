@@ -908,6 +908,7 @@ type PrunedExit = TaskCommandOwner &
   Pick<ProcessSession, "exitCode" | "exitSignal"> & {
     label: string;
     id: string;
+    endedAt: number;
     expiresAt: number;
   };
 
@@ -934,7 +935,7 @@ function sweepUnreadExits(now: number, retiredScopes?: Set<string>) {
   }
 }
 
-function rememberUnreadExit(session: ProcessSession & { expiresAt: number }) {
+function rememberUnreadExit(session: ProcessSession & { endedAt: number; expiresAt: number }) {
   const scope = session.sessionKey ?? session.scopeKey;
   if (
     !scope ||
@@ -958,13 +959,15 @@ function rememberUnreadExit(session: ProcessSession & { expiresAt: number }) {
     scopeKey: session.scopeKey,
     sessionKey: session.sessionKey,
     startedAt: session.startedAt,
-    startedByTaskRunId: session.startedByTaskRunId ?? session.pendingSubagentTask?.taskRunId,
+    startedByTaskRunId: session.startedByTaskRunId,
+    pendingSubagentTask: session.pendingSubagentTask,
     startedByRunId: session.startedByRunId,
     taskOwnershipChecked: session.taskOwnershipChecked,
     label: formatProcessListLabel(session.command),
     id: session.id,
     exitCode: session.exitCode,
     exitSignal: session.exitSignal,
+    endedAt: session.endedAt,
     expiresAt: session.expiresAt,
   };
   const order = processSessionStartOrders.get(session)!;
@@ -978,18 +981,19 @@ function rememberUnreadExit(session: ProcessSession & { expiresAt: number }) {
 
 function forgetUnreadExit(session: ProcessSession) {
   const scope = session.sessionKey ?? session.scopeKey;
-  if (scope) {
-    unreadExits.get(scope)?.delete(processSessionStartOrders.get(session)!);
+  const exits = scope ? unreadExits.get(scope) : undefined;
+  if (scope && exits?.delete(processSessionStartOrders.get(session)!) && !exits.size) {
+    unreadExits.delete(scope);
   }
 }
 
+export function listUnreadExitSummaries(scope: string): PrunedExit[] {
+  return [...(unreadExits.get(scope)?.values() ?? [])];
+}
+
 export function listPrunedTaskExits(scope: string) {
-  const exits = unreadExits.get(scope);
-  if (!exits?.size) {
-    return [];
-  }
   const now = Date.now();
-  return [...exits.values()].filter((exit) => {
+  return listUnreadExitSummaries(scope).filter((exit) => {
     const active = activeExecSessions.get(exit.id);
     return (
       exit.expiresAt > now &&
