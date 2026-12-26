@@ -45,7 +45,8 @@ If you use Memory Core, open **Settings → Memory → Overview** and select
 leaves your other memory settings alone. Knowledge doesn't support automatic
 recall from past private chats through **Remember across conversations**.
 Past chats aren't imported. Agents can still find them by their words, except
-chats idle for more than 30 days.
+chats that have moved to the archive after sitting idle (30 days by default, see
+[Session search](/concepts/session-search)).
 
 The guided switch keeps Memory Core on if changes require a restart
 or an agent's memory includes non-text files. It imports notes from the same folders

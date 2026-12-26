@@ -2568,7 +2568,7 @@ const enSettings = {
       importDetails:
         "Each agent uses its own model to import saved memories. Your original notes stay in place.",
       privateChats:
-        "After switching, agents search past chats by words only, skip chats idle over 30 days, and don’t recall other private chats automatically.",
+        "After switching, agents search past chats by words only, skip chats moved to the archive after sitting idle, and don’t recall other private chats automatically.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
       notes:
