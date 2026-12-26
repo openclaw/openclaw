@@ -600,6 +600,7 @@ export function createCliEventHandlers(params: {
       runParams.diagnosticOwner?.watchdogAttempt?.progress("semantic", "cli:completed_reply");
       observedCliActivity = true;
     }
+    const wasStreamed = Boolean(text) && assistantVisibleText.trimEnd().endsWith(text.trimEnd());
     assistantVisibleText = "";
     const prepared = prepareAgentRunTerminalReply({ rawText: text });
     const visibleText = applyPluginTextReplacements(
@@ -612,6 +613,7 @@ export function createCliEventHandlers(params: {
     emitLiveEvent("assistant", () => ({
       assistantMessageIndex,
       completedText: visibleText,
+      ...(wasStreamed ? { wasStreamed } : {}),
     }));
   };
 

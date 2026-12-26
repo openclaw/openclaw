@@ -763,6 +763,18 @@ describe("CLI prepared live output", () => {
     },
   );
 
+  it("marks completed replies whose text was already streamed", () => {
+    const { handlers, events } = eventFixture(buildContext("cli-streamed-reply"));
+    handlers.emitCliAssistantDelta({ text: "Checking. Done.", delta: "Checking. Done." });
+    handlers.emitCliCompletedReply("Done.", 0);
+    handlers.emitCliAssistantDelta({ text: "Checking.", delta: "Checking." });
+    handlers.emitCliCompletedReply("The answer.", 1);
+    expect(events.map(({ data }) => data).filter((data) => "completedText" in data)).toEqual([
+      { assistantMessageIndex: 0, completedText: "Done.", wasStreamed: true },
+      { assistantMessageIndex: 1, completedText: "The answer." },
+    ]);
+  });
+
   it("uses the current output replacements for commentary, streaming, and completion", () => {
     const context = buildContext("cli-live-output-policy");
     context.backendResolved.textTransforms = { output: [{ from: /MARKER/g, to: "first" }] };

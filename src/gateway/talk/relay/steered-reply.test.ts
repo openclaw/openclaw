@@ -281,7 +281,7 @@ describe("steered realtime relay consults", () => {
   it.each([
     [{ text: "Checking the disk", delta: " disk" }],
     [{ text: "Checking the disk", delta: " disk" }, { completedText: "Checking the disk" }],
-    [{ completedText: "Checking the disk" }],
+    [{ completedText: "Checking the disk", wasStreamed: true }],
   ])("leaves out a reply that had begun before the steer (%j)", (...events) => {
     steer("second");
     for (const event of events) {
@@ -303,6 +303,13 @@ describe("steered realtime relay consults", () => {
     reply("The other answer");
     await playResponse();
     expect(results().slice(1)).toEqual([["third", { result: "The other answer" }]]);
+  });
+
+  it("speaks a completed CLI reply that was never streamed", async () => {
+    steer("second");
+    emit("assistant", { completedText: "The answer" });
+    emit("tool", { phase: "start", name: "exec" });
+    expect(results()).toEqual([["second", { result: "The answer" }]]);
   });
 
   it("speaks completed CLI replies and preambles once", async () => {

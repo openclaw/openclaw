@@ -175,7 +175,8 @@ export class SteeredReplyFollower implements SteeredReplies {
   private observeText(data: AgentEventPayload["data"]): void {
     if (typeof data.completedText === "string") {
       this.speakCompleted();
-      const isNew = this.seenText !== undefined && !this.startedBeforeSteer;
+      const isNew =
+        !this.startedBeforeSteer && (this.seenText !== undefined || data.wasStreamed !== true);
       this.startedBeforeSteer = false;
       this.segmentStart = this.seenText?.length ?? 0;
       if (isNew) {
