@@ -278,7 +278,7 @@ it.each([
     const provisionalAnswer = createDeferredCore();
     const hungTask = `${childTask}: wait for release.`;
     let hungChildStarted = false;
-    let siblingReplied = false;
+    let parentReceivedResult = false;
     try {
       const run = await runLocal({
         plain,
@@ -292,7 +292,6 @@ it.each([
           }
           await provisionalAnswer.promise;
           reply(childResult);
-          siblingReplied = true;
         },
         steps: [
           (step) => spawnChild(step, { label: "sibling-a" }),
@@ -302,18 +301,25 @@ it.each([
             provisionalAnswer.resolve();
           },
         ],
-        rest: (step) => step.reply("REVISED-ANSWER"),
+        rest: (step) => {
+          parentReceivedResult ||= step.input.includes(childResult);
+          step.reply("REVISED-ANSWER");
+        },
       });
       expect(run.outputs.length, run.diagnostics).toBeGreaterThanOrEqual(3);
       expect(run.result.code, run.diagnostics).toBe(1);
       expect(hungChildStarted, run.diagnostics).toBe(true);
-      expect(siblingReplied, run.diagnostics).toBe(true);
+      expect(
+        parentReceivedResult,
+        `Parent did not receive sibling-a's result\n${run.diagnostics}`,
+      ).toBe(true);
+      const prefix = "Stopped unfinished work this run started: ";
       const stopped = run.result.stderr
-        .split("\n")
-        .filter((line) => line.includes("Stopped unfinished work this run started:"))
-        .join("\n");
-      expect(stopped.match(/sibling-[ab] \([^)]+\)/g), run.diagnostics).toEqual([
-        "sibling-b (cancelled)",
+        .split(/\r?\n/u)
+        .filter((line) => line.startsWith(prefix))
+        .map((line) => line.slice(prefix.length));
+      expect(stopped, run.diagnostics).toEqual([
+        expect.stringMatching(/^sibling-b \(cancelled\)(?:, the follow-up turn \(cancelled\))?$/u),
       ]);
       if (!plain) {
         const output = JSON.parse(run.result.stdout);
