@@ -71,6 +71,7 @@ export function useMenuMachine(
   parent?: MenuBinding,
   options: MenuNavigationOptions = {},
 ): MenuBinding {
+  const listId = options.ids?.list ?? `${overlay.id}-list`;
   const { elements: itemNodes, ref: itemRef } = createMenuControls();
   const items = (ordered = true, value?: string) => {
     const connected = [...itemNodes].filter(
@@ -128,7 +129,7 @@ export function useMenuMachine(
         overlay,
         direction,
         loadedParent?.service,
-        { ...options, virtualized: () => virtualized },
+        { ...options, ids: { ...options.ids, list: listId }, virtualized: () => virtualized },
         items,
         notify,
         onSelect,
@@ -410,7 +411,7 @@ export function useMenuMachine(
     list() {
       // Zag must find the list immediately when it replays keyboard input after loading.
       return {
-        id: options.ids?.list ?? `${overlay.id}:list`,
+        id: listId,
         "data-scope": "menu",
         "data-part": "list",
         "data-menu-list": overlay.id,
