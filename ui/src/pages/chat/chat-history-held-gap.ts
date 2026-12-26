@@ -575,13 +575,16 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   tail: Tail,
   isCurrent: () => boolean,
   signal: AbortSignal,
+  openingCursor?: string,
 ): Promise<Tail> {
-  const cursor = heldHistoryGapCursor({
-    result: tail,
-    previousMessages: state.chatMessages,
-    previousPagination: state.chatHistoryPagination,
-    previousSessionId: state.currentSessionId ?? null,
-  });
+  const cursor =
+    openingCursor ??
+    heldHistoryGapCursor({
+      result: tail,
+      previousMessages: state.chatMessages,
+      previousPagination: state.chatHistoryPagination,
+      previousSessionId: state.currentSessionId ?? null,
+    });
   const older = cursor
     ? await requestOlderChatHistoryPage(
         client,
@@ -589,7 +592,7 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
         requestAgentId,
         { cursor },
         isCurrent,
-        signal,
+        openingCursor ? AbortSignal.any([signal, AbortSignal.timeout(2_000)]) : signal,
       ).catch(() => undefined)
     : undefined;
   if (!older || older.windowReset || historySessionId(older) !== historySessionId(tail)) {

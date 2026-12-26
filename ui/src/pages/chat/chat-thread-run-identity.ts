@@ -5,8 +5,13 @@ import {
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatItem, ChatStreamSegment } from "../../lib/chat/chat-types.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
-import type { ChatProjection, TurnInsertionBounds } from "./chat-thread-items.ts";
+import {
+  insertionIndexesForBounds,
+  type ChatProjection,
+  type TurnInsertionBounds,
+} from "./chat-thread-items.ts";
 import { chatItemStartsUserTurn, isInterSessionMessage } from "./chat-turn-boundary.ts";
 import { knownStreamCausalInterval, persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { readLiveTerminalRunId } from "./terminal-message-identity.ts";
@@ -248,6 +253,8 @@ export function activeReplyBounds(
 export function applyPersistedToolInvocationBounds(
   items: ChatItem[],
   tools: Array<ChatProjection<Extract<ChatItem, { kind: "message" }>>>,
+  segments: readonly ChatStreamSegment[],
+  activeRunId: string | null | undefined,
 ): void {
   if (tools.length === 0) {
     return;
@@ -274,6 +281,13 @@ export function applyPersistedToolInvocationBounds(
       }
     }
   }
+  const persistedCallIds = new Set(
+    segments.flatMap((segment) =>
+      segment.persisted && !segment.itemId && segment.runId === activeRunId && segment.toolCallId
+        ? [segment.toolCallId]
+        : [],
+    ),
+  );
   for (const tool of tools) {
     const refs = extractToolMessageRefs(tool.item.message);
     const matching = refs.map((ref) =>
@@ -283,5 +297,38 @@ export function applyPersistedToolInvocationBounds(
     if (first && matching.every((candidate) => candidate === first)) {
       tool.bounds = first;
     }
+    const [ref] = refs;
+    if (!persistedCallIds.size || refs.length !== 1 || !ref?.runId || ref.runId !== activeRunId) {
+      continue;
+    }
+    const { minimum, maximum } = insertionIndexesForBounds(items, tool.bounds);
+    const imports = items
+      .slice(minimum, maximum)
+      .filter(
+        (item) =>
+          item.kind === "message" &&
+          asRecord(item.message)?.provider === "claude-cli" &&
+          readSessionMessageIdentity(item.message)?.isImported &&
+          readSessionMessageIdentity(item.message)?.role === "assistant" &&
+          extractToolMessageRefs(item.message).some(
+            (saved) => saved.id === ref.id && (!saved.runId || saved.runId === ref.runId),
+          ),
+      );
+    const [saved] = imports;
+    if (imports.length !== 1 || saved?.kind !== "message") {
+      continue;
+    }
+    const savedRefs = extractToolMessageRefs(saved.message);
+    if (
+      !savedRefs.some(
+        (call) => (!call.runId || call.runId === ref.runId) && persistedCallIds.has(call.id),
+      )
+    ) {
+      continue;
+    }
+    const index = items.indexOf(saved);
+    tool.bounds = extractText(saved.message)?.trim()
+      ? { afterKey: saved.key, beforeKey: items[index + 1]?.key }
+      : { afterKey: items[index - 1]?.key, beforeKey: saved.key };
   }
 }
