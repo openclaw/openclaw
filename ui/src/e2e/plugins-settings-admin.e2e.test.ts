@@ -668,6 +668,28 @@ suite.define(() => {
     });
   });
 
+  it("clears the installed plugin search on the first Escape and leaves it on the second", async () => {
+    await suite.withPage(createSettingsPageOptions(), async ({ page }) => {
+      await installMockGateway(page, {
+        featureMethods: pluginMethods,
+        methodResponses: pluginResponses(),
+        operatorScopes: ["operator.read", "operator.admin"],
+      });
+      await page.goto(`${suite.server.baseUrl}settings/plugins`);
+      const search = page.getByRole("searchbox", { name: "Search installed plugins", exact: true });
+      const focused = () => search.evaluate((input) => input === document.activeElement);
+      await search.fill("Workboard");
+
+      await search.press("Escape");
+      expect(await search.inputValue()).toBe("");
+      expect(await focused()).toBe(true);
+
+      await search.press("Escape");
+      expect(await focused()).toBe(false);
+      expect(new URL(page.url()).pathname).toBe("/settings/plugins");
+    });
+  });
+
   it("shows the diagnostic and next step for an errored installed plugin", async () => {
     await suite.withPage(
       { colorScheme: "dark", ...createControlUiE2eContextOptions() },

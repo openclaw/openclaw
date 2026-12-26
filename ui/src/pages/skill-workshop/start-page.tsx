@@ -7,8 +7,8 @@ import type {
 import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import { AgentScopeControl } from "../../components/agent-scope-control.tsx";
-import { CatalogDiscoverySearch } from "../../components/solid/catalog-discovery.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { SettingsEmpty, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -297,18 +297,13 @@ function LearnedSkills(
   }));
   return (
     <div class="sw-skills">
-      <CatalogDiscoverySearch>
-        <input
-          type="search"
-          class="settings-input"
-          name="skill-workshop-search"
-          autocomplete="off"
-          aria-label={t("skillWorkshop.skills.search")}
-          placeholder={t("skillWorkshop.skills.search")}
-          value={props.query}
-          onInput={(event) => props.onQuery(event.currentTarget.value)}
-        />
-      </CatalogDiscoverySearch>
+      <SearchField
+        class="catalog-search"
+        label={t("skillWorkshop.skills.search")}
+        query={props.query}
+        inputProps={{ name: "skill-workshop-search" }}
+        onQueryChange={props.onQuery}
+      />
       <div class="sw-library__bar">
         <SettingsSegmented
           mode="buttons"

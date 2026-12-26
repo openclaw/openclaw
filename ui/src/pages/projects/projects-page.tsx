@@ -11,6 +11,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../../components/solid/identity-avatar.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import {
   SettingsEmpty,
   SettingsPage,
@@ -34,7 +35,6 @@ import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { PlaceBrowser } from "../new-session/place-browser.tsx";
 import { sessionHubTabs, type SessionHubTab } from "../sessions/session-hub-tabs.ts";
 import { SessionSkeletonRows } from "../sessions/session-skeleton-rows.tsx";
-import { SessionsSearch } from "../sessions/sessions-search.tsx";
 import "../../styles/settings.css";
 import "../../styles/hub-tabs.css";
 import "../../styles/new-session.css";
@@ -364,10 +364,12 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
           </Show>
           <section class="sessions-hub" aria-label={titleForRoute("projects")}>
             <div class="sessions-controls">
-              <SessionsSearch
+              <SearchField
+                class="sessions-search"
+                inputClass="sessions-search__input"
                 label={t("projectsPage.search")}
-                value={search()}
-                onInput={setSearch}
+                query={search()}
+                onQueryChange={setSearch}
               />
               <span class="sessions-controls__fill" />
               <Show when={canAdmin()}>

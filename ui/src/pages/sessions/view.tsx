@@ -18,6 +18,7 @@ import { hasModalSurface } from "../../components/overlay-registry.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { ContextNewSessionAction } from "../../components/solid/new-session-link.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { SettingsPage, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSessionMenuEnglish } from "../../i18n/locales/en-session-menu.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -34,7 +35,6 @@ import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
 import { limitSessionList, projectSessionList, SessionList } from "./session-list.tsx";
 import { SessionSkeletonRows } from "./session-skeleton-rows.tsx";
 import { countActiveSessionFilters, SessionsAdvancedFilters } from "./sessions-filters.tsx";
-import { SessionsSearch } from "./sessions-search.tsx";
 import { TranscriptSearchForm, TranscriptSearchResults } from "./transcript-search-view.tsx";
 import "../../styles/sessions.css";
 import type { SessionsProps } from "./view-types.ts";
@@ -253,10 +253,12 @@ function SessionsControls(
   const application = useOptionalApplication();
   return (
     <>
-      <SessionsSearch
+      <SearchField
+        class="sessions-search"
+        inputClass="sessions-search__input"
         label={t("sessionsView.searchPlaceholder")}
-        value={props.searchQuery}
-        onInput={(value) => props.onSearchChange(value)}
+        query={props.searchQuery}
+        onQueryChange={props.onSearchChange}
       />
       <TranscriptSearchForm {...props} phoneLayout />
       <div class="sessions-state" role="group" aria-label={t("sessionsView.sessionState")}>

@@ -188,6 +188,10 @@
   font-size: var(--control-ui-text-sm);
 }
 
+.memory-review__query {
+  flex: 1 1 220px;
+}
+
 @media (max-width: 640px) {
   .memory-review__search {
     flex-wrap: wrap;
