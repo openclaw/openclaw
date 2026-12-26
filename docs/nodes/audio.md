@@ -208,6 +208,7 @@ Do not set `models.providers.openai.apiKey` only for transcription if you use Ch
       audio: {
         enabled: true,
         echoTranscript: true,
+        echoSilent: true, // optional, silence the echo notification
         echoFormat: '📝 "{transcript}"',
       },
     },
@@ -232,6 +233,7 @@ Do not set `models.providers.openai.apiKey` only for transcription if you use Ch
   - Deepgram batch models default to English. Set `providerOptions.deepgram.detect_language: true`.
 - **Prompt:** use it for context or spelling, in the language of the audio. It is not an instruction to the agent.
 - **Echo:** `echoTranscript` is off by default. `echoFormat` needs the `{transcript}` placeholder, or nothing is echoed. Chat apps get the echo as a separate message. WebChat and the mobile apps add it to your own message.
+- **Silent echo:** Set `tools.media.audio.echoSilent` to `true` to mute the transcript notification on supported channels, including Telegram. The assistant reply keeps its usual notification settings. The default is `false`.
 - **CLI file path:** use `{{AttachmentPath}}` in `args`. `{{MediaPath}}` is a deprecated alias. `openclaw doctor --fix` converts old `audio.transcription` settings and `{input}` placeholders.
 - **Cheaper OpenAI model:** set `model: "gpt-4o-mini-transcribe"`.
 

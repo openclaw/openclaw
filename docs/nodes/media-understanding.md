@@ -53,6 +53,7 @@ Per-capability (`image`/`audio`/`video`) keys:
 | `attachments`    | object    | `{ mode: "first", maxAttachments: 1 }` | See [Attachment policy](#attachment-policy)                                                         |
 | `echoTranscript` | `boolean` | `false`                                | Audio only: send the transcript to the chat before the agent runs; WebChat adds it to the user turn |
 | `echoFormat`     | `string`  | `'📝 "{transcript}"'`                  | Audio only: format for the echoed transcript                                                        |
+| `echoSilent`     | `boolean` | `false`                                | Audio only: mute the echo notification on supported channels                                        |
 
 Individual `tools.media.models[]` entries can override prompts, limits, language hints, request settings, and provider options. Capability defaults also apply to auto-detected providers.
 
