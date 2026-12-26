@@ -320,6 +320,7 @@ export function reconcileDraftModelSelection(params: {
   thinkingLevel: string;
   fastMode?: FastMode;
   modelSwitch?: boolean;
+  confirmedThinkingOnly?: boolean;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
   catalog: ModelCatalogEntry[];
@@ -389,7 +390,9 @@ export function reconcileDraftModelSelection(params: {
   const authoritativeLevels = thinkingProfile?.thinkingLevels;
   const normalizedThinking = normalizeThinkingOptionValue(params.thinkingLevel);
   const supported = authoritativeLevels?.some(
-    (level) => normalizeThinkingOptionValue(level.id) === normalizedThinking,
+    (level) =>
+      !(params.confirmedThinkingOnly && level.fallback) &&
+      normalizeThinkingOptionValue(level.id) === normalizedThinking,
   );
   if (targetEntry?.reasoning === false || (authoritativeLevels !== undefined && !supported)) {
     return { ...selection, thinkingLevel: "", repaired: true };

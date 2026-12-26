@@ -316,12 +316,36 @@ export abstract class NewSessionModelSelection {
     this.cyberAccessProgram = preference.cyberAccessProgram;
     const changed = this.applyModelSelection(selection) || accessChanged;
     const modelDropped = !selection.model && Boolean(preference.model?.trim());
-    this.withheldThinkingLevel =
-      selection.thinkingLevel || modelDropped ? "" : (preference.thinkingLevel ?? "");
+    this.withheldThinkingLevel = modelDropped ? "" : (preference.thinkingLevel ?? "");
+    this.reconcileThinkingLevel(options);
     if (selection.repaired && persistRepair) {
       this.persistSelection(preference.agentRuntime ? (this.agentRuntime ?? "") : undefined);
     }
     return changed;
+  }
+
+  protected reconcileThinkingLevel(
+    options: Omit<
+      Parameters<typeof reconcileDraftModelSelection>[0],
+      "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
+    >,
+  ): void {
+    const remembered = this.rememberedThinkingLevel;
+    const unlisted =
+      this.selected &&
+      !resolveDraftModelTarget(this.selected, undefined, options.catalog, this.agentRuntime)?.entry;
+    if (!remembered || unlisted) {
+      return;
+    }
+    const { thinkingLevel } = reconcileDraftModelSelection({
+      ...options,
+      model: this.selected,
+      agentRuntime: this.agentRuntime,
+      thinkingLevel: remembered,
+      confirmedThinkingOnly: true,
+    });
+    this.thinkingLevel = thinkingLevel;
+    this.withheldThinkingLevel = thinkingLevel ? "" : remembered;
   }
 
   protected selectModelIntent(

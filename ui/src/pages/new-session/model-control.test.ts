@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { CyberAccessProgram, GatewayAgentRow, ModelCatalogEntry } from "../../api/types.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
@@ -243,70 +243,140 @@ it("preserves an explicitly remembered Off effort", async () => {
   expect(control.selected).toBe("");
 });
 
-it.each(["stored", "chosen in this tab"])(
-  "keeps a %s effort that the recovered catalog does not offer",
-  async (origin) => {
-    const gatewayUrl = "ws://remembered-effort";
-    const agent = {
-      id: "main",
-      agentRuntime: { id: "auto", source: "implicit" as const },
-      model: { primary: "openai/gpt-5.6-sol" },
-      thinkingLevels: levels(["off", "high"]).map((level) =>
-        Object.assign(level, { fallback: true as const }),
+const rememberedAgent = {
+  id: "main",
+  agentRuntime: { id: "auto", source: "implicit" as const },
+  model: { primary: "openai/gpt-5.6-sol" },
+  thinkingLevels: levels(["off", "high"]).map((level) =>
+    Object.assign(level, { fallback: true as const }),
+  ),
+};
+function rememberedCatalog(ids: string[], fallback: string[] = []) {
+  return [
+    {
+      ...sol,
+      agentRuntime: { id: "openclaw", source: "model" as const },
+      thinkingLevels: levels(ids).map((level) =>
+        fallback.includes(level.id) ? Object.assign(level, { fallback: true as const }) : level,
       ),
-    };
-    const catalog = (ids: string[]) => [
-      {
-        ...sol,
-        agentRuntime: { id: "openclaw", source: "model" as const },
-        thinkingLevels: levels(ids),
-      },
-    ];
-    const { context, request, emitCatalogChanged } = contextWith(catalog(["low", "high"]));
-    context.config.current.newSessionModelDefaults = "last-used";
-    const control = managed.make(
-      () => undefined,
-      (change) =>
-        replaceBrowserPreference(gatewayUrl, "main", {
-          ...loadNewSessionPreference(gatewayUrl, "main"),
-          ...change,
-        }),
-    );
-    const load = () =>
-      control.load(context, "main", true, {
-        agent,
-        preference: loadNewSessionPreference(gatewayUrl, "main"),
-      });
-    const recover = async (ids: string[]) => {
-      request.mockResolvedValue({ models: catalog(ids) });
-      emitCatalogChanged();
-      control.invalidate(false);
-      load();
-      await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
-    };
-    try {
-      if (origin === "stored") {
-        replaceBrowserPreference(gatewayUrl, "main", { thinkingLevel: "high" });
-        load();
-      } else {
-        load();
-        await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
-        const props = control.renderProps({ context, agent, agentId: "main", sending: false });
-        props.onThinkingSelect?.("high", props.sessionKey);
-      }
-      await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+    },
+  ];
+}
+function setupRemembered() {
+  const gatewayUrl = "ws://remembered-effort";
+  const state = contextWith(rememberedCatalog(["low", "high"]));
+  state.context.config.current.newSessionModelDefaults = "last-used";
+  const control = managed.make(
+    () => undefined,
+    (change) =>
+      replaceBrowserPreference(gatewayUrl, "main", {
+        ...loadNewSessionPreference(gatewayUrl, "main"),
+        ...change,
+      }),
+  );
+  onTestFinished(() => localStorage.clear());
+  const load = () =>
+    control.load(state.context, "main", true, {
+      agent: rememberedAgent,
+      preference: loadNewSessionPreference(gatewayUrl, "main"),
+    });
+  const publish = async (models: ModelCatalogEntry[]) => {
+    const reads = state.request.mock.calls.length;
+    state.request.mockResolvedValue({ models });
+    state.emitCatalogChanged();
+    await waitForFast(() => expect(state.request.mock.calls.length).toBeGreaterThan(reads));
+    flush();
+  };
+  const choose = (level: string) => {
+    const props = control.renderProps({
+      context: state.context,
+      agent: rememberedAgent,
+      agentId: "main",
+      sending: false,
+    });
+    props.onThinkingSelect?.(level, props.sessionKey);
+  };
+  const stored = () => loadNewSessionPreference(gatewayUrl, "main")?.thinkingLevel;
+  const save = (preference: { model?: string; thinkingLevel: string }) =>
+    replaceBrowserPreference(gatewayUrl, "main", preference);
+  return { ...state, control, load, publish, choose, stored, save };
+}
 
-      await recover(["low", "medium"]);
-      await waitForFast(() => expect(control.thinkingLevel).toBe(""));
-      expect(loadNewSessionPreference(gatewayUrl, "main")?.thinkingLevel).toBe("high");
-
-      await recover(["low", "medium", "high"]);
-      await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
-    } finally {
-      localStorage.clear();
+it.each(["stored", "chosen in this tab"])(
+  "withholds a %s effort while a same-connection catalog omits it",
+  async (origin) => {
+    const { control, load, publish, choose, stored, save } = setupRemembered();
+    if (origin === "stored") {
+      save({ thinkingLevel: "high" });
     }
+    load();
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    if (origin !== "stored") {
+      choose("high");
+    }
+    await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+
+    await publish(rememberedCatalog(["low", "medium"]));
+    await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+    expect(stored()).toBe("high");
+
+    await publish(rememberedCatalog(["low", "medium", "high"]));
+    await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
   },
 );
+
+it("withholds a saved effort that the catalog lists only as fallback", async () => {
+  const { control, load, publish, stored, save } = setupRemembered();
+  save({ thinkingLevel: "high" });
+  load();
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+
+  await publish(rememberedCatalog(["low", "medium", "high"], ["high"]));
+  await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+  expect(stored()).toBe("high");
+});
+
+it("withholds an effort the newly chosen model lists only as fallback", async () => {
+  const { control, load, request, stored, save } = setupRemembered();
+  request.mockResolvedValue({
+    models: [
+      ...rememberedCatalog(["low", "high"]),
+      testModel("demo", "limited", {
+        reasoning: true,
+        thinkingLevels: [...levels(["low"]), { id: "high", label: "high", fallback: true }],
+      }),
+    ],
+  });
+  save({ thinkingLevel: "high" });
+  load();
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+
+  control.selectModel("demo/limited");
+
+  expect(control.selected).toBe("demo/limited");
+  expect(control.thinkingLevel).toBe("");
+  expect(stored()).toBe("high");
+});
+
+it("keeps a withheld effort out of the draft when a later refresh fails", async () => {
+  const { control, load, publish, request, emitCatalogChanged, stored, save } = setupRemembered();
+  save({ model: "openai/gpt-5.6-sol", thinkingLevel: "high" });
+  load();
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+  await publish(rememberedCatalog(["low", "medium"]));
+  await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+
+  const reads = request.mock.calls.length;
+  request.mockRejectedValue(new Error("refresh failed"));
+  emitCatalogChanged();
+  control.invalidate(false);
+  load();
+  await waitForFast(() => expect(request.mock.calls.length).toBeGreaterThan(reads));
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  flush();
+  expect(control.thinkingLevel).toBe("");
+  expect(stored()).toBe("high");
+});
 
 it("keeps an all-cold catalog disabled with provider setup", async () => {
   const { control, context, draw, find, navigate } = setup(

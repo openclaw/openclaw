@@ -150,6 +150,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
               });
               this.applyModelSelection(selection);
             }
+            this.reconcileCurrentThinking();
             this.restoringPreference = false;
             this.notify();
           }
@@ -173,6 +174,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 this.cyberAccessProgram = this.pendingPreference.cyberAccessProgram;
               }
             }
+            this.reconcileCurrentThinking();
             this.restoringPreference = false;
             this.updateMetadataState({ ...this.metadataState, status: "error" });
           }
@@ -523,6 +525,18 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return isDraftAccountModelAvailable(this.draftAccount, this.catalog, this.agentRuntime);
   }
 
+  private reconcileCurrentThinking() {
+    if (this.draftAccount || !this.metadataState.hasSnapshot || this.metadataState.retired) {
+      return;
+    }
+    this.reconcileThinkingLevel({
+      agent: this.pendingAgent,
+      defaults: this.pendingContext?.sessions.state.result?.defaults,
+      modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
+      catalog: this.catalog,
+    });
+  }
+
   private restorePreference() {
     const policy = this.metadataState.modelSelectionPolicy;
     const linkedModel =
@@ -640,6 +654,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         model: buildQualifiedChatModelValue(target.model, target.provider),
       };
     }
+    this.reconcileCurrentThinking();
     this.persistSelection(runtimeChanged ? (this.agentRuntime ?? "") : undefined);
     this.onDraftSelectionChange?.();
     this.notify();
