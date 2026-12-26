@@ -15,6 +15,8 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/help
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import { boundContextEngineAssembly } from "../../../context-engine/bounded-context.js";
+import { LegacyContextEngine } from "../../../context-engine/legacy.js";
 import * as engineRegistry from "../../../context-engine/registry.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import {
@@ -24,6 +26,7 @@ import {
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
@@ -32,7 +35,10 @@ import { buildInitialContext } from "../../sessions/session-manager-codec.js";
 import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
+import { resolveTranscriptPolicy } from "../../transcript-policy.js";
+import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import { transformTransportMessages } from "../../transport-message-transform.js";
+import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
@@ -41,6 +47,8 @@ import { boundForkWorkingContext } from "./fork-working-context.js";
 
 // mock-isolation: Count repeated history hashing while preserving native digests.
 vi.mock("node:crypto", { spy: true });
+// mock-isolation: Observe rewrite declarations while keeping the observer real.
+vi.mock("../prompt-cache-observability.js", { spy: true });
 
 const mocks = vi.hoisted(() => ({
   readEntry:
@@ -53,7 +61,12 @@ const mocks = vi.hoisted(() => ({
     >(),
   updateEntry:
     vi.fn<typeof import("../../../config/sessions/session-accessor.js").patchSessionEntryCore>(),
+  /** Replay rewrites tool call ids, as strict provider id formats do. */
+  rewriteCallIds: { on: false },
+  /** Replay runs the production sanitizer and turn validation. */
+  realReplay: { on: false },
 }));
+const rewriteCallId = (id: string) => id.replaceAll("_", "");
 
 vi.mock("../../../config/sessions/session-entry-read-runtime.js", () => ({
   readSessionEntryInWorker: mocks.readEntry,
@@ -69,11 +82,34 @@ vi.mock("../../../config/sessions/session-accessor.js", () => ({
   },
 }));
 // mock-isolation: Keep normalization real while isolating recovery-history setup.
-vi.mock("../replay-history.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../replay-history.js")>()),
-  sanitizeSessionHistory: async ({ messages }: { messages: AgentMessage[] }) => [...messages],
-  validateReplayTurns: async ({ messages }: { messages: AgentMessage[] }) => messages,
-}));
+vi.mock("../replay-history.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../replay-history.js")>();
+  return {
+    ...actual,
+    sanitizeSessionHistory: async (params: Parameters<typeof actual.sanitizeSessionHistory>[0]) => {
+      if (mocks.realReplay.on) {
+        return await actual.sanitizeSessionHistory(params);
+      }
+      const { messages } = params;
+      return mocks.rewriteCallIds.on
+        ? messages.map((message) =>
+            message.role === "toolResult"
+              ? { ...message, toolCallId: rewriteCallId(message.toolCallId) }
+              : message.role === "assistant"
+                ? {
+                    ...message,
+                    content: message.content.map((part) =>
+                      part.type === "toolCall" ? { ...part, id: rewriteCallId(part.id) } : part,
+                    ),
+                  }
+                : message,
+          )
+        : [...messages];
+    },
+    validateReplayTurns: async (params: Parameters<typeof actual.validateReplayTurns>[0]) =>
+      mocks.realReplay.on ? await actual.validateReplayTurns(params) : params.messages,
+  };
+});
 
 function createFixture() {
   const messages: AgentMessage[] = [{ role: "user", content: "Continue", timestamp: 1 }];
@@ -101,6 +137,7 @@ function createFixture() {
       config: { session: { store: "/tmp/s11-hierarchy/sessions.json" } },
     },
     prepared: {
+      systemPrompt: { systemPromptText: "System prompt" },
       sessionRuntime: {
         agentSession: {
           activeSession: {
@@ -112,7 +149,7 @@ function createFixture() {
           settingsManager: SettingsManager.inMemory(),
         },
         boundary: {},
-        sessionManager: {},
+        sessionManager: { getSessionTarget: () => undefined },
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         transcriptPolicy: {},
         transport: {},
@@ -135,7 +172,8 @@ function createFixture() {
       entry: {
         sessionId: "child-session",
         updatedAt: 1,
-        spawnedBy: entry.sessionId,
+        spawnedBy: input.attempt.sessionKey,
+        spawnedBySessionId: entry.sessionId,
         subagentRole: "orchestrator" as const,
         status: "done" as const,
       },
@@ -152,14 +190,20 @@ function createFixture() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.rewriteCallIds.on = false;
+  mocks.realReplay.on = false;
 });
 
-it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
+it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)(
   "budgets only a copied prefix in a %s child without rewriting its transcript",
   async (via) => {
     const fixture = createFixture();
     fixture.input.attempt.sessionKey =
       via === "channel" ? "agent:main:fork:channel" : "agent:main:dashboard:child";
+    if (via === "advisor") {
+      fixture.input.attempt.sessionPersistence = "detached";
+      fixture.input.attempt.sessionForkRequest = { recentHistory: true, ownOutputLimit: false };
+    }
     const reply = createAssistantOutput(model);
     reply.content = [{ type: "text", text: "Blue was chosen." }];
     const original = [
@@ -199,19 +243,20 @@ it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
         sessionKey: "parent",
         ...(via === "rewind" ? { entryId: "cut" } : {}),
       },
-      createdVia: via === "reset" || via === "rewind" ? "operator" : via,
+      createdVia: via === "reset" || via === "rewind" || via === "advisor" ? "operator" : via,
     });
     const prepared = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const budget = createCompactionRequestBudget({
       contextWindow: 2_048,
       reserveTokens: 0,
-      systemPrompt: "Instructions",
+      systemPrompt: via === "advisor" ? "Accounting rules. ".repeat(200) : "Instructions",
       pendingPrompt: "Continue",
       tools: [{ name: "read", description: "Read", parameters: {} }],
     });
-    const history = prepared.explicitChatFork
-      ? boundForkWorkingContext(fixture.agent.state.messages, budget, 512)
-      : fixture.agent.state.messages;
+    const history =
+      prepared.explicitChatFork || via === "advisor"
+        ? boundForkWorkingContext(fixture.agent.state.messages, budget, 512)
+        : fixture.agent.state.messages;
     if (via === "spawn" || via === "rewind") {
       expect(history).toHaveLength(4);
     } else if (via === "reset") {
@@ -256,10 +301,442 @@ it("publishes restored assistant history without rehashing it on later model req
   }
 });
 
+it("declares the history rewrite only on the turn a cold return opens an idle view", async () => {
+  const run = async (expiresAt: number, extra: AgentMessage[] = []) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue({
+      sessionId: "parent-session",
+      updatedAt: 1,
+      promptCacheExpiresAt: expiresAt,
+    });
+    for (let turn = 0; turn < 40; turn++) {
+      const assistant = createAssistantOutput(model);
+      assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(4_000)}` }];
+      assistant.stopReason = "stop";
+      assistant.timestamp = 2;
+      assistant.usage.input = 160_000;
+      fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
+    }
+    fixture.messages.push(...extra, { role: "user", content: "Back again", timestamp: 3 });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+      transport: { effectiveExtraParams: {} },
+    });
+    Object.assign(fixture.input.attempt, { model });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(),
+      replayAllowedToolNames: new Set(),
+    });
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    return fixture.agent.state.messages;
+  };
+  // A warm return keeps the whole history and its prefix checks.
+  expect(await run(Date.now() + 60_000)).toHaveLength(82);
+  expect(declarePromptHistoryRewrite).not.toHaveBeenCalled();
+  // A cold return opens the view: the shorter prefix is declared as compaction.
+  expect((await run(1)).length).toBeLessThan(82);
+  expect(declarePromptHistoryRewrite).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionId: "parent-session", reason: "compaction" }),
+  );
+});
+
+it("rebuilds the switch view for a cache-read fork under its source session", async () => {
+  const run = async (
+    fork: Record<string, unknown>,
+    tools: { capability?: string[]; built?: string[] } = {},
+    entry?: Awaited<ReturnType<typeof mocks.readEntry>>,
+    compactionEnabled?: boolean,
+  ) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(entry);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    for (let turn = 0; turn < 40; turn++) {
+      const assistant = createAssistantOutput(previous);
+      assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(4_000)}` }];
+      fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
+    }
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: {
+        getSessionTarget: () => undefined,
+        getBranch: () => [],
+        getHistoryGuardPressure: () => ({ shouldCompact: true, historyDropped: false }),
+      },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(tools.capability),
+      replayAllowedToolNames: new Set(tools.built),
+    });
+    Object.assign(fixture.input.attempt, {
+      sessionKey: "agent:main:fork-1",
+      sandboxSessionKey: "agent:main:main",
+      sessionPersistence: "detached",
+      ...fork,
+    });
+    fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled =
+      compactionEnabled ?? false;
+    const history = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    if (compactionEnabled !== undefined) {
+      expect(history.projectedHistory).toBe(compactionEnabled ? undefined : true);
+    }
+    return fixture.agent.state.messages;
+  };
+  // A prewarm sends the prefix the source session's switched turns cached, and looks up the
+  // held summary under the source's transcript binding.
+  const sourceTarget = {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId: "parent-session",
+    storePath: "/tmp/s11-hierarchy/sessions.json",
+  };
+  const heldGet = vi.spyOn(promptCacheKeepWarmState.held, "get");
+  // Tool Search defers sessions_history, so the pin lacks it; the prewarm executes nothing.
+  const pin = { prefix: "pinned", tools: [{ name: "tool_search" }] };
+  const prewarmFork = { sessionForkRequest: { cachePrewarm: true, sourceTarget, pin } };
+  const prewarm = await run(prewarmFork, { built: ["sessions_history", "tool_search"] });
+  expect(JSON.stringify(prewarm[0])).toContain("Session agent:main:main.");
+  expect(prewarm.length).toBeLessThan(81);
+  // The prewarm executes no tool, yet renders the lookup guidance its source's turn sent.
+  const source = { sessionKey: "agent:main:main", sessionPersistence: undefined };
+  const tools = { capability: ["sessions_history", "tool_search"] };
+  expect(await run(source, tools, undefined, true)).toHaveLength(81);
+  const foreground = await run(source, tools, undefined, false);
+  expect(JSON.stringify(foreground[0])).toContain("sessions_history");
+  expect(prewarm[0]).toEqual(foreground[0]);
+  expect(prewarm.length).toBe(foreground.length);
+  expect(heldGet).toHaveBeenCalledWith(expect.any(String), sourceTarget);
+  // A copied chat fork's turns bypass the view, so its prewarm does too.
+  const copiedFork = {
+    sessionId: "parent-session",
+    updatedAt: 1,
+    forkSource: { sessionId: "p", sessionKey: "parent" },
+    createdVia: "operator" as const,
+  };
+  expect(await run(prewarmFork, {}, copiedFork)).toHaveLength(81);
+  // An idle summary (cached reply) reads the view its prewarms warmed; other detached forks read
+  // the whole history.
+  const summary = await run(
+    { sessionForkRequest: { cachedReply: true, sourceTarget, pin } },
+    {
+      built: ["sessions_history", "tool_search"],
+    },
+  );
+  expect(summary[0]).toEqual(prewarm[0]);
+  expect(summary.length).toBe(prewarm.length);
+  expect(await run({})).toHaveLength(81);
+  heldGet.mockRestore();
+});
+
+it.each([
+  { pendingBytes: 16_000, turns: 40 },
+  { pendingBytes: 30_000, turns: 40 },
+  // The history before it fits, so nothing is packed; the admitted turn still bypasses the cut.
+  { pendingBytes: 30_000, turns: 2 },
+  // A fresh chat: the first model's only replies are the reads inside the admitted turn.
+  { pendingBytes: 30_000, turns: 0 },
+])(
+  "sends a fallback's admitted $pendingBytes-byte tool turn once after $turns turns",
+  async ({ pendingBytes, turns }) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    fixture.messages.splice(0, fixture.messages.length, {
+      role: "user",
+      content: "GOAL: ship the handoff",
+      timestamp: 1,
+    });
+    for (let turn = 0; turn < turns; turn++) {
+      const assistant = createAssistantOutput(previous);
+      assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(1_000)}` }];
+      fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
+    }
+    // The fallback's admitted turn: the user's request and the tool batch it already completed.
+    const user = {
+      role: "user" as const,
+      content: "Read both files.",
+      idempotencyKey: "turn",
+      timestamp: 3,
+    };
+    const half = "r".repeat(Math.floor(pendingBytes / 2));
+    // The failed model ran them; the fallback continues the turn.
+    const [call, result] = completedRead("read-1", half, previous);
+    const [secondCall, secondResult] = completedRead("read-2", half, previous);
+    const pending = [user, call, result, secondCall, secondResult];
+    fixture.messages.push(...pending);
+    const limit = 24_000;
+    using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
+    byteLimit.mockReturnValue(limit);
+    Object.assign(fixture.input, {
+      activeContextEngine: new LegacyContextEngine(),
+      resolveActiveContextEnginePluginId: () => "legacy",
+      agentDir: "/tmp/s11-hierarchy/agent",
+    });
+    Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+    Object.assign(fixture.input.attempt, {
+      replayCurrentTranscript: true,
+      userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
+      contextTokenBudget: 64_000,
+      config: {
+        ...fixture.input.attempt.config,
+        agents: { defaults: { compaction: { maxActiveTranscriptBytes: limit } } },
+      },
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["sessions_history"]),
+      replayAllowedToolNames: new Set(["sessions_history"]),
+    });
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const sent = fixture.agent.state.messages;
+    // The final cut kept the pointer (when packed) and the goal, and the admitted turn follows
+    // once, whole.
+    const packed = turns > 2;
+    if (packed) {
+      expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
+    }
+    expect(JSON.stringify(sent[packed ? 1 : 0])).toContain("GOAL: ship the handoff");
+    expect(sent.slice(-pending.length)).toEqual([
+      user,
+      call,
+      expect.objectContaining({ toolCallId: "read-1" }),
+      secondCall,
+      expect.objectContaining({ toolCallId: "read-2" }),
+    ]);
+    expect(
+      sent.filter((message) => Reflect.get(message, "idempotencyKey") === "turn"),
+    ).toHaveLength(1);
+    expect(sent.filter((message) => Reflect.get(message, "toolCallId") === "read-1")).toHaveLength(
+      1,
+    );
+    const history = sent.slice(0, -pending.length);
+    expect(
+      boundContextEngineAssembly({ messages: history, estimatedTokens: 0 }, limit).messages,
+    ).toEqual(history);
+  },
+);
+
+it.each([
+  { engine: "legacy", bytes: 80_000 },
+  { engine: "none", bytes: 80_000 },
+  { engine: "legacy", bytes: 1_000 },
+  { engine: "none", bytes: 1_000 },
+])(
+  "bounds a $bytes-byte request a silent reply answered before a switch ($engine engine)",
+  async ({ engine, bytes }) => {
+    mocks.realReplay.on = true;
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const earlier = createAssistantOutput(previous);
+    earlier.content = [{ type: "text", text: "earlier answer" }];
+    const request = { role: "user" as const, content: "R".repeat(bytes), timestamp: 2 };
+    // Replay drops the silent reply, which leaves the request beside the admitted turn.
+    const silent = createAssistantOutput(previous);
+    silent.content = [{ type: "text", text: "NO_REPLY" }];
+    const user = {
+      role: "user" as const,
+      content: "Next request",
+      idempotencyKey: "turn",
+      timestamp: 3,
+    };
+    fixture.messages.splice(
+      0,
+      fixture.messages.length,
+      { role: "user", content: "GOAL: ship the handoff", timestamp: 1 },
+      earlier,
+      request,
+      silent,
+      user,
+    );
+    if (engine === "legacy") {
+      Object.assign(fixture.input, {
+        activeContextEngine: new LegacyContextEngine(),
+        resolveActiveContextEnginePluginId: () => "legacy",
+        agentDir: "/tmp/s11-hierarchy/agent",
+      });
+      Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+    }
+    const onAgentEvent = vi.fn();
+    Object.assign(fixture.input.attempt, {
+      replayCurrentTranscript: true,
+      userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
+      contextTokenBudget: 64_000,
+      onAgentEvent,
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["sessions_history"]),
+      replayAllowedToolNames: new Set(["sessions_history"]),
+    });
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const sent = fixture.agent.state.messages;
+    const texts = sent.map((message) => JSON.stringify(message));
+    expect(texts.some((text) => text.includes("NO_REPLY"))).toBe(false);
+    expect(sent.at(-1)).toEqual(user);
+    expect(
+      sent.filter((message) => Reflect.get(message, "idempotencyKey") === "turn"),
+    ).toHaveLength(1);
+    if (bytes > 64_000) {
+      // The request is history the cap bounds, not part of the admitted turn.
+      expect(texts[0]).toContain("[OpenClaw context handoff]");
+      expect(texts.some((text) => text.includes(request.content))).toBe(false);
+      // The model reads omitted turns through the pointer; the user is not told to resend them.
+      expect(onAgentEvent).not.toHaveBeenCalled();
+    } else {
+      expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
+      expect(sent.flatMap((message) => (message.role === "user" ? [message.content] : []))).toEqual(
+        ["GOAL: ship the handoff", request.content, user.content],
+      );
+    }
+  },
+);
+
+async function prepareSanitizedTurn(
+  engine: "legacy" | "none",
+  transcript: AgentMessage[],
+  idempotencyKey: unknown = Reflect.get(transcript.at(-1)!, "idempotencyKey"),
+  transcriptPolicy?: TranscriptPolicy,
+) {
+  mocks.realReplay.on = true;
+  const fixture = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  fixture.messages.splice(0, fixture.messages.length, ...transcript);
+  if (engine === "legacy") {
+    Object.assign(fixture.input, {
+      activeContextEngine: new LegacyContextEngine(),
+      resolveActiveContextEnginePluginId: () => "legacy",
+      agentDir: "/tmp/s11-hierarchy/agent",
+    });
+    Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+  }
+  Object.assign(fixture.input.attempt, {
+    replayCurrentTranscript: true,
+    userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey }) },
+    contextTokenBudget: 64_000,
+  });
+  Object.assign(fixture.input.prepared.sessionRuntime, {
+    sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
+    transport: { effectiveExtraParams: {} },
+    ...(transcriptPolicy ? { transcriptPolicy } : {}),
+  });
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(["sessions_history"]),
+    replayAllowedToolNames: new Set(["sessions_history"]),
+  });
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  return fixture.agent.state.messages;
+}
+
+it.each(["legacy", "none"] as const)(
+  "replays a same-model session whose replies were all silent whole (%s engine)",
+  async (engine) => {
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const silent = () =>
+      Object.assign(createAssistantOutput(current), {
+        content: [{ type: "text", text: "NO_REPLY" }],
+      });
+    const request = {
+      role: "user" as const,
+      content: "R".repeat(80_000),
+      idempotencyKey: "request:user",
+      timestamp: 3,
+    };
+    const user = {
+      role: "user" as const,
+      content: "Next request",
+      idempotencyKey: "turn:user",
+      timestamp: 5,
+    };
+    const transcript: AgentMessage[] = [
+      { role: "user", content: "GOAL: ship the handoff", timestamp: 1 },
+      silent(),
+      request,
+      silent(),
+      user,
+    ];
+    const sent = await prepareSanitizedTurn(engine, transcript);
+    const texts = sent.map((message) => JSON.stringify(message));
+    expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
+    expect(sent.flatMap((message) => (message.role === "user" ? [message.content] : []))).toEqual([
+      "GOAL: ship the handoff",
+      request.content,
+      user.content,
+    ]);
+  },
+);
+
+it.each([
+  { engine: "legacy", failed: "earlier" },
+  { engine: "none", failed: "earlier" },
+  { engine: "legacy", failed: "admitted" },
+  { engine: "none", failed: "admitted" },
+] as const)(
+  "replays a cold model's own history whole past another model's failed reasoning ($engine engine, $failed turn)",
+  async ({ engine, failed: where }) => {
+    // An OpenAI-compatible chat model without reasoning replays history with reasoning dropped.
+    const transcriptPolicy = resolveTranscriptPolicy({
+      modelApi: "openai-completions",
+      provider: "test-provider",
+      modelId: "test-model",
+      model: { ...anthropicModel, api: "openai-completions", reasoning: false },
+    });
+    expect(transcriptPolicy.dropReasoningFromHistory).toBe(true);
+    const other = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const current = { ...anthropicModel, provider: "test-provider", id: "test-model" };
+    const minute = 60_000;
+    const start = Date.now();
+    const answer = (writer: typeof other, text: string, at: number) =>
+      Object.assign(createAssistantOutput(writer), {
+        content: [{ type: "text", text }],
+        timestamp: at,
+      });
+    const ask = (key: string, content: string, at: number) => ({
+      role: "user" as const,
+      content,
+      idempotencyKey: `${key}:user`,
+      timestamp: at,
+    });
+    const transcript: AgentMessage[] = [ask("goal", "GOAL: ship the handoff", start - 60 * minute)];
+    for (let turn = 0; turn < 40; turn++) {
+      const at = start - 59 * minute + turn;
+      transcript.push(
+        ask(`q-${turn}`, `question ${turn}`, at),
+        answer(current, `answer ${turn} ${"a".repeat(2_000)}`, at),
+      );
+    }
+    // Another model was tried and failed while reasoning, before any answer.
+    const failedAt = where === "earlier" ? start - 30 * minute : start;
+    const failed = Object.assign(createAssistantOutput(other), {
+      content: [{ type: "thinking" as const, thinking: "Planning the next step." }],
+      stopReason: "error" as const,
+      errorMessage: "overloaded",
+      timestamp: failedAt,
+    });
+    if (where === "earlier") {
+      transcript.push(
+        ask("retry", "Keep going", failedAt),
+        failed,
+        ask("back", "Back again", start),
+      );
+    } else {
+      transcript.push(ask("back", "Back again", start), failed);
+    }
+    const sent = await prepareSanitizedTurn(engine, transcript, "back:user", transcriptPolicy);
+    const texts = sent.map((message) => JSON.stringify(message));
+    expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
+    expect(texts.some((text) => text.includes("answer 0 "))).toBe(true);
+  },
+);
+
 it("reuses restored tool history fragments across turns without changing request bytes", async () => {
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
   const target = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+  // The same model continues its own history, so no switch view applies.
+  Object.assign(fixture.input.attempt, { provider: target.provider, modelId: target.id });
   const appendTurn = (turn: number) => {
     const assistant = createAssistantOutput(target);
     assistant.content = [{ type: "toolCall", id: `call_${turn}`, name: "lookup", arguments: {} }];
@@ -310,7 +787,6 @@ it("reuses restored tool history fragments across turns without changing request
     return wire;
   };
   try {
-    // The writable restored view supplies independent pre-publication wire bytes.
     const expected = [await send(fixture.messages), await send([...fixture.messages, ...next])];
     await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const published = fixture.agent.state.messages;
@@ -330,7 +806,6 @@ it("reuses restored tool history fragments across turns without changing request
       spy.mockRestore();
     }
     expect(second).toBe(expected[1]);
-    // Only the two moving checkpoints and two appended messages may be encoded.
     expect(messageEncodes).toBeLessThanOrEqual(4);
   } finally {
     configureAiTransportHost(initialHost);
@@ -376,7 +851,6 @@ it.each(["appended", "hydrated"])(
         ),
       );
     const before = wire();
-    // Other sessions can evict generic proofs; transcript ownership must survive.
     freezeJsonSnapshot(Array.from({ length: 300_000 }, () => ({})));
     const ownKeys = vi.spyOn(Reflect, "ownKeys");
     await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
@@ -428,7 +902,6 @@ it.each(["cohort", "detached read"])(
     await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const published = fixture.agent.state.messages[0]!;
 
-    // Unrelated histories can rotate the generic memo between attempts.
     freezeJsonSnapshot(Array.from({ length: 300_000 }, () => ({})));
     fixture.agent.state.messages = messages;
     const ownKeys = vi.spyOn(Reflect, "ownKeys");
@@ -491,12 +964,20 @@ INSTRUCTIONS:
           ...fixture.summaries,
           {
             sessionKey: "agent:main:subagent:worker-2",
-            entry: { sessionId: "worker-2", updatedAt: 1, spawnedBy: fixture.entry.sessionId },
+            entry: {
+              sessionId: "worker-2",
+              updatedAt: 1,
+              spawnedBy: fixture.input.attempt.sessionKey,
+              spawnedBySessionId: fixture.entry.sessionId,
+            },
           },
         ]
       : [],
   );
   await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  expect(mocks.readSummaries).toHaveBeenCalledWith(
+    expect.objectContaining({ spawnedBy: fixture.input.attempt.sessionKey }),
+  );
   expect(fixture.agent.state.messages.at(-1)).toMatchObject({
     role: "user",
     content: expected,
@@ -591,7 +1072,6 @@ it.each([
     const call = createAssistantOutput(model);
     call.content = [{ type: "toolCall", id: "call_1", name: "exec", arguments: { cmd: "ls" } }];
     call.stopReason = "toolUse";
-    // Context engines may assemble summary rows without timestamps.
     const settled = [
       { role: "user", content: "Summary of earlier turns" } as AgentMessage,
       { role: "user", content: "Recalled focus", timestamp: Number.NaN },
@@ -625,8 +1105,12 @@ it.each([
   },
 );
 
-function completedRead(id: string, output = id) {
-  const call = createAssistantOutput(model);
+function completedRead(
+  id: string,
+  output = id,
+  from: Parameters<typeof createAssistantOutput>[0] = model,
+) {
+  const call = createAssistantOutput(from);
   call.content = [{ type: "toolCall", id, name: "read", arguments: {} }];
   call.stopReason = "toolUse";
   return [call, makeTextToolResult(id, "read", output, false, 2)] as const;
@@ -737,4 +1221,51 @@ it("keeps earlier history that fits beside the projected read on a compaction re
     tokenBudget: available,
   });
   expect(projected.messages).toEqual([earlier, task, call, expect.objectContaining(digest)]);
+});
+
+it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async () => {
+  mocks.realReplay.on = true;
+  const runCase = async (contextHandoff?: { maxBytes?: string | number; windowShare?: number }) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    fixture.messages.splice(0);
+    for (let index = 0; index < 4; index++) {
+      fixture.messages.push(
+        { role: "user", content: `turn ${index} ` + "u".repeat(10_000), timestamp: index * 2 + 1 },
+        {
+          ...createAssistantOutput(previous),
+          content: [{ type: "text", text: `reply ${index} ` + "r".repeat(12_000) }],
+          timestamp: index * 2 + 2,
+        },
+      );
+    }
+    fixture.messages.push({ role: "user", content: "continue", timestamp: 20 });
+    Object.assign(fixture.input.attempt, {
+      replayCurrentTranscript: true,
+      contextTokenBudget: 200_000,
+      config: {
+        ...fixture.input.attempt.config,
+        ...(contextHandoff ? { agents: { defaults: { contextHandoff } } } : {}),
+      },
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["sessions_history"]),
+      replayAllowedToolNames: new Set(["sessions_history"]),
+    });
+    const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    return { sent: fixture.agent.state.messages, handoffRecord: result.handoffRecord };
+  };
+
+  const defaultRun = await runCase();
+  expect(defaultRun.handoffRecord?.omitted).toBeGreaterThan(0);
+  expect(JSON.stringify(defaultRun.sent[0])).toContain("[OpenClaw context handoff]");
+
+  const raisedRun = await runCase({ maxBytes: "256kb" });
+  expect(raisedRun.handoffRecord).toBeUndefined();
+  expect(JSON.stringify(raisedRun.sent)).not.toContain("[OpenClaw context handoff]");
+  expect(raisedRun.sent.length).toBe(9);
 });

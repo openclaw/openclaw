@@ -11,6 +11,7 @@ import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-runner/run/attempt-queue-message.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import { agentSessionAutomaticCompaction } from "./agent-session-compaction.js";
 import {
   appendHistory,
@@ -28,6 +29,7 @@ import {
 } from "./agent-session-loop-resource-loader.test-support.js";
 import type { AgentSessionEvent } from "./agent-session-types.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "./compaction/checkpoint.js";
+import { checkpointText } from "./compaction/checkpoint.test-support.js";
 import type {
   ExtensionAPI,
   ToolDefinition,
@@ -69,6 +71,16 @@ function isSummaryRequest(context: Context) {
 function invalidSummary(model: Model) {
   return createAssistant(model, [{ type: "thinking", thinking: "summary reasoning" }], "stop");
 }
+
+const summaryUsageEntry = expect.objectContaining({
+  type: "custom",
+  customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
+  data: expect.objectContaining({
+    provider: testModel.provider,
+    model: testModel.id,
+    usage: expect.objectContaining({ input: 1, output: 1, totalTokens: 2 }),
+  }),
+});
 
 function queuedEvents(session: Awaited<ReturnType<typeof createTestSession>>["session"]) {
   type QueuedMessage = Parameters<SessionManager["appendMessage"]>[0];
@@ -259,7 +271,6 @@ describe("AgentSession loop correctness", () => {
     expect(lookups.mock.calls.filter(([event]) => event === "message_update")).toHaveLength(
       updates,
     );
-    // Three iterator handoff promises, Agent dispatch, and the awaited session handler.
     if (!process.versions.bun) {
       expect(promises).toBeLessThanOrEqual(updates * 5);
     }
@@ -416,9 +427,11 @@ describe("AgentSession loop correctness", () => {
         createAssistant(testModel, "historical answer to preserve"),
       );
       let conversationRequests = 0;
+      let summaryRequests = 0;
       streamMocks.streamSimple.mockImplementation((activeModel: Model, context: Context) => {
         expect(activeModel.provider).toBe(testModel.provider);
         if (isSummaryRequest(context)) {
+          summaryRequests++;
           return createAssistantResultStream(invalidSummary(activeModel));
         }
         conversationRequests++;
@@ -433,7 +446,11 @@ describe("AgentSession loop correctness", () => {
       await expect(
         mode === "automatic" ? session[agentSessionAutomaticCompaction]() : session.compact(),
       ).rejects.toThrow("Compaction could not produce a summary");
-      expect(sessionManager.getEntries()).toEqual(originalEntries);
+      expect(summaryRequests).toBeGreaterThan(1);
+      expect(sessionManager.getEntries()).toEqual([
+        ...originalEntries,
+        ...Array.from({ length: summaryRequests }, () => summaryUsageEntry),
+      ]);
       expect(session.model).toBe(testModel);
       await session.prompt("continue on the selected provider");
       expect(conversationRequests).toBe(1);
@@ -442,10 +459,64 @@ describe("AgentSession loop correctness", () => {
       });
     },
   );
+
+  it.each(["manual retry", "automatic retry", "cancelled", "unmetered"] as const)(
+    "records each billed summary request of a %s compaction once",
+    async (scenario) => {
+      const sessionManager = SessionManager.inMemory();
+      await appendHistory(
+        sessionManager,
+        createAssistant(testModel, "historical answer to preserve"),
+      );
+      let summaryRequests = 0;
+      streamMocks.streamSimple.mockImplementation((activeModel: Model, context: Context) => {
+        if (!isSummaryRequest(context)) {
+          return textResponse(activeModel, "usable next reply");
+        }
+        summaryRequests++;
+        const reply = createAssistant(activeModel, checkpointText({ Goal: "Keep the answer." }));
+        if (scenario === "unmetered") {
+          reply.usage = createZeroUsageFixture();
+        }
+        return createAssistantResultStream(
+          scenario.endsWith("retry") && summaryRequests === 1 ? invalidSummary(activeModel) : reply,
+        );
+      });
+      const { session } = await createTestSession({
+        sessionManager,
+        settingsManager: createAutoCompactionSettings(),
+        resourceLoader: await createResourceLoader(),
+      });
+      const originalEntries = sessionManager.getEntries();
+      const run =
+        scenario === "manual retry"
+          ? session.compact()
+          : session[agentSessionAutomaticCompaction](undefined, undefined, {
+              onSummaryReady: () => {
+                if (scenario === "cancelled") {
+                  session.abortCompaction();
+                }
+              },
+            });
+      if (scenario === "cancelled") {
+        await expect(run).rejects.toThrow();
+      } else {
+        await run;
+      }
+      const added = sessionManager.getEntries().slice(originalEntries.length);
+      expect(added.filter((entry) => entry.type === "custom")).toEqual(
+        scenario === "unmetered"
+          ? []
+          : Array.from({ length: summaryRequests }, () => summaryUsageEntry),
+      );
+      expect(added.some((entry) => entry.type === "compaction")).toBe(scenario !== "cancelled");
+      expect(summaryRequests).toBe(scenario.endsWith("retry") ? 2 : 1);
+    },
+  );
 });
 
 describe("AgentSession extension dispatch", () => {
-  function streamAnswer(model: Model, consumed: readonly Promise<void>[] = []) {
+  function streamAnswer(model: Model, consumed: readonly Promise<void>[]) {
     const stream = createAssistantMessageEventStream();
     const message = createAssistant(model, "abc");
     stream.push({ type: "start", partial: { ...message, content: [] } });

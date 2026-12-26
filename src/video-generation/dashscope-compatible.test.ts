@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearAndRestoreTimers } from "../test-utils/mock-cleanup.js";
 import {
   buildDashscopeVideoGenerationInput as buildInput,
   buildDashscopeVideoGenerationParameters as buildParameters,
@@ -55,7 +56,6 @@ function streamFixture(
     requests.push({ signal: init?.signal, aborted: init?.signal?.aborted });
     return response;
   });
-  // An unread debug clone holds the tee; never await its cancellation.
   const release = () => void (captured ?? response).body?.cancel().catch(() => undefined);
   return { response, fetchFn, requests, release };
 }
@@ -187,10 +187,7 @@ describe("DashScope operation deadlines", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
-  afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  });
+  afterEach(clearAndRestoreTimers);
 
   const timeoutPattern = /timed out|budget exhausted/;
   async function timesOut(operation: Promise<unknown>, ms: number, pattern = timeoutPattern) {

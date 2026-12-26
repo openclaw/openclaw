@@ -21,8 +21,6 @@ describe("resolveExtraParams", () => {
   });
 
   it("merges per-agent params over global model defaults", () => {
-    // Agent-specific params are narrower than model defaults and must win on
-    // overlapping keys.
     const result = resolveExtraParams({
       cfg: {
         agents: {

@@ -20,7 +20,6 @@ import type {
   SessionMutationAuthorization,
 } from "./types.js";
 
-/** Admitted Archive Undo issuer; checked again before each Archive drain and response. */
 export type ArchiveUndoCaller = {
   profileId: string;
   connId: string;
@@ -37,6 +36,7 @@ export type PreparedPatchTarget = SessionPatchArchiveTarget & {
   index: number;
   targetAgentId: string;
   permissionChange?: ActiveSessionPermissionChange;
+  accessProgramChange?: { previous: SessionEntry["cyberAccessProgram"] };
 };
 
 export type MutationOutcome =
@@ -47,7 +47,7 @@ export type MutationOutcome =
       entry: SessionEntry;
       archiveUndoToken?: string;
     }
-  | { ok: false; error: ErrorShape };
+  | { ok: false; error: ErrorShape; archivedLabelConflict?: { label: string; keys: string[] } };
 
 export type GroupMutationOperation = {
   replacements?: SessionEntryCanonicalReplacement[];

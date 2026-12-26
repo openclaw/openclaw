@@ -5,7 +5,6 @@ import { GATEWAY_CLIENT_IDS } from "../../../../packages/gateway-protocol/src/cl
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 import type { PresenceEntry } from "../../api/types.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
-import { Icon } from "../../components/solid/icon.tsx";
 import {
   SettingsStatus,
   SettingsSection,
@@ -34,6 +33,7 @@ import { accessPageHref } from "../access/access-location.ts";
 import { CapabilityList } from "./capability-list.tsx";
 import { deviceDesktopEnvironment, DeviceEntryActions } from "./entry-actions.tsx";
 import { HostPressure, HostStats } from "./host-stats.tsx";
+import { SshNodeEntry } from "./ssh-machines.tsx";
 import { PendingDeviceRows, PendingNode } from "./view-pending.tsx";
 import {
   CommandFact,
@@ -52,7 +52,6 @@ function toRemovalRequest(entry: DeviceInventoryEntry): InventoryRemovalRequest 
 }
 
 export function DeviceInventoryContent(props: DevicesProps & { pending: boolean }) {
-  // Inventory reads replace their snapshots; config and approval drafts publish independently.
   const pending = createMemo(() => props.devicesList?.pending ?? []);
   const pendingNodes = createMemo(() =>
     props.nodes.filter((node) => isPendingNode(node) && node.pendingRequestId),
@@ -66,39 +65,38 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
   const gatewayPresence = createMemo(() => findGatewayPresence(presenceSnapshot()));
   const unpairedPresence = createMemo(() => listUnpairedPresence(presenceSnapshot(), groups()));
   const stale = createMemo(() => listStaleInventoryEntries(groups()));
-  // A pairing refresh still has a current list to show, even when that list is empty.
   const loading = () =>
     props.loading || (!props.devicesList && (props.pending || props.devicesLoading));
-  const actions = (
-    <>
-      {stale().length > 0 ? (
-        <button
-          class="btn"
-          title={
-            props.connected && !props.canManagePairing
-              ? t("devices.readOnly.pairingRequiredTooltip")
-              : ""
-          }
-          disabled={props.inventorySaving || !props.connected || !props.canManagePairing}
-          onClick={() => props.onInventoryCleanup(stale().map(toRemovalRequest))}
-        >
-          {t("devices.inventory.cleanupStale", { count: String(stale().length) })}
-        </button>
-      ) : undefined}
+  const actions = () =>
+    stale().length > 0 ? (
       <button
-        class="btn device-entry__pair"
-        title={props.connected && !props.canPairDevice ? t("devices.pairing.adminRequired") : ""}
-        disabled={!props.connected || !props.canPairDevice}
-        onClick={() => props.onDevicePairSetupOpen()}
+        class="btn"
+        title={
+          props.connected && !props.canManagePairing
+            ? t("devices.readOnly.pairingRequiredTooltip")
+            : ""
+        }
+        disabled={props.inventorySaving || !props.connected || !props.canManagePairing}
+        onClick={() => props.onInventoryCleanup(stale().map(toRemovalRequest))}
       >
-        <Icon name="plus" /> {t("devices.pairing.button")}
+        {t("devices.inventory.cleanupStale", { count: String(stale().length) })}
       </button>
-    </>
-  );
-  // Created once, so rows and their open state outlive a loading skeleton.
+    ) : undefined;
   const groupedRows = (
-    <For each={groups()} keyed={(group) => group.key}>
-      {(group) => <InventoryGroup group={group()} devices={props} />}
+    <For each={groups()} keyed={(group) => group.primary.id}>
+      {(group) => (
+        <Show
+          when={group().primary.id.startsWith("ssh:")}
+          fallback={<InventoryGroup group={group()} devices={props} />}
+        >
+          <SshNodeEntry
+            name={group().primary.name}
+            onEdit={props.onEditSsh}
+            config={props.sshConfig}
+            saved={props.canAdmin ? props.savedConfig : null}
+          />
+        </Show>
+      )}
     </For>
   );
   const deviceRows = (
@@ -128,7 +126,14 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
           </For>
         </SettingsSection>
       ) : undefined}
-      <SettingsSection title={t("devices.inventory.title")} actions={actions}>
+      <SettingsSection
+        title={t(
+          nodes().some((node) => node.nodeId.startsWith("ssh:"))
+            ? "devices.inventory.withSsh"
+            : "devices.inventory.title",
+        )}
+        actions={actions()}
+      >
         {deviceRows}
       </SettingsSection>
       {unpairedPresence().length > 0 ? (
@@ -197,7 +202,6 @@ function resolveNodeCoreVersion(entry: DeviceInventoryEntry): string | undefined
     return undefined;
   }
   const platform = normalizeOptionalString(entry.node?.platform)?.toLowerCase();
-  // Legacy headless desktop nodes reported one version field as their core version.
   const legacyHeadless =
     platform === "darwin" || platform === "linux" || platform === "win32" || platform === "windows";
   return legacyHeadless ? normalizeOptionalString(entry.node?.version) : undefined;
@@ -285,7 +289,6 @@ function identityParts(
   return parts;
 }
 
-/** The closed row names the machine and, once it is gone, when it was last around. */
 function entryMeta(entry: DeviceInventoryEntry, connected: boolean): string[] {
   const parts = identityParts(entry, entry.name);
   if (!connected && entry.lastSeenAtMs) {
@@ -321,13 +324,11 @@ function InventoryEntry(props: {
     deviceDesktopEnvironment(props.devices, `node:${props.entry.id}`),
   );
   const rowConnected = () => props.entry.node?.connected ?? props.entry.connected;
-  // OpenClaw ID membership owns these browsers; the Access page removes them.
   const managedByOpenClawId = () => props.entry.device?.managedBy === "openclaw-id";
   const warnings = createMemo(() => entryWarnings(props.entry, props.devices.gatewayVersion));
   const tokens = createMemo(() => props.entry.device?.tokens ?? []);
   const tokenRoles = createMemo(() => new Set(tokens().map((token) => token.role)));
   const tokenScopes = createMemo(() => new Set(tokens().flatMap((token) => token.scopes ?? [])));
-  // Tokens already carry their role and scopes; the rest only appears when a token does not.
   const showRoles = () => props.entry.roles.some((role) => !tokenRoles().has(role));
   const showScopes = () => props.entry.scopes.some((scope) => !tokenScopes().has(scope));
   const desktopUnavailable = () =>
@@ -586,7 +587,6 @@ function PressureLine(props: { stats: Parameters<typeof HostPressure>[0]["stats"
   );
 }
 
-/** A live connection with no pairing to manage: there is nothing further to open. */
 function UnpairedEntry(props: { entry: PresenceEntry }) {
   const title = () => props.entry.host ?? props.entry.mode ?? t("devices.inventory.unknownClient");
   const parts = createMemo(() => {
@@ -677,13 +677,7 @@ function TokenRow(props: {
         <button
           class="btn btn--sm"
           disabled={disabled()}
-          onClick={() =>
-            props.devices.onDeviceRotate(
-              props.device,
-              props.tokenSummary.role,
-              props.tokenSummary.scopes,
-            )
-          }
+          onClick={() => props.devices.onDeviceRotate(props.device, props.tokenSummary.role)}
         >
           {t("devices.inventory.rotate")}
         </button>

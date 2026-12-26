@@ -4,11 +4,13 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
+import { isExecLikeToolName } from "../agents/tool-error-summary.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import {
   MAX_TOOL_APPROVAL_REVIEWS,
+  normalizeToolApprovalNote,
   normalizeToolApprovalReview,
 } from "../shared/tool-approval-reviews.js";
 import {
@@ -26,7 +28,6 @@ function isDisplayRouteIdentifier(value: unknown, maxChars: number): value is st
   );
 }
 
-/** Return true for known tool-call/tool-result block type spellings in transcripts. */
 export function isToolHistoryBlockType(type: unknown): boolean {
   if (typeof type !== "string") {
     return false;
@@ -50,8 +51,20 @@ export function projectToolResultDetails(
   }
   const projected: Record<string, unknown> = {};
   const name = invocation.toolName ?? invocation.name;
+  if (
+    typeof name === "string" &&
+    isExecLikeToolName(name) &&
+    (record.host === "gateway" || isDisplayRouteIdentifier(record.nodeId, 4 + 48 * 9)) &&
+    (record.status === "running" || record.status === "completed" || record.status === "failed")
+  ) {
+    if (record.host === "gateway") {
+      projected.host = record.host;
+    } else {
+      projected.nodeId = record.nodeId;
+    }
+    projected.status = record.status;
+  }
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
-    // Keep the outcome without exposing the local download path in chat history.
     projected.browserDownload = true;
   }
   const event = invocation.isError === false ? readAutomationToolCreation(name, record) : undefined;
@@ -63,8 +76,6 @@ export function projectToolResultDetails(
     projected.pluginView = inline;
   }
   const browserTab = readRecord(record.browserTab);
-  // A partial or shortened address can select a different browser. Only display
-  // text may be truncated; route identifiers must survive projection unchanged.
   if (
     isDisplayRouteIdentifier(browserTab?.targetId, 128) &&
     isDisplayRouteIdentifier(browserTab?.profile, 128) &&
@@ -84,7 +95,6 @@ export function projectToolResultDetails(
         : {}),
     };
   }
-  // Surface capped detail fields through the same message-level display marker.
   let truncated = false;
   for (const key of ["exitCode", "durationMs"] as const) {
     const value = record[key];
@@ -100,7 +110,7 @@ export function projectToolResultDetails(
   if (isDisplayRouteIdentifier(record.sessionKey, maxChars)) {
     projected.sessionKey = record.sessionKey;
   }
-  for (const key of ["ok", "changed", "created"] as const) {
+  for (const key of ["ok", "changed", "created", "bridgeDispatchStarted"] as const) {
     if (typeof record[key] === "boolean") {
       projected[key] = record[key];
     }
@@ -109,6 +119,13 @@ export function projectToolResultDetails(
     const diff = truncateChatHistoryText(record.diff, maxChars);
     projected.diff = diff.text;
     truncated ||= diff.truncated;
+  }
+  const note =
+    record.approvalNote && typeof name === "string" && isExecLikeToolName(name)
+      ? normalizeToolApprovalNote(record.approvalNote)
+      : undefined;
+  if (note) {
+    projected.approvalNote = note;
   }
   if (Array.isArray(record.approvalReviews)) {
     const reviews = record.approvalReviews
@@ -223,7 +240,6 @@ export type ChatCanvasBlock = ChatCanvasPreview & { type: "canvas" };
 export function extractChatToolResultCanvasPreview(
   message: unknown,
 ): ChatCanvasPreview | undefined {
-  // CLI runtimes report a tool result as its raw content-block array.
   const entry = Array.isArray(message) ? { content: message } : readRecord(message);
   if (!entry) {
     return undefined;
@@ -240,8 +256,6 @@ export function appendChatCanvasBlocks<T>(
 ): Array<T | ChatCanvasBlock> {
   const baseContent: Array<T | ChatCanvasBlock> = [...content];
   for (const { preview, rawText } of previews) {
-    // Only retained blocks participate: rejecting an id collision must not
-    // reserve that preview's different URL for subsequent previews.
     const alreadyPresent = baseContent.some((block) => {
       const typed = readObjectRecord(block);
       const existing = typed?.type === "canvas" ? readObjectRecord(typed.preview) : undefined;
@@ -309,7 +323,6 @@ export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown
     if (role === "assistant") {
       lastAssistantIndex = index;
       if (messageContainsToolHistoryContent(entry)) {
-        // Claude CLI history coalesces tool results into the assistant tool-call message.
         for (const block of Array.isArray(entry.content) ? entry.content : []) {
           const result = readObjectRecord(block);
           const preview = isToolResultHistoryBlockType(result?.type)
@@ -321,8 +334,6 @@ export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown
         }
       } else {
         lastRenderableAssistantIndex = index;
-        // Claude CLI history records thinking as its own row before the visible reply.
-        // Only the reply consumes previews; a thinking row stays the fallback for an unanswered turn.
         const reasoningOnly =
           Array.isArray(entry.content) &&
           entry.content.length > 0 &&
@@ -341,8 +352,6 @@ export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown
       continue;
     }
     if (!messageContainsToolHistoryContent(entry)) {
-      // A turn interrupted before its reply keeps its widgets; the next prompt's answer must not
-      // take them. Tool result rows (parallel calls are not coalesced) still belong to this turn.
       if (role === "user" && thinkingFallbackIndex >= 0) {
         next[thinkingFallbackIndex] = appendChatCanvasBlocksToMessage(
           readRecord(next[thinkingFallbackIndex]),

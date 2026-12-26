@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -36,12 +37,13 @@ import { withChannelReadAuthority } from "../../shared/channel-read-authority.js
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
+import { bindAgentToolAvailability } from "../agent-tool-availability.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
 import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
-import { isToolResultError } from "../tool-result-error.js";
+import { isToolResultError, readToolResultDetails } from "../tool-result-error.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -78,6 +80,7 @@ import {
 } from "./message-tool-scheduled-execution.js";
 import { MessageToolSchema } from "./message-tool-schema.js";
 import { resolveExecutingMessageSendFinal } from "./message-tool-send-final.js";
+import { prepareMessageSendRun, startMessageSendRun } from "./message-tool-send-run.js";
 import {
   enforceSourceReplyOnlyMessageAction,
   enforceSourceReplyOnlyTextDirectives,
@@ -147,7 +150,6 @@ function* createMessageToolSteps(
     inferredCurrentChannel.currentChannelProvider,
     options?.sourceReplyDeliveryMode,
   );
-  // Only a session bound to an external chat can have no viewer of the internal sink.
   const sourceReplyTranscriptOnly =
     options?.inputProvenance?.kind === "inter_session" &&
     sessionDeliveryChannel(sessionEntry) !== undefined;
@@ -169,7 +171,6 @@ function* createMessageToolSteps(
     getConfig: () => options?.config ?? getRuntimeConfig(),
     admitScheduledInvocation: options?.admitScheduledInvocation,
   });
-  // Cold SDK construction has no route evidence yet; execution keeps its live reader.
   const discoveryConfig = options?.config ?? getRuntimeConfigSnapshot();
   const messageToolDiscoveryParams: MessageToolDiscoveryParams | undefined = discoveryConfig
     ? {
@@ -186,6 +187,7 @@ function* createMessageToolSteps(
         scheduledAccountScope: resolveMessageToolScheduledAccountScope(
           options?.scheduledToolPolicy,
           sessionEntry,
+          turnAuthority.scheduledDiscordRead,
         ),
         sessionKey: options?.agentSessionKey,
         sessionId: options?.sessionId,
@@ -193,8 +195,6 @@ function* createMessageToolSteps(
         preparedMessageToolCatalog,
       }
     : undefined;
-  // Model-supplied channel text is untrusted until routing resolves it. Early
-  // denials retain only the host-prepared source provider.
   const decisionChannel = resolveTrustedDecisionChannel(
     inferredCurrentChannel.currentChannelProvider,
     preparedMessageToolCatalog,
@@ -206,13 +206,9 @@ function* createMessageToolSteps(
         decisionChannel,
       })
     : undefined;
-  // Schema and prompt must use the same snapshot; repeated discovery can drift
-  // across plugin hooks while needlessly loading channel action metadata twice.
   const discovered = messageToolDiscoveryParams ? yield messageToolDiscoveryParams : undefined;
   options?.onAvailability?.(discovered?.available ?? true);
   const actions = discovered?.actions;
-  // A source-bound completion keeps the session's message definition so its
-  // prompt prefix stays cached; the source-reply policy is enforced per call.
   const baseSchema = discovered?.schema ?? MessageToolSchema;
   const description =
     buildMessageToolDescription(actions) +
@@ -235,7 +231,8 @@ function* createMessageToolSteps(
         }
       : undefined;
 
-  return {
+  let sessionsSendCallable = false;
+  const tool: AnyAgentTool = {
     label: "Message",
     name: "message",
     displaySummary: "Send and manage messages across configured channels.",
@@ -247,7 +244,6 @@ function* createMessageToolSteps(
       const assertCaller = turnAuthority.captureCaller(signal, () =>
         composePreparedOnlySessionSource(getGatewayToolCallerIdentity()),
       );
-      // Shallow-copy so we don't mutate the original event args (used for logging/dedup).
       const params = { ...(args as Record<string, unknown>) };
       const action = readToolStringParam(params, "action", {
         required: true,
@@ -267,6 +263,11 @@ function* createMessageToolSteps(
         throw new Error("File output requires an owning agent session.");
       }
       delete params.output;
+      const runRequested = readBooleanParam(params, "run") === true;
+      delete params.run;
+      if (runRequested && action !== "send") {
+        throw new Error('run=true is supported only for action="send".');
+      }
       const {
         authorization: trustedTurnContext,
         currentPromptReaction,
@@ -333,8 +334,6 @@ function* createMessageToolSteps(
           }),
         );
       }
-      // `final` is a host-owned source-reply completion control. It must
-      // not be dispatched to a provider or participate in idempotency.
       const requestedSourceReplyFinal =
         typeof params.final === "boolean" ? params.final : undefined;
       const sourceReplyFinal =
@@ -369,7 +368,6 @@ function* createMessageToolSteps(
       if (explicitTargetGuard) {
         decisions.runBoundary(() => explicitTargetGuard.require(params, action));
       }
-      // A live local prompt grant wins over an inherited external delivery route.
       const requestedChannel = normalizeOptionalLowercaseString(params.channel);
       const reactionChannel =
         requestedChannel ??
@@ -463,8 +461,6 @@ function* createMessageToolSteps(
         accountId: requestedAccountId,
         fallbackAccountId: scheduledAccountId ?? agentAccountId,
       });
-      // Broadcast execution only narrows on an explicit non-all channel. Target
-      // prefixes cannot authorize fewer providers than the runner will execute.
       const unscopedExplicitBroadcast =
         action === "broadcast" &&
         (!requestedChannel || requestedChannel === "all") &&
@@ -517,6 +513,19 @@ function* createMessageToolSteps(
       assertActionCurrent();
 
       const accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
+      const sendRun = runRequested
+        ? await decisions.runBoundaryAsync(async () =>
+            prepareMessageSendRun({
+              args: params,
+              cfg,
+              channel: scope.channel,
+              agentId: resolvedAgentId,
+              ownSessionKeys: [options?.agentSessionKey, options?.runSessionKey],
+              sessionsSend: sessionsSendCallable ? options?.sessionsSend : undefined,
+            }),
+          )
+        : undefined;
+      assertActionCurrent();
       const pollVoteEchoRoute = resolvePollVoteEchoRoute({
         action,
         args: params,
@@ -583,6 +592,10 @@ function* createMessageToolSteps(
                   action,
                   params: actionParams,
                   actionOrigin: "message-tool",
+                  // Core delivery reports the posted text that the destination turn receives.
+                  ...(sendRun
+                    ? { forceCoreDelivery: true, checkSessionRoute: sendRun.checkRoute }
+                    : {}),
                   responsePrefixContext:
                     options?.modelProvider && options.modelId
                       ? resolveModelResponsePrefixContext({
@@ -614,13 +627,11 @@ function* createMessageToolSteps(
                   executionIdentityToken,
                   agentId: resolvedAgentId,
                   workspaceMediaAccess: sandboxWorkspaceMediaAccess,
+                  requesterOrigin: getGatewayToolCallerIdentity()?.requesterOrigin,
                   sandboxRoot: options?.sandboxRoot,
                   sandboxContainerWorkdir: options?.sandboxContainerWorkdir,
                   sourceReplyDeliveryMode: sourceReplySinkDeliveryMode,
                   sourceReplyTranscriptOnly,
-                  // Only an admitted channel source can arm terminal restart reconciliation.
-                  // Preserve progress even without a source turn: recovery must not
-                  // mistake its persisted mirror for a completed assistant reply.
                   sourceReplyFinal: hasExactSourceTurn
                     ? sourceReplyFinal
                     : action === "send" && sourceReplyFinal === false
@@ -656,9 +667,6 @@ function* createMessageToolSteps(
                   actionIdempotencyKey,
                 );
               }
-              // Queue-owned retry: the gateway already holds the durable row and
-              // caches this outcome under the same idempotency key, so a model resend
-              // of the same content collapses instead of minting a second send.
               const queuedDelivery = projectGatewayQueuedDeliveryResult(error);
               if (queuedDelivery) {
                 return jsonResult(queuedDelivery);
@@ -679,7 +687,6 @@ function* createMessageToolSteps(
             resolveTrustedDecisionChannel(result.channel, preparedMessageToolCatalog),
           );
           const toolResult = getToolResult(result);
-          // Resolve source completion independently of display mirrors.
           const sourceReply = {
             action,
             cfg,
@@ -697,8 +704,6 @@ function* createMessageToolSteps(
             result.handledBy === "internal-source"
               ? !sourceReplyTranscriptOnly
               : await isDeliveredCurrentSourceReplyAsync(sourceReply);
-          // A completed provider write must settle even if its caller was revoked
-          // while awaiting the accepted response. Its next request stays fenced.
           if (
             !embeddedMessageDelivery.hasAcceptedBroadcastDelivery(result) &&
             shouldRevalidateCompletedMessageAction({
@@ -749,7 +754,7 @@ function* createMessageToolSteps(
             const details = toolResult?.details as { pollVotedOption?: unknown } | undefined;
             recordPollVote(pollEchoSessionKey, pollVoteEchoRoute, details?.pollVotedOption);
           }
-          const response = toolResult ?? jsonResult(result.payload);
+          let response = toolResult ?? jsonResult(result.payload);
           if (fileOutput && !result.dryRun && !isToolResultError(response)) {
             const content = JSON.stringify(response.details ?? result.payload);
             const path = await writePrivateTempFile("message-read", content, {
@@ -761,6 +766,92 @@ function* createMessageToolSteps(
               signal,
             });
             return jsonResult({ path, bytes: Buffer.byteLength(content) });
+          }
+          if (
+            sandboxRoot &&
+            result.kind === "action" &&
+            !result.dryRun &&
+            !isToolResultError(response)
+          ) {
+            const details = readToolResultDetails(response);
+            const media = asOptionalRecord(details?.media);
+            const sourcePath =
+              media?.outbound === false
+                ? (normalizeOptionalString(details?.path) ??
+                  normalizeOptionalString(media.mediaUrl))
+                : undefined;
+            if (sourcePath && details && media) {
+              const stagingCtx = {
+                Provider: result.channel,
+                Surface: result.channel,
+                AccountId: result.accountId ?? accountId,
+                media: [
+                  {
+                    path: sourcePath,
+                    fileName: normalizeOptionalString(details.fileName),
+                    contentType:
+                      normalizeOptionalString(details.contentType) ??
+                      normalizeOptionalString(media.contentType),
+                  },
+                ],
+              };
+              const preparedBridge =
+                options?.sandboxFsBridge &&
+                !options.sandboxFsBridge.resolvePath({ filePath: ".", cwd: sandboxRoot }).hostPath
+                  ? options.sandboxFsBridge
+                  : undefined;
+              const { stageSandboxMedia } =
+                await import("../../auto-reply/reply/stage-sandbox-media.js");
+              const { staged, unavailable } = await stageSandboxMedia({
+                ctx: stagingCtx,
+                sessionCtx: stagingCtx,
+                cfg,
+                agentId: resolvedAgentId,
+                sessionKey: options?.agentSessionKey ?? options?.runSessionKey,
+                workspaceDir: sandboxRoot,
+                preparedWorkspace: {
+                  workspace: {
+                    workspaceDir: sandboxRoot,
+                    containerWorkdir: options?.sandboxContainerWorkdir,
+                  },
+                  assertCurrent: assertActionCurrent,
+                  [Symbol.dispose]() {},
+                },
+                preparedBridge,
+                abortSignal: signal,
+                assertCurrent: assertActionCurrent,
+              });
+              const stagedPath = staged.get(0);
+              const unavailableNote = unavailable?.get(0);
+              if (stagedPath) {
+                const nextDetails: Record<string, unknown> = {
+                  ...details,
+                  ...(typeof details.path === "string" ? { path: stagedPath } : {}),
+                  media:
+                    typeof media.mediaUrl === "string" ? { ...media, mediaUrl: stagedPath } : media,
+                };
+                response =
+                  response.content.length === 1 &&
+                  response.content[0]?.type === "text" &&
+                  response.content[0].text === JSON.stringify(details)
+                    ? jsonResult(nextDetails)
+                    : { ...response, details: nextDetails };
+              } else if (unavailableNote) {
+                response = jsonResult({
+                  ok: false,
+                  ...(typeof details.fileId === "string" ? { fileId: details.fileId } : {}),
+                  error: unavailableNote,
+                });
+              }
+            }
+          }
+          if (sendRun) {
+            const run = await startMessageSendRun(sendRun, result, toolCallId, signal);
+            response = {
+              ...response,
+              content: [...response.content, { type: "text", text: JSON.stringify({ run }) }],
+              details: { ...asOptionalRecord(response.details), run },
+            };
           }
           const notice =
             result.kind === "send" && !result.dryRun ? result.normalization?.notice : undefined;
@@ -775,4 +866,9 @@ function* createMessageToolSteps(
       );
     },
   };
+  return bindAgentToolAvailability(tool, {
+    prepare(_preparedTool, callableTools) {
+      sessionsSendCallable = callableTools.has("sessions_send");
+    },
+  });
 }

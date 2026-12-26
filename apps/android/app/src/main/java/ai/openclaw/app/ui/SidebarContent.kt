@@ -133,7 +133,6 @@ internal enum class SidebarDestination(
   Agents(stableId = "agents", settingsRoute = SettingsRoute.Agents),
   Automations(stableId = "automations", settingsRoute = SettingsRoute.CronJobs),
   Usage(stableId = "usage", settingsRoute = SettingsRoute.Usage),
-  Dreaming(stableId = "dreaming", settingsRoute = SettingsRoute.Dreaming),
   Terminal(stableId = "terminal", settingsRoute = SettingsRoute.Terminal),
   Desktop(stableId = "desktop", settingsRoute = SettingsRoute.Desktop),
 }
@@ -204,7 +203,7 @@ internal data class SidebarSessionPresentation(
 
 private val agentMainSessionKey = Regex("^agent:[^:]+:main$")
 
-private fun isHomeSession(
+internal fun isHomeSession(
   key: String,
   entry: ChatSessionEntry?,
 ): Boolean = entry?.isMain == true || key == "main" || agentMainSessionKey.matches(key)

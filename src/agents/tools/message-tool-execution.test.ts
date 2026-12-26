@@ -227,7 +227,6 @@ describe("registered message action source completion", () => {
         requesterAccountId: "default",
         toolContext: source,
       });
-      // The turn's reply operation keeps this fact so a later stall cannot answer again.
       const operation = createReplyOperation({
         sessionKey: identity.sessionKey,
         sessionId,
@@ -401,7 +400,8 @@ describe("message tool queued gateway delivery", () => {
   it.each([true, false])("preserves retry ownership for queued=%s", async (queued) => {
     const error = new GatewayClientRequestError({
       code: ErrorCodes.UNAVAILABLE,
-      message: "connect ECONNREFUSED",
+      message:
+        "No active WhatsApp Web listener (account: default). The connection is reconnecting and did not become ready within 10s.",
       ...(queued ? { details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED } } : {}),
     });
     const { tool, runMessageAction } = createFailingMessageTool(error);
@@ -415,7 +415,7 @@ describe("message tool queued gateway delivery", () => {
         status: "delivery_queued",
         delivered: false,
         message:
-          "Delivery is pending: connect ECONNREFUSED. The gateway owns retry or reconciliation; delivery is not yet confirmed. Do not resend it.",
+          "Delivery is pending: No active WhatsApp Web listener (account: default). The connection is reconnecting and did not become ready within 10s. Do not resend it.",
       },
     });
     await tool.execute("send-again", { action: "send", message: "hello" });

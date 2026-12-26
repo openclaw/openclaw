@@ -7,6 +7,9 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAgyContainedLaunch, withAgyThrowawayGeminiDir } from "./agy-contained.js";
 
+const CONTAINMENT_USER_MESSAGE =
+  "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.";
+
 const directories = useAutoCleanupTempDirTracker(afterEach);
 let root: string;
 let cli: string;
@@ -29,11 +32,15 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
 describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () => {
-  it("builds the contained gemini dir idempotently and restores tampered files", async () => {
+  it.each([true, false])("restores containment (token file: %s)", async (hasToken) => {
+    if (!hasToken) {
+      await fs.rm(path.join(os.homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token"));
+    }
     const stateDir = path.join(root, "state");
     const contained = path.join(stateDir, "acpx", "agy-contained");
     const hooks = path.join(contained, "gemini", "config", "hooks.json");
@@ -98,13 +105,6 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     expect(await fs.readdir(path.join(contained, "gemini", "config"))).toEqual(["hooks.json"]);
   });
 
-  it("asks for sign-in when the Antigravity token is missing", async () => {
-    await fs.rm(path.join(os.homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token"));
-    await expect(
-      prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] }),
-    ).rejects.toMatchObject({ userMessage: expect.stringContaining("Sign in with `agy --login`") });
-  });
-
   it("checks the CLI version without the Gateway's environment", async () => {
     await fs.writeFile(
       cli,
@@ -133,9 +133,9 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
         command: [cli, "acp"],
       }),
     ).rejects.toMatchObject({
-      userMessage: expect.stringContaining(
-        `inside the git repository at ${path.join(root, "repo")}`,
-      ),
+      message: expect.stringContaining(`inside the git repository at ${path.join(root, "repo")}`),
+      desktopMessage: expect.stringContaining("Move the OpenClaw state directory"),
+      userMessage: CONTAINMENT_USER_MESSAGE,
     });
   });
 
@@ -146,7 +146,11 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     });
     await expect(
       prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] }),
-    ).rejects.toMatchObject({ userMessage: expect.stringContaining(".agents must not exist") });
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(".agents must not exist"),
+      desktopMessage: expect.stringContaining(".agents must not exist"),
+      userMessage: CONTAINMENT_USER_MESSAGE,
+    });
   });
 
   it("refuses an Antigravity CLI older than the audited release", async () => {
@@ -154,14 +158,20 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     await expect(
       prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] }),
     ).rejects.toMatchObject({
-      userMessage: expect.stringContaining("1.5.24 is older than 1.5.25"),
+      message: expect.stringContaining("1.5.24 is older than 1.5.25"),
+      desktopMessage: expect.stringContaining("Update it with `agy update`"),
+      userMessage: CONTAINMENT_USER_MESSAGE,
     });
   });
 
   it("refuses a configured antigravity command", async () => {
     await expect(
       prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: ["custom-agy"] }),
-    ).rejects.toMatchObject({ userMessage: expect.stringContaining("not a configured") });
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("not a configured"),
+      desktopMessage: expect.stringContaining("not a configured"),
+      userMessage: CONTAINMENT_USER_MESSAGE,
+    });
   });
 });
 
@@ -218,6 +228,22 @@ console.log(fs.readdirSync(dir).sort().join("\\n"));
 });
 
 describe.skipIf(process.platform === "win32")("contained deny hook", () => {
+  it("runs the standalone deny hook in script mode", async () => {
+    vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+    const launch = await prepareAgyContainedLaunch({
+      stateDir: path.join(root, "state"),
+      command: [cli, "acp"],
+    });
+    const hooks = JSON.parse(
+      await fs.readFile(path.join(launch.geminiDir, "config", "hooks.json"), "utf8"),
+    );
+    const command = hooks["openclaw-contained"].PreToolUse[0].hooks[0].command;
+    expect(command).toMatch(/^BUN_BE_BUN=1 /u);
+    const child = promisify(execFile)("/bin/sh", ["-c", command]);
+    child.child.stdin?.end(JSON.stringify({ toolCall: { name: "run_command" } }));
+    expect(JSON.parse((await child).stdout).decision).toBe("deny");
+  });
+
   async function decide(stdin: string) {
     const stateDir = path.join(root, "state");
     await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });

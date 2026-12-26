@@ -47,7 +47,6 @@ beforeEach(() => {
   agentDir = tempDirs.make("openclaw-pdf-");
   resetPdfToolAuthEnv();
   completeMock.mockReset();
-  // PDF orchestration uses synthetic credentials; both async readers share that empty store.
   const authStore = { version: 1, profiles: {} };
   vi.spyOn(authProfileRuntime, "ensureAuthProfileStoreAsync").mockResolvedValue(authStore);
   vi.spyOn(
@@ -250,7 +249,6 @@ it("selects later pages and reports partial extraction to both models", async ()
     expect.objectContaining({ pageNumbers: [21, 22], maxPages: 2, password: " secret " }),
   );
   const notice = "[Partial document: requested page selection limited to 2 pages.]";
-  expect(contextText()).toContain(notice);
   expect(contextText()).toContain(`${notice}\n`);
   expect(contextText()).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
   expect(result.content).toEqual(textContent(`${notice}\nfallback summary`));
@@ -415,8 +413,6 @@ it.each(["bedrock-converse-stream", "openai-completions"])(
 );
 
 it("reports omitted images for a text-only model and supplies Codex instructions", async () => {
-  // Codex is the subscription route: a ChatGPT catalog row with only an API key is
-  // stale and resolves to the Platform contract, so the fixture holds the OAuth login.
   const codexLogin = {
     version: 1,
     profiles: {

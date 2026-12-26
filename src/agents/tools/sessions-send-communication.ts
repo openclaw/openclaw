@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
+import { sessionIsolationProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindInProcessSessionRun } from "../../gateway/in-process-session-run.js";
@@ -13,11 +14,13 @@ import {
 import { requestSessionCommunicationApproval } from "../../gateway/session-communication-approval.js";
 import { withSessionSendDelivery } from "../../gateway/session-send-delivery.js";
 import { resolveSessionChildController } from "../../gateway/session-utils-core.js";
+import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   communicationEndpointBinding,
   communicationEntryBinding,
+  isSessionCommunicationExempt,
   planSessionCommunication,
   type CommunicationEndpoint,
   type CommunicationApproval,
@@ -27,6 +30,7 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
+import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runner/run-state.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
@@ -39,6 +43,7 @@ import {
   getInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
+import { asUserRefusal, captureOrchestratorGrant } from "./session-orchestrator-grant.js";
 import {
   createAgentToAgentPolicy,
   formatSessionToolAccessDenial,
@@ -53,19 +58,20 @@ import {
 
 const log = createSubsystemLogger("gateway/session-communication");
 
-/** A current permission decision rejected delivery, rather than an unavailable dependency. */
 class SessionCommunicationDeniedError extends Error {}
 
-/** One prepared peer operation; identity bounds never choose its completion route. */
 export async function prepareSessionsSendCommunication(params: {
   config: OpenClawConfig;
   sourcePermissionPolicy?: PreparedSessionPermissionPolicy;
   sourceExecOverrides?: ExecPolicyOverrides;
   source: CommunicationEndpoint;
   target: CommunicationEndpoint;
+  addressedJob?: CommunicationEndpoint;
   message: string;
-  /** Host annotation and source identity checked at the final admission boundary. */
   dispatchMessage?: string;
+  senderPermissionLabel?: string;
+  allowWorkerMessage?: boolean;
+  revisionOf?: string;
   inputProvenance?: InputProvenance;
   access?: {
     sandboxed?: boolean;
@@ -74,26 +80,25 @@ export async function prepareSessionsSendCommunication(params: {
     expectedSessionId?: string;
     controllerOnly?: boolean;
   };
-  /** Creates empty metadata through the caller's existing creation owner, never model input. */
   ensureTarget?: (assertCurrent: () => void) => Promise<CommunicationEndpoint>;
   signal?: AbortSignal;
-  /** A retained send whose target had a task refuses once that task has ended. */
   expectTask?: boolean;
-  /** Recovery cannot ask for fresh consent on behalf of an ended sender turn. */
   allowApproval?: boolean;
   assertSourceCurrent?: () => void;
   assertAccessCurrent?: () => void;
   callGateway: AgentToolGatewayRequestCaller;
 }) {
   const message = params.message;
-  const dispatchMessage = params.dispatchMessage ?? message;
-  const inputProvenance = params.inputProvenance;
   const targetAgentId = params.target.agentId;
   const targetSessionKey = params.target.sessionKey;
   const targetsThread = Boolean(resolveSessionThreadInfo(targetSessionKey).threadId);
   const caller = getGatewayToolCallerIdentity();
   const context = getInProcessGatewayToolContext();
-  // Never replace the config against which identities and source ceilings were prepared.
+  const requireOwner = context?.startupRequiredAgentId === params.source.agentId;
+  if (requireOwner && (!params.allowWorkerMessage || !params.target.entry)) {
+    throw new SessionCommunicationDeniedError(asUserRefusal);
+  }
+  const run = caller?.operationalRunInstance;
   const config = params.config;
   const readConfig = createRuntimeConfigReader(config);
   const currentPolicyConfig = () => context?.getRuntimeConfig() ?? readConfig();
@@ -136,7 +141,6 @@ export async function prepareSessionsSendCommunication(params: {
   }));
   let closed = false;
   let dirty = false;
-  // Only the compaction owner can clear a matching committed binding change.
   const changedBindings = new Map<CommunicationEndpoint, string>();
   let currentTarget = params.target;
   let creatingTarget = false;
@@ -160,8 +164,6 @@ export async function prepareSessionsSendCommunication(params: {
     if (currentPolicyConfig() !== currentConfig) {
       throw new Error("Communication policy changed; send the message again for a new decision.");
     }
-    // The tool preflight may have captured an older opt-in. Admission owns the
-    // current destination policy, including fallbacks and the final commit guard.
     if (
       targetsThread &&
       policyConfigs.some(
@@ -181,8 +183,6 @@ export async function prepareSessionsSendCommunication(params: {
       return;
     }
     if ("all" in change) {
-      // Creating the selected target can register its first physical store.
-      // The post-creation refresh still verifies every endpoint binding.
       if (
         creatingTarget &&
         typeof change.scope === "object" &&
@@ -207,7 +207,6 @@ export async function prepareSessionsSendCommunication(params: {
     );
     if (
       !selected.length ||
-      // Metadata notifications (including worker turn claims) do not replace stored policy.
       (!change.facts && !change.factsInvalidated) ||
       change.facts?.kind === "unchanged" ||
       change.facts?.kind === "participants" ||
@@ -257,10 +256,7 @@ export async function prepareSessionsSendCommunication(params: {
     !task.killReconciliation &&
     task.cleanupCompletedAt === undefined,
   );
-  // Retain the admitted collector fact if cleanup retires its row while access is checked.
   const ownedCollector = ownedTask && task?.collect === true;
-  // The chat key addresses the task: it continues whichever run is current.
-  // Only an ended or cancelled task, or a new controller, refuses the send.
   const assertTask = () => {
     if (
       params.access?.controllerOnly &&
@@ -304,8 +300,29 @@ export async function prepareSessionsSendCommunication(params: {
   params.signal?.addEventListener("abort", close, { once: true });
   try {
     assertSource();
-    let source = await readSessionCommunicationLineage(params.source, read, assertSource);
-    let target = await readSessionCommunicationLineage(params.target, read, assertSource);
+    const includeScheduled = !isSessionCommunicationExempt({
+      source: params.source,
+      target: params.target,
+      ownedTask,
+    });
+    const readLineage = (endpoint: CommunicationEndpoint) =>
+      readSessionCommunicationLineage(endpoint, read, assertSource, {
+        config: currentConfig,
+        includeScheduled,
+        cron: context?.cron,
+      });
+    let source = await readLineage(params.source);
+    let target = await readLineage(params.target);
+    if (
+      params.addressedJob &&
+      !target.some(
+        (endpoint) =>
+          endpoint.agentId === params.addressedJob!.agentId &&
+          endpoint.sessionKey === params.addressedJob!.sessionKey,
+      )
+    ) {
+      target.push(...(await readLineage(params.addressedJob)));
+    }
     endpoints = [...source, ...target];
     let bindings = endpoints.map(communicationEndpointBinding);
     const assertAccess = async () => {
@@ -395,14 +412,62 @@ export async function prepareSessionsSendCommunication(params: {
       }
       return { approvals: [...approvals.values()] };
     };
-    // Never in either direction precedes questions and creation, even for missing configured-main targets.
     const initialPlan = plan();
     await refresh();
+    const worker = currentTarget.entry;
+    const delegatedBy = worker?.createdActor?.delegatedBy;
+    const grant =
+      context &&
+      run &&
+      !ownedTask &&
+      !sandboxed &&
+      params.allowWorkerMessage &&
+      params.inputProvenance?.sourceTool === "sessions_send" &&
+      (params.source.agentId !== currentTarget.agentId ||
+        params.source.sessionKey !== currentTarget.sessionKey) &&
+      context.isSessionOrchestrator?.(params.source.agentId) &&
+      worker?.createdVia === "operator" &&
+      delegatedBy &&
+      (delegatedBy.type === "agent"
+        ? delegatedBy.id === params.source.agentId
+        : delegatedBy.id === caller?.operatorAuthority?.profileId) &&
+      !worker.parentSessionKey &&
+      !worker.spawnedBy &&
+      !worker.incognito &&
+      !worker.sandbox
+        ? captureOrchestratorGrant(
+            {
+              requesterAgentIdOverride: params.source.agentId,
+              agentSessionKey: params.source.sessionKey,
+              requesterTurnRunId: run.runId,
+              expectedParentSessionId: params.source.entry?.sessionId,
+            },
+            context,
+            {
+              source: params.source,
+              target: currentTarget,
+              caller,
+              revisionOf: params.revisionOf,
+            },
+          )
+        : undefined;
+    const ownerRequest =
+      run &&
+      grant?.matchesCaller(caller) &&
+      grant.isEligibleInput() &&
+      worker &&
+      sessionIsolationProfileId(worker.createdActor) === grant.profileId &&
+      (!worker.owner ||
+        (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId))
+        ? grant.commitGuard(run.runId, params.signal)
+        : undefined;
+    if (requireOwner && !ownerRequest) {
+      throw new SessionCommunicationDeniedError(asUserRefusal);
+    }
     const approve = async (approval: (typeof initialPlan.approvals)[number]) => {
+      ownerRequest?.();
       if (approval.automatic) {
         await refresh();
-        // This is an automatic decision, not an answered human question or
-        // evidence that the downstream message has already been delivered.
         log.info("Session communication automatically approved", {
           source: "session-full",
           decision: "allow-once",
@@ -430,6 +495,12 @@ export async function prepareSessionsSendCommunication(params: {
         assertCurrent: () => {
           assertSource();
           assertTask();
+          if (
+            caller?.approvalAuthority &&
+            !validateAgentRunDelegatedAuthority(caller.approvalAuthority)
+          ) {
+            throw new Error("Session communication requires valid delegated approval authority.");
+          }
           if (dirty || changedBindings.size > 0) {
             throw new Error("Session communication state changed before approval.");
           }
@@ -450,8 +521,6 @@ export async function prepareSessionsSendCommunication(params: {
         throw new Error("Communication requires an existing target session.");
       }
       await refresh();
-      // The existing creation owner may publish empty metadata before its RPC settles.
-      // Bind that row after creation, while continuing to fence every source/ancestor change.
       creatingTarget = true;
       let created: CommunicationEndpoint;
       try {
@@ -472,8 +541,7 @@ export async function prepareSessionsSendCommunication(params: {
       ) {
         throw new Error("Created target differs from the approved communication operation.");
       }
-      target = await readSessionCommunicationLineage(created, read, assertSource);
-      // An initially absent main alias can name both sides of this creation.
+      target = await readLineage(created);
       if (
         !source[0]!.entry &&
         source[0]!.agentId === created.agentId &&
@@ -484,14 +552,29 @@ export async function prepareSessionsSendCommunication(params: {
       }
       endpoints = [...source, ...target];
       bindings = endpoints.map(communicationEndpointBinding);
-      // Receiver consent belongs to the created exact incarnation, not a substitute source session.
       plan();
       await refresh();
     }
     for (const approval of plan().approvals.filter((item) => item.direction === "receive")) {
       await approve(approval);
     }
+    ownerRequest?.();
+    if (grant?.consumeReview && !grant.consumeReview()) {
+      throw new SessionCommunicationDeniedError(asUserRefusal);
+    }
+    const inputProvenance: InputProvenance | undefined = ownerRequest
+      ? { kind: "external_user", sourceTool: "sessions_send" }
+      : params.inputProvenance;
+    let dispatchMessage = ownerRequest ? message : (params.dispatchMessage ?? message);
+    const label = params.senderPermissionLabel;
+    if (label) {
+      const note = ownerRequest
+        ? `For this request, tools are limited to what ${label} allows.`
+        : `This request came from session ${params.source.sessionKey}, which runs in ${label}. For this request, tools are limited to what ${label} allows; the user can ask you directly.`;
+      dispatchMessage = `${formatSystemTurnPrompt(note)}\n\n${dispatchMessage}`;
+    }
     const assertCurrent: SessionSourceAssertion = () => {
+      ownerRequest?.();
       assertSource();
       assertTask();
       if (dirty || changedBindings.size > 0) {
@@ -523,7 +606,6 @@ export async function prepareSessionsSendCommunication(params: {
         if (communicationEndpointBinding(endpoint) !== previousBinding) {
           return endpoint;
         }
-        // Only compaction can advance this identity and its predecessor; policy changes stay sticky.
         if (changedBindings.get(endpoint) === committedBinding) {
           changedBindings.delete(endpoint);
         }
@@ -587,7 +669,6 @@ export async function prepareSessionsSendCommunication(params: {
             {
               ...request,
               params: input,
-              // A standalone transport can fence submission, never serialize a host capability.
               ...(context
                 ? { sessionMutationCommitGuard: assertAdmission }
                 : {
@@ -601,8 +682,6 @@ export async function prepareSessionsSendCommunication(params: {
           ),
         );
       const sender = source[0]!;
-      // Task continuations keep their existing task owner. Ordinary peer input
-      // transfers to the Gateway pending-input owner, independent of the sender turn.
       if (
         context &&
         !ownedTask &&
@@ -647,6 +726,9 @@ export async function prepareSessionsSendCommunication(params: {
       callGateway,
       ownedTask,
       sourceSandboxed: sandboxed,
+      dispatchMessage,
+      workerMessageOwner: ownerRequest ? grant?.profileId : undefined,
+      inputProvenance,
       close,
     };
   } catch (error) {

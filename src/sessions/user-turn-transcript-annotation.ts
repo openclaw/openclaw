@@ -10,7 +10,10 @@ import { captureSessionEntryCurrentCheckAsyncInternal } from "../config/sessions
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../config/sessions/session-transcript-turn-state.js";
-import { snapshotTranscriptTurnAdmission } from "../config/sessions/transcript-entry-anchor.js";
+import {
+  sameExactTranscriptEntryAnchor,
+  snapshotTranscriptTurnAdmission,
+} from "../config/sessions/transcript-entry-anchor.js";
 import { getOwnedSessionTranscriptWriterFence } from "../config/sessions/transcript-write-context.js";
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { getUserTurnTranscriptAdmissionOwner } from "./user-turn-transcript-admission.js";
@@ -24,7 +27,6 @@ import type {
   UserTurnTranscriptRecorder,
 } from "./user-turn-transcript.types.js";
 
-/** Core-only binding performed by the harness host before invoking plugin code. */
 export function bindUserTurnTranscriptAnnotation(params: {
   recorder: UserTurnTranscriptRecorder;
   target: SessionTranscriptRuntimeTarget & {
@@ -62,8 +64,6 @@ export function bindUserTurnTranscriptAnnotation(params: {
     const currentAdmission = owner.receipt();
     const currentMessage = owner.message();
     const projection = readModelPromptProjection(currentMessage);
-    // The recorder freezes model input after host binding but before native dispatch.
-    // Follow only that exact metadata addition; edits and retargeting still invalidate us.
     if (
       currentAdmission &&
       currentMessage &&
@@ -89,7 +89,6 @@ export function bindUserTurnTranscriptAnnotation(params: {
     }
   };
   return async (annotation) => {
-    // Copy only the closed provenance tuple before any await; the host fixes the run ID.
     const capturedAnnotation = {
       mirrorIdentity: annotation.mirrorIdentity,
       upstreamUserText: annotation.upstreamUserText,
@@ -97,7 +96,6 @@ export function bindUserTurnTranscriptAnnotation(params: {
       mirrorSourceFingerprint: annotation.mirrorSourceFingerprint,
     };
     assertLive();
-    // The admission owns an exact key; cron base and run rows can share a session ID.
     const entryAuthority = await captureSessionEntryCurrentCheckAsyncInternal({
       agentId: target.agentId,
       sessionKey: target.sessionKey,
@@ -140,7 +138,7 @@ export function bindUserTurnTranscriptAnnotation(params: {
         assertLive();
         entryAuthority.source();
         const { logicalTurnId: _logicalTurnId, role: _role, ...anchor } = admission;
-        if (!isDeepStrictEqual(readActiveTranscriptEntryAnchor(admission), anchor)) {
+        if (!sameExactTranscriptEntryAnchor(readActiveTranscriptEntryAnchor(admission), anchor)) {
           throw new Error("current user admission is no longer available for native annotation");
         }
       };
@@ -178,7 +176,6 @@ export function bindUserTurnTranscriptAnnotation(params: {
       }
       if (rewritten) {
         admission = { ...admission, generation: rewritten.generation };
-        // Recorder getters and update listeners must never expose the private validation snapshot.
         admittedMessage = structuredClone(rewritten.message);
         owner.refresh({ ...admission }, rewritten.message);
         await waitForSessionTranscriptProjection(admission, params.abortSignal);
@@ -189,6 +186,7 @@ export function bindUserTurnTranscriptAnnotation(params: {
           message: rewritten.message,
           messageId: admission.entryId,
           messageSeq: admission.activeMessagePosition + 1,
+          anchor: admission,
         });
         assertLive();
       }

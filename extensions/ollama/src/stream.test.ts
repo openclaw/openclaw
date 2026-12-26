@@ -588,7 +588,6 @@ describe("createOllamaStreamFn thinking events", () => {
     },
   );
 
-  // Real HTTP idle-deadline integration: fake timers cannot advance native socket delivery.
   it.each([true, false])(
     "enforces the real native idle deadline with progress=%s",
     async (progress) => {
@@ -840,6 +839,7 @@ async function sentThinking(
   overrides: Partial<ProviderRuntimeModel>,
   level?: ThinkLevel,
   providerBaseUrl?: string,
+  reasoning?: ThinkLevel,
 ) {
   const model: ProviderRuntimeModel = {
     ...STREAM_MODEL,
@@ -868,10 +868,27 @@ async function sentThinking(
           }),
           "wrapped stream",
         );
-  const body = await successfulRequest(model, {}, realContext, streamFn);
+  const body = await successfulRequest(model, { reasoning }, realContext, streamFn);
   expect(body.options).not.toHaveProperty("think");
   return { url: fetchWithSsrFGuardMock.mock.calls[0]?.[0].url, think: body.think };
 }
+
+it.each([
+  ["off", "high", true],
+  ["high", "off", false],
+  ["high", undefined, true],
+] as const)(
+  "uses native request reasoning over %s when the call specifies %s",
+  async (level, reasoning, expected) => {
+    const model = {
+      ...local,
+      id: "qwen3:4b",
+      thinkingLevelMap: { off: "false", high: "true" },
+    };
+    const result = await sentThinking(model, level, undefined, reasoning);
+    expect(result.think).toBe(expected);
+  },
+);
 
 describe.each(["runtime", "configured"] as const)("%s maximum thinking", (source) => {
   const cloud = "https://ollama.com";

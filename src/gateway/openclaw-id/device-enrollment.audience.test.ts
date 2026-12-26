@@ -1,0 +1,227 @@
+import { expect, it, vi } from "vitest";
+import {
+  bytesToBase64url,
+  formatIrohEndpointKey,
+  randomBytes,
+  type ClientRecoveryRequest,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createCeremonyRelay, type EnrollRelay } from "./ceremony-relay.js";
+import { emptyRecord } from "./claw-store.js";
+import { prepareClientRecovery } from "./client-recovery.js";
+import type { ClientTrust, Subject } from "./client-trust.js";
+import { createDeviceEnrollment } from "./device-enrollment.js";
+import { createMembershipApprovals } from "./membership-approval.js";
+import { listOwnerAttention } from "./owner-attention.js";
+
+const refused = { ok: false, refused: "no_matching_request" };
+
+const binary = (length = 32) => bytesToBase64url(randomBytes(length));
+const peer = () => formatIrohEndpointKey(randomBytes(32));
+const pair = () => ({ ed25519: binary(), mlDsa87: binary(2592) });
+const signal = new AbortController().signal;
+const guard = () => {};
+
+function fixture() {
+  const binding = { clawId: "claw", generation: "g", bindingDigest: binary(), rootPin: binary() };
+  const scopeDigest = binary();
+  const subject = (accountId: string, role: "owner" | "member"): Subject => ({
+    registration: {
+      ...binding,
+      role,
+      accountId,
+      grantId: accountId,
+      recoveryKey: role === "owner" ? binary(2592) : "",
+    },
+    ...(role === "member" ? { member: { role: "reader", scopeDigest } } : {}),
+    devices: [
+      {
+        peerKey: peer(),
+        keys: pair(),
+        scopeDigest,
+        enrolledAtMs: Date.now(),
+        operationId: accountId,
+      },
+    ],
+    pending: null,
+  });
+  const owner = subject("owner", "owner");
+  const alice = subject("alice", "member");
+  const bob = subject("bob", "member");
+  const trust: ClientTrust = {
+    binding,
+    subjects: [owner, alice, bob],
+    revision: 1,
+    digest: binary(),
+    notices: [],
+    publicBinding: null,
+  };
+  const members = new Map<object, string>();
+  const items: Awaited<ReturnType<EnrollRelay["listEnrollments"]>> = ["alice", "bob"].map(
+    (accountId) => ({
+      accountId,
+      requestId: accountId,
+      method: "approval",
+      peerKey: peer(),
+      keys: pair(),
+      askOwner: accountId === "bob" ? true : undefined,
+    }),
+  );
+  const claim = vi.fn(async () => ({ proof: true }));
+  const complete = vi.fn(async () => true);
+  const relay: EnrollRelay = {
+    listEnrollments: async () => items,
+    postChallenge: async (_claw, _holder, id, request) => {
+      items.find((item) => item.requestId === id)!.operationId = request.operationId;
+    },
+    readProof: claim,
+    postResult: async () => {},
+  };
+  const open = () =>
+    createDeviceEnrollment({
+      relay,
+      holder: () => "holder",
+      trust: () => trust,
+      signer: () => ({
+        gatewayKey: "key",
+        gatewayKeyId: "id",
+        sign: async () => new Uint8Array(4627),
+      }),
+      account: (connection, id) => members.set(connection, id),
+      recovery: {
+        async prepare(connection, keys, selection) {
+          const accountId = members.get(connection)!;
+          const target = trust.subjects.find((s) => s.registration.accountId === accountId)!;
+          const { registration } = target;
+          target.pending = prepareClientRecovery(
+            {
+              binding,
+              authenticatedAccountId: accountId,
+              registration,
+              liveGrant: { role: registration.role, accountId, grantId: accountId, scopeDigest },
+              predecessorRevision: trust.revision,
+              predecessorDigest: trust.digest,
+            },
+            keys,
+            selection,
+          );
+          return target.pending;
+        },
+        complete,
+        async deny(request, check) {
+          const target = trust.subjects.find((s) => s.pending?.operationId === request.operationId);
+          if (!target) {
+            return false;
+          }
+          check();
+          target.pending = null;
+          return true;
+        },
+      },
+      notify: guard,
+    });
+  const attention = () =>
+    listOwnerAttention({ ...emptyRecord(binding.clawId), client_trust: trust }, Date.now() / 1000);
+  const approvals = createMembershipApprovals(() => trust);
+  const prepare = (
+    actor: Parameters<typeof approvals.prepare>[0],
+    request: ClientRecoveryRequest,
+  ) =>
+    approvals.prepare(actor, {
+      action: "prepare",
+      method: "openclawId.enrollment.approve",
+      params: { operationId: request.operationId, code: "AAAA-BBBB" },
+    });
+  return { open, items, claim, complete, attention, alice, bob, owner, prepare };
+}
+
+it("isolates self and owner decisions through listing, signature preparation, denial, approval and restart", async () => {
+  const f = fixture();
+  const initial = f.open();
+  await initial.serve(signal);
+  const self = initial.pending("alice")!;
+  const askOwner = initial.pending()!;
+  expect(self.accountId).toBe("alice");
+  expect(askOwner.accountId).toBe("bob");
+  expect(initial.pending("bob")).toBeNull();
+  expect(initial.pending("eve")).toBeNull();
+  expect(f.attention()).toEqual([expect.objectContaining({ accountId: "bob" })]);
+  const owner = { kind: "owner" as const, peerKey: f.owner.devices[0]!.peerKey };
+  const alice = {
+    kind: "member" as const,
+    accountId: "alice",
+    peerKey: f.alice.devices[0]!.peerKey,
+  };
+  const bob = { kind: "member" as const, accountId: "bob", peerKey: f.bob.devices[0]!.peerKey };
+  expect(() => f.prepare(owner, f.alice.pending!)).toThrow();
+  expect(() => f.prepare(bob, f.bob.pending!)).toThrow();
+  expect(f.prepare(alice, f.alice.pending!).accountId).toBe("alice");
+  expect(f.prepare(owner, f.bob.pending!).accountId).toBe("owner");
+  const api = f.open();
+  await api.serve(signal);
+  expect(api.pending("alice")).toEqual(self);
+  expect(api.pending()).toEqual(askOwner);
+  expect(await api.deny(self.operationId, self.code, guard)).toBe(false);
+  expect(await api.deny(askOwner.operationId, askOwner.code, guard, "bob")).toBe(false);
+  expect(await api.approve(self.operationId, self.code, guard)).toEqual(refused);
+  expect(await api.approve(self.operationId, self.code, guard, signal, bob)).toEqual(refused);
+  expect(await api.approve(askOwner.operationId, askOwner.code, guard, signal, bob)).toEqual(
+    refused,
+  );
+  expect(f.claim).not.toHaveBeenCalled();
+  expect(await api.approve(self.operationId, self.code, guard, signal, alice)).toEqual({
+    ok: true,
+  });
+  expect(f.claim).toHaveBeenCalledWith("claw", "holder", "alice", signal, self.operationId);
+  expect(await api.approve(askOwner.operationId, askOwner.code, guard, signal, owner)).toEqual({
+    ok: true,
+  });
+  expect(f.complete).toHaveBeenCalledTimes(2);
+});
+
+it("retires cancelled owner attention and the exact persisted challenge on the next holder poll", async () => {
+  const f = fixture();
+  const api = f.open();
+  await api.serve(signal);
+  const request = api.pending()!;
+  f.items.pop();
+  await api.serve(signal);
+  expect(api.pending()).toBeNull();
+  expect(f.bob.pending).toBeNull();
+  expect(api.pending("alice")).not.toBeNull();
+  expect(f.attention()).toEqual([]);
+  expect(await api.approve(request.operationId, request.code, guard)).toEqual(refused);
+  expect(f.claim).not.toHaveBeenCalled();
+});
+
+it("claims only an exact approval and retains the read-only kit path", async () => {
+  const requests: Request[] = [];
+  const relay = createCeremonyRelay("https://discovery.test", async (url, options) => {
+    requests.push(new Request(url, options));
+    return Response.json({});
+  });
+  expect(await relay.readProof("claw", "holder", "id", signal, "op")).toBeNull();
+  expect(requests[0]!.method).toBe("POST");
+  expect(requests[0]!.url).toMatch(/\/enroll-requests\/id\/claim$/);
+  expect(await requests[0]!.json()).toEqual({ operationId: "op" });
+  expect(await relay.readProof("claw", "holder", "id", signal)).toBeNull();
+  expect(requests[1]!.method).toBe("GET");
+});
+
+it("does not interpret a malformed relay list as an applicant cancellation", async () => {
+  const item = {
+    requestId: "req",
+    accountId: "member",
+    peerKey: peer(),
+    keys: pair(),
+    method: "approval",
+    askOwner: true,
+    operationId: "owner:op",
+  };
+  let response: unknown = [item];
+  const relay = createCeremonyRelay("https://discovery.test", async () => Response.json(response));
+  const list = () => relay.listEnrollments("claw", "holder", signal);
+  expect(await list()).toEqual([item]);
+  for (response of [{}, [item, { ...item, askOwner: "true" }], [{ ...item, operationId: "" }]]) {
+    await expect(list()).rejects.toThrow("Invalid enrollment list");
+  }
+});

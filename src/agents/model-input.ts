@@ -1,18 +1,36 @@
+import { createHash } from "node:crypto";
+import {
+  acceptsAudioBlocks,
+  type ProviderModel,
+  transportMedia,
+} from "@openclaw/ai/provider-types";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
+import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
+import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
+import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
+import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
+import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
+import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
+import { selectModelCatalogRuntimeEntry } from "./model-catalog-view.js";
+import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
+import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
-/** Native Completions video is an authored provider capability, outside canonical Model.input. */
-export function configuredModelSupportsNativeVideo(params: {
+const endpointInput = Symbol.for("openclaw.internal.endpoint-input.v1");
+
+type ConfiguredModelRef = {
   cfg?: OpenClawConfig;
   provider: string;
   modelId: string;
   api?: string;
-}): boolean {
+};
+
+function configuredInput(params: ConfiguredModelRef) {
   const providerConfig = resolveMergedModelProviderConfig(params.cfg, params.provider);
   const model = findConfiguredProviderModel(
     providerConfig,
@@ -20,8 +38,182 @@ export function configuredModelSupportsNativeVideo(params: {
     splitTrailingAuthProfile(params.modelId).model,
     createProviderModelCatalogIdNormalizer(params.provider),
   );
+  return {
+    api: model?.api ?? providerConfig?.api,
+    baseUrl: model?.baseUrl ?? providerConfig?.baseUrl,
+    modalities: model?.input,
+  };
+}
+
+export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): boolean {
+  const configured = configuredInput(params);
   return (
-    (params.api ?? model?.api ?? providerConfig?.api) === "openai-completions" &&
-    (model?.input.includes("video") ?? false)
+    transportMedia(params.api ?? configured.api)?.video === "configured" &&
+    (configured.modalities?.includes("video") ?? false)
   );
+}
+
+type RecordingRoute = { api?: string; baseUrl?: string };
+
+export function recordingDestinationRevision(
+  target: RecordingRoute & {
+    agentId: string;
+    provider: string;
+    model: string;
+    runtime: string;
+    profileId?: string;
+  },
+) {
+  const { agentId, provider, model, runtime, profileId, api, baseUrl } = target;
+  return createHash("sha256")
+    .update(JSON.stringify([agentId, provider, model, runtime, profileId, api, baseUrl]))
+    .digest("base64url");
+}
+
+export async function captureQueuedRecordingRevision(target: {
+  config: OpenClawConfig;
+  agentId: string;
+  provider: string;
+  model: string;
+  runtime?: string | null;
+  profileId?: string;
+}) {
+  const { config, agentId, provider, model, runtime, profileId } = target;
+  if (runtime && !isDefaultAgentRuntimeId(runtime) && runtime !== OPENCLAW_AGENT_RUNTIME_ID) {
+    return undefined;
+  }
+  const { getPublishedPreparedModelCatalogOwnerSnapshot, materializePreparedModelCatalogOwner } =
+    await import("./prepared-model-catalog.js");
+  const published = getPublishedPreparedModelCatalogOwnerSnapshot({ config, agentId });
+  if (!published) {
+    return undefined;
+  }
+  const owner = materializePreparedModelCatalogOwner(published);
+  const { getPreparedModelRuntimeAuthStore, getPreparedModelRuntimeAuthMaterializations } =
+    await import("./prepared-model-runtime-auth.js");
+  const store = getPreparedModelRuntimeAuthStore(owner);
+  if (!store) {
+    return undefined;
+  }
+  const { prepareModelCatalogDecisions } = await import("./model-catalog-decisions.js");
+  const decisions = await prepareModelCatalogDecisions({
+    cfg: owner.config,
+    agentId,
+    agentDir: owner.agentDir,
+    workspaceDir: owner.workspaceDir,
+    snapshot: owner.modelCatalog,
+    metadataSnapshot: owner.metadataSnapshot,
+    preparedAuthStore: store,
+    preparedRuntimeAuthModes: owner.authModes,
+    preparedRuntimeAuthMaterializations: getPreparedModelRuntimeAuthMaterializations(owner),
+    accountCatalog: owner.accountCatalog,
+    pluginRegistry: owner.pluginRegistry,
+    observationConfig: owner.observationConfig,
+    isCurrent: owner.isCurrent,
+    profileProvider: provider,
+    preferredProfileId: profileId,
+    pinnedProfileId: profileId,
+  });
+  const row = findSelectedCatalogEntry({ catalog: decisions.snapshot.entries, provider, model });
+  if (!row || !decisions.isCurrent()) {
+    return undefined;
+  }
+  const { entry, evaluation } = decisions.prepareRuntimeVariant(row, OPENCLAW_AGENT_RUNTIME_ID)();
+  const pin = decisions.pinnedProfileForEntry(entry);
+  if (evaluation.availability === false || (pin && pin !== evaluation.selectedProfileId)) {
+    return undefined;
+  }
+  return recordingDestinationRevision({
+    agentId,
+    provider,
+    model,
+    runtime: OPENCLAW_AGENT_RUNTIME_ID,
+    profileId: evaluation.selectedProfileId,
+    api: evaluation.selectedRoute?.api ?? entry.api,
+    baseUrl: evaluation.selectedRoute?.baseUrl ?? entry.baseUrl,
+  });
+}
+
+export async function recordingMatchesAttempt(
+  recording: NonNullable<ReturnType<typeof readUnsentRecording>>,
+  attempt: Pick<EmbeddedRunAttemptParams, "provider" | "modelId" | "authProfileId" | "model">,
+  agentId: string,
+) {
+  const { provider, modelId, authProfileId, model } = attempt;
+  const revision = recording.queuedRevision ? await recording.queuedRevision : recording.revision;
+  return (
+    revision ===
+    recordingDestinationRevision({
+      agentId,
+      provider,
+      model: modelId,
+      runtime: OPENCLAW_AGENT_RUNTIME_ID,
+      profileId: authProfileId,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    })
+  );
+}
+
+export function supportsRecordingInput(
+  model: RecordingRoute & { provider: string; id: string; input?: readonly string[] },
+  route: RecordingRoute = model,
+): boolean {
+  if (!route.api || !acceptsAudioBlocks(route.api)) {
+    return false;
+  }
+  return (
+    model.input?.includes("audio") === true ||
+    resolveDirectBundledProviderPolicySurface(model.provider)?.supportsNativeAudioInput?.({
+      provider: model.provider,
+      modelId: model.id,
+      api: route.api,
+      baseUrl: route.baseUrl,
+    }) === true
+  );
+}
+
+export function resolveAttemptProviderInput(
+  model: Pick<ProviderRuntimeModel, "id" | "provider" | "api" | "baseUrl" | "input"> & {
+    [endpointInput]?: ReturnType<typeof configuredInput>;
+  },
+  cfg?: OpenClawConfig,
+  admitted?: ModelCatalogSnapshot,
+): ProviderModel["input"] | undefined {
+  const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
+  const extra: ProviderModel["input"] = [];
+  const media = transportMedia(model.api);
+  if (media?.audio !== undefined) {
+    const endpoint = model[endpointInput] ?? configuredInput(ref);
+    let modalities: readonly string[] | undefined = modelTransportRoutesPhysicallyMatch(
+      model,
+      endpoint,
+    )
+      ? endpoint.modalities
+      : undefined;
+    if (!model[endpointInput] && !endpoint.modalities && model.baseUrl && admitted) {
+      const entry = findSelectedCatalogEntry({
+        catalog: admitted.entries,
+        provider: model.provider,
+        model: model.id,
+      });
+      const row =
+        entry &&
+        selectModelCatalogRuntimeEntry({
+          entry,
+          routeVariants: admitted.routeVariants,
+          runtimeId: OPENCLAW_AGENT_RUNTIME_ID,
+        }).entry;
+      if (row?.api && row.baseUrl && modelTransportRoutesPhysicallyMatch(model, row)) {
+        modalities = row.input;
+      }
+    }
+    if (supportsRecordingInput({ ...model, input: modalities })) {
+      extra.push("audio");
+    }
+  }
+  if (media?.video === "configured" && configuredModelSupportsNativeVideo(ref)) {
+    extra.push("video");
+  }
+  return extra.length ? [...(model.input ?? ["text"]), ...extra] : undefined;
 }

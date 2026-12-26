@@ -63,7 +63,6 @@ type ProjectionStatus = TranscriptProjectionPublicationOperations["listPendingSe
 type ProjectionRows = Parameters<
   typeof appendPreparedSessionTranscriptProjectionChunkInTransaction
 >[1];
-/** Enumerate the admission backlog without waiting for a quiet revision. */
 export async function readTranscriptIndexBacklog(
   client: OpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>,
   assertCurrent: () => void,
@@ -74,14 +73,14 @@ export async function readTranscriptIndexBacklog(
     assertCurrent();
     const status = await drainTranscriptIndexStatus<ProjectionStatus>(async () => {
       const receipt = await client.executeExisting(
-        { type: "listPendingSessions", input: undefined },
+        { type: "listPendingSessions", input: { previous: traversal } },
         assertCurrent,
         { signal },
       );
+      traversal = receipt?.value.traversal;
       return receipt?.value ?? { sessionIds: [], hasMore: false, traversalComplete: true };
     }, traversal);
     assertCurrent();
-    traversal = status.traversal;
     if (!status.hasMore || status.traversalComplete) {
       return status;
     }
@@ -238,11 +237,11 @@ export async function finalizePreparedProjection(
   );
 }
 
-/** Consume the projection writer's committed readiness before borrowing a native writer. */
 export async function readSessionTranscriptIndexStatus(
   params: OpenClawAgentDatabaseOptions,
   assertCurrent?: () => void,
   signal?: AbortSignal,
+  onTraversalLimit?: () => void,
 ): Promise<boolean> {
   signal?.throwIfAborted();
   assertCurrent?.();
@@ -252,7 +251,6 @@ export async function readSessionTranscriptIndexStatus(
       { assertCurrent() {}, authorize() {} },
     )
   ) {
-    // Memory history is derived from the committed actor, without an asynchronous index.
     return false;
   }
   const options: ReconcileDatabaseOptions = {
@@ -283,7 +281,7 @@ export async function readSessionTranscriptIndexStatus(
         },
       );
     }
-    const status = client
+    const status: TranscriptProjectionPublicationOperations["preflight"]["output"] = client
       ? await drainTranscriptIndexStatus(async () => {
           const receipt = await client!.executeExisting(
             { type: "preflight", input: undefined },
@@ -303,11 +301,15 @@ export async function readSessionTranscriptIndexStatus(
             return {
               hasPending: listSessionsNeedingTranscriptIndexReconcile(database.db, 1).length > 0,
               hasMore: false,
+              traversalComplete: true,
             };
           },
           signal,
         );
     assertCurrent?.();
+    if (status.hasMore && !status.hasPending && status.traversal && !status.traversalComplete) {
+      onTraversalLimit?.();
+    }
     return status.hasMore || status.hasPending;
   } finally {
     try {

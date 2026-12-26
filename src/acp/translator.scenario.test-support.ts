@@ -21,7 +21,7 @@ export function createTranslatorScenario(
     sessionKey = "agent:main:main",
     requestPermission,
     ...options
-  }: ScenarioOptions = {},
+  }: ScenarioOptions,
 ) {
   const sessionStore = createInMemorySessionStore();
   for (const sessionId of sessions) {

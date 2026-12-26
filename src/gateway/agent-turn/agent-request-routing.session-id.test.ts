@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { prepareEmbeddedRunSession } from "../../agents/embedded-agent-runner/run/session-bootstrap.js";
 import {
@@ -15,18 +16,28 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { prepareAgentRequestPreflight } from "./agent-request-preflight.js";
 import { prepareAgentRequestRouting } from "./agent-request-routing.js";
+import { createAgentTurnIo } from "./io.js";
 
 async function route(
   cfg: OpenClawConfig,
   request: Parameters<typeof prepareAgentRequestRouting>[0]["request"],
 ) {
   const respond = vi.fn();
+  const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+  const preflight = expectDefined(
+    await prepareAgentRequestPreflight({
+      request,
+      context,
+      client: null,
+      io: createAgentTurnIo(respond),
+    }),
+    "agent request preflight",
+  );
   const routing = await prepareAgentRequestRouting({
-    cfg,
-    request,
-    runId: request.idempotencyKey,
-    context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+    ...preflight,
+    context,
     respond,
     isRawModelRun: false,
     agentDedupeKeys: [`agent:${request.idempotencyKey}`],
@@ -37,6 +48,43 @@ async function route(
   expect(respond).not.toHaveBeenCalled();
   return routing;
 }
+
+it("preserves exact, padded, case-insensitive, omitted and blank agent selectors", async () => {
+  await withOpenClawTestState({ label: "agent-selector-routing" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, work: {} },
+      },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    try {
+      for (const [agentId, expectedAgentId, requestedSessionKey] of [
+        ["work", "work", "agent:work:main"],
+        [" work ", "work", "agent:work:main"],
+        ["WORK", "work", "agent:work:main"],
+        [undefined, "main", undefined],
+        [" ", "main", undefined],
+      ]) {
+        expect(
+          await route(cfg, {
+            message: "hello",
+            ...(agentId === undefined ? {} : { agentId }),
+            deliver: false,
+            idempotencyKey: "raw-selector-control",
+          }),
+        ).toMatchObject({
+          agentId: expectedAgentId,
+          requestedSessionKey,
+        });
+      }
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+});
 
 it.each([
   { caller: "creation", createSessionIfMissing: false },

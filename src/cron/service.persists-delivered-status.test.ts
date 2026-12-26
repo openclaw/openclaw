@@ -80,18 +80,16 @@ function gate<T>(value: T) {
   };
 }
 
-async function createCommandWebhook(
-  options: {
-    responseStatus?: number;
-    holdResponse?: boolean;
-    timeoutSeconds?: number;
-    oneShot?: boolean;
-    runCommandJob?: CronServiceDeps["runCommandJob"];
-    runScriptJob?: CronServiceDeps["runScriptJob"];
-    payload?: CronAddInput["payload"];
-    beforeClose?: () => void;
-  } = {},
-) {
+async function createCommandWebhook(options: {
+  responseStatus?: number;
+  holdResponse?: boolean;
+  timeoutSeconds?: number;
+  oneShot?: boolean;
+  runCommandJob?: CronServiceDeps["runCommandJob"];
+  runScriptJob?: CronServiceDeps["runScriptJob"];
+  payload?: CronAddInput["payload"];
+  beforeClose?: () => void;
+}) {
   const requests: string[] = [];
   const bodyReceived = createDeferred<string>();
   const server = createServer((request, response) => {
@@ -173,7 +171,7 @@ async function createCommandWebhook(
 const agentJob = (name: string, overrides: Partial<CronAddInput> = {}) =>
   cronTestInput({ name, delivery: { mode: "announce", ...destination }, ...overrides });
 
-async function createScheduledService(deps: Partial<CronServiceDeps> = {}) {
+async function createScheduledService(deps: Partial<CronServiceDeps>) {
   const { storePath, cleanup } = await makeStorePath();
   const clock = createGatewaySchedulerClock(Date.now());
   const finished = createDeferred<CronEvent>();
@@ -233,7 +231,6 @@ describe("CronService persists delivered status", () => {
       if (cause === "restart") {
         const fetchGuard = mocks.fetchWithSsrFGuard.getMockImplementation()!;
         mocks.fetchWithSsrFGuard.mockImplementationOnce(async (request) => {
-          // Stop scheduling after the notice is admitted but before its HTTP request.
           h.cron.stop();
           return await fetchGuard(request);
         });
@@ -370,7 +367,6 @@ describe("CronService persists delivered status", () => {
       const updated = await h.cron.readJob(h.job.id);
       expect(updated?.state.consecutiveErrors).toBe(consecutiveErrors + 1);
       expect(updated?.state.lastDeliveryError).toContain("Cancelled during webhook delivery.");
-      // A failed run never turns the job off, however long its failure streak.
       expect(updated?.enabled).toBe(true);
       expect(updated?.state.autoDisabled).toBeUndefined();
       expect(h.sendCronFailureAlert).toHaveBeenCalledOnce();
@@ -460,7 +456,6 @@ describe("CronService persists delivered status", () => {
         completionStatus: "failed",
         delivered: verified,
         deliveryStatus,
-        // The first failure requests its alert; the run event carries that open notice.
         ...(!verified
           ? { failureNotificationDelivery: expect.objectContaining({ status: "unknown" }) }
           : { deliveryError: undefined }),

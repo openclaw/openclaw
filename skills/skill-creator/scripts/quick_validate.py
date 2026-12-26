@@ -26,11 +26,14 @@ def _extract_frontmatter(content: str) -> Optional[str]:
     return None
 
 
+_QUOTED_SCALAR = r""""(?:[^"\\]|\\.)*"|'(?:[^']|'')*'"""
+
+
 def _strip_scalar_comment(value: str) -> str:
     if value.startswith("#"):
         return ""
-    # Only a leading quote delimits a quoted scalar; apostrophes in plain text do not.
-    return re.sub(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^'"].*?)[ \t]+#.*$""", r"\1", value)
+
+    return re.sub(rf"""^({_QUOTED_SCALAR}|[^'"].*?)[ \t]+#.*$""", r"\1", value)
 
 
 def _parse_simple_frontmatter(frontmatter_text: str) -> Optional[dict[str, str]]:
@@ -41,10 +44,12 @@ def _parse_simple_frontmatter(frontmatter_text: str) -> Optional[dict[str, str]]
     parsed: dict[str, str] = {}
     current_key: Optional[str] = None
     block_scalar = False
+    quoted_keys: set[str] = set()
     for raw_line in frontmatter_text.splitlines():
         stripped = raw_line.strip()
         is_indented = raw_line[:1].isspace()
-        if not stripped or (stripped.startswith("#") and not (block_scalar and is_indented)):
+        literal = is_indented and (block_scalar or current_key in quoted_keys)
+        if not stripped or (stripped.startswith("#") and not literal):
             continue
 
         if is_indented:
@@ -54,8 +59,9 @@ def _parse_simple_frontmatter(frontmatter_text: str) -> Optional[dict[str, str]]
             if not block_scalar:
                 if not current_value:
                     stripped = _strip_scalar_comment(stripped)
-                elif not current_value.startswith(("'", '"')):
-                    # Quotes on a plain scalar's continuation are literal text.
+                    if current_key in ("name", "description") and stripped.startswith(("'", '"')):
+                        quoted_keys.add(current_key)
+                elif current_key not in quoted_keys:
                     stripped = re.sub(r"[ \t]+#.*$", "", stripped)
             parsed[current_key] = f"{current_value}\n{stripped}" if current_value else stripped
             continue
@@ -67,16 +73,20 @@ def _parse_simple_frontmatter(frontmatter_text: str) -> Optional[dict[str, str]]
         value = _strip_scalar_comment(value.strip())
         if not key:
             return None
-        # Block headers describe the scalar; only its indented body is content.
+
         block_scalar = bool(re.fullmatch(r"[>|](?:[1-9][+-]?|[+-][1-9]?)?", value))
         if block_scalar:
             value = ""
-        elif (value.startswith('"') and value.endswith('"')) or (
-            value.startswith("'") and value.endswith("'")
-        ):
-            value = value[1:-1]
+        elif key in ("name", "description") and value.startswith(("'", '"')):
+            quoted_keys.add(key)
         parsed[key] = value
         current_key = key
+
+    for key in quoted_keys:
+        match = re.fullmatch(rf"({_QUOTED_SCALAR})(?:\s+#[^\n]*)*", parsed[key], re.DOTALL)
+        if not match:
+            return None
+        parsed[key] = match.group(1)[1:-1]
     return parsed
 
 
@@ -182,7 +192,7 @@ def validate_skill(skill_path):
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        print("Usage: python quick_validate.py <skill_directory>")
+        print("Pass exactly one skill directory to validate.")
         sys.exit(1)
 
     valid, message = validate_skill(sys.argv[1])

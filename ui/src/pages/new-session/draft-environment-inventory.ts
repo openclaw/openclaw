@@ -3,7 +3,6 @@ import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
 import { requestPlaceCatalog } from "./cloud-target.ts";
 import type { DraftEnvironment } from "./discovery.ts";
 
-/** Live device capacity has its own refresh and retry lifetime, independent of cloud metadata. */
 export class DraftEnvironmentInventory {
   environments: DraftEnvironment[] | null = null;
   ready = false;
@@ -18,6 +17,8 @@ export class DraftEnvironmentInventory {
     private readonly input: () => {
       client: Pick<GatewayBrowserClient, "request"> | null;
       runtimeId: string | undefined;
+      agentId?: string;
+      isAdmin: boolean;
       skip: boolean;
     },
     private readonly changed: () => void,
@@ -31,7 +32,7 @@ export class DraftEnvironmentInventory {
   }
 
   start(): Promise<void> {
-    const { client, runtimeId, skip } = this.input();
+    const { client, runtimeId, skip, agentId, isAdmin } = this.input();
     if (!client) {
       this.retire();
       this.changed();
@@ -45,15 +46,18 @@ export class DraftEnvironmentInventory {
     this.#status = "pending";
     const result = skip
       ? Promise.resolve([])
-      : requestPlaceCatalog(client, runtimeId, { includeProfiles: false }).then(
-          (catalog) => catalog.environments,
-        );
+      : requestPlaceCatalog(client, runtimeId, {
+          includeProfiles: false,
+          ...(agentId ? { agentId } : {}),
+        }).then((catalog) => catalog.environments);
     this.#complete = result
       .then((environments) => {
         if (this.#request !== request) {
           return;
         }
-        this.environments = environments;
+        this.environments = isAdmin
+          ? environments
+          : environments.filter((env) => !env.id.startsWith("node:ssh:"));
         this.ready = true;
         this.#status = "complete";
         this.#retryAttempt = 0;

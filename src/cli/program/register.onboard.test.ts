@@ -166,8 +166,14 @@ it.each([
   ],
   ["--json --modern --non-interactive", "explicit risk acknowledgement", true],
   ["--modern --no-install-daemon", "--modern cannot be combined with: --no-install-daemon.", false],
+  [["--modern", "--agent-name", ""], "Invalid --agent-name: Agent name is required.", false],
+  [
+    ["--modern", "--agent-name", " ", "--json"],
+    "Invalid --agent-name: Agent name is required.",
+    true,
+  ],
 ] as const)("rejects invalid options: %s", async (args, message, json) => {
-  await runCli(args);
+  await runCli(typeof args === "string" ? args : [...args]);
   expectOptionFailure(message, json);
 });
 
@@ -291,7 +297,6 @@ describe("setup routing", () => {
             }
           }
         });
-        // Source the installed PATH without loading host-wide shell startup files.
         const output = execFileSync(
           "/bin/bash",
           ["--noprofile", "--norc", "-c", ". \"$HOME/.bashrc\"; openclaw qr 'literal argument'"],

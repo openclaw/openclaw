@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { SQLInputValue } from "node:sqlite";
 import { setTimeout as delay, setImmediate as yieldImmediate } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -14,6 +15,9 @@ import {
   planSessionMessageCut,
 } from "../config/sessions/session-message-cut-plan.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
+import { requireNodeSqlite } from "./node-sqlite.js";
+import { liveForkHeadersQuery } from "./session-cost-usage-fork-recount.worker.js";
 import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
 import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
@@ -56,7 +60,7 @@ function makeRow(
     },
   };
 }
-const cut = { billsDisplaced: true }; // an in-place cut bills the branch it displaced
+const cut = { billsDisplaced: true };
 const control = (
   seq: number,
   type: string,
@@ -100,7 +104,6 @@ async function scan(
     resolveCosts: async (pairs) => pairs.map(() => undefined),
     readGeneration: async () => generation,
     checkProgress,
-    // A short page does not mean end-of-range; decoded byte limits can cut any page.
     readRows: async (_marker, afterSeq, throughSeq, consume) => {
       const page = rows.filter((row) => row.seq > afterSeq && row.seq <= throughSeq).slice(0, 2);
       readSequences?.push(...page.map((row) => row.seq));
@@ -161,9 +164,9 @@ it("yields resident stats without changing physical and fallback timer requests"
           .mockReturnValueOnce(0)
           .mockReturnValueOnce(8 * mib)
           .mockReturnValueOnce(8 * mib + 1)
-          .mockReturnValueOnce(0) // accounting regressed
+          .mockReturnValueOnce(0)
           .mockReturnValueOnce(undefined)
-          .mockReturnValueOnce(0) // a single valid sample does not establish a delta
+          .mockReturnValueOnce(0)
           .mockReturnValueOnce(0);
         const reader = createPacingReader(signal);
         sleep.mockClear();
@@ -196,7 +199,6 @@ it("accumulates resident payload debt below one millisecond and settles it witho
   try {
     await sleep.withImplementation(
       async (ms = 1) => {
-        // Node truncates a fractional timeout; the fractional budget must survive.
         now += Math.floor(ms);
       },
       async () => {
@@ -244,7 +246,7 @@ it.each(["physical", "unknown"])(
           accounting.mockReturnValueOnce(accountingKind === "physical" ? mib : undefined);
           const reader = createPacingReader(signal);
           sleep.mockClear();
-          await reader.yieldRead(8 * 1024, now); // 0.48828125 ms of resident budget
+          await reader.yieldRead(8 * 1024, now);
           const startedAt = now;
           now += 0.25;
           await reader.yieldRead(mib, startedAt);
@@ -331,6 +333,25 @@ it("ignores unknown usage across incremental refreshes", async () => {
   expect(new Set(captureSqliteDatabaseDescriptorCustodyLocations())).toEqual(descriptors);
 });
 
+it("seeks the sequence-zero header during both full and resumed fork recounts", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+    const headers = liveForkHeadersQuery(db);
+    for (const query of [headers, headers.where("window.session_id", "in", ["a", "b"])]) {
+      const { sql, parameters } = query.compile();
+      const plan = db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...(parameters as readonly SQLInputValue[]));
+      expect(plan.map((row) => row.detail)).toContainEqual(
+        expect.stringMatching(/SEARCH header .*\(session_id=\? AND seq=\?\)/),
+      );
+    }
+  } finally {
+    db.close();
+  }
+});
+
 it("selects a branch after reading all short pages and preserves sparse sequence numbers", async () => {
   const result = await scan([
     makeRow(1, "root", null, 1),
@@ -340,17 +361,12 @@ it("selects a branch after reading all short pages and preserves sparse sequence
     makeRow(13, "chosen", "switch", 2),
     makeRow(20, "chosen-tail", "chosen", 3),
   ]);
-  // Three turns, a rewind back to the first reply, then two more turns: base
-  // reports 206 for that history across its retired copy and its successor, and
-  // the one in-place transcript reports the same.
   expectUsage(result, 206, 5, "chosen-tail");
   expect(result.checkpoint).toMatchObject({ maxSeq: 20, eventCount: 6 });
 });
 
 it.each<[string, Row[], [number, number, string], string?]>([
   ["append", [...appended, makeRow(16, "d", "c", 16)], [31, 5, "d"]],
-  // A rewind to the first reply keeps the spend of the branch it displaced; base
-  // reports 15 for four turns followed by that rewind.
   ["leaf", [...appended, control(20, "leaf", "switch", "c", "root")], [15, 4, "root"]],
   [
     "reset",
@@ -389,7 +405,6 @@ const answerEvent = (id: string, parentId: string, tokens: number) => {
   const message = { ...(event.message as Record<string, unknown>), stopReason: "stop" };
   return { ...event, message: { ...message, content: [{ type: "text", text: `${id} answer` }] } };
 };
-/** u1 -> a1(10), the never-active sibling u2b -> a2b(40), then the active u2 -> a2(20). */
 const branchedSource = (): TranscriptEvent[] => [
   createSessionTranscriptHeader({ sessionId: "source", timestamp: fixtureCreatedAt }),
   userEvent("u1", null),
@@ -399,7 +414,6 @@ const branchedSource = (): TranscriptEvent[] => [
   userEvent("u2", "a1"),
   answerEvent("a2", "u2", 20),
 ];
-// Stored transcripts keep the session header at seq 0.
 const scanWithNewTurn = async (events: readonly unknown[], newTurnParent: string) =>
   scan(
     [...events.filter(isRecord), answerEvent("new", newTurnParent, 5)].map((event, index) => ({
@@ -410,8 +424,6 @@ const scanWithNewTurn = async (events: readonly unknown[], newTurnParent: string
 const billedTokens = (entry: UsageCostRollupEntry) =>
   Object.values(entry.rollup.buckets).reduce((sum, b) => sum + b.totals.totalTokens, 0);
 
-// A fork copies the counted active path, so the source already counts every copied turn and the
-// copy only adds its own 5-token turn.
 it.each([
   ["fork", "a1", 5],
   ["parent fork", "a2", 5],
@@ -448,9 +460,6 @@ it.each([
   },
 );
 
-// A maintenance rewrite re-appends one turn as a copy carrying `supersedesEntryId`
-// and publishes its own leaf control, so the original and every copy become
-// reachable billed paths. They are one spend: no model call happened.
 it("bills each real turn once across rewrites, copies and displaced paths", async () => {
   const turn: TranscriptEvent[] = [
     createSessionTranscriptHeader({ sessionId: "source", timestamp: fixtureCreatedAt }),
@@ -472,21 +481,14 @@ it("bills each real turn once across rewrites, copies and displaced paths", asyn
     );
     superseded = copy;
   }
-  // Two rewrites of one 10-token turn: one spend, because no model call happened.
   expect(
     billedTokens(
       await scan(rewritten.map((event, seq) => ({ seq, event: event as Row["event"] }))),
     ),
   ).toBe(10);
-  // A rewind and regenerate is two real turns: 10 displaced + 5 new.
   expect(billedTokens(await scanWithNewTurn(applyInPlaceCut(turn, "rewind", "u1"), "u1"))).toBe(15);
-  // Rows without an id carry no navigation: with no leaf control the transcript is
-  // one branch and every row is billed, as on base.
   const flat = Array.from({ length: 8 }, () => ({ message: answerEvent("f", "u1", 9).message }));
   expect(selectBilledTranscriptEvents(flat)).toHaveLength(8);
-  // Three windows the merge base produced by copying on every cut: ids are copied
-  // verbatim and `inheritedThrough` names the paths each source already counted,
-  // so the family still reports its 70 tokens (10 + 40 + 20), each turn once.
   const window = (sessionId: string, inheritedThrough: string[], leaves: TranscriptEvent[]) => [
     createSessionTranscriptHeader({
       sessionId,
@@ -510,7 +512,6 @@ it("bills each real turn once across rewrites, copies and displaced paths", asyn
       window("legacy-after-rewind", ["a2", "a2b"], [switchLeaf, rewindLeaf]),
     ].reduce((sum, rows) => sum + tokensOf(rows), 0),
   ).toBe(70);
-  // A v2026.11.3 copy keeps stable's active-path bill; a later in-place cut keeps its a2b.
   const stableCopy = (targetId: string, ...leaves: TranscriptEvent[]) => [
     createSessionTranscriptHeader(),
     ...branchedSource().slice(1),
@@ -521,12 +522,10 @@ it("bills each real turn once across rewrites, copies and displaced paths", asyn
   expect([stableCopy("a1"), stableCopy("a2b"), stableCopy("a2b", rewound)].map(tokensOf)).toEqual([
     10, 50, 50,
   ]);
-  // Rewinding the marked switch copy in place keeps its own a2b, which its source never billed.
   const upgraded = [switchLeaf, { ...rewound, parentId: "97c81933" }];
   expect(tokensOf(window("source", [], [])) + tokensOf(window("c", ["a2"], upgraded))).toBe(70);
 });
 
-/** The real in-place install: one appended leaf control on the same transcript. */
 function applyInPlaceCut(
   events: readonly TranscriptEvent[],
   mode: "rewind" | "switch",
@@ -549,9 +548,6 @@ function applyInPlaceCut(
   return plan.status === "prepared" ? [...events, plan.leafEvent] : [...events];
 }
 
-// Rewind and branch switch append a leaf control instead of copying, so the one transcript now
-// reports what the retired copy and its successor reported together. Each expected total is what
-// the base commit reports for the same user history (handoff USAGE-PARITY.md).
 it.each([
   ["rewind", [["rewind", "u2"]], "a1", 35],
   ["switch", [["switch", "a2b"]], "a2b", 75],
@@ -577,10 +573,6 @@ it.each([
   },
 );
 
-// Canonical navigation, not the physical append cursor or billing's emission
-// order, decides what is billed and whose turn each reply answers. Every case
-// extends u1@12:00:00 -> a1@12:00:01, reporting tokens, latency samples and the
-// cursor the next append-only scan continues from.
 const stamp = <T extends Record<string, unknown>>(event: T, second: number) => ({
   ...event,
   timestamp: new Date(timestamp + second * 1_000).toISOString(),
@@ -598,13 +590,8 @@ const latencySamples = (entry: UsageCostRollupEntry) =>
 const flatUserEvent = { type: "message", message: { role: "user", content: "q" } };
 const side = { type: "custom", id: "s", parentId: "u1", appendMode: "side" };
 const timingCases: Array<[string, Record<string, unknown>[], number, number[], number?]> = [
-  // A side row moves the append cursor off the active branch, so a rewind must
-  // still bill a1: the retired copy kept counting the displaced branch.
   ["side cursor", [side, leafRow("s", null)], 1, [1_000]],
-  // Sibling replies each answer their own user turn, whichever one is active.
   ["sibling switch", [a("a2", "u1", 3), leafRow("a2", "a1")], 2, [1_000, 3_000], 0],
-  // With no new turn the cursor stays on the active branch's own turn, so the
-  // reply at 12:00:06 measures 6 s, as the never-rewound control does.
   ["rewind", [u("u2", "a1", 2), leafRow("u2", "a1"), a("a4", "a1", 6)], 2, [1_000, 6_000], 0],
   [
     "rewind and continue",
@@ -662,6 +649,24 @@ it.each([
       { type: "reset", id: "reset", parentId: null },
       { type: "leaf", id: "rewind", parentId: "reset", targetId: "old", ...cut },
       a("new", "reset", 4),
+    ],
+  ],
+  [
+    "rewrite copies of inherited history stay inherited, copies of copies included",
+    [
+      { type: "session", inheritedThrough: ["a1"] },
+      u("u1", null, 0),
+      a("a1", "u1", 1),
+      u("child", "a1", 2),
+      a("own", "child", 3),
+      ...["", "-c1"].flatMap((from, round) => {
+        const to = `-c${round + 1}`;
+        return [
+          { ...a(`a1${to}`, "u1", 4), supersedesEntryId: `a1${from}` },
+          { ...u(`child${to}`, `a1${to}`, 4), supersedesEntryId: `child${from}` },
+          { ...a(`own${to}`, `child${to}`, 4), supersedesEntryId: `own${from}` },
+        ];
+      }),
     ],
   ],
 ] satisfies Array<[string, Record<string, unknown>[]]>)(
@@ -725,8 +730,6 @@ it("folds same-millisecond replies before chronological quarter merge, including
   });
 });
 
-// A transcript without navigation ids is one flat branch, as its legacy appender
-// wrote it: the first scan keeps the user turn its appended reply measures from.
 it("times an appended reply against a flat transcript's cursor", async () => {
   const flat = [{ seq: 0, event: stamp(flatUserEvent, 0) }];
   const first = await scan(flat);

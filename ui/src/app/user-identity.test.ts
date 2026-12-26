@@ -1,7 +1,5 @@
-// Control UI tests cover user identity behavior.
 import { describe, expect, it } from "vitest";
 import {
-  normalizeLocalUserIdentity,
   resolveLocalUserAvatarText,
   resolveLocalUserAvatarUrl,
   resolveLocalUserName,
@@ -29,6 +27,6 @@ describe("local user identity helpers", () => {
   it("keeps text avatars only when no image avatar survives normalization", () => {
     expect(resolveLocalUserAvatarText({ avatar: "🦞" })).toBe("🦞");
     expect(resolveLocalUserAvatarText({ avatar: "/avatar/user" })).toBeNull();
-    expect(normalizeLocalUserIdentity({ avatar: "line 1\nline 2" }).avatar).toBeNull();
+    expect(resolveLocalUserAvatarText({ avatar: "line 1\nline 2" })).toBeNull();
   });
 });

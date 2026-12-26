@@ -7,13 +7,14 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { markInboundContextLabel } from "../auto-reply/reply/inbound-context-marker.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
+import { latestRunCacheHitRate, promptCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
-import {
-  readSessionCostUsageRollupRows,
-  writeLegacyUsageCostRollupForTest,
-} from "./session-cost-usage-cache.test-support.js";
+import { readSessionCostUsageRollupRows } from "./session-cost-usage-cache.test-support.js";
+import { selectUsageCostSources } from "./session-cost-usage-collection.js";
 import { listUsageCountedTranscriptStats } from "./session-cost-usage-collection.test-support.js";
 import {
   loadCostUsageSummary,
@@ -119,10 +120,7 @@ beforeEach(async () => {
   await fs.mkdir(sessionsDir, { recursive: true });
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const readSummary = (
   params: Omit<Parameters<typeof loadSessionCostSummary>[0], "config" | "agentId">,
 ) => loadSessionCostSummary({ config: defaultConfig, agentId: "main", ...params });
@@ -175,7 +173,6 @@ it("counts only measured turns; a turn with unknown usage still counts as a mess
     );
   const sessionFile = await writeMessages(
     modelMessage("2026-02-05T12:00:00.000Z", 10),
-    // A request that failed before any output, and one interrupted after partial counters.
     unknown("2026-02-05T12:01:00.000Z", [], { input: 0, output: 0, totalTokens: 0 }),
     unknown("2026-02-05T12:02:00.000Z", [textBlock("partial")], { input: 500, totalTokens: 600 }),
   );
@@ -186,6 +183,46 @@ it("counts only measured turns; a turn with unknown usage still counts as a mess
     messageCounts: { assistant: 3, errors: 2 },
   });
   expect(summary).not.toHaveProperty("usageReport");
+});
+
+it.each([
+  [undefined, 0.9],
+  [0, 0.45],
+] as const)("keeps fallback cache coverage for cacheRead=%s", async (cacheRead, expected) => {
+  const sessionFile = path.join(sessionsDir, "fallback.jsonl");
+  const turn = [
+    user("2026-02-06T12:00:00Z", "hello"),
+    assistant(
+      "2026-02-06T12:00:01Z",
+      { input: 100, cacheRead: 900, cost: { total: 0.01 } },
+      { provider: "fixture", model: "primary" },
+    ),
+    transcriptEntry("2026-02-06T12:00:02Z", {
+      role: "assistant",
+      openclawDeliveryMirror: { kind: "model-fallback" },
+    }),
+    assistant(
+      "2026-02-06T12:00:03Z",
+      { input: 900, cacheWrite: 100, cacheRead, cost: { total: 0.02 } },
+      { provider: "fixture", model: "backup" },
+    ),
+  ];
+  await writeEntries(sessionFile, [{ type: "session", version: 1, id: "fallback" }, ...turn]);
+  expect(latestRunCacheHitRate(turn.map((row) => row.message))).toBe(expected);
+  const summary = expectDefined(await readSummary({ sessionFile }), "summary");
+  expect(summary.totalTokens).toBe(2_000);
+  expect(promptCacheHitRate(summary)).toBe(expected);
+  const series = expectDefined(
+    await loadSessionUsageTimeSeries({ agentId: "main", sessionFile, maxPoints: 1 }),
+    "sampled fallback series",
+  );
+  expect(series.points).toHaveLength(1);
+  for (const row of [series.points[0], summary.utcQuarterHourTokenUsage?.[0]]) {
+    const usage = expectDefined(row, "fallback detail");
+    expect(usage.cacheUnmeasuredInput).toBe(cacheRead === undefined ? 1_000 : 0);
+    expect(promptCacheHitRate(usage)).toBe(expected);
+    expect(usage.totalTokens).toBe(2_000);
+  }
 });
 
 it("tracks input whose cache use the provider did not report", async () => {
@@ -208,14 +245,139 @@ it("tracks input whose cache use the provider did not report", async () => {
     { type: "session", version: 1, id: "cache-telemetry" },
     call("2026-02-05T12:00:00.000Z", { state: "unavailable" }),
     call("2026-02-05T12:01:00.000Z", { state: "available" }),
-    // Usage recorded before cache telemetry existed counts as measured.
     call("2026-02-05T12:02:00.000Z"),
   ]);
   const expected = { input: 3_000, cacheUnmeasuredInput: 1_000 };
   expect(await readSummary({ sessionFile })).toMatchObject(expected);
-  // The cached daily totals carry it through the stored quarter summaries.
   const range = { startMs: Date.UTC(2026, 1, 5), endMs: Date.UTC(2026, 1, 6) - 1 };
   expect((await readCachedAggregate(range)).totals).toMatchObject(expected);
+});
+
+it("excludes just the unmeasured share of a combined CLI prompt from cache rates", async () => {
+  const range = { startMs: Date.UTC(2026, 1, 6), endMs: Date.UTC(2026, 1, 7) - 1 };
+  const sessionFile = path.join(sessionsDir, "mixed-cli-cache.jsonl");
+  await writeEntries(sessionFile, [
+    { type: "session", version: 1, id: "mixed-cli-cache" },
+    assistant(
+      "2026-02-06T12:00:00.000Z",
+      {
+        input: 50,
+        output: 4,
+        cacheRead: 90,
+        cacheWrite: 60,
+        totalTokens: 204,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 100,
+        cost: { total: 0.02 },
+      },
+      { provider: "openai", model: "gpt-mock" },
+    ),
+  ]);
+  const summary = expectDefined(await readSummary({ sessionFile }), "session summary");
+  const series = expectDefined(
+    await loadSessionUsageTimeSeries({ agentId: "main", sessionFile }),
+    "unsampled CLI series",
+  );
+  const point = expectDefined(series.points[0], "CLI point");
+  expect(point).toMatchObject({ cacheUnmeasuredInput: 100, totalTokens: 204, cost: 0.02 });
+  expect(promptCacheHitRate(point)).toBe(0.9);
+  for (const totals of [summary, (await readCachedAggregate(range)).totals]) {
+    expect(totals).toMatchObject({ cacheUnmeasuredInput: 100, totalTokens: 204, totalCost: 0.02 });
+    expect(promptCacheHitRate(totals)).toBe(0.9);
+  }
+});
+
+it("leaves every prompt bucket of an unmeasured call out of the cache hit rate", async () => {
+  const call = (
+    timestamp: string,
+    buckets: { input: number; cacheRead: number; cacheWrite: number },
+    cacheTelemetry?: { state: string },
+  ) =>
+    assistant(
+      timestamp,
+      {
+        ...buckets,
+        output: 10,
+        totalTokens: buckets.input + buckets.cacheRead + buckets.cacheWrite + 10,
+        cost: { total: 0.01, cacheWrite: buckets.cacheWrite ? 0.004 : 0 },
+        ...(cacheTelemetry ? { cacheTelemetry } : {}),
+      },
+      { provider: "openai", model: "gpt-mock" },
+    );
+  const range = { startMs: Date.UTC(2026, 1, 6), endMs: Date.UTC(2026, 1, 7) - 1 };
+  const measuredFile = path.join(sessionsDir, "cache-write-unmeasured.jsonl");
+  await writeEntries(measuredFile, [
+    { type: "session", version: 1, id: "cache-write-unmeasured" },
+    call("2026-02-06T12:00:00.000Z", { input: 100, cacheRead: 900, cacheWrite: 0 }),
+    // A Responses report with a cache write but no read count.
+    call(
+      "2026-02-06T12:01:00.000Z",
+      { input: 0, cacheRead: 0, cacheWrite: 1_000 },
+      { state: "unavailable" },
+    ),
+  ]);
+  const summary = expectDefined(
+    await readSummary({ sessionFile: measuredFile }),
+    "session summary",
+  );
+  // 90% of the measured call's prompt, not 900 / (1,000 + the unmeasured 1,000 write) = 45%.
+  expect(promptCacheHitRate(summary)).toBe(0.9);
+  // The unmeasured write keeps its tokens and cost.
+  expect(summary).toMatchObject({ cacheWrite: 1_000, totalTokens: 2_020, totalCost: 0.02 });
+  expect(summary.cacheWriteCost).toBeCloseTo(0.004);
+  const cached = (await readCachedAggregate(range)).totals;
+  expect(promptCacheHitRate(cached)).toBe(0.9);
+  expect(cached).toMatchObject({ cacheWrite: 1_000, totalTokens: 2_020 });
+});
+
+it("counts a split larger than the prompt as measured in both hit-rate terms", async () => {
+  const sessionFile = path.join(sessionsDir, "cache-split-oversized.jsonl");
+  const call = (timestamp: string, cacheRead: number, cacheWrite: number) =>
+    assistant(
+      timestamp,
+      {
+        input: cacheRead === 6_000 ? 0 : 100,
+        output: 10,
+        cacheRead,
+        cacheWrite,
+        totalTokens: (cacheRead === 6_000 ? 0 : 100) + cacheRead + cacheWrite + 10,
+        cost: { total: 0.01 },
+        ...(cacheRead === 6_000 ? {} : { cacheTelemetry: { state: "available" } }),
+      },
+      { provider: "openai", model: "gpt-mock" },
+    );
+  await writeEntries(sessionFile, [
+    { type: "session", version: 1, id: "cache-split-oversized" },
+    call("2026-02-08T12:00:00.000Z", 900, 0),
+    // Billed buckets of an oversized split, recorded without cache telemetry.
+    call("2026-02-08T12:01:00.000Z", 6_000, 300),
+  ]);
+  const summary = expectDefined(await readSummary({ sessionFile }), "session summary");
+  expect(summary).toMatchObject({ cacheRead: 6_900, cacheWrite: 300, cacheUnmeasuredInput: 0 });
+  expect(promptCacheHitRate(summary)).toBeCloseTo(6_900 / 7_300, 12);
+});
+
+it("reports no cache hit rate when no call measured its cache use", async () => {
+  const sessionFile = path.join(sessionsDir, "cache-write-only-unmeasured.jsonl");
+  await writeEntries(sessionFile, [
+    { type: "session", version: 1, id: "cache-write-only-unmeasured" },
+    assistant(
+      "2026-02-07T12:00:00.000Z",
+      {
+        input: 50,
+        output: 10,
+        cacheRead: 0,
+        cacheWrite: 1_000,
+        totalTokens: 1_060,
+        cost: { total: 0.005, cacheWrite: 0.004 },
+        cacheTelemetry: { state: "unavailable" },
+      },
+      { provider: "openai", model: "gpt-mock" },
+    ),
+  ]);
+  const summary = expectDefined(await readSummary({ sessionFile }), "session summary");
+  expect(promptCacheHitRate(summary)).toBeNull();
+  expect(summary).toMatchObject({ cacheWrite: 1_000, totalTokens: 1_060 });
 });
 
 it("prices and aggregates usage with each row's agent-local registry", async () => {
@@ -324,7 +486,11 @@ it("rebuilds obsolete rollups and preserves tool occurrences and untimestamped u
   const session = { sessionId: "sess-v8-upgrade", sessionFile };
   await refreshSessionCostUsageForTest(sessionFile);
 
-  const writeLegacyRollup = () => writeLegacyUsageCostRollupForTest(sessionFile);
+  const writeLegacyRollup = () => {
+    openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
+      "UPDATE session_usage_sources SET rollup_facts = NULL",
+    );
+  };
   const appendUsage = (timestamp: string) =>
     fs.appendFile(sessionFile, `${JSON.stringify(assistantEntry(timestamp, 5))}\n`, "utf-8");
   const rangeEndMs = Date.UTC(2026, 1, 5) + 24 * 60 * 60 * 1000 - 1;
@@ -341,7 +507,7 @@ it("rebuilds obsolete rollups and preserves tool occurrences and untimestamped u
     [
       "obsolete with append",
       async () => {
-        await writeLegacyRollup();
+        writeLegacyRollup();
         await appendUsage("2026-02-05T13:00:00.000Z");
       },
       25,
@@ -468,7 +634,6 @@ it("includes sessions outside the refreshed range in the first aggregate read", 
     startMs: Date.UTC(2026, 1, 5),
     endMs: Date.UTC(2026, 1, 5) + 24 * 60 * 60 * 1000 - 1,
   };
-  // The read refreshes the uncached session before it answers.
   expect((await readCachedAggregate(range)).totals.totalTokens).toBe(230);
 });
 
@@ -576,15 +741,18 @@ it("initializes persisted latency minima on the first appended assistant sample"
 });
 
 it("resolves the newest archive in the candidate session directory", async () => {
+  const mtime = new Date("2026-02-12T12:00:00.000Z");
   for (const [suffix, text, tokens] of [
     ["reset.2026-02-12T11-00-00.000Z", "older reset archive", 10],
     ["deleted.2026-02-12T12-00-00.000Z", "newer deleted archive", 20],
   ] as const) {
-    await writeEntries(path.join(root, `sess-mixed.jsonl.${suffix}`), [
+    const archiveFile = path.join(root, `sess-mixed.jsonl.${suffix}`);
+    await writeEntries(archiveFile, [
       assistant("2026-02-12T12:00:00.000Z", billed(tokens, 0, tokens, tokens / 1000), {
         content: text,
       }),
     ]);
+    await fs.utimes(archiveFile, mtime, mtime);
   }
   const lookup = {
     config: defaultConfig,
@@ -596,6 +764,23 @@ it("resolves the newest archive in the candidate session directory", async () =>
   expect(summary?.totalTokens).toBe(20);
   expect(summary?.sessionFile).toContain(".jsonl.deleted.");
   expect((await loadSessionLogs(lookup))?.[0]?.content).toContain("newer deleted archive");
+});
+
+it("selects the newest archive at equal mtimes in either discovery order", () => {
+  const older = {
+    sourcePath: "sess-mixed.jsonl.reset.2026-02-12T11-00-00.000Z",
+    mtimeMs: 1,
+  };
+  const newer = {
+    sourcePath: "sess-mixed.jsonl.deleted.2026-02-12T12-00-00.000Z",
+    mtimeMs: 1,
+  };
+  for (const files of [
+    [newer, older],
+    [older, newer],
+  ]) {
+    expect(selectUsageCostSources(files, () => "sess-mixed").get("sess-mixed")).toBe(newer);
+  }
 });
 
 it("strips inbound and untrusted metadata blocks from session usage logs", async () => {
@@ -701,11 +886,12 @@ it("aggregates exact UTC quarter-hour usage across midnight", async () => {
     "cacheWrite",
     "totalTokens",
     "totalCost",
+    "cacheUnmeasuredInput",
   ] as const;
   const expected = [
-    ["2026-03-15", 26, 6, 9, 6, 6, 35, expect.closeTo(0.035, 6)],
-    ["2026-03-15", 95, 2, 3, 0, 0, 9, expect.closeTo(0.009, 6)],
-    ["2026-03-16", 0, 4, 5, 0, 0, 11, 0.011],
+    ["2026-03-15", 26, 6, 9, 6, 6, 35, expect.closeTo(0.035, 6), 0],
+    ["2026-03-15", 95, 2, 3, 0, 0, 9, expect.closeTo(0.009, 6), 2],
+    ["2026-03-16", 0, 4, 5, 0, 0, 11, 0.011, 4],
   ];
   expect(summary?.utcQuarterHourTokenUsage).toEqual(
     expected.map((values) =>
@@ -715,7 +901,6 @@ it("aggregates exact UTC quarter-hour usage across midnight", async () => {
 });
 
 it("preserves sampled fields, stable ties, and cumulative values with fractional maxPoints", async () => {
-  // Tied timestamps cross a sampled bucket boundary and retain transcript order.
   const entries = [8, 3, 1, 5, 2, 4, 10, 6, 9, 7].map((idx) =>
     assistant(new Date(Date.UTC(2026, 1, 12, 10, idx === 5 ? 4 : idx)).toISOString(), {
       input: idx,
@@ -745,6 +930,7 @@ it("preserves sampled fields, stable ties, and cumulative values with fractional
       output: weight * 2,
       cacheRead: weight * 3,
       cacheWrite: weight * 4,
+      cacheUnmeasuredInput: 0,
       totalTokens: weight * 11,
       cost: expect.closeTo(weight * 0.001, 12),
       cumulativeTokens: cumulativeWeight * 11,
@@ -795,7 +981,6 @@ it.each<PricingCase>([
   ["zero pricing", 0, zeroPricing, { total: 0 }],
   ["interrupted placeholder", undefined, zeroPricing, { total: 0 }, undefined, "unavailable"],
   ["interrupted billing", undefined, undefined, interimBill, undefined, "unavailable"],
-  // A later catalog cannot recover the recorded call's service tier.
   ["flat estimate survives tiers", 0.001, tieredPricing, { total: 0.001 }],
   ["priority estimate survives tiers", 0.0084, tieredPricing, priorityBill, priorityParts],
   ["tiered estimate", 0.0042, tieredPricing, undefined, breakdown(0.002, 0.002, 0.0002)],
@@ -835,7 +1020,6 @@ it.each<PricingCase>([
     ]);
 
     const summary = await loadSessionCostSummary(params);
-    // A turn with unknown usage adds no tokens, cost or missing-cost entry.
     expect(summary).toMatchObject({
       totalTokens: usageUnavailable ? 0 : 1_700,
       missingCostEntries: expectedCost === undefined && !usageUnavailable ? 1 : 0,

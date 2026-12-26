@@ -1,6 +1,5 @@
 import type { ChannelBotLoopProtectionFacts } from "openclaw/plugin-sdk/channel-inbound";
 import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-runtime";
-import { resolveMatrixThreadRootId } from "../relations.js";
 import { resolveMatrixMonitorAccessState } from "./access-state.js";
 import { resolveMatrixAllowBotsMode } from "./handler-helpers.js";
 import { loadMatrixReactionEvents, loadMatrixSendModule } from "./handler-runtime.js";
@@ -10,7 +9,6 @@ import type { MatrixLocationPayload } from "./location.js";
 import type { ReservedHistorySlot } from "./room-history.js";
 import { createRoomHistoryTracker } from "./room-history.js";
 import { resolveMatrixRoomConfig } from "./rooms.js";
-import { resolveMatrixThreadRouting } from "./threads.js";
 import type { MatrixRawEvent, RoomMessageEventContent } from "./types.js";
 
 export type MatrixIngressAccessParams = {
@@ -19,7 +17,7 @@ export type MatrixIngressAccessParams = {
   isDirectMessage: boolean;
   locationPayload: MatrixLocationPayload | null;
   selfUserId: string;
-  reservedHistorySlot?: ReservedHistorySlot;
+  reservedHistorySlot?: ReservedHistorySlot & { threadId?: string };
 };
 
 export async function resolveMatrixIngressAccess(config: {
@@ -60,8 +58,6 @@ export async function resolveMatrixIngressAccess(config: {
     groupPolicy,
     dmEnabled,
     dmPolicy,
-    dmThreadReplies,
-    threadReplies,
     roomsConfig,
     accountAllowBots,
     configuredBotUserIds,
@@ -75,19 +71,10 @@ export async function resolveMatrixIngressAccess(config: {
   const isRoom = !isDirectMessage;
   const { audioPreflightMode, locationPayload, reservedHistorySlot, selfUserId } = paramsLocal;
   const messageId = event.event_id ?? "";
-  const threadRootId = resolveMatrixThreadRootId(content);
-  const thread = resolveMatrixThreadRouting({
-    isDirectMessage,
-    threadReplies,
-    dmThreadReplies,
-    messageId,
-    threadRootId,
-  });
-  const historyThreadId = threadRootId ? thread.threadId : undefined;
   let reservedHistorySlotConsumed = false;
   const discardReservedHistorySlot = () => {
     if (reservedHistorySlot && !reservedHistorySlotConsumed) {
-      roomHistoryTracker.discardPending(roomId, reservedHistorySlot, historyThreadId);
+      roomHistoryTracker.discardPending(roomId, reservedHistorySlot, reservedHistorySlot.threadId);
       reservedHistorySlotConsumed = true;
     }
   };
@@ -298,9 +285,6 @@ export async function resolveMatrixIngressAccess(config: {
     isRoom,
     locationPayload,
     reservedHistorySlot,
-    threadRootId,
-    thread,
-    historyThreadId,
     discardReservedHistorySlot,
     markReservedHistorySlotConsumed,
     roomConfig,

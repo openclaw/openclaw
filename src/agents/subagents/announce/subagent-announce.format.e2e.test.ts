@@ -527,7 +527,6 @@ describe("subagent announce formatting", () => {
           skipMaintenance: true,
         },
       );
-      // Drop both read overrides so the real announce reader reaches the session worker.
       deliveryTesting.setDepsForTest({
         ...deliveryDeps,
         loadSessionEntry: undefined,
@@ -794,7 +793,11 @@ describe("subagent announce formatting", () => {
         await announceWithDefaults({ timeoutMs: 1000, expectsCompletionMessage: !settled }),
       ).toBe(settled ? "delivered" : "undelivered");
       if (settled) {
-        expect(waitForEmbeddedAgentRunEndSpy).toHaveBeenCalledWith("child-session-1", 1000);
+        expect(waitForEmbeddedAgentRunEndSpy).toHaveBeenCalledWith(
+          "child-session-1",
+          1000,
+          "run-default",
+        );
         expectText(getAgentCallContext(), ["raw subagent reply"], ["(no output)"]);
       } else {
         expect(agentSpy).not.toHaveBeenCalled();

@@ -73,7 +73,6 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
   });
   const adoptSuggestedProfile = () => {
     void props.params.place.suggestedCloudProfile.adopt((request) => {
-      // Publish the owner's admitted operation before its presentation joins the tick.
       void Promise.resolve()
         .then(() => presentAdoption(request))
         .catch(request.reportError);
@@ -92,7 +91,6 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
     () => ({ promise: props.params.gateway.cloudProfilesRead }),
     { equals: (previous, next) => previous.promise === next.promise },
   );
-  // The owner keeps retry failures quiet and retains its accepted catalog.
   const cloudProfilesRead = createMemo(() => cloudProfilesCompletion().promise?.then(() => null));
   const inventoryCompletion = createMemo(() => ({ promise: props.params.gateway.inventory.read }), {
     equals: (previous, next) => previous.promise === next.promise,
@@ -349,6 +347,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
             <For each={view().hosted} keyed={(entry) => entry.id}>
               {(entry) => (
                 <SessionMenuItem
+                  hosted
                   item={{
                     value: `runtime:${entry().id}`,
                     label: entry().label,

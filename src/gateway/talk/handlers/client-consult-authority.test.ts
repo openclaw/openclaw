@@ -2,17 +2,17 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import {
   isSessionEntryDataSql,
   observeHostDataSql,
   observeSqliteReadSql,
 } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import {
+  createTestCheckpoint,
+  createEnteredGate,
+} from "../../../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../../../config/io.runtime.js";
 import {
   loadSessionEntry,
@@ -269,8 +269,7 @@ describe("voice consult registration authority", () => {
           : undefined;
       const relay = created ? relaySessions.get(created.relaySessionId)! : undefined;
       const selectedVoiceSessionId = relay?.id ?? voiceSessionId;
-      const waiting = createDeferred();
-      const resume = createDeferred();
+      const gate = createEnteredGate();
       let pending: Promise<unknown> | undefined;
       const registration = registerConsult(sessionTarget, client.connId);
       try {
@@ -294,30 +293,19 @@ describe("voice consult registration authority", () => {
           const lookup = voiceSessionReaders.resolveOpenClientVoiceSessionId;
           vi.spyOn(voiceSessionReaders, "resolveOpenClientVoiceSessionId").mockImplementationOnce(
             async (...args) => {
-              waiting.resolve();
-              await resume.promise;
+              await gate.hold();
               return lookup(...args);
             },
           );
         } else {
-          chat.beforeRegistration.mockImplementationOnce(async () => {
-            waiting.resolve();
-            await resume.promise;
-          });
+          chat.beforeRegistration.mockImplementationOnce(gate.wait);
         }
         const call = toolCall(params, context, authorized.authorization, client as never);
         const { respond } = call;
         pending = call.pending;
-        await withinTest(
-          awaitGateBeforeSettlement(
-            waiting.promise,
-            pending,
-            "Tool call ended before source handoff waited",
-          ),
-          signal,
-        );
+        await gate.waitForEntry(pending, "Tool call ended before source handoff waited", signal);
         setTestEnvValue("OPENCLAW_STATE_DIR", successor);
-        resume.resolve();
+        gate.release();
         await pending;
         expect(respond.mock.lastCall?.[0], respond.mock.lastCall?.[2]?.message).toBe(true);
         expect(chat.dispatched).toHaveBeenCalledOnce();
@@ -332,7 +320,7 @@ describe("voice consult registration authority", () => {
           status: "open",
         });
       } finally {
-        resume.resolve();
+        gate.release();
         await pending?.catch(() => {});
         env.restore();
         if (relay) {
@@ -365,14 +353,12 @@ describe("voice consult registration authority", () => {
       const relay = relaySessions.get(created.relaySessionId)!;
       const runId = "queued-consult";
       const registration = registerConsult(sessionTarget, client.connId);
-      const held = createDeferred();
-      const resume = createDeferred();
+      const heldGate = createEnteredGate();
       const register = voiceSessions.registerClientVoiceConsultRun;
       vi.spyOn(voiceSessions, "registerClientVoiceConsultRun").mockImplementationOnce(
         async (params) => {
           const release = await register(params);
-          held.resolve();
-          await resume.promise;
+          await heldGate.hold();
           return release;
         },
       );
@@ -392,7 +378,7 @@ describe("voice consult registration authority", () => {
         client as never,
       );
       try {
-        await withinTest(held.promise, signal);
+        await withinTest(heldGate.entered, signal);
         const replacement = {
           relaySessionId: relay.id,
           connId: relay.connId,
@@ -414,7 +400,7 @@ describe("voice consult registration authority", () => {
             }),
           ).rejects.toThrow("replacement registration refused");
         }
-        resume.resolve();
+        heldGate.release();
         await pending;
         expect(respond.mock.lastCall?.[0]).toBe(false);
         expect(chat.dispatched).not.toHaveBeenCalled();
@@ -430,7 +416,7 @@ describe("voice consult registration authority", () => {
           expect(registration.controller.signal.aborted).toBe(true);
         }
       } finally {
-        resume.resolve();
+        heldGate.release();
         await pending;
         registration.cleanup();
         await closeRelaySession(relay, "completed");
@@ -534,19 +520,17 @@ describe("voice consult registration authority", () => {
       const context = consultContext();
       const params = consultParams("queued-consult-call");
       const authorized = await authorizeConsult(params, context);
-      const queued = createDeferred();
-      const entered = createDeferred();
-      const releaseQueue = createDeferred();
+      const queued = createTestCheckpoint();
+      const queueGate = createEnteredGate();
       let sdkCurrent = true;
       let nativeSdkCommitObserved = false;
       let blocker: Promise<void> | undefined;
       const register = voiceSessions.registerClientVoiceConsultRun;
       vi.spyOn(voiceSessions, "registerClientVoiceConsultRun").mockImplementation(async (input) => {
         blocker = runOpenClawAgentWriteAdmission(scope, async () => {
-          entered.resolve();
-          await releaseQueue.promise;
+          await queueGate.hold();
         });
-        await entered.promise;
+        await queueGate.entered;
         const pending = register(input);
         queued.resolve();
         return await pending;
@@ -569,12 +553,9 @@ describe("voice consult registration authority", () => {
           : undefined,
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            queued.promise,
-            running,
-            "Consult ended before real registration was queued",
-          ),
+        await queued.waitBefore(
+          running,
+          "Consult ended before real registration was queued",
           signal,
         );
         expect(chat.dispatched).not.toHaveBeenCalled();
@@ -585,13 +566,12 @@ describe("voice consult registration authority", () => {
         } else if (revoked === "chat") {
           chat.current = false;
         }
-        releaseQueue.resolve();
+        queueGate.release();
         await running;
         await blocker;
         const record = clientVoiceSessionTesting.readRecord(scope.agentId, voiceSessionId);
         expect(record).toBeDefined();
         if (revoked === "worker-current" || revoked === "session" || revoked === "chat") {
-          // Same-store authority must consume the mutation's supplied row facts.
           expect(workerGrantReads.filter(isSessionEntryDataSql)).toEqual([]);
         }
         if (revoked === "current" || revoked === "worker-current") {
@@ -607,7 +587,7 @@ describe("voice consult registration authority", () => {
           expect(respond.mock.lastCall?.[0]).toBe(false);
         }
       } finally {
-        releaseQueue.resolve();
+        queueGate.release();
         await running;
         await blocker;
       }

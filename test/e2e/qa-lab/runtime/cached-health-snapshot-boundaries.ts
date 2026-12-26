@@ -166,8 +166,6 @@ export async function runHandlerBoundaryProof() {
   return {
     cacheHitSameTimestamp:
       (firstResponse?.payload as { ts?: unknown } | undefined)?.ts === cached.ts,
-    // meta is wire-typed Record<string, unknown>: assert the literal boolean so a
-    // truthy non-boolean (e.g. "true") cannot satisfy the cached contract.
     cachedMeta: firstResponse?.meta?.cached === true,
     passiveRefreshBounded:
       sharedRefreshCalls.length === 1 && second.responses[0]?.meta?.cached === true,
@@ -260,7 +258,13 @@ async function runPluginToolProof(repoRoot: string) {
       transportBaseUrl: "http://127.0.0.1",
       providerMode: "mock-openai",
       controlUiEnabled: false,
-      mutateConfig: (config) => withFixturePlugin(config, fixture.pluginDir, FIXTURE_PLUGIN_ID),
+      mutateConfig: (config) => ({
+        ...withFixturePlugin(config, fixture.pluginDir, FIXTURE_PLUGIN_ID),
+        tools: {
+          ...config.tools,
+          alsoAllow: [...new Set([...(config.tools?.alsoAllow ?? []), FIXTURE_TOOL_NAME])],
+        },
+      }),
     });
     const before = (await gateway.call("health", { probe: true })) as HealthSummary;
     const catalog = await gateway.call("tools.catalog", { includePlugins: true });

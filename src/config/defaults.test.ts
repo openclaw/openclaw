@@ -1,9 +1,14 @@
 import { normalizeModelCostConfig } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { listAgentIds } from "../agents/agent-roster.js";
+import { createManifestRecord } from "../agents/embedded-agent-runner/model.static-catalog.test-helpers.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import type { ProviderResolveModelRoutesContext } from "../plugin-sdk/provider-model-types.js";
+import {
+  hasProfileDefaultOrigin,
+  prepareProviderManifestModelDefaults,
+} from "../plugins/provider-manifest-defaults.js";
 import { resolveProviderModelRoutes } from "../plugins/provider-model-routes.js";
 import { estimateUsageCost } from "../utils/usage-format.js";
 import {
@@ -21,6 +26,7 @@ import {
 import { resolveConfigEnvVars, type EnvSubstitutionWarning } from "./env-substitution.js";
 import { materializeRuntimeConfig } from "./materialize.js";
 import {
+  cloneConfigWithResolutionFacts,
   collectEnvSecretRefIds,
   createConfigResolutionFacts,
   getAuthoredConfigSecretRef,
@@ -28,8 +34,10 @@ import {
   setConfigResolutionFacts,
 } from "./resolution-facts.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "./runtime-snapshot.js";
-import type { ModelProviderConfig } from "./types.models.js";
+import { projectConfigOntoRuntimeSourceSnapshot } from "./runtime-source-projection.js";
+import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
+import { validateConfigObjectRaw } from "./validation-core.js";
 
 const mocks = vi.hoisted(() => ({
   applyProviderConfigDefaultsForConfig: vi.fn(),
@@ -280,25 +288,64 @@ describe("config defaults", () => {
       expect(structuredClone(next)).not.toHaveProperty("agents.list");
     },
   );
+
+  it.each([
+    ["google/gemini-4-helium", "google/gemini-helium"],
+    ["stencil/google/gemini-4-helium", "stencil/google/gemini-4-helium"],
+  ])("keeps settings on the Helium id the provider serves: %s", (configured, expected) => {
+    const params = { maxTokens: 1234 };
+    const next = applyModelDefaults(
+      {
+        agents: {
+          defaults: { model: { primary: configured }, models: { [configured]: { params } } },
+        },
+      },
+      { manifestRegistry: { plugins: [] } },
+    );
+
+    expect(next.agents?.defaults?.model).toEqual({ primary: expected });
+    expect(next.agents?.defaults?.models?.[expected]?.params).toEqual(params);
+  });
 });
 
 describe("applyModelDefaults catalog seeding", () => {
+  const nativeUrl = "https://api.openai.com/v1";
+  const customUrl = "https://proxy.example/v1";
+  const listedMap = { off: null, minimal: "low", xhigh: "xhigh", max: "max" };
+  const listedCompat = {
+    supportsReasoningEffort: true,
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+  };
   const catalogRegistry = catalog({
     " OpenAI ": {
       api: "openai-responses",
-      baseUrl: "https://api.openai.com/v1",
+      baseUrl: nativeUrl,
       models: [
         {
           id: "gpt-5.6-sol",
           name: "GPT-5.6 Sol",
           reasoning: true,
-          input: ["text", "image"],
+          input: ["text", "image", "document"],
           contextWindow: 400_000,
           contextTokens: 272_000,
           maxTokens: 128_000,
           cost: { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
           thinkingLevelMap: { off: "none" },
           compat: { supportsStore: false },
+        },
+        {
+          id: "gpt-6-astra",
+          name: "GPT-6 Astra",
+          reasoning: true,
+          thinkingLevelMap: listedMap,
+          compat: listedCompat,
+        },
+        {
+          id: "gpt-6.2-sol",
+          name: "GPT-6.2 Sol",
+          reasoning: true,
+          thinkingLevelMap: listedMap,
+          compat: { ...listedCompat, defaultThinkingLevel: "medium" },
         },
       ],
     },
@@ -307,9 +354,172 @@ describe("applyModelDefaults catalog seeding", () => {
     },
   }) as never;
 
-  // Regression: an override entry pinning only sizing fields materialized as a
-  // text-only, non-reasoning, zero-cost model, silently dropping vision-gated
-  // tools (like `computer`) for that model downstream.
+  it.each([
+    ["same route", {}, {}, true],
+    ["changed provider URL", { baseUrl: customUrl }, {}, false],
+    ["changed provider API", { api: "openai-completions" }, {}, false],
+    ["changed model URL", {}, { baseUrl: customUrl }, false],
+    ["changed model API", {}, { api: "openai-completions" }, false],
+    ["model pinned to the native URL", { baseUrl: customUrl }, { baseUrl: nativeUrl }, true],
+  ] as const)("materializes saved thinking maps for %s", (_, provider, model, matches) => {
+    for (const thinkingLevelMap of [{ high: "low", xhigh: null }, undefined]) {
+      const row = {
+        id: "gpt-6-astra",
+        name: "Saved model",
+        ...model,
+        ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+      };
+      const openai = { baseUrl: nativeUrl, ...provider, models: [row] };
+      const parsed = validateConfigObjectRaw({ models: { providers: { openai } } });
+      assert(parsed.ok);
+      const runtime = materializeRuntimeConfig(parsed.config, {
+        env: {},
+        manifestRegistry: catalogRegistry,
+      });
+      const entry = runtime.models?.providers?.openai?.models[0];
+      assert(entry);
+      expect(entry.thinkingLevelMap).toEqual(thinkingLevelMap ?? (matches ? listedMap : undefined));
+      expect(Object.hasOwn(entry, "thinkingLevelMap")).toBe(matches || Boolean(thinkingLevelMap));
+      expect(parsed.config.models?.providers?.openai?.models).toEqual([row]);
+    }
+  });
+
+  it.each([
+    { thinkingLevels: ["off", "high"], expected: { off: null } },
+    { thinkingLevels: ["off", "minimal", "high"], expected: { off: null, minimal: "low" } },
+  ])("limits inherited Astra mappings to $thinkingLevels", ({ thinkingLevels, expected }) => {
+    const row = { id: "gpt-6-astra", name: "GPT-6 Astra", compat: { thinkingLevels } };
+    const openai = { baseUrl: nativeUrl, models: [row] };
+    const parsed = validateConfigObjectRaw({ models: { providers: { openai } } });
+    assert(parsed.ok);
+    let runtime = parsed.config;
+    for (let pass = 0; pass < 2; pass++) {
+      runtime = materializeRuntimeConfig(runtime, { env: {}, manifestRegistry: catalogRegistry });
+      const entry = runtime.models?.providers?.openai?.models[0];
+      expect(entry?.thinkingLevelMap).toStrictEqual(expected);
+      expect(entry?.compat).toEqual(row.compat);
+    }
+    expect(parsed.config.models?.providers?.openai).toStrictEqual(openai);
+  });
+
+  it("keeps models-add catalog copies separate from authored thinking controls", () => {
+    for (const thinkingLevelMap of [{ off: "high" }, undefined]) {
+      const row = {
+        id: "gpt-6.2-sol",
+        name: "GPT-6.2 Sol",
+        metadataSource: "models-add",
+        ...(thinkingLevelMap
+          ? { thinkingLevelMap }
+          : { compat: { thinkingLevels: ["off", "high"] } }),
+      };
+      const openai = { baseUrl: nativeUrl, models: [row] };
+      const parsed = validateConfigObjectRaw({ models: { providers: { openai } } });
+      assert(parsed.ok);
+      const runtime = materializeRuntimeConfig(parsed.config, {
+        env: {},
+        manifestRegistry: catalogRegistry,
+      });
+      expect(runtime.models?.providers?.openai?.models[0]?.thinkingLevelMap).toStrictEqual(
+        thinkingLevelMap ?? listedMap,
+      );
+    }
+  });
+
+  it("keeps an unavailable level capped when only its translation is authored", () => {
+    const row = { id: "gpt-6.2-sol", name: "Saved model", thinkingLevelMap: { off: "high" } };
+    for (const compat of [undefined, { thinkingLevels: ["off", "high"] }]) {
+      const model = compat ? { ...row, compat } : row;
+      const parsed = validateConfigObjectRaw({
+        models: { providers: { openai: { baseUrl: nativeUrl, models: [model] } } },
+      });
+      assert(parsed.ok);
+      const options = { env: {}, manifestRegistry: catalogRegistry };
+      const runtime = materializeRuntimeConfig(parsed.config, options);
+      const first = runtime.models?.providers?.openai?.models[0];
+      expect(first?.thinkingLevelMap).toEqual({ off: compat ? "high" : null });
+      expect(applyModelDefaults(runtime, options).models?.providers?.openai?.models[0]).toEqual(
+        first,
+      );
+      expect(parsed.config.models?.providers?.openai?.models).toEqual([model]);
+    }
+  });
+
+  it("keeps the profile origin only on inherited catalog defaults", () => {
+    const id = "deepseek-v4-flash";
+    const baseUrl = "https://api.deepseek.com";
+    const models = [{ id, compat: { defaultThinkingLevel: "high" } }];
+    const { modelCatalog } = prepareProviderManifestModelDefaults({
+      pluginId: "deepseek",
+      origin: "bundled",
+      providerCatalogEntry: "./provider-discovery.ts",
+      providerDiscoverySource: "/fixtures/deepseek/provider-discovery.ts",
+      modelCatalog: { providers: { deepseek: { api: "openai-completions", baseUrl, models } } },
+    });
+    const registry = { plugins: [createManifestRecord("deepseek", { modelCatalog })] };
+    for (const compat of [undefined, { defaultThinkingLevel: "high" }]) {
+      const row = modelDefinition(id, { name: "Flash", compat });
+      const model = materializedModel(withModels([row], "deepseek", baseUrl), registry, "deepseek");
+      expect(model.compat?.defaultThinkingLevel).toBe("high");
+      expect(hasProfileDefaultOrigin(model.compat)).toBe(compat === undefined);
+    }
+  });
+
+  it.each([
+    {
+      provider: "particle",
+      baseUrl: "https://api.particle.ai/v1",
+      id: "particle-ai/particle-1",
+      name: "Particle-1",
+      thinkingLevelMap: { xhigh: "high", max: "max" },
+      compat: {
+        defaultThinkingLevel: "high",
+        supportedReasoningEfforts: ["none", "low", "high", "max"],
+        reasoningEffortMap: { medium: "high", high: "high", xhigh: "high", max: "max" },
+      },
+    },
+    {
+      provider: "stepfun",
+      baseUrl: "https://api.stepfun.ai/v1",
+      id: "step-3.7-flash",
+      name: "Step 3.7 Flash",
+      thinkingLevelMap: { off: "low", minimal: "low", xhigh: "high", max: "high" },
+      compat: {
+        supportedReasoningEfforts: ["low", "medium", "high"],
+        reasoningEffortMap: { medium: "medium", high: "high", xhigh: "high", max: "high" },
+      },
+    },
+  ])("respects saved effort mappings when seeding $name", ({ provider, baseUrl, ...model }) => {
+    const api = "openai-completions";
+    const compat = { ...model.compat, supportsReasoningEffort: true };
+    const models = [{ ...model, reasoning: true, compat }];
+    const plugin = createManifestRecord(provider, {
+      modelCatalog: { providers: { [provider]: { baseUrl, api, models } } },
+    });
+    const saved = (settings: Pick<ModelDefinitionConfig, "thinkingLevelMap" | "compat">) => {
+      const row = { id: model.id, name: model.name, ...settings };
+      const config = { [provider]: { baseUrl, api, models: [row] } };
+      const parsed = validateConfigObjectRaw({ models: { providers: config } });
+      assert(parsed.ok);
+      const runtime = materializeRuntimeConfig(parsed.config, {
+        env: {},
+        manifestRegistry: { plugins: [plugin] },
+      });
+      const entry = runtime.models?.providers?.[provider]?.models[0];
+      assert(entry);
+      expect(parsed.config.models?.providers).toEqual(config);
+      expect(entry.thinkingLevelMap).toEqual(settings.thinkingLevelMap ?? model.thinkingLevelMap);
+      return entry.compat;
+    };
+    const { high, ...remaining } = compat.reasoningEffortMap;
+    const thinkingLevelMap = { high: "low" };
+    expect(saved({ thinkingLevelMap })).toEqual({ ...compat, reasoningEffortMap: remaining });
+    const explicit = { reasoningEffortMap: { high } };
+    expect(saved({ thinkingLevelMap, compat: explicit })).toEqual(explicit);
+    expect(saved({ thinkingLevelMap: { high: null } })).toEqual(compat);
+    expect(saved({ thinkingLevelMap: { high: "unsupported" } })).toEqual(compat);
+    expect(saved({})).toEqual(compat);
+  });
+
   it.each([
     { providerId: "openai", generatedRows: false },
     { providerId: " OpenAI ", generatedRows: true },
@@ -347,6 +557,38 @@ describe("applyModelDefaults catalog seeding", () => {
     },
   );
 
+  it("uses same-provider token limits without rewriting gateway model IDs or transport", () => {
+    const id = "openai/gpt-5.6-sol";
+    const openai = { baseUrl: customUrl, api: "openai-completions", models: [{ id, name: id }] };
+    const parsed = validateConfigObjectRaw({ models: { providers: { openai } } });
+    assert(parsed.ok);
+    const model = materializedModel(parsed.config, catalogRegistry);
+    expect(model).toMatchObject({
+      id,
+      contextWindow: 400_000,
+      contextTokens: 272_000,
+      maxTokens: 128_000,
+      reasoning: false,
+    });
+    expect(model.compat).toBeUndefined();
+  });
+
+  it.each([
+    ["gpt-5.6-sol", {}, 4096],
+    ["openai/gpt-5.6-sol", {}, 4096],
+    ["gpt-5.6-sol", { maxTokens: 8192 }, 8192],
+    ["gpt-5.6-sol", { contextWindow: 2048 }, 2048],
+  ] as const)("applies the provider output default to %s with %j", (id, overrides, expected) => {
+    const openai = {
+      baseUrl: customUrl,
+      maxTokens: 4096,
+      models: [{ id, name: id, ...overrides }],
+    };
+    const parsed = validateConfigObjectRaw({ models: { providers: { openai } } });
+    assert(parsed.ok);
+    expect(materializedModel(parsed.config, catalogRegistry).maxTokens).toBe(expected);
+  });
+
   it("keeps authored metadata authoritative over the catalog row", () => {
     const model = materializedModel(
       withModels([
@@ -362,6 +604,69 @@ describe("applyModelDefaults catalog seeding", () => {
     expect(model.input).toEqual(["text"]);
     expect(model.reasoning).toBe(false);
     expect(model.maxTokens).toBe(4_096);
+  });
+
+  it("rechecks the owner of cloned model defaults on rematerialization", () => {
+    const source = withModels([modelDefinition("gpt-6-astra")]);
+    const options = { manifestRegistry: catalogRegistry };
+    const runtime = applyModelDefaults(source, options);
+    for (const change of ["url", "api", "id", "pinned"] as const) {
+      const clone = cloneConfigWithResolutionFacts(runtime);
+      const entry = clone.models?.providers?.openai;
+      const row = entry?.models[0];
+      assert(entry && row?.thinkingLevelMap && row.compat);
+      row.thinkingLevelMap.xhigh = null;
+      row.compat.supportsReasoningEffort = false;
+      if (change === "api") {
+        row.api = "openai-completions";
+      } else if (change === "id") {
+        row.id = "local-model";
+      } else {
+        entry.baseUrl = customUrl;
+        if (change === "pinned") {
+          row.baseUrl = nativeUrl;
+        }
+      }
+      const result = applyModelDefaults(clone, options).models?.providers?.openai?.models[0];
+      expect(result?.thinkingLevelMap).toStrictEqual({
+        ...(change === "pinned" ? listedMap : {}),
+        xhigh: null,
+      });
+      expect(result?.compat).toStrictEqual({
+        ...(change === "pinned" ? listedCompat : {}),
+        supportsReasoningEffort: false,
+      });
+    }
+    expect(runtime.models?.providers?.openai?.models[0]).toMatchObject({
+      thinkingLevelMap: listedMap,
+      compat: listedCompat,
+    });
+  });
+
+  it("keeps edited clone fields sparse across a published model catalog", () => {
+    const source = withModels([modelDefinition("gpt-6-astra"), modelDefinition("gpt-6.2-sol")]);
+    const runtime = applyModelDefaults(source, { manifestRegistry: catalogRegistry });
+    setRuntimeConfigSnapshot(runtime, source);
+    try {
+      const edited = cloneConfigWithResolutionFacts(runtime);
+      const first = edited.models?.providers?.openai?.models[0];
+      assert(first?.thinkingLevelMap && first.compat);
+      first.thinkingLevelMap.xhigh = null;
+      first.compat.supportsReasoningEffort = false;
+      const projected = projectConfigOntoRuntimeSourceSnapshot(edited);
+      const rows = source.models?.providers?.openai?.models;
+      assert(rows);
+      expect(projected.models?.providers?.openai?.models).toStrictEqual([
+        {
+          ...rows[0],
+          thinkingLevelMap: { xhigh: null },
+          compat: { supportsReasoningEffort: false },
+        },
+        rows[1],
+      ]);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
   });
 
   it("keeps catalog-seeded compatibility out of authored route overrides", () => {

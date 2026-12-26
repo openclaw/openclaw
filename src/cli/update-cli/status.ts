@@ -17,6 +17,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../../config/validation-core.js";
 import {
   auditGatewayServiceConfig,
+  reportableDefinitionError,
   type ServiceDefinitionDrift,
 } from "../../daemon/service-audit.js";
 import { resolveGatewayService } from "../../daemon/service.js";
@@ -65,7 +66,6 @@ import { resolveRefusedRestartRecovery } from "./update-refused-restart-recovery
 
 export async function updateStatusCommand(opts: UpdateStatusOptions): Promise<void> {
   const checkTimeoutMs = parseUpdateTimeoutMs(opts.timeout);
-  // --timeout bounds update checks; a short network budget must not discard local history.
   const timeoutMs = resolveSafeTimeoutDelayMs(Math.max(30_000, checkTimeoutMs ?? 0));
   const scope = new AsyncWorkScope();
   const timer = setTimeout(
@@ -98,15 +98,12 @@ async function inspectUpdateStatus(
   type RunStatus = Awaited<ReturnType<typeof readUpdateRunStatusWithOwedSteps>>;
   let retainedRunStatus: RunStatus | undefined;
   const readRunStatus = async (): Promise<RunStatus> => {
-    // Keep completed history if optional enrichment outlives either enclosing deadline race.
     retainedRunStatus = await readUpdateRunStatusWithOwedSteps((status) => {
       retainedRunStatus = status;
     });
     return retainedRunStatus;
   };
   const deadline = performance.now() + timeoutMs;
-  // RPC and child-process timeouts require integer milliseconds; a fractional
-  // remainder is rejected by the channels.status schema (`at /timeoutMs: must be integer`).
   const remainingMs = () => Math.max(1, Math.ceil(deadline - performance.now()));
   const inspect = async <T>(
     section: string,
@@ -139,10 +136,8 @@ async function inspectUpdateStatus(
   const migrationWarningErrors: string[] = [];
   const databaseInspectionPromise = inspect(
     "state database",
-    () =>
-      withUpdateDatabaseEngine(process.env, async () => ({
-        // Start every database reader in the selected scope, but retain each result independently
-        // so a stalled migration reader cannot discard completed history or recovery information.
+    () => {
+      return withUpdateDatabaseEngine(process.env, async () => ({
         status: Promise.all([
           inspect<RunStatus>("update history", readRunStatus, {
             runStatusError: "Update history inspection unavailable",
@@ -199,7 +194,8 @@ async function inspectUpdateStatus(
           ]),
           warnings: Promise.resolve([[], undefined] as const),
         };
-      }),
+      });
+    },
     undefined,
     (message) => {
       migrationWarningErrors[0] = message;
@@ -326,45 +322,30 @@ async function inspectUpdateStatus(
     isDefaultInstallIdentity(process.env) &&
     !resolveIsNixMode(process.env)
   ) {
-    try {
-      const command = await inspect(
-        "service command",
-        () =>
-          resolveGatewayService().readCommand(process.env, {
-            requireEffective: true,
-            timeoutMs: remainingMs(),
-          }),
-        null,
-        (message) => {
-          serviceDefinition = {
-            drift: [],
-            warnings: [safeMessage(`Service definition inspection failed: ${message}`)],
-          };
-        },
-      );
-      if (command) {
-        const audit = await inspect(
+    const command = await inspect(
+      "service command",
+      () =>
+        resolveGatewayService().readCommand(process.env, {
+          requireEffective: true,
+          timeoutMs: remainingMs(),
+        }),
+      null,
+    );
+    const audit = command
+      ? await inspect(
           "service definition",
           () => auditGatewayServiceConfig({ env: process.env, command, timeoutMs: remainingMs() }),
           undefined,
-        );
-        if (!audit) {
-          throw new Error("Service definition inspection unavailable");
-        }
-        serviceDefinition = {
-          drift: audit.definitionDrift ?? [],
-          warnings: [
-            ...(audit.definitionDrift ?? []).map((fact) => fact.message),
-            ...(audit.definitionDriftError ? [audit.definitionDriftError] : []),
-          ].map(safeMessage),
-        };
-      }
-    } catch (error) {
+        )
+      : undefined;
+    if (audit) {
+      const definitionError = reportableDefinitionError(audit);
       serviceDefinition = {
-        drift: [],
+        drift: audit.definitionDrift ?? [],
         warnings: [
-          safeMessage(`Service definition inspection failed: ${formatErrorMessage(error)}`),
-        ],
+          ...(audit.definitionDrift ?? []).map((fact) => fact.message),
+          ...(definitionError ? [definitionError] : []),
+        ].map(safeMessage),
       };
     }
   }
@@ -428,9 +409,10 @@ async function inspectUpdateStatus(
   const packageRoot = update.root ?? root;
   const packageNotWritable =
     packageRoot !== null && !(await canWriteUpdatePackage(packageRoot, update.installKind));
-  const automaticUpdateHint = packageNotWritable
-    ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
-    : null;
+  const automaticUpdateHint =
+    packageNotWritable && !releaseStatus?.releaseOwner
+      ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
+      : null;
 
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);
   const currentRunHealth =
@@ -606,14 +588,21 @@ async function inspectUpdateStatus(
           `Abandoned update detected; the Gateway will reconcile its recorded outcome. Stop the Gateway first (${formatCliCommand("openclaw gateway stop --force")}), then run ${formatCliCommand("openclaw update repair")} to reconcile it now.`,
         );
       }
-      // A refused restart on a Gateway that is not responding has a recovery verified against
-      // the live service just now; name it as the next step, not as saved triage advice.
       const refusedRestartRecovery =
         currentRunHealth?.kind === "unavailable"
           ? await inspect(
               "refused restart recovery",
               () => resolveRefusedRestartRecovery({ run, activeRoot: update.root }),
               undefined,
+              (message) => {
+                if (
+                  !inspectionErrors.some(
+                    (error) => error.section === "service command" && error.message === message,
+                  )
+                ) {
+                  printWarning(`OpenClaw couldn’t check how to restart the Gateway: ${message}`);
+                }
+              },
             )
           : undefined;
       const summary = renderUpdateRunSummary(
@@ -665,7 +654,7 @@ async function inspectUpdateStatus(
 
   const updateHint =
     automaticUpdateHint ??
-    (activeRun || progressUnavailable || releaseStatus?.notice
+    (activeRun || progressUnavailable || releaseStatus?.notice || releaseStatus?.releaseOwner
       ? null
       : formatUpdateAvailableHint(update));
   if (updateHint) {

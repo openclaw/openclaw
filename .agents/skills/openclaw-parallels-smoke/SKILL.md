@@ -5,8 +5,6 @@ description: Prepare, snapshot, run, rerun, debug, or interpret OpenClaw Paralle
 
 # OpenClaw Parallels Smoke
 
-Use this skill for Parallels guest workflows and smoke interpretation. Do not load it for normal repo work.
-
 ## Global rules
 
 - Parallels is postpublish-confidence coverage by default, not a prerequisite
@@ -20,12 +18,7 @@ Use this skill for Parallels guest workflows and smoke interpretation. Do not lo
 - Use one coordinator and one lane per independent guest family. Diagnose and
   retry one failed family once, then reassess; do not restart the aggregate
   matrix automatically.
-- Inventory existing VMs and snapshots before provisioning anything. When a preconfigured pristine
-  snapshot matches the requested baseline, switch to it and reuse its user, tools, and base setup.
-  Do not create a new VM, reinstall macOS, or rebuild the guest baseline for a "fresh" run.
-- "Fresh" means restoring the closest existing pristine snapshot, not creating another snapshot.
-  Do not create ad-hoc snapshots unless the user explicitly asks or no suitable baseline exists;
-  restore the original snapshot and leave the guest stopped after an ad-hoc run.
+- Inventory VMs and snapshots first. For a fresh run, restore the closest pristine baseline and reuse its user and tools. Do not create a VM, reinstall macOS or rebuild a matching baseline. Create an ad-hoc snapshot only on explicit request or when no suitable baseline exists; afterward restore the original and leave the guest stopped.
 - Inspect the snapshot state before restoring it. A pristine `poweron` snapshot can contain the
   preconfigured logged-in session; switch to it normally so Parallels resumes that session. Do not
   pass `--skip-resume` at test entry unless the run intentionally needs to discard the saved session
@@ -93,9 +86,4 @@ Read [Linux flow](references/linux.md) in full for Ubuntu guest selection, boots
   - `--discord-token-env`
   - `--discord-guild-id`
   - `--discord-channel-id`
-- After a successful Discord smoke/roundtrip, shut down the guest VM before handoff (`prlctl stop "$VM_NAME"` or the concrete VM name). The macOS smoke harness should do this automatically after successful Discord proof; still stop the VM manually after ad-hoc Discord checks. Do not leave the Discord-configured guest running; it can keep reading/posting in `#maintainer` and spam Discord after the proof is complete.
-- Keep the Discord token only in a host env var.
-- Use installed `openclaw message send/read`, not `node openclaw.mjs message ...`.
-- Set `channels.discord.guilds` as one JSON object, not dotted config paths with snowflakes.
-- Avoid long `prlctl enter` or expect-driven Discord config scripts; prefer `prlctl exec --current-user /bin/sh -lc ...` with short commands.
-- For a narrower macOS-only Discord proof run, the existing `parallels-discord-roundtrip` skill is the deep-dive companion.
+- Follow [Discord roundtrip setup and cleanup](../parallels-discord-roundtrip/SKILL.md#notes). Keep the token only in a host environment variable. Before handoff verify the task-owned guest stopped; if needed use `prlctl stop "$VM_NAME"`. A running guest can keep reading or posting in `#maintainer`.

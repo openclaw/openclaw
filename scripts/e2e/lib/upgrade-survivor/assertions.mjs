@@ -40,7 +40,6 @@ import {
 } from "./sqlite-volume.mjs";
 
 const command = process.argv[2];
-// Keep unrelated packaged assertion commands independent of agent-turn helpers.
 const legacyOperator =
   process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIO === "legacy-operator-state" ||
   command?.includes("legacy-operator")
@@ -230,10 +229,6 @@ function seedLegacyMeetingTranscripts(stateDir) {
 
 async function seedLegacyCronScheduledAuthority(stateDir, packageRoot) {
   const createdAtMs = Date.parse("2026-07-01T10:00:00.000Z");
-  // These jobs prove authority migration, not execution. Keep them from coming due
-  // while the Gateways serve: startup runs missed agent jobs two minutes later, and
-  // that turn rebuilds the main session's legacy skills snapshot before the
-  // automatic-migration assertion reads it.
   const anchorMs = Date.now();
   const base = {
     enabled: true,
@@ -373,7 +368,6 @@ async function seedState(packageRoot) {
   const workspace = requireEnv("OPENCLAW_TEST_WORKSPACE_DIR");
   const scenario = getScenario();
   if (scenario === "legacy-operator-state") {
-    // The scenario has already authored its state with the baseline's own CLI.
     return;
   }
 
@@ -390,8 +384,6 @@ async function seedState(packageRoot) {
     version: 1,
     setupCompletedAt: "2026-04-01T00:00:00.000Z",
   });
-  // Companion reconnect rows own their real pairing state. Generic migration
-  // specimens can block a frozen candidate before its auth path is exercised.
   if (scenario === "watchos-direct-node" || scenario === "mobile-pairing-reconnect") {
     return;
   }
@@ -472,8 +464,6 @@ function assertConfigSurvived() {
     return;
   }
   if (scenario === "meeting-transcripts-sqlite") {
-    // This focused migration fixture proves state import/export across one published
-    // baseline; the broad base scenario owns unrelated agent/channel config parity.
     return;
   }
 
@@ -504,7 +494,6 @@ function assertConfigSurvived() {
       "GEMINI_API_KEY",
     ],
   ]) {
-    // Frozen recipes without coverage receipts predate these provider specimens.
     if (!coverage || !acceptsIntent(coverage, `models-${providerId}`)) {
       continue;
     }
@@ -520,7 +509,6 @@ function assertConfigSurvived() {
     );
   }
 
-  // Frozen recipes without coverage receipts predate this migration specimen.
   if (coverage && acceptsIntent(coverage, "tool-search")) {
     const toolSearch = config.tools?.toolSearch;
     const legacyBaseline =
@@ -606,7 +594,6 @@ function assertConfigSurvived() {
   }
 
   if (coverage && acceptsIntent(coverage, "skill-workshop-settings")) {
-    // Candidates since the plugin move keep these settings in the plugin's own config.
     const workshop = config.plugins?.entries?.["skill-workshop"]?.config ?? config.skills?.workshop;
     assertStrict.deepEqual(
       { mode: workshop?.autonomous?.mode, maxSkillBytes: workshop?.maxSkillBytes },
@@ -757,14 +744,11 @@ function captureLegacyOperatorPendingDelivery([stateDir, artifactRoot]) {
   }
   let witness;
   try {
-    // Managed candidate workers strip NODE_OPTIONS. The external service shim
-    // observes after Doctor, before startup recovery and terminal cleanup.
     captureSessionArchives(stateDir, path.join(artifactRoot, "session-archives"));
     readDatabase(path.join(stateDir, "agents/ops/agent/openclaw-agent.sqlite"), (db) => {
       witness = { row: readLegacyOperatorPendingDelivery(db) };
     });
   } catch (error) {
-    // Observation must not alter service startup; the post-update oracle rejects this receipt.
     witness = { error: String(error) };
   }
   try {
@@ -822,9 +806,6 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRout
     context: { channel: "telegram", to: "synthetic-recipient" },
     intentId: "legacy-pending-intent",
   };
-  // Resident activation replaces the child behind the launcher, not the service
-  // behind the shim. If startup already consumed the pending delivery, the
-  // durable recovery input below is the witness instead of the shim's receipt.
   if (!resident || entry.pendingFinalDelivery !== undefined) {
     assertStrict.deepEqual(entry.pendingFinalDelivery, expectedDelivery);
     assertStrict.deepEqual(
@@ -977,8 +958,6 @@ function assertAuthProfileMigrationSurvived(stateDir, stage) {
     );
   }
   readDatabase(path.join(stateDir, "state", "openclaw.sqlite"), (stateDatabase) => {
-    // Main's legacy files feed the shared owner; current runtime reads these
-    // canonical state cells after Doctor retires the old agent-local rows.
     const read = stateDatabase.prepare(
       "SELECT value_json FROM config_machine_state WHERE state_key = ?",
     );
@@ -1208,7 +1187,6 @@ async function assertRestartServingTurn(file) {
       { timeout: remainingMs, maxBuffer: 2 * 1024 * 1024, encoding: "utf8" },
     );
     if (result.error || result.status !== 0) {
-      // Keep credential-bearing argv, stderr, and error objects out of failures.
       throw new Error(
         `${method} managed serving probe failed (status ${result.status ?? "unknown"})`,
       );
@@ -1327,8 +1305,6 @@ function assertSessionMetadataMigrated(stateDir, stage) {
       );
     }
   }
-  // Migration preserves the legacy prompt. A completed serving turn rebuilds
-  // that cache; durable session identity and history must survive both stages.
   if (stage === "post-inference") {
     const snapshot = main.skillsSnapshot;
     assert(
@@ -1342,7 +1318,11 @@ function assertSessionMetadataMigrated(stateDir, stage) {
   } else {
     assert(
       main.skillsSnapshot?.prompt === "legacy prompt survives as metadata",
-      "legacy session metadata prompt was not preserved",
+      `legacy session metadata prompt was not preserved (${getScenario()}, ${stage}, ${source}): ${
+        typeof main.skillsSnapshot?.prompt === "string"
+          ? "prompt replaced before inference; check for unexpected turns or scheduled jobs"
+          : "prompt missing from migrated skills snapshot"
+      }`,
     );
   }
   assert(
@@ -1362,12 +1342,8 @@ function readSavedAcpMetadata(stateDir, group) {
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'acp_sessions'")
         .get()
     ) {
-      // Frozen releases predating shared ACP storage still own inline metadata.
       return group.acp;
     }
-    // Read-only external-fixture contract: this is the exact v1 identity for
-    // ["main", "agent:main:slack:channel:cupgrade"], not a runtime key encoder.
-    // Keep the observer independent of candidate imports and database admission.
     const row = db
       .prepare("SELECT * FROM acp_sessions WHERE session_key = ?")
       .get("@acp:v1:WyJtYWluIiwiYWdlbnQ6bWFpbjpzbGFjazpjaGFubmVsOmN1cGdyYWRlIl0");
@@ -1407,8 +1383,6 @@ function readMigratedSessionStore(stateDir, targetStorePath) {
           .all()
           .map((row) => row.name),
       );
-      // SQLite is authoritative once it owns a supported session table. A stale
-      // sessions.json must not hide missing, malformed, or unreadable database state.
       const source = ["session_nodes", "session_entries", "cache_entries"].find((table) =>
         tables.has(table),
       );
@@ -1621,7 +1595,6 @@ function assertNpmPluginInstall([
       baselineVersion,
     ]).has(pluginId)
   ) {
-    // Only this plugin's recorded denial defers its artifact check until repair.
     process.stdout.write(`Plugin "${pluginId}" is awaiting fixture capability consent.\n`);
     return;
   }
@@ -1655,8 +1628,6 @@ function assertNpmPluginInstall([
   }
   const archive = fs.readFileSync(expectedTarball);
   const npmIntegrity = `sha512-${createHash("sha512").update(archive).digest("base64")}`;
-  // ClawHub records the archive's SHA-256 separately from npm's SHA-512.
-  // Check every recorded digest so a matching field cannot hide stale provenance.
   const expectedDigests =
     record.source === "clawhub"
       ? {
@@ -1744,9 +1715,6 @@ function assertPluginArtifactConsent(
       record,
       `${pluginId} inspected install record changed`,
     );
-    // Official provenance is not operator acceptance. Use the metadata owner's
-    // decision for this exact record, but validate any recorded acceptance so a
-    // partial or stale artifact claim cannot pass the upgrade proof.
     if (inspection.plugin.trustedOfficialInstall === true && !hasCompanionPluginConsent(record)) {
       process.stdout.write(
         `Plugin "${pluginId}" has verified official capability-consent exemption.\n`,
@@ -1815,7 +1783,72 @@ function assertOptionalConfiguredPluginIndex(
   }
 }
 
-function assertStatusJson([file, candidate, trialFile, updateFile]) {
+// The manual fixture installs this tarball before asking update to process it again.
+// Check that operation and the serving build; do not infer activation from terminal success.
+function assertManualTarballUpdate(receipt, build, tarball) {
+  const { run } = receipt;
+  assertSuccessfulUpdateResult(receipt, build.version);
+  assertTerminalUpdateReceipt(run, "succeeded");
+  assertStrict.equal(receipt.mode, "npm");
+  assertStrict.equal(receipt.runId, run.runId);
+  assertStrict.equal(run.trigger, "cli");
+  assertStrict.equal(run.target?.kind, "package");
+  assert(path.isAbsolute(tarball) && tarball.endsWith(".tgz"), "Expected installed tarball");
+  assertStrict.equal(run.target.tag, tarball);
+  assertStrict.equal(run.target.version, build.version);
+  for (const identity of [receipt.before, receipt.after, run.before, run.after]) {
+    assertStrict.equal(identity?.buildId, build.buildId);
+    assertStrict.equal(identity?.version, build.version);
+  }
+  assert(
+    receipt.steps.some(({ name }) => name === "package-install"),
+    "Missing package install",
+  );
+  assert(
+    run.steps.some(({ step, status }) => step === "restart" && status === "skipped"),
+    "Expected skipped restart",
+  );
+  assert(!run.origin?.packageRelease, "Unexpected package activation");
+  const mutation = /swap|activat|restart|rollback|rolled-back/u;
+  const advice = "advisory:node-restart";
+  const commands = receipt.steps.filter(({ name }) => name === advice);
+  assert(
+    !receipt.failedStep &&
+      commands.length <= 1 &&
+      receipt.steps.every(
+        ({ name, command: stepCommand }) =>
+          typeof name === "string" &&
+          (!mutation.test(name) ||
+            (name === advice && stepCommand === "describe node package activation")),
+      ),
+    "Unexpected package mutation or failure",
+  );
+  // updateRunStepsFromResultStep drops the command when projecting the advisory.
+  assertStrict.deepEqual(
+    run.steps.filter(({ step }) => step === advice),
+    commands.map(({ name, exitCode }) => ({ step: name, status: "completed", exitCode })),
+  );
+  for (const { step, status } of run.steps) {
+    assert(
+      typeof step === "string" &&
+        (status === "skipped" ||
+          (status === "completed" && (step === advice || !mutation.test(step)))),
+      "Unexpected activation or unfinished step",
+    );
+  }
+  for (const { restart, verification } of [receipt, run]) {
+    assert(
+      !restart &&
+        !verification?.booted &&
+        !verification?.serviceRunning &&
+        !verification?.runningBuildId &&
+        !verification?.runningVersion,
+      "Unexpected Gateway activation",
+    );
+  }
+}
+
+function assertStatusJson([file, candidate, trialFile, updateFile, manualTarball]) {
   const status = readJson(file);
   if (candidate) {
     assertStrict.equal(status.rpc?.ok, true, "Updated Gateway must answer RPC");
@@ -1836,12 +1869,17 @@ function assertStatusJson([file, candidate, trialFile, updateFile]) {
             assertTerminalUpdateReceipt(run, "succeeded");
           }
         }
-        // Published npm drivers can swap the package in place, without a release launcher.
         const inPlaceSwap =
           receipt.run &&
           receipt.mode === "npm" &&
-          receipt.steps?.some((step) => step.name === "global install swap" && step.exitCode === 0);
-        if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
+          receipt.steps?.some(
+            (step) =>
+              (step.name === "package-swap" || step.name === "global install swap") &&
+              step.exitCode === 0,
+          );
+        if (manualTarball && !hasTrial && !prepared && !inPlaceSwap) {
+          assertManualTarballUpdate(receipt, build, manualTarball);
+        } else if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
           assert(hasTrial, "Update reported activation without a launcher trial");
           trial = readJson(trialFile);
           assert(trial.runId && trial.runId === run.runId, "Launcher settled a different update");
@@ -1879,8 +1917,6 @@ function assertRecoverableUpdateJson([file, expectedVersion, , baselineVersion])
   const plugins = result.postUpdate?.plugins;
   assertStrict.equal(plugins?.status, result.status === "error" ? "error" : "warning");
   assertStrict.deepEqual(plugins.integrityDrifts, []);
-  // These are the reviewed packages in the base and scenario recipes.
-  // Any other plugin or failure needs investigation before accepting it.
   const reviewed = new Set(["acpx", "brave", "codex", "discord", "feishu", "matrix", "whatsapp"]);
   const denied = new Set();
   assertStrict.ok(Array.isArray(plugins.npm?.outcomes));
@@ -1894,8 +1930,6 @@ function assertRecoverableUpdateJson([file, expectedVersion, , baselineVersion])
       assertStrict.equal(outcome.nextVersion, expectedVersion);
     }
   }
-  // Typed consent errors survive post-plugin validation without a Doctor reason.
-  // Check before warnings contribute IDs; prose alone cannot admit this shape.
   const typedConsentOnly = plugins.reason === undefined && denied.size > 0;
   assertStrict.equal(
     plugins.reason,
@@ -1960,7 +1994,6 @@ function assertExpectedMissingCodexOutcomes(result, expectedVersion) {
     "missing Codex update retained an unexpected plugin failure",
   );
   if (failures.length === 2) {
-    // The updater retains the failed source transition before the final attempt.
     const transition = failures[0];
     assert(
       failure.message === missingClawHubPackage &&
@@ -1979,7 +2012,9 @@ function assertExpectedMissingCodexOutcomes(result, expectedVersion) {
           warning.pluginId === "codex" &&
           warning.reason === outcome.message &&
           warning.guidance?.includes(repairCommand) &&
-          warning.message?.includes(`Run \`${repairCommand}\``),
+          warning.message?.includes(
+            `Stop the Gateway, run \`${repairCommand}\` to retry, then start the Gateway again, even if the update fails.`,
+          ),
       ),
       "missing Codex update omitted matching actionable recovery guidance",
     );
@@ -2072,8 +2107,6 @@ function assertSuccessfulUpdateResult(result, expectedVersion) {
             (step?.name === "openclaw doctor" &&
               step.exitCode === 86 &&
               step.advisory?.kind === "package-post-install-doctor") ||
-            // The update owner intentionally skips this probe for remote/TLS profiles
-            // and when an existing Gateway owns the state; restart proof is separate.
             (step?.name === "activated-gateway-startup" &&
               step.exitCode === null &&
               step.advisory?.kind === "recoverable-maintenance" &&
@@ -2094,7 +2127,6 @@ function assertSuccessfulUpdateResult(result, expectedVersion) {
                 (primary) =>
                   primary?.name === "candidate-gateway-startup" && primary.exitCode === 0,
               )) ||
-            // Doctor lint exits 1 for selected INFO findings after verified activation.
             (step?.name === "post-activation doctor inspections" &&
               step.exitCode === 1 &&
               step.advisory?.kind === "recoverable-maintenance" &&

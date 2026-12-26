@@ -9,6 +9,7 @@ import * as modelRuntime from "../../auto-reply/reply/model-runtime-normalizatio
 import type { SessionEntry } from "../../config/sessions.js";
 import type { AgentEntryConfig } from "../../config/types.agents.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { expectRpcFailure } from "../rpc-frame.test-support.js";
 import { prepareSessionCreateRuntimeSelection } from "../session-create-model-selection.js";
 import { prepareSessionPatchRuntimeSelection as prepareRuntimeSelection } from "./sessions-patch-model-selection.js";
 
@@ -101,9 +102,8 @@ it.each([false, true])(
       operatorAuthority: operatorAuthority(accessOnly),
       patch: { key, model, agentRuntime: "native-fixture" },
     });
-    expect(result).toMatchObject({
-      ok: false,
-      error: { message: expect.stringContaining("cannot enforce your operator role") },
+    expectRpcFailure(result, {
+      message: expect.stringContaining("cannot enforce your operator role"),
     });
     expect(entry).toEqual(before);
   },
@@ -129,14 +129,12 @@ it("retains admitted native policy and checks runtime availability at commit", a
   expect(result.validate?.()).toBeUndefined();
   policy = { models: [], allows: () => true };
   expect(result.validate?.()).toBeUndefined();
-  expect(
+  expectRpcFailure(
     await prepare(unrestricted(), true, cfg, {
       operatorAuthority: createTestOperatorAuthority({ ...authority, modelPolicy: policy }),
     }),
-  ).toMatchObject({
-    ok: false,
-    error: { message: expect.stringContaining("cannot enforce your operator role") },
-  });
+    { message: expect.stringContaining("cannot enforce your operator role") },
+  );
   validate.mockReturnValue("Selected runtime retired");
   expect(result.validate?.()).toMatchObject({
     message: "Selected runtime retired",
@@ -154,9 +152,8 @@ it("checks role enforcement when preserving an unchanged explicit account and ru
     expectedEntry: entry,
     patch: { key, model: `${model}@fixture:selected` },
   });
-  expect(result).toMatchObject({
-    ok: false,
-    error: { message: expect.stringContaining("cannot enforce your operator role") },
+  expectRpcFailure(result, {
+    message: expect.stringContaining("cannot enforce your operator role"),
   });
   expect(prepareRuntime).not.toHaveBeenCalled();
 });
@@ -292,6 +289,39 @@ it("applies remembered native permissions on selection without creating per-chat
   config.agents.entries.main.nativeRuntimeConsent = [];
   expect((await prepare({ ...original }, true, config)).ok).toBe(false);
 });
+
+it.each([
+  { callerCanConsentToNativeRuntime: undefined, inherited: false },
+  { callerCanConsentToNativeRuntime: false, inherited: false },
+  { callerCanConsentToNativeRuntime: true, inherited: true },
+])(
+  "preserves restricted creation modes (consent=$callerCanConsentToNativeRuntime, inherited=$inherited)",
+  async ({ callerCanConsentToNativeRuntime, inherited }) => {
+    const entry: SessionEntry = { ...original, permissionMode: "read-only" };
+    const result = await prepareSessionCreateRuntimeSelection({
+      request: {
+        cfg: agentConfig({ nativeRuntimeConsent: ["native-fixture"] }),
+        model,
+        requestingOperatorScopes: ["operator.admin"],
+        callerCanConsentToNativeRuntime,
+        ...(inherited ? { preparedPermissionSelection: { mode: "read-only" as const } } : {}),
+      },
+      agentId: "main",
+      sessionKey: key,
+      storePath: "unused-fixture-store",
+      entry,
+      existingEntry: { ...entry },
+      catalog: undefined,
+      validateModelSelection: undefined,
+    });
+    if (result.ok && result.release) {
+      releaseSelections.push(result.release);
+    }
+    expect(result.ok).toBe(true);
+    expect(entry.permissionMode).toBe("read-only");
+    expect(entry).not.toHaveProperty("sandboxMode");
+  },
+);
 
 it.each([
   ["non-admin", {}, false, cfg, "sandbox"],

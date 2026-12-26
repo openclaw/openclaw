@@ -106,9 +106,10 @@ afterEach(() => {
   getUserProfileDisplay.mockClear();
 });
 
-it.each([true, false])(
-  "filters subagent sessions before pagination and people facets when excludeSubagents is %s",
-  async (excludeSubagents) => {
+it.each([false, true, "keys"] as const)(
+  "filters subagent sessions before pagination and people facets with filter %s",
+  async (filter) => {
+    const excludeSubagents = filter === true;
     const store: Record<string, SessionEntry> = {
       "agent:main:dashboard:grouped": session("grouped-conversation", 7, {
         spawnedBy: "agent:main:discussion",
@@ -140,9 +141,27 @@ it.each([true, false])(
       cfg: { agents: { entries: { main: {} } } },
       storePath: "/tmp/openclaw-session-activity-subagents",
       store,
-      opts: { excludeSubagents, includePeople: true, limit: 2 },
+      opts: {
+        ...(filter === "keys" ? { excludeSubagentKeys: true } : { excludeSubagents }),
+        includePeople: true,
+        limit: 2,
+      },
     });
 
+    if (filter === "keys") {
+      expect(keys(result)).toEqual(["agent:main:dashboard:grouped", "agent:main:legacy-child"]);
+      expect(result).toMatchObject({
+        totalCount: 5,
+        peopleSessionCount: 5,
+        nextOffset: 2,
+        hasMore: true,
+      });
+      expect(result.people?.map((person) => [person.identity.id, person.sessionCount])).toEqual([
+        ["profile-ada", 4],
+        ["profile-bob", 1],
+      ]);
+      return;
+    }
     expect(keys(result)).toEqual(
       excludeSubagents
         ? ["agent:main:dashboard:grouped", "agent:main:discussion"]
@@ -446,7 +465,6 @@ it("associates a required spawn creator without inventing profile contributions 
     }),
     [childKey]: child,
   };
-  // Spawn and sandbox metadata cannot qualify an unverified creator as a profile.
   store["agent:main:unqualified"] = session("unqualified", 2, {
     createdVia: "spawn",
     sandbox: "required",
@@ -496,7 +514,6 @@ it("associates a required spawn creator without inventing profile contributions 
   });
   expect(ownerFirst.sessions[0]?.key).toBe(childKey);
 
-  // Reassignment must not erase the creator's Activity association or fabricate their input.
   child.owner = { actor: { type: "agent", id: "main" } };
   const associated = await listSessionFixture({
     ...query,

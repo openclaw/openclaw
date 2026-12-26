@@ -19,7 +19,6 @@ import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js"
 import { invokePluginArtifactInstallMock } from "./test-helpers/install-fixtures.js";
 
 const mocks = vi.hoisted(() => {
-  // Earlier shared-worker files can cache the real config-wide metadata reader.
   vi.resetModules();
   return {
     clawhubInstall: vi.fn(),
@@ -35,8 +34,6 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-// A beta package version forces the beta update channel, so pin a stable host to keep
-// the default stable-channel expectations independent of the checkout's release train.
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../version.js")>()),
   VERSION: "2026.9.7",
@@ -173,7 +170,6 @@ function mockInstalledPlugin(id: string, packageName: string, clawhubUrl = publi
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 beforeEach(() => {
-  // Explicit empty env fixtures must never acquire a lease in the operator's home.
   vi.spyOn(os, "homedir").mockReturnValue(tempDirs.make("openclaw-managed-install-home-"));
   clearManagedPluginCatalogCache();
   for (const mock of Object.values(mocks)) {
@@ -431,6 +427,7 @@ it.each([
     } else {
       const result = await install;
       expect(result.plugin.id).toBe("diffs");
+      expect(result.warnings).not.toContainEqual(expect.stringContaining("release is published"));
       expect(result.warnings).toContainEqual(
         expect.stringContaining("set agents.defaults.systemAgent.agentId"),
       );
@@ -456,9 +453,7 @@ it.each([
       ]),
     );
     if (versions.length === 2) {
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining("release is published; installing"),
-      );
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("release is published"));
     }
   },
 );
@@ -469,6 +464,27 @@ it("preserves an explicit digest instead of selecting the host cohort", async ()
   mockInstalledPlugin("perplexity", name);
   await installPlugin({ ...reviewedClawHub(name), version: "latest", expectedIntegrity });
   expectCall(mocks.clawhubInstall, { spec: `clawhub:${name}@latest`, expectedIntegrity });
+});
+
+it.each([
+  ["a ClawHub package", "install", "openclaw-welcome"],
+  ["an official plugin", "install", "openclaw-welcome"],
+  ["an update", "update", undefined],
+] as const)("labels the ClawHub download for %s", async (kind, mode, expected) => {
+  if (kind === "an official plugin") {
+    mockHostedOfficialCatalog(mocks.officialCatalog, [hostedFeedDiffsEntry]);
+    mockInstalledPlugin("diffs", diffsPackage);
+  } else {
+    mockInstalledPlugin("sonos", "sonos-kit");
+  }
+  await installPlugin(
+    {
+      ...(kind === "an official plugin" ? reviewedOfficial("diffs") : reviewedClawHub("sonos-kit")),
+      mode,
+    },
+    { clawhubInstallSource: "openclaw-welcome" },
+  );
+  expect(mocks.clawhubInstall.mock.calls[0]?.[0].clawhubInstallSource).toBe(expected);
 });
 
 it("approves every install-policy warning in an acknowledged Gateway install", async () => {

@@ -209,7 +209,6 @@ it("keeps bounded hydration identical with complete, partial and absent active f
     type: "leaf",
     id: "switch",
     parentId: "newest",
-    // Leaf selection cannot cross the latest reset boundary.
     targetId: "fresh",
   });
   await compare(["reset", "fresh"]);
@@ -370,7 +369,6 @@ it.for([false, true])(
       (database) => {
         clearHistoryNavigation(database, scope.sessionId);
         if (unindexedHeader) {
-          // Imported headers can lack identity ownership while later messages are indexed.
           database.db
             .prepare(
               "DELETE FROM transcript_event_identities WHERE session_id = ? AND event_id = ?",
@@ -399,12 +397,57 @@ it.for([false, true])(
       );
       expect(eventIds(context.events)).toEqual([scope.sessionId, "tail"]);
       expect(context).toMatchObject({ totalEvents: 17, truncated: true });
-      // The imported-prefix path needs the immediate predecessor's logical parent ID.
       expect(unrelatedParses).toBeLessThanOrEqual(unindexedHeader ? 1 : 0);
     } finally {
       database.database.close();
       nativeJson.close();
     }
+  },
+);
+
+it.for([1, 40])(
+  "retains settings outside the payload window with %s events",
+  async (maxEvents, { scope }) => {
+    const timestamp = "2026-12-17T00:00:00.000Z";
+    await persist(scope, [user("start", null)]);
+    const oldModel = {
+      type: "model_change",
+      id: "old-model",
+      parentId: "start",
+      timestamp,
+      provider: "test",
+      modelId: "old",
+    };
+    const oldThinking = {
+      type: "thinking_level_change",
+      id: "old-thinking",
+      parentId: "old-model",
+      timestamp,
+      thinkingLevel: "off",
+    };
+    const model = { ...oldModel, id: "model", parentId: "old-thinking", modelId: "selected" };
+    const thinking = { ...oldThinking, id: "thinking", parentId: "model", thinkingLevel: "high" };
+    const artifact = { ...model, id: "artifact", parentId: "thinking", provider: "openclaw" };
+    for (const event of [oldModel, oldThinking, model, thinking, artifact]) {
+      await appendTranscriptEvent(scope, event);
+    }
+    await persist(scope, [user("oversized", "artifact", "large".repeat(1000))]);
+    await appendTranscriptEvent(
+      scope,
+      compaction("boundary", "oversized", "thinking", "Earlier work."),
+    );
+    await waitProjection(scope);
+    const context = readContext(scope, 2048, maxEvents);
+    expect(eventIds(context.events)).toEqual([scope.sessionId, "model", "thinking", "boundary"]);
+    expect(context.serializedBytes).toBe(serializedBytes(context.events));
+    expect(context.serializedBytes).toBeLessThanOrEqual(2048);
+    expect(context.firstKeptRanges.get("boundary")).toEqual({ startIndex: 3, endIndex: 3 });
+    expect(context.truncated).toBe(true);
+    const restored = (
+      await SessionManager.openBoundedAsync(scope, { maxBytes: 2048, maxEvents })
+    ).buildSessionContext();
+    expect(restored.thinkingLevel).toBe("high");
+    expect(restored.model).toEqual({ provider: "test", modelId: "selected" });
   },
 );
 
@@ -638,7 +681,6 @@ it("keeps the latest compaction ahead of superseded checkpoints and newer rows",
     eventIds(stored).map((id, index) => [id, serializedBytes([stored[index]])]),
   );
   const budget = (ids: string[]) => ids.reduce((total, id) => total + bytes.get(id)!, 16);
-  // Charging every checkpoint fills this budget before the summary or the restart marker.
   const context = readContext(
     scope,
     budget([scope.sessionId, "answer", "checkpoint-2", "follow-up", "checkpoint-3"]),
@@ -658,7 +700,6 @@ it("keeps the latest compaction ahead of superseded checkpoints and newer rows",
   expect(context.serializedBytes).toBe(serializedBytes(context.events));
   expect(context.truncated).toBe(false);
 
-  // Rows after the summary alone exceed this budget; the summary still outranks them.
   const tight = readContext(
     scope,
     budget([scope.sessionId, "summary", "follow-up", "checkpoint-3"]),
@@ -862,7 +903,6 @@ it.for(["json", "sql", "compressed", "consumer"] as const)(
       parseFailure = error;
     }
     if (failureKind !== "consumer") {
-      // The connection-local view corrupts reads without changing canonical rows or projections.
       database.db.exec(`CREATE TEMP VIEW transcript_events AS
         SELECT event.session_id, event.seq, event.created_at,
           CASE WHEN identity.event_id = 'middle' AND ${failureKind === "compressed" ? 1 : 0}

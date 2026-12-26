@@ -1,4 +1,3 @@
-// Covers bundling rules encoded in the root tsdown config.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -12,7 +11,6 @@ import tsdownConfig, {
   STATE_SCHEMA_INLINE_PLUGIN_NAME,
 } from "../../tsdown.config.ts";
 
-// Keep config assertions aligned with tsdown's nested, async plugin slots.
 async function resolvePluginNames(plugins: TsdownPluginOption): Promise<string[]> {
   const resolved = await plugins;
   if (!resolved) {
@@ -150,7 +148,6 @@ describe("tsdown config", () => {
       "package-update-activation-recovery",
       "native-hook-relay/entry",
       "infra/sqlite-readonly-location.worker",
-      // Regression: the transcript reader moved out of the shared graph.
       "config/sessions/session-transcript.worker",
     ]) {
       const inlinePlugins = (await resolvePluginNames(runtimeGraph(entry).plugins)).filter(
@@ -179,9 +176,14 @@ describe("tsdown config", () => {
       "chunkFileNames",
       "native-hook-relay/[name]-[hash].mjs",
     );
-    // Only the shared graph may publish the global plugin ownership manifest.
     expect(await resolvePluginNames(relay.plugins)).not.toContain(
       "openclaw:runtime-dependency-ownership",
+    );
+    expect(await resolvePluginNames(relay.plugins)).toContain("openclaw:relay-shared-gateway-call");
+    // The relay imports this path at runtime, so the shared graph must keep emitting it.
+    expect(entrySources(runtimeGraph("plugins/runtime/index"))).toHaveProperty(
+      ["gateway/call"],
+      "src/gateway/call.ts",
     );
   });
 
@@ -204,30 +206,57 @@ describe("tsdown config", () => {
     expect(plugins).not.toContain("openclaw:runtime-dependency-ownership");
   });
 
-  it.each([
-    "plugins/plugin-generation-preparation.worker",
-    "infra/sqlite-readonly-location.worker",
-    "infra/sqlite-source-revision.worker",
-  ])("emits %s once without sealing its package loaders", (entry) => {
-    const child = runtimeGraph(entry);
-    expect(entrySources(child)).toEqual({ [entry]: path.resolve(`src/${entry}.ts`) });
-    expect(child.outputOptions).toMatchObject({
-      codeSplitting:
-        entry === "infra/sqlite-readonly-location.worker" ||
-        entry === "plugins/plugin-generation-preparation.worker",
-    });
-    if (entry === "plugins/plugin-generation-preparation.worker") {
-      expect(child.outputOptions).toHaveProperty(
-        "chunkFileNames",
-        "plugins/plugin-preparation-[name]-[hash].mjs",
-      );
+  it("shares worker chunks only between workers that stay cheap to start", () => {
+    for (const [chunkFileNames, entries] of [
+      [
+        "infra/shared-worker-host-[name]-[hash].mjs",
+        [
+          "config/sessions/session-transcript.worker",
+          "infra/shared-worker-host.worker",
+          "infra/sqlite-readonly-location.worker",
+          "state/openclaw-state-read.worker",
+        ],
+      ],
+      [
+        "standalone-files/[name]-[hash].mjs",
+        [
+          "config/sessions/disk-budget.worker",
+          "infra/fs-safe-copy.worker",
+          "process/supervisor/service-child-group-anchor",
+        ],
+      ],
+    ] as const) {
+      const graph = runtimeGraph(entries[0]);
+      expect(Object.keys(entrySources(graph)).toSorted()).toEqual(entries);
+      expect(graph.outputOptions).toMatchObject({ codeSplitting: true, chunkFileNames });
     }
-    expect(child.outExtensions?.({ options: {}, format: "es" })?.js).toBe(".js");
-    expect(child.define?.SEALED_RUNTIME_BUILD).toBeUndefined();
   });
+
+  it.each(["plugins/plugin-generation-preparation.worker", "infra/sqlite-source-revision.worker"])(
+    "emits %s once without sealing its package loaders",
+    (entry) => {
+      const child = runtimeGraph(entry);
+      expect(entrySources(child)).toEqual({ [entry]: path.resolve(`src/${entry}.ts`) });
+      expect(child.outputOptions).toMatchObject({
+        codeSplitting: entry === "plugins/plugin-generation-preparation.worker",
+      });
+      if (entry === "plugins/plugin-generation-preparation.worker") {
+        expect(child.outputOptions).toHaveProperty(
+          "chunkFileNames",
+          "plugins/plugin-preparation-[name]-[hash].mjs",
+        );
+      }
+      expect(child.outExtensions?.({ options: {}, format: "es" })?.js).toBe(".js");
+      expect(child.define?.SEALED_RUNTIME_BUILD).toBeUndefined();
+    },
+  );
 
   it.each([
     ["infra/device-identity", "src/infra/device-identity.ts"],
+    [
+      "process/supervisor/service-child-windows-task-launcher",
+      "src/process/supervisor/service-child-windows-task-launcher.ts",
+    ],
     [
       "config/sessions/session-transcript-reconcile",
       "src/config/sessions/session-transcript-reconcile.ts",
@@ -242,6 +271,21 @@ describe("tsdown config", () => {
       throw new Error(`expected one source for ${entry}`);
     }
     expect(path.resolve(actual)).toBe(path.resolve(source));
+  });
+
+  it("builds the storage, model catalog and Git workers together", () => {
+    const entries = [
+      "agents/plugin-model-catalog-read.worker",
+      "config/sessions/session-transcript-reconcile.worker",
+      "cron/store/read-only.worker",
+      "infra/git-operation.worker",
+    ];
+    const graph = runtimeGraph(entries[0]!);
+    expect(Object.keys(entrySources(graph)).toSorted()).toEqual(entries);
+    expect(graph.outputOptions).toMatchObject({
+      codeSplitting: true,
+      chunkFileNames: "standalone-storage/[name]-[hash].mjs",
+    });
   });
 
   it("bundles SDK-owned helpers while retaining native package ownership", async () => {

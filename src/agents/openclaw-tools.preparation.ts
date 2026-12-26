@@ -54,11 +54,11 @@ export async function prepareOpenClawTools(
   );
   captured.fsPolicy = resolveCapturedOpenClawToolsFsPolicy(captured, sessionAgentId);
   const delegated = isEmbeddedMode()
-    ? []
+    ? { tools: [] }
     : await createOpenClawDelegateToolsForRunAsync({ ...captured, sessionAgentId }, shared);
   shared.assertCurrent();
   captured.assertInvocationCurrent?.();
-  const webSearchConfigured =
+  const managedSearchConfigured =
     !captured.webSearchEnabled || captured.config?.tools?.web?.search?.enabled === false
       ? undefined
       : await prepareWebSearchConfiguration({
@@ -67,6 +67,9 @@ export async function prepareOpenClawTools(
           authStore: captured.authProfileStore,
           runtimeWebSearch: getActiveRuntimeWebToolsMetadataFromState()?.search,
         });
+  if (managedSearchConfigured) {
+    captured.nativeWebSearch = undefined;
+  }
   shared.assertCurrent();
   captured.assertInvocationCurrent?.();
   const runtimeSnapshot = getActiveSecretsRuntimeConfigSnapshot();
@@ -82,6 +85,9 @@ export async function prepareOpenClawTools(
       : resolveAgentWorkspaceDir(captured.config, sessionAgentId);
   const workspaceDir = resolveWorkspaceRoot(captured.workspaceDir ?? inferredWorkspaceDir);
   const mediaPlan = resolveOptionalMediaToolFactoryPlan({
+    sandboxed: captured.sandboxed,
+    sandboxRoot: captured.sandboxRoot,
+    sandboxFsBridge: captured.sandboxFsBridge,
     config: availabilityConfig,
     workspaceDir,
     authStore: captured.authProfileStore,
@@ -128,7 +134,7 @@ export async function prepareOpenClawTools(
   return {
     captured,
     delegated,
-    webSearchConfigured,
+    webSearchConfigured: managedSearchConfigured || Boolean(captured.nativeWebSearch),
     personalInstructionsEnabled,
     mediaTools: { ...mediaPlan, imageGenerate, videoGenerate, musicGenerate },
     progressCardAvailable,

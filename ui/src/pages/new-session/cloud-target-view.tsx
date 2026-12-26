@@ -18,7 +18,7 @@ import {
   defaultCloudOs,
   type DraftCloudProfile,
 } from "./discovery.ts";
-import { pickerOptionRef } from "./picker-navigation.ts";
+import { createHostedReasonScroll, pickerOptionRef } from "./picker-navigation.ts";
 
 type NativeSessionMenuItem = {
   value: string;
@@ -106,8 +106,13 @@ function DetailRow(props: { icon: IconName; text: string | undefined; capacity?:
   );
 }
 
-export function SessionMenuItem(props: { item: NativeSessionMenuItem; submitting: boolean }) {
+export function SessionMenuItem(props: {
+  item: NativeSessionMenuItem;
+  submitting: boolean;
+  hosted?: boolean;
+}) {
   const optionRef = pickerOptionRef();
+  const guidance = createHostedReasonScroll();
   let rowElement: HTMLButtonElement | undefined;
   const unavailableReason = () =>
     props.item.disabled ? props.item.title || props.item.description : undefined;
@@ -183,6 +188,7 @@ export function SessionMenuItem(props: { item: NativeSessionMenuItem; submitting
       {props.item.compact && (!props.item.hideDetails || accessibleBlocker()) ? (
         <openclaw-tooltip
           class="new-session-page__environment-details"
+          ref={props.hosted ? guidance.keydown : undefined}
           placement="right-start"
           prop:openOnClick={Boolean(accessibleBlocker() || touchDetails())}
           prop:descriptionTarget={() => rowElement ?? null}
@@ -203,7 +209,10 @@ export function SessionMenuItem(props: { item: NativeSessionMenuItem; submitting
           <div slot="content" class="new-session-page__environment-card">
             {accessibilityHints() ? <span hidden>{accessibilityHints()}, </span> : undefined}
             {unavailableReason() ? (
-              <span>
+              <span
+                class={props.hosted ? "new-session-page__hosted-reason" : undefined}
+                ref={props.hosted ? guidance.content : undefined}
+              >
                 <UnavailableReason
                   reason={unavailableReason()!}
                   remediation={props.item.remediation}

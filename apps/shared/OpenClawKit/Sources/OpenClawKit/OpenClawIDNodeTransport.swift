@@ -1,7 +1,5 @@
 import Foundation
 
-/// Narrow boundary implemented by the native binding. Operations must honor cancellation;
-/// shutdown releases pending reads, writes, accepts and dials before returning.
 public protocol OpenClawIDNodeEndpoint: Sendable {
     func connect(serverKey: String, relayURL: URL, alpn: Data) async throws -> any OpenClawIDNodeConnection
     func relayStatus() async -> [OpenClawIDNodeRelayStatus]
@@ -21,7 +19,6 @@ public struct OpenClawIDNodeRelayStatus: Sendable, Equatable {
 }
 
 public struct OpenClawIDNodeClose: Sendable, Equatable {
-    /// QUIC application codes are 62-bit values. Never narrow unknown codes to UInt32.
     public let code: Int64?
     public let kind: Kind
 
@@ -44,10 +41,12 @@ public protocol OpenClawIDNodeConnection: Sendable {
     func close(code: Int64) async
 }
 
+protocol OpenClawIDNodeChannelConnection: OpenClawIDNodeConnection {
+    func channelBinding() throws -> (clientKey: String, serverKey: String, exporter: Data)
+}
+
 public protocol OpenClawIDNodeStream: Sendable {
-    /// At most maxBytes; nil means FIN. Empty chunks are not permitted.
     func read(maxBytes: Int) async throws -> Data?
-    /// Resolves only after all bytes are accepted with transport backpressure.
     func write(_ bytes: Data) async throws
     func finish() async throws
     func reset(code: Int64) async
@@ -88,9 +87,9 @@ public enum OpenClawIDNodeTransportError: LocalizedError, Sendable, Equatable {
     }
 }
 
-/// The platform adapter binds with Minimal, a single selected relay and this keep-alive.
 public enum OpenClawIDNodeTunnelProtocol {
     public static let alpn = Data("openclaw/tunnel/1".utf8)
+    static let channelALPN = "openclaw/tunnel/2"
     // periphery:ignore - Used only by the opt-in native iroh build (OPENCLAW_IROH_NATIVE), which the Periphery scans do not compile.
     public static let keepAliveMilliseconds: UInt32 = 1000
     public static let maximumFrameBytes = 32 * 1024 * 1024

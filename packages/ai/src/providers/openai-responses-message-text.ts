@@ -1,3 +1,4 @@
+import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-escape";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 export type ResponsesMessageText = {
@@ -6,7 +7,14 @@ export type ResponsesMessageText = {
   citations: ReadonlyMap<string, string>;
 };
 
-/** Keep provider prose separate from source formatting so terminal annotations can extend it. */
+export function isRefusalMessageItem(item: { type: string; content?: unknown }): boolean {
+  return item.type === "message" && Array.isArray(item.content) && item.content.some(isRefusalPart);
+}
+
+export function isRefusalPart(part: unknown): boolean {
+  return isRecord(part) && part.type === "refusal";
+}
+
 export function renderResponsesMessageText(content: readonly unknown[]): ResponsesMessageText {
   const citations = new Map<string, string>();
   const prose = content
@@ -34,18 +42,16 @@ export function renderResponsesMessageText(content: readonly unknown[]): Respons
         if ((url.protocol !== "https:" && url.protocol !== "http:") || citations.has(url.href)) {
           continue;
         }
-        const title = (
+        const title =
           typeof annotation.title === "string" && annotation.title.trim()
             ? annotation.title
-            : url.hostname
-        )
-          .replace(/\s+/gu, " ")
-          .replace(/[!-/:-@[-`{-~]/g, "\\$&");
+            : url.hostname;
+        const label = escapeChatMarkdownText(title.replace(/\s+/gu, " "));
         const href = url.href.replace(
           /[()<>\\\s]/gu,
           (character) => "%" + character.charCodeAt(0).toString(16).toUpperCase(),
         );
-        citations.set(url.href, "[" + title + "](" + href + ")");
+        citations.set(url.href, "[" + label + "](" + href + ")");
       }
       return typeof part.text === "string" ? part.text : "";
     })
@@ -53,15 +59,10 @@ export function renderResponsesMessageText(content: readonly unknown[]): Respons
   return extendResponsesMessageText({ prose, citations });
 }
 
-/** The visible source links after provider prose; replay must strip them. */
 function responsesMessageSources(text: ResponsesMessageText): string | undefined {
   return text.text.length > text.prose.length ? text.text.slice(text.prose.length) : undefined;
 }
 
-/**
- * V1 text signature for a rendered Responses message. `sources` names the rendered link suffix
- * so replay sends the provider's own text. It stays Responses-internal, not in the shared encoder.
- */
 export function responsesTextSignature(
   id: string,
   phase: "commentary" | "final_answer" | undefined,
@@ -71,7 +72,6 @@ export function responsesTextSignature(
   return JSON.stringify({ v: 1, id, ...(phase ? { phase } : {}), ...(sources ? { sources } : {}) });
 }
 
-/** Point a kept V1 signature at the current source suffix; other signatures carry none. */
 export function withResponsesTextSources(
   signature: string | undefined,
   text: ResponsesMessageText,
@@ -92,12 +92,10 @@ export function withResponsesTextSources(
   }
 }
 
-/** Merge source state only after matching cumulative provider prose, never formatted links. */
 export function extendResponsesMessageText(
   next: Pick<ResponsesMessageText, "prose" | "citations">,
   previous?: ResponsesMessageText,
 ): ResponsesMessageText {
-  // Terminal snapshots may add annotations, not replace already-delivered prose.
   if (previous && !next.prose.startsWith(previous.prose)) {
     return previous;
   }
@@ -114,7 +112,6 @@ export function extendResponsesMessageText(
   return {
     prose: next.prose,
     citations,
-    // A separate paragraph cannot invalidate a closing fence or join a list/table row.
     text: citations.size > 0 ? next.prose + "\n\n" + [...citations.values()].join(" ") : next.prose,
   };
 }

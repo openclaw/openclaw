@@ -16,10 +16,15 @@ import {
   MessageInjectionAuthorityError,
   MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
-import { hasPromptImageInput } from "../media/prompt-image-input.js";
+import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
+import {
+  noteReplyOperationSteeredUserInput,
+  recordAcceptedSteeredInput,
+} from "./reply-operation-steered-input.js";
+import type { ReplyToolAuthorityRoute } from "./session-controller.backend-contracts.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyBackendQueueMessageOptions,
@@ -34,6 +39,7 @@ import {
 } from "./session-controller.contracts.js";
 import { resolveReplyBackendMessageInjectionRejection } from "./session-controller.message-injection-backend.js";
 import { resolveReplyMessageInjectionFailure } from "./session-controller.message-injection-failure.js";
+import { noteSteerSource } from "./session-controller.original-reply.js";
 import {
   getSessionControllerOperation,
   getAttachedBackendAttachment,
@@ -46,13 +52,44 @@ import { messageAdmissionsByAttachment } from "./session-controller.storage.js";
 import { bindCapturedReplyToolAuthorityCallerRead } from "./session-controller.tool-authority.js";
 import type { NativeSteerInputIdentity } from "./user-turn-transcript.types.js";
 
+type ReplyOperationBackendAuthority = {
+  operation: ReplyOperation;
+  route: ReplyToolAuthorityRoute;
+  fingerprint: string;
+};
+const replyOperationBackendAuthority = new WeakMap<object, ReplyOperationBackendAuthority>();
+
+/** Steering authority source: CLI and route-bound native backends use the reply operation's own binding. */
+function usesReplyOperationToolAuthority(
+  operation: ReplyOperation,
+  attachment: ReturnType<typeof getSessionControllerEntryForOperation>["attachment"],
+  backend: { kind?: string } | undefined,
+): boolean {
+  if (attachment && "toolAuthority" in attachment && attachment.toolAuthority) {
+    return false;
+  }
+  if (backend?.kind === "cli") {
+    return true;
+  }
+  const bound =
+    attachment && "handle" in attachment
+      ? replyOperationBackendAuthority.get(attachment.handle)
+      : undefined;
+  return Boolean(
+    bound &&
+    bound.operation === operation &&
+    operation.toolAuthorityRoute === bound.route &&
+    operation.toolAuthorityFingerprint === bound.fingerprint,
+  );
+}
+
 export { canInjectReplyMessageTarget } from "./session-controller.message-injection-backend.js";
 
-/** Capture the exact physical owner; aliases and protocol IDs are not injection authority. */
 export function captureReplyMessageInjectionTarget(
   operation: ReplyOperation | undefined,
+  childReport?: true,
 ): ReplyMessageInjectionTarget | undefined {
-  const resolved = resolveReplyMessageInjectionRejection({ operation });
+  const resolved = resolveReplyMessageInjectionRejection({ operation, childReport });
   const backend = "injection" in resolved ? resolved.backend : undefined;
   if (!operation || !backend) {
     return undefined;
@@ -65,14 +102,12 @@ export function captureReplyMessageInjectionTarget(
   }
   const toolAuthority = "toolAuthority" in attachment ? attachment.toolAuthority : undefined;
   const attemptAuthority = toolAuthority?.source === "attempt" ? toolAuthority : undefined;
-  // CLI preparation binds requester authority to the operation, not the placeholder attempt.
-  const operationAuthority = !toolAuthority && backend.kind === "cli";
+  const operationAuthority = () => usesReplyOperationToolAuthority(operation, attachment, backend);
   const participants = attemptAuthority
     ? attemptAuthority.personalToolParticipants
     : operation.personalToolParticipants;
   const sourceTurnId = entry.sourceTurnId;
   const operationState = readSessionControllerOperationState(operation);
-  // Direct command delivery has no reply-dispatch trace output surface.
   const projectOverlay = (overlay: ReplyToolAuthorityOverlay) =>
     operationState?.turnKind === "direct" ? { ...overlay, traceAuthorized: false } : overlay;
   const projectAsync = async (overlay: ReplyToolAuthorityOverlay) => {
@@ -94,14 +129,15 @@ export function captureReplyMessageInjectionTarget(
   const target: ReplyMessageInjectionTarget = {
     [replyMessageInjectionTargetOwner]: {
       backendIdentity: backend,
+      ownerSettlement: operation.ownerSettlement,
       admissionIdentity: backendAttachment,
       get toolAuthorityFingerprint() {
-        return "handle" in attachment
+        return "handle" in attachment && !operationAuthority()
           ? backend.toolAuthorityFingerprint
           : (backend.toolAuthorityFingerprint ?? operation.toolAuthorityFingerprint);
       },
       get requesterPrincipalKey() {
-        return "handle" in attachment
+        return "handle" in attachment && !operationAuthority()
           ? toolAuthority?.requesterPrincipalKey
           : operation.requesterPrincipalKey;
       },
@@ -119,7 +155,7 @@ export function captureReplyMessageInjectionTarget(
       projectToolAuthorityFingerprintAsync: projectAsync,
       projectRequesterToolAuthorityFingerprint: (requester) => {
         try {
-          return operationAuthority
+          return operationAuthority()
             ? operation.projectRequesterToolAuthorityFingerprint?.(requester)
             : toolAuthority?.projectRequester?.(requester);
         } catch {
@@ -129,7 +165,7 @@ export function captureReplyMessageInjectionTarget(
       },
       projectRequesterToolAuthorityFingerprintAsync: async (requester) => {
         try {
-          return operationAuthority
+          return operationAuthority()
             ? await operation.projectRequesterToolAuthorityFingerprintAsync?.(requester)
             : await toolAuthority?.projectRequesterAsync?.(requester);
         } catch {
@@ -139,13 +175,18 @@ export function captureReplyMessageInjectionTarget(
       },
       resolve: (params) =>
         getAttachedBackendAttachment(operation) === backendAttachment
-          ? resolveReplyMessageInjectionRejection({ ...params, operation })
+          ? resolveReplyMessageInjectionRejection({ ...params, operation, childReport })
           : { reason: "no_active_run" },
+      recordSteerSource: (profileId) => noteSteerSource(operation, profileId),
       recordAccepted: (options) => {
         operation.watchdog.progress("source_arrival");
         operation.markSteeredInputAccepted({ inboundAudio: options?.inboundAudio === true });
       },
-      acceptUserReply: (expectation) => markReplyOperationUserReplyAccepted(operation, expectation),
+      recordUserInput: (recorder) => recordAcceptedSteeredInput(operation, recorder),
+      acceptUserReply: (expectation) => {
+        markReplyOperationUserReplyAccepted(operation, expectation);
+        noteReplyOperationSteeredUserInput(operation);
+      },
       abort: () => operation.abortByUser(),
     },
     ...(backend.runId ? { runId: backend.runId } : {}),
@@ -158,6 +199,15 @@ export function captureReplyMessageInjectionTarget(
   return target;
 }
 
+/** Sender ceiling of the agent run this operation serves, recorded on its source adapter. */
+export function readReplyOperationPermissionCeiling(operation: ReplyOperation) {
+  const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+  return claim?.operation === operation
+    ? claim.inputs.find((input) => input.sourceAdapter?.permissionCeiling)?.sourceAdapter
+        ?.permissionCeiling
+    : undefined;
+}
+
 function resolveReplyMessageInjectionRejection(params: {
   operation: ReplyOperation | undefined;
   options?: ReplyBackendQueueMessageOptions;
@@ -167,6 +217,7 @@ function resolveReplyMessageInjectionRejection(params: {
   allowPendingUserInputAnswer?: false;
   assertCurrent?: () => void;
   preparation?: ReplyToolAuthorityPreparation;
+  childReport?: true;
 }): ReplyMessageInjectionResolution {
   const { operation } = params;
   if (!operation || !isCurrentSessionControllerOperation(operation)) {
@@ -179,11 +230,15 @@ function resolveReplyMessageInjectionRejection(params: {
   if (isReplyRunEvidenceStale(operation)) {
     return { reason: "stale_run" };
   }
+  // A turn narrowed to a restricted sender's mode never takes broader input; it queues as its
+  // own next turn with its own grant. A child's report to its completion owner still joins.
+  if (!params.childReport && readReplyOperationPermissionCeiling(operation)) {
+    return { reason: "injection_unavailable", runtimeReason: "turn_not_steerable" };
+  }
   const attachment = getSessionControllerEntryForOperation(operation).attachment;
   const backendAttachment = getAttachedBackendAttachment(operation);
   const backend = backendAttachment?.handle;
   const native = attachment && "handle" in attachment ? attachment.handle : undefined;
-  // Released backends may delegate commit waiting without advertising a capability.
   const supportsTranscriptCommitWait = backend
     ? backend.supportsTranscriptCommitWait !== false
     : native?.supportsTranscriptCommitWait === true;
@@ -193,7 +248,7 @@ function resolveReplyMessageInjectionRejection(params: {
   const toolAuthority =
     attachment && "toolAuthority" in attachment ? attachment.toolAuthority : undefined;
   const acceptsRequesterOrigin = (origin: RequesterOrigin) =>
-    !toolAuthority && backend?.kind === "cli"
+    usesReplyOperationToolAuthority(operation, attachment, backend)
       ? operation.requesterPrincipalKey !== undefined &&
         operation.requesterPrincipalKey ===
           resolveRequesterPrincipalKey({ requesterOrigin: origin })
@@ -209,7 +264,6 @@ function resolveReplyMessageInjectionRejection(params: {
     } catch {
       return { reason: "requester_origin_mismatch" };
     }
-    // Fresh delegation cannot borrow a pending-answer shortcut from the incumbent.
     const projected = normalizeOptionalString(params.options?.toolAuthorityFingerprint);
     if (
       !projected ||
@@ -229,8 +283,6 @@ function resolveReplyMessageInjectionRejection(params: {
       operationState?.phase !== "running" ||
       getAttachedBackendAttachment(operation) !== backendAttachment
     ) {
-      // The receiver no longer owns this delivery. The independent sender's input
-      // may still run as a follow-up if the backend did not accept it.
       throw new MessageInjectionTargetUnavailableError(
         "Reply steering target is no longer running",
       );
@@ -244,16 +296,19 @@ function resolveReplyMessageInjectionRejection(params: {
     }
     return true;
   };
-  if (operationState?.turnKind === "direct") {
-    if (params.inboundAudio || hasInboundAudio({ media: params.options?.media })) {
-      // Direct tool contexts cannot adopt the reply operation's dynamic audio fact.
-      return { reason: "audio_input_unsupported" };
-    }
+  const directTurn = operationState.turnKind === "direct";
+  if (
+    directTurn &&
+    (params.inboundAudio || hasInboundAudio({ media: params.options?.media })) &&
+    !promptInputMedia(params.options).audio
+  ) {
+    return { reason: "audio_input_unsupported" };
   }
   return resolveReplyBackendMessageInjectionRejection({
     ...params,
+    directTurn,
     options:
-      operationState?.turnKind === "direct" &&
+      directTurn &&
       params.options?.isInboundUserMessage &&
       params.allowPendingUserInputAnswer !== false
         ? {
@@ -298,7 +353,6 @@ async function beginPreparedReplyMessageInjectionTarget(
           options?.assertCurrent?.();
         }
       : undefined;
-  // Losing the captured target cannot revoke a live source's separate-turn fallback.
   const assertFailureSourceCurrent = options?.assertCurrent ?? assertSourceCurrent;
   const resolvePreAcceptanceFailure = (error: unknown): ReplyMessageInjectionOutcome => {
     const failure = resolveReplyMessageInjectionFailure(error, {
@@ -316,7 +370,6 @@ async function beginPreparedReplyMessageInjectionTarget(
         current.reason === "not_running" ||
         current.reason === "stale_run")
     ) {
-      // Only a live source rejected before acceptance may fall back after target retirement.
       return { status: "rejected", reason: current.reason };
     }
     throw error;
@@ -336,9 +389,9 @@ async function beginPreparedReplyMessageInjectionTarget(
       outcome: Promise.resolve(failure),
     };
   }
-  // Deferred preparation may install both caller policy and a transcript recorder.
   const {
     canAdmit,
+    waitForAutomation,
     toolAuthorityOverlay: incomingOverlay,
     allowCollaborativeSteering,
     requesterToolAuthority,
@@ -348,6 +401,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     assertCurrent,
     allowPendingUserInputAnswer: requestedPendingUserInputAnswer,
     inboundAudio,
+    orchestratorProfileId,
     ...backendOptions
   } = options ?? {};
   const incomingRequester = incomingOverlay
@@ -367,8 +421,6 @@ async function beginPreparedReplyMessageInjectionTarget(
     incomingRequester !== owner.requesterPrincipalKey
   ) {
     assertSourceCurrent?.();
-    // Refusal belongs to this live target. A vanished or unavailable backend still
-    // returns its existing fallback decision, without lending another turn's identity.
     const availability =
       canAdmit?.() === false
         ? { reason: "injection_unavailable" as const }
@@ -414,8 +466,6 @@ async function beginPreparedReplyMessageInjectionTarget(
       if (incumbentFingerprint && incumbentFingerprint !== projectedToolAuthorityFingerprint) {
         selectedOverlay = collaborativeOverlay;
         projectedToolAuthorityFingerprint = incumbentFingerprint;
-        // Collaboration permits ordinary input, not answering or canceling another
-        // requester's pending question. Compatible input keeps its strict preparation.
         allowPendingUserInputAnswer = false;
       }
     }
@@ -452,8 +502,9 @@ async function beginPreparedReplyMessageInjectionTarget(
           : {}),
       }
     : undefined;
-  const resolved: ReplyMessageInjectionResolution =
-    canAdmit?.() === false
+  const resolved: ReplyMessageInjectionResolution = waitForAutomation
+    ? { reason: "input_visibility_mismatch" }
+    : canAdmit?.() === false
       ? { reason: "injection_unavailable" }
       : owner.resolve({
           options: queueOptions,
@@ -461,7 +512,6 @@ async function beginPreparedReplyMessageInjectionTarget(
           personalToolParticipant: toolAuthorityOverlay ?? personalToolParticipant,
           inboundAudio,
           allowPendingUserInputAnswer,
-          // An overlay alone does not add a caller lifetime binding to legacy input.
           assertCurrent: sourceBound ? assertSourceCurrent : undefined,
           preparation:
             requesterToolAuthority || toolAuthorityOverlay
@@ -503,19 +553,21 @@ async function beginPreparedReplyMessageInjectionTarget(
       ...(resolved.runtimeReason ? { runtimeReason: resolved.runtimeReason } : {}),
       ...(resolved.errorMessage ? { errorMessage: resolved.errorMessage } : {}),
     };
-    const cancelPendingImage =
+    const mediaKind = promptAnswerMediaKind(options);
+    const cancelPendingMedia =
       allowPendingUserInputAnswer !== false &&
       options?.isInboundUserMessage === true &&
-      hasPromptImageInput(options) &&
+      mediaKind &&
       (resolved.reason === "tool_authority_mismatch" ||
         resolved.reason === "input_visibility_mismatch" ||
+        resolved.reason === "audio_input_unsupported" ||
         resolved.reason === "image_input_unsupported")
         ? resolved.cancelPendingUserInput
         : undefined;
     let outcome: Promise<ReplyMessageInjectionOutcome> = Promise.resolve(immediateRejection);
-    if (cancelPendingImage) {
+    if (cancelPendingMedia) {
       try {
-        outcome = Promise.resolve(cancelPendingImage("image-reply")).then(
+        outcome = Promise.resolve(cancelPendingMedia(`${mediaKind}-reply`)).then(
           () => immediateRejection,
           resolvePreAcceptanceFailure,
         );
@@ -527,7 +579,6 @@ async function beginPreparedReplyMessageInjectionTarget(
       (result) => result.status === "indeterminate",
       () => false,
     );
-    // The caller's acceptance settles on a refusal exactly as on a runtime rejection.
     void acceptance.then((accepted) => queueOptions?.onQueueAccepted?.(accepted));
     return { targetRunId: target.runId, acceptance, outcome };
   }
@@ -543,7 +594,6 @@ async function beginPreparedReplyMessageInjectionTarget(
   }
   const existing = idempotencyKey && admissions?.get(idempotencyKey);
   if (existing) {
-    // Receipt sharing frees FIFO during settlement without sharing caller authority.
     const acceptance = existing.acceptance.then((accepted) => {
       assertSourceCurrent?.();
       queueOptions?.onQueueAccepted?.(accepted);
@@ -556,14 +606,10 @@ async function beginPreparedReplyMessageInjectionTarget(
       }
       return result;
     });
-    // Preserve both receipts' rejections without leaking an unobserved projection.
     void acceptance.catch(() => {});
     void outcome.catch(() => {});
     return { targetRunId: existing.targetRunId, acceptance, outcome };
   }
-  // This exact backend queue operation owns steering identity; acceptance is not transcript commitment.
-  // Input must not re-arm a wedged run's staleness window by stamping run activity.
-  // Legacy preflight holds FIFO until synchronous admission, matching Codex's active-turn lock.
   const acceptance = createDeferredCore<boolean>();
   let acceptanceSettled = false;
   let queueAccepted = false;
@@ -572,7 +618,6 @@ async function beginPreparedReplyMessageInjectionTarget(
     if (participantRecorded || !queueOptions?.isInboundUserMessage) {
       return;
     }
-    // Hooks keep reporting this run's device only while all human input came from it.
     recordRunInjectedInputDevice(targetRunId, inputRequesterDeviceId);
     const participant = incomingOverlay
       ? {
@@ -594,6 +639,12 @@ async function beginPreparedReplyMessageInjectionTarget(
       return;
     }
     acceptanceSettled = true;
+    if (accepted) {
+      owner.recordSteerSource?.(orchestratorProfileId);
+    }
+    if (accepted && queueOptions?.isInboundUserMessage && queueOptions.userTurnTranscriptRecorder) {
+      owner.recordUserInput(queueOptions.userTurnTranscriptRecorder);
+    }
     if (
       accepted &&
       resolved.backend.supportsUserReplyPromotion === true &&
@@ -612,10 +663,7 @@ async function beginPreparedReplyMessageInjectionTarget(
   let nativeInputIdentity: NativeSteerInputIdentity | undefined;
   const runtimeQueueOptions: ReplyBackendQueueMessageOptions = {
     ...queueOptions,
-    // Preserve the admitted human reply even when it cannot answer the incumbent's question.
     isInboundUserReply: queueOptions?.isInboundUserMessage === true,
-    // Current bundled sinks keep human custody separate from question permission.
-    // Released external sinks used the category itself to gate question answers.
     ...(allowPendingUserInputAnswer === false
       ? {
           allowPendingUserInputAnswer,
@@ -625,7 +673,6 @@ async function beginPreparedReplyMessageInjectionTarget(
         }
       : {}),
     onQueueAccepted: (accepted) => {
-      // Refuse only after ruling out uncertain question dispatch, which retains replay custody.
       if (accepted) {
         queueAccepted = true;
         recordParticipant();
@@ -638,10 +685,21 @@ async function beginPreparedReplyMessageInjectionTarget(
     },
   };
   const failed = (error: unknown): ReplyMessageInjectionOutcome => {
-    const outcome: ReplyMessageInjectionOutcome = resolveReplyMessageInjectionFailure(error, {
+    let outcome: ReplyMessageInjectionOutcome = resolveReplyMessageInjectionFailure(error, {
       assertCurrent: assertFailureSourceCurrent,
       accepted: queueAccepted,
     }) ?? { status: "rejected", reason: "runtime_rejected", errorMessage: String(error) };
+    if (
+      options?.steeringTiming === "after-tool" &&
+      !queueAccepted &&
+      outcome.status === "failed" &&
+      outcome.error instanceof MessageInjectionAuthorityError
+    ) {
+      const current = owner.resolve({});
+      if (!("injection" in current) && current.reason === "no_active_run") {
+        outcome = { status: "rejected", reason: current.reason };
+      }
+    }
     settleAcceptance(outcome.status === "indeterminate");
     return outcome;
   };
@@ -656,7 +714,6 @@ async function beginPreparedReplyMessageInjectionTarget(
         queueAccepted = true;
         recordParticipant();
         settleAcceptance(true);
-        // Receipt uncertainty retains input; it cannot authorize run cancellation or replay.
         if (result?.transcriptCommit === "unconfirmed") {
           return { status: "indeterminate", errorMessage: result.errorMessage };
         }
@@ -670,7 +727,6 @@ async function beginPreparedReplyMessageInjectionTarget(
       })
       .catch(failed);
   } catch (error) {
-    // Accepted synchronous failures retain the same receipt as asynchronous ones.
     outcome = Promise.resolve().then(() => failed(error));
   }
   const attempt = { targetRunId, acceptance: acceptance.promise, outcome };
@@ -689,7 +745,6 @@ async function beginPreparedReplyMessageInjectionTarget(
   return attempt;
 }
 
-/** Finalize adoption and cleanup on the captured owner without rediscovery. */
 export async function finalizeReplyMessageInjectionAttempt(params: {
   attempt: ReplyMessageInjectionAttempt;
   target: ReplyMessageInjectionTarget;
@@ -705,7 +760,6 @@ export async function finalizeReplyMessageInjectionAttempt(params: {
   if (outcome.status === "rejected") {
     return { status: "rejected" as const, outcome, targetRunId: params.attempt.targetRunId };
   }
-  // Retained input custody must be visible before fallible source adoption.
   params.onOutcome?.(outcome.status);
   const accepted = outcome.status === "accepted";
   const owner = accepted ? params.target[replyMessageInjectionTargetOwner] : undefined;
@@ -722,7 +776,6 @@ export async function finalizeReplyMessageInjectionAttempt(params: {
     }
   }
   if (!accepted) {
-    // Unknown input retains custody but cannot abort independent backing work.
     return {
       status: "indeterminate" as const,
       outcome,
@@ -739,7 +792,6 @@ export async function finalizeReplyMessageInjectionAttempt(params: {
   };
 }
 
-/** Captures injection authority from the current direct operation owner. */
 export function captureCurrentReplyMessageInjectionTarget(
   sessionKey: string,
 ): ReplyMessageInjectionTarget | undefined {

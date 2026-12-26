@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import util from "node:util";
+import { runInNewContext } from "node:vm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { setVerbose } from "../global-state.js";
 import {
@@ -66,7 +67,6 @@ function installConsoleMethodSpy(method: "log" | "warn" | "error") {
 beforeAll(() => logPathTracker.setup());
 
 afterEach(async () => {
-  // Settle owned file writes before resetting logging state or removing the suite directory.
   await flushLogger();
   setConsoleSubsystemFilter(null);
   setLoggerOverride(null);
@@ -462,6 +462,57 @@ describe("createSubsystemLogger().isEnabled", () => {
     expect(fs.readFileSync(file, "utf8")).not.toContain("synthetic private");
     expect(failure.stack).toContain("omitted");
   });
+  it("retains VM-created native error diagnostics in file and JSON console sinks", async () => {
+    const file = logPathTracker.nextPath();
+    setLoggerOverride({ level: "warn", consoleLevel: "warn", consoleStyle: "json", file });
+    const warn = installConsoleMethodSpy("warn");
+    const stack =
+      "Error: VM lifecycle failure\n    at vm1 (vm:1:1)\n    at vm2 (vm:2:1)\n    at vm3 (vm:3:1)\n    at vm4 (vm:4:1)\n    at vm5 (vm:5:1)\n    at omitted (vm:6:1)";
+    const vmCoded = runInNewContext(
+      `Object.assign(new Error("VM lifecycle failure"), { code: "EVM_FAIL", stack: ${JSON.stringify(stack)} })`,
+    ) as Error;
+    const vmPlain = runInNewContext(`new Error("VM plain failure")`) as Error;
+    const vmFrames: unknown = runInNewContext(`
+      Error.prepareStackTrace = (_, frames) => frames;
+      new Error("VM frame failure");
+    `);
+    const expectedFrames = { name: "Error", message: "VM frame failure" };
+    createSubsystemLogger("agents/subagent-registry").warn("vm failure", {
+      error: vmCoded,
+      plain: vmPlain,
+      frames: vmFrames,
+    });
+    await flushLogger();
+    const record = JSON.parse(fs.readFileSync(file, "utf8").trim());
+    expect(record["1"]).toEqual({
+      error: {
+        name: "Error",
+        message: "VM lifecycle failure",
+        errorCode: "EVM_FAIL",
+        stack,
+      },
+      plain: {
+        name: "Error",
+        message: "VM plain failure",
+        errorCode: undefined,
+        stack: vmPlain.stack,
+      },
+      frames: expectedFrames,
+    });
+    const consoleRecord = JSON.parse(consoleLine(warn));
+    expect(consoleRecord.error).toEqual({
+      name: "Error",
+      message: "VM lifecycle failure",
+      errorCode: "EVM_FAIL",
+      stack: stack.split("\n").slice(0, 6).join("\n"),
+    });
+    expect(consoleRecord.plain).toMatchObject({
+      name: "Error",
+      message: "VM plain failure",
+    });
+    expect(consoleRecord.frames).toEqual(expectedFrames);
+    expect(consoleRecord.error.stack).not.toContain("omitted");
+  });
   it("masks key-aware sensitive fields in the console tail", () => {
     const warn = consoleLogging();
     createSubsystemLogger("gateway").warn("provider retry", {
@@ -474,7 +525,6 @@ describe("createSubsystemLogger().isEnabled", () => {
   it("redacts structured fields before the console tail length cap clips them", () => {
     const warn = consoleLogging();
     createSubsystemLogger("gateway").warn("provider retry", {
-      // Sized so an unredacted tail would be cut in the middle of the value below.
       padding: "x".repeat(2040),
       apiToken: "opaque-value-no-pattern-match",
     });
@@ -502,7 +552,6 @@ describe("createSubsystemLogger().isEnabled", () => {
     createSubsystemLogger("session-catalog").warn("slow list", {
       circular,
       big: 10n,
-      // Dropped by the shared redactor, matching the file sink and the json style.
       handler: () => undefined,
     });
     expectText(

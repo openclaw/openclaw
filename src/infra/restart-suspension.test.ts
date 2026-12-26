@@ -1,6 +1,17 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+  type MockInstance,
+} from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import {
   getActiveGatewayRootWorkCount,
   isGatewayWorkAdmissionClosed,
@@ -92,7 +103,6 @@ beforeEach(() => {
   restartSignalHandler.mockClear();
   emitRestart.mockClear();
   resetGatewayLifecycleState();
-  // A listener makes restart emission use process.emit instead of process.kill.
   process.on("SIGUSR2", restartSignalHandler);
 });
 
@@ -108,7 +118,6 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
     "finishes delayed restart %s after the triggering work scope closes",
     async (phase) => {
       const caller = new AsyncWorkScope();
-      // Keep the caller context that a native restart timer would inherit.
       const inCaller = caller.run(() => AsyncLocalStorage.snapshot());
       const entered = createDeferred();
       const release = createDeferred();
@@ -342,7 +351,58 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
       }
     },
   );
+  function captureRestartLogs() {
+    const logs = createDiagnosticLogRecordCapture();
+    setLoggerOverride({ level: "info", consoleLevel: "silent" });
+    onTestFinished(() => {
+      logs.cleanup();
+      setLoggerOverride(null);
+      resetLogger();
+    });
+    return logs;
+  }
+
+  it.each(["update.auto", "gateway.restart.safe"])(
+    "logs active work deferral and outcome for %s",
+    async (reason) => {
+      const logs = captureRestartLogs();
+      let pending = 2;
+      setPreRestartDeferralCheck(() => pending);
+      scheduleGatewayRestart({ delayMs: 0, reason });
+      await advanceRestart(30_000, 0);
+      const force = reason !== "gateway.restart.safe";
+      if (!force) {
+        pending = 0;
+      }
+      await advanceRestart(30_000, 1);
+      expect(consumeGatewayRestartIntent()?.force === true).toBe(force);
+      await vi.runOnlyPendingTimersAsync();
+      const messages = logs.records
+        .filter((r) => r.message.includes(reason))
+        .map((r) => [r.level, r.message]);
+      expect(messages).toEqual([
+        ["INFO", expect.stringMatching(/deferring for active work pending=2/)],
+        ["WARN", expect.stringMatching(/still deferred after 30000ms pending=2/)],
+        force
+          ? ["WARN", expect.stringMatching(/timeout after 60000ms pending=2; forcing restart/)]
+          : ["INFO", expect.stringContaining("active work drained")],
+      ]);
+    },
+  );
+
+  it("stays quiet when a scheduled restart runs while already idle", async () => {
+    const logs = captureRestartLogs();
+    setPreRestartDeferralCheck(() => 0);
+    scheduleGatewayRestart({ delayMs: 0, reason: "update.auto" });
+    await advanceRestart(0, 1);
+    await vi.runOnlyPendingTimersAsync();
+    const messages = logs.records.map((r) => r.message);
+    expect(messages.some((m) => m.includes("deferring for active work"))).toBe(false);
+    expect(messages.some((m) => m.includes("active work drained"))).toBe(false);
+  });
+
   it("defers a scheduled restart after probe failure until its configured budget expires", async () => {
+    const logs = captureRestartLogs();
     setPreRestartDeferralCheck(() => {
       throw new Error("pending-work store unavailable");
     });
@@ -350,6 +410,10 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
     await advanceRestart(0, 0);
     await advanceRestart(300_000, 1);
     expect(consumeGatewayRestartIntent()).toEqual({ force: true, waitMs: 300_000 });
+    await vi.runOnlyPendingTimersAsync();
+    const warnings = logs.records.filter((r) => r.level === "WARN").map((r) => r.message);
+    expect(warnings[0]).toContain("deferral check failed (pending-work store unavailable)");
+    expect(warnings.at(-1)).toMatch(/timeout after 300000ms pending=unknown; forcing restart/);
   });
 });
 

@@ -53,7 +53,7 @@ function captureStream({
   options?: Parameters<StreamFn>[2];
   extraParams?: Record<string, unknown>;
   payload?: Record<string, unknown>;
-} = {}) {
+}) {
   const captured: Captured = {};
   const base: StreamFn = (target, _context, opts) => {
     Object.assign(captured, { headers: opts?.headers, model: target, payload });
@@ -72,15 +72,13 @@ function captureStream({
   return captured;
 }
 
-function runNativeFastModeWrapper(
-  params: {
-    apiKey?: string;
-    baseUrl?: string;
-    enabled?: boolean;
-    headers?: Record<string, string>;
-    cost?: Parameters<StreamFn>[0]["cost"];
-  } = {},
-) {
+function runNativeFastModeWrapper(params: {
+  apiKey?: string;
+  baseUrl?: string;
+  enabled?: boolean;
+  headers?: Record<string, string>;
+  cost?: Parameters<StreamFn>[0]["cost"];
+}) {
   return captureStream({
     wrap: (base) => createAnthropicFastModeWrapper(base, params.enabled ?? true),
     model: {

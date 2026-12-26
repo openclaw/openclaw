@@ -1,7 +1,3 @@
-// Sign in with OpenClaw ID over a personal sign-in (Tailscale, a trusted proxy), where the
-// issuer cannot redirect back to this origin: the Gateway starts a device sign-in, this
-// dialog shows its code and a link to the issuer, and the Gateway polls until the user
-// confirms. The account only proves which OpenClaw ID this browser holds.
 import "./owner-devices-dialog.css";
 import { createSignal, onSettled, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -25,18 +21,13 @@ import { OpenClawIdErrorMessage } from "./error-message.tsx";
 registerEnglishCatalog(registerOpenClawIdDialogsEnglish);
 registerEnglishCatalog(registerOpenClawIdEnglish);
 
-/**
- * Resolves with the account once confirmed, or null when closed first. Without `link` it
- * also says so; with `link` the Gateway links the account to this profile and the caller
- * reports the outcome.
- */
 export function showDeviceSignInDialog(params: {
   client: GatewayBrowserClient;
   basePath: string;
   link?: boolean;
+  signal?: AbortSignal;
 }): Promise<{ signedIn: OpenClawIdSignedIn; link?: OpenClawIdLinkOutcome } | null> {
-  // Closes when the feature turns off.
-  const lifetime = { signal: openClawIdFeatureSignal(), value: null };
+  const lifetime = { signal: params.signal ?? openClawIdFeatureSignal(), value: null };
   return withPromiseModalHost<{
     signedIn: OpenClawIdSignedIn;
     link?: OpenClawIdLinkOutcome;
@@ -45,7 +36,6 @@ export function showDeviceSignInDialog(params: {
       const [started, setStarted] = createSignal<OpenClawIdDeviceSignIn | null>(null);
       const [error, setError] = createSignal<OpenClawIdUiError | null>(null);
       onSettled(() => {
-        // Closing the dialog stops polling; the Gateway forgets the code when it expires.
         const stop = new AbortController();
         void (async () => {
           try {

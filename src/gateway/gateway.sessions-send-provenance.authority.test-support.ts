@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
@@ -14,7 +15,6 @@ import {
   isRpcSourceQueued,
   listRpcSourceEntries,
 } from "../sessions/session-controller.rpc-sources.js";
-import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import {
   createScenario,
   dispatchProofHuman,
@@ -25,14 +25,15 @@ import {
   patchProofConfig,
   proofDeliveries,
   providerErrors,
+  registerProofModelScript,
   requesterCase,
   waitForProofGate,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
 import { holdProofSend } from "./gateway.sessions-send-provenance.transport.test-support.js";
+import type { GatewaySessionRow } from "./session-utils.types.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 
-/** The channel authenticates the subject; canonical links supply its live human authority. */
 export async function verifyLinkedPrincipalDelivery(signal: AbortSignal) {
   const originalRoles = getRuntimeConfig().gateway?.roles;
   const scopes = ["operator.read", "operator.write"];
@@ -40,10 +41,12 @@ export async function verifyLinkedPrincipalDelivery(signal: AbortSignal) {
     admin: { scopes: ["operator.admin"], agents: "*", sessions: { others: "write" } },
     member: { scopes, agents: "*", sessions: { others: "view" } },
   };
-  const profile = await ensureCanonicalUserProfileForEmail("linked-bob@provenance.example.test");
+  const { profileId } = await gateway.client.request<{ profileId: string }>("users.create", {
+    displayName: "Alex",
+  });
+  expect(profileId).not.toBe(GATEWAY_OWNER_PROFILE_ID);
   const identity = { channelId: "telegram", accountId: "default", senderId: "linked-human" };
   const { channelId, accountId, senderId } = identity;
-  let linkedProfileId: string | undefined;
   let live = true;
   const owner = {
     channelId,
@@ -55,21 +58,58 @@ export async function verifyLinkedPrincipalDelivery(signal: AbortSignal) {
     buildChannelInboundEventContext,
     owner,
   );
-  const link = async (profileId: string) => {
-    await gateway.client.request("users.linkChannelIdentity", { profileId, identity });
-    linkedProfileId = profileId;
-  };
-  const unlink = async () => {
-    await gateway.client.request("users.unlinkChannelIdentity", {
-      profileId: linkedProfileId,
-      identity,
+  const inbound = async (sourceKey: string, sourceRecipient: string, rawBody: string) => {
+    const messageId = randomUUID();
+    const channelIngress = await ingress.resolveStable({
+      channelId,
+      accountId,
+      identity: { authentication: "verified" },
+      subject: { stableId: senderId },
+      conversation: { kind: "direct", id: sourceRecipient },
+      contextBinding: {
+        agentId: "main",
+        sessionKey: sourceKey,
+        messageId,
+        inboundEventKind: "user_request",
+      },
+      dmPolicy: "open",
+      groupPolicy: "disabled",
+      allowFrom: ["*"],
+      useDefaultPairingStore: false,
     });
-    linkedProfileId = undefined;
+    return buildContext({
+      channel: channelId,
+      accountId,
+      messageId,
+      from: `telegram:${senderId}`,
+      sender: { id: senderId },
+      conversation: { kind: "direct", id: sourceRecipient },
+      route: { agentId: "main", routeSessionKey: sourceKey },
+      reply: { to: sourceRecipient },
+      message: { rawBody },
+      channelIngress,
+    });
   };
   await runQaGatewayFixture(
     async () => {
+      await gateway.client.request("users.linkChannelIdentity", { profileId, identity });
+      const key = "agent:main:telegram:direct:person-onboarding";
+      const marker = "PROVENANCE_SOURCE_PERSON_ONBOARDING";
+      registerProofModelScript(marker, () => ({ text: "Welcome" }));
+      await dispatchProofHuman(await inbound(key, senderId, marker), senderId, "followup", signal);
+      expect(humanReplies).toContainEqual({ sender: senderId, text: "Welcome" });
+      const { session } = await gateway.client.request<{ session: GatewaySessionRow }>(
+        "sessions.describe",
+        { key },
+      );
+      expect(session.key).toBe(key);
+      expect(
+        session.participants?.filter((participant) => participant.identity.type === "profile"),
+      ).toMatchObject([{ identity: { type: "profile", id: profileId } }]);
+      expect(await gateway.client.request("users.self", {})).toMatchObject({
+        profile: { id: GATEWAY_OWNER_PROFILE_ID },
+      });
       await patchProofConfig({ gateway: { roles: { default: "member", definitions } } });
-      // Role publication invalidates the old connection after the config RPC responds.
       await disconnectGatewayClient(gateway.client);
       gateway.client = await connectGatewayClient({
         url: `ws://127.0.0.1:${gateway.port}`,
@@ -77,9 +117,7 @@ export async function verifyLinkedPrincipalDelivery(signal: AbortSignal) {
         scopes: ["operator.admin", ...scopes],
         signal,
       });
-      await gateway.client.request("users.setRole", { profileId: profile.id, role: "admin" });
-      await link(profile.id);
-      // Admission fixes the linked operator when the message starts; a later unlink applies to the next message.
+      await gateway.client.request("users.setRole", { profileId, role: "admin" });
       const id = "linked-current";
       const sourceKey = `agent:main:telegram:direct:provenance-source-${id}`;
       const scenario = createScenario(
@@ -92,39 +130,10 @@ export async function verifyLinkedPrincipalDelivery(signal: AbortSignal) {
       );
       const { recipient, sourceRecipient, targetKey } = scenario;
       using hold = holdProofSend(recipient);
-      const messageId = randomUUID();
-      const channelIngress = await ingress.resolveStable({
-        channelId,
-        accountId,
-        identity: { authentication: "verified" },
-        subject: { stableId: senderId },
-        conversation: { kind: "direct", id: sourceRecipient },
-        contextBinding: {
-          agentId: "main",
-          sessionKey: sourceKey,
-          messageId,
-          inboundEventKind: "user_request",
-        },
-        dmPolicy: "open",
-        groupPolicy: "disabled",
-        allowFrom: ["*"],
-        useDefaultPairingStore: false,
-      });
-      const ctx = await buildContext({
-        channel: channelId,
-        accountId,
-        messageId,
-        from: `telegram:${senderId}`,
-        sender: { id: senderId },
-        conversation: { kind: "direct", id: sourceRecipient },
-        route: { agentId: "main", routeSessionKey: sourceKey },
-        reply: { to: sourceRecipient },
-        message: { rawBody: scenario.sourcePrompt },
-        channelIngress,
-      });
-      expect(getRequesterProfile(ctx)?.id).toBe(profile.id);
+      const ctx = await inbound(sourceKey, sourceRecipient, scenario.sourcePrompt);
+      expect(getRequesterProfile(ctx)?.id).toBe(profileId);
       const authority = getCommandOwnerAuthority(ctx);
-      expect(authority?.operatorAuthority?.profileId).toBe(profile.id);
+      expect(authority?.operatorAuthority?.profileId).toBe(profileId);
       expect(authority?.isCurrent()).toBe(true);
       await gateway.client.request("sessions.create", { agentId: "deployment", key: targetKey });
       const firstReply = humanReplies.length;
@@ -178,9 +187,7 @@ export async function verifyLinkedPrincipalDelivery(signal: AbortSignal) {
     },
     async () => {
       live = false;
-      if (linkedProfileId) {
-        await unlink();
-      }
+      await gateway.client.request("users.unlinkChannelIdentity", { profileId, identity });
     },
     () =>
       patchProofConfig({ gateway: { roles: originalRoles ?? null } }, [

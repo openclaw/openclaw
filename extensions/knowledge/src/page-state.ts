@@ -8,7 +8,6 @@ import { locationKey, type KnowledgeLocation } from "./page-location.js";
 type StoresSnapshot = FeatureOutput<FullOutputContract, "stores_snapshot">;
 export type RecentCursor = { upperSequence: number; beforeSequence: number } | undefined;
 
-/** Mutable state of one mounted Knowledge page, shared by its view modules. */
 export type PageState = {
   context: ControlUiViewContext;
   viewing: string;
@@ -22,10 +21,11 @@ export type PageState = {
   storeState: FeatureOutput<FullOutputContract, "status">["store"];
   tab: KnowledgeLocation["tab"];
   selectedId: string;
-  /** Scribe detail on the Scribes tab; empty for the list. */
   scribe: string;
+  stoppingImports: Set<string>;
   query: string;
   kind: KnowledgeLocation["kind"];
+  kindExplicit: boolean;
   type: string;
   offset: number;
   browseBack: number[];
@@ -57,16 +57,14 @@ export type PageState = {
   timer: ReturnType<typeof setTimeout> | undefined;
   suggestGeneration: number;
   vocabulary: Awaited<ReturnType<typeof loadVocabulary>> | undefined;
-  /** Agent whose Scribes tab count is shown; another agent's count is read again. */
+  recordCount: number;
   scribesCountAgent: string;
-  /** Last committed content of recently left views, keyed by view key, shown again on return. */
   retainedViews: Map<string, Node[]>;
   refreshing: boolean;
   refreshAgain: boolean;
   pendingReplaceLocation: boolean;
 };
 
-/** Initial page state for a mount opened at `location`. */
 export function createPageState(
   context: ControlUiViewContext,
   location: KnowledgeLocation,
@@ -85,8 +83,10 @@ export function createPageState(
     tab: location.tab,
     selectedId: location.record,
     scribe: location.scribe,
+    stoppingImports: new Set(),
     query: location.query,
     kind: location.kind,
+    kindExplicit: location.kindExplicit,
     type: location.type,
     offset: location.offset,
     browseBack: location.back,
@@ -118,6 +118,7 @@ export function createPageState(
     timer: undefined,
     suggestGeneration: 0,
     vocabulary: undefined,
+    recordCount: 0,
     scribesCountAgent: "",
     retainedViews: new Map(),
     refreshing: false,
@@ -126,7 +127,17 @@ export function createPageState(
   };
 }
 
-// Loading belongs to the destination pane, not the whole application.
+export function usesDefaultBrowseKind(s: PageState) {
+  return !(
+    s.kindExplicit ||
+    s.type ||
+    s.browseQuery ||
+    s.originFilter ||
+    s.includeHistory ||
+    s.offset
+  );
+}
+
 export function loadingLabel(s: PageState) {
   return s.selectedId
     ? t("knowledge.loading.record")

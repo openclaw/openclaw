@@ -1,12 +1,11 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { PRESENTATION_CHANGED_EVENT } from "../lib/presentation.ts";
 import { createInitializationContext } from "../pages/chat/chat-application-context.test-support.ts";
 import { PluginNoticeDisclosure } from "../pages/chat/components/chat-plugin-notice-disclosure.tsx";
 import { threadFixture } from "../pages/chat/components/chat-transcript-fixture.test-support.tsx";
 import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   threadProps,
+  useTranscriptDom,
 } from "../pages/chat/components/chat-transcript.test-support.ts";
 import { render } from "../pages/chat/test-helpers/chat-transcript-native.tsx";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
@@ -15,8 +14,7 @@ import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { PluginInlineView } from "./control-ui-inline-view.tsx";
 import { createViewRuntime, recordReplacement } from "./control-ui-view.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it("opens a notice's scoped view only on expand and retires it on collapse or lost admission", async () => {
   const detail = recordReplacement("workspace", "Checkpoint detail");
@@ -222,8 +220,6 @@ it.each([true, false])("uses the latest queued visibility from presented=%s", as
     expect(placeholder?.getAttribute("aria-label")).toBe("Incident summary");
     const original = contexts[0]!;
 
-    // Keep row props and the last near-viewport receipt unchanged. The canonical
-    // transcript presentation owner must retire work before another IO receipt.
     visible = false;
     presentation.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
     flush();

@@ -40,7 +40,6 @@ describe("buildMacGatewayLaunchUrl", () => {
 
   it("rejects URL password credentials", () => {
     const address = new URL("https://gateway.example/");
-    address.username = "fixture-user";
     address.password = "fixture-password";
     expect(buildMacGatewayLaunchUrl(address.href)).toBeNull();
     expect(buildMacGatewayLaunchUrl("wss://gateway.example", address.href)).toBeNull();

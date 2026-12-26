@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatAudioTranscriptForDisplay,
   formatAudioTranscripts,
   formatDecisionSummary,
   formatMediaUnderstandingBody,
+  formatModelDecisionLabel,
 } from "./format.js";
 import type { MediaUnderstandingDecision, MediaUnderstandingOutput } from "./types.js";
 
@@ -128,4 +130,24 @@ describe("formatMediaUnderstandingBody", () => {
       ].join("\n\n"),
     );
   });
+});
+
+it.each([
+  [{ provider: "openai", model: "whisper-1" }, "openai/whisper-1"],
+  [{ provider: "whisper-cli", model: "whisper-cli" }, "whisper-cli"],
+  [
+    { provider: "whisper-cli", model: "/models/ggml-base.bin" },
+    "whisper-cli /models/ggml-base.bin",
+  ],
+  [{ provider: "/usr/bin/whisper", model: "/usr/bin/whisper" }, "/usr/bin/whisper"],
+  [{ provider: " ", model: "whisper-1" }, undefined],
+])("labels %j as %s", (decision, label) => {
+  expect(formatModelDecisionLabel(decision)).toBe(label);
+});
+
+it("preserves only the caption when the recording is silent", () => {
+  expect(formatAudioTranscriptForDisplay({ caption: "    Keep this\n", transcript: "  " })).toBe(
+    "    Keep this\n",
+  );
+  expect(formatAudioTranscriptForDisplay({ transcript: "" })).toBe("");
 });

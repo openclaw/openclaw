@@ -19,6 +19,7 @@ import type { SessionCreatedActor } from "../../config/sessions/session-entry-pr
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
+import type { CronServiceDeps } from "../../cron/service/state.js";
 import { loadCronStore } from "../../cron/store.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
@@ -50,10 +51,6 @@ export const cfg = { agents: { entries: { main: {} } } };
 export let stateDir: string;
 export let cron: CronService;
 
-/**
- * Seeds the requester session's creator. Pass an email when the test runs scheduled occurrences:
- * those check that the creator's recorded human owner exists as a real profile.
- */
 export function installRequesterCronAuthorityTestHooks(
   createdActor: SessionCreatedActor | (() => SessionCreatedActor) | string = CREATOR,
 ) {
@@ -98,7 +95,6 @@ export function admission(runId: string, client: GatewayClient, childSessionKey?
     resolvedSessionKey: SESSION,
     sessionId: SESSION_ID,
     client,
-    // The grant admission gives this client's connect scopes.
     grant: decideTurnGrant(client.connect.scopes ?? []),
     request: { message: "Update the maintenance automation", idempotencyKey: runId },
     inputProvenance: childSessionKey
@@ -182,6 +178,9 @@ export async function inRun<T>(
 export function createCronFixture(
   listConfiguredChannels: () => Promise<string[]> = async () => [],
   config: OpenClawConfig = cfg,
+  deps: Partial<
+    Pick<CronServiceDeps, "runIsolatedAgentJob" | "enqueueSessionEvent" | "sendCronFailureAlert">
+  > = {},
 ) {
   const storePath = path.join(stateDir, "cron", "jobs.json");
   cron = new CronService({
@@ -194,6 +193,7 @@ export function createCronFixture(
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     listConfiguredChannels,
+    ...deps,
   });
   const context = createDirectChatContext({
     cron,
@@ -244,6 +244,16 @@ export async function createCreatorTransportTools(params: {
     const context = cliGrants.buildCliMcpGrantContext({
       run: {
         ...toolContext,
+        ...(params.sessionPermissionPolicy
+          ? {
+              sessionEntry: {
+                ...session,
+                updatedAt: 1,
+                permissionMode: params.sessionPermissionPolicy.mode,
+                sessionRoot: params.sessionPermissionPolicy.root,
+              },
+            }
+          : {}),
         requesterOrigin: params.requesterOrigin,
         sessionFile: path.join(workspaceDir, "creator.jsonl"),
         provider: "claude-cli",

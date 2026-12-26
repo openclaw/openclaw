@@ -25,9 +25,11 @@ import {
 } from "../chat-spawned-subagent.ts";
 import { HighlightedCommand, shellCommandPreview } from "./chat-command-highlight.solid.tsx";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
+import { OmittedMedia } from "./chat-message-attachment-status-solid.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import type { GroupedMessagePresentation } from "./chat-message-bubble-presentation.ts";
 import { ExpandedToolCardContent } from "./chat-message-deferred.tsx";
+import { MessageImages } from "./chat-message-images-solid.tsx";
 import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon, ToolIcon, syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
@@ -114,6 +116,13 @@ function ToolRowContent(props: {
         </span>
       </Match>
       <Match when={props.view.kind === "command" && props.view.command}>
+        <Show when={props.view.target}>
+          {(machine) => (
+            <strong class="chat-tool-row__target" title={machine()}>
+              {machine()}
+            </strong>
+          )}
+        </Show>
         <span class="chat-tool-row__prompt">
           {t(
             props.outcome === "running"
@@ -250,7 +259,6 @@ export function ToolCardRow(props: ToolCardProps) {
             resolveToolDisplay({ name: card().name, args: card().args, detailMode: "raw" }).detail,
           ));
   };
-  // A blocked image inspection is not grouped, so its own row shows the block.
   const blockedImage = () =>
     outcome() === "blocked" && unwrapToolCallForDisplay(card()).name === "view_image";
   const statusKey = () => {
@@ -264,7 +272,6 @@ export function ToolCardRow(props: ToolCardProps) {
     if (blockedImage()) {
       return "blocked";
     }
-    // The open body reports the missing tool result, not the owning run's interruption.
     if (state === "unrecorded" && props.options.interrupted) {
       return "interrupted";
     }
@@ -395,7 +402,7 @@ export function ToolCardRow(props: ToolCardProps) {
   );
 }
 
-export function ToolMessageSummary(props: {
+function ToolMessageSummary(props: {
   state: GroupedMessagePresentation;
   options: GroupedMessageOptions;
 }) {
@@ -494,7 +501,59 @@ export function ToolMessageSummary(props: {
   );
 }
 
-/** The existing row import also supplies its ordinary card body. */
+export function StandaloneToolRow(props: {
+  state: GroupedMessagePresentation;
+  options: GroupedMessageOptions;
+}) {
+  return (
+    <>
+      <ToolMessageSummary state={props.state} options={props.options} />
+      <Show when={props.state.inspectedImage}>
+        {(card) => (
+          <>
+            <div class="row chat-inspection">
+              <MessageImages
+                images={props.state.images}
+                options={props.state.imageRenderOptions}
+                previewBounds={{ width: 200, height: 140 }}
+              />
+              <Show when={props.state.toolRenderOptions.onOpenSidebar}>
+                <span class="chat-tool-card__actions">
+                  <button
+                    class="chat-tool-card__action-btn"
+                    type="button"
+                    title={t("chat.toolCards.openDetailsTooltip")}
+                    aria-label={t("chat.toolCards.openDetails")}
+                    onClick={() =>
+                      props.state.toolRenderOptions.onOpenSidebar?.({
+                        kind: "tool-output",
+                        card: card(),
+                        sessionKey: props.options.sessionKey,
+                        agentId: props.options.agentId,
+                      })
+                    }
+                  >
+                    <span class="chat-tool-card__action-icon">
+                      <Icon name="panelRightOpen" />
+                    </span>
+                  </button>
+                </span>
+              </Show>
+            </div>
+            <Show when={!props.state.toolRenderOptions.onOpenSidebar}>
+              <details class="chat-tool-wrapper-details">
+                <summary>{t("chat.toolCards.openDetailsTooltip")}</summary>
+                <ExpandedToolCardContent card={card()} options={props.state.toolRenderOptions} />
+              </details>
+            </Show>
+            <OmittedMedia items={props.state.omittedMedia} />
+          </>
+        )}
+      </Show>
+    </>
+  );
+}
+
 export function ToolCardBody(
   props: ToolCardProps & { displayCard: ToolCard; output?: ToolCardOutput },
 ) {

@@ -5,12 +5,12 @@ import {
   type CapturedSessionActorStorageOwner,
 } from "../config/sessions/session-actor-storage-binding.js";
 import { getPostgresPhysicalFactsForPath } from "../infra/database-engine/physical-facts.js";
+import { readProcessClockNs } from "../infra/process-clock.js";
 import {
   createSqliteSourceFenceAdmission,
   type SqliteSourceFenceOwner,
 } from "../infra/sqlite-source-fence-admission.js";
 import type { SqliteSourceFenceIdentity } from "../infra/sqlite-source-fence-contract.js";
-import { readSqliteWorkerMonotonicNs } from "../infra/sqlite-worker-contract.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -54,13 +54,11 @@ const { bindings, destinationIncarnations } = resolveGlobalSingleton(
   }),
 );
 
-/** A host-minted capability; serialized predicates alone never authorize publication. */
 export type GitHubPublicationSourceCapability = Readonly<{
   version: 1;
   release(): Promise<void>;
 }>;
 
-/** Compose the publication runtime's lifetime before native admission captures its signals. */
 export function bindGitHubPublicationSourceLifetime(
   capability: GitHubPublicationSourceCapability,
   lifetime: AbortSignal,
@@ -118,7 +116,7 @@ export function bindGitHubPublicationSource(
         },
         sources: [binding.source],
         signal: binding.signal,
-        deadlineNs: readSqliteWorkerMonotonicNs() + 120_000_000_000n,
+        deadlineNs: readProcessClockNs() + 120_000_000_000n,
       })(operation);
     }) satisfies SqliteWorkerAdmissionFactory,
   };
@@ -185,7 +183,6 @@ async function prepareMemoryPublicationSource(
   return capability;
 }
 
-/** Host policy executes before reservation; the worker rechecks every durable source fact. */
 export async function prepareGitHubPublicationSource(params: {
   sourcePath: string;
   selector: GitHubPublicationSourceSelector;
@@ -254,7 +251,6 @@ export async function prepareGitHubPublicationSource(params: {
     }),
     githubPublicationReceipts.subscribeFacts((change, deletionPending) => {
       if (
-        // Once admitted, native source reservations protect the write through destination commit.
         (change.kind === "pending" &&
           deletionPending &&
           change.identity === context.admission.identity.key &&
@@ -268,7 +264,6 @@ export async function prepareGitHubPublicationSource(params: {
       }
     }),
     sessionChanges.subscribeFacts((change) => {
-      // Run-list refreshes and transcript-only commits do not change the publication source.
       if (
         !change.factsInvalidated &&
         ("all" in change
@@ -311,7 +306,6 @@ export async function prepareGitHubPublicationSource(params: {
         identity.postgres = { namespace: facts.namespace, storeId: facts.storeId };
       }
     }
-    // Policy callbacks may write SQLite. Such a write revokes this captured basis.
     params.assertCurrent();
     assertCurrent();
     const capability: GitHubPublicationSourceCapability = Object.freeze({ version: 1, release });
@@ -323,7 +317,6 @@ export async function prepareGitHubPublicationSource(params: {
         identity: sourceIdentity,
         signal,
         assertCurrent: () => {
-          // S8 invokes this only before reservations, including its final prepare grant.
           params.assertCurrent();
           assertCurrent();
         },

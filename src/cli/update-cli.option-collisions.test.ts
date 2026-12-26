@@ -38,6 +38,10 @@ vi.mock("./update-cli/status.js", () => ({ updateStatusCommand: mocks.status }))
 vi.mock("./update-cli/wizard.js", () => ({ updateWizardCommand: mocks.wizard }));
 // mock-isolation: control check completion without opening configured stores.
 vi.mock("../update/check-release.js", () => ({ checkRelease: mocks.checkRelease }));
+// mock-isolation: plugin maintenance and release checks must run without loading the legacy updater.
+vi.mock("./update-cli/shared.js", () => {
+  throw new Error("Unexpected legacy updater import");
+});
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: mocks.defaultRuntime,
@@ -69,6 +73,12 @@ const sha = "a".repeat(40);
 type Invocation = { args: string | string[]; expected: unknown };
 type ForwardedInvocation = Invocation & { target: typeof mocks.update };
 beforeEach(() => vi.clearAllMocks());
+
+it("validates the plugin maintenance timeout without loading the legacy updater", async () => {
+  await expect(run(["plugins", "--json", "--channel", "stable", "--timeout", "0"])).rejects.toThrow(
+    "--timeout must be a positive integer (seconds)",
+  );
+});
 
 it.each([
   { args: [], elapsedMs: 180_000, expires: true },
@@ -162,6 +172,8 @@ it.each`
   ${"--drain-timeout 30 recover --root /opt/example --timeout 900"}                               | ${mocks.recover}  | ${expect.objectContaining({ drainTimeout: "30", timeout: "900" })}
   ${"--dry-run --json --yes cleanup"}                                                             | ${mocks.cleanup}  | ${{ dryRun: true, json: true, yes: true }}
   ${"--json --timeout 31 --channel beta --yes finalize"}                                          | ${mocks.finalize} | ${expect.objectContaining({ channel: "beta", json: true, timeout: "31", yes: true })}
+  ${"--json --timeout 5 status"}                                                                  | ${mocks.status}   | ${{ json: true, timeout: "5" }}
+  ${"status --json --timeout 5"}                                                                  | ${mocks.status}   | ${{ json: true, timeout: "5" }}
   ${["--timeout", "9", "status", "--json", "--timeout", ""]}                                      | ${mocks.status}   | ${expect.objectContaining({ json: true, timeout: "" })}
 `("forwards update options for $args", async ({ args, target, expected }: ForwardedInvocation) => {
   await run(args);
@@ -178,6 +190,14 @@ it.each`
   ${"--no-restart cleanup"}             | ${expect.stringContaining("is not supported")}
   ${"--accept-capabilities cleanup"}    | ${expect.stringContaining("is not supported")}
   ${"--reapply-local-overrides status"} | ${expect.stringContaining("--reapply-local-overrides is not supported")}
+  ${"--channel beta status"}            | ${expect.stringContaining("--channel is not supported")}
+  ${"--tag beta status"}                | ${expect.stringContaining("--tag is not supported")}
+  ${"--no-restart status"}              | ${expect.stringContaining("--no-restart is not supported")}
+  ${"--yes status"}                     | ${expect.stringContaining("--yes is not supported")}
+  ${"--accept-capabilities status"}     | ${expect.stringContaining("--accept-capabilities is not supported")}
+  ${"--full-integrity-check status"}    | ${expect.stringContaining("--full-integrity-check is not supported")}
+  ${"--admission installed status"}     | ${expect.stringContaining("--admission is not supported")}
+  ${"--dry-run status"}                 | ${expect.stringContaining("--dry-run is not supported")}
   ${"--dry-run repair"}                 | ${"--dry-run is not supported for `openclaw update repair`. Run `openclaw update --dry-run` instead."}
   ${`--sha ${sha} status`}              | ${expect.stringContaining("--sha is supported only")}
   ${"--drain-timeout 30 status"}        | ${expect.stringContaining("--drain-timeout is supported only")}

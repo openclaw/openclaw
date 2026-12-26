@@ -1,4 +1,3 @@
-/** English Knowledge copy for browsing, records and recent activity; merged by `en.ts`. */
 export default {
   browse: {
     types: {
@@ -61,7 +60,6 @@ export default {
     deadline: "Deadline",
     noDeadline: "No deadline recorded",
     source: "Source",
-    sessionUnknown: "Session not recorded",
     sourceUnknown: "Source page not recorded",
     origin: "Origin",
     saved: "Saved",
@@ -239,8 +237,6 @@ export default {
     connections: "Connections",
     connectionsMoved: "Connections now appear on",
     connectionsMovedUnknown: "Connections now appear on the page this was merged into.",
-    learnedIn: "Learned in",
-    sessionUnknown: "Session not recorded.",
     passage: "{count} cited passage",
     passages: "{count} cited passages",
     downloadFromClaim: "Download this file from the claim that cites it.",

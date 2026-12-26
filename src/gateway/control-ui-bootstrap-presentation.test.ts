@@ -61,3 +61,14 @@ it.each([undefined, false, true])(
     }
   },
 );
+
+it.each([undefined, false, true])(
+  "publishes recording only with the Labs opt-in: %s",
+  (audioRecordings) => {
+    expect(
+      resolveControlUiBootstrapPresentation({
+        gateway: { controlUi: { experimental: { audioRecordings } } },
+      }).audioRecordingsEnabled,
+    ).toBe(audioRecordings === true);
+  },
+);

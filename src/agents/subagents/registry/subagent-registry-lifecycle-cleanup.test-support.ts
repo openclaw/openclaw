@@ -68,7 +68,6 @@ export function registerCleanupBurstAuthorityTest({
     using preparation = vi.spyOn(controller, "runBackgroundWork");
     preparation.mockImplementation((entry, run) =>
       runBackgroundWork(entry, (release) => {
-        // The first callback starts preparation; later callbacks settle the same run.
         if (!started.includes(entry.childSessionKey)) {
           started.push(entry.childSessionKey);
         }
@@ -270,13 +269,18 @@ export function registerDirectSessionCleanupAuthorityTests({
       });
       const runs = new Map([[entry.runId, entry]]);
       let current = true;
-      using sessionRead = vi.spyOn(sessionEntryRuntime, "loadSessionEntryByKey");
+      using sessionRead = vi.spyOn(sessionEntryRuntime, "loadRequesterSessionEntry");
       sessionRead.mockImplementationOnce(async () => {
         current = false;
         return {
-          sessionId: "child-session-id",
-          updatedAt: 4_000,
-          ...(unversioned ? {} : { lifecycleRevision: "child-lifecycle-revision" }),
+          cfg: {},
+          canonicalKey: entry.childSessionKey,
+          agentId: "main",
+          entry: {
+            sessionId: "child-session-id",
+            updatedAt: 4_000,
+            ...(unversioned ? {} : { lifecycleRevision: "child-lifecycle-revision" }),
+          },
         };
       });
       const assertCurrent = () => {
@@ -323,7 +327,6 @@ export function registerDeliveryRetryOwnerTests({
   helperMocks: { safeRemoveAttachmentsDir: Mock<() => Promise<void>> };
 }) {
   async function useRetryTimers() {
-    // Retire real-read maintenance before faking the delivery retry clock.
     await getOpenClawStateWorkerOwner().close();
     vi.useFakeTimers();
   }
@@ -489,7 +492,6 @@ export function registerDeliveryRetryOwnerTests({
     "keeps a required final scheduled after detached cleanup failures (%s)",
     async (outcome) => {
       await useRetryTimers();
-      // Prevent worker maintenance from advancing this proof to an unrelated deadline.
       const maintenance = setTimeout(() => {}, 30_000);
       const countPendingDescendantRuns = vi.fn<
         SubagentLifecycleOptions["countPendingDescendantRuns"]

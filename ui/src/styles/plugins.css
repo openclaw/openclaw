@@ -1,16 +1,8 @@
 @import "../pages/plugins/skill-preview.css";
 
-/* Plugins and Skills presentation layered on the settings design language:
- * art tiles, row messages, catalog details, and install/consent dialogs.
- * Structural layout comes from .settings-page/.settings-row. */
-
 .plugins-hub-header .page-title {
   margin: 0;
   font-size: 26px;
-}
-
-.plugins-hub-header .hub-tabs--sub .hub-tab {
-  padding-block: var(--space-2);
 }
 
 .plugins-hub-header__secondary {
@@ -23,7 +15,6 @@
   }
 }
 
-/* The settings gear shares the tabs row instead of spending a row of its own. */
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   .content-header.hub-page-header--stacked.plugins-hub-header {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -42,7 +33,6 @@
     box-shadow: none;
   }
 
-  /* Without tabs, the subtitle and the gear share one row. */
   .content-header.hub-page-header--untabbed.plugins-hub-header {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "title actions";
@@ -126,7 +116,6 @@
   -webkit-line-clamp: 2;
 }
 
-/* A clamped line stays inside its row; the preview holds the full text. */
 .plugin-capabilities .settings-row__desc {
   overflow: hidden;
 }
@@ -200,7 +189,6 @@
   padding-left: 34px;
 }
 
-/* The field radius runs tighter than the control radius in square themes. */
 .plugin-catalog-search input.settings-input {
   border-radius: max(var(--field-radius), var(--radius-md));
 }
@@ -258,8 +246,6 @@
 }
 
 .plugin-catalog-section--expandable {
-  /* Overview shelves show at most two rows at every breakpoint. Remember their
-     height so offscreen cards skip layout without collapsing the scrollbar. */
   content-visibility: auto;
   contain-intrinsic-block-size: auto 280px;
 }
@@ -346,9 +332,7 @@
   flex: 0 0 auto;
 }
 
-/* Loading skeleton: uses the same grid and row slots as the loaded catalog. */
 .plugin-catalog-card--skeleton {
-  /* Lighter than the default skeleton fill: eight cards of solid bars read as a wall. */
   --skeleton-base: color-mix(in srgb, var(--muted) 8%, transparent);
 
   pointer-events: none;
@@ -396,7 +380,6 @@
     display: none;
   }
 
-  /* A chip that runs past the row fades out, so it reads as more to scroll to. */
   .plugin-catalog-chips[data-scrollable="true"][data-at-end="false"] {
     mask-image: linear-gradient(to right, black calc(100% - 32px), transparent);
   }
@@ -440,7 +423,6 @@
   min-width: 180px;
 }
 
-/* The placeholder names the field; the label stays for assistive technology. */
 :is(.skills-toolbar__search, .skill-library-search > .field) > span {
   position: absolute;
   width: 1px;
@@ -458,7 +440,6 @@
   display: inline-flex;
 }
 
-/* Selects size to the chosen option; a floor keeps the search edge from moving. */
 .plugins-toolbar > .skills-toolbar__status {
   flex: 0 0 auto;
   width: auto;
@@ -493,8 +474,6 @@
   transform: rotate(90deg);
 }
 
-/* Entity row inside a settings group: leading art tile, wrapping so
-   row-local messages can break onto a full-width line below the controls. */
 .plugins-item {
   flex-wrap: wrap;
   content-visibility: auto;
@@ -624,12 +603,10 @@
   letter-spacing: -0.02em;
 }
 
-/* Fade the consent dialog without moving an actionable button under a held pointer. */
 openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   scale: none;
 }
 
-/* Art beside the name, with version and meta aligned under it; close keeps the shell's spot. */
 .oc-dialog__header.plugins-consent__header {
   grid-template-columns: auto minmax(0, 1fr) var(--overlay-modal-close-size);
   column-gap: var(--space-3);
@@ -754,7 +731,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   display: flex;
 }
 
-/* On a phone the description keeps its width; the status reads below it. */
 @media (max-width: 640px) {
   .settings-row.plugins-settings-row {
     display: grid;
@@ -797,8 +773,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   text-decoration: none;
 }
 
-/* The phone header's Back already goes up a level. The settings editor keeps its
-   breadcrumb: nothing else there names the plugin. */
 .shell--settings.shell--floating-header
   :is(.plugin-catalog-detail > .plugins-settings-breadcrumb, .plugins-settings-back) {
   display: none;
@@ -849,7 +823,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   min-width: 0;
 }
 
-/* The breadcrumb belongs to the hero, so it sits closer to it than the hero sits to the body. */
 .plugin-catalog-detail > .plugins-settings-breadcrumb {
   margin-bottom: calc(var(--space-4) - var(--space-7));
 }
@@ -959,7 +932,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   min-width: 0;
   font-size: var(--control-ui-text-sm);
 }
-/* Facts stay in view beside a long list of tools, when the window is tall enough to hold them. */
 @media (min-height: 640px) {
   .plugin-catalog-detail__sidebar {
     position: sticky;
@@ -975,7 +947,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   display: grid;
   gap: var(--space-2);
 }
-/* A value too long for its row, such as a prerelease version, moves under its label whole. */
 .plugin-metadata__facts > div {
   display: flex;
   flex-wrap: wrap;
@@ -983,7 +954,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   gap: 0 var(--space-3);
   min-width: 0;
 }
-/* Group labels use the shared section title, so the rail reads like the sections beside it. */
 .plugin-metadata__section h2,
 .plugin-catalog-detail__security h2 {
   margin: 0;
@@ -1016,22 +986,18 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   align-items: center;
   margin-bottom: var(--space-1);
 }
-/* The shared icon button keeps its 28px target; the margin keeps the heading row's height. */
 .plugin-catalog-detail__security .oc-icon-button {
   --icon-button-glyph: var(--control-ui-text-xs);
   --icon-button-color: var(--muted-strong);
   margin-block: -7px;
 }
 .plugin-catalog-detail__security-score {
-  /* The hover fill bleeds past the label and bars so neither sits flush with its edge. */
-  --plugin-security-score-bleed: 8px;
-
   display: grid;
   grid-template-columns: 1fr repeat(3, 26px);
   align-items: center;
   gap: 6px;
-  margin-inline: calc(-1 * var(--plugin-security-score-bleed));
-  padding: 6px var(--plugin-security-score-bleed);
+  margin-inline: -8px;
+  padding: 6px 8px;
   border-radius: var(--radius-md);
   color: inherit;
   text-decoration: none;
@@ -1110,7 +1076,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 .plugin-mcp-details dd {
   margin: 0;
 }
-/* Each section keeps its own icon, in main's box, size and accent color. */
 .plugin-capability__icon {
   display: grid;
   place-items: center;
@@ -1127,8 +1092,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   height: 18px;
   flex-shrink: 0;
 }
-/* With the icon in the row, the shared narrow rule would drop the actions under the
-   icon; keep them at the row end and stack status over the button, as main did. */
 @media (max-width: 640px) {
   .plugin-capabilities .settings-row:has(> .plugin-capability__icon) {
     flex-wrap: nowrap;
@@ -1139,8 +1102,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     justify-content: flex-end;
   }
 }
-/* Only action rows (plain div rows) stack; a navigation row keeps its status on the
-   chevron's line. */
 @media (max-width: 560px) {
   .plugin-capabilities div.settings-row:has(> .plugin-capability__icon) > .settings-row__control {
     flex-direction: column;
@@ -1283,14 +1244,12 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     min-width: 0;
   }
 
-  /* Search keeps its room; the status select takes the next line. */
   openclaw-skills-page .plugins-toolbar > .skills-toolbar__status {
     grid-row: 2;
     grid-column: 1 / -1;
     width: 100%;
   }
 
-  /* Views stay on one line in every theme, however wide its font. */
   openclaw-skills-page .skill-library-toolbar__views > .settings-segmented {
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -1319,7 +1278,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     white-space: normal;
   }
 
-  /* Every library tab keeps one rhythm under the tabs; groups stay apart. */
   openclaw-skills-page .settings-page:has(> .skill-library-toolbar__actions) {
     gap: var(--space-3);
   }
@@ -1367,7 +1325,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     padding: 0;
   }
 
-  /* Center beside an inline menu; with the menu in the header, use the trailing refresh line. */
   openclaw-skills-page .skill-library-search__action:not(:last-child) .refresh-button {
     justify-items: center;
   }
@@ -1423,7 +1380,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   color: var(--ok);
 }
 
-/* A phone has no hover to reveal the status tooltip, so the state is spelled out. */
 .plugin-catalog-card__status-label {
   display: none;
 }
@@ -1434,7 +1390,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   }
 }
 
-/* Recommended plugin prompts and their inline composer reference. */
 .plugin-recommended-prompts {
   position: relative;
   display: flex;
@@ -1448,8 +1403,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   background: var(--bg);
 }
 
-/* Transparent artwork leaves the active canvas visible in every theme. The
-   intensity masks retain the grain while a quiet tint follows the live primary. */
 .plugin-recommended-prompts__art {
   position: absolute;
   inset: 0;
@@ -1553,8 +1506,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   border-radius: 50%;
 }
 
-/* Reference mode preserves the raw @id glyph widths, so native caret and wrapping
-   remain aligned with the advisory composer overlay. */
 .plugin-prompt-mention--reference {
   display: inline;
   background: var(--accent-subtle);
@@ -1578,37 +1529,52 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   transform: translateY(-50%);
 }
 
+.plugin-draft-label,
+.plugin-draft-reference {
+  display: inline-block;
+  white-space: pre;
+}
+
+.plugin-draft-label {
+  max-inline-size: 100%;
+}
+
+.plugin-draft-reference {
+  position: absolute;
+  visibility: hidden;
+}
+
+.plugin-draft-reference::before {
+  content: attr(data-reference);
+}
+
 .agent-chat__composer-prediction.agent-chat__plugin-draft-overlay {
   position: absolute;
   inset: 0;
-  overflow: hidden;
   max-height: none;
-  padding-inline: calc(
-      var(--chat-composer-editor-inset-inline) - var(--chat-composer-editor-scroll-inset)
-    )
-    var(--chat-composer-editor-inset-inline);
+  padding-inline-end: var(--chat-composer-editor-inset-inline);
   color: var(--text-strong);
 }
 
 .agent-chat__composer-combobox
   > textarea:has(~ .agent-chat__plugin-draft-overlay):not(
     [data-composer-overflow],
+    [data-native-plugin-draft],
     [data-composing]
   ) {
   color: transparent;
+  text-indent: var(--plugin-mention-offset, 0px);
   caret-color: var(--text-strong);
 }
 
 .agent-chat__composer-combobox
-  > textarea:is([data-composer-overflow], [data-composing])
+  > textarea:is([data-composer-overflow], [data-native-plugin-draft], [data-composing])
   ~ .agent-chat__plugin-draft-overlay {
-  display: none;
+  visibility: hidden;
 }
 
-/* ── Plugins catalog as rows: tile, name with its mark and handle, the summary, one action ── */
 .plugin-catalog-results--rows {
   --catalog-row-columns: 2;
-  --plugin-row-tone: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
 .plugin-catalog-results--rows .plugin-catalog-search input.settings-input,
@@ -1641,7 +1607,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   color: var(--text-strong);
 }
 
-/* Category names carry the chip; the glyphs only repeated them. */
 .plugin-catalog-results--rows .plugin-catalog-chip > span {
   display: none;
 }
@@ -1675,7 +1640,7 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 
 .plugin-catalog-results--rows .plugin-catalog-card:hover {
   border-color: transparent;
-  background: var(--plugin-row-tone);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
   box-shadow: none;
   transform: none;
 }
@@ -1739,7 +1704,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   height: 13px;
 }
 
-/* The name never gives way to the handle: the handle shortens first. */
 .plugin-catalog-results--rows .plugin-card-title-row .plugin-card-author {
   flex: 0 100 auto;
   min-height: 0;
@@ -1763,8 +1727,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   margin-inline-start: 0;
 }
 
-/* Skills and Templates share the card surface, but only plugin entries pair a
-   package name and badge with a separately actionable publisher handle. */
 .plugin-catalog-entry {
   .plugin-catalog-row__main {
     flex-wrap: wrap;
@@ -1787,7 +1749,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     min-width: 0;
     max-width: 100%;
 
-    /* Names such as “Workspace Synchronization Amber” differ at the end. */
     h3 {
       direction: rtl;
       text-align: match-parent;
@@ -1836,7 +1797,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   margin: 0 11px;
 }
 
-/* A row's message belongs to that row: it starts under the text, not under the tile. */
 .plugin-catalog-results--rows .plugin-catalog-card__content > .plugins-row-message {
   position: relative;
   z-index: 3;
@@ -1868,7 +1828,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   }
 }
 
-/* Phone: two lines of summary, the action always shows its surface, finger-sized links. */
 @media (max-width: 640px) {
   .plugin-catalog-results--rows .plugin-catalog-results__body {
     gap: 26px;
@@ -1894,7 +1853,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     gap: 12px;
   }
 
-  /* Refillable phone rows reserve the title, its gap and both allowed summary lines. */
   .plugin-catalog-grid--continuable .plugin-catalog-row__main {
     min-height: calc(20px + 1px + 2.8 * var(--control-ui-text-md));
   }
@@ -1943,7 +1901,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   }
 }
 
-/* ── Plugin page: header across the top, the reading column, facts in a quiet rail ── */
 .plugin-catalog-detail--rail {
   --plugin-detail-tone: color-mix(in srgb, var(--text) 4.5%, transparent);
   --plugin-readme-clamp: 170px;
@@ -2090,7 +2047,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   gap: 32px;
 }
 
-/* Whole-plugin status opens the reading column; with nothing to say it takes no space. */
 .plugin-catalog-detail__notices {
   display: contents;
 }
@@ -2117,7 +2073,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   margin-bottom: 0;
 }
 
-/* Section names are small muted labels over a tonal block, not uppercase headings. */
 .plugin-catalog-detail--rail .plugin-capabilities .settings-section {
   gap: 10px;
 }
@@ -2240,8 +2195,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   height: 15px;
 }
 
-/* The rail is reference material: a label above each value, quieter than the reading column. */
-/* One shrinkable track, so a long link is cut in its middle instead of widening the rail. */
 .plugin-catalog-detail--rail .plugin-catalog-detail__sidebar {
   grid-template-columns: minmax(0, 1fr);
   gap: 22px;
@@ -2434,7 +2387,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   display: none;
 }
 
-/* One column: what the plugin adds, its README, then the facts close the page in two columns. */
 @container (max-width: 768px) {
   .plugin-catalog-detail--rail .plugin-catalog-detail__content {
     grid-template-columns: minmax(0, 1fr);
@@ -2477,7 +2429,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   }
 }
 
-/* Phone: the header wraps; buttons that do not fit beside the name take a full row. */
 @container (max-width: 560px) {
   .plugin-catalog-detail--rail .plugin-catalog-detail__hero {
     flex-wrap: wrap;
@@ -2547,7 +2498,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     padding: 0;
   }
 
-  /* While Sign in stands in for the switch, the buttons share the row and the gear keeps its size. */
   .settings-page.oc-app-surface
     .plugin-catalog-detail--rail
     .plugin-catalog-detail__actions
@@ -2583,7 +2533,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     padding: 16px;
   }
 
-  /* Touch: small text links keep their look and gain a finger-sized area. */
   .plugin-catalog-detail__readme-toggle {
     margin: -2px 0 -8px;
     padding: 8px 14px 8px 0;
@@ -2602,7 +2551,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     padding-block: 7px;
   }
 
-  /* Keep the existing touch area for short links and the switch. */
   .plugin-catalog-detail--rail .plugins-settings-breadcrumb__parent,
   .plugin-metadata__audit-link,
   .plugin-catalog-detail__enabled {
@@ -2616,7 +2564,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   }
 }
 
-/* Plugins without an icon: the same quiet tile as a skill without one, holding the plug glyph. */
 .plugin-catalog-card__art--fallback,
 .plugin-catalog-detail--rail
   .plugin-catalog-detail__icon

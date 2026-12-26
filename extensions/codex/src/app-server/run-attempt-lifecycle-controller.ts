@@ -38,8 +38,6 @@ export function createCodexAttemptLifecycleController(
     closed: boolean;
     calls: Map<string, { direct: boolean; result?: TerminalToolRelease }>;
   };
-  // Raw model-call receipts precede dispatch; item/started and request registration
-  // can lag. Only rawResponse/completed closes the model's call inventory.
   let modelResponse: ModelResponse | undefined;
   let independentTerminalRelease: TerminalToolRelease | undefined;
   let acceptedYield: TerminalToolRelease | undefined;
@@ -59,8 +57,6 @@ export function createCodexAttemptLifecycleController(
     const payloads = results.flatMap((result) =>
       result.response.toolAuthoredSourceReply ? [result.response.toolAuthoredSourceReply] : [],
     );
-    // An authored sibling cannot restore a delivered reply's terminal authority
-    // after steering. An explicit yield still owns its independent release.
     const value =
       results.some(({ response }) => response.finalSourceReplyDelivered) &&
       turnRuntime.steeringQueueRef.current?.hasSubmittedMessages()
@@ -79,12 +75,9 @@ export function createCodexAttemptLifecycleController(
     ) {
       return;
     }
-    // The JSON-RPC response must flush before the terminal tool interrupts its turn.
     state.terminalDynamicToolReleaseCheckScheduled = true;
     const immediate = setImmediate(() => {
       state.terminalDynamicToolReleaseCheckScheduled = false;
-      // An idle gap cannot finish an open inventory or skip a direct call whose
-      // request has not registered yet: either may still contribute an authored reply.
       if (
         modelResponse &&
         (!modelResponse.closed ||
@@ -96,11 +89,6 @@ export function createCodexAttemptLifecycleController(
         state.pendingTerminalDynamicToolRelease?.response.finalSourceReplyDelivered === true &&
         turnRuntime.steeringQueueRef.current?.hasSubmittedMessages()
       ) {
-        // This reply may answer the input preceding a steer. Native scheduling
-        // must consume and answer the new input before the turn ends; even a
-        // consumption receipt does not prove the model has answered it.
-        // Discard only that reply's terminal authority. An independent terminal
-        // sibling (for example sessions_yield) still owns its existing release.
         state.pendingTerminalDynamicToolRelease = [...(modelResponse?.calls.values() ?? [])].some(
           (call) => call.result?.response.toolAuthoredSourceReply,
         )
@@ -117,8 +105,6 @@ export function createCodexAttemptLifecycleController(
         state.activeAppServerTurnRequests === 0 &&
         pendingOpenClawDynamicToolCompletionIds.size === 0
       ) {
-        // Tool response flush plus sibling classification commits terminal release.
-        // Fence new input now, but keep submitted input eligible for consumption.
         turnRuntime.steeringQueueRef.current?.sealAdmission();
       }
       if (
@@ -159,6 +145,9 @@ export function createCodexAttemptLifecycleController(
       }
       state.pendingTerminalDynamicToolRelease = undefined;
       independentTerminalRelease = undefined;
+      if (acceptedYield && resources.projectorRef.current) {
+        resources.projectorRef.current.locallyReleasedYieldCallId = acceptedYield.call.callId;
+      }
       acceptedYield = undefined;
       modelResponse = undefined;
       if (authored) {
@@ -180,8 +169,6 @@ export function createCodexAttemptLifecycleController(
         tool: value.call.tool,
         durationMs: value.durationMs,
       });
-      // Foreground yield may complete immediately, but subscription transfer must
-      // join the exact native turn's stop before another parent turn can start.
       state.abortCleanup = turnRuntime
         .interruptTurn(value.call.turnId, { locallyCompleted: true })
         .then(() => {});
@@ -189,17 +176,21 @@ export function createCodexAttemptLifecycleController(
     });
     immediate.unref?.();
   };
-  const recordDynamicToolResult = (value: TerminalToolRelease) => {
+  const recordDynamicToolResult = (result: TerminalToolRelease) => {
+    // A recorded structured_output ends the collector run through its tool metadata, not a turn
+    // release: interrupting here would orphan the in-flight Codex call items of this response.
+    const value =
+      result.call.tool === "structured_output"
+        ? { ...result, response: { ...result.response, terminate: false } }
+        : result;
     if (
       value.response.success &&
       value.response.terminate === true &&
       !value.response.finalSourceReplyDelivered &&
       !value.response.toolAuthoredSourceReply
     ) {
-      // Nested Code Mode calls are absent from the outer raw-call inventory.
       independentTerminalRelease = value;
     }
-    // A confirmed sessions_yield owns the end of this turn after its admitted siblings settle.
     if (
       value.call.tool === "sessions_yield" &&
       value.response.success &&
@@ -213,15 +204,12 @@ export function createCodexAttemptLifecycleController(
       modelCall.result = value;
     }
     if (value.response.toolAuthoredSourceReply) {
-      // Once this raw batch has an authored candidate, only whole-batch admission
-      // can finish it. An ordinary sibling cannot leave a fallback that drops it.
       if (
         modelCall &&
         !state.pendingTerminalDynamicToolRelease?.response.finalSourceReplyDelivered
       ) {
         state.pendingTerminalDynamicToolRelease = undefined;
       }
-      // A nested or unobserved call cannot borrow the outer model call's authority.
       scheduleTerminalDynamicToolReleaseCheck();
       return;
     }
@@ -283,8 +271,6 @@ export function createCodexAttemptLifecycleController(
     if (!startsModelResponse) {
       return;
     }
-    // Tool output receipts are deliberately excluded: they arrive after the raw
-    // response closes and must not reopen or retire that response's admission.
     if (!modelResponse || modelResponse.closed) {
       independentTerminalRelease = undefined;
       modelResponse = { closed: false, calls: new Map() };

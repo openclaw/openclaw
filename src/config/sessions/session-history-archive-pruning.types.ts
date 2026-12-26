@@ -28,7 +28,6 @@ export type SessionArchivePruningRead = {
   expectedIdentity: { physicalIdentity: string; nativeLocation: string };
   limit?: number;
   offset?: number;
-  /** Exclusive age bound for retention; other maintenance reads stay unbounded. */
   createdBefore?: number;
 };
 

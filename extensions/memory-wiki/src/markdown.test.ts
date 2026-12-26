@@ -37,6 +37,26 @@ it.each([
   expect(slugifyWikiSegment(input)).toBe(expected);
 });
 
+it.each(["\n", "\r\n"])("requires a complete closing frontmatter line with %j", (eol) => {
+  const header = ["---", "id: entity.example", "---draft: true", "title: Example"].join(eol);
+  expect(parseWikiMarkdown(header)).toEqual({
+    hasFrontmatter: false,
+    frontmatter: {},
+    body: header,
+  });
+  const frontmatter = { id: "entity.example", "---draft": true, title: "Example" };
+  expect(parseWikiMarkdown(header + eol + "---")).toEqual({
+    hasFrontmatter: true,
+    frontmatter,
+    body: "",
+  });
+  expect(parseWikiMarkdown([header, "---  ", "# Body"].join(eol))).toEqual({
+    hasFrontmatter: true,
+    frontmatter,
+    body: "# Body",
+  });
+});
+
 describe("human Notes blocks", () => {
   const start = "<!-- openclaw:human:start -->";
   const end = "<!-- openclaw:human:end -->";

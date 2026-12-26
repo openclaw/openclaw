@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it } from "vitest";
 import {
   COLD_RUNNER_HTTP_TEST_TIMEOUT_MS,
@@ -6,6 +8,7 @@ import {
 import type { OpenAICompletionsOptions } from "../provider-options.js";
 import { streamSimpleOpenAICompletions } from "../providers/openai-completions.js";
 import type { SimpleStreamOptions } from "../types.js";
+import { modelRequestBodyState, serializeModelRequestBody } from "./model-request-body.js";
 import {
   collectStream,
   replyContext,
@@ -34,7 +37,6 @@ describe("openai completions transport requests", () => {
       { label: "array", args: ["MEMORY.md"], error: malformedArguments },
       { label: "null", args: null, error: malformedArguments },
       { label: "boolean", args: true, error: malformedArguments },
-      // {"path":""} takes 11 bytes; each é takes two UTF-8 bytes.
       {
         label: "object at byte limit",
         args: { path: "é".repeat(127_994) + "a" },
@@ -43,7 +45,10 @@ describe("openai completions transport requests", () => {
       {
         label: "object above byte limit",
         args: { path: "é".repeat(127_994) + "aa" },
-        error: { errorMessage: "Exceeded tool-call argument buffer limit" },
+        error: {
+          errorCode: "oversized_tool_call_arguments",
+          errorMessage: "Exceeded tool-call argument buffer limit",
+        },
       },
     ])("normalizes $label arguments at the response boundary", async ({ args, error }) => {
       let requests = 0;
@@ -157,6 +162,93 @@ describe("openai completions transport requests", () => {
       },
     );
   });
+
+  it.each(["mutate", "replace", "encode"] as const)(
+    "omits opted-out tools after %s for managed and simple calls",
+    async (patch) => {
+      const requests: Record<string, unknown>[] = [];
+      await withServer(
+        (_req, res, body) => {
+          requests.push(JSON.parse(body));
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              id: "chatcmpl-text",
+              choices: [
+                { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+              ],
+            }),
+          );
+        },
+        async (baseUrl) => {
+          const model = makeCompletionsModel({
+            baseUrl,
+            provider: "custom",
+            compat: { supportsTools: false },
+          });
+          const tool = {
+            name: "read",
+            description: "Read one file",
+            parameters: { type: "object" as const },
+          };
+          const controls = {
+            tools: [{ type: "function", function: { name: tool.name } }],
+            tool_choice: "required",
+            parallel_tool_calls: true,
+            tool_stream: true,
+            functions: [{ name: tool.name }],
+            function_call: "auto",
+          };
+          for (const createStream of [
+            createOpenAICompletionsTransportStreamFn(),
+            streamSimpleOpenAICompletions,
+          ]) {
+            const options: SimpleStreamOptions &
+              Pick<OpenAICompletionsOptions, "streaming" | "toolChoice"> & {
+                openclawCodeModeToolSurface: boolean;
+              } = {
+              apiKey: "test-key",
+              streaming: false,
+              toolChoice: "required",
+              openclawCodeModeToolSurface: patch === "replace",
+              onPayload: async (payload) => {
+                assert(isRecord(payload));
+                expect(payload).not.toHaveProperty("tools");
+                expect(payload).not.toHaveProperty("tool_choice");
+                if (patch === "replace") {
+                  return Object.freeze({ ...payload, ...controls });
+                }
+                if (patch === "mutate") {
+                  Object.assign(payload, controls);
+                }
+                return undefined;
+              },
+            };
+            if (patch === "encode") {
+              modelRequestBodyState(options).encode = async (value, finalize) => {
+                assert(isRecord(value));
+                const next = { ...value, ...controls };
+                return serializeModelRequestBody(finalize ? finalize(next) : next);
+              };
+            }
+            const { result } = await collectStream(
+              createStream(model, { ...replyContext(), tools: [tool] }, options),
+            );
+            expect(result.stopReason).toBe("stop");
+          }
+          expect(requests).toHaveLength(2);
+          for (const body of requests) {
+            expect(body).toMatchObject({ model: model.id, stream: false });
+            expect(body.messages).toContainEqual(expect.objectContaining({ role: "user" }));
+            for (const key of Object.keys(controls)) {
+              expect(body).not.toHaveProperty(key);
+            }
+          }
+        },
+      );
+    },
+    COLD_RUNNER_HTTP_TEST_TIMEOUT_MS,
+  );
 
   it.each(["managed", "direct"] as const)(
     "preserves JSON completions and honors streaming controls (%s)",

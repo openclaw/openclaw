@@ -1,4 +1,3 @@
-// OpenClaw test instance tests cover spawned test instance lifecycle.
 import { AsyncLocalStorage, createHook } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { EventEmitter, once } from "node:events";
@@ -96,7 +95,6 @@ afterEach(async () => {
   const results = await Promise.allSettled(
     fakeInstances.splice(0).map(async (owner) => {
       const { instance, writerPidPath } = owner;
-      // Baseline failures can spawn after cleanup has already marked itself done.
       try {
         await runQaGatewayFixture(
           () => instance.stopGateway(),
@@ -104,7 +102,6 @@ afterEach(async () => {
             if (writerPidPath) {
               const pid = Number(await fs.readFile(writerPidPath, "utf8"));
               expect(Number.isSafeInteger(pid) && pid > 1).toBe(true);
-              // Cleanup hang guard after the owner released the writer, not a readiness race.
               await waitForDead(pid, AbortSignal.timeout(WRITER_CLEANUP_HANG_GUARD_MS));
             }
           },
@@ -144,7 +141,6 @@ async function observeCliExit() {
   const managed = await import("../../scripts/lib/managed-child-process.mts");
   const run = managed.runManagedCommand;
   const exited = createDeferred();
-  // Observe the existing process handoff without replacing spawning or pipe ownership.
   const observer = vi.spyOn(managed, "runManagedCommand").mockImplementation((options) =>
     run({
       ...options,
@@ -235,7 +231,6 @@ async function createFakeGateway(
   fakeRoots.push(cwd);
   const distDir = path.join(cwd, "dist");
   const tracePath = path.join(cwd, "attempts.jsonl");
-  // Diagnostic runs keep these receipts outside Vitest's disposable temp tree.
   const processReceipt = `
 const registry = ${JSON.stringify(process.env.OPENCLAW_HELPER_PROOF_PID_REGISTRY ?? null)};
 function recordFixtureProcess(pid) {
@@ -366,7 +361,8 @@ if (kind === "late-refuse") {
   process.exit(1);
 }
 if (kind === "terminal-drain" || kind === "refusal-drain") {
-  const draining = spawn(process.execPath, ["-e", 'const fs = require("node:fs");const release = process.argv[1];const deadline = Date.now() + 5_000;const timer = setInterval(() => { if (fs.existsSync(release) || Date.now() >= deadline) clearInterval(timer); }, 10);', tracePath + ".draining-release"], { detached: true, stdio: ["ignore", "ignore", "inherit"] });
+  // Only Linux's subreaper adopts a setsid child. Other POSIX custody is the process group, so the reaped writer stays in it there.
+  const draining = spawn(process.execPath, ["-e", 'const fs = require("node:fs");const release = process.argv[1];const deadline = Date.now() + 5_000;const timer = setInterval(() => { if (fs.existsSync(release) || Date.now() >= deadline) clearInterval(timer); }, 10);', tracePath + ".draining-release"], { detached: kind === "refusal-drain" || process.platform === "linux", stdio: ["ignore", "ignore", "inherit"] });
   draining.unref();
   recordFixtureProcess(draining.pid);
   writeFileSync(tracePath + ".draining-pid", String(draining.pid));
@@ -407,7 +403,6 @@ process.on("SIGTERM", () => { if (kind !== "detached-stopped") server.close(() =
   ]);
   if (control?.holdPreparation) {
     await fs.mkdir(path.join(cwd, "scripts"));
-    // This is a fixture bootstrap, not the repository's build entrypoint.
     await fs.writeFile(
       path.join(cwd, "scripts", "run-node.mjs"),
       `import { appendFileSync, writeFileSync } from "node:fs";
@@ -434,7 +429,6 @@ writeFileSync("dist/.runtime-postbuildstamp", "");
   });
   fakeInstances.push({
     instance,
-    // Join inherited writers after releasing their HTTP gate, including failed commands/startup.
     writerPidPath: sequence
       .split(",")
       .some(
@@ -487,7 +481,6 @@ async function isPortReserved(port: number): Promise<boolean> {
   }
 }
 
-// Freeze policy time without replacing real HTTP, child events, or teardown.
 function freezePolicyClock(signal: AbortSignal) {
   signal.throwIfAborted();
   const now = Date.now.bind(Date);
@@ -534,10 +527,12 @@ function waitForReady(
     processState = createGatewayProcessState(),
     signal,
     record,
+    spawnedAtMs,
   }: {
     processState?: ReturnType<typeof createGatewayProcessState>;
     signal?: AbortSignal;
     record?: (diagnostic: GatewayReadinessDiagnostic) => void;
+    spawnedAtMs?: number;
   } = {},
 ) {
   return testing.waitForGatewayReady(
@@ -549,6 +544,7 @@ function waitForReady(
     fetchImpl,
     signal,
     record,
+    spawnedAtMs,
   );
 }
 
@@ -589,7 +585,9 @@ describe("openclaw test instance", () => {
   it("reserves its idle port through refusal, CLI work, and stopped restarts", async ({
     signal,
   }) => {
-    const { instance, readAttempts } = await createFakeGateway("unrelated,cli,ready,ready");
+    const { instance, readAttempts } = await createFakeGateway("unrelated,cli,ready,ready", {
+      signal,
+    });
     const reserved = {
       created: await isPortReserved(instance.port),
       refused: false,
@@ -629,7 +627,6 @@ describe("openclaw test instance", () => {
       expect(child?.stderr.closed).toBe(true);
       await instance.cleanup();
       await instance.stopGateway();
-      // Terminal calls must not leave a new idle reservation behind.
       for (const result of serverSpy.mock.results) {
         if (result.type === "return") {
           expect(result.value.listening).toBe(false);
@@ -645,7 +642,7 @@ describe("openclaw test instance", () => {
   it("releases reservation probe connections before startup and terminal cleanup", async ({
     signal,
   }) => {
-    const { instance } = await createFakeGateway("ready");
+    const { instance } = await createFakeGateway("ready", { signal });
     const serverSpy = vi.spyOn(net, "createServer");
     const probe = net.connect(instance.port, "127.0.0.1");
     try {
@@ -761,7 +758,6 @@ describe("openclaw test instance", () => {
         const { instance, tracePath, readAttempts } = await createFakeGateway("cli-json", {
           control,
         });
-        // The command must not merge a removed credential back from its parent.
         delete instance.env.OPENAI_API_KEY;
         const characters =
           mode === "complete"
@@ -780,7 +776,6 @@ describe("openclaw test instance", () => {
           );
           if (mode === "overflow-close") {
             try {
-              // The fixture requests release only after its first stdout write completes.
               await withinTest(
                 awaitGateBeforeSettlement(
                   control!.reached,
@@ -863,7 +858,6 @@ describe("openclaw test instance", () => {
       const hook = createHook({
         init(id, type, _trigger, resource) {
           if (type === "Timeout" && scope.getStore()) {
-            // Node's Timeout async resource is the cancellable timer handle.
             timers.set(id, resource as NodeJS.Timeout);
           }
         },
@@ -923,7 +917,6 @@ describe("openclaw test instance", () => {
         const attempts = await readAttempts();
         expect(attempts).toHaveLength(1);
         expect(isProcessAlive(attempts[0]!.pid)).toBe(false);
-        // Deliver Node's queued destroy hooks; elapsed wall time is not the oracle.
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
@@ -1067,8 +1060,6 @@ describe("openclaw test instance", () => {
         await Promise.allSettled([starting]);
         await instance.cleanup();
         for (const claim of claimHandles) {
-          // Pin the old inode while checking release: another fixture may already
-          // own the same port and lock pathname, but cannot own this claim file.
           let retained = false;
           try {
             const current = statSync(claim.lockPath, { bigint: true });
@@ -1096,7 +1087,6 @@ describe("openclaw test instance", () => {
         interveningStop ? "held-ready,ready" : "held-ready",
         { control },
       );
-      // Startup ordering must not depend on native bootstrap consuming the readiness budget.
       const { restoreClock } = freezePolicyClock(signal);
       let firstStart: Promise<void> | undefined;
       let stopped: Promise<void> | undefined;
@@ -1118,7 +1108,6 @@ describe("openclaw test instance", () => {
           const response = await fetch(`http://127.0.0.1:${instance.port}/readyz`);
           expect(await response.json()).toEqual({ ready: true });
         }
-        // Healthy readiness cannot settle startup while its admission response is held.
         control.observers.beforeRelease = () => {
           settledBeforeReady = secondSettled;
         };
@@ -1170,7 +1159,6 @@ describe("openclaw test instance", () => {
     const borrowedOutcome = borrowedStart.catch((error: unknown) => error);
     controller.abort(cancelled);
     const laterStart = trackOperation(instance.startGateway()).catch((error: unknown) => error);
-    // Observe cancellation only after the original shared preparation is joined.
     await control.release();
     expect(await firstOutcome).toBe(cancelled);
     expect(await laterStart).toBeInstanceOf(Error);
@@ -1196,7 +1184,6 @@ describe("openclaw test instance", () => {
           signal: controller.signal,
         },
       );
-      // Cancellation owns this proof; native bootstrap must not consume its policy budget.
       const { restoreClock } = freezePolicyClock(signal);
       const nativeFetch = globalThis.fetch;
       let child: typeof instance.child;
@@ -1236,8 +1223,6 @@ describe("openclaw test instance", () => {
           expect(child?.stderr.closed).toBe(true);
           expect(isProcessAlive(child!.pid!)).toBe(false);
           if (pending) {
-            // Observe the detached descendant itself; the canonical adapter owns
-            // its Job/group, not the retired managed-child registry.
             expect(isProcessAlive(descendantPid!)).toBe(false);
             await expect(fs.stat(instance.state.root)).resolves.toBeDefined();
           }
@@ -1245,8 +1230,6 @@ describe("openclaw test instance", () => {
         async () => {
           restoreClock();
           fetchSpy?.mockRestore();
-          // Rescue the detached fixture if the owner under test fails to stop it.
-          // Run after liveness assertions so cleanup cannot hide that regression.
           killPidIfAlive(descendantPid);
           if (descendantPid !== undefined) {
             await waitForDead(descendantPid, AbortSignal.timeout(WRITER_CLEANUP_HANG_GUARD_MS));
@@ -1263,7 +1246,6 @@ describe("openclaw test instance", () => {
       control,
       signal: controller.signal,
     });
-    // The cancellation gate owns startup; keep command and cleanup deadlines separate.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const command = trackOperation(instance.cli(["wait"], { timeoutMs: 1_000 }));
     const outcome = command.catch((error: unknown) => error);
@@ -1301,7 +1283,6 @@ describe("openclaw test instance", () => {
     control.observers.onLaunch = () => {
       firstOwnerPid = instance.child?.pid;
     };
-    // Charge the unchanged real deadline only after the child proves it is running but unready.
     const { clock, now, fixtureTime, restoreClock } = freezePolicyClock(signal);
     let readinessStartedAt: number | undefined;
     const nativeFetch = globalThis.fetch;
@@ -1343,7 +1324,6 @@ describe("openclaw test instance", () => {
       lastFailedResponse: { phase: "complete", status: 200, ready: false },
     });
     expect(receipt.elapsedMs).toBeGreaterThanOrEqual(1_000);
-    // Assert automatic failure cleanup before a replacement start can reap the owner.
     expect(instance.child).toBeUndefined();
     expect(isProcessAlive(firstPid as number)).toBe(false);
     await expect(fs.stat(instance.state.root)).resolves.toBeDefined();
@@ -1396,7 +1376,6 @@ describe("openclaw test instance", () => {
         },
         async () => {
           release.mockRestore();
-          // Rescue is independent of the owner under test, including a failed baseline.
           if (isProcessAlive(escapedPid)) {
             process.kill(-escapedPid, "SIGKILL");
           }
@@ -1427,8 +1406,6 @@ describe("openclaw test instance", () => {
         }),
       );
 
-      // A valid owner may join startup or cancel this instance. Release preparation
-      // before joining teardown so either policy can complete without a deadlock.
       await control.release();
       const [, stopped] = await Promise.allSettled([firstStart, teardown]);
       expect(stopped.status).toBe("fulfilled");
@@ -1489,7 +1466,6 @@ describe("openclaw test instance", () => {
     expect(error).toBeInstanceOf(GatewayStartupRefusedError);
     expect(instance.child).toBeUndefined();
     expect(await readAttempts()).toHaveLength(1);
-    // Historical stderr must not classify the next child's unrelated EX_CONFIG.
     const nextError = await instance.startGateway().catch((failure: unknown) => failure);
     expect(nextError).toBeInstanceOf(Error);
     expect(nextError).not.toBeInstanceOf(GatewayStartupRefusedError);
@@ -1555,8 +1531,6 @@ describe("openclaw test instance", () => {
       const { instance, readAttempts } = await createFakeGateway(`${refusalAction},ready`, {
         control,
       });
-      // This case owns refusal/retry ordering, not deadline expiry. Keep native
-      // bootstrap and HTTP gates real without charging them to the policy clock.
       const { restoreClock } = freezePolicyClock(testSignal);
       const exited = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
       if (control) {
@@ -1579,8 +1553,6 @@ describe("openclaw test instance", () => {
           await Promise.race([control.reached, startup]);
           expect(instance.child?.stderr.closed).toBe(false);
           expect(instance.logs()).not.toContain(MIGRATION_CONVERGENCE_REFUSAL);
-          // /launch installs the exit observer before the leader proceeds. Only
-          // release its waiting stderr writer after that native exit, never a timer.
           await control.release();
         }
         await startup;
@@ -1606,12 +1578,10 @@ describe("openclaw test instance", () => {
   it.for(["near", "prefixed", "stdout", "status2", "signal", "unrelated"])(
     "keeps %s convergence lookalikes terminal",
     async (action, context) => {
-      // A Windows self-SIGTERM is status 1/null, already covered by the refusal case.
       if (action === "signal" && process.platform === "win32") {
         context.skip();
       }
       const { instance, readAttempts } = await createFakeGateway(`${action},ready`);
-      // Classification owns native exit and drained output, not startup deadline expiry.
       const { restoreClock } = freezePolicyClock(context.signal);
       const startup = trackOperation(instance.startGateway());
       try {
@@ -1652,8 +1622,6 @@ describe("openclaw test instance", () => {
         children.push(instance.child);
       }
     };
-    // Retry admission is the contract here; native process startup/exit must not
-    // spend the policy budget before both refusal facts reach the parent.
     const { restoreClock } = freezePolicyClock(signal);
     const servers = vi.spyOn(net, "createServer");
     let reservation: net.Server | undefined;
@@ -1690,7 +1658,6 @@ describe("openclaw test instance", () => {
     expect(instance.logs().split(RESTART_MARKER)).toHaveLength(2);
     await expect(isPortReserved(instance.port)).resolves.toBe(true);
     await instance.cleanup();
-    // Once its claim is released, another worker may bind the numeric port.
     expect(reservation?.listening).toBe(false);
     expect(reservation?.address()).toBeNull();
   });
@@ -1704,8 +1671,6 @@ describe("openclaw test instance", () => {
         startTimeoutMs: startupBudgetMs,
         control,
       });
-      // Start policy time only after the native leader has exited with stdio held.
-      // OS/module bootstrap must not turn this drain case into a readiness timeout.
       const { clock, now, fixtureTime, restoreClock } = freezePolicyClock(testSignal);
       const exited = createDeferred<{
         code: number | null;
@@ -1737,8 +1702,6 @@ describe("openclaw test instance", () => {
         expect(isProcessAlive(drainingPid)).toBe(true);
         const drainStartedAt = now();
         clock.mockImplementation(() => fixtureTime + now() - drainStartedAt);
-        // The real drain now consumes the unchanged startup budget while cleanup
-        // retains its separate allowance and ownership of the inherited pipe.
         const admissionExpiredAt = firstExit.at + startupBudgetMs;
         while (Date.now() < admissionExpiredAt) {
           await delay(admissionExpiredAt - Date.now());
@@ -1778,8 +1741,6 @@ describe("openclaw test instance", () => {
           control,
         },
       );
-      // Bootstrap is not the teardown deadline. Start policy time at native exit,
-      // keeping the real inherited-pipe drain and cleanup budgets intact.
       const { clock, now, fixtureTime, restoreClock } = freezePolicyClock(testSignal);
       const exited = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
       control.observers.onLaunch = () => {
@@ -1811,7 +1772,6 @@ describe("openclaw test instance", () => {
         expect(await readAttempts()).toHaveLength(1);
         await expect(fs.stat(instance.state.root)).resolves.toBeDefined();
         await expect(isPortReserved(instance.port)).resolves.toBe(true);
-        // Reclaiming the escaped writer completes custody before a new command can start.
         clock.mockReturnValue(Date.now());
         await trackOperation(instance.startGateway());
         restoreClock();
@@ -1841,7 +1801,6 @@ describe("openclaw test instance", () => {
       await stopTrimming?.();
     });
 
-    // Use the fixture-hook budget for TS bootstrap before exercising trimming.
     beforeEach(async ({ signal }) => {
       const cases = [
         { chunks: ["€a", "b"], limit: 4, expected: "ab" },
@@ -1856,22 +1815,21 @@ describe("openclaw test instance", () => {
         { chunks: ["x".repeat(32)], limit: 32, expected: "x".repeat(32), truncated: false },
       ];
       const control = await createGatewayControl();
-      // A synchronous regression must be killed and joined outside the Vitest event loop.
       const script = `
       import assert from "node:assert/strict";
-      import { testing } from ${JSON.stringify(new URL("./openclaw-test-instance.ts", import.meta.url).href)};
+      import { appendLogChunk, createBoundedStringLog, formatLogs } from ${JSON.stringify(new URL("./bounded-child-output.ts", import.meta.url).href)};
       ${CONTROL_REQUEST_SOURCE}
       process.stderr.write("loaded actual log helper; waiting to start UTF-8 cases\\n");
       await waitForControl(${JSON.stringify(`${control.url}/wait`)});
       for (const { chunks, limit, expected, truncated = true } of JSON.parse(process.argv[1])) {
-        const log = testing.createBoundedStringLog(limit);
+        const log = createBoundedStringLog(limit);
         for (const chunk of chunks) {
-          testing.appendLogChunk(log, chunk);
+          appendLogChunk(log, chunk);
           assert.ok(Buffer.byteLength(log.join("")) <= limit);
         }
         assert.equal(log.join(""), expected);
         assert.ok(!log.join("").includes("�"));
-        assert.equal(testing.formatLogs(log, []).includes("output truncated to last"), truncated);
+        assert.equal(formatLogs(log, []).includes("output truncated to last"), truncated);
       }
       process.stdout.write("UTF-8 cases completed");
     `;
@@ -2003,27 +1961,34 @@ describe("openclaw test instance", () => {
           { status: 200 },
         ),
       )
-      .mockResolvedValueOnce(new Response('{"ready":true,"failing":[]}', { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response('{"ready":true,"failing":[],"uptimeMs":60000}', { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response('{"ready":true,"failing":[],"uptimeMs":2000}', { status: 200 }),
+      )
       .mockResolvedValueOnce(new Response('{"ok":false,"status":"starting"}', { status: 503 }))
       .mockResolvedValueOnce(new Response('{"ready":true,"failing":[]}', { status: 200 }))
       .mockResolvedValueOnce(new Response('{"ok":true,"status":"started"}', { status: 200 }));
 
     const record = vi.fn<(diagnostic: GatewayReadinessDiagnostic) => void>();
-    await expect(waitForReady(fetchImpl, 1_000, { record })).resolves.toBeUndefined();
+    await expect(
+      waitForReady(fetchImpl, 1_000, { record, spawnedAtMs: Date.now() - 5_000 }),
+    ).resolves.toBeUndefined();
     expect(record).toHaveBeenCalledWith(
       expect.objectContaining({
         outcome: "ready",
         probe: "GET /readyz",
         settlementProbe: "GET /startupz",
         lastProbe: expect.objectContaining({
-          attempt: 4,
+          attempt: 5,
           status: 200,
           ready: true,
           endpoint: "/startupz",
           startupStatus: "started",
         }),
         lastFailedResponse: expect.objectContaining({
-          attempt: 3,
+          attempt: 4,
           status: 503,
           ready: true,
           endpoint: "/startupz",
@@ -2033,6 +1998,7 @@ describe("openclaw test instance", () => {
     );
 
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      "http://127.0.0.1:12345/readyz",
       "http://127.0.0.1:12345/readyz",
       "http://127.0.0.1:12345/readyz",
       "http://127.0.0.1:12345/readyz",
@@ -2412,8 +2378,6 @@ describe("openclaw test instance", () => {
         headers.resolve(response);
       }
     };
-    // Removing the attempt's exit listener follows its snapshot; the old body
-    // then completes in microtasks before the existing poll delay can resume.
     processState.on("removeListener", releaseLateHeaders);
     try {
       const error = await waitForReady(fetchImpl, 5_000, { processState }).catch(

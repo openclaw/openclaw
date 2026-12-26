@@ -30,6 +30,7 @@ import {
 } from "./subagent-registry.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentObligationRetired } from "./subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 type SubagentKillClaim = NonNullable<Awaited<ReturnType<typeof claimSubagentRunKill>>>;
 
@@ -37,6 +38,7 @@ type SubagentKillSettlementOwnerParams = {
   currentEntry: () => SubagentRunRecord | undefined;
   isCurrent: () => boolean;
   assertState: () => void;
+  assertCancellationCurrent: () => void;
   targetState: () => SubagentKillTargetState | undefined;
   getClaim: () => SubagentKillClaim | undefined;
   session: SubagentKillSession;
@@ -46,7 +48,6 @@ type SubagentKillSettlementOwnerParams = {
   withdrawQueuedReservation: () => void;
 };
 
-/** Identifies the terminal state produced by an accepted subagent kill. */
 export function isKilledSubagentTarget(state: SubagentKillTargetState | undefined): boolean {
   return (
     state?.state === "terminal" &&
@@ -55,7 +56,6 @@ export function isKilledSubagentTarget(state: SubagentKillTargetState | undefine
   );
 }
 
-/** Owns durable kill-claim validation, release, and terminal settlement. */
 export function createSubagentKillSettlementOwner(params: SubagentKillSettlementOwnerParams) {
   const ownsIntent = (current: SubagentRunRecord | undefined, claim: SubagentKillClaim) =>
     matchesSubagentKillIntent(current?.killIntent, claim);
@@ -78,7 +78,6 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
     );
   };
 
-  // The durable claim retains the original row; a rotated session is a different target.
   const assertClaimCurrent = () => {
     params.assertState();
     if (!isCurrent()) {
@@ -86,27 +85,40 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
     }
   };
 
-  // A committed kill ends the row's completion obligation, including its owed inputs.
+  const canRetireObligations = (entry: SubagentRunRecord) =>
+    params.isCurrent() &&
+    (isSubagentObligationRetired(entry) ||
+      (params.suppressTaskDelivery === true &&
+        entry.execution.status === "terminal" &&
+        !isSubagentPausedByYield(entry)));
+
   const retireObligations = async (
     result: SubagentRunKillResult,
   ): Promise<SubagentRunKillResult> => {
     const current = params.currentEntry();
-    if (!current || !isSubagentObligationRetired(current)) {
+    if (result.superseded || result.declined || !current || !canRetireObligations(current)) {
       return result;
     }
+    const retiringCompletion = current.endedReason !== SUBAGENT_ENDED_REASON_KILLED;
     try {
-      // The killed row may already have a successor; retirement binds to this exact row.
-      await retireSubagentObligations(
+      const continuationRetired = await retireSubagentObligations(
         current,
         () => {
+          params.assertState();
+          if (retiringCompletion) {
+            params.assertCancellationCurrent();
+          }
           const selected = getCurrentSubagentRunOwner(subagentRuns, current);
-          if (!selected || !isSubagentObligationRetired(selected)) {
-            throw new Error("Killed subagent row changed before obligation retirement.");
+          if (!selected || !canRetireObligations(selected)) {
+            throw new Error("Subagent row changed before obligation retirement.");
           }
         },
-        { requesterNotified: params.suppressTaskDelivery },
+        {
+          requesterNotified: params.suppressTaskDelivery,
+          retirePendingDelivery: params.suppressTaskDelivery,
+        },
       );
-      return result;
+      return continuationRetired ? { ...result, continuationRetired: true } : result;
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {
         throw error;
@@ -184,7 +196,6 @@ export async function markSubagentRunTerminatedBestEffort(
     if (hasSqliteWorkerOutcomeUnknown(error)) {
       throw error;
     }
-    // A persistence failure must not leave the other siblings running.
     logVerbose(
       `subagents control kill: failed to persist ${params.runId ?? params.childSessionKey ?? "unknown"}: ${formatErrorMessage(error)}`,
     );
@@ -192,16 +203,11 @@ export async function markSubagentRunTerminatedBestEffort(
   }
 }
 
-/** Raw disposal may need its own session mutation, so join only after releasing the kill fence. */
 export async function settleSubagentKillSources(params: {
   cleanup?: SessionControllerStopCapture;
   execution?: RpcSourceRef;
 }): Promise<{ failure?: { error: unknown; cleanupCompleted: boolean } }> {
   const current = getCurrentSessionControllerOwner();
-  // A synchronous abort observer can revoke authority before later captured owners
-  // are touched. Join interrupted or completed custody, never those untouched peers.
-  // The caller separately selects exact execution cleanup, including terminal rows
-  // whose controller turn is still finishing.
   const inputs = new Set(
     [
       ...(params.cleanup?.inputs ?? []).filter(

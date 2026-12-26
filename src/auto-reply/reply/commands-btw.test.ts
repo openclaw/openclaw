@@ -1,8 +1,11 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import type { runBtwSideQuestion } from "../../agents/btw.js";
+import {
+  SideQuestionUnavailableError,
+  type runSessionSideFork,
+} from "../../agents/session-side-fork.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { mockFirstObjectArg } from "../../test-utils/mock-call-assertions.js";
 import { resolveAgentDirMock } from "./commands-agent-scope.test-support.js";
@@ -10,11 +13,12 @@ import { buildCommandContextForTest } from "./commands-context.test-support.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
 import { createMockTypingController } from "./test-helpers.js";
 
-const runBtwSideQuestionMock = vi.hoisted(() => vi.fn<typeof runBtwSideQuestion>());
+const runSessionSideForkMock = vi.hoisted(() => vi.fn<typeof runSessionSideFork>());
 
 // mock-isolation: Capture the side-question request without starting a model turn.
-vi.mock("../../agents/btw.js", () => ({
-  runBtwSideQuestion: runBtwSideQuestionMock,
+vi.mock("../../agents/session-side-fork.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  runSessionSideFork: runSessionSideForkMock,
 }));
 
 const { handleBtwCommand } = await import("./commands-btw.js");
@@ -28,7 +32,7 @@ function activeParams(commandBody?: string): ReturnType<typeof buildParams> {
   return { ...buildParams(commandBody), agentDir: "/tmp/agent", sessionEntry: session() };
 }
 const run = (params: ReturnType<typeof buildParams>) => handleBtwCommand(params, true);
-const runnerArgs = () => mockFirstObjectArg(runBtwSideQuestionMock);
+const runnerArgs = () => mockFirstObjectArg(runSessionSideForkMock);
 function expectReply(result: Awaited<ReturnType<typeof run>>, text: string, question?: string) {
   expect(result).toEqual({
     shouldContinue: false,
@@ -40,7 +44,7 @@ describe("handleBtwCommand", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   beforeEach(() => {
-    runBtwSideQuestionMock.mockReset();
+    runSessionSideForkMock.mockReset();
     resolveAgentDirMock.mockReset();
     resolveAgentDirMock.mockImplementation(
       (_cfg: unknown, agentId: string) => `/tmp/workspace/.openclaw/agents/${agentId}/agent`,
@@ -53,7 +57,7 @@ describe("handleBtwCommand", () => {
 
   it("ignores /btw when text commands are disabled", async () => {
     expect(await handleBtwCommand(buildParams(), false)).toBeNull();
-    expect(runBtwSideQuestionMock).not.toHaveBeenCalled();
+    expect(runSessionSideForkMock).not.toHaveBeenCalled();
   });
 
   it("requires an active session context", async () => {
@@ -73,7 +77,22 @@ describe("handleBtwCommand", () => {
         isError: true,
       },
     });
-    expect(runBtwSideQuestionMock).not.toHaveBeenCalled();
+    expect(runSessionSideForkMock).not.toHaveBeenCalled();
+  });
+
+  it("shows the runtime's own reason when this chat's runtime cannot answer side questions", async () => {
+    const reason = "/btw can't answer in this chat: its runtime does not support it.";
+    runSessionSideForkMock.mockRejectedValue(
+      new SideQuestionUnavailableError("runtime-unsupported", reason),
+    );
+    expect(await run(activeParams())).toEqual({
+      shouldContinue: false,
+      reply: { text: reason, btw: { question: "what changed?" }, isError: true },
+    });
+    runSessionSideForkMock.mockRejectedValue(new Error("provider refused"));
+    expect((await run(activeParams()))?.reply).toMatchObject({
+      text: expect.stringContaining("Couldn't answer that side question."),
+    });
   });
 
   it("forwards current undescribed images", async () => {
@@ -116,7 +135,7 @@ describe("handleBtwCommand", () => {
       parentSessionKey: "agent:main:parent",
     };
     let resolvedTurnContext: ReturnType<typeof resolveMessageActionTurnCapability> | undefined;
-    runBtwSideQuestionMock.mockImplementation(async (input) => {
+    runSessionSideForkMock.mockImplementation(async (input) => {
       resolvedTurnContext = resolveMessageActionTurnCapability({
         token: input.messageActionTurnCapability,
         agentId: "main",
@@ -130,6 +149,17 @@ describe("handleBtwCommand", () => {
     const args = runnerArgs();
     expect(typing.startTypingLoop).toHaveBeenCalledTimes(1);
     expect(args).toMatchObject({
+      owner: "btw",
+      concurrentOwner: true,
+      prompt: { sideQuestion: "what changed?" },
+      tools: [],
+      requester: {
+        messageChannel: "whatsapp",
+        agentAccountId: "account-1",
+        groupId: "group-1",
+        senderId: "sender-1",
+        senderIsOwner: true,
+      },
       question: "what changed?",
       agentId: params.agentId,
       agentDir: params.agentDir,
@@ -157,6 +187,9 @@ describe("handleBtwCommand", () => {
       authorityRunId: expect.any(String),
       opts: { runId: expect.any(String) },
     });
+    expect(args.optionalTools).toEqual(expect.arrayContaining(["read"]));
+    expect(args.optionalTools).not.toEqual(expect.arrayContaining(["write"]));
+    expect(args.optionalTools).not.toEqual(expect.arrayContaining(["exec"]));
     expect(args.sessionEntry).toEqual(params.sessionEntry);
     expect(resolveAgentDirMock).not.toHaveBeenCalled();
     expect(args.authorityRunId).not.toBe((args.opts as { runId?: string } | undefined)?.runId);
@@ -167,6 +200,31 @@ describe("handleBtwCommand", () => {
     });
   });
 
+  it("keeps a long side question's reply authority until the command settles", async () => {
+    const params = activeParams();
+    let lookup: Parameters<typeof resolveMessageActionTurnCapability>[0] | undefined;
+    let resolvedMidRun: ReturnType<typeof resolveMessageActionTurnCapability>;
+    const startedAt = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    onTestFinished(() => clock.mockRestore());
+    runSessionSideForkMock.mockImplementation(async (input) => {
+      lookup = {
+        token: input.messageActionTurnCapability,
+        agentId: "main",
+        runId: input.authorityRunId,
+        sessionKey: params.sessionKey,
+        sessionId: "session-1",
+      };
+      clock.mockReturnValue(startedAt + 16 * 60_000);
+      resolvedMidRun = resolveMessageActionTurnCapability(lookup);
+      return { text: "slow answer" };
+    });
+    expectReply(await run(params), "slow answer", "what changed?");
+    expect(lookup?.token).toEqual(expect.any(String));
+    expect(resolvedMidRun).toBeDefined();
+    expect(resolveMessageActionTurnCapability(lookup!)).toBeUndefined();
+  });
+
   it("does not mint current-turn context for Gateway chat with an explicit origin", async () => {
     const params = activeParams();
     params.ctx.Provider = "webchat";
@@ -174,7 +232,7 @@ describe("handleBtwCommand", () => {
     params.ctx.OriginatingTo = "!room:example.org";
     params.command.channel = "matrix";
     params.command.to = "!room:example.org";
-    runBtwSideQuestionMock.mockResolvedValue({ text: "origin answer" });
+    runSessionSideForkMock.mockResolvedValue({ text: "origin answer" });
     await run(params);
     expect(runnerArgs().messageActionTurnCapability).toBeUndefined();
   });
@@ -187,20 +245,39 @@ describe("handleBtwCommand", () => {
     params.sessionStore = {
       "agent:worker-1:whatsapp:direct:12345": session("target-session"),
     };
-    runBtwSideQuestionMock.mockResolvedValue({ text: "target context" });
+    runSessionSideForkMock.mockResolvedValue({ text: "target context" });
     expectReply(await run(params), "target context", "what changed?");
     expect(runnerArgs().sessionEntry).toMatchObject({ sessionId: "target-session" });
   });
 
+  it("sends no final reply when every block of the answer already reached the channel", async () => {
+    runSessionSideForkMock.mockResolvedValue({ text: "streamed answer", deliveredAsBlocks: true });
+    expect(await run(activeParams())).toEqual({ shouldContinue: false, reply: undefined });
+  });
+
+  it("sends only the blocks that were not sent when earlier blocks reached the channel", async () => {
+    runSessionSideForkMock.mockResolvedValue({
+      text: "first block\n\nsecond block",
+      deliveredAsBlocks: true,
+      undeliveredText: "second block",
+    });
+    expectReply(await run(activeParams()), "second block", "what changed?");
+  });
+
+  it("sends the full answer when no block reached the channel", async () => {
+    runSessionSideForkMock.mockResolvedValue({ text: "streamed answer" });
+    expectReply(await run(activeParams()), "streamed answer", "what changed?");
+  });
+
   it("passes every line of a multi-line side question to the runner", async () => {
     const question = "why does this fail?\nError: ENOSPC\n  at write";
-    runBtwSideQuestionMock.mockResolvedValue({ text: "answer" });
+    runSessionSideForkMock.mockResolvedValue({ text: "answer" });
     expectReply(await run(activeParams(`/btw\n${question}`)), "answer", question);
     expect(runnerArgs().question).toBe(question);
   });
 
   it("passes every line of a side question asked in a group", async () => {
-    runBtwSideQuestionMock.mockResolvedValue({ text: "answer" });
+    runSessionSideForkMock.mockResolvedValue({ text: "answer" });
     const body = "@openclaw /btw why does this fail?\n\nError: ENOSPC\n    at write (app.js:3:5)";
     const params = activeParams(body);
     params.cfg = { ...params.cfg, messages: { groupChat: { mentionPatterns: ["@openclaw"] } } };

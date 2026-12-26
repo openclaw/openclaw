@@ -6,6 +6,7 @@ import { getPairedDevice } from "../../../infra/device-pairing.js";
 import type { DeviceAuthToken, PairedDevice } from "../../../infra/device-pairing.types.js";
 import { resolveBootstrapProfileScopesForRole } from "../../../shared/device-bootstrap-profile.js";
 import { captureGatewayCredentialAuthPolicy } from "../../auth-policy.js";
+import { CONTROL_UI_ROLE_REFRESH_CAP } from "../../control-ui-bootstrap-contract.js";
 import { retireSupersededDeviceTokenClients } from "../../device-token-client-lifecycle.js";
 import {
   openclawIdPeerKeyOf,
@@ -18,6 +19,7 @@ import {
   type OperatorRoleSubject,
 } from "../../operator-role-enforcement.js";
 import type { GatewayWsClient } from "../ws-types.js";
+import { isPersonalCredentialUi } from "./connect-policy.js";
 import type {
   GatewayConnectPhaseContext,
   AuthenticatedGatewayConnect,
@@ -29,6 +31,7 @@ type DeviceTokenInputs = Pick<
   | "role"
   | "device"
   | "isBrowserOperatorUi"
+  | "isNativeAppUi"
   | "isControlUi"
   | "isWebchat"
   | "trustedProxyAuthOk"
@@ -47,6 +50,7 @@ type DeviceTokenContext = Pick<
   GatewayConnectPhaseContext,
   "configSnapshot" | "hasBrowserOriginHeader" | "recordAttachTiming"
 > & {
+  connectParams?: Pick<GatewayConnectPhaseContext["connectParams"], "caps">;
   handler: {
     ingressAttribution: Parameters<typeof openclawIdPeerKeyOf>[0];
     clients: Iterable<GatewayWsClient>;
@@ -58,7 +62,6 @@ async function issueGatewayConnectDeviceTokens(params: {
   scopes: string[];
   person?: DeviceAuthToken["person"];
   hasApprovedDeviceBaseline: boolean;
-  /** Opt-in: a non-browser operator UI (the TUI) behind the trusted proxy keeps a device token. */
   issueToTrustedProxyCliUi: boolean;
   isIssuanceCurrent: () => boolean;
   onTokensRetired: NonNullable<Parameters<typeof ensureDeviceToken>[0]["onTokensRetired"]>;
@@ -85,7 +88,6 @@ async function issueGatewayConnectDeviceTokens(params: {
         }
       : undefined;
   const nodePrincipal = role === "node" ? state.authResult.openclawId : undefined;
-  // Manual re-pairing stays manual, but its issued role still belongs to this live listing.
   const trustedProxyCliUi = params.issueToTrustedProxyCliUi && !isBrowserOperatorUi && !isWebchat;
   const issuedDeviceGrant =
     (!trustedProxyAuthOk || trustedProxyCliUi || params.person) &&
@@ -126,9 +128,6 @@ async function issueGatewayConnectDeviceTokens(params: {
       if (bootstrapDeviceTokens.some((entry) => entry.role === bootstrapRole)) {
         continue;
       }
-      // Extra hello-ok handoff tokens are only emitted for the approved
-      // setup-code profile. Operator scopes are filtered through the closed
-      // mobile allowlist selected when the setup code was issued.
       const bootstrapRoleScopes =
         bootstrapRole === "operator"
           ? resolveBootstrapProfileScopesForRole(
@@ -163,7 +162,6 @@ async function issueGatewayConnectDeviceTokens(params: {
   };
 }
 
-/** Complete person-bound token policy only after canonical profile preparation. */
 export function createGatewayConnectDeviceTokenPreparation(
   context: DeviceTokenContext,
   state: DeviceTokenInputs,
@@ -185,8 +183,6 @@ export function createGatewayConnectDeviceTokenPreparation(
   const onTokensRetired: NonNullable<Parameters<typeof ensureDeviceToken>[0]["onTokensRetired"]> = (
     tokens,
   ) => retireSupersededDeviceTokenClients(context.handler.clients, tokens);
-  // Ingress authenticates exclusively from its live principal grant and signed
-  // device proof. Never mint a reusable credential that can outlive that grant.
   return async (
     subject: OperatorRoleSubject,
     isSubjectCurrent: () => boolean = () => true,
@@ -197,13 +193,15 @@ export function createGatewayConnectDeviceTokenPreparation(
       role === "operator" &&
       authResult.openclawId?.kind !== "owner" &&
       Boolean(
-        authResult.deviceTokenPerson ||
-        ((state.isBrowserOperatorUi || state.isWebchat) && authResult.user?.trim()),
+        authResult.deviceTokenPerson || (isPersonalCredentialUi(state) && authResult.user?.trim()),
       );
     const tokenless = Boolean(
       state.remoteIngressPrincipal ||
       authResult.delegation ||
       authResult.openclawId?.kind === "member" ||
+      (authResult.openclawId?.kind === "node" &&
+        authResult.openclawId.authority &&
+        "v" in authResult.openclawId.authority) ||
       (!personal &&
         role === "operator" &&
         authResult.openclawId?.kind !== "owner" &&
@@ -225,7 +223,13 @@ export function createGatewayConnectDeviceTokenPreparation(
             authPolicy:
               authResult.deviceTokenPerson?.authPolicy ??
               captureGatewayCredentialAuthPolicy(state.authPolicy),
-            deviceScopes: authResult.deviceTokenPerson?.deviceScopes ?? scopes,
+            deviceScopes:
+              authResult.deviceTokenPerson?.deviceScopes ??
+              (previousIdentity &&
+              previousToken?.person?.profileId === subject.profileId &&
+              context.connectParams?.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP)
+                ? previousToken.person.deviceScopes
+                : scopes),
           }
         : undefined;
     const { deviceToken, bootstrapDeviceTokens } =
@@ -243,7 +247,6 @@ export function createGatewayConnectDeviceTokenPreparation(
             onTokensRetired,
           });
 
-    // A token issued over the OpenClaw ID tunnel belongs to the device key that obtained it.
     const issuedPeerKey = openclawIdPeerKeyOf(context.handler.ingressAttribution);
     if (issuedPeerKey && state.device) {
       for (const issued of [deviceToken, ...bootstrapDeviceTokens]) {
@@ -256,10 +259,6 @@ export function createGatewayConnectDeviceTokenPreparation(
         }
       }
       if (role === "operator" && !deviceToken && state.isControlUi) {
-        // Lanes that issue no token still mark the browser as managed on the Access page.
-        // Approval may have persisted a token this lane never delivers; binding it keeps that
-        // token on the membership lifecycle. Browser device keys are per origin, so a token
-        // issued to this key on ordinary ingress needs the same origin there too (accepted).
         const current = await getPairedDevice(state.device.id);
         if (current?.clientId === GATEWAY_CLIENT_IDS.CONTROL_UI) {
           await recordTokenlessOpenClawIdOperator(state.device.id, issuedPeerKey);

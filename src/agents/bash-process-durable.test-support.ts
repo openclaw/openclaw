@@ -8,6 +8,7 @@ import { performance } from "node:perf_hooks";
 import { after, it } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { isMainThread } from "node:worker_threads";
+import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
@@ -44,7 +45,10 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
-import { stopSessionExecProcesses } from "./bash-process-control.js";
+import {
+  captureExecRequestCancellation,
+  stopSessionExecProcesses,
+} from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import {
   disposeDurableProcesses,
@@ -60,6 +64,9 @@ import {
   createProcessSession,
   hasExecYieldWake,
   markBackgrounded,
+  markProcessAwaitedByYield,
+  retireExecYieldWake,
+  settleNotifyOnExit,
   processSessionInstanceId,
   type ProcessSession,
   setExitWakeRecorder,
@@ -73,6 +80,8 @@ import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
+import { readChildCompletionFindings } from "./subagents/announce/subagent-announce-output.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
@@ -113,8 +122,6 @@ async function readRetiredOutput(key: string | undefined): Promise<string | unde
   return report.content;
 }
 
-// Independent external-manager fixture: production invokes these actual executables.
-// The fixture records synthetic unit facts, never host credentials or command env values.
 const managerSource = `#!${process.execPath}
 const fs = require('node:fs');
 const file = process.env.OPENCLAW_DURABLE_MANAGER_FIXTURE;
@@ -164,7 +171,6 @@ type ManagerRecord = {
 
 async function scenario(
   run: (state: OpenClawTestState, managerFile: string) => Promise<void>,
-  // Ordinary-exec scenarios keep the real host platform.
   { ordinaryExec = false } = {},
 ) {
   await withOpenClawTestState({ label: "durable-registry" }, async (state) => {
@@ -195,7 +201,6 @@ async function scenario(
           try {
             await broker.ready();
             if (!ordinaryExec) {
-              // Host setup loads fs-safe's native binding. Only the systemd scenario needs Linux.
               Object.defineProperty(process, "platform", { value: "linux" });
             }
             await runWithSpawnBroker(broker, () => run(state, managerFile));
@@ -232,6 +237,7 @@ async function launch(
   signal?: AbortSignal,
   title?: string,
   command = "printf worker --credential synthetic-command-secret",
+  task?: { runId: string; childSessionKey: string },
 ) {
   const tool = createExecTool({
     host: "gateway",
@@ -239,9 +245,10 @@ async function launch(
     ask: "off",
     bypassHostApprovalFloors: true,
     agentId: "main",
-    sessionKey,
+    runId: task?.runId,
+    sessionKey: task?.childSessionKey ?? sessionKey,
     sessionId,
-    scopeKey: sessionKey,
+    scopeKey: task?.childSessionKey ?? sessionKey,
     spillOwner: { agentId: "main", sessionId },
     cwd: state.workspaceDir,
     notifyOnExit,
@@ -254,7 +261,6 @@ async function launch(
     },
     preparedSubagentExecution: false,
   });
-  // A background service runs durable by default wherever the host service manager can run it.
   const result = await tool.execute(
     "durable-launch",
     {
@@ -353,7 +359,6 @@ void it("retires a chat admission with a durable service and a pending status ch
       );
       await Promise.all([admissions.released, connection.drain()]);
     } finally {
-      // A late manager response must never turn the deferred read into a lost exec.
       held.resolve({ state: "missing" });
       await outcome;
     }
@@ -382,7 +387,6 @@ void it("releases a durable exec invocation interrupted for restart during its l
       (error: unknown) => error,
     );
     assert.equal(outcome, reason);
-    // The saved launch belongs to the next Gateway: neither stopped nor cancelled.
     const [record] = await createDurableProcessStore().list();
     assert.ok(record && !record.cancellationRequested);
     assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")).state, "running");
@@ -486,11 +490,30 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     assert.doesNotMatch(JSON.stringify(log), /synthetic-env-secret/);
     const write = await tool.execute("write", { action: "write", sessionId: id, data: "input" });
     assert.match(JSON.stringify(write), /no interactive input/);
-    const adopted = getSession(id)!;
-    // A surviving service still counts against the per-session and Gateway service limits.
+    let adopted = getSession(id)!;
     assert.equal(adopted.independentService, true);
-    // Adoption prepares the exit wake, so poll and the Processes rows report it.
     assert.equal(hasExitWake(adopted), true);
+    const chat = { agentId: "main", sessionKey };
+    const stop = captureExecRequestCancellation({ ...chat, sessionId });
+    stop.cancel();
+    await stop.settle();
+    assert.equal(hasExecYieldWake(chat), false, "Stop must retire the restored service wake");
+    assert.equal((await store.list())[0]?.notificationSettled, true);
+    assert.equal(getSession(id), adopted);
+    await markProcessAwaitedByYield(adopted, "restored-wait");
+    assert.equal(hasExecYieldWake(chat), true);
+    await Promise.all(retireExecYieldWake("restored-wait", sessionKey, chat.agentId));
+    assert.equal(hasExecYieldWake(chat), false);
+    assert.equal(getSession(id), adopted);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    adopted = getSession(id)!;
+    assert.equal(adopted.independentService, true);
+    assert.equal(hasExecYieldWake(chat), false);
+    await markProcessAwaitedByYield(adopted, "new-wait");
+    assert.equal((await store.list())[0]?.notificationSettled, false);
+    assert.equal(hasExecYieldWake(chat), true);
     const running = await runWithSpawnBroker(undefined, () =>
       tool.execute("running", { action: "poll", sessionId: id }),
     );
@@ -534,7 +557,6 @@ void it("keeps child output readable after clearing the finished root", async (t
     await using log = await fs.open(record!.logPath, "a");
     using writer = spawn("cat", { stdio: ["pipe", log.fd, "ignore"] });
     const closed = once(writer, "close");
-    // The fixture manager retains the unit while this child holds the log as stdout.
     t.mock.method(systemdDurableSupervisor, "cleanup", async () => writer.exitCode !== null);
     const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
     await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited" }));
@@ -552,15 +574,62 @@ void it("keeps child output readable after clearing the finished root", async (t
   });
 });
 
-void it("keeps a running durable process removed across restart", async () => {
+void it("reports a restored follow-up exit without calling a polled result unread", async () => {
+  await scenario(async (state, managerFile) => {
+    const task = {
+      runId: "followup",
+      childSessionKey: "agent:main:subagent:kept",
+      childSessionIdentity: { sessionId, lifecycleRevision: "revision" },
+      childAgentId: "main",
+      spawnMode: "session" as const,
+    };
+    seedSubagentRunForReadTest(task);
+    try {
+      await initializeDurableProcesses();
+      const { id } = await launch(state, false, undefined, undefined, "printf worker", task);
+      const command = getSession(id)!;
+      const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+      await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
+      await command.durable!.observe();
+      await waitForExecSession(command);
+      const tool = createProcessTool({
+        agentId: "main",
+        sessionKey: task.childSessionKey,
+        scopeKey: task.childSessionKey,
+      });
+      acknowledgeInternalToolResult(await tool.execute("read", { action: "poll", sessionId: id }));
+      assert.equal(command.terminalPollObserved, true);
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+      seedSubagentRunForReadTest({
+        ...task,
+        endedAt: command.endedAt! + 1,
+        outcome: { status: "ok" },
+        completion: { required: true, resultText: "Done." },
+      });
+      await initializeDurableProcesses();
+      const run = subagentRuns.get(task.runId)!;
+      const { text } = await readChildCompletionFindings([run], () => run);
+      assert.match(text ?? "", /code 7/);
+      assert.doesNotMatch(text ?? "", /never received/);
+    } finally {
+      subagentRuns.clear();
+    }
+  });
+});
+
+void it("keeps a stopped and cleared durable process gone across restart", async () => {
   await scenario(async (state) => {
     await initializeDurableProcesses();
     const { id } = await launch(state, false);
     const session = getSession(id)!;
     const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-    const removed = await tool.execute("remove", { action: "remove", sessionId: id });
-    assert.partialDeepStrictEqual(removed.details, { cancellationRequested: true });
+    const stopped = await tool.execute("kill", { action: "kill", sessionId: id });
+    assert.partialDeepStrictEqual(stopped.details, { cancellationRequested: true });
     await waitForExecSession(session);
+    const cleared = await tool.execute("clear", { action: "clear", sessionId: id });
+    assert.deepEqual(cleared.details, { status: "completed" });
+    await session.durable!.finalize();
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
     await initializeDurableProcesses();
@@ -585,7 +654,6 @@ void it("records a downtime exit as one display-only session result", async () =
         finalOutput: "worker final output\\n",
       }),
     );
-    // Hold real event admission so an accidental wake remains visible to this fixture.
     const suspended = tryBeginGatewaySuspendAdmission(() => {});
     assert.ok(suspended?.commit());
     try {
@@ -652,11 +720,9 @@ void it("keeps an expired memory-limit result until its chat database is ready",
       env: process.env,
       timeoutMs: 600_000,
     });
-    // The launch deadline bounds a one-shot run's sessions_yield on this command.
     assert.equal(run.activity.deadlineAtMs, session.startedAt + 600_000);
     run.cancel("memory-limit");
     assert.equal((await run.wait()).reason, "memory-limit");
-    // Reconstruct after the native result is durable but before caller settlement.
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
     const store = createDurableProcessStore();
@@ -731,26 +797,25 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           cwd: state.workspaceDir,
           notifyOnExit: true,
         });
-        // Yielded commands stay ordinary; only background services run durable.
         const result = await tool.execute("ordinary-launch", { command, yieldMs: 10 });
         assert.ok(result.details?.status === "running", JSON.stringify(result));
         return getSession(result.details.sessionId!)!;
       };
       const store = createDurableProcessStore();
-      const stop = async (session: ProcessSession, action: "kill" | "remove") => {
-        const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-        const result = await tool.execute(action, { action, sessionId: session.id });
+      const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+      const stop = async (session: ProcessSession) => {
+        const result = await tool.execute("kill", { action: "kill", sessionId: session.id });
         assert.partialDeepStrictEqual(result.details, { cancellationRequested: true });
         await waitForExecSession(session);
       };
       await initializeDurableProcesses();
-      // A command that exits on its own leaves no row behind.
       await waitForExecSession(await ordinary("sleep 0.2; printf finished"));
-      await stop(await ordinary("sleep 30"), "remove");
+      const cleared = await ordinary("sleep 30");
+      await stop(cleared);
+      await tool.execute("clear", { action: "clear", sessionId: cleared.id });
       const crashed = await ordinary("sleep 30");
       await delay(5);
       const stopped = await ordinary("sleep 30");
-      // The Gateway cannot see inside a sandbox container; incognito state never reaches storage.
       const unobserved = (id: string, key: string, sandboxContainerName?: string) => {
         const session = createProcessSession({
           id,
@@ -778,10 +843,9 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       };
       const sandboxed = unobserved("sandboxed-waiter", sessionKey, "sandbox-container");
       unobserved("incognito-waiter", "agent:main:dashboard:incognito-waiter");
-      // The Gateway ends without observing either exit, so both rows stay as armed.
       setExitWakeRecorder(undefined);
-      await stop(crashed, "kill");
-      await stop(stopped, "kill");
+      await stop(crashed);
+      await stop(stopped);
       await disposeDurableProcesses();
       assert.partialDeepStrictEqual(
         (await store.list()).toSorted((a, b) => a.startedAt - b.startedAt),
@@ -796,7 +860,6 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       const suspended = tryBeginGatewaySuspendAdmission(() => {});
       assert.ok(suspended?.commit());
       try {
-        // Only the first command started inside the unclean Gateway lifetime the boot owner recorded.
         const prep = createDeferredCore();
         const preparation = {
           hasPendingAgents: true,
@@ -813,10 +876,8 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
               },
             }),
         );
-        // While lost-command reporting awaits agent-DB readiness, startup sees a live exec wake.
         assert.equal(hasExecYieldWake({ agentId: "main", sessionKey }), true);
         prep.resolve();
-        // Display prefixes can collide; unrelated notices must not identify this process.
         assert.ok(
           enqueueSystemEvent(`Unrelated completion (${crashed.id.slice(0, 8)})`, {
             sessionKey,
@@ -824,10 +885,8 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           }),
         );
         const notice = async (session: ProcessSession) => {
-          // Select the atomic display report by the adopted process's exact owed input.
           let outputKey = retiredOutputKey(session.id);
           let output = await readRetiredOutput(outputKey);
-          // Reporting runs after startup without holding durable adoption.
           for (let turn = 0; turn < 500 && output === undefined; turn++) {
             await delay(10);
             outputKey ??= retiredOutputKey(session.id);
@@ -841,7 +900,6 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           );
           return output;
         };
-        // Linux stops ordinary commands with a killed Gateway; macOS can leave one running.
         assert.match(
           await notice(crashed),
           process.platform === "linux"
@@ -909,11 +967,8 @@ void it("runs a service ordinarily where a durable unit cannot keep its contract
         await waitForExecSession(session);
         assert.match(session.aggregated, /ready/);
       };
-      // Interactive input needs the Gateway's own pipe.
       await service({ pty: true });
 
-      // Secret-egress grants end with the Gateway, so with the proxy enabled a service stays
-      // ordinary and keeps it.
       const proxy: SecretEgressProxyHandle = {
         caCertPath: "unused",
         proxyOrigin: "http://127.0.0.1:19090",
@@ -923,7 +978,6 @@ void it("runs a service ordinarily where a durable unit cannot keep its contract
       };
       publishSecretEgressProxy(proxy);
       try {
-        // Reaching the ordinary proxy check proves the service did not drop the proxy.
         await assert.rejects(
           service({}),
           /Secret egress proxy requires an admitted agent run instance/,
@@ -932,7 +986,6 @@ void it("runs a service ordinarily where a durable unit cannot keep its contract
         clearSecretEgressProxy(proxy);
       }
 
-      // A host without a reachable user manager (for example a service account) runs it ordinary.
       for (const manager of [systemdDurableSupervisor, launchdDurableSupervisor]) {
         t.mock.method(manager, "requireHost", async () => {
           throw new Error("no user manager");
@@ -975,9 +1028,39 @@ void it("wakes a restored hidden worker only when it yielded on the command", as
       const adopted = createProcessSessionFixture({ id: kind, backgrounded: true });
       Object.assign(adopted, { agentId: "main", sessionKey: childSessionKey, notifyOnExit: true });
       await prepareAdoptedDurableProcessNotification(adopted);
-      // The exit resumes the paused task through the yielded-run wake; otherwise no wake.
       assert.equal(adopted.notifyOnExit, wakes, kind);
       assert.equal(adopted.resumesYieldedRun === true, wakes, kind);
+      if (wakes) {
+        const earlier = createProcessSessionFixture({ id: "earlier", backgrounded: true });
+        Object.assign(earlier, {
+          agentId: "main",
+          sessionKey: childSessionKey,
+          notifyOnExit: true,
+          exited: true,
+        });
+        await markProcessAwaitedByYield(earlier, "earlier-wait");
+        await prepareAdoptedDurableProcessNotification(earlier);
+        assert.equal(earlier.notifyOnExit, true, "an earlier wait still owns its service");
+        assert.equal(earlier.yieldWaiterRunId, "earlier-wait");
+        settleNotifyOnExit(earlier);
+        settleNotifyOnExit(adopted);
+        adopted.resumesYieldedRun = false;
+        adopted.exited = true;
+        await prepareAdoptedDurableProcessNotification(adopted);
+        assert.equal(adopted.resumesYieldedRun, false);
+        assert.equal(adopted.yieldWaiterRunId, undefined);
+        const unarmed = createProcessSessionFixture({ id: "unarmed", backgrounded: true });
+        Object.assign(unarmed, {
+          agentId: "main",
+          sessionKey: childSessionKey,
+          notifyOnExit: true,
+          exited: true,
+        });
+        await prepareAdoptedDurableProcessNotification(unarmed);
+        assert.equal(unarmed.notifyOnExit, true);
+        assert.equal(unarmed.yieldWaiterRunId, `run-${kind}`);
+        settleNotifyOnExit(unarmed);
+      }
     }
   });
 });

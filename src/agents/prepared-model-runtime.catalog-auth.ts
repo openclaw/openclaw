@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -32,11 +33,9 @@ import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model
 import { runWithPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
 import { preparedSyntheticAuthProviderScope } from "./prepared-model-runtime.synthetic-auth.js";
 
-// Startup captures each CLI login once; ordinary reads recheck it after this window.
 const NATIVE_LOGIN_RECHECK_MS = 60_000;
 const log = createSubsystemLogger("agents/prepared-model-runtime");
 
-// A single honored response does not prove capacity recovered; retain the last downgrade for a minute.
 const SERVICE_TIER_OBSERVATION_TTL_MS = 60_000;
 function readDirectBinding(config: OpenClawConfig, provider: string) {
   const { providerConfig, ref } = resolveProviderConfigSecretInput(
@@ -67,7 +66,6 @@ function matchesServiceTierRoute(
   );
 }
 
-/** The existing catalog generation owns selected-account initialization and explicit refresh. */
 export function createPreparedAccountCatalogAccess(
   isCurrent: () => boolean,
   retirementSignal?: AbortSignal,
@@ -76,6 +74,7 @@ export function createPreparedAccountCatalogAccess(
 ): PreparedAccountCatalogAccess {
   const ownerIsCurrent = () => !retirementSignal?.aborted && isCurrent();
   const accounts = new Map<string, AccountCatalogObservation>();
+  let availabilityExpiry = Infinity;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const scheduleExpiry = () => {
     clearTimeout(expiryTimer);
@@ -83,7 +82,7 @@ export function createPreparedAccountCatalogAccess(
     if (!onChanged || !ownerIsCurrent()) {
       return;
     }
-    let nextExpiry = Infinity;
+    let nextExpiry = availabilityExpiry;
     for (const account of accounts.values()) {
       for (const observation of account.serviceTierObservations ?? []) {
         nextExpiry = Math.min(nextExpiry, observation.expiresAt);
@@ -99,7 +98,10 @@ export function createPreparedAccountCatalogAccess(
           return;
         }
         const now = Date.now();
-        let changed = false;
+        let changed = availabilityExpiry <= now;
+        if (changed) {
+          availabilityExpiry = Infinity;
+        }
         for (const account of accounts.values()) {
           const previous = account.serviceTierObservations;
           account.serviceTierObservations = previous?.filter(({ expiresAt }) => expiresAt > now);
@@ -110,7 +112,7 @@ export function createPreparedAccountCatalogAccess(
           onChanged();
         }
       },
-      Math.max(0, nextExpiry - Date.now()),
+      Math.min(MAX_TIMER_TIMEOUT_MS, Math.max(0, nextExpiry - Date.now())),
     );
     expiryTimer.unref();
   };
@@ -152,6 +154,12 @@ export function createPreparedAccountCatalogAccess(
     { once: true },
   );
   return {
+    invalidateAt(at) {
+      if (onChanged && ownerIsCurrent() && at < availabilityExpiry) {
+        availabilityExpiry = at;
+        runInDetachedAsyncContext(scheduleExpiry);
+      }
+    },
     reconcileAuth(authStore, includesProvider, profileIds) {
       if (!ownerIsCurrent()) {
         return;
@@ -165,7 +173,6 @@ export function createPreparedAccountCatalogAccess(
         }
         const profileId = identityKey.slice("profile:".length);
         const credential = authStore.profiles[profileId];
-        // Shared auth refresh never loads unselected personal accounts.
         if (!credential && isUserModelAuthProfileId(profileId)) {
           continue;
         }
@@ -306,7 +313,6 @@ export function createPreparedAccountCatalogAccess(
               const outcomes = await params.load(() => assertCurrent(captured));
               assertCurrent(captured);
               captured.pending = undefined;
-              // Refresh retires old projections and response hints only after discovery succeeds.
               const published = pending.refresh
                 ? createAccount(identityKey, { source: "profile", credential: params.credential })
                 : captured;
@@ -330,7 +336,6 @@ export function createPreparedAccountCatalogAccess(
         };
         captured.pending = pending;
       }
-      // Warm reads consume the last publication; only cold discovery and explicit refresh wait.
       if (needsDiscovery) {
         observation.pending!.refresh ||= params.refresh === true;
         observation = await observation.pending!.promise;
@@ -390,15 +395,12 @@ export function replacePreparedModelCatalogAuth(
   };
   const retained = selectStore(previous.authStore, false);
   const refreshed = selectStore(next.authStore, true);
-  // Both partitions belong to this agent; merging must retain each local-origin list.
   for (const key of ["runtimeLocalProfileIds", "runtimeLocalOrderProviderIds"] as const) {
     if (retained[key] || refreshed[key]) {
       refreshed[key] = [...new Set([...(retained[key] ?? []), ...(refreshed[key] ?? [])])];
     }
   }
   return {
-    // Durable rows outside this request can predate their last CLI overlay. Preserve
-    // each untouched provider's catalog/auth pair, including local-origin metadata.
     authStore: mergeAuthProfileStores(retained, refreshed, {
       preserveBaseRuntimeExternalProfiles: true,
     }),
@@ -504,12 +506,10 @@ async function refreshScopedModelCatalogAuth(
   return replacePreparedModelCatalogAuth(owner.readAuth(), refreshed, includesProvider);
 }
 
-/** Refreshes scoped auth and merges it over the owner's current catalog auth. */
 export async function loadScopedModelCatalogAuth(
   owner: PreparedModelCatalogAuthOwner,
   scope: PreparedModelRuntimeAuthScope,
 ): Promise<PreparedModelRuntimeAuth> {
-  // The refresh holds only the plugins it calls, so a hung auth hook defers no other reload.
   owner.assertCurrent();
   const { authStore, authModes } = await runWithPreparedPluginGeneration(owner, () =>
     refreshScopedModelCatalogAuth(owner, scope),
@@ -517,7 +517,6 @@ export async function loadScopedModelCatalogAuth(
   return { authStore, authModes: Object.freeze(authModes) };
 }
 
-/** Rechecks CLI backend logins on demand and publishes only a changed result. */
 export function createNativeLoginRecheck(
   owner: PreparedModelCatalogAuthOwner,
   eligibleProviders: readonly string[],
@@ -552,7 +551,6 @@ export function createNativeLoginRecheck(
         signal.throwIfAborted();
         owner.assertCurrent();
         const current = owner.readAuth();
-        // Native availability changes independently of stored profiles; reuse their current owner.
         Object.assign(
           credentials,
           resolveAgentCredentialMapFromStore(current.authStore, { config: input.config }),
@@ -582,9 +580,6 @@ export function createNativeLoginRecheck(
       return undefined;
     }
     checkedAt = now;
-    // The owner publishes after the triggering read returns; that caller's closed
-    // plugin invocation scope must not own the probe or the publication.
-    // The probe holds only the plugins it calls, so a hung login probe defers no other reload.
     pending = runInDetachedAsyncContext(async () => {
       owner.assertCurrent();
       await runWithPreparedPluginGeneration(owner, recheck);

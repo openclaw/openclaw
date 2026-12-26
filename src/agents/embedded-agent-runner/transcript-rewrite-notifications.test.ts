@@ -22,7 +22,7 @@ import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentAssistantMessage as assistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
 import { repairRejectedThinkingReplayInSessionManager as repairThinking } from "./thinking-replay-repair.js";
-import { truncateOversizedToolResultsInSessionManager as truncateSession } from "./tool-result-truncation.js";
+import { truncateOversizedToolResultsInSessionManager as truncateSession } from "./tool-result-transcript-truncation.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -88,7 +88,6 @@ describe("committed transcript rewrite notifications", () => {
     const before = loadTranscriptEventsSync(scope);
     using observed = observe(scope);
     const { internal, external } = observed;
-    // Caller labels can lag a rebound manager; only its persisted target owns the update.
     const caller = {
       sessionFile: "sqlite:other:old-session:/synthetic/old-store.json",
       sessionId: "old-session",

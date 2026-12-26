@@ -105,7 +105,6 @@ defineDiscordVoiceTests((harness) => {
       const f = await fixture(mode);
       await startTranscripts(f.manager, f.sink);
       const starts = ["100000000000000001", "guest-a", "guest-b"].map(f.begin);
-      // The packet that triggered speaking.start is delivered immediately after the listener.
       expect([...f.streams.keys()]).toEqual(["100000000000000001", "guest-a", "guest-b"]);
       for (const [index, stream] of [...f.streams.values()].entries()) {
         stream.end(Buffer.alloc(96_000, index + 1));
@@ -203,7 +202,6 @@ defineDiscordVoiceTests((harness) => {
       const writeWav = voiceAudio.writeVoiceWavFile;
       const wavSpy = vi.spyOn(voiceAudio, "writeVoiceWavFile").mockImplementation(async (pcm) => {
         const wav = await writeWav(pcm);
-        // Admission has completed; change the observed member roles before the chunk's queue check.
         allowed = (await fs.readFile(wav.path))[44] !== excluded;
         return wav;
       });
@@ -431,8 +429,6 @@ defineDiscordVoiceTests((harness) => {
       stream.write(Buffer.alloc(192_000, 2));
       stream.end(Buffer.alloc(192_000, 3));
       try {
-        // Speech ends while the middle STT request is still pending, so the finalizer
-        // is already queued before its outcome is known.
         await receiving;
         await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
         expect(f.sink.mock.calls.map(([utterance]) => utterance.text)).toEqual([texts[0]]);
@@ -457,7 +453,6 @@ defineDiscordVoiceTests((harness) => {
       if (middle === "failure") {
         expect(agentCommandMock).not.toHaveBeenCalled();
         expect(controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
-        // A failed utterance must not poison the next one on the same receiver.
         transcribeAudioFileMock.mockResolvedValue({ text: "A complete new request" });
         await f.audio("100000000000000001", 4);
         expect(agentCommandMock).toHaveBeenCalledOnce();
@@ -512,7 +507,6 @@ defineDiscordVoiceTests((harness) => {
       transcribeAudioFileMock.mockImplementation(async ({ filePath }) => {
         const wav = await fs.readFile(filePath);
         const marker = wav.readUInt8(44);
-        // Conversation-only STT must not block recording; finish it after the captured chunk.
         if (reverseTranscription && marker === 1) {
           await releaseOpeningTranscription.promise;
         }
@@ -540,8 +534,6 @@ defineDiscordVoiceTests((harness) => {
       const receiving = f.beginSpeaking("100000000000000001");
       const stream = f.streams.get("100000000000000001")!;
       try {
-        // Each decoded packet is 20 ms of 48 kHz stereo PCM. Change capture only
-        // after the receiver has consumed the opening speech, before utterance end.
         for (let frame = 0; frame < openingFrames; frame++) {
           stream.write(Buffer.alloc(3_840, 1));
         }
@@ -601,6 +593,7 @@ defineDiscordVoiceTests((harness) => {
 
   it("transcribes with media config hot-reloaded after the voice session started", async () => {
     const audioModel = (model: string): OpenClawConfig => ({
+      plugins: { enabled: false },
       tools: { media: { models: [{ provider: "openai", model, capabilities: ["audio"] }] } },
     });
     const owner: OpenClawConfig = { commands: { ownerAllowFrom: ["discord:100000000000000001"] } };
@@ -700,8 +693,6 @@ defineDiscordVoiceTests((harness) => {
         stream.write(Buffer.alloc(96_000, 1));
         await entered.promise;
         await startTranscripts(f.manager, replacement, "notes-2");
-        // This second packet crosses the registration writer while the SAME
-        // subscription/decoder still owns the preceding packet's old receipt.
         stream.end(Buffer.alloc(96_000, 2));
       } finally {
         release.resolve();
@@ -852,7 +843,6 @@ defineDiscordVoiceTests((harness) => {
       } finally {
         clock.mockRestore();
       }
-      // Observe the real WAV write/queue work, not a one-second disk deadline.
       await f.entry.processingQueue;
       expect(transcribeAudioFileMock).toHaveBeenCalled();
     } finally {

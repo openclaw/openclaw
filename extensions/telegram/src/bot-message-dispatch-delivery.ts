@@ -11,7 +11,10 @@ import {
   selectLongerFinalText,
   type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import {
   copyReplyPayloadMetadata,
@@ -63,7 +66,7 @@ import {
   type LaneName,
   type TelegramSendPayloadOptions,
 } from "./lane-delivery-text-deliverer.js";
-import { isTelegramRateLimitError } from "./network-errors.js";
+import { isTelegramClientRejection, isTelegramRateLimitError } from "./network-errors.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import {
   createTelegramPromptContextProjectionSequence,
@@ -179,7 +182,6 @@ export async function sendPayload(
     return { visibleReplySent: false, suppression: { reason: "channel_transform" } };
   }
   const deliverySession = getGroupThreadDeliverySession();
-  // Keep parallel participants' media policy and transcript identity off the shared turn.
   const turn = deliverySession
     ? {
         ...sourceTurn,
@@ -255,8 +257,6 @@ export async function sendPayload(
       plan,
       info: { kind: "final" },
       replyToMode: effectiveReplyToMode,
-      // ReplyToId describes inbound ancestry. Reuse the preview's prepared target
-      // so an untagged final cannot inherit a topic-creation service message.
       replyToId:
         effectivePayload.replyToId ??
         (turn.draftReplyToMessageId !== undefined ? String(turn.draftReplyToMessageId) : null),
@@ -281,9 +281,6 @@ export async function sendPayload(
     });
     if (durable.status === "failed") {
       sourceTurn.finalDeliveryError = durable.error;
-      // An unsent flood refusal that the delivery queue still holds is replayed by
-      // recovery once Telegram allows; asking the user to resend would precede it.
-      // Missing or released custody keeps the normal failure handling.
       if (durable.retainedForRecovery === true && isTelegramRateLimitError(durable.error)) {
         sourceTurn.finalHandoff = "delivery-queue";
       }
@@ -299,7 +296,6 @@ export async function sendPayload(
     }
   }
   try {
-    // The shared dispatcher records this exchange after delivery completes.
     const transcriptMirror = hasReplyPayloadFinalDeliveryCapture(payload)
       ? undefined
       : createTelegramTranscriptMirror(turn, sourceTurn);
@@ -327,8 +323,6 @@ export async function sendPayload(
       if (!result.receipt?.platformMessageIds.length) {
         throw error;
       }
-      // Telegram accepted every part; a later prompt-context write failure cannot
-      // turn that receipt into an uncertain send or authorize a delivery warning.
       if (options?.durable) {
         await observeFinalDelivery(turn, { visibleReplySent: true, receipt: result.receipt });
       }
@@ -341,7 +335,19 @@ export async function sendPayload(
     turn.deliveryState.markDelivered();
     return { visibleReplySent: true, receipt: result.receipt };
   } catch (error) {
-    return await failPromptContextSequence(projectionSequence, error);
+    const rejected =
+      !options?.durable &&
+      !isChannelPartialDeliveryError(error) &&
+      isTelegramClientRejection(error);
+    return await failPromptContextSequence(
+      projectionSequence,
+      rejected
+        ? new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
+            cause: error,
+            retryable: false,
+          })
+        : error,
+    );
   }
 }
 
@@ -354,8 +360,6 @@ export async function handlePreviewFinalizedResult(
     return;
   }
   if (!turn.isSuperseded()) {
-    // A finalized preview is the durable Telegram message. Emit the composite
-    // terminal here so plugin and internal observers see that one provider result.
     emitTelegramMessageSentHooks({
       sessionKeyForInternalHooks: turn.context.ctxPayload.SessionKey,
       chatId: String(turn.context.chatId),
@@ -378,8 +382,6 @@ export async function handlePreviewFinalizedResult(
     }
   }
   if (result.kind === "preview-finalized-partial") {
-    // The preview is already visible, so this failure is terminal: preserve its
-    // receipt and prevent outer fallback delivery from duplicating the message.
     throw mergeTelegramPartialDeliveryError(result.error, {
       ...result.deliveryResult,
       visibleReplySent: true,
@@ -499,8 +501,6 @@ export async function deliverFinalAnswerText(
   const isFollowUp = turn.previewLifecycle.finalDelivered;
   let result: LaneDeliveryResult;
   if (!isFollowUp && turn.streamMode === "progress") {
-    // A temporary progress card does not consume the final answer's reply target.
-    // Freeze writes, but keep the only visible progress until replacement is accepted.
     await turn.answerLane.stream?.discard().catch((error: unknown) => {
       logVerbose(`telegram progress discard failed: ${formatErrorMessage(error)}`);
     });
@@ -576,7 +576,6 @@ export async function deliverFallback(turn: Turn, reply: ReplyPayload, silent: b
     const result = await deliverReplies({
       replies: [reply],
       ...createDeliveryBaseOptions(turn),
-      // A restart status is not the final answer the next Gateway must still deliver.
       ...(reply.isStatusNotice ? { transcriptMirror: undefined } : {}),
       silent,
       mediaLoader: loadWebMedia,
@@ -584,7 +583,6 @@ export async function deliverFallback(turn: Turn, reply: ReplyPayload, silent: b
     if (result.delivered && !turn.previewLifecycle.finalDelivered) {
       await observeFinalDelivery(turn, { visibleReplySent: true, receipt: result.receipt }, true);
     } else if (result.delivered) {
-      // A diagnostic does not complete a partially delivered answer.
       turn.deliveryState.markDelivered();
     }
     return result;
@@ -667,8 +665,6 @@ export function createDeliveryState(
   return {
     deliveryState,
     deliverLaneText,
-    // Draft's rotate path calls this through the turn record: a direct import
-    // from draft.ts would recreate the draft<->delivery runtime import cycle.
     materializeAnswerLaneBeforeRotation: async () => {
       const turn = getTurn();
       const block = turn.activeAnswerBlockDelivery;

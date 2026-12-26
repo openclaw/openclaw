@@ -49,34 +49,30 @@ function mountPills(initial: Partial<ChatActivityPillsProps>) {
   };
 }
 
-it("reports a pursuing goal only after execution is confirmed and opens its current destination", () => {
+it("follows live goal state across a yield and opens the same goal", () => {
   const onOpen = vi.fn();
-  const initial = { value: goal, executionConfirmed: false, onOpen };
-  const view = mountPills({ goal: initial });
-  expect(view.button("Goal active: Verify the release")).toBeTruthy();
-  expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
-
-  view.update({ goal: { ...initial, executionConfirmed: true } });
-  const button = view.button("Pursuing goal: Verify the release");
+  const initial = { value: goal, onOpen };
+  const view = mountPills({ goal: { ...initial, goalRunState: "continuing" } });
+  const button = view.button("Continuing: Verify the release");
+  expect(button.querySelector(".text-shimmer")).not.toBeNull();
   button.click();
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
-
-  view.update({ goal: initial });
-  expect(view.button("Goal active: Verify the release")).toBeTruthy();
-  expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
+  view.update({ goal: { ...initial, goalRunState: "waiting" } });
+  expect(view.button("Waiting: Verify the release").querySelector(".text-shimmer")).toBeNull();
+  view.update({ goal: { ...initial, goalRunState: "idle" } });
+  expect(view.button("Paused until next reply: Verify the release")).toBeTruthy();
 });
 
-it("keeps an unconfirmed goal resume openable", () => {
+it("keeps a pending goal resume openable", () => {
   const onOpen = vi.fn();
   const view = mountPills({
     goal: {
       value: goal,
-      executionConfirmed: false,
-      recovery: { pending: false, goalId: goal.id, action: "resume", onCheck: async () => false },
+      pending: { goalId: goal.id, action: "resume" },
       onOpen,
     },
   });
-  const button = view.button("Couldn’t confirm the goal resumed: Verify the release");
+  const button = view.button("Resuming goal…: Verify the release");
   button.click();
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
 });
@@ -134,7 +130,7 @@ it("retains the goal action while approval hides subagent activity, then restore
   const onGoal = vi.fn();
   const onSubagents = vi.fn();
   const view = mountPills({
-    goal: { value: goal, executionConfirmed: false, onOpen: onGoal },
+    goal: { value: goal, onOpen: onGoal },
     subagents: {
       activities: [
         {

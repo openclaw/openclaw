@@ -50,7 +50,6 @@ function slackDnsRequestError(): Error {
 }
 
 describe("sendMessageSlack NO_REPLY literal", () => {
-  // Producers prepare agent replies; message-tool text is literal channel content.
   it("delivers a literal NO_REPLY text like sibling channels", async () => {
     const result = await send("NO_REPLY");
 
@@ -198,6 +197,41 @@ describe("sendMessageSlack blocks", () => {
       }),
     ).rejects.toThrow("ratelimited");
     expect(client.chat.postMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("opens the app DM for a custom sender (blocks: %s)", async (useBlocks) => {
+    await send(
+      "Report",
+      {
+        identity: { username: "Reporter" },
+        ...(useBlocks ? { blocks: [{ type: "divider" as const }] } : {}),
+      },
+      "user:U123",
+    );
+
+    expect(postedMessage()).toMatchObject({ channel: "D123", username: "Reporter" });
+    expect(client.conversations.open).toHaveBeenCalledWith({ users: "U123" });
+  });
+
+  it("falls back to the app identity when a custom DM cannot open without im:write", async () => {
+    setSlackDefaultSendIdentity("default", { iconEmoji: ":wave:" });
+    client.conversations.open.mockRejectedValueOnce(slackPlatformError("missing_scope"));
+
+    await send("Report", {}, "user:U123");
+
+    expect(client.conversations.open).toHaveBeenCalledOnce();
+    expect(postedMessage()).toMatchObject({ channel: "U123", text: "Report" });
+    expect(postedMessage()).not.toHaveProperty("icon_emoji");
+  });
+
+  it.each([
+    ["missing_scope", { threadTs: "171234.567" }],
+    ["missing_scope", { deliveryQueueId: "queued" }],
+    ["account_inactive", { identity: { username: "Reporter" } }],
+  ] as const)("does not post directly after %s with %j", async (code, options) => {
+    client.conversations.open.mockRejectedValueOnce(slackPlatformError(code));
+    await expect(send("Report", options, "user:U123")).rejects.toThrow(code);
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
   });
 
   it("posts user-target block messages directly without conversations.open", async () => {

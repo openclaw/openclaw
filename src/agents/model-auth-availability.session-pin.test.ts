@@ -157,7 +157,7 @@ describe.each(["acme", "openai"])("%s session account readiness", (provider) => 
           sessionAuthProfileSource: "user",
         }),
       ).toThrow(
-        state === "missing"
+        state !== "drifted-provider"
           ? expect.objectContaining({
               code: "selected_auth_profile_unavailable",
               message: `Selected auth profile "${pin}" is unavailable.`,

@@ -16,7 +16,7 @@ export const SessionsSendToolSchema = Type.Object({
       maxLength: SESSIONS_SEND_DESCRIPTION_MAX_LENGTH,
       pattern: "\\S",
       description:
-        "Sender-written preview, required when the message exceeds 280 characters. Write one short paragraph of at most 280 characters. The full message remains expandable.",
+        "Optional sender-written preview: one short paragraph of at most 280 characters. Without it, the preview shows the start of the message. The full message remains expandable.",
     }),
   ),
   timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -27,6 +27,17 @@ export const SessionsSendToolSchema = Type.Object({
       Type.Literal("followup"),
       Type.Literal("resume"),
     ]),
+  ),
+});
+
+export const WorkerReviewSendSchema = Type.Object({
+  ...Type.Omit(SessionsSendToolSchema, ["user", "mode"]).properties,
+  mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followup")])),
+  revisionOf: Type.Optional(
+    Type.String({
+      minLength: 1,
+      description: "Only for a revision request. Use the result ID supplied in this review.",
+    }),
   ),
 });
 

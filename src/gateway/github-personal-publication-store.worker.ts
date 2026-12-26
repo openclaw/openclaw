@@ -122,7 +122,6 @@ export function claimPersonalGitHubPublicationInDatabase(
   return { ...update, gateway_instance_id: instanceId, execution_id: executionId };
 }
 
-/** One execution closure owns writes; a later socket must explicitly confirm before claiming. */
 export function writePersonalGitHubPublicationInDatabase(
   database: OpenClawStateDatabase,
   row: PersonalGitHubPublicationRow,

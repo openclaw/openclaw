@@ -8,21 +8,19 @@ title: "Telegram setup"
 sidebarTitle: "Setup"
 ---
 
-Create the bot in BotFather, give OpenClaw its token, approve the first DM, and add the bot to a group.
-
 ## Quick setup
 
 <Steps>
   <Step title="Create the bot token in BotFather">
-    Both flows end with a token you paste into OpenClaw — pick one:
+    Pick one:
 
     - **Chat flow**: open Telegram and chat with **@BotFather**. Confirm the handle is exactly `@BotFather`. Run `/newbot`, follow the prompts, and save the token.
-    - **Web flow**: open [BotFather's web app](https://t.me/BotFather?startapp). It runs in every Telegram client, including [web.telegram.org](https://web.telegram.org). Create the bot in the UI, then copy its token.
+    - **Web flow**: open [BotFather's web app](https://t.me/BotFather?startapp). Create the bot in the UI, then copy its token.
 
   </Step>
 
   <Step title="Configure token and DM policy">
-    The fastest option is the CLI. It writes the token into your config for you:
+    Let the CLI write the token into your config:
 
 ```bash
 openclaw channels add --channel telegram --token <bot-token>
@@ -90,7 +88,7 @@ openclaw pairing approve telegram <CODE>
 </Steps>
 
 <Note>
-Token resolution is account-aware. `tokenFile` beats `botToken`, and `botToken` beats env. Config always wins over `TELEGRAM_BOT_TOKEN`, which only resolves for the default account. After a successful startup, OpenClaw caches the bot identity for up to 24 hours, so restarts skip an extra `getMe` call. Changing or removing the token clears that cache.
+`tokenFile` wins over `botToken`, and both win over `TELEGRAM_BOT_TOKEN`.
 </Note>
 
 ## Telegram side settings
@@ -109,7 +107,7 @@ Token resolution is account-aware. `tokenFile` beats `botToken`, and `botToken` 
   </Accordion>
 
   <Accordion title="Group permissions">
-    Admin status is controlled in Telegram group settings. Admin bots receive all group messages, useful for always-on group behavior.
+    Set admin status in the Telegram group settings. Admin bots receive all group messages.
   </Accordion>
 
   <Accordion title="Helpful BotFather toggles">
@@ -117,7 +115,7 @@ Token resolution is account-aware. `tokenFile` beats `botToken`, and `botToken` 
     - `/setjoingroups` — allow/deny group adds
     - `/setprivacy` — group visibility behavior
 
-    The same settings are available in [BotFather's web app](https://t.me/BotFather?startapp) if you prefer a UI over chat commands.
+    The same settings are available in [BotFather's web app](https://t.me/BotFather?startapp).
 
   </Accordion>
 </AccordionGroup>

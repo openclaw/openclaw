@@ -74,6 +74,18 @@ it("scans production code from bundled dependencies", () => {
   expectUnsafe({ "node_modules/dependency/index.js": SPAWN_SOURCE });
 });
 
+it.each([
+  [
+    "@openclaw/diffs",
+    "node_modules/playwright-core/lib/vite/traceViewer/assets/workbench-B9SN2Xrl.js",
+  ],
+  ["@openclaw/llama-cpp-provider", "dist/.setup/direct-io-default-Dnz5juhs.mjs"],
+])("rejects changed reviewed bytes in %s even without a critical finding", (name, path) => {
+  expect(() => scan({ [path]: "export {};" }, name)).toThrow(
+    "reviewed npm artifact content changed",
+  );
+});
+
 it("scans extensionless and directories.bin executables", () => {
   for (const [path, manifest] of [
     ["payload", {}],
@@ -104,7 +116,6 @@ it("classifies reviewed findings by their file layout", () => {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("rejects publisher-built packs whose reviewed finding bytes drifted", async () => {
-  // Stand-in publisher packer; the scan uses the real reviewed inventory.
   const tooling = tempDirs.make("publisher-tooling-");
   mkdirSync(join(tooling, "scripts"));
   const packer = `cp "${tooling}/$(basename "$4").tgz" "$OPENCLAW_PLUGIN_NPM_PACK_OUTPUT_DIR/"`;
@@ -118,7 +129,6 @@ it("rejects publisher-built packs whose reviewed finding bytes drifted", async (
     packageName,
     version: "1.0.0",
   }));
-  // brave has no reviewed finding and no pack, so packing it would fail.
   await expect(scanWithPublisherTooling(tooling, plan)).rejects.toThrow(
     new RegExp(
       `of 1 [\\s\\S]*${name}: unreviewed.*${sha256}.*worker-cli-<hash>[\\s\\S]*new hash`,

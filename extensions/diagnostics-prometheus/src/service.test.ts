@@ -17,12 +17,9 @@ import {
   type TrustedExporterInternalDiagnostics,
 } from "./service.test-helpers.js";
 
-// HTTP scrapes here exercise an authorized operator; the exporter's scope guard is covered by
-// service.http-scope.test.ts.
-vi.mock("openclaw/plugin-sdk/plugin-runtime", () => ({
-  getPluginRuntimeGatewayRequestScope: () => ({
-    client: { connect: { scopes: ["operator.read"] } },
-  }),
+// mock-isolation: scrape metrics with read authority outside a Gateway request.
+vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
+  getGatewayRequestAuthorityV1: () => ({ scopes: ["operator.read"] }),
 }));
 
 const sessionList = {
@@ -97,6 +94,36 @@ openclaw_models_list_requests_total{scope="agent",source="internal",view="config
     metrics.record({ ...catalog, toolCount: 99 }, untrusted);
     expectMetrics(metrics.render())(`openclaw_tool_catalog_total{mode="code-mode",source="client"} 2
 openclaw_tool_catalog_tools_total{mode="code-mode",source="client"} 22`);
+  });
+
+  it("distinguishes failed harness results from thrown errors and successful runs", () => {
+    using metrics = createMetricsHarness();
+    const run = {
+      runId: "harness-test",
+      provider: "test",
+      model: "test-model",
+      harnessId: "test",
+      durationMs: 7,
+    };
+    const result = { ...run, type: "harness.run.completed" } as const;
+    metrics.record({ ...result, outcome: "error", errorCategory: "TypeError" });
+    metrics.record({ ...result, outcome: "error" });
+    metrics.record({ ...result, outcome: "error", errorCategory: "private detail" });
+    metrics.record({ ...result, outcome: "completed", errorCategory: "TypeError" });
+    metrics.record({ ...run, type: "harness.run.error", phase: "send", errorCategory: "Error" });
+    const rendered = metrics.render();
+    for (const metric of [
+      "openclaw_harness_run_total",
+      "openclaw_harness_run_duration_seconds_count",
+    ]) {
+      const sample = (category: string, outcome: string, phase: string, count: number) =>
+        `${metric}{channel="unknown",error_category="${category}",harness="test",model="test-model",outcome="${outcome}",phase="${phase}",plugin="unknown",provider="test"} ${count}`;
+      expectMetrics(rendered)(sample("TypeError", "error", "none", 1));
+      expectMetrics(rendered)(sample("other", "error", "none", 2));
+      expectMetrics(rendered)(sample("none", "completed", "none", 1));
+      expectMetrics(rendered)(sample("Error", "error", "send", 1));
+    }
+    expectExcludes(rendered, "private detail");
   });
 
   it("distinguishes long runs through one hour without changing shorter-duration histograms", () => {
@@ -583,6 +610,18 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
     const unsubscribe = vi.fn();
     const outbound = { family: "provider", bytes: 9, chunks: 2, requests: 1 } as const;
     const stopOutbound = vi.fn();
+    const readTurnObjectCensus = vi.fn(() => [
+      {
+        kind: "attempt_context" as const,
+        harness: "codex" as const,
+        trigger: "announce" as const,
+        outcome: "ok" as const,
+        created: 18,
+        finalized: 15,
+        live: 3,
+        liveSettled: 2,
+      },
+    ]);
 
     exporter.service.start({
       config: { diagnostics: { enabled: true } },
@@ -594,6 +633,7 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
         debug: vi.fn(),
       },
       internalDiagnostics: {
+        readTurnObjectCensus,
         collectOutboundHttpBodyMetrics: () => ({ read: () => [outbound], stop: stopOutbound }),
         emit: (event) => emitted.push(event),
         onEvent: (listener) => {
@@ -608,6 +648,14 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
     });
 
     expect(listeners).toHaveLength(1);
+    expect(readTurnObjectCensus).not.toHaveBeenCalled();
+    expectMetrics(scrapeMetrics(exporter.handler))(
+      `openclaw_turn_objects_created{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 18
+openclaw_turn_objects_finalized{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 15
+openclaw_turn_objects_live{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 3
+openclaw_turn_objects_live_settled{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 2`,
+    );
+    expect(readTurnObjectCensus).toHaveBeenCalledOnce();
     expectDefined(listeners[0], "Prometheus diagnostics listener")(
       {
         ...baseEvent(),
@@ -712,7 +760,6 @@ describe("metrics HTTP handler", () => {
     expect(before).toContain('openclaw_queue_lane_size{lane="main"} 2\n');
     complete(error);
     expect(body.toString()).toBe(error ? before : "");
-    // Releasing a response must leave the store's prepared prefixes intact.
     metrics.record({ type: "queue.lane.enqueue", lane: "main", queueSize: 3 });
     expect(metrics.render()).toContain('openclaw_queue_lane_size{lane="main"} 3\n');
   });
@@ -833,6 +880,13 @@ describe("RPC attribution", () => {
     using metrics = createMetricsHarness();
     for (const query of [
       { shape: "cursor", limitBucket: "<=20", outcome: "delta", source: "wire" },
+      {
+        shape: "receipt",
+        limitBucket: "<=200",
+        outcome: "reset",
+        resetReason: "transcript-edit",
+        source: "wire",
+      },
     ] as const) {
       const event = {
         type: "gateway.rpc",
@@ -853,7 +907,10 @@ describe("RPC attribution", () => {
       );
     }
     expect(metrics.render()).toContain(
-      'openclaw_gateway_rpc_response_bytes_sum{method="chat.history"} 1276\n',
+      'openclaw_gateway_rpc_response_bytes_sum{method="chat.history"} 2552\n',
+    );
+    expect(metrics.render()).toContain(
+      'openclaw_chat_history_resets_total{reason="transcript-edit",shape="receipt"} 1\n',
     );
   });
 });

@@ -8,8 +8,9 @@ import {
   PluginsControlUiCatalogSchema,
   PluginsControlUiStatusResultSchema,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -191,10 +192,15 @@ function activateFixture(origin: PluginRecord["origin"] = "bundled") {
 }
 
 function cookieForGrant(
-  overrides: { pluginId?: string; generation?: string; profileId?: string } = {},
+  overrides: {
+    pluginId?: string;
+    generation?: string;
+    profileId?: string;
+    callerScopes?: string[];
+  } = {},
 ): string {
   const response = createResponse();
-  const [grant] = listControlUiPluginTabAuthGrants(["operator.read"]);
+  const [grant] = listControlUiPluginTabAuthGrants(overrides.callerScopes ?? ["operator.read"]);
   if (!grant) {
     throw new Error("Expected scoped Control UI grant");
   }
@@ -224,7 +230,6 @@ afterEach(() => {
 });
 
 beforeAll(async () => {
-  // Compile the real Control UI owner during setup, before the HTTP request deadline starts.
   await import("./control-ui.js");
 });
 
@@ -540,8 +545,6 @@ it("keeps native asset cookies Secure for each independently present forwarded h
   await withConfig(
     async () => {
       activateFixture();
-      // Exercise the post-authentication issuer, not an earlier proxy-attribution
-      // denial. Each header must prevent the HTTP exception on its own.
       for (const header of [
         "forwarded",
         "x-real-ip",
@@ -693,7 +696,6 @@ it("serves hardlinked bundled assets, reloads a hardlinked manifest, and preserv
     expect(
       reportControlUiPluginActivation(browser, activation(third.plugins[0]!.revision, "failed")),
     ).toBe(true);
-    // Failed activations still use the first renderer, including its later imports.
     const retainedChunk = await read(entry.entryUrl.replace(/index\.js$/u, "lazy.js"));
     expect(responseHeader(retainedChunk, "cache-control")).toBe(immutableCache);
     expectBody(retainedChunk, firstChunk);
@@ -731,60 +733,53 @@ it("serves profile-bound cookie assets with a replaced profile catalog", async (
   });
 });
 
-it.each(["response closure"] as const)(
-  "refuses asset disclosure after %s during profile preparation",
-  async () => {
-    await withOpenClawTestState({ prefix: "native-ui-profile-authority-" }, async () => {
-      await withConfig(async () => {
-        activateFixture();
-        const entry = (await listControlUiPluginCatalog()).plugins[0]!;
-        const profile = ensureProfileForEmail("reader@example.test");
-        const prepared = createDeferred();
-        const resume = createDeferred();
-        const prepare = userProfileCatalog.prepareUserProfileCatalog;
-        const preparation = vi
-          .spyOn(userProfileCatalog, "prepareUserProfileCatalog")
-          .mockImplementationOnce(async () => {
-            const catalog = await prepare();
-            prepared.resolve();
-            await resume.promise;
-            return catalog;
-          });
-        const currentAuth = AUTH_TOKEN;
-        const request = createRequest({
-          path: entry.entryUrl,
-          headers: { cookie: cookieForGrant({ profileId: profile.id }) },
+it("refuses asset disclosure after response closure during profile preparation", async () => {
+  await withOpenClawTestState({ prefix: "native-ui-profile-authority-" }, async () => {
+    await withConfig(async () => {
+      activateFixture();
+      const entry = (await listControlUiPluginCatalog()).plugins[0]!;
+      const profile = ensureProfileForEmail("reader@example.test");
+      const prepared = createTestCheckpoint();
+      const resume = createDeferred();
+      const prepare = userProfileCatalog.prepareUserProfileCatalog;
+      const preparation = vi
+        .spyOn(userProfileCatalog, "prepareUserProfileCatalog")
+        .mockImplementationOnce(async () => {
+          const catalog = await prepare();
+          prepared.resolve();
+          await resume.promise;
+          return catalog;
         });
-        const response = makeMockHttpResponse();
-        const operation = handleControlUiPluginAssetRequest(request, response.res, {
-          auth: currentAuth,
-          getResolvedAuth: () => currentAuth,
-          basePath: "",
-        });
-        try {
-          await awaitGateBeforeSettlement(
-            prepared.promise,
-            operation,
-            "asset request completed before profile preparation",
-          );
-          response.res.destroy();
-          resume.resolve();
-          expect(await operation).toBe(true);
-          expect(response.end).not.toHaveBeenCalled();
-        } finally {
-          resume.resolve();
-          try {
-            await operation;
-          } finally {
-            preparation.mockRestore();
-            response.res.destroy();
-            request.destroy();
-          }
-        }
+      const currentAuth = AUTH_TOKEN;
+      const request = createRequest({
+        path: entry.entryUrl,
+        headers: { cookie: cookieForGrant({ profileId: profile.id }) },
       });
+      const response = makeMockHttpResponse();
+      const operation = handleControlUiPluginAssetRequest(request, response.res, {
+        auth: currentAuth,
+        getResolvedAuth: () => currentAuth,
+        basePath: "",
+      });
+      try {
+        await prepared.waitBefore(operation, "asset request completed before profile preparation");
+        response.res.destroy();
+        resume.resolve();
+        expect(await operation).toBe(true);
+        expect(response.end).not.toHaveBeenCalled();
+      } finally {
+        resume.resolve();
+        try {
+          await operation;
+        } finally {
+          preparation.mockRestore();
+          response.res.destroy();
+          request.destroy();
+        }
+      }
     });
-  },
-);
+  });
+});
 
 it("retains advertised revisions and receipts only for the exact backend owner", async () => {
   const fixture = activateFixture();
@@ -878,7 +873,6 @@ it("refuses reloads past 64 MiB without evicting advertised assets", async () =>
     });
     expectBody(original, firstSource);
   });
-  // Selecting an already advertised build needs no additional cache capacity.
   fixture.write("index.js", firstSource);
   expect((await reloadControlUiPluginCatalog("native-ui")).plugins).toEqual(first.plugins);
 });
@@ -926,6 +920,35 @@ it("requires owner-bound read grants and never serves source files, maps, or esc
     ]) {
       expectUncached(await read(prefix + suffix), 404, suffix);
     }
+  });
+});
+
+it("serves the catalog and assets to session-only callers without general reads", async () => {
+  activateFixture();
+  const entry = (await listControlUiPluginCatalog()).plugins[0]!;
+  const sessionOnly = ["operator.sessions.write"];
+  expect(authorizeOperatorScopesForMethod("plugins.controlUi.list", sessionOnly)).toMatchObject({
+    allowed: true,
+  });
+  expect(authorizeOperatorScopesForMethod("plugins.controlUi.report", sessionOnly)).toMatchObject({
+    allowed: true,
+  });
+  expect(authorizeOperatorScopesForMethod("config.get", sessionOnly)).toEqual({
+    allowed: false,
+    missingScope: "operator.read",
+  });
+  for (const scopes of [[], ["operator.approvals"]]) {
+    expect(authorizeOperatorScopesForMethod("plugins.controlUi.list", scopes)).toMatchObject({
+      allowed: false,
+    });
+    expect(listControlUiPluginTabAuthGrants(scopes)).toEqual([]);
+  }
+  expect(listControlUiPluginTabAuthGrants(sessionOnly)).toEqual([
+    expect.objectContaining({ pluginId: "native-ui", scopes: ["operator.sessions.read"] }),
+  ]);
+  await withAssetServer(async (server) => {
+    const cookie = cookieForGrant({ callerScopes: sessionOnly });
+    expectBody(await fetchAsset(server, entry.entryUrl, { headers: { cookie } }), firstSource);
   });
 });
 
@@ -1026,4 +1049,72 @@ it("snapshots navigation SVGs separately from panel artwork", async () => {
   const rejected = await reloadControlUiPluginCatalog(fixture.record.id);
   expect(rejected.plugins).toHaveLength(1);
   expect(rejected.plugins[0]).not.toHaveProperty("navigationIcon");
+});
+
+it("keeps native plugin assets and grants on the requesting dashboard mount", async () => {
+  await withConfig(
+    async () => {
+      const fixture = activateFixture();
+      fixture.write("index.js", 'import "./child.js";');
+      fixture.write("child.js", firstSource);
+      const [local] = (await listControlUiPluginCatalog()).plugins;
+      const prefix = "/__openclaw__/plugins/control-ui/native-ui/";
+      expect(local?.entryUrl).toBe(`/console${prefix}${local?.revision}/index.js`);
+      const principal = {
+        kind: "owner",
+        peerKey: "test-peer",
+        authority: { v: 2, clawId: "studio", generation: "current", grantId: "test" },
+      } as const;
+      const server = createTestGatewayServer({
+        resolvedAuth: AUTH_TOKEN,
+        overrides: {
+          controlUiEnabled: true,
+          controlUiBasePath: "/console",
+          ingressTransport: {
+            kind: "openclaw-id-tunnel",
+            clientIp: "192.0.2.1",
+            peerKey: principal.peerKey,
+            resolveChannel: () => principal,
+          },
+        },
+      });
+      const bootstrap = await fetchAsset(server, "/control-ui-config.json");
+      expect(bootstrap.res.statusCode).toBe(200);
+      const entry = {
+        ...local,
+        entryUrl: `${prefix}${local?.revision}/index.js`,
+        styles: [`${prefix}${local?.revision}/theme.css`],
+        imports: [`${prefix}${local?.revision}/child.js`],
+      };
+      expect(JSON.parse(bootstrap.getBody())).toMatchObject({
+        basePath: "",
+        pluginControlUiModules: [entry],
+        pluginFrameGrants: [{ pluginId: "native-ui", path: prefix, match: "prefix" }],
+      });
+      expect(cookies(bootstrap)).toEqual([]);
+      expectBody(await fetchAsset(server, entry.entryUrl), 'import "./child.js";');
+      const client = {
+        ...makeGatewayClient({
+          connId: "tunnel",
+          clientId: GATEWAY_CLIENT_IDS.CONTROL_UI,
+          mode: "webchat",
+        }),
+        internal: { openclawIdPrincipal: principal },
+      };
+      for (const method of ["plugins.controlUi.list", "plugins.controlUi.reload"]) {
+        const respond = vi.fn<RespondFn>();
+        await pluginsControlUiHandlers[method]!({
+          req: { type: "req", id: "native", method, params: {} },
+          params: {},
+          client,
+          context: createGatewayRequestContext(makeContextParams()),
+          respond,
+          isWebchatConnect: () => true,
+        });
+        expect(respond.mock.calls[0]?.[1]).toMatchObject({ plugins: [entry] });
+      }
+      expect((await listControlUiPluginCatalog()).plugins).toEqual([local]);
+    },
+    { gateway: { controlUi: { basePath: "/console" } } },
+  );
 });

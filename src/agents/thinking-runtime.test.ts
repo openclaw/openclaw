@@ -8,6 +8,7 @@ import {
 import { restoreRegisteredAgentHarnesses } from "./harness/registry.test-support.js";
 import type { AgentHarness } from "./harness/types.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
+import { providerConfig } from "./model-catalog-fixtures.test-support.js";
 import {
   hasResolvedThinkingCatalogEntry,
   resolveCandidateThinkingLevel,
@@ -163,17 +164,11 @@ describe("resolveEffectiveAgentRuntime", () => {
     },
     {
       name: "explicit provider policy",
-      cfg: {
-        models: {
-          providers: {
-            openai: {
-              baseUrl: "https://api.openai.com/v1",
-              agentRuntime: { id: "codex" },
-              models: [],
-            },
-          },
-        },
-      },
+      cfg: providerConfig("openai", {
+        baseUrl: "https://api.openai.com/v1",
+        agentRuntime: { id: "codex" },
+        models: [],
+      }),
       expected: "codex",
     },
     {
@@ -343,7 +338,6 @@ describe("resolveEffectiveAgentRuntime", () => {
         level: requested,
       }),
     ).toBe("ultra");
-    expect(requested).toBe("ultra");
   });
 
   it("re-evaluates every candidate from the immutable request so later support can upgrade", () => {

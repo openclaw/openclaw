@@ -14,7 +14,6 @@ import { downloadTextFile } from "../../lib/download.ts";
 
 export type ChatExportResult = "downloaded" | "empty";
 
-// A capped row retains its role and tool envelope. Its text is only known after recovery.
 function chatMarkdownRole(message: unknown) {
   const rawRole = asOptionalRecord(message)?.role;
   const role = typeof rawRole === "string" ? normalizeRoleForGrouping(rawRole) : undefined;

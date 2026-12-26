@@ -1,6 +1,5 @@
-// Only inference is synthetic; the Gateway prepares and serves both videos.
 import { execFile } from "node:child_process";
-import { copyFile } from "node:fs/promises";
+import { copyFile, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
@@ -18,7 +17,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { pairControlUiPage } from "../test-helpers/control-ui-browser-pairing.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { connectChatGateway, runGatewayCli } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture, runGatewayCli } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const sessionKey = "agent:main:video-original-proof";
@@ -26,18 +25,11 @@ const prompt = "Show the two review clips.";
 const caption = "Two clips from the field review.";
 const firstName = "orchard.mov";
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 const suite = createControlUiE2eSuite({
   name: "Selected video link with a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     let reply: string;
     const provider = await reserveTestPortListener({
@@ -113,7 +105,6 @@ const suite = createControlUiE2eSuite({
       instance.env.OPENCLAW_WORKSPACE_DIR = instance.state.workspaceDir;
       const first = path.join(instance.state.workspaceDir, firstName);
       const second = path.join(instance.state.workspaceDir, "harbor.mp4");
-      // A QuickTime clip uses asynchronous playback preparation even with a warm rendition.
       await promisify(execFile)("ffmpeg", [
         "-hide_banner",
         "-loglevel",
@@ -150,7 +141,7 @@ suite.define(() => {
     await suite.runScenario(test, {
       retainedState: () => instance.stateDir,
       run: async () => {
-        await client.request("sessions.create", {
+        await getClient().request("sessions.create", {
           key: sessionKey,
           agentId: "main",
           label: "Video gallery",
@@ -211,6 +202,82 @@ suite.define(() => {
             await opened.close();
           },
         );
+      },
+    });
+  }, 120_000);
+
+  it("shows a saved QuickTime recording beside an image without requesting playback", async (test) => {
+    await suite.runScenario(test, {
+      retainedState: () => instance.stateDir,
+      run: async () => {
+        const key = "agent:main:video-preview-proof";
+        const name = "Screen Recording 2025-06-17 at 14.28.51.mov";
+        const file = path.join(instance.state.workspaceDir, name);
+        await promisify(execFile)("ffmpeg", [
+          "-loglevel",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "testsrc2=s=640x360:r=12:d=6",
+          "-c:v",
+          "libx264",
+          "-threads",
+          "1",
+          file,
+        ]);
+        const recording = await readFile(file);
+        await getClient().request("sessions.create", { key, agentId: "main", label: "Uploads" });
+        await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+          await pairControlUiPage(page, (args) => runGatewayCli(instance, args));
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+          await waitForControlUiGatewayReady(page);
+          const requests: (string | undefined)[] = [];
+          page.on("request", (request) => {
+            const url = new URL(request.url());
+            if (url.searchParams.get("filename") === name && !url.searchParams.has("meta")) {
+              requests.push(
+                url.searchParams.has("playback") ? "playback" : request.headers().range,
+              );
+            }
+          });
+          await page
+            .locator(".agent-chat__file-input")
+            .first()
+            .setInputFiles([
+              {
+                name: "image.png",
+                mimeType: "image/png",
+                buffer: await readFile("ui/public/apple-touch-icon.png"),
+              },
+              { name, mimeType: "video/quicktime", buffer: recording },
+            ]);
+          await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill(prompt);
+          await page.getByRole("button", { name: "Send message", exact: true }).click();
+          const gallery = page.locator(".chat-group.user .chat-message-images");
+          const play = gallery.getByRole("button", { name: `Play: ${name}`, exact: true });
+          const download = gallery.getByRole("link", { name: `Download ${name}`, exact: true });
+          const expectPoster = async () => {
+            await expectBrowser(download).toHaveAttribute("href", /assistant-media\?/u);
+            await expectBrowser(download).toHaveAttribute("download", name);
+            await expectBrowser(play.locator("img")).toBeVisible();
+            await expectBrowser(play).toHaveAttribute("title", name);
+            await expectBrowser(gallery.locator("video")).toHaveCount(0);
+
+            let bytes = 0;
+            for (const range of requests.splice(0)) {
+              const match = /^bytes=(\d+)-(\d+)$/u.exec(range ?? "");
+              expect(match).not.toBeNull();
+              bytes += Number(match?.[2]) - Number(match?.[1]) + 1;
+            }
+            expect(bytes).toBeLessThan(recording.length);
+          };
+          await expectPoster();
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          await expect.poll(() => requests.length).toBeGreaterThan(0);
+          await expectPoster();
+        });
       },
     });
   }, 120_000);

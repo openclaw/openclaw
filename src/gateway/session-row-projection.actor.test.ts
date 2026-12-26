@@ -11,16 +11,13 @@ import { buildSessionTranscriptTurnExpectedState } from "../config/sessions/sess
 import type { InternalSessionEntry as Entry } from "../config/sessions/types.js";
 import { patchSessionEntry as patchSdkSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as rowFixture from "./session-row-projection.read-fixture.test-support.js";
 import * as transcriptBackfill from "./session-row-transcript-backfill.js";
 
-// Hold GatewayScheduler timeouts so WAL maintenance stays outside the request SQL budget.
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 const authority = { assertCurrent() {}, authorize() {} };
 type Scope = { agentId: string; sessionKey: string };
@@ -200,7 +197,6 @@ it("publishes user and assistant actor previews without background reads or losi
       },
     });
     await expectPreview("Committed answer", 2);
-    // The appended reply is a display fact: the row's exact read settles it, not a background queue.
     expect(reads).toEqual([[scope.sessionKey]]);
     expect(
       projection.snapshot(query, { includeLastMessage: true }).row?.lastAssistantMessage,

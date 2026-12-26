@@ -4,14 +4,21 @@ import {
   DEFAULT_ACCOUNT_ID,
   defineTokenCredential,
   hasConfiguredSecretInput,
+  patchScopedAccountConfig,
+  promptSingleChannelSecretInput,
   setSetupChannelEnabled,
   splitSetupEntries,
   createSetupTranslator,
 } from "openclaw/plugin-sdk/setup";
-import type { ChannelSetupWizard } from "openclaw/plugin-sdk/setup";
+import type { ChannelSetupWizard, OpenClawConfig } from "openclaw/plugin-sdk/setup";
+import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
-import { listTelegramAccountIds, resolveTelegramAccount } from "./accounts.js";
+import {
+  listTelegramAccountIds,
+  mergeTelegramAccountConfig,
+  resolveTelegramAccount,
+} from "./accounts.js";
 import {
   applyTelegramAllowFrom,
   getTelegramTokenHelpLines,
@@ -28,6 +35,29 @@ import {
 const t = createSetupTranslator();
 
 const channel = "telegram" as const;
+const botTokenPrompt = {
+  providerHint: channel,
+  credentialLabel: t("wizard.telegram.botToken"),
+  preferredEnvVar: "TELEGRAM_BOT_TOKEN",
+  envPrompt: t("wizard.telegram.tokenEnvPrompt"),
+  keepPrompt: t("wizard.telegram.tokenKeepPrompt"),
+  inputPrompt: t("wizard.telegram.tokenInputPrompt"),
+};
+
+function patchBotToken(params: {
+  cfg: OpenClawConfig;
+  accountId: string;
+  patch: Record<string, unknown>;
+}) {
+  return patchScopedAccountConfig({
+    cfg: params.cfg,
+    channelKey: channel,
+    accountId: params.accountId,
+    scopeDefaultToAccounts: params.cfg.channels?.telegram?.accounts !== undefined,
+    patch: params.patch,
+    clearFields: ["tokenFile"],
+  });
+}
 
 export const telegramSetupWizard: ChannelSetupWizard = {
   channel,
@@ -54,16 +84,13 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       inputKey: "token",
       configKey: "botToken",
       configuredFields: ["botToken", "tokenFile"],
-      providerHint: channel,
-      credentialLabel: t("wizard.telegram.botToken"),
-      preferredEnvVar: "TELEGRAM_BOT_TOKEN",
+      ...botTokenPrompt,
       helpTitle: t("wizard.telegram.botToken"),
       helpLines: getTelegramTokenHelpLines(),
-      envPrompt: t("wizard.telegram.tokenEnvPrompt"),
-      keepPrompt: t("wizard.telegram.tokenKeepPrompt"),
-      inputPrompt: t("wizard.telegram.tokenInputPrompt"),
       allowEnv: ({ accountId }) => accountId === DEFAULT_ACCOUNT_ID,
       resolveAccount: ({ cfg, accountId }) => resolveTelegramAccount({ cfg, accountId }),
+      patchAccount: patchBotToken,
+      set: {},
       hasConfiguredValue: (account) =>
         hasConfiguredSecretInput(account.config.botToken) ||
         Boolean(account.config.tokenFile?.trim()),
@@ -85,14 +112,56 @@ export const telegramSetupWizard: ChannelSetupWizard = {
     apply: async ({ cfg, accountId, allowFrom }) =>
       applyTelegramAllowFrom(cfg, accountId, allowFrom),
   }),
-  finalize: async ({ cfg, accountId, prompter }) => {
-    if (!shouldShowTelegramDmAccessWarning(cfg, accountId)) {
-      return;
+  finalize: async ({ cfg, accountId, credentialValues, prompter, options }) => {
+    const account = mergeTelegramAccountConfig(cfg, accountId);
+    let token = credentialValues.token;
+    let next = cfg;
+    while (token) {
+      const { probeTelegram } = await import("./probe.js");
+      const probe = await probeTelegram(token, 5_000, {
+        accountId,
+        apiRoot: account.apiRoot,
+        proxyUrl: account.proxy,
+        network: account.network,
+        includeWebhookInfo: false,
+      });
+      if (probe.ok) {
+        break;
+      }
+      if (probe.status !== 401 && probe.status !== 404) {
+        await prompter.note(
+          `OpenClaw couldn’t check your bot. You can finish setup offline.\nDocs: ${formatDocsLink("/cli/channels#common-commands")}`,
+          "Telegram connection",
+        );
+        break;
+      }
+      await prompter.note(
+        "Telegram rejected this bot token. Copy it again from @BotFather.",
+        "Telegram connection",
+      );
+      const typed = typeof account.botToken === "string";
+      const replacement = await promptSingleChannelSecretInput({
+        ...botTokenPrompt,
+        cfg,
+        prompter,
+        secretInputMode: options?.secretInputMode ?? (typed ? "plaintext" : undefined),
+        accountConfigured: false,
+        hasConfigToken: false,
+        canUseEnv: false,
+      });
+      if (replacement.action !== "set") {
+        continue;
+      }
+      token = replacement.resolvedValue;
+      next = patchBotToken({ cfg, accountId, patch: { botToken: replacement.value } });
     }
-    await prompter.note(
-      buildTelegramDmAccessWarningLines(accountId).join("\n"),
-      "Telegram DM access warning",
-    );
+    if (shouldShowTelegramDmAccessWarning(account)) {
+      await prompter.note(
+        buildTelegramDmAccessWarningLines(accountId).join("\n"),
+        "Telegram DM access warning",
+      );
+    }
+    return { cfg: next };
   },
   dmPolicy: telegramSetupDmPolicy,
   disable: (cfg) => setSetupChannelEnabled(cfg, channel, false),

@@ -1,7 +1,3 @@
-/**
- * Blocks direct Codex app-server requests that would bypass OpenClaw sandbox or
- * node-exec routing guarantees.
- */
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -38,21 +34,23 @@ const ALLOWED_CONTROL_PLANE_METHODS = new Set([
   "plugin/installed",
   "plugin/list",
   "plugin/read",
+  "plugin/search",
   "skills/list",
   "thread/archive",
   "thread/inject_items",
+  "thread/items/list",
   "thread/list",
   "thread/metadata/update",
   "thread/name/set",
   "thread/read",
   "thread/rollback",
+  "thread/turns/list",
   "thread/unarchive",
   "thread/unsubscribe",
   "turn/interrupt",
   "turn/steer",
 ]);
 
-/** Returns a block message when a direct app-server method would bypass OpenClaw execution policy. */
 export function resolveCodexAppServerDirectSandboxBypassBlock(params: {
   method: string;
   requestParams?: unknown;
@@ -66,7 +64,6 @@ export function resolveCodexAppServerDirectSandboxBypassBlock(params: {
   sandbox?: Pick<SandboxContext, "enabled"> | null;
 }): string | undefined {
   const controlPlane = ALLOWED_CONTROL_PLANE_METHODS.has(params.method);
-  // Reloading MCP servers can start app-backed processes in the Codex app-server environment.
   if (!controlPlane || params.method === "config/mcpServer/reload") {
     const nodeExecBlock = resolveCodexNativeNodeExecBlock({
       config: params.config,
@@ -126,7 +123,6 @@ async function prepareCodexNativeBlock<
   };
 }
 
-/** Resolve policy before yielding to client acquisition and recheck it at each write. */
 export async function prepareCodexAppServerDirectSandboxBypassBlock(
   params: Omit<
     Parameters<typeof resolveCodexAppServerDirectSandboxBypassBlock>[0],
@@ -154,14 +150,12 @@ export async function prepareCodexNativeSandboxBlock(
   return prepareCodexNativeBlock(params, resolveCodexNativeSandboxBlock);
 }
 
-/** Resolves the generic native-execution block for sandboxed or node-hosted sessions. */
 export function resolveCodexNativeExecutionBlock(
   params: Parameters<typeof resolveCodexNativeSandboxBlock>[0],
 ): string | undefined {
   return resolveCodexNativeSandboxBlock(params) ?? resolveCodexNativeNodeExecBlock(params);
 }
 
-/** Returns a block message when native Codex execution cannot honor active sandboxing. */
 export function resolveCodexNativeSandboxBlock(params: {
   config?: OpenClawConfig;
   sessionKey?: string;

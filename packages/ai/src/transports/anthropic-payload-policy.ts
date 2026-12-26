@@ -4,11 +4,12 @@ import type { Model, PreparedSystemPrompt } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getAiTransportHost } from "../host.js";
-import type { AnthropicContextManagementOptions } from "../provider-options.js";
+import type { AnthropicContextManagementOptions, AnthropicOptions } from "../provider-options.js";
 import { isAnthropicOAuthApiKey } from "../providers/anthropic-auth-headers.js";
 import {
   ANTHROPIC_CLAUDE_CODE_VERSION,
   resolveClaudeOpus5ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
   usesClaudeFable5MessagesContract,
 } from "../providers/anthropic-model-contract.js";
@@ -17,6 +18,10 @@ import {
   ANTHROPIC_SERVER_SIDE_FALLBACKS,
 } from "../providers/anthropic-server-fallback.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
+import {
+  matchesGoogleVertexHost,
+  resolveGoogleVertexOrigin,
+} from "../providers/google-vertex-endpoint.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import {
   splitSystemPromptCacheBoundaryForWire,
@@ -25,6 +30,11 @@ import {
   stripSystemPromptCacheBoundary,
   stripSystemPromptRelocatableBoundary,
 } from "../utils/system-prompt-cache-boundary.js";
+import {
+  DEFAULT_ANTHROPIC_BASE_URL,
+  resolveAnthropicBaseUrl,
+  resolveAnthropicMessagesUrl,
+} from "./anthropic-endpoint.js";
 import { resolveProviderEndpoint, resolveProviderRequestCapabilities } from "./host-policy.js";
 import { parsePositiveInteger } from "./transport-utils.js";
 
@@ -50,6 +60,12 @@ type AnthropicPayloadPolicyInput = {
 
 const ANTHROPIC_CACHE_CONTROL_LIMIT = 4;
 
+const ANTHROPIC_PUBLIC = {
+  provider: "anthropic",
+  endpointClass: "anthropic-public",
+  hostname: new URL(DEFAULT_ANTHROPIC_BASE_URL).hostname,
+};
+const ANTHROPIC_VERTEX = { provider: "anthropic-vertex", endpointClass: "google-vertex" };
 /** @deprecated Anthropic-family provider payload helper; do not use from third-party plugins. */
 type AnthropicPayloadPolicy = ReturnType<typeof resolveAnthropicPayloadPolicy>;
 
@@ -61,19 +77,19 @@ export function isDirectAnthropicModel(
   const endpointModel = baseUrl === model.baseUrl ? model : { ...model, baseUrl };
   const endpointClass = resolveProviderEndpoint(endpointModel).endpointClass;
   return (
-    normalizeOptionalLowercaseString(model.provider) === "anthropic" &&
-    (endpointClass === "anthropic-public" ||
+    normalizeOptionalLowercaseString(model.provider) === ANTHROPIC_PUBLIC.provider &&
+    (endpointClass === ANTHROPIC_PUBLIC.endpointClass ||
       (endpointClass === "default" &&
-        (!baseUrl || URL.parse(baseUrl)?.hostname === "api.anthropic.com")))
+        (!baseUrl || URL.parse(baseUrl)?.hostname === ANTHROPIC_PUBLIC.hostname)))
   );
 }
 
-// Proxies reject this first-party beta; callers additionally exclude OAuth requests.
 export function supportsAnthropicServerSideFallback(model: Model<"anthropic-messages">): boolean {
   return (
     (usesClaudeFable5MessagesContract(model) ||
       resolveClaudeOpus5ModelIdentity(model) !== undefined ||
-      resolveClaudeSonnet55ModelIdentity(model) !== undefined) &&
+      resolveClaudeSonnet55ModelIdentity(model) !== undefined ||
+      resolveClaudeOpusSonnet56ModelIdentity(model) !== undefined) &&
     isDirectAnthropicModel(model)
   );
 }
@@ -83,7 +99,6 @@ export function isAnthropicServerToolClearingEnabled(
   apiKey?: string,
 ): boolean {
   const resolvedApiKey = apiKey && getAiTransportHost().resolveSecretSentinel(apiKey);
-  // Only a prepared direct API-key request can take ownership away from client pruning.
   return (
     Boolean(resolvedApiKey?.trim()) &&
     !isAnthropicOAuthApiKey(resolvedApiKey) &&
@@ -93,23 +108,12 @@ export function isAnthropicServerToolClearingEnabled(
 }
 
 function isLongTtlEligibleEndpoint(baseUrl: string | undefined): boolean {
-  if (typeof baseUrl !== "string") {
-    return false;
-  }
-  const hostname = URL.parse(baseUrl)?.hostname;
-  if (!hostname) {
-    return false;
-  }
-  return (
-    hostname === "api.anthropic.com" ||
-    hostname === "aiplatform.googleapis.com" ||
-    hostname === "aiplatform.us.rep.googleapis.com" ||
-    hostname === "aiplatform.eu.rep.googleapis.com" ||
-    hostname.endsWith("-aiplatform.googleapis.com")
+  const url = typeof baseUrl === "string" && URL.parse(baseUrl);
+  return Boolean(
+    url && (url.hostname === ANTHROPIC_PUBLIC.hostname || matchesGoogleVertexHost(url.hostname)),
   );
 }
 
-/** Resolve Anthropic cache-control marker retention for a request endpoint. */
 export function resolveAnthropicEphemeralCacheControl(
   baseUrl: string | undefined,
   cacheRetention: AnthropicPayloadPolicyInput["cacheRetention"],
@@ -118,8 +122,6 @@ export function resolveAnthropicEphemeralCacheControl(
   if (retention === "none") {
     return undefined;
   }
-  // Trust explicit long-retention opt-ins for Anthropic-compatible custom providers.
-  // Keep hostname gating for implicit/env-driven long retention so defaults stay conservative.
   const ttl =
     retention === "long" && (cacheRetention === "long" || isLongTtlEligibleEndpoint(baseUrl))
       ? "1h"
@@ -131,24 +133,87 @@ export function resolveAnthropicCacheOptions(
   model: Model<"anthropic-messages">,
   cacheRetention?: "short" | "long" | "none",
 ) {
-  const supportsLongCacheRetention =
-    model.compat?.supportsLongCacheRetention ?? model.provider !== "fireworks";
-  const baseUrl =
-    model.baseUrl?.trim() || process.env.ANTHROPIC_BASE_URL?.trim() || "https://api.anthropic.com";
+  const isFireworks = model.provider === "fireworks";
+  const supportsLongCacheRetention = model.compat?.supportsLongCacheRetention ?? !isFireworks;
+  const baseUrl = resolveAnthropicBaseUrl(model.baseUrl);
   const cacheControl = resolveAnthropicEphemeralCacheControl(baseUrl, cacheRetention);
   return {
     cacheControl:
       cacheControl && !supportsLongCacheRetention ? { type: "ephemeral" as const } : cacheControl,
-    supportsCacheControlOnTools:
-      model.compat?.supportsCacheControlOnTools ?? model.provider !== "fireworks",
+    supportsCacheControlOnTools: model.compat?.supportsCacheControlOnTools ?? !isFireworks,
   };
 }
 
-// Session revisions own these projections; the four cache policies cannot evict each other.
+function sdkRequestRoot(baseUrl: string): string | undefined {
+  return URL.parse(baseUrl.endsWith("/") ? baseUrl : baseUrl + "/")?.href;
+}
+
+function supportsProfileCacheRetention(
+  model: Model,
+  client: AnthropicOptions["client"],
+  profile: "provider" | "transport",
+): boolean {
+  const managed = profile === "transport";
+  if (
+    model.api !== "anthropic-messages" &&
+    !(managed && model.api === "openclaw-anthropic-messages-transport")
+  ) {
+    return false;
+  }
+  const { endpointClass } = resolveProviderEndpoint(model);
+  if (model.provider === ANTHROPIC_PUBLIC.provider) {
+    if (endpointClass !== "default" && endpointClass !== ANTHROPIC_PUBLIC.endpointClass) {
+      return false;
+    }
+    if (managed) {
+      return (
+        URL.parse(resolveAnthropicMessagesUrl(model.baseUrl))?.href ===
+        DEFAULT_ANTHROPIC_BASE_URL + "/v1/messages"
+      );
+    }
+    const baseUrl = model.baseUrl ?? process.env.ANTHROPIC_BASE_URL?.trim();
+    const root = DEFAULT_ANTHROPIC_BASE_URL + "/";
+    return (
+      sdkRequestRoot(baseUrl || DEFAULT_ANTHROPIC_BASE_URL) === root &&
+      (!client ||
+        ((client.apiKey != null || client.authToken != null) &&
+          sdkRequestRoot(client.baseURL) === root))
+    );
+  }
+  if (
+    managed ||
+    model.provider !== ANTHROPIC_VERTEX.provider ||
+    (endpointClass !== "default" && endpointClass !== ANTHROPIC_VERTEX.endpointClass) ||
+    !client ||
+    !("region" in client) ||
+    typeof client.region !== "string" ||
+    !/^[a-z0-9](?:[a-z0-9-]{0,50}[a-z0-9])?$/.test(client.region)
+  ) {
+    return false;
+  }
+  const origin = resolveGoogleVertexOrigin(client.region);
+  const modelUrl = URL.parse(model.baseUrl)?.href.replace(/\/+$/, "");
+  const target = sdkRequestRoot(client.baseURL);
+  return (modelUrl === origin || modelUrl === origin + "/v1") && target === origin + "/v1/";
+}
+
+export function resolveAnthropicRequestCache(
+  model: Model<"anthropic-messages">,
+  options: AnthropicOptions | undefined,
+  profile: "provider" | "transport",
+) {
+  const fallback = options?.cacheRetentionDefault;
+  const retention =
+    options?.cacheRetention === undefined &&
+    fallback !== undefined &&
+    supportsProfileCacheRetention(model, options?.client, profile)
+      ? resolveCacheRetention(undefined, fallback)
+      : options?.cacheRetention;
+  return resolveAnthropicCacheOptions(model, retention);
+}
+
 const normalizedSystemBlocks = new WeakMap<PreparedSystemPrompt, Map<string, TextBlockParam[]>>();
 
-// Dynamic system text that precedes the Runtime facts. Sessions of one agent usually send it
-// byte-identical, but only a session's opening request can spare a checkpoint for it.
 const sessionSharedSystemBlocks = new WeakSet<object>();
 
 export function buildAnthropicSystemBlocks(
@@ -178,7 +243,6 @@ export function buildAnthropicSystemBlocks(
     }
   }
   if (revision) {
-    // Payload hooks and OAuth identity blocks remain request-local and editable.
     blocks = blocks.map((block) => {
       const editable = {
         ...block,
@@ -191,7 +255,6 @@ export function buildAnthropicSystemBlocks(
     });
   }
   if (isOAuthToken) {
-    // The stable application prompt covers the OAuth preamble too; keep slots for history.
     const identityCacheControl = blocks.some((block) => block.cache_control)
       ? undefined
       : cacheControl;
@@ -210,7 +273,6 @@ export function buildAnthropicSystemBlocks(
   return blocks.length > 0 ? blocks : undefined;
 }
 
-/** Allocate tool and history checkpoints around the prepared stable system blocks. */
 export function applyAnthropicRequestCacheControl(
   payload: { system?: unknown; tools?: unknown; messages?: unknown },
   cacheControl: AnthropicEphemeralCacheControl | undefined,
@@ -230,9 +292,6 @@ export function applyAnthropicRequestCacheControl(
   let usedMarkers =
     countAnthropicCacheControlMarkers(payload.system) +
     countAnthropicCacheControlMarkers(payload.tools);
-  // A new session otherwise rewrites the whole dynamic suffix because the Runtime facts that
-  // end it name the session. Its opening request has no history to protect, so one of the two
-  // history checkpoints lets the next session read that suffix instead. Later requests keep both.
   const opensSession =
     Array.isArray(messages) &&
     !messages.some((message) => isRecord(message) && message.role === "assistant");
@@ -281,7 +340,6 @@ export function applyAnthropicRequestCacheControl(
         blockRecord.type === "image" ||
         blockRecord.type === "tool_result"
       ) {
-        // Keep a prior write reachable beyond the 20-block lookback, before transient context.
         if (Object.isFrozen(record) || Object.isFrozen(blocks) || Object.isFrozen(blockRecord)) {
           const markedBlocks = blocks.slice();
           markedBlocks[j] = { ...blockRecord, cache_control: cacheControl };
@@ -323,12 +381,9 @@ function normalizeAnthropicSystemBlocks(
       record.text = stripSystemPromptCacheBoundary(blockText);
       continue;
     }
-    // This transport relocates nothing, so the relocatable marker must not
-    // survive into the payload; the cache boundary stays for the breakpoint.
     record.text = stripSystemPromptRelocatableBoundary(blockText);
     const split = splitSystemPromptCacheBoundaryForWire(blockText);
     if (!split) {
-      // An already split prompt keeps its shared block for the opening-request checkpoint.
       if (record.cache_control === undefined && !sessionSharedSystemBlocks.has(record)) {
         record.cache_control = cacheControl;
       }
@@ -453,7 +508,6 @@ function resolveToolClearingExclusions(
       candidates.add(tool.name);
     }
   }
-  // Pruning filters apply to history too: removing a tool must not make its results clearable.
   for (const message of Array.isArray(payload.messages) ? payload.messages : []) {
     if (!isRecord(message) || !Array.isArray(message.content)) {
       continue;
@@ -512,7 +566,6 @@ export function applyAnthropicContextManagementToRequest(
     payload,
     resolveAnthropicPayloadPolicy({
       ...model,
-      // This adapter owns the wire API; simple-dispatch aliases remain on the replay identity.
       api: "anthropic-messages",
       cacheTtlPruning: options?.cacheTtlPruning,
     }),
@@ -533,7 +586,6 @@ export function resolveAnthropicRequestBetaHeader(
       .map((beta) => beta.trim())
       .filter(Boolean),
   );
-  // Payload-required betas must survive model and per-request header overrides.
   if (payload.fallbacks === ANTHROPIC_SERVER_SIDE_FALLBACKS) {
     betas.add(ANTHROPIC_SERVER_SIDE_FALLBACK_BETA);
   }

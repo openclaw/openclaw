@@ -30,6 +30,7 @@ import {
   resolveAgentConfig,
   resolveAgentModelPrimary,
 } from "../../lib/agents/display.ts";
+import { createAgentConfigEntryLookup } from "../../lib/config/config-state-model.ts";
 import {
   canonicalModelAuthProviderId,
   isMonitoredAuthProvider,
@@ -48,18 +49,14 @@ export type ModelProviderAuthKind = "ok" | "expiring" | "expired" | "missing" | 
 export type ModelProviderLogoutTarget = {
   provider: string;
   profileIds: string[];
-  /** Disconnect and manage actions the provider declares for its OAuth sign-ins. */
   oauthAccountActions?: ModelAuthStatusProvider["oauthAccountActions"];
 };
 
-/** A provider-wide sign-out, or saved API keys and literal config keys for its auth owner. */
 export type ModelProviderRemovalTarget = { provider: string; credentialType?: "api_key" };
 
-/** One account's sign-out, or a provider removal with its displayed credential scope. */
 export type ModelProviderPendingLogout = { cardId: string; label: string } & (
   | {
       target: ModelProviderLogoutTarget;
-      /** Revoke the sign-in at its provider first; `label` is the action's text. */
       disconnect?: { label: string };
     }
   | { removeConfigKey: string; defaultModels?: string }
@@ -67,23 +64,17 @@ export type ModelProviderPendingLogout = { cardId: string; label: string } & (
       removeTargets: ModelProviderRemovalTarget[];
       keptSource?: string;
       configKey?: string;
-      /** Names of default models this provider serves; removal leaves them selected. */
       defaultModels?: string;
     }
 );
 
 export type ModelProviderCard = ProviderPresentation & {
-  /** Canonical provider id used for icon + label lookup. */
   id: string;
-  /** Preferred entry for presentation and key edits, not a provider-removal target. */
   configKey?: string;
-  /** Exact entries on this card, including aliases without credentials. */
   configKeys: string[];
   configAuthMode?: string;
   apiKeySupported?: boolean;
-  /** Provider ids that own credentials merged into this card. */
   credentialProviderIds: string[];
-  /** Saved OAuth/token profiles eligible for targeted logout. */
   logoutTargets: ModelProviderLogoutTarget[];
   displayName: string;
   auth?: {
@@ -91,18 +82,12 @@ export type ModelProviderCard = ProviderPresentation & {
     expiryLabel?: string;
   };
   profiles: ModelAuthStatusProfile[];
-  /** Gateway auth owner used for priority changes to each visible profile. */
   profileProviderIds: Record<string, string>;
-  /** Explicit priority, or inventory order while selection is automatic, by auth owner. */
   profileOrders: Record<string, string[]>;
-  /** Auth owners with explicit priority, including inherited and configured orders. */
   profileOrderExplicitProviders: string[];
-  /** Auth owners whose stored priority can be reset. */
   profileOrderStoredProviders: string[];
-  /** Configuration owner that pins priority for each auth owner. */
   profileOrderLocks: Record<string, NonNullable<ModelAuthStatusProvider["profileOrderLocked"]>>;
   apiKey?: ModelAuthStatusProvider["apiKey"];
-  /** The saved sign-in doesn't cover voice; an API key would. */
   voiceApiKeyRequired?: true;
   configApiKeys: Array<{ key: string; reference: boolean }>;
   modelCount: number;
@@ -110,7 +95,6 @@ export type ModelProviderCard = ProviderPresentation & {
   unknownModelCount: number;
   catalogStatus?: ModelCatalogProviderOutcome["status"];
   checkingModels?: boolean;
-  /** Live provider-reported usage (quota windows, billing, cost history). */
   usage?: ProviderUsageSnapshot;
 };
 
@@ -134,6 +118,7 @@ type ModelProviderCardsInput = {
 type CardDraft = {
   ids: Set<string>;
   card: ModelProviderCard;
+  fallbackPresentation?: ProviderPresentation;
   hasModelAuth: boolean;
   catalogOutcome?: ModelCatalogProviderOutcome;
 };
@@ -208,13 +193,6 @@ function addLogoutTarget(
   existing.profileIds = [...new Set([...existing.profileIds, ...profileIds])];
 }
 
-/**
- * Builds the provider card list. A provider qualifies as "configured" when it
- * has model-provider auth, catalog models (the default models.list view only contains
- * configured or auth-backed entries), a live usage snapshot. Model presence alone is enough: a configured API-key provider
- * with a broken credential reports available=false and no auth row, and the
- * page must surface that state rather than hide the provider.
- */
 export function buildModelProviderCards(input: ModelProviderCardsInput): ModelProviderCard[] {
   const drafts: CardDraft[] = [];
   const providerDraft = (provider: string, displayName?: string) => {
@@ -239,10 +217,12 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
   }
 
   for (const provider of input.configProviders ?? []) {
-    const card = providerDraft(provider.key)?.card;
-    if (!card) {
+    const draft = providerDraft(provider.key);
+    if (!draft) {
       continue;
     }
+    draft.fallbackPresentation ??= provider;
+    const { card } = draft;
     card.configKeys.push(provider.key);
     card.configKey ??= provider.key;
     if (provider.hasApiKey) {
@@ -275,8 +255,6 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     const current = draft.catalogOutcome;
     const providerWide = outcome.profileId === undefined;
     const priority = CATALOG_OUTCOME_PRIORITY[providerWide ? "provider" : "profile"];
-    // Unscoped diagnostics own the provider card. Within profile-scoped results,
-    // one ready profile keeps a rejected sibling from hiding the usable catalog.
     if (
       !current ||
       (providerWide !== (current.profileId === undefined)
@@ -292,6 +270,9 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     if (!draft) {
       continue;
     }
+    if (draft.card.modelCount === 0) {
+      draft.fallbackPresentation = entry;
+    }
     draft.card.modelCount += 1;
     if (entry.available === true) {
       draft.card.availableModelCount += 1;
@@ -305,15 +286,11 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     if (!id) {
       continue;
     }
-    // The usage embed names the id the payload was fetched under; keep both
-    // ids matchable in case it diverges from the static alias table.
     const canonicalId = provider.usage
       ? canonicalModelAuthProviderId(provider.usage.providerId)
       : id;
     const ids = [...new Set([id, canonicalId])];
     const existing = findDraft(drafts, ids);
-    // Fresh cards adopt the canonical usage id so icon/label lookups resolve
-    // brand assets (claude-cli would miss the anthropic icon alias).
     const draft = existing ?? ensureDraft(drafts, canonicalId, providerDisplayLabel(canonicalId));
     for (const candidate of ids) {
       draft.ids.add(candidate);
@@ -358,7 +335,6 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     if (provider.voiceApiKeyRequired) {
       draft.card.voiceApiKeyRequired = true;
     }
-    // Generic auth discovery also includes tool-only API keys; those alone do not make a model card.
     draft.hasModelAuth ||= isMonitoredAuthProvider(provider) || apiKeyCapabilities.has(id);
     const usage = provider.usage;
     if (usage && !draft.card.usage) {
@@ -406,7 +382,6 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     }
   }
   for (const [id, { displayName, snapshot }] of providerUsage) {
-    // Live usage includes cost history and errors omitted by auth-status embeds.
     ensureDraft(drafts, id, displayName || providerDisplayLabel(id)).card.usage = snapshot;
   }
 
@@ -414,9 +389,7 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     .filter(
       (draft) =>
         draft.hasModelAuth ||
-        (input.configProviders ?? []).some(
-          ({ key }) => canonicalModelAuthProviderId(key) === draft.card.id,
-        ) ||
+        draft.card.configKeys.length > 0 ||
         Boolean(draft.card.usage) ||
         draft.card.modelCount > 0 ||
         Boolean(draft.catalogOutcome) ||
@@ -426,12 +399,7 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
       const apiKeySupported = apiKeyCapabilities.get(draft.card.id);
       const presentation =
         input.providerPresentations?.[draft.card.configKey ?? draft.card.id] ??
-        input.models?.find(
-          (model) => canonicalModelAuthProviderId(model.provider) === draft.card.id,
-        ) ??
-        input.configProviders?.find(
-          (provider) => canonicalModelAuthProviderId(provider.key) === draft.card.id,
-        );
+        draft.fallbackPresentation;
       const name = presentation?.providerName;
       const icon = presentation?.providerIcon;
       return Object.assign(
@@ -449,13 +417,9 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
 export type DefaultModelSelection = {
   primary: string;
   fallbacks: string[];
-  /** Exact global model policies, independent of the credential agent's catalog. */
   runtimes?: Record<string, { id?: string; pickerRuntimes?: string[] }>;
-  /** null = automatic/unset; empty string = explicitly disabled. */
   utilityModel: AgentModelConfig | null;
-  /** Unset or null disables decisions globally. */
   decisionModel?: string | null;
-  /** agents.defaults.subagents.model. Unset: the spawn resolver picks the parent's or target agent's model. */
   subagentModel?: AgentModelConfig | null;
 };
 
@@ -476,7 +440,6 @@ export function resolveDefaultModelPresentation(
   configured: DefaultsDraft,
   draft: DefaultsDraft | null,
 ): { defaults: DefaultsDraft; configuredModels: ModelPickerEntry[] } {
-  // The page retires drafts on identity/access loss, not on catalog invalidation.
   if ((catalog.retired && !draft) || catalog.modelSelectionPolicy?.restricted) {
     return {
       defaults: {
@@ -521,18 +484,13 @@ export function resolveDefaultModelPresentation(
     }
     filtered?.push(model);
   }
-  // Preserve catalog identity through unrelated page notifications; copy only for
-  // actual filtering or saved selections absent from the published catalog.
   const selectable: ModelPickerEntry[] = filtered ?? (missing.size > 0 ? [...source] : source);
-  // An unavailable catalog cannot establish that a saved model is unavailable.
   const availability = models === null ? {} : { available: false as const };
   for (const ref of missing) {
     const { model: modelRef, profile } = splitTrailingAuthProfile(ref);
     if (profile) {
       const match = (models ?? []).find((model) => modelCatalogRef(model) === modelRef);
       if (match) {
-        // The agent-scoped catalog does not establish readiness or speed tiers for
-        // a saved account pin. Keep model metadata, not another account's evidence.
         const {
           available: _available,
           unavailableReason: _reason,
@@ -637,7 +595,7 @@ export function readModelProviderConfig(config: Record<string, unknown> | null):
   };
 }
 
-export type ProviderOption = { id: string; displayName: string };
+type ProviderOption = { id: string; displayName: string };
 
 export function buildUnconfiguredProviderOptions(
   capabilities: NonNullable<ModelAuthStatusResult["providerCapabilities"]>[number][] | undefined,
@@ -657,21 +615,18 @@ export function buildUnconfiguredProviderOptions(
 export type AgentUtilityOverride = {
   agentId: string;
   label: string;
-  /** Own primary; "" disables utility for the agent, undefined inherits the default primary. */
   model: string | undefined;
   fallbacks: string[];
 };
 
-/**
- * Agents with their own utilityModel primary or fallbacks. An explicit empty fallback
- * chain without a primary is not listed (accepted: rare, and visible in raw config).
- */
 export function listAgentUtilityOverrides(
   configObject: Record<string, unknown> | null,
   agents: AgentsListResult["agents"],
 ): AgentUtilityOverride[] {
+  const entryFor = agents.length > 1 ? createAgentConfigEntryLookup(configObject) : null;
   return agents.flatMap((agent) => {
-    const own = readModelSetting(resolveAgentConfig(configObject, agent.id).entry?.utilityModel);
+    const entry = entryFor ? entryFor(agent.id) : resolveAgentConfig(configObject, agent.id).entry;
+    const own = readModelSetting(entry?.utilityModel);
     const model = modelSettingPrimary(own);
     const fallbacks = modelSettingFallbacks(own);
     return model === undefined && fallbacks.length === 0
@@ -680,7 +635,6 @@ export function listAgentUtilityOverrides(
   });
 }
 
-/** Assembles admitted snapshots for the Models page without owning state or effects. */
 export function buildModelProviderPresentation(params: {
   configObject: Record<string, unknown> | null;
   behavior: ModelBehaviorConfig;
@@ -728,8 +682,6 @@ export function buildModelProviderPresentation(params: {
     agentLabel: selected ? normalizeAgentLabel(selected) : agentId,
     values: {
       configuredModels,
-      // Setup owns the page until this agent has a chosen model; an available catalog
-      // entry (for example a local model) is not a choice. Unloaded config is not "none".
       modelRequired:
         params.configObject !== null && !resolveAgentModelPrimary(params.configObject, agentId),
       defaultModels: defaults,

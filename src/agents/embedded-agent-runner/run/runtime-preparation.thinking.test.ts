@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCurrentPluginMetadataSnapshot } from "../../../plugins/current-plugin-metadata.test-support.js";
@@ -41,7 +42,6 @@ import { createModelOwnershipFixture } from "./model-setup.ownership.test-suppor
 import { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
-// Keep route planning/auth commit real; isolate credential acquisition and native installation.
 vi.mock("../../model-auth.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../model-auth.js")>()),
   getApiKeyForModelCore: async ({ profileId }: { profileId: string }) =>
@@ -149,11 +149,15 @@ describe("selected route thinking metadata at runtime preparation", () => {
   });
 
   it.each([
-    ["platform", "off"],
-    ["subscription", "low"],
+    ["platform", "off", false, undefined],
+    ["subscription", "low", false, undefined],
+    ["platform", "high", true, false],
+    ["platform", "off", true, true],
+    ["platform", "off", true, undefined],
+    ["platform", "off", false, false],
   ] as const)(
-    "sends the embedded %s route its supported level for off",
-    async (route, expected) => {
+    "sends embedded %s the %s level (route change %s, explicit %s)",
+    async (route, expected, changed, explicit) => {
       selectedHarness.id = "openclaw";
       vi.stubGlobal(
         "fetch",
@@ -174,13 +178,22 @@ describe("selected route thinking metadata at runtime preparation", () => {
             prompt: "Reply briefly.",
             workspaceDir: root,
             timeoutMs: 5_000,
-            config: preparedModelRuntime.config,
+            config: {
+              ...preparedModelRuntime.config,
+              agents: {
+                defaults: { models: { ["openai/" + MODEL_ID]: { params: { thinking: "high" } } } },
+              },
+            },
             authProfileId: `openai:${route}`,
             authProfileIdSource: "user",
             thinkLevel: "off",
+            thinkingExplicit: explicit,
+            ...(changed
+              ? { resolvedModelSelection: { provider: "openai", modelId: MODEL_ID } }
+              : {}),
           },
           provider: "openai",
-          modelId: MODEL_ID,
+          modelId: changed ? "gpt-4.1" : MODEL_ID,
           agentDir: preparedModelRuntime.agentDir,
           workspaceDir: root,
           globalLane: "test",
@@ -215,8 +228,6 @@ describe("selected route thinking metadata at runtime preparation", () => {
           throw new Error("unexpected network request");
         }),
       );
-      // Catalog projection is covered by model-resolution-consistency.test.ts;
-      // this boundary proves that runtime auth selection owns disablement.
       const modelThinkingCapability =
         capability === "absent"
           ? undefined
@@ -275,6 +286,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
           activePreparedAuthPlan,
           preparedModelProfile: currentProfile,
         } = runtime.snapshot();
+        assert(currentProfile);
         if (profileSelection === "same") {
           expect(currentProfile).toBe(preparedModelProfile);
         } else {

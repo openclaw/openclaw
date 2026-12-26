@@ -9,6 +9,7 @@ import {
   readMigrationArtifactIdentity,
   type MigrationArtifactVerification,
 } from "./session-sqlite-migration-artifact.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "./sqlite-database-admission.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
 import * as retirement from "./sqlite-snapshot-retirement.js";
 import {
@@ -79,7 +80,6 @@ function mockUnavailableBirthtime(
     return receipt;
   };
   const substituteBirthtime = (stat: Stats) => {
-    // Model ctime advancing when the source link is retired, even on coarse clocks.
     stat.birthtimeMs = mode === "zero" ? 0 : stat.ctimeMs + (stat.nlink === 1 ? 1_000 : 0);
     return stat;
   };
@@ -96,6 +96,12 @@ function mockUnavailableBirthtime(
 }
 
 it("closes the published image before removing its NFS staging directory", async () => {
+  durabilityTestState.transfer = async (options, publish) => {
+    expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).not.toContain(
+      fsSync.realpathSync(options.sourcePath),
+    );
+    return publish(options);
+  };
   const open = fs.open;
   let targetOpen = false;
   vi.spyOn(fs, "open").mockImplementation(async (...args) => {
@@ -119,7 +125,16 @@ it("closes the published image before removing its NFS staging directory", async
     }
     return rmdir(...args);
   });
-  await fixture.expectSnapshotSuccess();
+  await fixture.expectSnapshotSuccess({
+    sourceAcquisition: {
+      mode: "isolated-process",
+      stagingRoot: tempDir,
+      preserveSourceArtifacts: true,
+    },
+  });
+  expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).not.toContainEqual(
+    expect.stringContaining(path.join(fsSync.realpathSync(tempDir), ".sqlite-publish-")),
+  );
   expect((await fs.readdir(tempDir)).toSorted()).toEqual(["snapshot.sqlite", "source.sqlite"]);
 });
 
@@ -288,7 +303,6 @@ it.each(["native", "isolated", "copy", "zero", "ctime"] as const)(
       userVersion: 0,
       ...snapshotContent(published),
     });
-    // Only a distinct staged copy adds a digest pass to capture and final publication.
     expect(durabilityTestState.hashedBytes).toBe((copy ? 3 : 2) * receipt.sizeBytes);
     if (copy) {
       expect(copy).toHaveBeenCalledOnce();

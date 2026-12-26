@@ -83,7 +83,6 @@ function PluginSelectionButton(props: {
   );
 }
 
-/** The real Home conversation; its surrounding dock owns placement and focus. */
 export function HomeSession(input: Partial<Props>) {
   const sessionKey = () => input.sessionKey ?? "";
   const agentId = () => input.agentId ?? "";
@@ -110,7 +109,6 @@ export function HomeSession(input: Partial<Props>) {
         })
       : true;
   });
-  // Reset the context controls when the dock switches between Home and a plugin.
   const [includeContext, setIncludeContext] = createSignal(() => {
     void input.homeDock;
     return true;

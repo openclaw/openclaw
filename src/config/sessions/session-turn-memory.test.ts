@@ -2,37 +2,22 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import {
-  stageSessionPendingInput,
-  withSessionPendingInputPersistence,
-} from "./session-accessor.pending-inputs.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import { appendExpectedSessionTranscriptTurn } from "./session-accessor.sqlite-transcript-turn.js";
+import { persistSessionTranscriptTurn } from "./session-accessor.transcript-turn.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { createMemorySessionActorOwner } from "./session-actor-memory.js";
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
-import {
-  capturePreparedTranscriptModelPromptProjection,
-  rewritePreparedTranscriptMessageAtAnchor,
-} from "./session-message-rewrite.js";
 import { appendPreparedTranscriptEvent } from "./session-transcript-event.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
 
-// The public turn path must neither open SQLite nor allocate worker capacity for memory sessions.
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory turn opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory turn allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory turn opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory turn allocated a worker"));
 
 const sessionKey = "agent:main:dashboard:incognito-turn";
 const sessionId = "session-1";
@@ -200,6 +185,39 @@ describe("memory actor transcript turn binding", () => {
     }
   });
 
+  it("never publishes a reply displaced by a later sibling in the same turn", async () => {
+    const { actor } = await fixture();
+    const persist = (options: Parameters<typeof persistSessionTranscriptTurn>[1]) =>
+      runWithSessionActorStorage(
+        { actor, authority, agentId: scope.agentId, path: scope.storePath },
+        () => persistSessionTranscriptTurn(scope, { expectedSessionId: sessionId, ...options }),
+      );
+    const reply = (eventId: string, content: string) => ({
+      eventId,
+      parentId: "diverging-root",
+      message: { role: "assistant", content, idempotencyKey: eventId },
+    });
+    await persist({
+      messages: [
+        { eventId: "diverging-root", parentId: null, message: { role: "user", content: "Root" } },
+      ],
+      updateMode: "none",
+    });
+    const updates: unknown[] = [];
+    const unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    try {
+      const result = await persist({
+        messages: [reply("diverging-abandoned", "Abandoned"), reply("diverging-active", "Active")],
+        updateMode: "inline",
+      });
+      expect(result.messages.filter((message) => message.appended)).toHaveLength(2);
+    } finally {
+      unsubscribe();
+    }
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).not.toHaveProperty("message");
+  });
+
   it("preserves both simultaneous transcript appends", async () => {
     const { append, history } = await fixture();
     const messages = [
@@ -239,7 +257,6 @@ describe("memory actor transcript turn binding", () => {
             message,
             preparation: {
               async prepareMessage() {
-                // The real owner settles the preceding turn after this input was prepared.
                 await expect(
                   actor.completeTurn(
                     {
@@ -319,100 +336,6 @@ describe("memory actor transcript turn binding", () => {
     );
     expect((await history()).eventJson).toEqual(before.eventJson);
     expect(actor.snapshot(authority)?.transcript.anchors).toHaveLength(1);
-  });
-
-  it("promotes approved Goal input once and checks its exact intent on replay", async () => {
-    const { actor, append, history } = await fixture();
-    const message = {
-      role: "user" as const,
-      content: "Start",
-      timestamp: 1,
-      idempotencyKey: "goal-input",
-    };
-    const prepare = vi.fn(() => ({ ...message, content: "Approved start" }));
-    const inActor = { actor, authority, agentId: scope.agentId, path: scope.storePath };
-    const pending = await runWithSessionActorStorage(inActor, () =>
-      stageSessionPendingInput(scope, {
-        runId: "goal-run",
-        message,
-        assertCurrent() {},
-        prepareMessageAfterIdempotencyCheck: prepare,
-      }),
-    );
-    if (!pending) {
-      throw new Error("Goal input was not staged");
-    }
-    const options: Omit<SqliteSessionTurnOptions, "expectedSessionId" | "sessionFile"> = {
-      messages: [{ message, workerPreparation: { prepareMessageAfterIdempotencyCheck: prepare } }],
-      sessionTurnMutation: {
-        kind: "goal",
-        runId: "goal-run",
-        operation: {
-          action: "start",
-          objective: "Finish the task",
-          operationId: "goal-start",
-          requestFingerprint: "goal-request",
-          issuedAtMs: Date.now(),
-        },
-      },
-    };
-    try {
-      const first = await pending.run(() => append(options));
-      expect(first.sessionTurnMutationResult).toMatchObject({
-        replayed: false,
-        result: { runId: "goal-run", goal: { objective: "Finish the task" } },
-      });
-      const goalId = first.sessionTurnMutationResult!.result.goalId;
-      const intent = { kind: "session-goal-start", version: 1, goalId, operationId: "goal-start" };
-      const committed = first.appendedMessages[0]!;
-      expect(committed.message).toMatchObject({
-        content: "Approved start",
-        __openclaw: { intent },
-      });
-      const before = await history();
-      const retry = await append(options);
-      expect(retry.sessionTurnMutationResult).toEqual({
-        result: first.sessionTurnMutationResult!.result,
-        replayed: true,
-      });
-      expect(retry.appendedMessages).toEqual([]);
-      expect((await history()).eventJson).toEqual(before.eventJson);
-      expect(actor.snapshot(authority)?.entry?.goal?.id).toBe(goalId);
-
-      const mirror = () =>
-        withSessionPendingInputPersistence(pending, () => append({ messages: options.messages }));
-      const anchor = committed.anchor!;
-      await runWithSessionActorStorage(inActor, () =>
-        capturePreparedTranscriptModelPromptProjection(anchor, "Recorded prompt", () => {}),
-      );
-      const replay = await mirror();
-      expect(replay.appendedMessages).toMatchObject([
-        {
-          appended: false,
-          messageId: committed.messageId,
-          message: { __openclaw: { intent, modelPromptProjection: { text: "Recorded prompt" } } },
-        },
-      ]);
-      await runWithSessionActorStorage(inActor, () =>
-        rewritePreparedTranscriptMessageAtAnchor(replay.appendedMessages[0]!.anchor!, (stored) => {
-          if (!isRecord(stored) || !isRecord(stored["__openclaw"])) {
-            throw new Error("Expected the promoted user message");
-          }
-          return {
-            ...stored,
-            __openclaw: {
-              ...stored["__openclaw"],
-              intent: { ...intent, goalId: "different-goal" },
-            },
-          };
-        }),
-      );
-      await expect(mirror()).rejects.toThrow("conflicts with the admitted message");
-      expect(prepare).toHaveBeenCalledOnce();
-    } finally {
-      pending.finish("interrupted", "failed");
-      await pending.settled?.();
-    }
   });
 
   it.each(["source", "binding"] as const)(

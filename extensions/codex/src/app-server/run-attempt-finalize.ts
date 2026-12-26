@@ -115,8 +115,6 @@ export async function finalizeCodexAttempt(
   let projectionDrained: boolean;
   try {
     try {
-      // Native completion does not end accepted projection or checkpoint work.
-      // Both remain under the original receipt-anchored settlement deadline.
       projectionDrained = await Promise.race([
         settlement.then(() => true),
         drainGraceElapsed.promise.then(() => false),
@@ -137,12 +135,11 @@ export async function finalizeCodexAttempt(
     const result = activeProjector.buildResult(toolBridge.telemetry, {
       yieldDetected: toolState.yieldDetected,
       readRetainedNativeCommands,
-      // The original transcript fence excludes steering accepted during this turn.
       steeringMessages: params.pluginRuntimeRefreshPending?.() ? steeringMessages : undefined,
     });
+    result.cyberAccessProgram = requestRuntime.cyberAccessProgram;
+    result.cyberAccessProgramFallback = requestRuntime.cyberAccessProgramFallback;
     if (steeringMessages?.length) {
-      // Keep the result identity that carries host-issued TTS delivery provenance.
-      // Historical send receipts remain available for side-effect accounting.
       Object.assign(result, {
         sourceReplyDeliveryState: toolBridge.telemetry.finalSourceReplyDelivered
           ? ("delivered" as const)
@@ -160,8 +157,6 @@ export async function finalizeCodexAttempt(
           )
         : undefined;
     const projectedTerminal = attemptTerminal.project(result.terminal);
-    // Transport loss aborts in-flight work mechanically, but its terminal outcome
-    // must remain a failure unless the operator explicitly canceled the attempt.
     const isFinalAborted = () =>
       terminalState.explicitCancellationObserved ||
       (!resourceState.executionDisconnectError &&
@@ -307,9 +302,6 @@ export async function finalizeCodexAttempt(
               (target) => target.sourceReplyFinal === true,
             );
       if (completedSourceReply) {
-        // Harness classification only sees assistant/reasoning/plan projections.
-        // A reply delivered entirely through the source message tool is visible
-        // output, so an empty/reasoning-only classification is stale at this point.
         result.agentHarnessResultClassification = undefined;
       }
       const attemptSucceeded =
@@ -321,8 +313,6 @@ export async function finalizeCodexAttempt(
         promptError: finalPromptError,
         promptErrorSource: finalPromptErrorSource,
       });
-      // Failure enrichment can change the outcome after projection. Update this turn's
-      // terminal rows before transcript hooks read them; earlier work keeps its own outcome.
       for (const message of [
         result.lastAssistant,
         result.currentAttemptAssistant,
@@ -341,8 +331,6 @@ export async function finalizeCodexAttempt(
         completedTurnStatus,
       };
     };
-    // Message-write hooks see the enriched native outcome. The same projection
-    // runs after the bounded mirror join if Stop or the deadline arrives there.
     projectTerminalOutcome();
     type MirrorOutcome = Awaited<ReturnType<typeof codexTranscriptMirrorRuntime.mirrorBestEffort>>;
     const unavailableMirror: MirrorOutcome = {
@@ -356,7 +344,6 @@ export async function finalizeCodexAttempt(
       state.pendingSettlementStage = "transcript/mirror";
       return codexTranscriptMirrorRuntime.mirrorBestEffort({
         assertWriteCurrent: createNativeSessionBindingScope(() => {
-          // Expiry replaces this exact pending write; it cannot borrow the degraded final's owner.
           if (!isSettlementActive() || state.settlementWarning !== warning) {
             throw new Error("Codex transcript settlement is no longer active");
           }
@@ -370,6 +357,7 @@ export async function finalizeCodexAttempt(
           }
         }).assertLegacyCurrent,
         params,
+        contextHandoff: prompt.contextHandoff,
         settlementWarning: warning,
         agentId: sessionAgentId,
         notifyUserMessagePersisted,
@@ -378,9 +366,9 @@ export async function finalizeCodexAttempt(
         cwd: effectiveCwd,
         threadId: resourceState.thread.threadId,
         turnId: activeTurnId,
+        omittedMirrorIdentities: activeProjector.transcriptCheckpoint.omittedMirrorIdentities,
       });
     };
-    // Canceling retired media can drain the queue; that cannot reopen ordinary settlement.
     if (projectionDrained && isSettlementActive() && !state.settlementWarning) {
       mirrorOutcome = await Promise.race([
         mirrorFinal(),
@@ -389,8 +377,6 @@ export async function finalizeCodexAttempt(
       ]);
     }
     if (state.settlementWarning && !runAbortController.signal.aborted) {
-      // Preserve transcript ordering and hooks. Only the retired projection is abandoned;
-      // the completed answer, with its warning, uses the existing final transcript owner.
       mirrorOutcome = await Promise.race([
         mirrorFinal(),
         drainGraceElapsed.promise.then(() => unavailableMirror),
@@ -414,7 +400,6 @@ export async function finalizeCodexAttempt(
           config: params.config,
           message: toolState.yieldMessage,
           assertCurrent: () => {
-            // The SDK invokes this guard inside its synchronous persistence commit.
             connection.assertLegacyCurrent();
             if (!isSettlementActive() || !projectTerminalOutcome().turnSucceeded) {
               throw new Error("Codex yield settlement is no longer active");
@@ -426,8 +411,6 @@ export async function finalizeCodexAttempt(
       ]);
     }
     await settleReplyMedia(activeTurn, result, turnRuntime, runAbortController.signal);
-    // Retire this exact write before releasing the run. A queued mirror cannot
-    // borrow a later session writer after its settlement deadline has elapsed.
     closeSettlement();
     const {
       effectiveTimedOut,
@@ -454,7 +437,6 @@ export async function finalizeCodexAttempt(
       attemptSucceeded,
       explicitCancellationObserved: terminalState.explicitCancellationObserved,
     });
-    // Every terminal observer must see the same immutable outcome.
     freezeRunTerminalOutcome();
     const modelCallFailureKind =
       classifyCodexModelCallFailureKind({
@@ -493,8 +475,6 @@ export async function finalizeCodexAttempt(
       ctx: hookContext,
       hookRunner,
     });
-    // A non-retryable refusal is a visible terminal reply, not learning evidence
-    // for another call to the same provider. User-aborted turns remain eligible.
     const providerRefusal = result.currentAttemptAssistant?.diagnostics?.some(
       (diagnostic) => diagnostic.type === "provider_refusal",
     );
@@ -512,7 +492,6 @@ export async function finalizeCodexAttempt(
         modelProviderId: resourceState.thread.modelProvider ?? effectiveRuntimeProviderId,
         modelId: resourceState.thread.model ?? effectiveRuntimeModelId,
         authProfileId: resourceState.thread.authProfileId ?? startupAuthProfileId,
-        // Report the surface the model could call; a listed tool this turn refuses is left out.
         toolNames: flattenCodexDynamicToolFunctions(attemptTools.toolBridge.availableSpecs)
           .map((tool) => tool.name)
           .filter(
@@ -536,7 +515,6 @@ export async function finalizeCodexAttempt(
       !runAbortController.signal.aborted &&
       !finalAborted &&
       !finalPromptError;
-    // Refresh replies did not reach the native thread; successful handoff clears its binding.
     if (
       turnSucceeded &&
       !runAbortController.signal.aborted &&
@@ -544,8 +522,6 @@ export async function finalizeCodexAttempt(
       !resourceState.nativeSettlementExpired
     ) {
       try {
-        // Only no-engine continuity prompts may calibrate their measured history.
-        // Billing spans every model call; density needs only the latest full prompt.
         const continuityCalibration = context.promptState.noEngineContinuityProjectionApplied
           ? buildCodexContinuityCalibration({
               promptChars: prompt.turnState.codexTurnPromptText.length,
@@ -623,7 +599,6 @@ export async function finalizeCodexAttempt(
         stream: "assistant",
         data: {
           text: terminalAssistantText,
-          // Source identity survives a receipt wait timeout without claiming durability.
           ...(terminalAssistantItemId
             ? {
                 itemId: terminalAssistantItemId,
@@ -634,13 +609,10 @@ export async function finalizeCodexAttempt(
         },
       });
     }
-    // Preserve the exact result identity carrying host-issued TTS delivery provenance.
     const finalizedResult: EmbeddedRunAttemptResult = Object.assign(result, {
       ...(runtimeModelSelection ? { runtimeModelSelection } : {}),
       ...(turnSucceeded && params.pluginRuntimeRefreshPending?.()
         ? {
-            // Host-persisted input is absent from the native snapshot. The first
-            // handoff carries it once; later handoffs retain that existing prefix.
             pluginRuntimeRefreshMessages:
               params.suppressNextUserMessagePersistence && !params.pluginRuntimeRefreshMessages
                 ? [
@@ -671,14 +643,11 @@ export async function finalizeCodexAttempt(
     });
     if (settledTurnFinalizationEligible) {
       await params.onSettledTurn?.(finalizedResult, async () => {
-        // A same-run continuation retains the original prompt's transcript identity.
         const continuedPrompt = params.suppressNextUserMessagePersistence
           ? params.userTurnTranscriptRecorder?.getPersistedMessage?.()
           : undefined;
         const continuedPromptIdentity = continuedPrompt && readMirrorIdentity(continuedPrompt);
         const evidencePrefix = continuedPrompt && continuedPromptIdentity ? [continuedPrompt] : [];
-        // Supervised auth has no stock tool-free summary operation. Preserve eligibility
-        // for the host fallback without substituting another credential owner.
         const finalizationContext =
           (!usesSupervisionConnection && !resourceState.nativeSettlementExpired
             ? await captureCodexSettledTurnFinalizationContext({
@@ -690,8 +659,6 @@ export async function finalizeCodexAttempt(
                 settledMessages: [...evidencePrefix, ...result.messagesSnapshot],
                 ...(continuedPromptIdentity ? { promptIdentity: continuedPromptIdentity } : {}),
                 turnId: activeTurnId,
-                // A stranded-reply retry suppresses its system prompt and carries no
-                // recorder, so no prompt row exists for this turn anywhere.
                 promptSuppressed:
                   params.suppressNextUserMessagePersistence === true &&
                   !params.userTurnTranscriptRecorder,

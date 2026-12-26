@@ -11,7 +11,6 @@ const HISTORY_RELOAD_OWNED = 1 << 1;
 const HISTORY_RELOAD_DISPLAYED = 1 << 2;
 const HISTORY_RELOAD_GAP_RECOVERY = 1 << 3;
 
-/** A small FIFO membership tracker for run IDs that need no lifecycle metadata. */
 export function createTuiRunIdTracker() {
   const runIds = new Set<string>();
   return {
@@ -48,7 +47,6 @@ type TuiSessionRunCoordinatorContext = {
   replayHistoryRunEvent: (event: ChatEvent) => void;
 };
 
-/** Keeps one session's run, persistence, and transcript ownership together. */
 export class TuiSessionRunCoordinator {
   readonly sessionRuns = new Map<string, SessionRunObservation>();
   readonly finalizedRuns = new Set<string>();
@@ -112,8 +110,6 @@ export class TuiSessionRunCoordinator {
       return;
     }
     if (!this.sessionRuns.has(runId) && !this.finalizedRuns.has(runId)) {
-      // A newer run supersedes retained errors: rebuilt history must not
-      // re-append them below it as if they were fresh failures.
       this.liveTerminalErrorMessages.clear();
     }
     if (confirmedRun) {
@@ -148,8 +144,8 @@ export class TuiSessionRunCoordinator {
 
   resolveMostRecentPromotableRun(): string | undefined {
     const pendingRunId = getPendingSubmitAcceptedRunId(this.context.state);
-    let nextRunId: string | undefined;
-    let nextSeenAt = -1;
+    let confirmedRunId: string | undefined;
+    let confirmedSeenAt = -1;
     let unconfirmedRunId: string | undefined;
     let unconfirmedSeenAt = -1;
     for (const [runId, { seenAt }] of this.sessionRuns) {
@@ -160,14 +156,12 @@ export class TuiSessionRunCoordinator {
         }
         continue;
       }
-      if (seenAt > nextSeenAt) {
-        nextRunId = runId;
-        nextSeenAt = seenAt;
+      if (seenAt > confirmedSeenAt) {
+        confirmedRunId = runId;
+        confirmedSeenAt = seenAt;
       }
     }
-    // Peers that omit lifecycle starts can still own a visible concurrent turn,
-    // but a confirmed run must always outrank later unconfirmed delta traffic.
-    return nextRunId ?? unconfirmedRunId;
+    return confirmedRunId ?? unconfirmedRunId;
   }
 
   private forgetSessionRun(runId: string): boolean {
@@ -189,8 +183,6 @@ export class TuiSessionRunCoordinator {
         return;
       }
       const active = new Set(activeRunIds);
-      // Exact membership can retire older observations, never events received
-      // during the RPC. Object identity also distinguishes same-clock deltas.
       for (const { runId, observation, deferredEvent } of observations) {
         if (
           !active.has(runId) &&
@@ -211,8 +203,6 @@ export class TuiSessionRunCoordinator {
       this.rejectUnconfirmedRuns = true;
       const activeRunId = this.context.state.activeChatRunId;
       const pendingRunId = getPendingSubmitAcceptedRunId(this.context.state);
-      // Sequenced Gateway deltas, lifecycle starts, and accepted submits are
-      // confirmed separately; leftover orphan deltas cannot reopen completed work.
       for (const candidateRunId of this.sessionRuns.keys()) {
         if (candidateRunId === activeRunId || candidateRunId === pendingRunId) {
           continue;
@@ -294,7 +284,6 @@ export class TuiSessionRunCoordinator {
       return;
     }
     const previous = reload.deferredEvent;
-    // A terminal event remains authoritative over a delayed streaming delta.
     if (!previous || previous.state === "delta" || event.state !== "delta") {
       reload.deferredEvent = event;
     }
@@ -326,8 +315,6 @@ export class TuiSessionRunCoordinator {
     }
 
     const generation = this.historyReloadGeneration;
-    // Snapshot each run's flags before awaiting; an overlapping gap owns the
-    // next drain and must not inherit or erase this drain's finalization.
     const reloads: Array<{
       runId: string;
       flags: number;
@@ -361,15 +348,11 @@ export class TuiSessionRunCoordinator {
         const historyOwned = Boolean(flags & HISTORY_RELOAD_OWNED);
         const previouslyDisplayed = Boolean(flags & HISTORY_RELOAD_DISPLAYED);
         const gapRecovery = Boolean(flags & HISTORY_RELOAD_GAP_RECOVERY);
-        // The newest stream cannot exclude peers when exact membership is
-        // unknown. Non-gap reloads have a separate per-run persistence barrier.
         const restoredInFlight =
           result.loaded &&
           (result.activeRunIds?.includes(runId) ??
             (result.runOutcome.state === "active" &&
               (gapRecovery || result.runOutcome.runId === runId)));
-        // Lifecycle starts apply immediately; chat deltas wait for replay. Both
-        // can supersede this RPC, but not when inherited from an earlier reload.
         const observedDuringReload =
           gapRecovery &&
           ((this.sessionRuns.has(runId) && this.sessionRuns.get(runId) !== observation) ||
@@ -394,7 +377,6 @@ export class TuiSessionRunCoordinator {
     );
   }
 
-  /** Settle the complete queue and report whether this caller's session owner survived. */
   queueHistoryReload(
     runIds?: Iterable<string>,
     historyOwnedRunIds: Iterable<string> = [],
@@ -421,7 +403,6 @@ export class TuiSessionRunCoordinator {
       }
       this.historyReloadRuns.set(runId, reload);
     }
-    // An empty persistence barrier must not defer the first real reload.
     if (!this.historyReloadQueued && !this.historyReloadRunner.isRunning()) {
       return Promise.resolve(isCurrent());
     }

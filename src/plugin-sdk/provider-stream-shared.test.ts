@@ -156,7 +156,7 @@ function createPayloadCapture(initialReasoningEffort?: string) {
   return { baseStreamFn, payloads };
 }
 
-async function collectEvents(events: EventFixture[], toolNames = ["read"]): Promise<StreamEvent[]> {
+async function collectEvents(events: EventFixture[]): Promise<StreamEvent[]> {
   const outputSource = createAssistantMessageEventStream();
   queueMicrotask(() => {
     for (const event of events) {
@@ -165,11 +165,7 @@ async function collectEvents(events: EventFixture[], toolNames = ["read"]): Prom
     outputSource.end();
   });
   const wrapped = toolCallWrapper(() => outputSource);
-  const stream = await wrapped(
-    streamTestModel,
-    { tools: toolNames.map((name) => ({ name })) } as never,
-    {},
-  );
+  const stream = await wrapped(streamTestModel, { tools: [{ name: "read" }] } as never, {});
   const output: StreamEvent[] = [];
   for await (const event of stream as AsyncIterable<unknown>) {
     output.push(event as StreamEvent);

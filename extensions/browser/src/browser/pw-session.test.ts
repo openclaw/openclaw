@@ -217,7 +217,10 @@ describe("pw-session role refs cache", () => {
 
 describe("pw-session ensurePageState", () => {
   it("stores unmanaged downloads under unique managed paths", async () => {
-    const { send } = observedPage();
+    const { page, state, send } = observedPage();
+    const error = new Error("Passive save failed");
+    const failed = send("failed.pdf", vi.fn().mockRejectedValue(error));
+    await expect(failed.path?.()).rejects.toBe(error);
 
     const saveAsA = saveContents("download-a");
     const saveAsB = saveContents("download-b");
@@ -244,6 +247,23 @@ describe("pw-session ensurePageState", () => {
     }
     await expect(fs.readFile(managedPathA ?? "", "utf8")).resolves.toBe("download-a");
     await expect(fs.readFile(managedPathB ?? "", "utf8")).resolves.toBe("download-b");
+
+    const recovered = createDownloadCaptureForPage(page, state, 1_000, {
+      mode: "explicit",
+      pendingDownload: state.unreportedDownloads?.shift(),
+    });
+    await expect(recovered.promise).resolves.toMatchObject({ path: managedPathA });
+    expect(saveAsA).toHaveBeenCalledOnce();
+
+    const outputPath = `${managedPathB} renamed.pdf `;
+    const renamed = createDownloadCaptureForPage(page, state, 1_000, {
+      mode: "explicit",
+      pendingDownload: state.unreportedDownloads?.shift(),
+      outputPath,
+      outputRoot: DEFAULT_DOWNLOAD_DIR,
+    });
+    await expect(renamed.promise).resolves.toMatchObject({ path: outputPath });
+    await expect(fs.readFile(outputPath, "utf8")).resolves.toBe("download-b");
   });
 
   it("suppresses unmanaged download save rejections until path is awaited", async () => {

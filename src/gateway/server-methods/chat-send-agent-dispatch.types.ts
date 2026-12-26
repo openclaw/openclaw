@@ -41,5 +41,6 @@ export type StartChatDispatchParams = {
     chatSendTiming: ChatRunTiming | undefined;
   };
   turn: Awaited<ReturnType<typeof prepareChatSendUserTurn>>;
+  trackTitle?: (work: Promise<unknown>) => void;
   userTurn: ReturnType<typeof createGatewayChatUserTurnController>;
 };

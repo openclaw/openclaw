@@ -18,19 +18,15 @@ export const blocked = () =>
   new Error(
     "Knowledge publication pending or conflicted; inspect mutation history and retry the original request. No partial catalog returned.",
   );
-/** A settled remember request with no file publication; its original decisions still replay. */
 export type DuplicateRememberPlan = {
   duplicateOnly: true;
   scope: string;
-  // Published journals end with the manifest slot. Older readers subtract it
-  // from the file count and omit it from inspection. No file is staged or written.
   changes: [{ path: "vault.json" }];
   records: [];
   rememberPlan: PlannedItem[];
 };
-// `agentId` is the writing agent, fixed at acceptance so a resumed publication
-// keeps its original author whoever resumes it.
 export type Plan = {
+  memoryImportRows?: { requestId: string; path: string; sha256: string; partial?: boolean }[];
   originals?: Record<string, string>;
   descriptors?: Record<string, string>;
   activity?: ActivityOrigin;
@@ -47,10 +43,10 @@ export type Plan = {
   rememberPlan?: PlannedItem[];
   source?: SourceIdentity;
   conversationWindow?: { sessionKey: string; through: number };
-  /** Records an undone supersession restores; publishing them lifts their supersession guards. */
   restored?: string[];
 };
 export type Prepared = {
+  memoryImportRows?: Plan["memoryImportRows"];
   requiredDescriptors?: Record<string, string>;
   record: LoadedRecord;
   artifacts: Record<string, string>;
@@ -85,7 +81,7 @@ export type Prepared = {
   metadataOnly?: boolean;
   annotationEvidence?: import("./model.js").Evidence[];
 };
-export type ClaimMemberPlan = {
+type ClaimMemberPlan = {
   scope: string;
   bulk: true;
   files: number[];
@@ -96,7 +92,6 @@ type StoredClaimPlan = Omit<Plan, "record" | "records" | "members"> & {
   records: (Omit<LoadedRecord, "body" | "raw"> & { file: number; bodyAt: number })[];
 };
 
-/** The immutable group plan owns each document's bytes once. The records refer to their changes. */
 export function encodeClaimPlan(plan: Plan, indices: Map<string, number>): string {
   const { record: _first, members: _members, records, ...group } = plan;
   const stored: StoredClaimPlan = { ...group, records: [] };
@@ -128,7 +123,6 @@ export type Row = {
   receipt: string;
 };
 export type PublicationHook = (stage: string) => void;
-/** A page-budget rejection before acceptance; operations that write page prose return its receipt. */
 export class PageBudgetError extends Error {
   constructor(readonly receipt: Receipt) {
     super(receipt.message);

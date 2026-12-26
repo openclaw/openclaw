@@ -9,6 +9,7 @@ import { rejectConfigNonFiniteNumbers } from "../config/value-tree.js";
 import { readFileDescriptorBoundedSync } from "../infra/boundary-file-read.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 
 export type ConfigSetOptions = {
   strictJson?: boolean;
@@ -56,9 +57,6 @@ export function readConfigMutationFileSync(
   filePath: string,
   sourceLabel: "--batch-file" | "--file",
 ): string {
-  // These explicit CLI file flags have historically followed user-provided
-  // symlinks. Pin the opened descriptor, then bound the read without changing that contract.
-  // Nonblocking open lets the descriptor check reject FIFOs without waiting for a writer.
   const openFlags =
     process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
   let fd: number;
@@ -66,9 +64,7 @@ export function readConfigMutationFileSync(
     fd = fs.openSync(filePath, openFlags);
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
-      throw new Error(`${sourceLabel} not found: ${filePath}. Check the path and try again.`, {
-        cause: error,
-      });
+      throwExpectedCliError(`${sourceLabel} not found: ${filePath}. Check the path and try again.`);
     }
     throw error;
   }
@@ -220,7 +216,6 @@ export function parseConfigSetCurrentExpectation(
 }
 
 export function parseBatchSource(opts: ConfigSetOptions): ConfigSetBatchEntry[] | null {
-  // Batch mode is exclusive because each entry carries its own value/ref/provider mode.
   const batchJson = opts.batchJson;
   if (batchJson !== undefined) {
     if (opts.batchFile !== undefined) {

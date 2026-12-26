@@ -3,6 +3,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { withAgentDatabasePreparationContext } from "../state/agent-database-preparation-context.js";
 
 const agentCommand = vi.fn();
 const localAgentCommand = vi.fn();
@@ -88,6 +90,40 @@ describe("runBootOnce", () => {
     expect(localAgentCommand).not.toHaveBeenCalled();
     return requireAgentCall();
   };
+
+  it("waits for the boot agent's startup preparation before running the command once", async () => {
+    await writeBoot("Check status.");
+    const pending = createDeferredCore();
+    let writable = false;
+    const waitForAgentPreparation = vi.fn(() => pending.promise);
+    const preparation = {
+      hasPendingAgents: true,
+      registerInputRecovery: vi.fn(),
+      isAgentInputRecoveryPending: () => false,
+      waitForAgentPreparation,
+    };
+    agentCommand.mockImplementationOnce(async () => {
+      if (!writable) {
+        throw new Error("Agent has not completed startup inspection and preparation");
+      }
+    });
+    const boot = withAgentDatabasePreparationContext(
+      () => preparation,
+      () => runBoot(),
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(waitForAgentPreparation).toHaveBeenCalledWith("main", expect.anything()),
+      );
+      expect(agentCommand).not.toHaveBeenCalled();
+    } finally {
+      writable = true;
+      pending.resolve();
+      await boot;
+    }
+    await expect(boot).resolves.toEqual({ status: "ran" });
+    expect(agentCommand).toHaveBeenCalledTimes(1);
+  });
 
   it("skips when BOOT.md disappears after path resolution", async () => {
     await writeBoot("Say hello.");

@@ -9,13 +9,12 @@ import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import type { UsageLike } from "./usage.js";
 
 export type IsolatedCompletionResult = {
+  truncated?: true;
   text: string;
   provider: string;
   model: string;
   owner: { kind: "cli" | "harness"; id: string };
-  /** CLI runtimes may not report token usage; absence must not be projected as zero. */
   usage?: UsageLike;
-  /** Terminal cumulative CLI turn usage; diagnostics prefer it over `usage`. */
   diagnosticUsage?: UsageLike;
 };
 
@@ -52,7 +51,6 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
   return textParts.join("").trim();
 }
 
-/** Account quota failures can rotate; terminal or tool-bearing output cannot be replayed. */
 export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): boolean {
   const reason = classifyAssistantFailoverReason(assistant);
   return (

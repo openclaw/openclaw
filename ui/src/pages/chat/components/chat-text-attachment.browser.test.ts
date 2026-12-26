@@ -1,25 +1,40 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
 import "../../../styles/chat/side-panel.css";
 import "./chat-detail-panel.tsx";
 
-const browserMode = "__vitest_browser__" in globalThis;
-let userEvent: (typeof import("vitest/browser"))["userEvent"];
-beforeAll(async () => {
-  if (browserMode) {
-    ({ userEvent } = await import("vitest/browser"));
-  }
-});
-
 afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
 });
 
-describe.runIf(browserMode)("Markdown attachment controls", () => {
+function mountMarkdown(name: string, src: string) {
+  const source: { src: string; update?: () => void } = { src };
+  const container = document.createElement("div");
+  container.className = "side-panel__panel";
+  container.style.cssText = "display:flex;width:480px;height:600px;";
+  const panel = document.createElement("openclaw-chat-detail-panel");
+  panel.className = "chat-sidebar";
+  panel.content = {
+    kind: "attachment",
+    title: `${name}.md`,
+    mimeType: "text/markdown",
+    sourceIdentity: `attachment:${name}`,
+    resolveSource: (update) => {
+      source.update = update;
+      return { status: "ready", src: source.src };
+    },
+  };
+  container.append(panel);
+  document.body.append(container);
+  return { container, panel, source };
+}
+
+describe("Markdown attachment controls", () => {
   it("preserves literal spaces while inline code wraps in the document reader", async () => {
     const literal = "alpha   beta";
     const longLiteral = "alpha   beta gamma   delta epsilon   zeta eta   theta iota   kappa";
@@ -31,20 +46,7 @@ describe.runIf(browserMode)("Markdown attachment controls", () => {
       "```text\nalpha   beta\nsecond line\n```",
     ].join("\n\n");
     vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(new Response(text)));
-    const container = document.createElement("div");
-    container.className = "side-panel__panel";
-    container.style.cssText = "display:flex;width:480px;height:600px;";
-    const panel = document.createElement("openclaw-chat-detail-panel");
-    panel.className = "chat-sidebar";
-    panel.content = {
-      kind: "attachment",
-      title: "literals.md",
-      mimeType: "text/markdown",
-      sourceIdentity: "attachment:literals",
-      resolveSource: () => ({ status: "ready", src: "/literals.md" }),
-    };
-    container.append(panel);
-    document.body.append(container);
+    const { container, panel } = mountMarkdown("literals", "/literals.md");
     await expect.poll(() => panel.querySelector("article code")?.textContent).toBe("alpha beta");
     const article = expectDefined(panel.querySelector("article"), "Markdown reader");
     const codes = [...article.querySelectorAll<HTMLElement>("p code")];
@@ -90,25 +92,7 @@ describe.runIf(browserMode)("Markdown attachment controls", () => {
       .mockResolvedValueOnce(new Response(text))
       .mockReturnValueOnce(refreshed.promise);
     vi.stubGlobal("fetch", fetchMock);
-    let src = "/notes.md?ticket=first";
-    let requestSourceUpdate: (() => void) | undefined;
-    const container = document.createElement("div");
-    container.className = "side-panel__panel";
-    container.style.cssText = "display:flex;width:480px;height:600px;";
-    const panel = document.createElement("openclaw-chat-detail-panel");
-    panel.className = "chat-sidebar";
-    panel.content = {
-      kind: "attachment",
-      title: "notes.md",
-      mimeType: "text/markdown",
-      sourceIdentity: "attachment:notes",
-      resolveSource: (update) => {
-        requestSourceUpdate = update;
-        return { status: "ready", src };
-      },
-    };
-    container.append(panel);
-    document.body.append(container);
+    const { container, panel, source } = mountMarkdown("notes", "/notes.md?ticket=first");
     const keys: { key: string; target: EventTarget | null; trusted: boolean }[] = [];
     const onKey = (event: KeyboardEvent) => {
       keys.push({ key: event.key, target: event.target, trusted: event.isTrusted });
@@ -145,12 +129,12 @@ describe.runIf(browserMode)("Markdown attachment controls", () => {
       await initialScrollEnd;
       expect(scroller.scrollTop).toBeGreaterThan(0);
       expect(keys.at(-1)).toEqual({ key: "PageDown", target: reader, trusted: true });
-      expectDefined(requestSourceUpdate, "Source resolution callback")();
+      expectDefined(source.update, "Source resolution callback")();
       await panel.updateComplete;
       expect(document.activeElement).toBe(reader);
       expect(fetchMock).toHaveBeenCalledOnce();
-      src = "/notes.md?ticket=second";
-      expectDefined(requestSourceUpdate, "Source resolution callback")();
+      source.src = "/notes.md?ticket=second";
+      expectDefined(source.update, "Source resolution callback")();
       await expect.poll(() => fetchMock.mock.calls.length).toBe(2);
       expect(reader.isConnected).toBe(true);
       expect(document.activeElement).toBe(reader);
@@ -215,25 +199,7 @@ describe.runIf(browserMode)("Markdown attachment controls", () => {
         .mockReturnValueOnce(refreshed.promise)
         .mockReturnValueOnce(recovered.promise);
       vi.stubGlobal("fetch", fetchMock);
-      let source = "/notes.md";
-      let requestSourceUpdate: (() => void) | undefined;
-      const container = document.createElement("div");
-      container.className = "side-panel__panel";
-      container.style.cssText = "display:flex;width:480px;height:600px;";
-      const panel = document.createElement("openclaw-chat-detail-panel");
-      panel.className = "chat-sidebar";
-      panel.content = {
-        kind: "attachment",
-        title: "notes.md",
-        mimeType: "text/markdown",
-        sourceIdentity: "attachment:notes",
-        resolveSource: (onSourceChange) => {
-          requestSourceUpdate = onSourceChange;
-          return { status: "ready", src: source };
-        },
-      };
-      container.append(panel);
-      document.body.append(container);
+      const { container, panel, source } = mountMarkdown("notes", "/notes.md");
       await panel.updateComplete;
       await expect.poll(() => fetchMock.mock.calls.length).toBe(1);
       expect(panel.querySelector(".code-block-wrapper")).toBeNull();
@@ -271,6 +237,9 @@ describe.runIf(browserMode)("Markdown attachment controls", () => {
 
       const reader = expectDefined(panel.querySelector("article"), "Loaded reader");
       let observedViewport = viewport;
+      if (panel.content?.kind !== "attachment") {
+        throw new Error("Expected Markdown attachment");
+      }
       const nextText = change === "contents" ? text.replace("longLine", "updatedLine") : text;
       try {
         if (change === "oversized metadata") {
@@ -281,11 +250,11 @@ describe.runIf(browserMode)("Markdown attachment controls", () => {
           expect(isObserved(viewport)).toBe(false);
           panel.content = { ...panel.content, sizeBytes: undefined };
         } else {
-          source = "/refreshed-notes.md";
+          source.src = "/refreshed-notes.md";
           if (change === "identity") {
             panel.content = { ...panel.content, sourceIdentity: "attachment:other-notes" };
           }
-          expectDefined(requestSourceUpdate, "Source update callback")();
+          expectDefined(source.update, "Source update callback")();
         }
         await expect.poll(() => fetchMock.mock.calls.length).toBe(2);
         const retainsPendingReader = change !== "identity" && change !== "oversized metadata";
@@ -301,8 +270,8 @@ describe.runIf(browserMode)("Markdown attachment controls", () => {
           await expect.poll(() => panel.textContent).toContain("Download it to read the full file");
           expect(reader.checkVisibility()).toBe(false);
           expect(isObserved(viewport)).toBe(false);
-          source = "/retried-notes.md";
-          expectDefined(requestSourceUpdate, "Source update callback")();
+          source.src = "/retried-notes.md";
+          expectDefined(source.update, "Source update callback")();
           await expect.poll(() => fetchMock.mock.calls.length).toBe(3);
           expect(reader.checkVisibility()).toBe(false);
           expect(isObserved(viewport)).toBe(false);

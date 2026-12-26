@@ -6,6 +6,7 @@ import { DEFAULT_SANDBOX_IMAGE } from "../agents/sandbox/constants.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { withMockedPlatform as onPlatform } from "../test-utils/vitest-spies.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
@@ -78,8 +79,7 @@ describe("sandbox health", () => {
   const probeOnLinux = (cfg = createSandboxConfig("all")) =>
     onPlatform("linux", () => noteCodexBwrapNamespaceWarnings(cfg));
   const expectNoCodexProbe = () => {
-    expect(resolveCodexHealthApi).not.toHaveBeenCalled();
-    expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
+    expectNoCalls(resolveCodexHealthApi, probeCodexWorkspaceWriteSandbox);
   };
   const expectNote = (message: string) =>
     expect(note).toHaveBeenCalledWith(expect.stringContaining(message), "Sandbox");
@@ -196,7 +196,6 @@ describe("sandbox health", () => {
     expectNote("A gateway role requires a sandbox but Docker is not available");
     expectNote("gateway.roles.definitions.<role>.sandbox to inherit");
 
-    // A role requirement alone doesn't run the container or Codex namespace probe.
     resolveCodexHealthApi.mockReturnValue({ status: "not-configured" });
     await probeOnLinux(cfg);
     expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
@@ -215,7 +214,6 @@ describe("sandbox health", () => {
     await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("work");
     missing();
     await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("none");
-    // A custom image has no bundled script; the repair only warns about it.
     const custom = createSandboxConfig("all");
     custom.agents!.defaults!.sandbox!.docker = { image: "example/custom:1" };
     missing("example/custom:1");
@@ -223,8 +221,7 @@ describe("sandbox health", () => {
     runExec.mockRejectedValue(new Error("Docker not installed"));
     await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("none");
     await expect(checkSandboxImageRepairPending(createSandboxConfig("off"))).resolves.toBe("none");
-    expect(runCommandWithTimeout).not.toHaveBeenCalled();
-    expect(note).not.toHaveBeenCalled();
+    expectNoCalls(runCommandWithTimeout, note);
   });
 
   it("validates the explicit Podman target before checking images", async () => {
@@ -293,12 +290,10 @@ describe("sandbox health", () => {
     if (!engine) {
       runExec.mockRejectedValue(new Error("Docker not installed"));
     }
-    // Neither the disabled nor the unconfigured outer sandbox selects a Codex runtime.
     resolveCodexHealthApi.mockReturnValue({ status: "not-configured" });
     await onPlatform(platform, () => noteCodexBwrapNamespaceWarnings(cfg));
     expect(runExec.mock.calls.some(([command]) => command === "unshare")).toBe(false);
-    expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
-    expect(note).not.toHaveBeenCalled();
+    expectNoCalls(probeCodexWorkspaceWriteSandbox, note);
   });
 
   it.each([
@@ -338,8 +333,7 @@ describe("sandbox health", () => {
         expect(probeLocalCodexWorkspaceWriteSandbox).toHaveBeenCalledOnce();
         expectNote(denial);
         expect(noteCommandBlock).toHaveBeenCalledTimes(showRepair ? 1 : 0);
-        expect(runExec).not.toHaveBeenCalled();
-        expect(runCommandWithTimeout).not.toHaveBeenCalled();
+        expectNoCalls(runExec, runCommandWithTimeout);
       } finally {
         hostRead.mockRestore();
       }
@@ -563,7 +557,6 @@ describe("sandbox health", () => {
         expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
       }
       if (scenario === "egress-enabled") {
-        // A saved sandboxMode=off row can still require the local Codex check.
         expect(resolveCodexHealthApi).toHaveBeenCalledOnce();
       }
       return;
@@ -647,7 +640,6 @@ describe("sandbox health", () => {
             }
             expectedRoot = null;
           } else {
-            // Do not discover an enclosing checkout above the fixture directory.
             cwd = path.join(fs.realpathSync(dirs.make("ocsbx-none-")), "node_modules", ".bin");
             fs.mkdirSync(cwd, { recursive: true });
             argv1 = path.join(cwd, "openclaw");

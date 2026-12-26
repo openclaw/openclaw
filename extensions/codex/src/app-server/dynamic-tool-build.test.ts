@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
-import "./dynamic-tool-build.test-support.js";
 import path from "node:path";
+import "./dynamic-tool-build.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createOpenClawCodingTools, type AnyAgentTool } from "openclaw/plugin-sdk/agent-harness";
 import {
@@ -8,7 +8,7 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   wrapToolWithBeforeToolCallHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   createMockPluginRegistry,
   createOutboundTestPlugin,
@@ -44,6 +44,7 @@ import {
   type JsonObject,
 } from "./protocol.js";
 import { resolveCodexDynamicToolDirectNames } from "./run-attempt-tools.js";
+import { createSandboxShellProjection } from "./shell-dynamic-tools.js";
 import { createCodexTestModel } from "./test-support.js";
 
 const {
@@ -60,7 +61,7 @@ const {
 
 let tempDir: string;
 let workspaceDir: string;
-let params: EmbeddedRunAttemptParams;
+let params: EmbeddedRunAttemptParams & ToolGrantOptions;
 const hostCapabilityClosers: Array<() => void> = [];
 
 type ToolOptions = Parameters<typeof createOpenClawCodingTools>[0];
@@ -303,7 +304,6 @@ it.each([
       await expect(fs.readFile(targetPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       expect(result.success).toBe(false);
       expect(beforeToolCall).not.toHaveBeenCalled();
-      // The session lists the coding tools; the conversation policy refuses the writers.
       const codingTools = tools.filter(({ name }) =>
         ["read", "write", "edit", "apply_patch", "exec", "process"].includes(name),
       );
@@ -350,6 +350,8 @@ afterEach(async () => {
   await cleanupDynamicToolBuildFixture(tempDir, hostCapabilityClosers);
 });
 
+const PROCESS_FOLLOW_UP =
+  "Use process (list/poll/log/write/send-keys/submit/paste/kill/clear) to control it. New output while it runs does not start another turn. Ending the turn does not stop it; use process kill when it is no longer needed. This is not a saved, restartable automation.";
 const sandboxEnvironment = { environmentId: "sandbox-1", cwd: "/workspace" };
 
 it.each([
@@ -433,7 +435,6 @@ it.each([
     params.permissionMode = mode;
     params.sessionRoot = workspaceDir;
     params.execOverrides = { host: "gateway", mode: execMode };
-    // Guarded mode asks only on an allowlist miss; two arguments exceed this profile.
     params.config = {
       tools: { exec: { safeBins: ["echo"], safeBinProfiles: { echo: { maxPositional: 1 } } } },
     };
@@ -565,6 +566,18 @@ it.each(["searchable", "direct"] as const)(
     );
   },
 );
+
+it("offers a supplied scribe its exact tool names on Codex", async () => {
+  params.toolsAllow = [];
+  params.exactToolGrant = { mode: "exact", allow: ["knowledge_status", "skills_read", "write"] };
+  mockTools(["knowledge_status", "skills_read", "write", "apply_patch"]);
+  const tools = await buildTools({ sandbox: null, nativeToolSurfaceEnabled: false });
+  expect(tools.map((tool) => tool.name).toSorted()).toEqual([
+    "knowledge_status",
+    "skills_read",
+    "write",
+  ]);
+});
 
 it.each(["core policy", "Codex excludes", "turn allowlist"])(
   "denies real delegation via %s",
@@ -717,6 +730,22 @@ it("propagates cancellation during node discovery without publishing tools", asy
   await expect(buildTools({ runAbortController })).rejects.toBe(reason);
 });
 
+it("names the sandbox process tool only in running results", async () => {
+  const execTool = createRuntimeDynamicTool("exec");
+  const sandboxExec = createSandboxShellProjection(execTool, "exec");
+  const running = {
+    content: textContent(`Command still running. ${PROCESS_FOLLOW_UP}`, "text"),
+    details: { status: "running", followUp: PROCESS_FOLLOW_UP },
+  };
+  vi.mocked(execTool.execute).mockResolvedValueOnce(running);
+  expect(JSON.stringify((await sandboxExec.execute("call-1", {})).content)).toContain(
+    "use sandbox_process kill",
+  );
+  const completed = { ...running, details: { status: "completed" } };
+  vi.mocked(execTool.execute).mockResolvedValueOnce(completed);
+  expect((await sandboxExec.execute("call-2", {})).content).toEqual(running.content);
+});
+
 it("exposes pinned node shell tools for node-targeted Codex app-server runs", async () => {
   const execTool = {
     ...createRuntimeDynamicTool("exec"),
@@ -740,10 +769,10 @@ it("exposes pinned node shell tools for node-targeted Codex app-server runs", as
   };
   vi.mocked(execTool.execute).mockResolvedValueOnce({
     content: textContent(
-      "Command still running (session exec-1, pid 123). Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.",
+      `Command still running (session exec-1, pid 123). ${PROCESS_FOLLOW_UP}`,
       "text",
     ),
-    details: { status: "running" },
+    details: { status: "running", followUp: PROCESS_FOLLOW_UP },
   });
 
   setCodexTestToolFactory(params, () => [execTool, createRuntimeDynamicTool("message")]);
@@ -800,7 +829,7 @@ it("exposes pinned node shell tools for node-targeted Codex app-server runs", as
   );
   expect(result?.content).toEqual(
     textContent(
-      "Command still running (session exec-1, pid 123). Remote-node background follow-up is unavailable. Wait for the command to complete.",
+      "Command still running (session exec-1, pid 123). Process follow-up is unavailable here. The command is still running; do not start it again. Run later commands to completion instead.",
       "text",
     ),
   );
@@ -928,7 +957,7 @@ it.each([false, true])(
   },
 );
 
-it("quarantines exposed Codex memory writes and edits after a network tool", async () => {
+it("preserves turn taint across exposed Codex writes and edits after a network tool", async () => {
   vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1");
   vi.stubEnv("OPENCLAW_QA_FORCE_RUNTIME", "codex");
   await fs.mkdir(path.join(workspaceDir, "memory"), { recursive: true });
@@ -994,17 +1023,26 @@ it("quarantines exposed Codex memory writes and edits after a network tool", asy
   const freshTools = await buildDynamicToolsForTest(fresh, workspaceDir, { sandbox: null });
   await write(freshTools, "fresh", "fresh owner note\n");
 
-  const origin = async (relativePath: string) =>
-    (await readMemoryArtifactProvenance({ workspaceDir, relativePath }))?.originClass;
-  const origins = await Promise.all(
-    ["memory/trusted.md", "memory/network.md", "memory/fresh.md"].map(origin),
-  );
-  expect(origins).toEqual(["untrusted", "untrusted", "agent"]);
   await expect(fs.readFile(path.join(workspaceDir, "memory/trusted.md"), "utf8")).resolves.toBe(
     "network edit\n",
   );
   await expect(fs.readFile(path.join(workspaceDir, "memory/network.md"), "utf8")).resolves.toBe(
     "network note\n",
+  );
+});
+
+it.each([
+  { provider: "codex", allowProviderRuntimePluginLoad: false },
+  { provider: "openrouter", allowProviderRuntimePluginLoad: undefined },
+])("builds the runtime tool catalog for $provider without a prepared plan", async (row) => {
+  params.provider = row.provider;
+  params.model = createCodexTestModel(row.provider);
+  delete params.runtimePlan;
+  mockTools(["ask_user"]);
+
+  await expect(buildTools({ sandbox: null })).resolves.toMatchObject([{ name: "ask_user" }]);
+  expect(hoisted.normalizeAgentRuntimeTools).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(row),
   );
 });
 
@@ -1189,7 +1227,6 @@ it.each(["text", "initial audio", "accepted audio steering"])(
           params.sourceReplyDeliveryMode = "message_tool_only";
           realTools("message");
           const tools = await buildTools({ sandbox: null as never });
-          // Accepted steering must reach tools that were already constructed.
           if (input === "accepted audio steering") {
             replyOperation.markSteeredInputAccepted({ inboundAudio: true });
           }

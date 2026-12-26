@@ -122,8 +122,6 @@ beforeEach(async () => {
         .map((key) => [key, undefined]),
     ),
   });
-  // Missing explicit home fields must never reach the operator's OS home.
-  // The sentinel keeps a failing isolation regression inside this disposable fixture.
   ambientHome = vi.spyOn(os, "homedir").mockReturnValue(state.path("ambient-home-sentinel"));
   mocks.resolveRuntimePluginDiscoveryProviders.mockResolvedValue([createProvider("openai")]);
   const result = {
@@ -206,6 +204,31 @@ it("prepares a sole family hook for a selected catalog identity", async () => {
     providerIds: ["byteplus-plan"],
   });
 });
+
+it.each([false, true])(
+  "uses a full manifest for missing provider owners (projection enabled %s)",
+  async (projected) => {
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "example-family", providers: ["example-models"] }],
+    });
+    const owners = { ...snapshot.owners, providers: new Map<string, string[]>() };
+    const pluginMetadataSnapshot = {
+      ...snapshot,
+      owners,
+      ...(projected ? { pluginIds: ["example-family"] } : {}),
+    };
+    await discover({
+      pluginMetadataSnapshot,
+      providerDiscoveryProviderIds: ["example-models", "unlisted-models"],
+    });
+
+    expect(mocks.resolveRuntimePluginDiscoveryProviders).toHaveBeenCalledWith(
+      expect.objectContaining({
+        onlyPluginIds: [projected ? "example-models" : "example-family", "unlisted-models"],
+      }),
+    );
+  },
+);
 
 it("scopes catalog hooks within a shared plugin", async () => {
   const alpha = { ...createProvider("alpha"), pluginId: "shared" };
@@ -535,7 +558,6 @@ it.each([
       const modelIds = await fetchLiveProviderModelIds({
         providerId: "openai",
         endpoint: "https://catalog.example.test/v1/models",
-        // Plugins may supply a transport default; operator config takes precedence.
         timeoutMs: timeoutSeconds === 15 ? 5_000 : undefined,
         fetchGuard,
       });

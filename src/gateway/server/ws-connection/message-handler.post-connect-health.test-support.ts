@@ -248,14 +248,12 @@ let harnessCleanupPromise: Promise<void> | undefined;
 
 export function createGatewayHarnessGate<T = void>() {
   const gate = createDeferred<T>();
-  // Cleanup can precede a mock's first call; cancel its gate without an unhandled rejection.
   void gate.promise.catch(() => {});
   fixtureGateReleases.push(() => gate.reject(new Error("Gateway test fixture closed")));
   return gate;
 }
 
 export function cleanupGatewayHarnesses() {
-  // A native timeout can overlap afterEach with the state callback's finally.
   return (harnessCleanupPromise ??= Promise.resolve().then(async () => {
     for (const release of fixtureGateReleases.splice(0)) {
       release();
@@ -283,7 +281,6 @@ export async function withGatewayTestState(
     try {
       await run();
     } finally {
-      // Test-finished hooks run after this state owner has already restored its environment.
       await cleanupGatewayHarnesses();
     }
   });
@@ -295,6 +292,7 @@ export function attachGatewayHarness(options: {
   deferSocketSend?: boolean;
   socket?: WebSocket;
   refreshHealthSnapshot?: GatewayRequestContext["refreshHealthSnapshot"];
+  requestContext?: Partial<GatewayRequestContext>;
   publishPresence?: () => void;
   requestOrigin?: string;
   requestHost?: string;
@@ -449,6 +447,7 @@ export function attachGatewayHarness(options: {
         refreshConnectedUserProfile,
         broadcast: vi.fn(),
         publishPresence: options.publishPresence ?? vi.fn(),
+        ...options.requestContext,
       }) as never,
     nodeLifecycleDispatch: new GatewayNodeLifecycleDispatchTracker(),
     refreshHealthSnapshot:
@@ -479,6 +478,8 @@ export function attachGatewayHarness(options: {
   };
   return {
     frames,
+    connectionWork,
+    close: closeSocket,
     whenAttached: attachment.promise,
     runWhenIdle: () => connectionWork.runWhenIdle(() => {}),
     advanceHandshakePhase,

@@ -18,8 +18,7 @@ func (fakeDocsTranslator) Translate(_ context.Context, text, _, _ string) (strin
 }
 
 func (fakeDocsTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
-	// Keep the fake translator deterministic so this test exercises the
-	// docs-i18n pipeline wiring and final link relocalization, not model output.
+
 	replaced := strings.NewReplacer(
 		"Gateway", "网关",
 		"See ", "参见 ",
@@ -60,9 +59,7 @@ func (errorTranslator) TranslateRaw(context.Context, string, string, string) (st
 func TestProcessFileRejectsFailedHTMLTranslation(t *testing.T) {
 	docsRoot := t.TempDir()
 	sourcePath := filepath.Join(docsRoot, "page.md")
-	if err := os.WriteFile(sourcePath, []byte("<div>Translate this text.</div>\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, sourcePath, "<div>Translate this text.</div>\n")
 	tm := &TranslationMemory{entries: map[string]TMEntry{}}
 	_, _, err := processFile(context.Background(), errorTranslator{}, tm, docsRoot, sourcePath, "en", "de")
 	if err == nil || err.Error() != "codex exec failed: exit status 1" {
@@ -73,25 +70,24 @@ func TestProcessFileRejectsFailedHTMLTranslation(t *testing.T) {
 	}
 }
 
-type partialFailTranslator struct{}
+type testTranslation func(context.Context, string) (string, error)
 
-func (partialFailTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
+func (fn testTranslation) Translate(ctx context.Context, text, _, _ string) (string, error) {
+	return fn(ctx, text)
+}
+
+func (fn testTranslation) TranslateRaw(ctx context.Context, text, _, _ string) (string, error) {
+	return fn(ctx, text)
+}
+
+func failOnMarker(_ context.Context, text string) (string, error) {
 	if strings.Contains(text, "FAIL") {
 		return "", errors.New("translation failed")
 	}
 	return text, nil
 }
 
-func (partialFailTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
-	if strings.Contains(text, "FAIL") {
-		return "", errors.New("translation failed")
-	}
-	return text, nil
-}
-
-type partialFailSlowTranslator struct{}
-
-func (partialFailSlowTranslator) Translate(ctx context.Context, text, srcLang, tgtLang string) (string, error) {
+func delayThenFailOnMarker(ctx context.Context, text string) (string, error) {
 	if strings.Contains(text, "SLOW") {
 		select {
 		case <-ctx.Done():
@@ -99,46 +95,17 @@ func (partialFailSlowTranslator) Translate(ctx context.Context, text, srcLang, t
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return partialFailTranslator{}.Translate(ctx, text, srcLang, tgtLang)
+	return failOnMarker(ctx, text)
 }
 
-func (partialFailSlowTranslator) TranslateRaw(ctx context.Context, text, srcLang, tgtLang string) (string, error) {
-	if strings.Contains(text, "SLOW") {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	return partialFailTranslator{}.TranslateRaw(ctx, text, srcLang, tgtLang)
-}
-
-type cancelAwareTranslator struct{}
-
-func (cancelAwareTranslator) Translate(ctx context.Context, text, _, _ string) (string, error) {
+func respectCancellation(ctx context.Context, text string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	return text, nil
 }
 
-func (cancelAwareTranslator) TranslateRaw(ctx context.Context, text, _, _ string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	return text, nil
-}
-
-type contextErrorTranslator struct{}
-
-func (contextErrorTranslator) Translate(_ context.Context, text, _, _ string) (string, error) {
-	if strings.Contains(text, "CANCEL") {
-		return "", context.Canceled
-	}
-	return text, nil
-}
-
-func (contextErrorTranslator) TranslateRaw(_ context.Context, text, _, _ string) (string, error) {
+func cancelOnMarker(_ context.Context, text string) (string, error) {
 	if strings.Contains(text, "CANCEL") {
 		return "", context.Canceled
 	}
@@ -168,11 +135,42 @@ func (t *cancelAfterFirstDocTranslator) TranslateRaw(ctx context.Context, text, 
 	return text, nil
 }
 
+func newTestDocsRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "docs.json"), `{"redirects":[]}`)
+	return root
+}
+
+func writeGatewaySource(t *testing.T, docsRoot string) string {
+	t.Helper()
+	sourcePath := filepath.Join(docsRoot, "gateway", "index.md")
+	writeFile(t, sourcePath, stringsJoin(
+		"---",
+		"title: Gateway",
+		"---",
+		"",
+		"See [Troubleshooting](/gateway/troubleshooting).",
+	))
+	return sourcePath
+}
+
+func processTestDoc(t *testing.T, docsRoot, sourcePath string, translator docsTranslator) string {
+	t.Helper()
+	skip, outputPath, err := processFileDoc(context.Background(), translator, docsRoot, sourcePath, "en", "zh-CN", true)
+	if err != nil {
+		t.Fatalf("processFileDoc failed: %v", err)
+	}
+	if skip {
+		t.Fatal("processFileDoc unexpectedly skipped translation")
+	}
+	return outputPath
+}
+
 func TestRunDocsI18NRewritesFinalLocalizedPageLinks(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+	docsRoot := newTestDocsRoot(t)
 	writeFile(t, filepath.Join(docsRoot, "gateway", "index.md"), stringsJoin(
 		"---",
 		"title: Gateway",
@@ -187,9 +185,6 @@ func TestRunDocsI18NRewritesFinalLocalizedPageLinks(t *testing.T) {
 	writeFile(t, filepath.Join(docsRoot, "zh-CN", "gateway", "troubleshooting.md"), "# 故障排除\n")
 	writeFile(t, filepath.Join(docsRoot, "zh-CN", "providers", "example-provider.md"), "# 示例 provider\n")
 
-	// This is the higher-level regression for the bug fixed in this PR:
-	// if the pipeline stops wiring postprocess through the main flow, the final
-	// localized output page will keep stale English-root links and this test fails.
 	err := runDocsI18N(context.Background(), runConfig{
 		targetLang: "zh-CN",
 		sourceLang: "en",
@@ -205,7 +200,7 @@ func TestRunDocsI18NRewritesFinalLocalizedPageLinks(t *testing.T) {
 		t.Fatalf("runDocsI18N failed: %v", err)
 	}
 
-	got := mustReadFile(t, filepath.Join(docsRoot, "zh-CN", "gateway", "index.md"))
+	got := readFixtureText(t, filepath.Join(docsRoot, "zh-CN", "gateway", "index.md"))
 	expected := []string{
 		"参见 [Troubleshooting](/zh-CN/gateway/troubleshooting).",
 		"参见 [Example provider](/zh-CN/providers/example-provider).",
@@ -221,30 +216,14 @@ func TestRunDocsI18NDoesNotSkipOutputAfterPostprocessFailure(t *testing.T) {
 	t.Parallel()
 
 	docsRoot := t.TempDir()
-	sourcePath := filepath.Join(docsRoot, "gateway", "index.md")
-	writeFile(t, sourcePath, stringsJoin(
-		"---",
-		"title: Gateway",
-		"---",
-		"",
-		"See [Troubleshooting](/gateway/troubleshooting).",
-	))
+	sourcePath := writeGatewaySource(t, docsRoot)
 
-	skip, outputPath, err := processFileDoc(context.Background(), fakeDocsTranslator{}, docsRoot, sourcePath, "en", "zh-CN", true)
-	if err != nil {
-		t.Fatalf("processFileDoc failed: %v", err)
-	}
-	if skip {
-		t.Fatal("processFileDoc unexpectedly skipped translation")
-	}
+	outputPath := processTestDoc(t, docsRoot, sourcePath, fakeDocsTranslator{})
 	if err := postprocessLocalizedDocs(docsRoot, "zh-CN", []string{outputPath}); err == nil {
 		t.Fatal("expected missing docs.json to fail postprocess")
 	}
 
-	sourceBytes, err := os.ReadFile(sourcePath)
-	if err != nil {
-		t.Fatalf("read source failed: %v", err)
-	}
+	sourceBytes := []byte(readFixtureText(t, sourcePath))
 	status, err := classifyDocOutput(outputPath, hashBytes(sourceBytes), "zh-CN")
 	if err != nil {
 		t.Fatalf("classifyDocOutput failed: %v", err)
@@ -257,30 +236,13 @@ func TestRunDocsI18NDoesNotSkipOutputAfterPostprocessFailure(t *testing.T) {
 func TestRunDocsI18NOnlyBecomesSkippableAfterPostprocessSucceeds(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
-	sourcePath := filepath.Join(docsRoot, "gateway", "index.md")
-	writeFile(t, sourcePath, stringsJoin(
-		"---",
-		"title: Gateway",
-		"---",
-		"",
-		"See [Troubleshooting](/gateway/troubleshooting).",
-	))
+	docsRoot := newTestDocsRoot(t)
+	sourcePath := writeGatewaySource(t, docsRoot)
 	writeFile(t, filepath.Join(docsRoot, "gateway", "troubleshooting.md"), "# Troubleshooting\n")
 
-	skip, outputPath, err := processFileDoc(context.Background(), fakeDocsTranslator{}, docsRoot, sourcePath, "en", "zh-CN", true)
-	if err != nil {
-		t.Fatalf("processFileDoc failed: %v", err)
-	}
-	if skip {
-		t.Fatal("processFileDoc unexpectedly skipped translation")
-	}
+	outputPath := processTestDoc(t, docsRoot, sourcePath, fakeDocsTranslator{})
 
-	sourceBytes, err := os.ReadFile(sourcePath)
-	if err != nil {
-		t.Fatalf("read source failed: %v", err)
-	}
+	sourceBytes := []byte(readFixtureText(t, sourcePath))
 	status, err := classifyDocOutput(outputPath, hashBytes(sourceBytes), "zh-CN")
 	if err != nil {
 		t.Fatalf("classifyDocOutput before postprocess failed: %v", err)
@@ -298,7 +260,7 @@ func TestRunDocsI18NOnlyBecomesSkippableAfterPostprocessSucceeds(t *testing.T) {
 		t.Fatalf("classifyDocOutput after postprocess failed: %v", err)
 	}
 	if status != docOutputReady {
-		t.Fatalf("expected postprocessed output to be ready, got %v:\n%s", status, mustReadFile(t, outputPath))
+		t.Fatalf("expected postprocessed output to be ready, got %v:\n%s", status, readFixtureText(t, outputPath))
 	}
 }
 
@@ -306,27 +268,20 @@ func TestClassifyDocOutputKeepsEnglishTargetsHashOnly(t *testing.T) {
 	t.Parallel()
 
 	docsRoot := t.TempDir()
-	sourcePath := filepath.Join(docsRoot, "gateway", "index.md")
-	writeFile(t, sourcePath, stringsJoin(
-		"---",
-		"title: Gateway",
-		"---",
-		"",
-		"See [Troubleshooting](/gateway/troubleshooting).",
-	))
+	sourcePath := writeGatewaySource(t, docsRoot)
 	outputPath := filepath.Join(docsRoot, "en", "gateway", "index.md")
 	writeFile(t, outputPath, stringsJoin(
 		"---",
 		"title: Gateway",
 		"x-i18n:",
-		"  source_hash: "+hashBytes([]byte(mustReadFile(t, sourcePath))),
+		"  source_hash: "+hashBytes([]byte(readFixtureText(t, sourcePath))),
 		"  postprocess_version: "+localizedLinkPostprocessPending,
 		"---",
 		"",
 		"See [Troubleshooting](/gateway/troubleshooting).",
 	))
 
-	status, err := classifyDocOutput(outputPath, hashBytes([]byte(mustReadFile(t, sourcePath))), "en")
+	status, err := classifyDocOutput(outputPath, hashBytes([]byte(readFixtureText(t, sourcePath))), "en")
 	if err != nil {
 		t.Fatalf("classifyDocOutput for English target failed: %v", err)
 	}
@@ -342,7 +297,7 @@ func TestClassifyDocOutputRequiresCurrentPromptVersion(t *testing.T) {
 	sourcePath := filepath.Join(docsRoot, "gateway", "index.md")
 	writeFile(t, sourcePath, "# Gateway\n")
 	outputPath := filepath.Join(docsRoot, "zh-CN", "gateway", "index.md")
-	sourceHash := hashBytes([]byte(mustReadFile(t, sourcePath)))
+	sourceHash := hashBytes([]byte(readFixtureText(t, sourcePath)))
 	writeOutput := func(version int) {
 		writeFile(t, outputPath, stringsJoin(
 			"---",
@@ -377,6 +332,21 @@ func TestClassifyDocOutputRequiresCurrentPromptVersion(t *testing.T) {
 	}
 }
 
+func writePendingDoc(t *testing.T, sourcePath, outputPath, title, body string) {
+	t.Helper()
+	writeFile(t, outputPath, stringsJoin(
+		"---",
+		"title: "+title,
+		"x-i18n:",
+		"  source_hash: "+hashBytes([]byte(readFixtureText(t, sourcePath))),
+		fmt.Sprintf("  prompt_version: %d", promptVersion),
+		fmt.Sprintf("  workflow: %d", workflowVersion),
+		"---",
+		"",
+		body,
+	))
+}
+
 func TestFilterDocQueueSchedulesPendingOutputsForPostprocessOnly(t *testing.T) {
 	t.Parallel()
 
@@ -384,17 +354,7 @@ func TestFilterDocQueueSchedulesPendingOutputsForPostprocessOnly(t *testing.T) {
 	sourcePath := filepath.Join(docsRoot, "gateway", "index.md")
 	writeFile(t, sourcePath, "# Gateway\n")
 	outputPath := filepath.Join(docsRoot, "zh-CN", "gateway", "index.md")
-	writeFile(t, outputPath, stringsJoin(
-		"---",
-		"title: 网关",
-		"x-i18n:",
-		"  source_hash: "+hashBytes([]byte(mustReadFile(t, sourcePath))),
-		fmt.Sprintf("  prompt_version: %d", promptVersion),
-		fmt.Sprintf("  workflow: %d", workflowVersion),
-		"---",
-		"",
-		"See [Troubleshooting](/gateway/troubleshooting).",
-	))
+	writePendingDoc(t, sourcePath, outputPath, "网关", "See [Troubleshooting](/gateway/troubleshooting).")
 
 	pending, skipped, existingOutputs, err := filterDocQueue(docsRoot, "zh-CN", []string{sourcePath}, 0)
 	if err != nil {
@@ -421,28 +381,8 @@ func TestFilterDocQueueHonorsMaxAcrossPostprocessOutputs(t *testing.T) {
 	writeFile(t, secondSource, "# Example provider\n")
 	firstOutput := filepath.Join(docsRoot, "zh-CN", "gateway", "index.md")
 	secondOutput := filepath.Join(docsRoot, "zh-CN", "providers", "example-provider.md")
-	writeFile(t, firstOutput, stringsJoin(
-		"---",
-		"title: 网关",
-		"x-i18n:",
-		"  source_hash: "+hashBytes([]byte(mustReadFile(t, firstSource))),
-		fmt.Sprintf("  prompt_version: %d", promptVersion),
-		fmt.Sprintf("  workflow: %d", workflowVersion),
-		"---",
-		"",
-		"# 网关",
-	))
-	writeFile(t, secondOutput, stringsJoin(
-		"---",
-		"title: 示例 provider",
-		"x-i18n:",
-		"  source_hash: "+hashBytes([]byte(mustReadFile(t, secondSource))),
-		fmt.Sprintf("  prompt_version: %d", promptVersion),
-		fmt.Sprintf("  workflow: %d", workflowVersion),
-		"---",
-		"",
-		"# 示例 provider",
-	))
+	writePendingDoc(t, firstSource, firstOutput, "网关", "# 网关")
+	writePendingDoc(t, secondSource, secondOutput, "示例 provider", "# 示例 provider")
 
 	pending, skipped, existingOutputs, err := filterDocQueue(docsRoot, "zh-CN", []string{firstSource, secondSource}, 1)
 	if err != nil {
@@ -459,17 +399,8 @@ func TestFilterDocQueueHonorsMaxAcrossPostprocessOutputs(t *testing.T) {
 	}
 }
 
-func TestRunDocsI18NAllowPartialKeepsEarlierSuccessfulDocOutputs(t *testing.T) {
-	t.Parallel()
-
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
-	okPath := filepath.Join(docsRoot, "aaa-ok.md")
-	failPath := filepath.Join(docsRoot, "zzz-fail.md")
-	writeFile(t, okPath, "# Gateway\n")
-	writeFile(t, failPath, "# FAIL\n")
-
-	err := runDocsI18N(context.Background(), runConfig{
+func partialDocConfig(docsRoot string, parallel int) runConfig {
+	return runConfig{
 		targetLang:   "zh-CN",
 		sourceLang:   "en",
 		docsRoot:     docsRoot,
@@ -477,14 +408,26 @@ func TestRunDocsI18NAllowPartialKeepsEarlierSuccessfulDocOutputs(t *testing.T) {
 		thinking:     "high",
 		overwrite:    true,
 		allowPartial: true,
-		parallel:     1,
-	}, []string{okPath, failPath}, func(_, _, _ string) docsTranslator {
-		return partialFailTranslator{}
+		parallel:     parallel,
+	}
+}
+
+func TestRunDocsI18NAllowPartialKeepsEarlierSuccessfulDocOutputs(t *testing.T) {
+	t.Parallel()
+
+	docsRoot := newTestDocsRoot(t)
+	okPath := filepath.Join(docsRoot, "aaa-ok.md")
+	failPath := filepath.Join(docsRoot, "zzz-fail.md")
+	writeFile(t, okPath, "# Gateway\n")
+	writeFile(t, failPath, "# FAIL\n")
+
+	err := runDocsI18N(context.Background(), partialDocConfig(docsRoot, 1), []string{okPath, failPath}, func(_, _, _ string) docsTranslator {
+		return testTranslation(failOnMarker)
 	})
 	if err != nil {
 		t.Fatalf("runDocsI18N failed despite partial output: %v", err)
 	}
-	if got := mustReadFile(t, filepath.Join(docsRoot, "zh-CN", "aaa-ok.md")); !strings.Contains(got, "# Gateway") {
+	if got := readFixtureText(t, filepath.Join(docsRoot, "zh-CN", "aaa-ok.md")); !strings.Contains(got, "# Gateway") {
 		t.Fatalf("expected successful output to be written, got:\n%s", got)
 	}
 	if _, err := os.Stat(filepath.Join(docsRoot, "zh-CN", "zzz-fail.md")); err == nil {
@@ -495,24 +438,14 @@ func TestRunDocsI18NAllowPartialKeepsEarlierSuccessfulDocOutputs(t *testing.T) {
 func TestRunDocsI18NAllowPartialContinuesAfterFailedDoc(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+	docsRoot := newTestDocsRoot(t)
 	failPath := filepath.Join(docsRoot, "aaa-fail.md")
 	okPath := filepath.Join(docsRoot, "zzz-ok.md")
 	writeFile(t, failPath, "# FAIL\n")
 	writeFile(t, okPath, "# Gateway\n")
 
-	err := runDocsI18N(context.Background(), runConfig{
-		targetLang:   "zh-CN",
-		sourceLang:   "en",
-		docsRoot:     docsRoot,
-		mode:         "doc",
-		thinking:     "high",
-		overwrite:    true,
-		allowPartial: true,
-		parallel:     1,
-	}, []string{failPath, okPath}, func(_, _, _ string) docsTranslator {
-		return partialFailTranslator{}
+	err := runDocsI18N(context.Background(), partialDocConfig(docsRoot, 1), []string{failPath, okPath}, func(_, _, _ string) docsTranslator {
+		return testTranslation(failOnMarker)
 	})
 	if err != nil {
 		t.Fatalf("runDocsI18N failed despite later partial output: %v", err)
@@ -520,7 +453,7 @@ func TestRunDocsI18NAllowPartialContinuesAfterFailedDoc(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(docsRoot, "zh-CN", "aaa-fail.md")); err == nil {
 		t.Fatal("did not expect failed output to be written")
 	}
-	if got := mustReadFile(t, filepath.Join(docsRoot, "zh-CN", "zzz-ok.md")); !strings.Contains(got, "# Gateway") {
+	if got := readFixtureText(t, filepath.Join(docsRoot, "zh-CN", "zzz-ok.md")); !strings.Contains(got, "# Gateway") {
 		t.Fatalf("expected later successful output to be written, got:\n%s", got)
 	}
 }
@@ -528,8 +461,7 @@ func TestRunDocsI18NAllowPartialContinuesAfterFailedDoc(t *testing.T) {
 func TestRunDocsI18NAllowPartialParallelKeepsQueuedDocsAfterFailure(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+	docsRoot := newTestDocsRoot(t)
 	failPath := filepath.Join(docsRoot, "aaa-fail.md")
 	slowPath := filepath.Join(docsRoot, "bbb-slow.md")
 	okPath := filepath.Join(docsRoot, "zzz-ok.md")
@@ -537,17 +469,8 @@ func TestRunDocsI18NAllowPartialParallelKeepsQueuedDocsAfterFailure(t *testing.T
 	writeFile(t, slowPath, "# SLOW\n")
 	writeFile(t, okPath, "# Gateway\n")
 
-	err := runDocsI18N(context.Background(), runConfig{
-		targetLang:   "zh-CN",
-		sourceLang:   "en",
-		docsRoot:     docsRoot,
-		mode:         "doc",
-		thinking:     "high",
-		overwrite:    true,
-		allowPartial: true,
-		parallel:     2,
-	}, []string{failPath, slowPath, okPath}, func(_, _, _ string) docsTranslator {
-		return partialFailSlowTranslator{}
+	err := runDocsI18N(context.Background(), partialDocConfig(docsRoot, 2), []string{failPath, slowPath, okPath}, func(_, _, _ string) docsTranslator {
+		return testTranslation(delayThenFailOnMarker)
 	})
 	if err != nil {
 		t.Fatalf("runDocsI18N failed despite later parallel output: %v", err)
@@ -555,10 +478,10 @@ func TestRunDocsI18NAllowPartialParallelKeepsQueuedDocsAfterFailure(t *testing.T
 	if _, err := os.Stat(filepath.Join(docsRoot, "zh-CN", "aaa-fail.md")); err == nil {
 		t.Fatal("did not expect failed output to be written")
 	}
-	if got := mustReadFile(t, filepath.Join(docsRoot, "zh-CN", "bbb-slow.md")); !strings.Contains(got, "# SLOW") {
+	if got := readFixtureText(t, filepath.Join(docsRoot, "zh-CN", "bbb-slow.md")); !strings.Contains(got, "# SLOW") {
 		t.Fatalf("expected in-flight output to be written after a failed doc, got:\n%s", got)
 	}
-	if got := mustReadFile(t, filepath.Join(docsRoot, "zh-CN", "zzz-ok.md")); !strings.Contains(got, "# Gateway") {
+	if got := readFixtureText(t, filepath.Join(docsRoot, "zh-CN", "zzz-ok.md")); !strings.Contains(got, "# Gateway") {
 		t.Fatalf("expected queued output to be written after a failed doc, got:\n%s", got)
 	}
 }
@@ -566,8 +489,7 @@ func TestRunDocsI18NAllowPartialParallelKeepsQueuedDocsAfterFailure(t *testing.T
 func TestRunDocsI18NAllowPartialStopsAfterRunCancellation(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+	docsRoot := newTestDocsRoot(t)
 	firstPath := filepath.Join(docsRoot, "aaa-first.md")
 	secondPath := filepath.Join(docsRoot, "zzz-second.md")
 	writeFile(t, firstPath, "# Gateway\n")
@@ -575,17 +497,8 @@ func TestRunDocsI18NAllowPartialStopsAfterRunCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := runDocsI18N(ctx, runConfig{
-		targetLang:   "zh-CN",
-		sourceLang:   "en",
-		docsRoot:     docsRoot,
-		mode:         "doc",
-		thinking:     "high",
-		overwrite:    true,
-		allowPartial: true,
-		parallel:     1,
-	}, []string{firstPath, secondPath}, func(_, _, _ string) docsTranslator {
-		return cancelAwareTranslator{}
+	err := runDocsI18N(ctx, partialDocConfig(docsRoot, 1), []string{firstPath, secondPath}, func(_, _, _ string) docsTranslator {
+		return testTranslation(respectCancellation)
 	})
 	if err == nil {
 		t.Fatal("expected canceled run to fail even with allowPartial=true")
@@ -598,30 +511,20 @@ func TestRunDocsI18NAllowPartialStopsAfterRunCancellation(t *testing.T) {
 func TestRunDocsI18NAllowPartialReturnsCancellationAfterPartialSuccess(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+	docsRoot := newTestDocsRoot(t)
 	firstPath := filepath.Join(docsRoot, "aaa-first.md")
 	secondPath := filepath.Join(docsRoot, "zzz-second.md")
 	writeFile(t, firstPath, "# Gateway\n")
 	writeFile(t, secondPath, "# Gateway\n")
 
 	ctx, cancel := context.WithCancel(context.Background())
-	err := runDocsI18N(ctx, runConfig{
-		targetLang:   "zh-CN",
-		sourceLang:   "en",
-		docsRoot:     docsRoot,
-		mode:         "doc",
-		thinking:     "high",
-		overwrite:    true,
-		allowPartial: true,
-		parallel:     1,
-	}, []string{firstPath, secondPath}, func(_, _, _ string) docsTranslator {
+	err := runDocsI18N(ctx, partialDocConfig(docsRoot, 1), []string{firstPath, secondPath}, func(_, _, _ string) docsTranslator {
 		return &cancelAfterFirstDocTranslator{cancel: cancel}
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected canceled run after partial success, got %v", err)
 	}
-	if got := mustReadFile(t, filepath.Join(docsRoot, "zh-CN", "aaa-first.md")); !strings.Contains(got, "# Gateway") {
+	if got := readFixtureText(t, filepath.Join(docsRoot, "zh-CN", "aaa-first.md")); !strings.Contains(got, "# Gateway") {
 		t.Fatalf("expected first output to be written before cancellation, got:\n%s", got)
 	}
 	if _, err := os.Stat(filepath.Join(docsRoot, "zh-CN", "zzz-second.md")); err == nil {
@@ -632,8 +535,7 @@ func TestRunDocsI18NAllowPartialReturnsCancellationAfterPartialSuccess(t *testin
 func TestRunDocsI18NAllowPartialStopsAfterContextError(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+	docsRoot := newTestDocsRoot(t)
 	firstPath := filepath.Join(docsRoot, "aaa-first.md")
 	cancelPath := filepath.Join(docsRoot, "bbb-cancel.md")
 	laterPath := filepath.Join(docsRoot, "zzz-later.md")
@@ -641,22 +543,13 @@ func TestRunDocsI18NAllowPartialStopsAfterContextError(t *testing.T) {
 	writeFile(t, cancelPath, "# CANCEL\n")
 	writeFile(t, laterPath, "# Gateway\n")
 
-	err := runDocsI18N(context.Background(), runConfig{
-		targetLang:   "zh-CN",
-		sourceLang:   "en",
-		docsRoot:     docsRoot,
-		mode:         "doc",
-		thinking:     "high",
-		overwrite:    true,
-		allowPartial: true,
-		parallel:     1,
-	}, []string{firstPath, cancelPath, laterPath}, func(_, _, _ string) docsTranslator {
-		return contextErrorTranslator{}
+	err := runDocsI18N(context.Background(), partialDocConfig(docsRoot, 1), []string{firstPath, cancelPath, laterPath}, func(_, _, _ string) docsTranslator {
+		return testTranslation(cancelOnMarker)
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation error to remain terminal, got %v", err)
 	}
-	if got := mustReadFile(t, filepath.Join(docsRoot, "zh-CN", "aaa-first.md")); !strings.Contains(got, "# Gateway") {
+	if got := readFixtureText(t, filepath.Join(docsRoot, "zh-CN", "aaa-first.md")); !strings.Contains(got, "# Gateway") {
 		t.Fatalf("expected first output to be written before cancellation, got:\n%s", got)
 	}
 	if _, err := os.Stat(filepath.Join(docsRoot, "zh-CN", "zzz-later.md")); err == nil {
@@ -765,8 +658,7 @@ func TestRunDocsI18NKeepsModelSelectionPrivate(t *testing.T) {
 	t.Setenv("OPENCLAW_DOCS_I18N_FALLBACK_MODEL", "private-fallback")
 	for _, mode := range []string{"doc", "segment"} {
 		t.Run(mode, func(t *testing.T) {
-			docsRoot := t.TempDir()
-			writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+			docsRoot := newTestDocsRoot(t)
 			writeFile(t, filepath.Join(docsRoot, ".i18n", "zh-CN.tm.jsonl"), `{"cache_key":"old-cache","translated":"old translation","model":"private-primary","provider":"old-provider"}`)
 			source := filepath.Join(docsRoot, "test.md")
 			writeFile(t, source, "---\ntitle: Gateway\n---\n\n# Gateway\n\nHello world.\n")
@@ -774,7 +666,7 @@ func TestRunDocsI18NKeepsModelSelectionPrivate(t *testing.T) {
 				"---",
 				"title: Gateway",
 				"x-i18n:",
-				"  source_hash: "+hashBytes([]byte(mustReadFile(t, source))),
+				"  source_hash: "+hashBytes([]byte(readFixtureText(t, source))),
 				fmt.Sprintf("  prompt_version: %d", promptVersion),
 				fmt.Sprintf("  workflow: %d", workflowVersion-1),
 				"  postprocess_version: "+localizedLinkPostprocessVersion,
@@ -790,12 +682,9 @@ func TestRunDocsI18NKeepsModelSelectionPrivate(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, path := range []string{filepath.Join(docsRoot, "zh-CN", "test.md"), filepath.Join(docsRoot, ".i18n", "zh-CN.tm.jsonl")} {
-				data, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
+				data := readFixtureText(t, path)
 				for _, private := range []string{"private-primary", "private-fallback", "model:", `"model":`, "provider:", `"provider":`} {
-					if strings.Contains(string(data), private) {
+					if strings.Contains(data, private) {
 						t.Fatalf("private metadata %q leaked in %s", private, path)
 					}
 				}

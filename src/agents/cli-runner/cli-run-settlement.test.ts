@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { normalizeReplyPayloadDirectives } from "../../auto-reply/reply/reply-delivery.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { wrapRunWithTestPreparedAdmission } from "../admitted-run-context.test-support.js";
 import {
@@ -93,6 +94,50 @@ function continuityResult(context: RunResultParams["context"], kind: string) {
           sessionBindingDisabled: kind === "stateless",
         });
 }
+
+it.each([
+  { provider: "openai", selected: "daybreak_blue", stage: "initial", repair: true },
+  { provider: "codex-cli", selected: "daybreak_red", stage: "initial", repair: true },
+  { provider: "openai", selected: "standard", stage: "initial", repair: false },
+  { provider: "anthropic", selected: "daybreak_blue", stage: "initial", repair: false },
+  { provider: "openai", selected: "daybreak_blue", stage: "fallback", repair: false },
+] as const)(
+  "completes CLI replies and reports compatible Access for $provider/$selected ($stage)",
+  ({ provider, selected, stage, repair }) => {
+    const context = replyContext();
+    context.params.modelProvider = provider;
+    context.params.cyberAccessProgram = selected;
+    context.params.modelRoutingProvenance = {
+      requestedProvider: provider,
+      requestedModel: context.modelId,
+      stage,
+    };
+    const result = testRunResult({ context, output: { text: "Task complete" } });
+    expect(result.payloads).toMatchObject([{ text: "Task complete" }]);
+    expect(result.meta.agentMeta?.cyberAccessProgramRepair).toEqual(
+      repair ? { previous: selected, program: "standard" } : undefined,
+    );
+    expect(result.meta.agentMeta?.cyberAccessProgramFallback).toEqual(
+      selected === "standard" ? undefined : { previous: selected, program: "standard" },
+    );
+    expect(context.params.cyberAccessProgram).toBe(selected);
+  },
+);
+
+it("reports configured CLI Access fallback without creating a saved preference repair", () => {
+  const context = replyContext();
+  context.params.modelProvider = "openai";
+  context.params.config = {
+    agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_blue" } } } },
+  };
+  const result = testRunResult({ context, output: { text: "Configured task complete" } });
+  expect(result.payloads).toMatchObject([{ text: "Configured task complete" }]);
+  expect(result.meta.agentMeta?.cyberAccessProgramFallback).toEqual({
+    previous: "daybreak_blue",
+    program: "standard",
+  });
+  expect(result.meta.agentMeta?.cyberAccessProgramRepair).toBeUndefined();
+});
 
 function mcpFixture(sessionId: string) {
   const manager = createSessionMcpRuntimeManager();
@@ -561,6 +606,60 @@ it("preserves completed result boundaries for independent final delivery", async
 });
 
 it.each([
+  { channel: "webchat", finalMedia: false, toolMedia: false },
+  { channel: "webchat", finalMedia: true, toolMedia: false },
+  { channel: "webchat", finalMedia: false, toolMedia: true },
+  { channel: "telegram", finalMedia: false, toolMedia: false },
+])("keeps CLI note media with its delivery owner (%j)", ({ channel, finalMedia, toolMedia }) => {
+  const image = "https://example.test/preview.png";
+  const toolImage = "https://example.test/result.png";
+  const note = "Checking the preview.\nMEDIA:" + image;
+  const final = "The preview is ready." + (finalMedia ? "\nMEDIA:" + image : "");
+  const parser = createClaudeParser();
+  parser.push(
+    joinJsonlFrames(
+      { type: "system", subtype: "init", session_id: "native-media" },
+      claudeMessageStart("note"),
+      claudeTextDelta(note),
+      claudeBlockStart({ type: "tool_use", id: "read-preview", name: "Read" }, 1),
+      claudeMessageStop(),
+      claudeMessageStart("final"),
+      claudeTextDelta(final),
+      claudeMessageStop(),
+      {
+        type: "assistant",
+        uuid: "final-row",
+        message: { role: "assistant", content: [{ type: "text", text: final }] },
+      },
+      { type: "result", subtype: "success", result: final, session_id: "native-media" },
+      "",
+    ),
+  );
+  parser.finish();
+  const context = replyContext();
+  context.params.messageChannel = channel;
+  const output = parser.getOutput()!;
+  const result = testRunResult({
+    context,
+    output: { ...output, ...(toolMedia ? { toolMediaUrls: [toolImage] } : {}) },
+    effectiveCliSessionId: "native-media",
+    assistantTranscriptOwned: true,
+    assistantTranscriptIdempotencyKey: "cli-assistant:media-run",
+  });
+  const delivered = (result.payloads ?? []).map(
+    (payload) => normalizeReplyPayloadDirectives({ payload, parseMode: "always" }).payload,
+  );
+  expect(delivered.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([
+    ...(channel === "telegram" || finalMedia ? [image] : []),
+    ...(toolMedia ? [toolImage] : []),
+  ]);
+  expect(delivered.map((payload) => payload.text).join("\n")).toContain("The preview is ready.");
+  if (channel === "telegram") {
+    expect(delivered.map((payload) => payload.text).join("\n")).toContain("Checking the preview.");
+  }
+});
+
+it.each([
   {
     name: "a later NO_REPLY result keeps the completed answers",
     output: {
@@ -603,11 +702,20 @@ it.each([
   },
   {
     name: "narration in the NO_REPLY result stays silent",
+    expectation: "optional" as const,
     output: { text: "Checking now\nNO_REPLY", rawFinalText: "NO_REPLY" },
     delivered: [],
   },
 ])("$name", async ({ expectation, output, delivered }) => {
-  const result = testRunResult({ context: replyContext(expectation), output });
+  const context = replyContext(expectation);
+  context.params.messageChannel = "webchat";
+  const result = testRunResult({
+    context,
+    output: { ...output, sessionId: "native-held", resumeCheckpointId: "final-result" },
+    effectiveCliSessionId: "native-held",
+    assistantTranscriptOwned: true,
+    assistantTranscriptIdempotencyKey: "cli-assistant:held-run",
+  });
   const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
   expect(
     (result.payloads ?? []).map((payload) => [
@@ -702,4 +810,11 @@ it("defers terminal retirement until the session's active lease releases", async
   } finally {
     await releaseSessionMcpRuntime(acquired);
   }
+});
+
+it("projects successfulCronAdds from CliOutput into the settled run result", () => {
+  const result = testRunResult({
+    output: { text: "I scheduled your reminder.", successfulCronAdds: 1 },
+  });
+  expect(result.successfulCronAdds).toBe(1);
 });

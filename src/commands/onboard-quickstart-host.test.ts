@@ -11,10 +11,16 @@ import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   readConfigSnapshot: vi.fn(),
+  welcomeRpc: vi.fn(),
   startGateway:
     vi.fn<typeof import("./onboard-gateway-process.js").startOnboardingGatewayProcess>(),
   waitForGateway: vi.fn<typeof import("./onboard-helpers.js").waitForGatewayReachable>(),
   runBrowserHandoff: vi.fn<typeof import("./onboard-browser-handoff.js").runBrowserHatchHandoff>(),
+}));
+
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
+  callGatewayCli: mocks.welcomeRpc,
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({
@@ -58,7 +64,7 @@ function createHostHarness(
     return readiness.promise;
   });
   mocks.runBrowserHandoff.mockResolvedValue(true);
-  return { config, gateway, readiness, probing, summary, runtime, close };
+  return { gateway, readiness, probing, summary, runtime, close };
 }
 
 async function captureSummary(params: {
@@ -135,6 +141,61 @@ it.each([
   await host;
   expect(h.runtime.exit).not.toHaveBeenCalled();
   expect(h.close).toHaveBeenCalledOnce();
+});
+
+it("opens the welcome only after the foreground Gateway is ready", async () => {
+  const h = createHostHarness();
+  const sessionKey = "agent:ada:dashboard:already-saved";
+  mocks.welcomeRpc.mockResolvedValue({ sessionKey });
+  const releasing = createDeferred();
+  const released = createDeferred();
+  const onReady = vi.fn(() => {
+    releasing.resolve();
+    return released.promise;
+  });
+  const host = runQuickstartForegroundGateway({ runtime: h.runtime, firstRunChat: true, onReady });
+  onTestFinished(async () => {
+    released.resolve();
+    h.gateway.resolve();
+    await host;
+  });
+  await h.probing.promise;
+  expect(mocks.welcomeRpc).not.toHaveBeenCalled();
+  expect(onReady).not.toHaveBeenCalled();
+  h.readiness.resolve({ ok: true });
+  await Promise.race([releasing.promise, h.summary.promise]);
+  expect(onReady).toHaveBeenCalledOnce();
+  expect(mocks.welcomeRpc).not.toHaveBeenCalled();
+  released.resolve();
+  await h.summary.promise;
+  expect(mocks.welcomeRpc).toHaveBeenCalledTimes(1);
+  expect(mocks.runBrowserHandoff).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ sessionKey }),
+  );
+  expect(h.runtime.log).toHaveBeenCalledWith(
+    expect.stringContaining("/chat/ada/dashboard/already-saved"),
+  );
+});
+
+it("admits setup when a pending foreground Gateway becomes reachable", async () => {
+  const h = createHostHarness();
+  const late = createDeferred<{ ok: boolean }>();
+  mocks.waitForGateway.mockImplementation(() => late.promise);
+  mocks.waitForGateway.mockImplementationOnce(() => h.readiness.promise);
+  const ready = createDeferred();
+  const onReady = vi.fn(async () => ready.resolve());
+  const host = runQuickstartForegroundGateway({ runtime: h.runtime, onReady });
+  onTestFinished(async () => {
+    h.gateway.resolve();
+    await host;
+  });
+  h.readiness.resolve({ ok: false });
+  await h.summary.promise;
+  expect(onReady).not.toHaveBeenCalled();
+  expect(mocks.waitForGateway).toHaveBeenCalledTimes(2);
+  late.resolve({ ok: true });
+  await ready.promise;
+  expect(mocks.runBrowserHandoff).not.toHaveBeenCalled();
 });
 
 it("writes a browser pairing handoff to stdout", async () => {

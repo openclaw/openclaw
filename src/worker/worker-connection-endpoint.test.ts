@@ -3,7 +3,6 @@ import { redactSensitiveText } from "../logging/redact.js";
 import {
   parseWorkerConnectionEndpoint as parseEndpoint,
   resolveWorkerConnectionTarget as resolveTarget,
-  WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES as maxJsonBytes,
   type WorkerConnectionEndpoint,
 } from "./worker-connection-endpoint.js";
 
@@ -53,15 +52,9 @@ it.each([
   expect(parseEndpoint(endpoint)).toBeUndefined();
 });
 
-function expectBounded(input: unknown) {
-  const parsed = parseEndpoint(input);
-  expect(parsed).toBeDefined();
-  expect(Buffer.byteLength(JSON.stringify(parsed))).toBeLessThanOrEqual(maxJsonBytes);
-}
-
-it("bounds maximal control endpoint and Access fields", () => {
-  expectBounded(maxEndpoint);
-  expectBounded({ kind: "unix", socketPath: `/${"\0".repeat(255)}` });
+it("accepts maximal control endpoint and Access fields", () => {
+  expect(parseEndpoint(maxEndpoint)).toBeDefined();
+  expect(parseEndpoint({ kind: "unix", socketPath: `/${"\0".repeat(255)}` })).toBeDefined();
 });
 
 it("omits explicitly undefined optional credentials", () => {

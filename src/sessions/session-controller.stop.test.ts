@@ -101,7 +101,7 @@ function fixture() {
   const effect = async (
     options: Omit<Parameters<typeof beginSessionEffect>[0], "target"> & {
       target?: typeof target;
-    } = {},
+    },
   ) => {
     const result = await beginSessionEffect({ target, ...options });
     onTestFinished(async () => {

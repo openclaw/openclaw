@@ -15,6 +15,7 @@ import {
   transcript as chatTranscript,
 } from "./chat-flow-fixtures.test-support.ts";
 import {
+  captureUiProof,
   createChatFlowE2eSuite,
   expectRequestCountStable,
   requireRecord,
@@ -105,7 +106,10 @@ suite.define(() => {
         Date.now(),
       ),
     );
-    await page.locator('[data-message-id^="tool:assistant:footer-read"]').waitFor();
+    const toolSummary = group.locator(".chat-tool-msg-summary");
+    await browserExpect(toolSummary).toHaveCount(1);
+    await browserExpect(toolSummary.getByText("Reading", { exact: true })).toBeVisible();
+    await browserExpect(toolSummary.getByText("README.md", { exact: true })).toBeVisible();
     await page.locator(".chat-working-indicator").waitFor({ state: "visible" });
     const touch = mobile ? await context.newCDPSession(page) : null;
     if (touch) {
@@ -205,15 +209,24 @@ suite.define(() => {
       );
       const gatewayErrorText =
         "Agent failed before reply: Session became active in another runner; wait for it to finish before continuing.\nTo view logs, run `openclaw logs --follow` in a terminal.";
+      const historyReads = (await gateway.getRequests("chat.history")).length;
+      await captureUiProof(suite, page, `chat-early-error-${label}`, "before-feedback.png");
       await gateway.emitGatewayEvent(
-        "chat",
-        chatEvent(runId, "main", "error", {
-          errorMessage: gatewayErrorText,
-          message: timedText("assistant", gatewayErrorText),
-        }),
+        "agent",
+        agentEvent(
+          runId,
+          "main",
+          "notice",
+          { phase: "chat_error", message: gatewayErrorText },
+          2,
+          Date.now(),
+        ),
       );
       const alert = page.locator(".chat-error");
       await alert.waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+      await expectRequestCountStable(gateway, "chat.history", historyReads);
+      await captureUiProof(suite, page, `chat-early-error-${label}`, "feedback-before-history.png");
       expect(await alert.locator(".app-toast__message").textContent()).toBe(gatewayErrorText);
       expect(
         await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
@@ -235,6 +248,19 @@ suite.define(() => {
       expect(await chatTranscript(page).getByText(`Error: ${gatewayErrorText}`).count()).toBe(0);
       expect(await alert.getByRole("button", { name: "Dismiss error" }).count()).toBe(1);
       expect(await alert.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
+      if (label === "mobile") {
+        await alert.getByRole("button", { name: "Dismiss error" }).click();
+        await alert.waitFor({ state: "detached" });
+      }
+      await gateway.emitGatewayEvent(
+        "chat",
+        chatEvent(runId, "main", "error", {
+          errorMessage: gatewayErrorText,
+          message: timedText("assistant", gatewayErrorText),
+        }),
+      );
+      await gateway.waitForRequest("chat.history", { after: historyReads });
+      expect(await alert.count()).toBe(label === "mobile" ? 0 : 1);
       await expectRequestCountStable(gateway, "chat.send", 1);
       await sendMessage(page, "retry after error");
       await waitForRequests(gateway, "chat.send", 2);
@@ -368,8 +394,6 @@ suite.define(() => {
     const params = requireRecord(sendRequest.params);
     const runId = requireString(params.idempotencyKey, "chat send idempotency key");
     const sessionKey = requireString(params.sessionKey, "accepted session key");
-    // The Gateway registers the run before its started ACK; losing the socket
-    // during a tool call must not turn this fixture into a lost-delivery test.
     const acceptedSession = {
       key: sessionKey,
       sessionId: `session:${sessionKey}`,
@@ -383,8 +407,6 @@ suite.define(() => {
       messages: [],
     });
     await gateway.resolveDeferred("chat.send");
-    // Default execution commits the original source before its ACK. Publish
-    // live state after consumption, then disconnect during the tool run.
     await waitForCommittedState(
       page,
       ({ runId: expectedRunId }) => {
@@ -465,8 +487,14 @@ suite.define(() => {
         Date.now() - 10_000,
       ),
     );
-    const toolBubble = page.locator('[data-message-id^="tool:assistant:call-read"]');
-    await toolBubble.waitFor({ timeout: 10_000 });
+    const turn = transcript.locator(".chat-group.assistant").filter({
+      has: page.locator(".chat-bubble.streaming"),
+    });
+    const toolBubble = turn.locator(".chat-bubble").filter({
+      has: page.locator(".chat-tool-msg-summary"),
+    });
+    const toolSummary = toolBubble.locator(".chat-tool-msg-summary");
+    await toolSummary.getByText("Read", { exact: true }).waitFor({ timeout: 10_000 });
 
     const nextStream = "\n\n```ts\nconst answer = 42;";
     await gateway.emitGatewayEvent(
@@ -486,6 +514,10 @@ suite.define(() => {
     );
     expect(await toolBubble.count()).toBe(1);
     expect(await transcript.getByText("I will inspect the file.").count()).toBe(1);
+    await toolSummary.click();
+    const result = toolBubble.getByText("file contents", { exact: true });
+    await browserExpect(result).toBeVisible();
+    await browserExpect(result).toHaveCount(1);
 
     await gateway.emitChatFinal({ runId, text: `${initialStream}${nextStream}\n\`\`\`\n\nDone.` });
     const finalReply = transcript.locator(".chat-bubble", {

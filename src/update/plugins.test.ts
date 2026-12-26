@@ -11,6 +11,7 @@ import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import * as installStatus from "../infra/update-install-status.js";
 import * as pluginRecords from "../plugins/installed-plugin-index-records.js";
 import * as pluginLease from "../plugins/plugin-lifecycle-lease.js";
@@ -22,6 +23,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { schedulePluginMaintenance } from "./gateway-trial.js";
@@ -47,7 +49,6 @@ it.each(["DELETE", "WAL"])(
         PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
         UPDATE config_machine_state SET value_json = '${OPENCLAW_STATE_SCHEMA_VERSION - 1}'
           WHERE state_key = 'state.schema.contentVersion';`);
-      // Keep WAL/SHM live too: inspection must not checkpoint or remove serving artifacts.
       const snapshot = async () => {
         const files = await listDirectoryTreeStrict(state.stateDir);
         const contents = await Promise.all(
@@ -65,7 +66,6 @@ it.each(["DELETE", "WAL"])(
       const lease = vi.spyOn(pluginLease, "withPluginLifecycleLease");
       try {
         const before = await snapshot();
-        // Exercise the JSON boundary consumed by the older updater.
         const json = JSON.stringify(await maintainPlugins(maintenanceOptions));
         expect(JSON.parse(json)).toEqual({
           status: "warning",
@@ -176,7 +176,6 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
         changed: false,
       });
 
-      // Ordinary Gateway startup owns convergence before it can announce readiness.
       openOpenClawStateDatabase();
       const backgroundWork: Promise<void>[] = [];
       const wake = vi
@@ -209,14 +208,19 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
         killed: false,
         termination: "exit",
       }));
+      const scheduler = createTestGatewayScheduler();
+      const lifecycle = createGatewayUpdateLifecycle(scheduler);
       try {
-        schedulePluginMaintenance();
+        await lifecycle.initialize();
+        schedulePluginMaintenance({});
         await Promise.all(backgroundWork);
         expect(run).toHaveBeenCalledOnce();
+        expect(installation).toHaveBeenCalledOnce();
         const result = await run.mock.results[0]?.value;
         expect(result && JSON.parse(result.stdout)).toMatchObject({ status: "ok", changed: false });
       } finally {
         await Promise.all(backgroundWork);
+        await Promise.all([lifecycle.stop(), scheduler.stop()]);
         run.mockRestore();
         installation.mockRestore();
         reload.mockRestore();
@@ -225,6 +229,24 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
     },
   );
 });
+
+it.each([
+  { nixMode: "1", scheduled: 0 },
+  { nixMode: undefined, scheduled: 1 },
+])(
+  "schedules boot plugin maintenance $scheduled time(s) with OPENCLAW_NIX_MODE=$nixMode",
+  ({ nixMode, scheduled }) => {
+    vi.stubEnv("OPENCLAW_NIX_MODE", nixMode);
+    const wake = vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockReturnValue(true);
+    try {
+      schedulePluginMaintenance({});
+      expect(wake).toHaveBeenCalledTimes(scheduled);
+    } finally {
+      wake.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("closes the ClawHub request and releases the lease on CLI interruption", async ({ signal }) => {
   await withOpenClawTestState(
@@ -296,7 +318,6 @@ it("closes the ClawHub request and releases the lease on CLI interruption", asyn
         const maintenance = invocation.run(() =>
           maintainPlugins({ channel: "stable", timeoutMs: 120_000, acceptCapabilities: false }),
         );
-        // Surface the actual maintenance result if the fixture never reaches package work.
         const request = await withinTest(Promise.race([arrived.promise, maintenance]), signal);
         expect(request, "Expected the installed plugin's ClawHub metadata request").toBe(
           "GET /api/v1/packages/maintenance-fixture",
@@ -305,7 +326,6 @@ it("closes the ClawHub request and releases the lease on CLI interruption", asyn
         expect(held?.socket?.destroyed).toBe(false);
         invocation.beginClose(interrupted);
 
-        // Neither the much longer HTTP deadline nor fixture cleanup can supply this close.
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
         await expect(
           withinTest(closed.promise, deadline),
@@ -315,7 +335,6 @@ it("closes the ClawHub request and releases the lease on CLI interruption", asyn
         await expect(tryLease()).resolves.toBeUndefined();
         expect(requests).toBe(1);
       } finally {
-        // Let even an uncancelled client finish without triggering transient network retries.
         cleaningUp = true;
         invocation.beginClose(interrupted);
         if (held && !held.destroyed) {

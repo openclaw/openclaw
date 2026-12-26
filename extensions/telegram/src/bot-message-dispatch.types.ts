@@ -45,10 +45,6 @@ export type DispatchTelegramMessageParams = {
   >;
   retryDispatchErrors?: boolean;
   suppressFailureFallback?: boolean;
-  /**
-   * Canonical turn ownership lifecycle from the durable ingress drain
-   * (or a test double). Pre-adoption abort + adopt/defer/abandon.
-   */
   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"];
 };
 
@@ -93,7 +89,6 @@ export type TelegramDispatchTurnConfig = DispatchTelegramMessageParams & {
   replyQuotePosition?: number;
   replyQuoteText?: string;
   resolvedReasoningLevel: TelegramReasoningLevel;
-  /** Resolved once per turn by the rich-messages owner; never re-read from telegramCfg. */
   richMessages: boolean;
   statusReactionController: TelegramMessageContext["statusReactionController"];
   tableMode: Parameters<typeof deliverReplies>[0]["tableMode"];
@@ -165,6 +160,7 @@ export type TelegramReplyStateSlice = {
   reasoningStepState: TelegramReasoningStepState;
   bufferedFinalSettlement: TelegramBufferedFinalSettlement | undefined;
   sentBlockMediaUrls: Set<string>;
+  sentBlockMediaCopies: Map<string, string[]>;
   splitReasoningOnNextStream: boolean;
 };
 
@@ -181,11 +177,6 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
     noVisibleReplyFallbackEligible: boolean;
     suppressSilentReplyFallback: boolean;
     hadErrorReplyFailureOrSkip: boolean;
-    /**
-     * Another owner now delivers this turn's final: a follow-up adopted the progress card,
-     * or the delivery queue holds a flood-refused final and resends it. Either way the
-     * turn must not send a failure fallback or ask the user to resend.
-     */
     finalHandoff?: "progress-continuation" | "delivery-queue";
     dispatchError?: unknown;
   };

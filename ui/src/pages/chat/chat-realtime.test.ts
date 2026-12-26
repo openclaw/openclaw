@@ -6,6 +6,7 @@ import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings, saveSettings } from "../../app/settings.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   attachChatRealtimePageActions,
@@ -14,7 +15,7 @@ import {
   stopChatRealtimeTalk,
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
-import { RealtimeTalkSelectedMicrophoneError } from "./talk/input.ts";
+import { RealtimeTalkSelectedMicrophoneError } from "./talk/capture.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import type { RealtimeTalkCallbacks } from "./talk/shared.ts";
 
@@ -167,17 +168,15 @@ it.each([false, true])(
       realtimeTalkCameraDevices: [{ deviceId: "old-camera", label: "Old camera" }],
     });
     for (const listener of listeners) {
-      listener({
-        type: "event",
-        event: "talk.voice.change",
-        payload: {
+      listener(
+        gatewayEventFrame("talk.voice.change", {
           sessionKey: "main",
           voiceSessionId: "voice-1",
           voice: "spruce",
           changeId: "change-1",
           phase: "requested",
-        },
-      });
+        }),
+      );
     }
     await vi.waitFor(() => expect(creates).toBe(2));
     expect(state.sessionKey).toBe("main");
@@ -253,6 +252,39 @@ it.each([true, false])(
   },
 );
 
+it.each([false, true])(
+  "shows a failed End Talk only while the retired session owns the view (replacement: %s)",
+  async (replacement) => {
+    await start();
+    const ending = createDeferred();
+    stopSpy.mockReturnValueOnce(ending.promise);
+    await state.toggleRealtimeTalk();
+    if (replacement) {
+      await state.toggleRealtimeTalk();
+    }
+    ending.reject(new Error("Provider did not acknowledge completion"));
+    await Promise.resolve();
+    expect(read().realtimeTalkDetail).toBe(
+      replacement ? null : "Provider did not acknowledge completion",
+    );
+    expect(read().realtimeTalkStatus === "error").toBe(!replacement);
+  },
+);
+
+it("retires the completed provider call and accepts a new Talk start on the next tap", async () => {
+  const first = await start();
+  first.callbacks.onStatus?.("listening");
+  first.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+  expect(read()).toMatchObject({
+    realtimeTalkSession: null,
+    realtimeTalkActive: false,
+    realtimeTalkStatus: "idle",
+  });
+  await state.toggleRealtimeTalk();
+  expect(startSpy).toHaveBeenCalledTimes(2);
+  expect(read().realtimeTalkSession).not.toBeNull();
+});
+
 it("requires explicit one-shot consent and preserves the saved microphone for later calls", async () => {
   configure({ realtimeTalkInputDeviceId: "usb-mic" });
   startSpy.mockRejectedValueOnce(new RealtimeTalkSelectedMicrophoneError());
@@ -291,7 +323,6 @@ it.each(["dismiss", "route", "disconnect", "reconnect", "replacement"] as const)
     }
     const calls = startSpy.mock.calls.length;
     await retry();
-    // A rejected stale activation stays consumed even if the context returns.
     state.connected = true;
     state.sessionKey = "main";
     await retry();

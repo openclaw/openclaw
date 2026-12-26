@@ -10,7 +10,6 @@ import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 const fixtures = process.argv.slice(2).map((agentId) => {
   const created = openOpenClawAgentDatabase({ agentId });
   closeOpenClawAgentDatabaseByPath(created.path);
-  // Reopen a created file so the owner records its actual inode provenance.
   const database = openOpenClawAgentDatabase({ agentId });
   database.db.exec(`
     PRAGMA wal_autocheckpoint=0;
@@ -42,13 +41,11 @@ const interrupted = fixtures.at(-1);
 if (interrupted?.agentId !== "interrupted-admission") {
   throw new Error("Crash fixture requires its interrupted admission case last");
 }
-// Keep genuine committed WAL frames without lending this raw writer an admission receipt.
 const wal = openNodeSqliteDatabase(interrupted.path);
 wal.exec("UPDATE auth_profile_state SET updated_at=3 WHERE state_key='committed-wal'");
 
 const state = requireNativeSqliteDatabase(openOpenClawStateDatabase().db);
 state.function("pause_interrupted_admission", () => {
-  // The lease claim is committed; admission's completion record is still in flight.
   process.send?.(fixtures);
   Atomics.wait(new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)), 0, 0);
   throw new Error("Interrupted database admission unexpectedly resumed");

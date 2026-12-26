@@ -217,7 +217,6 @@ it.each<[string, NativeStatusSelectionCase]>([
   const [expectedProvider, expectedModel] = expected.split("/");
   const statusCall = buildStatusReplyMock.mock.calls[0]?.[0];
   expect(statusCall).toMatchObject({ provider: expectedProvider, model: expectedModel });
-  // The real-render sibling covers catalog plumbing; this matrix owns route selection.
   if (expectedProvider === "anthropic") {
     await expect(statusCall.resolveDefaultThinkingLevel()).resolves.toBe("high");
   }
@@ -316,3 +315,52 @@ it.each([false, true])(
     }
   },
 );
+
+it("renders the channel-selected backup chain without writing a session pin", async () => {
+  buildStatusReplyMock.mockImplementation(
+    async (params: Parameters<typeof buildStatusReplyParts>[0]) =>
+      buildStatusReplyParts({
+        ...params,
+        statusChannel: "telegram",
+        resolvedHarness: "openclaw",
+        pluginHealthLineOverride: "",
+        modelAuthOverride: "api-key",
+        activeModelAuthOverride: "api-key",
+        includeTranscriptUsage: false,
+      }),
+  );
+  const key = "agent:main:telegram:group:123";
+  await fixture.write(
+    { sessionId: "channel-status", updatedAt: 1, groupId: "123", chatType: "group" },
+    key,
+  );
+  const result = await runStatus(
+    {
+      From: "telegram:group:123",
+      SessionKey: "telegram:slash:123",
+      CommandTargetSessionKey: key,
+    },
+    {
+      cfg: fixture.config({
+        agents: {
+          defaults: {
+            model: {
+              primary: "openai/gpt-5.5",
+              fallbacks: ["anthropic/claude-fable-5"],
+            },
+          },
+        },
+        channels: { modelByChannel: { telegram: { "123": "anthropic/claude-fable-5" } } },
+      }),
+    },
+  );
+  expect(result).toMatchObject({
+    handled: true,
+    reply: { text: expect.stringContaining("Model: anthropic/claude-fable-5") },
+  });
+  expect(result).toMatchObject({
+    reply: { text: expect.stringContaining("Fallback chain: openai/gpt-5.5") },
+  });
+  expect(fixture.read(key)?.modelOverride).toBeUndefined();
+  expect(fixture.read(key)?.providerOverride).toBeUndefined();
+});

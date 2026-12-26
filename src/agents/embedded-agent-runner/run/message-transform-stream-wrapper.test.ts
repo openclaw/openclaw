@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createAssistantMessageEventStream } from "@openclaw/llm-core";
-import { MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
+import { MAX_AUDIO_BYTES, MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
 import { describe, expect, it, vi } from "vitest";
 import {
   PROVIDER_CONTEXT_HANDOFF,
@@ -192,6 +192,168 @@ describe("direct provider context handoff", () => {
     readFinished.resolve(MP4);
     await expect(dispatching).rejects.toThrow("test abort");
     expect(dispatched).toBe(false);
+  });
+
+  it("marks missing audio on text-only replay without loading it or using captions", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const media = [
+      {
+        path: "/workspace/note.wav",
+        nativeAudio: true as const,
+        contentType: "audio/wav",
+        audioCaption: "display only",
+      },
+    ];
+    const first = { role: "user" as const, content: "", timestamp: 1, __openclaw: { media } };
+    const messages = [
+      first,
+      { ...first, content: "typed" },
+      { role: "user" as const, content: "follow-up", timestamp: 2 },
+    ];
+    const settings = {
+      workspaceDir: "/workspace",
+      model: { input: ["text"] },
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+    };
+    const replay = await hydratePromptMediaMessages(messages, settings);
+    const omitted = text("(audio omitted: model does not support audio input)");
+    expect(replay.map((m) => (m.role === "user" ? m.content : null))).toEqual([
+      [omitted],
+      [text("typed"), omitted],
+      "follow-up",
+    ]);
+    expect(await hydratePromptMediaMessages(replay, settings)).toEqual(replay);
+    const capable = await hydratePromptMediaMessages(replay, {
+      ...settings,
+      supportsNativeAudio: true,
+    });
+    expect(capable[1]).toMatchObject({ content: [text("typed")] });
+    expect(readFile).not.toHaveBeenCalled();
+    await expect(
+      materializeProviderContext({
+        ...settings,
+        supportsNativeAudio: true,
+        context: { messages: [first] },
+      }),
+    ).rejects.toThrow(/Record audio/);
+    const upload = { ...first, __openclaw: { media: [{ ...media[0], audioUpload: true }] } };
+    await expect(
+      materializeProviderContext({
+        ...settings,
+        supportsNativeAudio: true,
+        context: { messages: [upload] },
+      }),
+    ).rejects.toThrow(/attach the original audio file again/i);
+  });
+
+  it.each([false, true])(
+    "reserves audio for the current recording before reading older clips (shared message: %s)",
+    async (shared) => {
+      const wav = Buffer.from(
+        "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+        "hex",
+      );
+      const readFile = vi.fn(async () => wav);
+      const fact = (name: string, sizeBytes?: number): MediaFact => ({
+        nativeAudio: true,
+        contentType: "audio/wav",
+        path: `/workspace/${name}.wav`,
+        sizeBytes,
+        audioCaption: "display-only",
+      });
+      const clip = (...media: MediaFact[]) => ({
+        role: "user" as const,
+        timestamp: 1,
+        content: "",
+        __openclaw: { media },
+      });
+      const remaining = MAX_AUDIO_BYTES - wav.length;
+      const history = shared
+        ? [clip(fact("old", remaining), fact("recent", remaining))]
+        : [clip(fact("old", MAX_AUDIO_BYTES)), clip(fact("recent"))];
+      const context = { messages: [...history, clip(fact("current", wav.length))] };
+      const { messages } = await materializeProviderContext({
+        context,
+        workspaceDir: "/workspace",
+        supportsNativeAudio: true,
+        sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      });
+      const audio = { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" };
+      const omitted = text("(audio omitted: recording history limit reached)");
+      expect(messages.map((m) => m.content)).toEqual(
+        shared ? [[omitted, audio], [audio]] : [[omitted], [audio], [audio]],
+      );
+      expect(readFile).toHaveBeenCalledTimes(2);
+      expect(readFile).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ filePath: "/workspace/current.wav" }),
+      );
+      expect(readFile).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          filePath: "/workspace/recent.wav",
+          maxBytes: MAX_AUDIO_BYTES - wav.length,
+        }),
+      );
+      expect(JSON.stringify(messages)).not.toContain("display-only");
+    },
+  );
+
+  it("retains literal omission text with a recording when rebuilding provider input", async () => {
+    const literal = "(audio omitted: model does not support audio input)";
+    const wav = Buffer.from(
+      "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+      "hex",
+    );
+    const settings = {
+      workspaceDir: "/workspace",
+      model: { input: ["text"] },
+      sandbox: { root: "/workspace", bridge: sandboxBridge(async () => wav) },
+    };
+    const message = {
+      role: "user" as const,
+      timestamp: 1,
+      content: literal,
+      __openclaw: {
+        media: [
+          { nativeAudio: true as const, contentType: "audio/wav", path: "/workspace/voice.wav" },
+        ],
+      },
+    };
+    const canonical = await hydratePromptMediaMessages([message], settings);
+    const replay = await hydratePromptMediaMessages(canonical, settings);
+    expect(replay).toEqual(canonical);
+    const { messages } = await materializeProviderContext({
+      ...settings,
+      supportsNativeAudio: true,
+      context: { messages: replay.filter((m) => m.role === "user") },
+    });
+    expect(messages[0]?.content).toEqual([
+      text(literal),
+      { type: "audio", mimeType: "audio/wav", data: wav.toString("base64") },
+    ]);
+  });
+
+  it("skips unsupported video reads on audio-capable text follow-ups", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const input = {
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: {
+        messages: [persistedVideo(), { role: "user" as const, content: "continue", timestamp: 2 }],
+      },
+      supportsNativeAudio: true,
+      supportsNativeVideo: false,
+    };
+    const audioRoute = await materializeProviderContext(input);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(audioRoute.messages[0]?.content).toEqual([
+      text("inspect"),
+      text("(video omitted: provider does not support native video)"),
+    ]);
+    const videoRoute = await materializeProviderContext({ ...input, supportsNativeVideo: true });
+    expect(videoRoute.messages[0]?.content).toEqual([text("inspect"), VIDEO]);
+    expect(readFile).toHaveBeenCalledOnce();
   });
 
   it("applies one aggregate byte budget to persisted videos before reading", async () => {

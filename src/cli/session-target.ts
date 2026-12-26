@@ -5,6 +5,7 @@ import {
 import { classifyGatewayConnectFailure } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import type {
   AgentsListResult,
+  SessionsResolveParams,
   SessionsResolveResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import { visibleWidth } from "../../packages/terminal-core/src/ansi.js";
@@ -20,7 +21,7 @@ import {
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.js";
 import { normalizeAgentIdStrict, parseAgentSessionKey } from "../routing/session-key.js";
-import { throwExpectedCliError } from "./expected-cli-error.js";
+import { expectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { parseSessionTargetInput, SessionTargetParseError } from "./session-ref.js";
 
 export type SessionTargetGateway = Pick<
@@ -35,7 +36,7 @@ export async function callSessionTargetGateway<T>(params: {
   requiredScope: "operator.read" | "operator.write" | "operator.admin";
   timeoutMs?: number;
   signal?: AbortSignal;
-  shortRef?: boolean;
+  linkSelector?: "shortId" | "reference";
 }): Promise<T> {
   const explicitUrl = params.gateway.url?.trim() || undefined;
   try {
@@ -59,7 +60,7 @@ export async function callSessionTargetGateway<T>(params: {
         : {}),
     });
   } catch (error) {
-    throw shapeTargetError(error, explicitUrl, params.shortRef === true);
+    throw shapeTargetError(error, explicitUrl, params.linkSelector);
   }
 }
 
@@ -84,28 +85,29 @@ function controlUiBaseUrl(gatewayUrl: string): string {
 function shapeTargetError(
   error: unknown,
   gatewayUrl: string | undefined,
-  shortRef: boolean,
+  linkSelector?: "shortId" | "reference",
 ): Error {
   if (
-    shortRef &&
+    linkSelector &&
     error instanceof GatewayClientRequestError &&
     error.gatewayCode === "INVALID_REQUEST" &&
     error.message.includes("invalid sessions.resolve params:") &&
-    error.message.includes("unexpected property 'shortId'")
+    error.message.includes(`unexpected property '${linkSelector}'`)
   ) {
-    return new Error(
-      `This gateway predates short-link resolution; pass the full session key. ${sessionsListHint(gatewayUrl)}`,
+    const feature =
+      linkSelector === "shortId" ? "short-link resolution" : "literal link resolution";
+    return expectedCliError(
+      `This gateway predates ${feature}; pass the full session key. ${sessionsListHint(gatewayUrl)}`,
     );
   }
   if (error instanceof GatewayStoredDeviceAuthUnavailableError && gatewayUrl) {
-    return new Error(
+    return expectedCliError(
       `No stored device auth for ${gatewayUrl}. Pass --token or --password once, approve the pairing request in that gateway's Control UI (Settings > Devices), then retry.`,
     );
   }
   if (!(error instanceof Error)) {
     return new Error(String(error));
   }
-  // A pin mismatch names the precise trust failure and must never be reclassified as transport.
   if (/tls fingerprint/iu.test(error.message)) {
     return error;
   }
@@ -114,7 +116,7 @@ function shapeTargetError(
     error.gatewayCode === "INVALID_REQUEST" &&
     error.message.includes("No session found")
   ) {
-    return new Error(`${error.message}\n${sessionsListHint(gatewayUrl)}`);
+    return expectedCliError(`${error.message}\n${sessionsListHint(gatewayUrl)}`);
   }
   const failure = classifyGatewayConnectFailure({
     ...(error instanceof GatewayClientRequestError ? { details: error.details } : {}),
@@ -122,7 +124,7 @@ function shapeTargetError(
     message: error.message,
   });
   if (failure.kind === "identity-proxy") {
-    return new Error(`${failure.userMessage}\n${failure.remediation}`);
+    return expectedCliError(`${failure.userMessage}\n${failure.remediation}`);
   }
   if (failure.kind === "unreachable") {
     const effectiveGatewayUrl =
@@ -136,7 +138,7 @@ function shapeTargetError(
     const tailscaleHint = hostname.endsWith(".ts.net")
       ? " For this .ts.net host, check that Tailscale is connected and the gateway is reachable on your tailnet."
       : "";
-    return new Error(
+    return expectedCliError(
       `${error.message}\nCould not reach gateway ${displayGatewayUrl}. Check whether the gateway is down and whether its tailnet or SSH tunnel is reachable.${tailscaleHint}`,
     );
   }
@@ -179,20 +181,37 @@ export async function resolveSessionTarget(params: {
   }
 
   const ref = parsed.ref;
-  const request =
+  const resolve = (request: SessionsResolveParams) =>
+    callSessionTargetGateway<SessionsResolveResult>({
+      gateway,
+      method: "sessions.resolve",
+      request,
+      requiredScope: params.requiredScope ?? "operator.read",
+      linkSelector: request.shortId ? "shortId" : request.reference ? "reference" : undefined,
+    });
+  let result = await resolve(
     ref.kind === "short"
       ? {
           shortId: ref.shortId,
           ...(ref.slugHint ? { slugHint: ref.slugHint } : {}),
+          ...(ref.literalSessionKey ? { allowMissing: true } : {}),
         }
-      : { key: ref.sessionKey };
-  const result = await callSessionTargetGateway<SessionsResolveResult>({
-    gateway,
-    method: "sessions.resolve",
-    request,
-    requiredScope: params.requiredScope ?? "operator.read",
-    shortRef: ref.kind === "short",
-  });
+      : { key: ref.sessionKey },
+  );
+  if (
+    !result.ok &&
+    !result.candidates &&
+    parsed.kind === "url" &&
+    ref.kind === "short" &&
+    ref.literalSessionKey
+  ) {
+    result = await resolve({
+      reference: { key: ref.literalSessionKey },
+      agentId: parsed.agentId,
+      includeGlobal: true,
+      allowMissing: true,
+    });
+  }
   if (result.ok) {
     const keyOwner = parseAgentSessionKey(result.key)?.agentId;
     const owner = normalizeAgentIdStrict(result.agentId ?? keyOwner);

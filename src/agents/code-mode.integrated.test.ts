@@ -399,6 +399,48 @@ describe("Code Mode guest execution", () => {
       expect(testing.activeRuns.size).toBe(0);
     });
 
+    it("tells the model to resend divergent aliases as code only", async () => {
+      const args = { code: "return await exec({ command: 'ls' });", command: "ls" };
+      await expect(executeSource(args)).rejects.toThrow(
+        /^Resend with `code` only and remove `command`\..*not a shell input.*No tools ran\.$/,
+      );
+      expect(testing.activeRuns.size).toBe(0);
+    });
+
+    it.each(["node", "quickjs"] as const)("names stray argument keys on %s", async (executor) => {
+      const { tools } = createGuestHarness([], { codeMode: { executor } });
+      const executeWith = async (args: Record<string, unknown>) =>
+        resultDetails(await tools[0]!.execute("stray", args));
+      const code = "return await exec({command:`ls`,workdir:";
+      const stray = await executeWith({ code, "/app": "STRAY_VALUE", yieldMs: 1 });
+      expect(JSON.stringify(stray)).not.toContain("STRAY_VALUE");
+      expectFailure(stray, "input", "invalid_input", {
+        bridgeDispatchStarted: false,
+        error: expect.stringMatching(
+          /^SyntaxError at openclaw-code-mode[\s\S]*\nThis call also has argument keys outside the exec schema \("\/app", "yieldMs"\)\. If they hold/u,
+        ),
+      });
+      const plain = await executeWith({ code });
+      expectFailure(plain, "input", "invalid_input");
+      expect(JSON.stringify(plain)).not.toContain("outside the exec schema");
+      expectCompleted(await executeWith({ code: "return 7;", workdir: "/app" }), 7);
+    });
+
+    it("keeps a stray key diagnostic within the output budget", async () => {
+      const { tools } = createGuestHarness([], { codeMode: { maxOutputBytes: 1024 } });
+      const key = (char: string) => char.repeat(24);
+      const details = resultDetails(
+        await tools[0]!.execute("budget", {
+          code: `const ${"文".repeat(400)} = exec({command:`,
+          [key("\u0001")]: 1,
+          [key("\u0002")]: 1,
+          [key("\u0003")]: 1,
+        }),
+      );
+      expectFailure(details, "input", "invalid_input");
+      expect(Buffer.byteLength((details as { error: string }).error)).toBeLessThanOrEqual(1024);
+    });
+
     it.each([
       String.raw`return r\u0065quire('node:fs');`,
       "return require?.('node:fs');",

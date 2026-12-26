@@ -1,11 +1,9 @@
 import { performance } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
+import { restoreMocksAndTimers } from "../../test-utils/mock-cleanup.js";
 import { createWorkerFrameWriteObserver } from "./worker-frame-write.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 it.each([false, true])(
   "distinguishes a blocked loop from an asynchronous write wait (blocked: %s)",

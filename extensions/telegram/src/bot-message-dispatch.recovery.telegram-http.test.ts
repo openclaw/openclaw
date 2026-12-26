@@ -182,7 +182,6 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     const settledTooSoon = delivering.then(() => {
       throw new Error("final caller settled before saved-final recovery");
     });
-    // Observe this branch immediately even when the first transport deadline fails.
     void settledTooSoon.catch(() => undefined);
     try {
       await Promise.race([firstArrived.promise, settledTooSoon]);
@@ -196,7 +195,6 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       };
       await vi.advanceTimersByTimeAsync(60_000);
       await Promise.race([retryArrived.promise, settledTooSoon]);
-      // The abandoned request must terminate without a later fixture acceptance.
       firstRelease.reject(new Error("discard the expired response"));
       expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toMatchObject([
         {
@@ -223,18 +221,29 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     }
   });
 
+  const drainAfterFlood = async () => {
+    http.respondToCall = undefined;
+    await vi.advanceTimersByTimeAsync(601_000);
+    await drainPendingDeliveries({
+      drainKey: "telegram:flood-test",
+      logLabel: "flood test drain",
+      stateDir: http.state.stateDir,
+      cfg: { channels: { telegram: { botToken: http.token, apiRoot: http.apiRoot } } },
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      selectEntry: () => ({ match: true, bypassBackoff: true }),
+    });
+  };
+
   it("keeps a flood-refused final queued for recovery without a resend notice", async () => {
     const { manager, dispatch } = await transcriptCase("flood-refused-final");
     http.respondToCall = (call) =>
       call.method === "sendMessage" && call.fields.text === recoveredAnswer
         ? {
             error_code: 429,
-            // Longer than the five-minute flood budget: the limiter gives up at once.
             description: "Too Many Requests: retry after 600",
             parameters: { retry_after: 600 },
           }
         : undefined;
-    // The existing "final reply failed" log is allowed; only chat text decides the result.
     await dispatch(
       async () => {
         manager.appendMessage(assistant(recoveredAnswer));
@@ -246,22 +255,11 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(http.texts().filter((text) => notice.test(text) || text === recoveredAnswer)).toEqual(
       [],
     );
-    // Recorded as not sent (fail-before-send clears the send markers), so recovery may replay it.
     const [entry] = readQueuedDeliveryEntriesForTest(http.state.stateDir);
     expect(entry).toMatchObject({ attemptCount: 1, lastError: expect.stringContaining("429") });
     expect(entry?.recoveryState).toBeUndefined();
     expect(entry?.platformSendAttemptId).toBeUndefined();
-    // Telegram allows sends again after its wait: the existing recovery drain delivers once.
-    http.respondToCall = undefined;
-    await vi.advanceTimersByTimeAsync(601_000);
-    await drainPendingDeliveries({
-      drainKey: "telegram:flood-test",
-      logLabel: "flood test drain",
-      stateDir: http.state.stateDir,
-      cfg: { channels: { telegram: { botToken: http.token, apiRoot: http.apiRoot } } },
-      log: { info: () => {}, warn: () => {}, error: () => {} },
-      selectEntry: () => ({ match: true, bypassBackoff: true }),
-    });
+    await drainAfterFlood();
     expect(http.texts().filter((text) => notice.test(text) || text === recoveredAnswer)).toEqual([
       recoveredAnswer,
     ]);
@@ -348,6 +346,186 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(http.texts().filter(Boolean)).toEqual([shortened, recoveredAnswer]);
     expect(visibleMessages.get(previewId!)).toBe(shortened);
     expect(await uploadTexts()).toEqual(["Attachment belonging only to the earlier answer.\n"]);
+  });
+
+  it("sends the whole reply once when Telegram rejects the early copy", async () => {
+    const { workspace, cfg, dispatch } = await transcriptCase("rejected-early-reply");
+    const source = path.join(workspace, "report.txt");
+    await fs.writeFile(source, "Report\n");
+    let documents = 0;
+    http.respondToCall = (call) =>
+      call.method === "sendDocument" && ++documents === 1
+        ? { error_code: 400, description: "Bad Request: DOCUMENT_INVALID" }
+        : undefined;
+    const reply = { text: "Here is the report.", mediaUrls: [source] };
+    let early: unknown;
+    await dispatch(async () => undefined, {
+      cfg,
+      allowErrors: true,
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply({ ...reply });
+        early = ((await dispatcher.waitForIdle()) || undefined)?.counts.block;
+        const queuedFinal = dispatcher.sendFinalReply({ ...reply });
+        return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(early).toMatchObject({ failedBeforeSend: 1, failedAfterSend: 0 });
+    expect(documents).toBe(2);
+    expect(await uploadTexts()).toEqual(["Report\n"]);
+    expect(http.texts().filter(Boolean)).toEqual(["Here is the report."]);
+  });
+
+  it("queues the final when a long rate limit rejects its early copy", async () => {
+    const { manager, dispatch } = await transcriptCase("flood-refused-early-reply");
+    http.respondToCall = (call) =>
+      call.method === "sendMessage"
+        ? {
+            error_code: 429,
+            description: "Too Many Requests: retry after 600",
+            parameters: { retry_after: 600 },
+          }
+        : undefined;
+    let early: unknown;
+    await dispatch(async () => undefined, {
+      allowErrors: true,
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply({ text: recoveredAnswer });
+        early = ((await dispatcher.waitForIdle()) || undefined)?.counts.block;
+        manager.appendMessage(assistant(recoveredAnswer));
+        manager.flushPendingPersistence();
+        const queuedFinal = dispatcher.sendFinalReply({ text: recoveredAnswer });
+        return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(early).toMatchObject({ failedBeforeSend: 1, failedAfterSend: 0 });
+    expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toHaveLength(1);
+    await drainAfterFlood();
+    expect(http.texts().filter((text) => text === recoveredAnswer)).toEqual([recoveredAnswer]);
+    expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "its second part is rejected",
+      text: `${"First part. ".repeat(330)}\n\n${"Second part. ".repeat(100)}`,
+      failAt: 2,
+      respond: () => ({ error_code: 403, description: "Forbidden: bot was blocked by the user" }),
+    },
+    {
+      name: "the connection drops",
+      text: recoveredAnswer,
+      failAt: 1,
+      respond: () => {
+        throw Object.assign(new Error("socket closed after request"), { code: "ECONNRESET" });
+      },
+    },
+  ])("does not report an early reply as unsent when $name", async ({ text, failAt, respond }) => {
+    const { dispatch } = await transcriptCase("possibly-sent-early-reply");
+    let attempts = 0;
+    http.respondToCall = (call) =>
+      call.method === "sendMessage" && ++attempts === failAt ? respond() : undefined;
+    let early: unknown;
+    await dispatch(async () => undefined, {
+      allowErrors: true,
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply({ text });
+        early = ((await dispatcher.waitForIdle()) || undefined)?.counts.block;
+        return { queuedFinal: false, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(early).toMatchObject({ failedBeforeSend: 0, failedAfterSend: 1 });
+  });
+
+  it.each([
+    { name: "sends an unchanged file once", final: "draft", expected: ["draft"] },
+    {
+      name: "adds no notice when the final is only the sent file",
+      final: "draft",
+      finalText: undefined,
+      expected: ["draft"],
+    },
+    { name: "sends a rewritten file again", final: "revised", expected: ["draft", "revised"] },
+    { name: "sends a rejected file again", final: "draft", reject: true, expected: ["draft"] },
+    {
+      name: "sends a file that a hook replaced in the early reply",
+      final: "draft",
+      swap: true,
+      expected: ["other", "draft"],
+    },
+  ])("$name when each reply has its own copy", async (testCase) => {
+    const { final, reject, swap, expected } = testCase;
+    const finalText = "finalText" in testCase ? testCase.finalText : "Final text.";
+    const { workspace, cfg, dispatch } = await transcriptCase("separate-media-copies");
+    const other = path.join(workspace, "other.txt");
+    await fs.writeFile(other, "other");
+    const reply = async (text: string | undefined, copy: string, content: string) => {
+      const file = path.join(workspace, copy);
+      await fs.writeFile(file, content);
+      return setReplyPayloadMetadata(
+        { text, mediaUrls: [file] },
+        { replyMediaSourceUrls: new Map([[file, ["report.txt"]]]) },
+      );
+    };
+    if (swap) {
+      installHook(({ kind, payload }) =>
+        kind === "block" ? { payload: { ...payload, mediaUrls: [other] } } : undefined,
+      );
+    }
+    let documents = 0;
+    http.respondToCall = (call) =>
+      reject && call.method === "sendDocument" && ++documents === 1
+        ? { error_code: 400, description: "Bad Request: DOCUMENT_INVALID" }
+        : undefined;
+    await dispatch(async () => undefined, {
+      cfg,
+      allowErrors: true,
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply(await reply("Early text.", "report---1.txt", "draft"));
+        await dispatcher.waitForIdle();
+        dispatcher.sendFinalReply(await reply(finalText, "report---2.txt", final));
+        return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(await uploadTexts()).toEqual(expected);
+    expect(http.texts().filter(Boolean)).toEqual(
+      [reject ? undefined : "Early text.", finalText].filter(Boolean),
+    );
+  });
+
+  it("keeps the buttons of a final that repeats the sent file without text", async () => {
+    const { workspace, cfg, dispatch } = await transcriptCase("separate-media-copy-with-buttons");
+    const reply = async (copy: string, payload: Parameters<typeof setReplyPayloadMetadata>[0]) => {
+      const file = path.join(workspace, copy);
+      await fs.writeFile(file, "draft");
+      return setReplyPayloadMetadata(
+        { ...payload, mediaUrls: [file] },
+        { replyMediaSourceUrls: new Map([[file, ["report.txt"]]]) },
+      );
+    };
+    await dispatch(async () => undefined, {
+      cfg,
+      telegramCfg: { richMessages: true },
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply(await reply("report---1.txt", { text: "Early text." }));
+        await dispatcher.waitForIdle();
+        dispatcher.sendFinalReply(
+          await reply("report---2.txt", {
+            presentation: {
+              blocks: [
+                {
+                  type: "buttons",
+                  buttons: [{ label: "Retry", url: "https://example.com/retry" }],
+                },
+              ],
+            },
+          }),
+        );
+        return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(
+      acceptedCalls.filter((call) => JSON.stringify(call.fields).includes("Retry")),
+    ).toHaveLength(1);
   });
 
   it("deduplicates only accepted source aliases after a partial block and recovered final", async () => {

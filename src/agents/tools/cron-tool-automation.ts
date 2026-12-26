@@ -1,4 +1,3 @@
-/** Model actions bound to one admitted automation invocation. */
 import { avoidTrailingHighSurrogateBreak } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CronScratchGetResult,
@@ -30,7 +29,6 @@ import type { callGatewayTool, GatewayCallOptions } from "./gateway.js";
 
 const NEXT_CHECK_DURATION_ERROR = 'Set `in` to a duration greater than zero, for example `"5m"`.';
 
-/** Codex also caps a native tool result in bytes, below its model budget. */
 function scratchFits(text: string, budget: ToolResultBudget, maxBytes?: number): boolean {
   return (
     (maxBytes === undefined || Buffer.byteLength(text) <= maxBytes) &&
@@ -98,7 +96,6 @@ function scratchReadResult(
     if (width <= 1) {
       const message = "The output budget is too small to return a scratch page.";
       if (offset === undefined && maxChars === undefined) {
-        // Prefer verifiable lengths, but never refuse a complete snapshot for lack of paging metadata.
         const compact = JSON.stringify(snapshot);
         return textResult(scratchFits(compact, budget, maxBytes) ? compact : message, snapshot);
       }
@@ -184,11 +181,13 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
               "record_result is only available inside the currently running automation",
             );
           }
-          const outcome = params.outcome;
-          const result = recordResult({
-            outcome,
-            ...(params.summary !== undefined ? { summary: params.summary } : {}),
-          });
+          const result = recordResult(
+            {
+              outcome: params.outcome,
+              ...(params.summary !== undefined ? { summary: params.summary } : {}),
+            },
+            params.checks,
+          );
           return jsonResult({ ok: true, ...result });
         }
         case "next_check": {

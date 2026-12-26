@@ -4,15 +4,26 @@ import {
   formatProviderRefusalText as formatRefusal,
   formatRawAssistantErrorForUi as formatError,
   formatTransportErrorCopy as transportError,
-  isProviderRefusalNoticeText,
   isKnownTransportErrorCode,
+  isProviderRefusalNoticeText,
   parseApiErrorInfo as parseError,
+  POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
+  PROVIDER_CYBER_POLICY_NOTICE,
 } from "./assistant-error-format.js";
 
-const apiError = (error: unknown, prefix = "") => `${prefix}${JSON.stringify({ error })}`;
+const apiError = (error: unknown, prefix: string) => `${prefix}${JSON.stringify({ error })}`;
 const attempt = (status: number, type: string, message: string) => ({
   status,
   details: { error: { type, message } },
+});
+
+it("recognizes a canonical policy notice with the legacy tool-effects suffix", () => {
+  expect(isProviderRefusalNoticeText(PROVIDER_CYBER_POLICY_NOTICE)).toBe(true);
+  expect(
+    isProviderRefusalNoticeText(
+      `${PROVIDER_CYBER_POLICY_NOTICE} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`,
+    ),
+  ).toBe(true);
 });
 
 it("does not treat dns inside a generated path as a network failure", () => {
@@ -39,7 +50,6 @@ it.each([
   expect(formatRefusal({ diagnostics })).toBe(expected);
 });
 
-// Every copy this formatter emits is what the run-failure notice has to keep.
 it.each([
   ["legacy misalignment transcript", { errorCode: "misalignment_policy_violation" }],
   [

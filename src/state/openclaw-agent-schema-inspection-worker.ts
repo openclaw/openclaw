@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import type { FileIdentityStat } from "@openclaw/fs-safe/advanced";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   assertChildRuntimeAvailable,
   observeChildRuntime,
@@ -12,25 +13,25 @@ import {
   getDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
-import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
-import {
-  getOrLoadSqliteDatabaseAdmissionForPath,
-  prepareSqliteDatabaseAdmission,
-  readSqliteDatabaseCleanClose,
-} from "../infra/sqlite-database-admission.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
+import { getOrLoadSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   isSqliteInspectionDeadlineOwnedByCaller,
   readSqliteInspectionBudget,
+  resolveSqliteInspectionBudget,
   sqliteInspectionTimeoutError,
+  runSqliteReadOnlyOperation,
+  withSqliteReadOnlyWorkerScope,
 } from "../infra/sqlite-readonly-worker.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
+import { readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { agentSchemaMetadataKey } from "./openclaw-agent-db-metadata.js";
-import { agentDatabaseValidationKey } from "./openclaw-agent-db-validation-facts.js";
 import {
   restoreAgentSchemaInspectionError,
+  restoreStateSchemaInspection,
   type AgentSchemaInspectionResponse,
 } from "./openclaw-agent-schema-inspection-response.js";
 import type {
@@ -54,13 +55,69 @@ type ReaderProcess = {
 
 export type AgentSchemaInspectionSnapshot = { pathname: string; identity: FileIdentityStat };
 
+export async function inspectStateSchemaSnapshot(
+  input: StateSchemaInspectionInput,
+  snapshotPath: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<StateSchemaInspection> {
+  const callerSignal = resolveSqliteInspectionSignal(signal);
+  callerSignal?.throwIfAborted();
+  const inspect = async () => {
+    const identity = await racePromiseWithAbortSignal(
+      () => readDatabasePathIdentity(snapshotPath),
+      resolveSqliteInspectionSignal(signal),
+      (aborted) => aborted.reason,
+    );
+    const snapshotIdentity = readSqliteIntegrityFileIdentity(snapshotPath);
+    const result = await runSqliteReadOnlyOperation(
+      snapshotPath,
+      {
+        type: "stateSchema.inspectSnapshot",
+        input: { input, identity: snapshotIdentity },
+      },
+      {
+        source: "snapshot",
+        expectedIdentity: identity.key,
+        expectedBirthtime: identity.birthtime,
+        env,
+        signal,
+      },
+    );
+    if (!result.ok) {
+      throw restoreAgentSchemaInspectionError(result.error);
+    }
+    readSqliteIntegrityFileIdentity(snapshotPath, snapshotIdentity);
+    return restoreStateSchemaInspection(result.inspection);
+  };
+  if (isSqliteInspectionDeadlineOwnedByCaller()) {
+    return inspect();
+  }
+  const { timeoutMs, size } = readSqliteInspectionBudget("schema inspection", input.pathname);
+  const deadline = new AbortController();
+  const timeout = setTimeout(() => {
+    deadline.abort(
+      sqliteInspectionTimeoutError("schema inspection", input.pathname, timeoutMs, size),
+    );
+  }, timeoutMs);
+  timeout.unref();
+  try {
+    // This scope owns the whole inspection budget, including admission to the shared pool.
+    return await withSqliteReadOnlyWorkerScope(inspect, {
+      signal: callerSignal ? AbortSignal.any([callerSignal, deadline.signal]) : deadline.signal,
+      deadlineOwnedByCaller: true,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function retireReader(reader: ReaderProcess): void {
   if (reader.retired) {
     return;
   }
   reader.retired = true;
   if (reader.child.connected) {
-    // Child-initiated IPC shutdown preserves the parent's close event on Node 26.
     reader.child.send({ type: "close" }, (error) => {
       if (error) {
         reader.child.kill("SIGKILL");
@@ -69,7 +126,6 @@ function retireReader(reader: ReaderProcess): void {
   }
 }
 
-/** Fork and load code only. The normal inspection still opens and validates its own source. */
 export function prestartGatewayStateSchemaReader(env: NodeJS.ProcessEnv) {
   if (getDatabaseEngineInput("state") || !existsSync(resolveOpenClawStateSqlitePath(env))) {
     return undefined;
@@ -79,7 +135,6 @@ export function prestartGatewayStateSchemaReader(env: NodeJS.ProcessEnv) {
   try {
     available.prestart();
   } catch {
-    // If an early fork cannot start, admission still owns the ordinary attempt.
     return undefined;
   }
   const take = () => {
@@ -95,7 +150,6 @@ export function prestartGatewayStateSchemaReader(env: NodeJS.ProcessEnv) {
   };
 }
 
-/** One scheduler slot reuses imports and canonical schema contracts, never database reads. */
 export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema?: boolean }) {
   let reader: ReaderProcess | undefined;
   let disposed = false;
@@ -109,6 +163,7 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
     const entry = resolveRuntimeProcessEntrypointUrl("agentSchemaInspection");
     assertChildRuntimeAvailable();
     const child = fork(entry, options?.preloadStateSchema ? ["--preload-state-schema"] : [], {
+      env: resolveRuntimeWorkerEnv(entry, process.env),
       execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
       serialization: "advanced",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
@@ -163,7 +218,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
         let postgresAgentId: string | undefined;
         const selection = getDatabaseEngineSelection();
         if (schemaOnly && selection?.postgres) {
-          // Update admission includes retained stores that can differ from the selected engine.
           if (!existsSync(snapshotPath ?? input.pathname)) {
             return null;
           }
@@ -177,12 +231,10 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           signal?.throwIfAborted();
           if (physical.engine === "sqlite") {
             if (postgresAgent && !snapshotPath) {
-              // The caller assumed PostgreSQL; defer to its artifact-preserving SQLite copy.
               return null;
             }
             postgresAgent = false;
           } else {
-            // Admission reads the server version; a runtime open could demand migration custody.
             const { withPostgresStoreMetadata } =
               await import("../infra/database-engine/postgres-store-metadata.js");
             const result = await withPostgresStoreMetadata(
@@ -262,45 +314,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           }
           postgresAgentId = agentId;
         }
-        if (
-          kind !== "state" &&
-          !postgresAgent &&
-          !snapshotPath &&
-          input.requireStartupMigrationReadiness &&
-          readSqliteDatabaseCleanClose(input.pathname)
-        ) {
-          const validation = getOrLoadSqliteDatabaseAdmissionForPath(
-            input.pathname,
-            agentDatabaseValidationKey,
-            () => undefined,
-          );
-          const metadata = getOrLoadSqliteDatabaseAdmissionForPath(
-            input.pathname,
-            agentSchemaMetadataKey,
-            () => undefined,
-          );
-          if (
-            validation?.schema?.facts?.userVersion === input.supportedVersion &&
-            Atomics.load(new Int32Array(validation.valid), 0) === 1 &&
-            Atomics.load(new Int32Array(validation.schema.valid), 0) === 1 &&
-            prepareSqliteDatabaseAdmission(input.pathname) ===
-              `${validation.identity}:${validation.birthtime}` &&
-            metadata?.agentId === validation.agentId &&
-            (input.agentId === undefined || input.agentId === validation.agentId) &&
-            metadata.role === "agent" &&
-            metadata.schemaVersion === input.supportedVersion &&
-            (metadata.minReader ?? metadata.schemaVersion) <= input.supportedVersion
-          ) {
-            return {
-              version: input.supportedVersion,
-              ...(metadata.minReader !== undefined && metadata.minReader !== metadata.schemaVersion
-                ? { minReader: metadata.minReader }
-                : {}),
-              integrityGateOutcome: "cached",
-              agentSchemaMeta: metadata,
-            };
-          }
-        }
         const snapshot = snapshotPath
           ? { pathname: snapshotPath, identity: readSqliteIntegrityFileIdentity(snapshotPath) }
           : undefined;
@@ -312,10 +325,13 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
         if (disposed) {
           throw new Error("Agent schema inspection worker is closed");
         }
-        const { timeoutMs, size } = readSqliteInspectionBudget(
-          input.requireStartupMigrationReadiness ? "startup readiness" : "schema inspection",
-          input.pathname,
-        );
+        const { timeoutMs, size } =
+          request.kind === "state" && request.input.inspectInPlace
+            ? resolveSqliteInspectionBudget("schema inspection", input.pathname, undefined)
+            : readSqliteInspectionBudget(
+                input.requireStartupMigrationReadiness ? "startup readiness" : "schema inspection",
+                input.pathname,
+              );
         const active = (reader ??= startReader(timeoutMs));
         active.closeBudgetMs = timeoutMs;
         releasePrestart?.();
@@ -340,7 +356,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
             kill();
           } else if (!message.ok) {
             failure = restoreAgentSchemaInspectionError(message.error);
-            // Failed native close can retain a handle and its lease until child exit.
             retireReader(active);
           } else {
             if (kind === "state") {
@@ -354,12 +369,7 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
                 kill();
                 return;
               }
-              response.resolve({
-                ...stateInspection,
-                inspectionErrors: stateInspection.inspectionErrors.map(
-                  restoreAgentSchemaInspectionError,
-                ),
-              });
+              response.resolve(restoreStateSchemaInspection(stateInspection));
               return;
             }
             const inspection = message.inspection;
@@ -422,7 +432,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
               input: {
                 ...input,
                 ...(postgresAgentId ? { agentId: postgresAgentId } : {}),
-                // Advanced IPC cannot clone the Windows case-insensitive env Proxy.
                 ...("env" in input && input.env ? { env: { ...input.env } } : {}),
               },
               snapshot,
@@ -461,7 +470,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
     },
   };
   return {
-    /** Load the isolated reader while startup discovers its targets; no database is opened. */
     prestart(callerSignal?: AbortSignal): void {
       const signal = resolveSqliteInspectionSignal(callerSignal);
       signal?.throwIfAborted();
@@ -471,7 +479,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
       if (reader) {
         return;
       }
-      // An unused reader has no work to settle. Inspection installs its full budget below.
       const active = (reader = startReader(0));
       const onAbort = () => {
         active.retired = true;
