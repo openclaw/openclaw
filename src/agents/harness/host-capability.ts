@@ -96,6 +96,7 @@ import { bindHarnessMedia } from "./host-media.js";
 import {
   registerAgentHarnessBeforeToolCallRetention,
   registerAgentHarnessScheduledToolProjectionCapability,
+  createHarnessRecordingReader,
   registerAgentHarnessTtsProvenanceTransferCapability,
   resolveAgentQuestionAnswerAuthority,
   withAgentQuestionAnswerAuthority,
@@ -502,6 +503,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     options?.toolConstructionPlan?.includeBaseCodingTools !== false
       ? skillsSnapshot
       : undefined;
+  const recordingReader =
+    params.readAudio && params.pluginId === "codex"
+      ? createHarnessRecordingReader(assertActive)
+      : undefined;
   const toolConstructionInputs = (
     options: HostToolSurfaceOptions,
     libraryEntries: readonly SkillEntry[],
@@ -520,6 +525,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     return {
       options: {
         ...effectiveOptions,
+        onReadAudio: recordingReader?.capture,
         ...(exact && { runtimeToolAllowlist: exact.allow, exactToolGrant: exact }),
         readDelegationConfig,
         ...toolConstructionFacts,
@@ -815,6 +821,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       );
     },
   });
+  recordingReader?.bind(capabilities);
   registerAgentHarnessTtsProvenanceTransferCapability({
     hostCapabilities: capabilities,
     ownerPluginId: params.pluginId,

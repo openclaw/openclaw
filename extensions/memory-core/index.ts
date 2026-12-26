@@ -34,7 +34,11 @@ import {
   type MemoryToolContract,
   type MemoryToolOptions,
 } from "./src/memory-tool-contract.js";
-import { prepareMemoryManagerReload, retainMemoryIndexingAgents } from "./src/memory/lifecycle.js";
+import {
+  getMemoryManagerLifecycle,
+  prepareMemoryManagerReload,
+  retainMemoryIndexingAgents,
+} from "./src/memory/lifecycle.js";
 import { closeAllMemorySearchManagers } from "./src/memory/manager-runtime-loader.js";
 import type { MemoryCoreRuntimeHost } from "./src/memory/runtime-host.js";
 import { registerSessionBackfillGatewayMethods } from "./src/session-backfill-gateway.js";
@@ -313,6 +317,9 @@ export default definePluginEntry({
       return;
     }
     const memoryRuntime = createLazyMemoryRuntime(host);
+    api.on("gateway_start", (_event, { abortSignal }) => {
+      getMemoryManagerLifecycle().gatewaySignal = abortSignal;
+    });
     let indexStartup: Promise<void> | undefined;
     const stopIndex = async (close: () => Promise<void> | undefined) => {
       const errors: unknown[] = [];

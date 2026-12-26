@@ -1481,6 +1481,8 @@ src/infra/sqlite-wal-checksum.ts
 src/infra/sqlite-wal-filesystem.ts
 src/infra/sqlite-wal-reclamation.ts
 src/infra/sqlite-wal-split-brain.ts
+src/infra/sqlite-wal-tick.ts
+src/infra/sqlite-wal-tick.worker.ts
 src/infra/sqlite-wal-write-admission.ts
 src/infra/sqlite-wal.ts
 src/infra/sqlite-worker-admission-retry.ts
@@ -2685,6 +2687,7 @@ src/config/sessions/session-transcript-append-postimage.ts
 src/config/sessions/session-transcript-active-facts.ts
 src/config/sessions/session-transcript-fts.ts
 src/config/sessions/session-transcript-index-postgres.ts
+src/config/sessions/session-deleted-state-key.ts
 src/config/sessions/session-transcript-index.ts
 src/config/sessions/session-transcript-projection-append.ts
 src/config/sessions/session-transcript-projection-rebuild.ts
@@ -2990,6 +2993,7 @@ src/config/sessions/permission-selection.ts
 src/config/sessions/provider-review-store.ts
 src/config/sessions/session-accessor.sqlite-normalize.ts
 src/config/sessions/session-accessor.sqlite-parent-fork.ts
+src/config/sessions/session-parent-fork-completion.ts
 src/config/sessions/session-accessor.sqlite-replacement-worker.ts
 src/config/sessions/session-accessor.sqlite-visible-cursor.ts
 src/config/sessions/session-actor-memory-closed-turn.ts
