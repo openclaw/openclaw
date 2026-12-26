@@ -49,6 +49,7 @@ import {
   resolveLocalPathToCwd,
   resolveToCwd,
 } from "./path-utils.js";
+import { savedOutputExpiredMessage } from "./private-temp-file.js";
 import { classifyReadAttachment, hasAudioSamples } from "./read-audio.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
 import { createBoundedReadTextPage } from "./read-page.js";
@@ -355,13 +356,12 @@ async function resolveReadToolPathFromAbsolute(
       note: `[Resolved filename: ${basename(absolutePath)} -> ${basename(selected.absolutePath)}.]`,
     };
   }
-  const suggestion = suggestPaths ? await suggestLocalReadPaths(absolutePath) : "";
-  throw Object.assign(
-    new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: selected.error }),
-    {
-      code: "ENOENT",
-    },
-  );
+  const message =
+    (ops === defaultReadOperations ? savedOutputExpiredMessage(absolutePath) : undefined) ??
+    `File not found: ${absolutePath}.${suggestPaths ? await suggestLocalReadPaths(absolutePath) : ""}`;
+  throw Object.assign(new Error(message, { cause: selected.error }), {
+    code: "ENOENT",
+  });
 }
 
 function formatCompactReadCall(
