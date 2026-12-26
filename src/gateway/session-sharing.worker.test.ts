@@ -42,10 +42,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "./chat-abort.js";
 import { readChatSendSessionAdoption } from "./chat-send-session-adoption.js";
-import {
-  assertAdoptedChatSendSessionSettings,
-  ADOPTED_SESSION_SETTINGS_MESSAGE,
-} from "./server-methods/chat-send-session-settings.js";
+import { assertAdoptedChatSendSessionSettings } from "./server-methods/chat-send-session-settings.js";
 import {
   assertChatSendWorkAdmissionCurrent,
   createChatSendPendingInputAdmission,
@@ -706,7 +703,7 @@ it.each([
   {
     creator: "sender",
     restricted: true,
-    refusal: ADOPTED_SESSION_SETTINGS_MESSAGE,
+    refusal: "This chat already has its own permission settings. Send the message again.",
   },
 ] as const)(
   "chat.send admitted for an absent session with write access to others adopts a $creator creation (restricted=$restricted)",
