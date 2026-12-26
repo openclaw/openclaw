@@ -38,6 +38,7 @@ import { trackNativeSdkTestGraph } from "./native-sdk-test-graph.ts";
 import { repositoryTestApiPublications } from "./repository-test-api-publications.ts";
 import { markTestRunnerDrainsDatabases } from "./setup-removed-databases.ts";
 import {
+  closeSqliteTestAuthReaders,
   drainSqliteTestAgentOwner,
   drainSqliteTestSingletons,
   hasRetainedSqliteTestCustody,
@@ -700,6 +701,7 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
     clean("secret redaction", resetOpenClawSecretRedactionState);
     if (!this.config.isolate) {
       for (const [phase, run] of [
+        ["auth profile readers", () => closeSqliteTestAuthReaders(modules.idToModuleMap.values())],
         ["plugin runtimes", clearNamedPluginRuntimeStoresForTest],
         ["shared auth ownership", resetSharedAuthStoreOwnership],
         ["custom elements", dropTrackedRepoOwnedCustomElements],

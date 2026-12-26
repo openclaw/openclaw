@@ -5,6 +5,7 @@ import { nativeSdkTestGraph } from "./native-sdk-test-graph.ts";
 
 const source = (name: string) => normalizeModuleId(path.resolve(import.meta.dirname, "..", name));
 const agentSource = source("src/state/openclaw-agent-db-lifecycle.ts");
+const authReaderSource = source("src/agents/auth-profiles/sqlite-read-pool.ts");
 const agentKey = Symbol.for("openclaw.agentDatabaseLifecycle");
 const brokerKey = Symbol.for("openclaw.sqliteWorkerBroker");
 const stateKey = Symbol.for("openclaw.stateDatabaseLifecycle");
@@ -97,6 +98,10 @@ export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbo
 type AgentLifecycleModule = Pick<
   typeof import("../src/state/openclaw-agent-db-lifecycle.js"),
   "agentDatabaseLifecycle" | "closeOpenClawAgentDatabasesAsync"
+>;
+type AuthReaderModule = Pick<
+  typeof import("../src/agents/auth-profiles/sqlite-read-pool.js"),
+  "closeAuthProfileReadPool"
 >;
 type DiskBudgetOwner = {
   pool: Pick<import("../src/infra/worker-task-pool.js").WorkerTaskPool<string, unknown>, "close">;
@@ -249,6 +254,16 @@ export async function drainSqliteTestAgentOwner(
     throw new Error(
       `SQLite test teardown cannot retire agent owners with unsettled database custody from ${testFiles}: ${JSON.stringify(custody())}`,
     );
+  }
+}
+
+export function closeSqliteTestAuthReaders(modules: Iterable<EvaluatedModuleNode>): void {
+  for (const node of modules) {
+    if (node.file !== authReaderSource || node.id.startsWith("mock:")) {
+      continue;
+    }
+    const exports = node.exports as Partial<AuthReaderModule> | undefined;
+    exports?.closeAuthProfileReadPool?.();
   }
 }
 
