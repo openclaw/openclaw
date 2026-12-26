@@ -46,6 +46,7 @@ import {
   isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
 } from "./tool-execution-error.js";
+import { isReplaySafeToolCall } from "./tool-mutation.js";
 import { isAgentToolReplaySafe } from "./tool-replay-safety.js";
 import { isToolResultError, resolveToolResultFailureKind } from "./tool-result-error.js";
 import {
@@ -691,7 +692,9 @@ export class ToolSearchRuntime {
       ? !pluginMeta.mcp && pluginMeta.replaySafe === true && pluginMeta.sideEffecting !== true
       : entry.source === "openclaw" &&
         !getChannelAgentToolMeta(entry.tool as never) &&
-        isAgentToolReplaySafe(entry.tool);
+        (isAgentToolReplaySafe(entry.tool) ||
+          (entry.tool.name === "process" &&
+            isReplaySafeToolCall(entry.tool.name, normalizedInput)));
     const invocation = Object.freeze({
       tool: executionTool,
       toolId: entry.id,
