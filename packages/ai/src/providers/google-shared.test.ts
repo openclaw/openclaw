@@ -1103,7 +1103,7 @@ it("closes the Google stream iterator without emitting start or text when aborte
     })
     .mockResolvedValue({ done: true as const, value: undefined });
 
-  const { events, result } = await runFixture([], {
+  const { events, result: message } = await runFixture([], {
     options: { signal: controller.signal },
     generateContentStream: async () => {
       controller.abort();
@@ -1115,8 +1115,8 @@ it("closes the Google stream iterator without emitting start or text when aborte
     },
   });
 
-  expect(result.stopReason).toBe("aborted");
-  expect(result.content).toEqual([]);
+  expect(message.stopReason).toBe("aborted");
+  expect(message.content).toEqual([]);
   expect(events.map((event) => event.type)).toEqual(["error"]);
   expect(nextMock).not.toHaveBeenCalled();
   expect(returnMock).toHaveBeenCalledTimes(1);
@@ -1151,10 +1151,10 @@ it("stops processing buffered Google chunks and omits text_end when aborted on s
       controller.abort();
     }
   }
-  const result = await stream.result();
+  const message = await stream.result();
 
-  expect(result.stopReason).toBe("aborted");
-  expect(result.content).toEqual([]);
+  expect(message.stopReason).toBe("aborted");
+  expect(message.content).toEqual([]);
   expect(events.map((event) => event.type)).toEqual(["start", "error"]);
   expect(closed).toBe(true);
 });
@@ -1193,10 +1193,10 @@ it("stops emitting text_end and drops subsequent buffered chunks when aborted mi
       controller.abort();
     }
   }
-  const result = await stream.result();
+  const message = await stream.result();
 
-  expect(result.stopReason).toBe("aborted");
-  expect(result.content).toEqual([textOutput("hello")]);
+  expect(message.stopReason).toBe("aborted");
+  expect(message.content).toEqual([textOutput("hello")]);
   expect(events.some((event) => event.type === "text_end")).toBe(false);
   expect(pulled).toBeLessThan(3);
   expect(closed).toBe(true);

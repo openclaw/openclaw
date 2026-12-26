@@ -509,8 +509,6 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
         yield* prefetched;
         yield* chunks;
       })(),
-      // Prefetch starts the parser before the replay or continuation iterator
-      // runs. An abort at that handoff must still release the response reader.
       async [Symbol.asyncDispose]() {
         await chunks.return(undefined);
       },
