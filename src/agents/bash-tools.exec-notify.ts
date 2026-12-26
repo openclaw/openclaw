@@ -598,7 +598,7 @@ async function notifyOnExit(
               return undefined;
             }
           };
-          const neverHadSource = !authority?.retain && operatorSource.kind === "unavailable";
+          const neverHadSource = !authority?.retain && isMissingOwedExecRequester(operatorSource);
           const context = resolveGatewayContext();
           const admitRequester = (source: unknown, assertCurrent = () => {}) =>
             captureOwedRequesterTarget(owed.to, source, context, assertCurrent);
