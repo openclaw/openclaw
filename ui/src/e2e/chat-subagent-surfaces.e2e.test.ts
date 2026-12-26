@@ -16,7 +16,7 @@ const suite = createControlUiE2eSuite({ name: "Subagent presentation" });
 const now = 1_800_000_000_000;
 
 suite.define(() => {
-  it("counts the same unfinished subagents in the transcript and phone button", async () => {
+  it.each(["mixed", "queued"])("counts %s subagents on the phone", async (roster) => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const key = "agent:main:review";
       const child = (name: string, state: Partial<GatewaySessionRow>) => ({
@@ -27,19 +27,23 @@ suite.define(() => {
         updatedAt: now,
       });
       const paused = { subagentRunState: "paused", backgroundProcessCount: 1 } as const;
-      const children = [
+      const mixed = [
         child("review", { hasActiveRun: true }),
         child("build", { ...paused, waitingForBackgroundProcess: true }),
         child("docs", { status: "queued" }),
         child("design", paused),
         child("tests", { status: "done" }),
       ];
+      const children =
+        roster === "queued"
+          ? Array.from({ length: 10 }, (_, i) => child(String(i), { status: "queued" }))
+          : mixed;
       const parent = {
         key,
         kind: "direct" as const,
         updatedAt: now,
         hasActiveRun: true,
-        hasActiveSubagentRun: true,
+        hasActiveSubagentRun: roster === "mixed",
         childSessions: children.map((row) => row.key),
       };
       await installMockGateway(page, {
@@ -54,9 +58,14 @@ suite.define(() => {
       await button.waitFor();
       await line.waitFor();
       await page.screenshot({
-        path: path.join(suite.artifactDir, "mixed.png"),
-        animations: "disabled",
+        path: path.join(suite.artifactDir, `${roster}.png`),
+        animations: roster === "queued" ? "allow" : "disabled",
       });
+      if (roster === "queued") {
+        expect(await button.textContent()).toBe("10 subagents");
+        expect(await button.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+        return;
+      }
       expect([await line.textContent(), await button.textContent()]).toEqual([
         "Subagents: 1 running · 1 waiting · 1 queued · 1 paused",
         "4 subagents",

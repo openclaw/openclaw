@@ -537,6 +537,9 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
     };
   };
   const subagents = () => props.subagents?.rows ?? [];
+  const subagentsActive = createMemo(() =>
+    subagents().some(({ status }) => status === "running" || status === "waiting"),
+  );
   const hasGoal = () => Boolean(props.goal);
   onSettled(() => {
     const scroll = observeScrollState(
@@ -634,10 +637,10 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
             view={{
               label: subagentCountLabel(subagents().length),
               icon: "bot",
-              shine: subagents().some(({ status }) => status === "running" || status === "waiting"),
+              shine: subagentsActive(),
             }}
             onOpen={(source) => open(props.subagents!.onOpen, source)}
-            flow={subagents().length >= 10}
+            flow={subagentsActive() && subagents().length >= 10}
             leading={
               <span class="activity-pill__avatars" aria-hidden="true">
                 <For each={subagents().slice(0, 3)} keyed={(agent) => agent.key}>
@@ -645,6 +648,7 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
                     <span
                       class="activity-pill__avatar"
                       style={{
+                        animation: subagentsActive() ? undefined : "none",
                         "--subagent-avatar-hue": fnv1aUtf16(agent().key) % 360,
                         "--avatar-bg": avatarColors(agent().key)[0],
                         "--avatar-ink": avatarColors(agent().key)[1],
