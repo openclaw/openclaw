@@ -162,6 +162,7 @@ export function createCodexDynamicToolBridge(params: {
   hookContext?: CodexDynamicToolHookContext;
   loading?: CodexDynamicToolsLoading;
   functionToolsOnly?: boolean;
+  directOnly?: boolean;
   directToolNames?: Iterable<string>;
 }): CodexDynamicToolBridge {
   const toolResultHookContext = toToolResultHookContext(params.hookContext);
@@ -262,6 +263,7 @@ export function createCodexDynamicToolBridge(params: {
       loading: params.loading ?? "searchable",
       directToolNames,
       functionToolsOnly: params.functionToolsOnly,
+      directOnly: params.directOnly,
     });
   const hasGatewayToolPolicy = Boolean(
     params.hookContext?.config?.tools?.gatewayPolicy ||
@@ -292,6 +294,7 @@ export function createCodexDynamicToolBridge(params: {
           loading: params.loading ?? "searchable",
           directToolNames,
           functionToolsOnly: params.functionToolsOnly,
+          directOnly: params.directOnly,
         }),
     specs,
     resultContentSourceForTool: (toolName) => toolMap.get(toolName)?.tool.resultContentSource,
