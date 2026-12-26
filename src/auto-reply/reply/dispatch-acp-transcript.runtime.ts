@@ -1,4 +1,5 @@
 import { resolveAcpSessionCwd } from "@openclaw/acp-core/runtime/session-identifiers";
+import type { AcpRuntimeTurnUsage } from "@openclaw/acp-core/runtime/types";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { persistAcpTurnTranscript } from "../../agents/command/transcript-persistence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
@@ -25,6 +26,7 @@ export async function persistAcpDispatchTranscript(params: {
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   assistantIdempotencyKey?: string;
+  turnUsage?: AcpRuntimeTurnUsage;
 }): Promise<ReplyDispatchAssistantTranscript | undefined> {
   const promptText = params.promptText;
   const transcriptPromptText = (params.transcriptPromptText ?? promptText).trim();
@@ -70,6 +72,7 @@ export async function persistAcpDispatchTranscript(params: {
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     assistantIdempotencyKey: params.assistantIdempotencyKey,
+    ...(params.turnUsage ? { turnUsage: params.turnUsage } : {}),
   });
   if (result.kind === "session-rebound") {
     throw new Error("ACP transcript session changed before the turn could be persisted.");
