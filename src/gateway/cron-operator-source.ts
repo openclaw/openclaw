@@ -8,11 +8,13 @@ import { CronHumanOwnerUnavailableError, isCronScriptClonerSource } from "../cro
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
+import { cronJobNeedsCreatorReauthorization } from "../cron/tools-allow.js";
 import type { CronJobPatch, CronStoredJob } from "../cron/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { parseSessionDeliveryRoute } from "../sessions/session-key-utils.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import {
   operatorScopeSatisfied,
@@ -39,7 +41,8 @@ import {
   restoreScheduledAutomationOperator,
   type RestoredGatewayOperatorAuthority,
 } from "./operator-run-recovery.js";
-import type { GatewayRequestContext } from "./server-methods/types.js";
+import type { CronCallerScope } from "./server-methods/cron-caller-scope.js";
+import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 
 export async function restoreCronOperatorSource(params: {
   job: CronStoredJob;
@@ -152,6 +155,75 @@ export async function restoreCronOperatorSource(params: {
     }
     throw new CronOperatorSourceError(error);
   }
+}
+
+export function resolveChannelOwnerRecoveryTools(params: {
+  job: CronStoredJob;
+  patch: CronJobPatch;
+  scope: CronCallerScope;
+  client: GatewayClient | null;
+}) {
+  const { job, patch, scope } = params;
+  const source = job.operatorSource?.source;
+  const authority = params.client?.internal?.operatorRunAuthority;
+  const sender = authority?.channelOwner;
+  const requested = patch.payload?.toolsAllow;
+  if (
+    !job.enabled ||
+    job.sessionTarget !== "isolated" ||
+    job.trigger ||
+    job.requiresOperatorSource ||
+    job.ownerTransferPending ||
+    job.pendingOwnerProfileId ||
+    job.openClawIdSuspension ||
+    job.payload.kind !== "agentTurn" ||
+    !job.payload.toolsAllow ||
+    job.payload.toolsAllowIsDefault ||
+    job.payload.toolsAllow.includes("*") ||
+    !requested ||
+    !isDeepStrictEqual(requested.toSorted(), job.payload.toolsAllow.toSorted()) ||
+    !isDeepStrictEqual(patch, {
+      payload: { kind: "agentTurn", toolsAllow: requested },
+    }) ||
+    !cronJobNeedsCreatorReauthorization({ job })
+  ) {
+    return undefined;
+  }
+  const provenance = scope.toolsAllowProvenance;
+  const requester = provenance?.channelRequester;
+  const route = parseSessionDeliveryRoute(job.owner?.sessionKey);
+  if (
+    !sender ||
+    !route ||
+    (route.peerKind !== "direct" && route.peerKind !== "dm") ||
+    route.channel !== sender.channelId ||
+    (route.accountId !== undefined && route.accountId !== sender.accountId) ||
+    !authority.grant.owner ||
+    authority.participationCeiling ||
+    !requester ||
+    provenance.callerOrigin?.kind !== "external" ||
+    provenance.callerOrigin.channel !== sender.channelId ||
+    requester.channel !== sender.channelId ||
+    requester.accountId !== sender.accountId ||
+    requester.senderId !== sender.senderId ||
+    scope.accountId !== sender.accountId ||
+    scope.personalEditsOnly ||
+    scope.currentJobId ||
+    !scope.sessionKey ||
+    job.owner?.sessionKey !== scope.sessionKey ||
+    job.owner.accountId !== scope.accountId ||
+    job.owner.agentId !== scope.agentId ||
+    job.ownerProfileId !== authority.profileId
+  ) {
+    return undefined;
+  }
+  return source?.kind === "gateway" &&
+    source.snapshot.localOperator === true &&
+    source.snapshot.profileId === authority.profileId &&
+    !source.snapshot.participationCeiling &&
+    !source.snapshot.openclawIdPrincipal
+    ? job.payload.toolsAllow
+    : undefined;
 }
 
 export async function assertCronOwnerSignIn(

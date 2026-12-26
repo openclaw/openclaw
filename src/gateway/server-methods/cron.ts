@@ -45,6 +45,8 @@ import {
 } from "../cron-creator-authority-grant.js";
 import {
   cronDeviceSignInEnded,
+  resolveChannelOwnerRecoveryTools,
+  restoreCronOperatorSource,
   cronGatewaySecretChanged,
   retainCronControlSource,
 } from "../cron-operator-source.js";
@@ -498,6 +500,19 @@ export const cronHandlers: GatewayRequestHandlers = {
           toolsAllowExecTarget: callerScope?.toolsAllowExecTarget,
         };
       }
+      const recoveryTools =
+        creatorScope && !accountOnly
+          ? resolveChannelOwnerRecoveryTools({
+              job: currentJob,
+              patch,
+              scope: creatorScope,
+              client,
+            })
+          : undefined;
+      if (recoveryTools) {
+        // The tool surface can reorder an unchanged cap. Keep the signed definition's order.
+        definitionPatch.payload = { kind: "agentTurn", toolsAllow: [...recoveryTools] };
+      }
       const nextJob = await validateUpdate(currentJob);
       const agentTurnRenamed =
         nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name;
@@ -640,6 +655,36 @@ export const cronHandlers: GatewayRequestHandlers = {
       captureNativeStreamSource =
         requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
       if (
+        recoveryTools &&
+        !keepExecutionSource &&
+        currentJob.operatorSource?.executionRevision === operatorSourceExecutionRevision
+      ) {
+        const revision = resolveCronJobConfigRevision(currentJob);
+        if (expectedRevision !== undefined && expectedRevision !== revision) {
+          throw new CronJobConfigRevisionConflictError(expectedRevision, revision);
+        }
+        expectedRevision = revision;
+        const restored = await restoreCronOperatorSource({
+          job: currentJob,
+          context,
+          signal,
+          deliveryAttemptFence: null,
+          sourceGuard: sessionMutationCommitGuard,
+        });
+        if (!restored) {
+          throw new AutomationEditError("changed");
+        }
+        operatorCapture = {
+          operatorSourceUnavailable: false,
+          disposeOperatorSource: restored.release,
+          assertOperatorSourceCurrent: () => {
+            restored.authority.signal?.throwIfAborted();
+            if (context.cron.getJob(jobId)?.pendingOwnerProfileId) {
+              throw new AutomationEditError("changed");
+            }
+          },
+        };
+      } else if (
         captureSource &&
         !sharedOffer &&
         !transferredCreator &&
