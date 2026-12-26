@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { FsSafeError, type Root } from "../../infra/fs-safe.js";
+import { FsSafeError, root as openFsSafeRoot, type Root } from "../../infra/fs-safe.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import type { createStagedInputPathMatcher } from "../../media/staged-inputs.js";
@@ -107,6 +107,34 @@ export async function absoluteEntryMatches(
     return false;
   }
   return await fileEntryMatches(absolute, entry);
+}
+
+export async function removeCutOffWorkspaceFile(params: {
+  root: string;
+  stagingRoot: string;
+  appliedEntries: readonly WorkerWorkspaceManifestEntry[];
+  error: unknown;
+  assertCurrent?: () => void;
+}): Promise<void> {
+  const message = params.error instanceof Error ? params.error.message : "";
+  const entry = params.appliedEntries.find((candidate) =>
+    message.includes(`failed to write to '${candidate.path}'`),
+  );
+  if (!entry) {
+    return;
+  }
+  const absolute = localPath(params.root, entry.path);
+  if (!(await lstatIfExists(absolute))?.isFile()) {
+    return;
+  }
+  const written = await fs.readFile(absolute);
+  const complete = await fs.readFile(localPath(params.stagingRoot, entry.path));
+  if (written.length < complete.length && complete.subarray(0, written.length).equals(written)) {
+    const workspaceRoot = await openFsSafeRoot(params.root, {
+      assertBeforeMutation: params.assertCurrent,
+    });
+    await workspaceRoot.remove(entry.path);
+  }
 }
 
 export async function readWorkspaceTreeFile(params: {

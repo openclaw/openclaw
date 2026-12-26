@@ -32,7 +32,7 @@ const enSessionOrganizationShared = {
     stopWorker: "Stop session on device…",
     stopWorkerConfirm: "Stop “{session}” on its device?",
     stopWorkerDescription:
-      "This session stops working on its device after saving workspace changes. Your conversation and saved changes stay.",
+      "This session stops working on its device. OpenClaw saves workspace changes first if it can. Your conversation and saved changes stay.",
     stopWorkerConfirmAction: "Stop",
     stopCloudWorker: "Stop cloud device…",
     stopCloudWorkerConfirm: "Stop this cloud device?",

@@ -33,6 +33,7 @@ import type {
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
 } from "./placement-store.js";
+import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import {
   createWorkerWorkspaceReconcileRequest,
@@ -44,6 +45,11 @@ import {
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTunnelHandle,
 } from "./tunnel-contract.js";
+import {
+  hasAppliedWorkspaceSave,
+  hasUnfinishedWorkspaceSave,
+  holdsUnsavedDeviceWorkspace,
+} from "./unsaved-device-workspace.js";
 import type { placeChildOnParentProfile } from "./worker-session-tool-executor.js";
 import { latestDurableWorkspaceConflict, waitForTurnOperation } from "./worker-turn-admission.js";
 import { prepareWorkerTurnAttachments } from "./worker-turn-attachments.js";
@@ -63,7 +69,10 @@ import {
   resumeWorkspaceAfterResultFailure,
   settleStagedWorkspaceResult,
 } from "./workspace-result-settlement.js";
-import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
+import {
+  WORKER_INPUT_RESULT_SUFFIX,
+  workerWorkspaceResultRef,
+} from "./workspace-result-staging.js";
 
 type ActiveWorkerPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
 type WorkspaceConflictReport = Required<WorkerWorkspaceResultConflict> & {
@@ -107,6 +116,7 @@ export function workerWorkspaceFailure(
 }
 
 export async function recoverWorkspaceBeforeTurn(params: {
+  environments: Pick<WorkerEnvironmentService, "get">;
   tunnel: WorkerTunnelHandle;
   placement: ActiveWorkerPlacement;
   placements: WorkerSessionPlacementStore;
@@ -129,6 +139,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
     assertCurrent();
     await params.placements.markWorkspaceResultPending(params.turnClaim, assertCurrent);
     await reconcileWorkspaceAfterTurn({
+      environments: params.environments,
       placement: params.placement,
       placements: params.placements,
       turnClaim: params.turnClaim,
@@ -143,6 +154,27 @@ export async function recoverWorkspaceBeforeTurn(params: {
     const disconnected = collectNestedErrorCandidates(error).some(
       (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
     );
+    const aborted = params.signal?.aborted && error === params.signal.reason;
+    if (
+      !disconnected &&
+      !aborted &&
+      params.turnClaim.owner.kind === "local" &&
+      params.placements.validateTurnClaim(params.turnClaim)
+    ) {
+      const pending = await findPendingWorkerWorkspaceResult(params.placements, params.turnClaim);
+      if (
+        pending &&
+        holdsUnsavedDeviceWorkspace(
+          params.environments.get(params.placement.environmentId),
+          params.placement,
+          pending,
+        ) &&
+        !(await hasUnfinishedWorkspaceSave(params.placements, pending))
+      ) {
+        await params.placements.abandonWorkspaceResult(pending, assertCurrent);
+        return;
+      }
+    }
     if (params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
       const cancelled =
         disconnected &&
@@ -156,7 +188,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
         await params.placements.handoffWorkspaceResultRecovery(params.turnClaim);
       }
     }
-    if (params.signal?.aborted && error === params.signal.reason) {
+    if (aborted) {
       throw error;
     }
     throw disconnected
@@ -169,6 +201,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
 }
 
 export async function reconcileWorkspaceAfterTurn(params: {
+  environments: Pick<WorkerEnvironmentService, "get">;
   placement: ActiveWorkerPlacement;
   placements: WorkerSessionPlacementStore;
   turnClaim: WorkerSessionTurnClaim;
@@ -252,7 +285,7 @@ export async function reconcileWorkspaceAfterTurn(params: {
       let resumeAttempted = false;
       try {
         const stagedResultRef = workerWorkspaceResultRef(
-          params.turnClaim.claimId + (params.beforeTurn ? "-inputs" : ""),
+          params.turnClaim.claimId + (params.beforeTurn ? WORKER_INPUT_RESULT_SUFFIX : ""),
         );
         const reconciliation = await params.tunnel.reconcileWorkspace(
           createWorkerWorkspaceReconcileRequest({
@@ -387,8 +420,19 @@ export async function reconcileWorkspaceAfterTurn(params: {
     if (params.beforeTurnSignal?.aborted && error === params.beforeTurnSignal.reason) {
       throw error;
     }
+    const pending = params.placements.preparedWorkspaceResult(params.turnClaim);
+    const unsaved =
+      pending?.workspaceAcceptedAtMs === null &&
+      holdsUnsavedDeviceWorkspace(
+        params.environments.get(currentPlacement.environmentId),
+        currentPlacement,
+      ) &&
+      !(await hasAppliedWorkspaceSave(params.placements, pending).catch(() => true));
     await createWorkerWorkspaceConflictTranscriptHandlers(transcriptTarget, assertResultCurrent)
-      .reportFailure(workspaceError(error))
+      .reportFailure(
+        workspaceError(error),
+        unsaved ? { directory: currentPlacement.remoteWorkspaceDir, chat: "running" } : undefined,
+      )
       .catch(() => undefined);
     if (params.beforeTurn) {
       throw error;
@@ -619,6 +663,7 @@ export async function executeRemoteExecTurn(params: {
       : { ok: false, error: retainRemoteExecCleanupFailure(execution.error, diagnostic) };
   }
   const workspaceConflict = await reconcileWorkspaceAfterTurn({
+    environments: params.environments,
     placement: params.placement,
     placements: params.placements,
     turnClaim: params.turnClaim,

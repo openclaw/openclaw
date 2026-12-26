@@ -55,6 +55,7 @@ test("device-folder turn settlement and reclaim release ownership without synchr
     stop: unexpected,
   };
   const result = {
+    environments: f.harness.environments,
     placement,
     placements: f.placements,
     turnClaim: claim,

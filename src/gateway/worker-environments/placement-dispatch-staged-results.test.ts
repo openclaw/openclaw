@@ -28,10 +28,14 @@ import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconcili
 import { sha256, workspaceManifest } from "./workspace-manifest-fixtures.test-support.js";
 import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { gitInit, stagePendingWorkerWorkspaceResult } from "./workspace-recovery.test-support.js";
+import { createWorkspaceResultJournal } from "./workspace-result-settlement.js";
 import * as workspaceResults from "./workspace-result-staging.js";
 import {
   applyStagedWorkerWorkspaceResult,
   cleanupWorkerWorkspaceResultRef,
+  preparedWorkerWorkspaceResultRef,
+  WORKER_INPUT_RESULT_SUFFIX,
+  workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
 
 const it = createCommandTest();
@@ -924,4 +928,55 @@ describe("worker placement result recovery", () => {
     });
     expect(await finalStore.listPendingWorkspaceResultsAsync()).toEqual([]);
   });
+
+  it.each(["turn", "input refresh"])(
+    "reports the device's version after the Gateway died right after applying a conflicting save (%s)",
+    async (phase) => {
+      const workspacePath = path.join(root, "applied-before-publishing");
+      const originalHarness = await createHarness(database, placementStore, { workspacePath });
+      const { active, claim } = await seedWorkerTurn(originalHarness);
+      const stagedResultRef = workerWorkspaceResultRef(
+        claim.claimId + (phase === "turn" ? "" : WORKER_INPUT_RESULT_SUFFIX),
+      );
+      const staged = await stagePendingWorkerWorkspaceResult({
+        store: placementStore,
+        claim,
+        workspacePath,
+        base: "base\n",
+        current: "device edit\n",
+        record: false,
+        stagedResultRef: preparedWorkerWorkspaceResultRef(stagedResultRef),
+      });
+      await fs.writeFile(path.join(workspacePath, "result.txt"), "Gateway edit\n");
+      await applyStagedWorkerWorkspaceResult({
+        root: workspacePath,
+        stagedResultRef: staged.stagedResultRef,
+        expectedBaseManifestRef: staged.baseManifestRef,
+        journal: createWorkspaceResultJournal({
+          placement: active,
+          placements: placementStore,
+          turnClaim: claim,
+        }).adapter,
+      });
+
+      const finalStore = createWorkerSessionPlacementStore({ database, now: () => 2_000 });
+      const finalHarness = await createHarness(database, finalStore, { workspacePath });
+      finalHarness.markEnvironmentDestroyed();
+      await finalHarness.service.reconcile();
+
+      expect(await finalStore.listPendingWorkspaceResultsAsync()).toEqual([]);
+      expect(finalHarness.placements.current()).toMatchObject({
+        turnClaim: null,
+        workspaceResultConflict: { paths: ["result.txt"], stagedResultRef },
+      });
+      await workspaceResults.withStagedWorkerWorkspaceResult(
+        { root: workspacePath, stagedResultRef },
+        async ({ stagingRoot }) => {
+          expect(await fs.readFile(path.join(stagingRoot, "result.txt"), "utf8")).toBe(
+            "device edit\n",
+          );
+        },
+      );
+    },
+  );
 });

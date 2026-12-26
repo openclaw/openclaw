@@ -7,6 +7,10 @@ import {
 import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
 import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
 import { redactSensitiveText } from "../logging/redact.js";
+import {
+  formatUnsavedWorkerWorkspace,
+  type UnsavedWorkerWorkspace,
+} from "./worker-environments/unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-environments/worker-error.js";
 import {
   formatWorkspaceConflictSummary,
@@ -168,7 +172,7 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
         );
       }, "Cloud workspace history note");
     },
-    reportFailure: async (failure: string) => {
+    reportFailure: async (failure: string, unsaved?: UnsavedWorkerWorkspace) => {
       await withWorkerTranscript(
         () =>
           appendSessionTranscriptReport(target, {
@@ -176,7 +180,9 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
             customTypes: [WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE],
             selectReport: (latestRecovery) => {
               const error = boundedWorkerError(failure, 768);
-              const content = `Cloud workspace recovery attempt failed: ${error}`;
+              const content = unsaved
+                ? formatUnsavedWorkerWorkspace(error, unsaved)
+                : `Cloud workspace recovery attempt failed: ${error}`;
               if (latestRecovery?.content !== content) {
                 return {
                   customType: WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE,

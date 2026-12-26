@@ -27,6 +27,7 @@ import {
   attachedEnvironment,
   cleanupWorkerTurnLauncherTest,
   database,
+  pairedDeviceEnvironment,
   placements,
   readWorkerTurnTranscriptStorageRows,
   reconcileUnchangedLocalWorkspace,
@@ -72,7 +73,7 @@ function claimLocalTurn(runId: string) {
 }
 
 function reconcileWorkspaceAfterTurn(
-  params: Parameters<typeof reconcileWorkspaceAfterTurnCore>[0],
+  params: Omit<Parameters<typeof reconcileWorkspaceAfterTurnCore>[0], "environments">,
 ) {
   return withWorkerTurnTranscriptDatabase(
     { ...params.transcriptTarget, sessionTarget: params.transcriptTarget },
@@ -80,7 +81,12 @@ function reconcileWorkspaceAfterTurn(
       assertCurrent() {},
       prepareAuthority: () => params.placements.prepareTurnClaimAuthority(params.turnClaim),
     },
-    (transcriptTarget) => reconcileWorkspaceAfterTurnCore({ ...params, transcriptTarget }),
+    (transcriptTarget) =>
+      reconcileWorkspaceAfterTurnCore({
+        ...params,
+        environments: { get: pairedDeviceEnvironment },
+        transcriptTarget,
+      }),
   );
 }
 
@@ -153,7 +159,17 @@ it.each(["reconcile", "cancel", "resume"] as const)(
     expect(notices).toMatchObject(
       stage === "cancel"
         ? []
-        : [{ display: true, details: { error: expect.stringContaining(expected.message) } }],
+        : [
+            {
+              display: true,
+              content: expect.stringContaining(
+                stage === "resume"
+                  ? expected.message
+                  : "Fix the cause, then send a message to save them.",
+              ),
+              details: { error: expect.stringContaining(expected.message) },
+            },
+          ],
     );
   },
 );

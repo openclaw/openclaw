@@ -378,7 +378,7 @@ export async function applyWorkspacePatch(params: {
       params.root,
       args,
       params.patch,
-      { GIT_DIR: path.join(temporary, ".git") },
+      { GIT_DIR: path.join(temporary, ".git"), LC_ALL: "C" },
       params.assertCurrent,
     );
   });
@@ -415,11 +415,9 @@ async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): P
     for (const entryPath of [...paths].toSorted()) {
       const actual = actualNodes.get(entryPath);
       if (!actual) {
-        const baseEntry = baseByPath.get(entryPath);
-        const appliedEntry = appliedByPath.get(entryPath);
-        if (baseEntry && appliedEntry) {
-          throw workspaceRecoveryConflict(entryPath);
-        }
+        // Git may have removed this file mid-apply, or someone deleted it since. #108398 refused
+        // both to protect the deletion. Restore instead: a returned file is easy to delete again,
+        // while a refused undo leaves the chat stuck.
         continue;
       }
       const baseEntry = baseByPath.get(entryPath);

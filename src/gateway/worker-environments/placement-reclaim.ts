@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { WorkerDispatchPlacement } from "./placement-dispatch-failure.js";
 import { settleRepositoryDiskGatewayMove } from "./placement-dispatch-pending-move.js";
 import type { WorkerPlacementMoveIntent } from "./placement-move-intent.types.js";
@@ -10,6 +11,7 @@ import { placementTurnOwner, reportPlacementTransition } from "./placement-recor
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
 import { isExactAttachedEnvironment } from "./placement-target.js";
 import { completeWorkerWorkspaceTeardown } from "./placement-teardown.js";
+import { discardUnsavedDeviceWorkspace } from "./placement-unsaved-stop.js";
 import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
 import type {
   WorkerPlacementAuthorization,
@@ -21,6 +23,8 @@ import {
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
+import { abandonUnsavedDeviceResult } from "./unsaved-device-workspace.js";
+import { boundedWorkerError } from "./worker-error.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
   verifyReconciledWorkspaceFinal,
@@ -40,6 +44,8 @@ import {
   workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
 
+const log = createSubsystemLogger("gateway/worker-placement");
+
 export type WorkerPlacementReclaimOptions = Pick<
   WorkerPlacementReclaimBarriers,
   "runReclaimBarrier"
@@ -49,6 +55,7 @@ export type WorkerPlacementReclaimOptions = Pick<
     | "placements"
     | "environments"
     | "workspaceOperations"
+    | "isShuttingDown"
     | "prepareGatewayMove"
     | "withPreparedRecovery"
   >;
@@ -89,6 +96,15 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
         if (current.state === "draining") {
           return current;
         }
+        await abandonUnsavedDeviceResult({
+          placements,
+          environments,
+          sessionId: current.sessionId,
+          assertCurrent: () => {
+            assertCurrent?.();
+            beforeDrain?.assertCurrent?.();
+          },
+        });
         let draining: WorkerDispatchPlacement;
         try {
           draining = await placements.startDrain(
@@ -454,6 +470,37 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                     "Cloud worker cleanup is pending. Check provider connectivity and retry Stop cloud worker.",
                     { cause: cleanupError },
                   );
+                }
+              }
+              if (
+                !moveIntent &&
+                request.discardUnsaved === true &&
+                !(failure instanceof WorkerTunnelOwnerDisconnectedError) &&
+                !(
+                  failure instanceof WorkerWorkspaceFinalFenceError &&
+                  failure.reclaimDisposition === "retry"
+                ) &&
+                !options.isShuttingDown?.() &&
+                !wasAccepted()
+              ) {
+                const released = await discardUnsavedDeviceWorkspace(options, {
+                  placement: current,
+                  recovery,
+                  error,
+                  assertCurrent: () => {
+                    recovery.assertCurrent();
+                    reauthorize?.();
+                  },
+                  authorize: () => reauthorize?.(),
+                }).catch((releaseError: unknown) => {
+                  log.warn(
+                    `Stop with unsaved device files failed: ${boundedWorkerError(releaseError)}`,
+                  );
+                  return undefined;
+                });
+                if (released) {
+                  reportPlacementTransition(onTransition, released);
+                  return released;
                 }
               }
               await cancelUnstagedFailedReclaim(

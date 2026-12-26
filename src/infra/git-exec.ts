@@ -536,7 +536,7 @@ export async function runWorkspaceGitCommand(
       await runCommandWithTimeout(["git", ...args], {
         ...options,
         input: command.input,
-        env: command.gitDir === undefined ? undefined : { GIT_DIR: command.gitDir },
+        env: command.gitDir === undefined ? undefined : { GIT_DIR: command.gitDir, LC_ALL: "C" },
         stdinSocket: command.stdinSocket,
         maxOutputBytes: WORKSPACE_GIT_CAPTURE_BYTES,
       }),

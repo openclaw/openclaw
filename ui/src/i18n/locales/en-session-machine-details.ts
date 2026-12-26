@@ -12,7 +12,7 @@ const copy = {
     workerStopDescription: sharedSessions.stopWorkerDescription,
     workerStopCloudDescription: sharedSessions.stopCloudWorkerDescription,
     workerStopDeviceDescription:
-      "This session stops working on {device} after saving workspace changes. Other sessions on the device keep running.",
+      "This session stops working on {device}. If its latest files can’t be saved first, they’re discarded. Other sessions on the device keep running.",
     workerStopping: "Stopping…",
     workerStopped: "Session stopped on device",
     machineConnected: "Connected",
