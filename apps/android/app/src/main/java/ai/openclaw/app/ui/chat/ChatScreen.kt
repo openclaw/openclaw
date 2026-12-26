@@ -1963,6 +1963,7 @@ private fun ChatMessageList(
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
   val streamingAssistantText = streamingAssistant?.text
+  val subagentRunning = session?.hasActiveSubagentRun == true
   val history = remember(messages, sessionKey, mainSessionKey) { prepareChatHistory(messages, sessionKey, mainSessionKey) }
   val indicatorVisible = activeRunCount > 0
   val workingRunTracker = remember(sessionKey) { ChatWorkingRunTracker(sessionKey) }
@@ -1988,7 +1989,7 @@ private fun ChatMessageList(
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -1999,7 +2000,8 @@ private fun ChatMessageList(
           questions = questions,
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
-        ).withTurnRecap(turnRecap)
+          subagentRunning = subagentRunning,
+        ).withTurnRecap(turnRecap.takeUnless { subagentRunning })
     }
   val readerScroll =
     rememberChatReaderScrollController(
@@ -2209,6 +2211,17 @@ private fun ChatMessageList(
                         loadImageArtifact = loadImageArtifact,
                         loadMediaArtifact = loadMediaArtifact,
                       )
+                    }
+
+                    ChatTimelineItem.SubagentWait -> {
+                      Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                      ) {
+                        WorkingClawIcon(runKey = "subagent-wait", color = ClawTheme.colors.primary, parked = true)
+                        Text(text = nativeString("Waiting for helpers"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+                      }
                     }
 
                     ChatTimelineItem.Thinking -> {
