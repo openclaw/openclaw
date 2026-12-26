@@ -300,6 +300,12 @@ async function runDoctorHealthFlowWithResult(
           : await measure("doctor.database-preflight", () =>
               prepareDoctorDatabasePreflight(preflightOptions),
             );
+      const standaloneMaintenance = maintenance && !repairMode.updateInProgress && !writeAuthority;
+      if (standaloneMaintenance) {
+        const { ensureDoctorPostgresRetention } =
+          await import("../infra/update-doctor-migration-context.js");
+        ensureDoctorPostgresRetention(schemas.recoveryCaptureRetention ?? {});
+      }
       const { recordAgentDatabaseAdmissions } =
         await import("../state/agent-database-admission.js");
       if (options.repair !== true && options.yes !== true) {
@@ -453,9 +459,7 @@ async function runDoctorHealthFlowWithResult(
         ...recovery,
         stateDirExistedAtStart,
         gatewayMaintenanceActive: maintenance !== undefined,
-        ...(maintenance && !repairMode.updateInProgress && !writeAuthority
-          ? { afterRestartContributions: [] }
-          : {}),
+        ...(standaloneMaintenance ? { afterRestartContributions: [] } : {}),
         agentDatabaseRefusals,
         updateWarnings: normalizeUpdatePostInstallDoctorWarnings([
           ...(startupFindings.updateWarnings ?? []),

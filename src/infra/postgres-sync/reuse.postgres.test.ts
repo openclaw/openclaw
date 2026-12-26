@@ -327,6 +327,12 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     ]);
   });
 
+  function openTracedAgent() {
+    const db = open(connection!, schema, { reuse: false });
+    db.traceStore = "agent";
+    return db;
+  }
+
   function traced<T>(operation: () => T) {
     const batch: PostgresStatementBatch = { statements: [], dropped: 0 };
     const result = withSqliteReaderOwner({ ownerKind: "main", operation: "select" }, () => {
@@ -341,6 +347,191 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     });
     return { result, batch };
   }
+
+  it("keeps bindings and read snapshots unchanged with statement tracing", () => {
+    const db = openTracedAgent();
+    exec(db, "CREATE TEMP TABLE session_Key_contract (id integer)");
+    const reads = () =>
+      transaction(
+        db,
+        () => [
+          db.prepare("SELECT ARRAY[ARRAY[1], ?::integer[]]::text AS v").get("{2}")?.v,
+          db.prepare('SELECT ARRAY[update]::text AS v FROM (VALUES (1)) AS fixture("update")').get()
+            ?.v,
+          db.prepare('SELECT ınsert AS v FROM (VALUES (7)) AS fixture("ınsert")').get()?.v,
+          db.prepare("SELECT * FROM session_Key_contract").all(),
+        ],
+        true,
+      );
+    const expected = ["{{1},{2}}", "{1}", 7, []];
+    expect(reads()).toEqual(expected);
+    const { result, batch } = traced(reads);
+    expect(result).toEqual(expected);
+    expect(
+      batch.statements
+        .filter(({ operation }) => operation === "SELECT")
+        .map(({ collection }) => collection),
+    ).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it("reports only known statement targets in a legacy store namespace", () => {
+    const db = openTracedAgent();
+    exec(
+      db,
+      "CREATE TEMP TABLE session_nodes (id integer); CREATE TEMP TABLE private_123 (id integer)",
+    );
+    const { batch } = traced(() =>
+      run(() => {
+        db.exec("BEGIN");
+        db.prepare('insert into"session_nodes" (id) values (?)').run(73);
+        db.prepare(
+          "SELECT 'FROM session_inbox' AS label, id FROM /* source */ session_nodes WHERE id = ?",
+        ).get(73);
+        db.exec(
+          'WITH input AS (SELECT 1 AS id) UPDATE "session_nodes" SET id = input.id FROM input',
+        );
+        db.exec('DELETE FROM pg_temp."session_nodes" WHERE id = 42');
+        db.exec('WITH "session_nodes" AS (SELECT 1 AS id) SELECT * FROM session_nodes');
+        db.exec("WITH session_nodes AS (SELECT 1 AS id) SELECT * FROM pg_temp.session_nodes");
+        db.exec("SELECT * FROM private_123");
+        db.exec("SELECT E'prefix'\n'\\' FROM session_nodes -- suffix'");
+        db.exec('WITH U&"session\\005fnodes" AS (SELECT 1) SELECT * FROM session_nodes');
+        db.exec(
+          "SELECT $$FROM session_nodes$$, $é$ FROM session_nodes $é$; /* FROM session_nodes */ UPDATE session_nodes SET id = 2",
+        );
+        db.exec(
+          "CREATE FUNCTION pg_temp.probe() RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT 1; END; SELECT * FROM session_nodes; COMMIT",
+        );
+      }),
+    );
+    expect(batch.statements.map(({ operation, collection }) => [operation, collection])).toEqual([
+      ["BEGIN", undefined],
+      ["INSERT", "session_nodes"],
+      ["SELECT", "session_nodes"],
+      ["UPDATE", "session_nodes"],
+      ["DELETE", "session_nodes"],
+      ["SELECT", undefined],
+      ["SELECT", "session_nodes"],
+      ["SELECT", undefined],
+      ["SELECT", undefined],
+      ["SELECT", undefined],
+      ["SELECT", undefined],
+      ["UPDATE", "session_nodes"],
+      ["CREATE", undefined],
+      ["SELECT", undefined],
+      ["COMMIT", undefined],
+    ]);
+    for (const statement of batch.statements) {
+      expect(statement).toMatchObject({ store: "agent", namespace: schema });
+    }
+    expect(JSON.stringify(batch)).not.toMatch(/private_123|session_inbox/);
+  });
+
+  it("keeps tables on failed single statements but not compound or rejected batches", () => {
+    const db = openTracedAgent();
+    exec(
+      db,
+      "CREATE TEMP TABLE session_nodes (id integer); CREATE TEMP TABLE session_pending_inputs (id integer); CREATE TEMP TABLE session_nodesé (id integer)",
+    );
+    const { batch } = traced(() => {
+      exec(
+        db,
+        "SELECT 1; -- note\rSELECT * FROM session_nodes;\nSELECT * FROM session_pending_inputs",
+      );
+      exec(db, "SELECT * FROM session_nodesé");
+      exec(
+        db,
+        "SELECT ARRAY['[ok]']; SELECT ARRAY[payload ? 'id'] FROM (VALUES ('{}'::jsonb)) AS events(payload); SELECT * FROM session_nodes",
+      );
+      exec(
+        db,
+        `CREATE RULE probe_rule AS ON INSERT TO session_nodesé DO ALSO (
+        INSERT INTO session_pending_inputs VALUES (1);
+        INSERT INTO session_pending_inputs VALUES (2)
+      ); SELECT * FROM session_nodes; SELECT * FROM session_pending_inputs`,
+      );
+      expect(() => exec(db, "SELECT * FROM session_nodes; SELECT * FROM")).toThrow(/syntax error/);
+      expect(() => exec(db, "SELECT 'FROM session_nodes")).toThrow(/unterminated/);
+      for (const sql of [
+        "WITH input AS (SELECT 0 AS n) SELECT 1 / n FROM input",
+        "INSERT INTO session_pending_inputs VALUES (1 / 0);",
+        "INSERT INTO session_pending_inputs VALUES (1 / (length(';') - 1))",
+        "WITH input AS (SELECT 0 AS n) INSERT INTO session_nodes SELECT 1 / n FROM input",
+      ]) {
+        expect(() => exec(db, sql)).toThrow(/division by zero/);
+      }
+    });
+    expect(
+      batch.statements.map(({ operation, outcome, collection }) => [
+        operation,
+        outcome,
+        collection,
+      ]),
+    ).toEqual([
+      ["SELECT", "ok", undefined],
+      ["SELECT", "ok", "session_nodes"],
+      ["SELECT", "ok", "session_pending_inputs"],
+      ["SELECT", "ok", undefined],
+      ["SELECT", "ok", undefined],
+      ["SELECT", "ok", undefined],
+      ["SELECT", "ok", "session_nodes"],
+      ["CREATE", "ok", undefined],
+      ["SELECT", "ok", undefined],
+      ["SELECT", "ok", undefined],
+      ["SELECT", "error", undefined],
+      ["SELECT", "error", undefined],
+      ["SELECT", "error", undefined],
+      ["INSERT", "error", "session_pending_inputs"],
+      ["INSERT", "error", "session_pending_inputs"],
+      ["INSERT", "error", "session_nodes"],
+    ]);
+  });
+
+  it("keeps operations but omits uncertain tables for escaped values and aliases", () => {
+    const db = openTracedAgent();
+    exec(db, "CREATE TEMP TABLE session_nodes (id integer); SET standard_conforming_strings = off");
+    const { batch } = traced(() => {
+      expect(() =>
+        exec(
+          db,
+          "WITH input AS (SELECT E'prefix'\n'\\') UPDATE -- suffix' AS label)\nINSERT INTO session_nodes SELECT 1 / 0 FROM input",
+        ),
+      ).toThrow(/division by zero/);
+      exec(db, "SELECT 'prefix\\' FROM session_nodes -- suffix'");
+      expect(() =>
+        exec(
+          db,
+          'WITH input AS (SELECT 0 AS n) INSERT INTO session_nodes SELECT 1 / n AS U&"v" FROM input',
+        ),
+      ).toThrow(/division by zero/);
+    });
+    expect(
+      batch.statements.map(({ operation, outcome, collection }) => [
+        operation,
+        outcome,
+        collection,
+      ]),
+    ).toEqual([
+      ["OTHER", "error", undefined],
+      ["SELECT", "ok", undefined],
+      ["INSERT", "error", undefined],
+    ]);
+  });
+
+  it("retains the table on the last sampled statement of a partially dropped batch", () => {
+    const db = openTracedAgent();
+    exec(db, "CREATE TEMP TABLE session_nodes (id integer)");
+    const { batch } = traced(() => {
+      exec(db, "SELECT 1;".repeat(1023));
+      exec(db, "SELECT * FROM session_nodes; SELECT 2");
+    });
+    expect(batch.dropped).toBe(1);
+    expect(batch.statements).toHaveLength(1024);
+    expect(batch.statements.at(-1)).toMatchObject({
+      operation: "SELECT",
+      collection: "session_nodes",
+    });
+  });
 
   it("parses each parameterized SQL text once per connection and survives DDL elsewhere", async () => {
     const own = `${schema}_named`;
@@ -419,12 +610,18 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         ["public", "other", "openclaw"],
       ] as const) {
         const db = open(dsn.href, target, options);
+        if (index !== 0) {
+          db.traceStore = family;
+        }
         expect(pid(db)).toBe(backend);
         const { result, batch } = traced(() => name(db));
         expect(result).toBe(expected(family, prefix));
         expect(batch.statements).toMatchObject([
           { operation: "SELECT", store: family, outcome: "ok" },
         ]);
+        expect(batch.statements[0]?.namespace).toBe(
+          index !== 0 && family !== "other" ? target : undefined,
+        );
         close(db);
       }
     }

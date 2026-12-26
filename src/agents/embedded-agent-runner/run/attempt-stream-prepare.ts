@@ -17,6 +17,7 @@ import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { getModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { projectNestedToolActivityForHooks } from "../../../sessions/nested-tool-activity.js";
 import { markReplyOperationUserReplyAccepted } from "../../../sessions/reply-operation-accepted-reply.js";
+import { markReplyOperationOfferingReminders } from "../../../sessions/reply-operation-reminder-offer.js";
 import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-controller.contracts.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
@@ -93,6 +94,9 @@ function prepareStream(
 ) {
   const { attempt, agentSession, recoverStalledModelCall, applyPermissionMode } = input;
   const { activeSession, hookRunner } = agentSession;
+  if (input.offersReminders && attempt.replyOperation) {
+    markReplyOperationOfferingReminders(attempt.replyOperation);
+  }
   let stalledModelRecoveryAccepted = false;
   let beforeAgentFinalizeRevisionReason: string | undefined;
   let pluginForcedFinalize = false;

@@ -29,6 +29,7 @@ struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openClawChatIsObscured) private var isChatObscured
+    @Environment(\.openClawChatArtifactStage) private var artifactStage
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -584,6 +585,7 @@ struct ChatProTab: View {
                 if let visit = self.infoVisit, target != visit.target { self.infoVisit = nil }
             }
             .onChange(of: self.appModel.chatPresentation.presentationID) { _, _ in
+                self.artifactStage?.close()
                 self.unavailableSessionLinks.removeAll()
                 if let visit = self.infoVisit, self.viewModel !== visit.model { self.infoVisit = nil }
             }
@@ -735,23 +737,28 @@ struct ChatProTab: View {
             OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
         ToolbarItem(placement: self.showsTitleInNavigationBar ? .topBarLeading : .principal) {
-            self.headerAgentIdentity
+            self.headerAgentIdentity.modifier(self.coveredBarItem)
         }
         .axisBehavior(.horizontalOnly)
         .sharedBackgroundVisibility(.hidden)
         if self.viewModel?.sessionViewers.isEmpty == false {
             ToolbarItem(placement: .topBarTrailing) {
-                self.peoplePill
+                self.peoplePill.modifier(self.coveredBarItem)
             }
             .sharedBackgroundVisibility(.hidden)
         }
         if self.offersChatActions {
             ToolbarItem(placement: .topBarTrailing) {
-                self.chatActionsMenu
+                self.chatActionsMenu.modifier(self.coveredBarItem)
             }
             .axisBehavior(.verticalPreferred)
             .sharedBackgroundVisibility(.hidden)
         }
+    }
+
+    private var coveredBarItem: RootSidebarCoveredBarItem {
+        RootSidebarCoveredBarItem(
+            presentation: self.usesVerticalToolbar ? self.headerSidebarAction?.drawerPresentation : nil)
     }
 
     private var chatTalkControl: OpenClawChatTalkControl {

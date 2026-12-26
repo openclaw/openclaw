@@ -37,6 +37,8 @@ const NO_ACTIVE_RESPONSE_CANCEL_ERROR = "Cancellation failed: no active response
 const MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
 const utf8Encoder = new TextEncoder();
 
+type WebRtcConsult = { abortController: AbortController; runId?: string; stopped: boolean };
+
 export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private peer: RTCPeerConnection | null = null;
   private channel: RTCDataChannel | null = null;
@@ -54,7 +56,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly completedToolCallIds = new Set<string>();
   private readonly offerExchange = new RealtimeTalkWebRtcOfferExchange();
   private readonly camera: RealtimeTalkCameraOwner;
-  private readonly consultAbortControllers = new Set<AbortController>();
+  private readonly consults = new Map<string, WebRtcConsult>();
   private readonly consultDetachController = new AbortController();
   private readonly controlAbortController = new AbortController();
   private starting = false;
@@ -227,13 +229,13 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.audio?.remove();
       this.audio = null;
       if (disposition === "abort") {
-        for (const controller of this.consultAbortControllers) {
-          controller.abort();
+        for (const { abortController } of this.consults.values()) {
+          abortController.abort();
         }
       } else {
         this.consultDetachController.abort();
       }
-      this.consultAbortControllers.clear();
+      this.consults.clear();
       this.completedToolCallIds.clear();
       this.responseOutcomes.reset();
       this.responseState = "idle";
@@ -337,10 +339,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           if (!this.emitTranscript("user", event.transcript, true, event.item_id)) {
             return;
           }
-          if (
-            this.consultAbortControllers.size > 0 &&
-            shouldAutoControlRealtimeVoiceAgentText(event.transcript)
-          ) {
+          if (this.consults.size > 0 && shouldAutoControlRealtimeVoiceAgentText(event.transcript)) {
             void steerRealtimeTalkActiveConsult({
               ctx: this.ctx,
               text: event.transcript,
@@ -539,19 +538,23 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     if (name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
       return;
     }
-    const abortController = new AbortController();
-    this.consultAbortControllers.add(abortController);
+    const consult: WebRtcConsult = { abortController: new AbortController(), stopped: false };
+    this.consults.set(callId, consult);
     try {
       await submitRealtimeTalkConsult({
         ctx: this.ctx,
         callId,
         args,
-        signal: abortController.signal,
+        signal: consult.abortController.signal,
         detachSignal: this.consultDetachController.signal,
-        submit: (toolCallId, result) => this.submitToolResult(toolCallId, result),
+        onRun: (runId) => {
+          consult.runId = runId;
+        },
+        isStopped: () => consult.stopped,
+        submit: (toolCallId, result, options) => this.submitToolResult(toolCallId, result, options),
       });
     } finally {
-      this.consultAbortControllers.delete(abortController);
+      this.consults.delete(callId);
     }
   }
 
@@ -586,7 +589,25 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
-  private submitToolResult(callId: string, result: unknown): void {
+  markConsultsStopped(runId: string | null): () => void {
+    const marked = [...this.consults.values()].filter(
+      (consult) => !consult.stopped && (runId === null || consult.runId === runId),
+    );
+    for (const consult of marked) {
+      consult.stopped = true;
+    }
+    return () => {
+      for (const consult of marked) {
+        consult.stopped = false;
+      }
+    };
+  }
+
+  private submitToolResult(
+    callId: string,
+    result: unknown,
+    options?: { suppressResponse: true },
+  ): void {
     if (this.closed) {
       return;
     }
@@ -598,7 +619,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         output: JSON.stringify(result),
       },
     });
-    this.requestResponseCreate();
+    if (!options?.suppressResponse) {
+      this.requestResponseCreate();
+    }
   }
 
   private requestResponseCreate(): void {
