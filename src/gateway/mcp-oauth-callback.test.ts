@@ -183,6 +183,29 @@ it.each(["provider", "exchange"])("does not expose %s failures", async (source) 
   }
 });
 
+it("shows fixed HTTPS recovery when a shared callback's discovery was downgraded", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue(SHARED_PENDING);
+  mocks.complete.mockRejectedValue(
+    new McpOAuthTransportError(
+      "redirected from https://private.example/discovery to http://private.example (SYNTHETIC_DETAIL)",
+      false,
+      { reason: "insecure-redirect" },
+    ),
+  );
+
+  const result = await dispatch(undefined, { config: sharedCallbackConfig() });
+
+  expectPage(result, 400, "redirected from HTTPS to HTTP");
+  expect(result.response.getBody()).toContain(
+    "Ask the provider administrator to restore HTTPS, then ask the bot to connect again.",
+  );
+  expect(result.response.getBody()).not.toMatch(
+    /private\.example|SYNTHETIC_DETAIL|authorization-code|state-1234567890|calendar|synthetic-client/,
+  );
+  expect(result.warn).toHaveBeenCalledOnce();
+});
+
 it("shows fixed certificate recovery for a validated shared callback", async () => {
   mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
   mocks.readStore.mockResolvedValue(SHARED_PENDING);
@@ -239,18 +262,19 @@ it("keeps other client configuration failures generic", async () => {
   expect(result.response.getBody()).not.toMatch(/app secret|issuer|private\.example/);
 });
 
-it("keeps certificate failures generic for requester callbacks", async () => {
-  mocks.complete.mockRejectedValue(
-    new McpOAuthTransportError("sensitive certificate details", false, {
-      reason: "tls-certificate",
-    }),
-  );
+it.each(["tls-certificate", "insecure-redirect"] as const)(
+  "keeps %s failures generic for requester callbacks",
+  async (reason) => {
+    mocks.complete.mockRejectedValue(
+      new McpOAuthTransportError("sensitive certificate details", false, { reason }),
+    );
 
-  const result = await dispatch();
+    const result = await dispatch();
 
-  expectPage(result, 400, "Ask the bot to connect again.");
-  expect(result.response.getBody()).not.toMatch(/certificate|sensitive/i);
-});
+    expectPage(result, 400, "Ask the bot to connect again.");
+    expect(result.response.getBody()).not.toMatch(/certificate|sensitive|HTTPS/i);
+  },
+);
 
 it("leaves other methods and paths unclaimed", async () => {
   const wrongMethod = await dispatch(undefined, { method: "POST" });

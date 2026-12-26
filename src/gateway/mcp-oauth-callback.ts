@@ -46,6 +46,12 @@ const CERTIFICATE_RECOVERY_HTML = renderOAuthPage({
   message:
     "Fix the certificate. If a private CA issued it, set NODE_EXTRA_CA_CERTS to that CA’s PEM file before OpenClaw starts, then ask the bot to connect again.",
 });
+const HTTPS_RECOVERY_HTML = renderOAuthPage({
+  title: "Sign-in needs an HTTPS fix",
+  heading: "Sign-in discovery was redirected from HTTPS to HTTP",
+  state: "error",
+  message: "Ask the provider administrator to restore HTTPS, then ask the bot to connect again.",
+});
 const SECRET_RECOVERY_HTML = renderOAuthPage({
   title: "Sign-in needs the app secret",
   heading: "OpenClaw couldn’t read the OAuth app secret",
@@ -68,9 +74,14 @@ function sharedServerFailurePage(error: unknown): string {
   if (error instanceof McpOAuthClientConfigError && error.reason === "secret-unavailable") {
     return SECRET_RECOVERY_HTML;
   }
-  return findMcpOAuthTransportError(error)?.reason === "tls-certificate"
-    ? CERTIFICATE_RECOVERY_HTML
-    : RETRY_HTML;
+  switch (findMcpOAuthTransportError(error)?.reason) {
+    case "tls-certificate":
+      return CERTIFICATE_RECOVERY_HTML;
+    case "insecure-redirect":
+      return HTTPS_RECOVERY_HTML;
+    default:
+      return RETRY_HTML;
+  }
 }
 
 function isPerRequesterServer(server: Record<string, unknown>): boolean {
