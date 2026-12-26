@@ -219,8 +219,12 @@ export async function handleCompactCommand(
   const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   let activeOperations: readonly import("../../sessions/session-controller.js").ReplyOperation[] =
     [];
+  let capturedAbortableCount = 0;
+  let capturedReplays: import("../../sessions/reply-operation-compaction-replay.js").ReplyOperationCompactionReplay[] =
+    [];
+  let canReplayAfterCompaction = false;
   try {
-    return await runtime.runSessionMutation({
+    const commandResult = await runtime.runSessionMutation({
       target,
       kind: "compaction",
       policy: "preempt",
@@ -236,11 +240,19 @@ export async function handleCompactCommand(
           }
           assertOwnerBeforeAcceptance();
           currentRead?.assertCurrent();
-          if (
-            activeOperations.some(
-              (operation) => !operation.result && runtime.isReplyOperationAbortable(operation),
-            )
-          ) {
+          const abortableOperations = activeOperations.filter(
+            (operation) => !operation.result && runtime.isReplyOperationAbortable(operation),
+          );
+          if (abortableOperations.length > 0) {
+            capturedAbortableCount = abortableOperations.length;
+            capturedReplays = abortableOperations
+              .map((operation) => runtime.consumeReplyOperationCompactionReplay(operation))
+              .filter(
+                (
+                  entry,
+                ): entry is import("../../sessions/reply-operation-compaction-replay.js").ReplyOperationCompactionReplay =>
+                  entry !== undefined,
+              );
             interruptionNotice =
               "\n⚠️ Your in-flight request was aborted by compaction — please resend it.";
           }
@@ -461,6 +473,7 @@ export async function handleCompactCommand(
         runtime.enqueueSystemEvent(line, {
           sessionKey: resolveSystemEventQueueKey(params.sessionKey, sessionAgentId),
         });
+        canReplayAfterCompaction = didCompact || result.ok || isBenignCompactionSkipResult(result);
         return {
           shouldContinue: false,
           sessionCompaction: {
@@ -476,6 +489,35 @@ export async function handleCompactCommand(
         };
       },
     });
+    if (
+      canReplayAfterCompaction &&
+      capturedAbortableCount > 0 &&
+      capturedReplays.length === capturedAbortableCount &&
+      !authorityFailure()
+    ) {
+      const nextSessionId =
+        compactionAccepted && expectedSession.sessionId !== targetSessionEntry.sessionId
+          ? expectedSession.sessionId
+          : undefined;
+      let replayedCount = 0;
+      for (const entry of capturedReplays) {
+        if (entry.replay(nextSessionId ? { nextSessionId } : undefined)) {
+          replayedCount += 1;
+        }
+      }
+      if (replayedCount === capturedAbortableCount && commandResult?.reply?.text) {
+        const replayNotice =
+          "\n↻ Your in-flight request was interrupted by compaction and will run again now.";
+        return {
+          ...commandResult,
+          reply: {
+            ...commandResult.reply,
+            text: commandResult.reply.text.replace(interruptionNotice, replayNotice),
+          },
+        };
+      }
+    }
+    return commandResult;
   } catch (error) {
     const refusal = authorityFailure();
     if (refusal) {

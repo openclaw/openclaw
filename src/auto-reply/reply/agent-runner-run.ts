@@ -18,6 +18,7 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { registerReplyOperationCompactionReplay } from "../../sessions/reply-operation-compaction-replay.js";
 import {
   markSessionControllerInputQueuedBehindStuckRun,
   notifySessionControllerInputSteering,
@@ -120,6 +121,13 @@ export async function runReplyAgent(
   followupRun.turnAdoptionLifecycle ??= opts?.turnAdoptionLifecycle;
   bindReplySourceToFollowup(opts, followupRun);
   const runId = opts?.runId ?? randomUUID();
+  const replayCallerSignals = [followupRun.abortSignal, opts?.abortSignal].filter(
+    (signal): signal is AbortSignal => signal !== undefined,
+  );
+  const replayCallerAbortSignal =
+    replayCallerSignals.length > 1
+      ? AbortSignal.any(replayCallerSignals)
+      : replayCallerSignals[0];
   const controllerInput = submitSessionControllerInput(queueKey, followupRun, resolvedQueue, {
     protocolRunId: runId,
     storePath,
@@ -564,6 +572,53 @@ export async function runReplyAgent(
           runFollowupTurn,
           guidance,
         });
+    }
+    const canRegisterCompactionReplay =
+      replyTurnKind === "visible" &&
+      !followupRun.compactionReplayAttempted &&
+      !followupRun.strandedReplyRetry &&
+      !followupRun.stalledTurnRecovery &&
+      !followupRun.goalContinuation &&
+      !followupRun.planFollowup &&
+      !followupRun.run.scheduledAutomation &&
+      !followupRun.run.internalEventExecution &&
+      !followupRun.run.sessionEventOrigin &&
+      !followupRun.run.suppressNextUserMessagePersistence &&
+      followupRun.run.messageProvider !== "heartbeat" &&
+      sessionCtx.Provider !== "heartbeat";
+    if (canRegisterCompactionReplay) {
+      registerReplyOperationCompactionReplay(replyOperation, {
+        replay: ({ nextSessionId } = {}) => {
+          const userTurnPersisted =
+            followupRun.userTurnTranscriptRecorder?.hasPersisted() === true;
+          return enqueueFollowupRun(
+            queueKey,
+            {
+              ...followupRun,
+              controllerInput: undefined,
+              controllerClaim: undefined,
+              abortSignal: replayCallerAbortSignal,
+              queueAbortSignal: undefined,
+              turnAdoptionLifecycle: undefined,
+              replyOperationRunStates: undefined,
+              userTurnTranscriptRecorder: undefined,
+              compactionReplayAttempted: true,
+              disableCollectBatching: true,
+              ...(nextSessionId ? { admissionSessionId: nextSessionId } : {}),
+              run: {
+                ...followupRun.run,
+                ...(nextSessionId ? { sessionId: nextSessionId } : {}),
+                ...(userTurnPersisted ? { suppressNextUserMessagePersistence: true } : {}),
+              },
+            },
+            resolvedQueue,
+            "none",
+            runFollowupTurn,
+            true,
+            { position: "front", storePath },
+          );
+        },
+      });
     }
     const { admitUserTurn, recordPendingDelivery } = createReplyInputAdmission({
       followupRun,
