@@ -150,9 +150,10 @@ export function createSteeredCliMessageInjection(params: {
         },
       );
       markInputRead?.();
-      await earlierInput;
       accepted = true;
       options?.onQueueAccepted?.(true);
+      // Only the transcript keeps the order; whoever follows the run must know at once.
+      await earlierInput;
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
         const persisted = await recorder.persistApproved({ cwd });
         if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {

@@ -33,6 +33,7 @@ import type { GatewayRequestContext } from "../../server-methods/shared-types.js
 import type { TalkClientRunAuthority } from "../client-run-authority.js";
 import type { TalkAgentConsultAuthority } from "../client-tool-authority.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
+import type { RelaySpeechQueue } from "./speech-queue.js";
 import type { RelayToolCallLedger } from "./tool-call-ledger.js";
 
 export const RELAY_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -297,6 +298,13 @@ export type RelayAgentRunRegistration = {
   prepareTranscript: PrepareAssistantTranscriptMessage;
 };
 
+/** Follows the active run that one or more consults were steered into. */
+export type SteeredReplies = {
+  add: (callId: string) => void;
+  holds: (callId: string) => boolean;
+  stop: () => void;
+};
+
 export type RelaySession = {
   getToolAuthorityOverlay?: (
     authority?: TalkAgentConsultAuthority,
@@ -326,9 +334,12 @@ export type RelaySession = {
   pendingWorkingToolResults: Map<string, Promise<void>>;
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
   toolResultEpoch: number;
+  speech: RelaySpeechQueue;
+  steeredReplies: Map<string, SteeredReplies>;
   keptQueuedRunIds?: ReadonlySet<string>;
   lateResults: {
     follow: (runId: string) => void;
+    unfollow: (runId: string) => void;
     settle: (
       registration: RelayAgentRunRegistration | undefined,
       result: unknown,
@@ -591,11 +602,19 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
   session.activeAgentToolCalls.clear();
 }
 
+/** Releases followers along with the turn, provider conversation, or call they speak into. */
+export function stopSteeredReplies(session: RelaySession): void {
+  for (const follower of session.steeredReplies.values()) {
+    follower.stop();
+  }
+}
+
 export function resetTalkRealtimeRelayContinuity(
   session: RelaySession,
   reason = "session.continuity.reset",
 ): TalkEvent | undefined {
   session.toolResultEpoch += 1;
+  stopSteeredReplies(session);
   session.lateResults.discard();
   const retiredCallIds = new Set<string>([
     ...session.activeAgentToolCalls.keys(),

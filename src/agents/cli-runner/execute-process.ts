@@ -268,6 +268,7 @@ export async function executeCliProcess(params: {
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
         onAssistantDelta: params.events.emitCliAssistantDelta,
         onCompletedReply: params.events.emitCliCompletedReply,
+        onRepeatedFinalReply: (text) => params.events.emitCliCompletedReply(text),
         onThinkingDelta: params.events.emitCliThinkingDelta,
         onThinkingProgress: params.events.emitCliThinkingProgress,
         onCompaction: params.events.emitCliCompaction,

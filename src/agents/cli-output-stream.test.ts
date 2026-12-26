@@ -3,6 +3,7 @@ import type * as Cli from "./cli-output-contracts.js";
 import { transformCliResultText } from "./cli-output-results.js";
 import { parseCliOutput } from "./cli-output.js";
 import {
+  claudeBlockStart,
   createClaudeParser,
   createPluginParser,
   joinJsonlFrames,
@@ -655,6 +656,86 @@ it("delivers completed shared-prefix results before settlement and retains retry
   expect(parser.getOutput()).toMatchObject({ text: results.join("\n"), textParts: results });
 });
 
+it.each([false, true])(
+  "reports where a late reply ended although the next one starts alike (commentary: %s)",
+  (commentary) => {
+    const completed: Array<[string, string | undefined]> = [];
+    const parser = createClaudeParser({
+      onCompletedReply: (text, _index, streamedText) => completed.push([text, streamedText]),
+      ...(commentary ? { onCommentaryText: () => {} } : {}),
+    });
+    const held = (text: string) => result(text, { openclaw_interim_result: true });
+    const first = "Blue Pelican";
+    const next = `${first} again`;
+    finishFrames(
+      parser,
+      init("late-reply"),
+      ...message(first),
+      messageStop,
+      ...message(first),
+      ...(commentary ? [" again", messageStop, held(first)] : [held(first), " again", messageStop]),
+      held(next),
+      held("Never streamed"),
+      result("Done"),
+    );
+    const both = `${first}${commentary ? "" : "\n\n"}${next}`;
+    expect(completed).toEqual([
+      [first, first],
+      [next, both],
+      ["Never streamed", undefined],
+    ]);
+  },
+);
+
+it.each([
+  {
+    name: "after a tool call",
+    open: [toolStart("search"), claudeBlockStart({ type: "text", text: "" }, 1)],
+  },
+  {
+    name: "after another text block",
+    open: [" two", claudeBlockStart({ type: "text", text: "" }, 1)],
+  },
+])("reports a late reply that is the last block of its message ($name)", ({ open }) => {
+  const completed: Array<string | undefined> = [];
+  const parser = createClaudeParser({
+    onCompletedReply: (_text, _index, streamedText) => completed.push(streamedText),
+  });
+  finishFrames(
+    parser,
+    init("late-block"),
+    ...message("Disk one"),
+    ...open,
+    "Done.",
+    messageStop,
+    ...message("Disk two: Fine."),
+    result("Done.", { openclaw_interim_result: true }),
+    result("Fine.", { openclaw_interim_result: true }),
+    messageStop,
+    result("All done"),
+  );
+  expect(completed).toEqual([expect.stringMatching(/^Disk one[^:]*Done\.$/), undefined]);
+});
+
+it("does not report open text as finished when a held result is empty", () => {
+  const completed: Array<string | undefined> = [];
+  const parser = createClaudeParser({
+    onCompletedReply: (_text, _index, streamedText) => completed.push(streamedText),
+  });
+  const held = (text: string) => result(text, { openclaw_interim_result: true });
+  finishFrames(
+    parser,
+    init("open-text"),
+    ...message("Blue"),
+    held(""),
+    " Pelican",
+    messageStop,
+    held("Blue Pelican"),
+    result("Done"),
+  );
+  expect(completed).toEqual(["", "Blue Pelican"]);
+});
+
 it.each(["Checking.\n\n", "MEDIA:/tmp/chart.png\n\n"])(
   "does not redeliver a bare repeat of an answer that followed %j",
   (note) => {
@@ -680,6 +761,25 @@ it.each(["Checking.\n\n", "MEDIA:/tmp/chart.png\n\n"])(
     expect(parser.getOutput()?.textParts).toEqual(completed);
   },
 );
+
+it.each([
+  { held: "Yes.", streamed: false, expected: ["Yes."] },
+  { held: "Yes.", streamed: true, expected: [] },
+  { held: "No.", streamed: false, expected: [] },
+  { held: "Backup incomplete. Yes.", streamed: false, expected: [] },
+  { held: undefined, streamed: false, expected: [] },
+])("reports an unstreamed final result that repeats an earlier one (%j)", (testCase) => {
+  const final: string[] = [];
+  const parser = createClaudeParser({ onRepeatedFinalReply: (text) => final.push(text) });
+  finishFrames(
+    parser,
+    init("final-result"),
+    ...(testCase.held ? [result(testCase.held, { openclaw_interim_result: true })] : []),
+    ...(testCase.streamed ? [...message("Yes."), messageStop] : []),
+    result("Yes."),
+  );
+  expect(final).toEqual(testCase.expected);
+});
 
 it("does not redeliver repeated or empty held result acknowledgments", () => {
   const completed: string[] = [];

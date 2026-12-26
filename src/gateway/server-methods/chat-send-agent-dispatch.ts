@@ -53,6 +53,7 @@ import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
+import { followSteeredTalkConsult } from "../talk/relay/operations.js";
 import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
@@ -297,6 +298,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       presentation.resolve(isRunCurrent() ? notice : null);
     }
   }
+  const onActiveRunSteerAccepted = (steeredRunId: string) =>
+    followSteeredTalkConsult({
+      connId: client?.connId,
+      consultRunId: clientRunId,
+      steeredRunId,
+    });
   const dispatchAdmission = {
     run: async <T>(operation: () => Promise<T>) => {
       using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
@@ -316,10 +323,17 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         using settlementWait = messageInjectionAttempt
           ? diagnostics.scope("detail.run_admission.steer_settlement.active_run_accept")
           : undefined;
+        const steeredRunId = messageInjectionAttempt?.targetRunId ?? messageInjectionTarget?.runId;
         void messageInjectionAttempt?.acceptance.then(
-          (accepted) =>
-            accepted &&
-            settlementWait?.mark("detail.run_admission.steer_settlement.active_run_commit"),
+          (accepted) => {
+            if (!accepted) {
+              return;
+            }
+            settlementWait?.mark("detail.run_admission.steer_settlement.active_run_commit");
+            if (steeredRunId) {
+              onActiveRunSteerAccepted(steeredRunId);
+            }
+          },
           () => {},
         );
         acceptedMessageInjection = await settleChatSendMessageInjection(messageInjectionAttempt);
@@ -553,6 +567,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   abortSignal: activeRunAbort.controller.signal,
                   getProviderLoginConfig: context.getRuntimeConfig,
                   onFollowupQueueDisposition: queuedFollowup.onQueueDisposition,
+                  onActiveRunSteerAccepted,
                   onQueuedFollowupReplyBatch: queuedFollowup.onQueuedFollowupReplyBatch,
                   turnAdoptionLifecycle: queuedFollowup.lifecycle,
                   images: replyOptionImages,

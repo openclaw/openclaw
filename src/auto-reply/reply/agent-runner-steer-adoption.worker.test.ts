@@ -88,9 +88,10 @@ it("consumes human steering once after the same logical owner recovers its detac
       delivered.push(text);
       options?.onQueueAccepted?.(true);
     });
+    const onActiveRunSteerAccepted = vi.fn();
     const steering = runActiveReplySteer(
       createSteerParams(key, run, operation, {
-        opts: { runId: run.messageId },
+        opts: { runId: run.messageId, onActiveRunSteerAccepted },
         replyOperationRunState: resultState,
         runFollowup: followup,
       }),
@@ -109,6 +110,7 @@ it("consumes human steering once after the same logical owner recovers its detac
       expect(delivered).toEqual([run.prompt]);
       expect(recoveredQueue).toHaveBeenCalledOnce();
       expect(resultState.admission).toEqual({ status: "accepted", mode: "steer" });
+      expect(onActiveRunSteerAccepted.mock.calls).toEqual([["recovered-attempt"]]);
       expect(run.controllerInput?.phase).toBe("consumed");
       expect(run.controllerInput?.consumingTurnSettlement).toBe(operation.ownerSettlement);
       expect(followup).not.toHaveBeenCalled();

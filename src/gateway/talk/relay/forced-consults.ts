@@ -30,12 +30,21 @@ import {
 } from "./state.js";
 
 const FORCED_CONSULT_FALLBACK_DELAY_MS = 200;
-const FORCED_CONSULT_RESULT_MAX_CHARS = 1_800;
+export const FORCED_CONSULT_RESULT_MAX_CHARS = 1_800;
 
 const FORCED_CONSULT_CHECKING_PROMPT = [
   "Briefly tell the person that you are checking with OpenClaw.",
   "Do not answer the request yet. Wait for the OpenClaw result before giving the actual answer.",
 ].join(" ");
+
+export function buildLaterReplySpeechPrompt(text: string): string {
+  return [
+    "OpenClaw sent this while it is still working. Speak it naturally and concisely.",
+    "Do not mention tool calls, JSON, or internal routing.",
+    "",
+    readSpeakableRealtimeVoiceToolResult(text, { maxChars: FORCED_CONSULT_RESULT_MAX_CHARS }),
+  ].join("\n");
+}
 
 export function buildAlreadyDeliveredToolResult(): Record<string, string> {
   return {
@@ -354,6 +363,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   if (!final) {
     if (!suppressResponse && asOptionalRecord(params.result)?.status === "working") {
       session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT);
+      session.speech.noteResponseExpected();
     }
     broadcastToolResultToOwner(session, {
       callId,
@@ -381,14 +391,15 @@ export function submitForcedTalkRealtimeRelayToolResult(
     if (session.toolResultEpoch !== terminal.epoch) {
       return;
     }
+    const isOpen = !session.toolCalls.isAgentCompleted(callId);
+    const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
+    if (isOpen && !suppressResponse && text && (!hasNativeCalls || providerOptions)) {
+      session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text));
+    }
     session.harness.forcedConsults.markDelivered(forcedConsult);
     clearRelayAgentToolCall(session, callId);
     if (!session.toolCalls.markAgentCompleted([callId])) {
       return;
-    }
-    const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
-    if (!suppressResponse && text && (!hasNativeCalls || providerOptions)) {
-      session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text));
     }
     broadcastToolResultToOwner(session, {
       callId,

@@ -58,8 +58,10 @@ import {
   relaySessions,
   resolveRelayProviderToolCallId,
   retireRelayAgentRuns,
+  stopSteeredReplies,
   type RelaySession,
 } from "./state.js";
+import { SteeredReplyFollower } from "./steered-reply.js";
 import {
   captureRelayVoiceSessionSource,
   closeRelayVoiceSession,
@@ -197,6 +199,7 @@ function finishRelaySessionClose(
   session.outputOwnership.drain?.resolve();
   session.lateResults.close();
   relaySessions.delete(session.id);
+  stopSteeredReplies(session);
   drainingRelaySessions.add(session);
   forgetUnifiedTalkSession(session.id);
   clearTimeout(session.cleanupTimer);
@@ -311,14 +314,94 @@ export function acknowledgeTalkRealtimeRelayMark(params: {
   session.bridge.acknowledgeMark(params.markName);
 }
 
-export function submitTalkRealtimeRelayToolResult(params: {
-  relaySessionId: string;
-  connId: string;
+const QUEUED_TOOL_RESULT_WAIT_MS = 10_000;
+
+type RelayToolResult = {
   callId: string;
   result: unknown;
   options?: RealtimeVoiceToolResultOptions;
-}): void | Promise<void> {
+};
+
+export function submitTalkRealtimeRelayToolResult(
+  params: RelayToolResult & { relaySessionId: string; connId: string },
+): void | Promise<void> {
   const session = getAgentRelaySession(params.relaySessionId, params.connId);
+  const followers = [...session.steeredReplies.values()];
+  if (
+    params.options?.willContinue === true ||
+    session.toolCalls.hasCancelled(params.callId) ||
+    (followers.length === 0 && !session.speech.isBusy)
+  ) {
+    return submitRelayToolResult(session, params);
+  }
+  if (!followers.some((follower) => follower.holds(params.callId))) {
+    return submitQueuedToolResult(session, params);
+  }
+}
+
+/** Settles with the submission, or once it has waited longer than clients keep the request open. */
+function submitQueuedToolResult(session: RelaySession, params: RelayToolResult): Promise<void> {
+  const settled = createDeferredCore();
+  let isWaiting = true;
+  const timer = setTimeout(() => {
+    isWaiting = false;
+    settled.resolve();
+  }, QUEUED_TOOL_RESULT_WAIT_MS);
+  timer.unref?.();
+  session.speech.enqueue({
+    owner: session,
+    run: () => {
+      const send = () => submitRelayToolResult(session, params);
+      const isSilent =
+        params.options?.suppressResponse === true || session.toolCalls.isStopped(params.callId);
+      const submit = async () => {
+        try {
+          await (isSilent ? send() : session.speech.speak(send));
+          settled.resolve();
+        } catch (error) {
+          if (!isWaiting) {
+            throw error;
+          }
+          settled.reject(error);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      return [submit()];
+    },
+  });
+  return settled.promise;
+}
+
+/** Speaks the answer to a consult that was steered into an active run from that run's output. */
+export function followSteeredTalkConsult(params: {
+  connId: string | undefined;
+  consultRunId: string;
+  steeredRunId: string;
+}): void {
+  for (const session of relaySessions.values()) {
+    const callId = [...session.activeAgentToolCalls].find(
+      ([, { run }]) => run.runId === params.consultRunId,
+    )?.[0];
+    if (session.connId !== params.connId || !callId) {
+      continue;
+    }
+    let follower = session.steeredReplies.get(params.steeredRunId);
+    if (!follower) {
+      follower = new SteeredReplyFollower(session, params.steeredRunId, (result) =>
+        submitRelayToolResult(session, result),
+      );
+      session.steeredReplies.set(params.steeredRunId, follower);
+    }
+    follower.add(callId);
+    session.lateResults.unfollow(params.consultRunId);
+  }
+}
+
+function submitRelayToolResult(
+  session: RelaySession,
+  params: RelayToolResult,
+): void | Promise<void> {
   if (session.toolCalls.isAgentCompleted(params.callId)) {
     return;
   }
@@ -685,6 +768,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   const forcedNativeCallIds = new Set(forcedConsults.flatMap(({ nativeCallIds }) => nativeCallIds));
   const rootCallIds = openRelayToolCallIds(session);
   const terminalEpoch = ++session.toolResultEpoch;
+  stopSteeredReplies(session);
   session.forcedTerminalProviderResults.clear();
   if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {
     throw new Error("Realtime relay cancellation could not record tool state");

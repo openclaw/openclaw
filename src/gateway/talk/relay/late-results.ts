@@ -54,6 +54,11 @@ export class RelayLateResults {
         this.discard();
         this.stopped = true;
         stopRelayToolCalls(session, keptQueued);
+        if (wholeChat) {
+          for (const replies of session.steeredReplies.values()) {
+            session.speech.drop(replies);
+          }
+        }
       }
     },
   );
@@ -77,6 +82,11 @@ export class RelayLateResults {
     if (this.getSession()?.bridge.bridge.sendUserMessage && !this.runs.has(runId)) {
       this.track(runId, { answered: false, late: false });
     }
+  }
+
+  /** For a run whose question another run answers. */
+  unfollow(runId: string): void {
+    this.runs.delete(runId);
   }
 
   discard(): void {
@@ -158,14 +168,15 @@ export class RelayLateResults {
     this.flush();
   }
 
-  private flush(): void {
+  flush(): void {
     const session = this.getSession();
     if (!session) {
       return;
     }
     const continuous = session.bridge.bridge.outputAudioMode === "continuous";
     const canSpeak = () =>
-      continuous || (session.outputOwnership.phase === "unowned" && !this.speaking);
+      !session.speech.isBusy &&
+      (continuous || (session.outputOwnership.phase === "unowned" && !this.speaking));
     while (this.waiting.length > 0 && canSpeak()) {
       this.speaking = this.send(session, this.waiting.shift()!);
     }
@@ -225,6 +236,7 @@ export class RelayLateResults {
       session.runAuthority?.assertCurrent();
       session.sessionTarget.assertCurrent(session.context.getRuntimeConfig());
       session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text));
+      session.speech.noteResponseExpected();
       return true;
     } catch (error) {
       session.context.logGateway.warn(

@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import * as cliRunner from "../agents/cli-runner.js";
 import { createSteeredCliMessageInjection } from "../agents/cli-runner/execute-plugin.steered-transcript.js";
 import { attachCliReplyBackend } from "../agents/cli-runner/execution-target.js";
+import { admitCliRunParams } from "../agents/cli-runner/run-admission.js";
 import { captureCliRunToolAuthority } from "../agents/cli-runner/tool-authority.js";
 import { runWithCliTurn } from "../agents/cli-runner/turn-admission.js";
 import {
@@ -22,23 +23,36 @@ import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import {
   captureSessionControllerSettlement,
   getCurrentSessionControllerOwner,
 } from "../sessions/session-controller.lifecycle.js";
+import { getRpcSourceForGateway } from "../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
 import { controlTalkAgentRun } from "../talk/agent-run-control.js";
 import { createOrResumeClientVoiceSession } from "../talk/client-voice-session.js";
 import { clientVoiceSessionTesting } from "../talk/client-voice-session.test-support.js";
+import type { RealtimeVoiceBridge } from "../talk/provider-types.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
+import { QuestionManager } from "./question-manager.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
+import { requestParams } from "./server-methods/question.test-support.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { createTalkClientAgentConsultRunner } from "./talk/client-agent-consult.js";
 import { retainTalkClientRunAuthority } from "./talk/client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "./talk/client-tool-authority.js";
+import { createIdleRelayProvider } from "./talk/relay/index.test-support.js";
+import { closeRelaySession } from "./talk/relay/operations.js";
+import { createTalkRealtimeRelaySession } from "./talk/relay/session-create.js";
+import { relaySessions } from "./talk/relay/state.js";
+import { rememberUnifiedTalkSession } from "./talk/session-registry.js";
 import { prepareTalkSessionTarget } from "./talk/session-target.js";
 import {
   createGatewaySuiteHarness,
@@ -482,6 +496,74 @@ it("routes a locked native Codex chat's consult to its pinned harness instead of
   expect(runCliAgent).not.toHaveBeenCalled();
 });
 
+function mockCliTurn(
+  finalText: string,
+  { injectable = true, transcriptSettled = Promise.resolve() } = {},
+) {
+  let nativeWrites = 0;
+  let activeRunId: string | undefined;
+  const started = createDeferredCore();
+  const finish = createDeferredCore();
+  runCliAgent.mockImplementation(async (input) =>
+    runWithCliTurn(input, async (candidate) => {
+      const params = await admitCliRunParams(candidate, "main");
+      using policy = captureCliRunToolAuthority(params, {
+        agentId: "main",
+        workspaceDir: params.workspaceDir!,
+        cwd: params.cwd ?? params.workspaceDir!,
+        agentDir: params.agentDir ?? "/agent",
+      });
+      const { fingerprint } = await policy.bindQuestions(
+        { provider: "anthropic", model: params.model! },
+        () => undefined,
+      );
+      const messageInjection = createSteeredCliMessageInjection({
+        signal: params.abortSignal ?? new AbortController().signal,
+        context: { params, backendResolved: { id: "claude-cli" } },
+        getInjection: () => ({
+          isAvailable: () => true,
+          queueMessage: async (_text, admitInput) => {
+            await admitInput(() => {
+              nativeWrites++;
+            });
+          },
+        }),
+      });
+      const detach = attachCliReplyBackend(
+        { ...params, toolAuthorityFingerprint: fingerprint },
+        () => {},
+        injectable
+          ? {
+              supportsTranscriptCommitWait: true,
+              messageInjectionV2: {
+                ...messageInjection,
+                queueMessageAsync: async (...args) => {
+                  const result = await messageInjection.queueMessageAsync?.(...args);
+                  await transcriptSettled;
+                  return result;
+                },
+              },
+            }
+          : undefined,
+      );
+      activeRunId = params.runId;
+      started.resolve();
+      try {
+        await finish.promise;
+        return answer(finalText, "claude-cli");
+      } finally {
+        detach?.();
+      }
+    }),
+  );
+  return {
+    started: started.promise,
+    finish: finish.resolve,
+    writes: () => nativeWrites,
+    runId: () => activeRunId,
+  };
+}
+
 it.each([
   { injectable: false, foreign: false },
   { injectable: true, foreign: false },
@@ -490,58 +572,12 @@ it.each([
   "settles CLI steering without an embedded registration (%j)",
   async ({ injectable, foreign }) => {
     await prepare({});
-    let nativeWrites = 0;
-    let activeRunId: string | undefined;
-    const started = createDeferredCore();
-    const finish = createDeferredCore();
-    runCliAgent.mockImplementation(async (input) =>
-      runWithCliTurn(input, async (params) => {
-        using policy = captureCliRunToolAuthority(params, {
-          agentId: "main",
-          workspaceDir: params.workspaceDir!,
-          cwd: params.cwd ?? params.workspaceDir!,
-          agentDir: params.agentDir ?? "/agent",
-        });
-        const { fingerprint } = await policy.bindQuestions(
-          { provider: "anthropic", model: params.model! },
-          () => undefined,
-        );
-        const detach = attachCliReplyBackend(
-          { ...params, toolAuthorityFingerprint: fingerprint },
-          () => {},
-          injectable
-            ? {
-                supportsTranscriptCommitWait: true,
-                messageInjectionV2: createSteeredCliMessageInjection({
-                  signal: params.abortSignal ?? new AbortController().signal,
-                  context: { params, backendResolved: { id: "claude-cli" } },
-                  getInjection: () => ({
-                    isAvailable: () => true,
-                    queueMessage: async (_text, admitInput) => {
-                      await admitInput(() => {
-                        nativeWrites++;
-                      });
-                    },
-                  }),
-                }),
-              }
-            : undefined,
-        );
-        activeRunId = params.runId;
-        started.resolve();
-        try {
-          await finish.promise;
-          return answer("CLI_FIRST_ANSWER", "claude-cli");
-        } finally {
-          detach?.();
-        }
-      }),
-    );
+    const cli = mockCliTurn("CLI_FIRST_ANSWER", { injectable });
     const runAuthority = await retainTalkClientRunAuthority({ client, context });
     const runner = await createRunner(() => voiceSessionId, runAuthority);
     runner.runPrompt.adoptCompletionClaims();
     const first = runner.runPrompt({ prompt: "First spoken request" });
-    await started.promise;
+    await cli.started;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       if (foreign) {
@@ -550,13 +586,13 @@ it.each([
           text: "Foreign spoken request",
           mode: "steer",
           runTarget: {
-            runId: expectDefined(activeRunId, "active CLI run ID"),
+            runId: expectDefined(cli.runId(), "active CLI run ID"),
             signal: new AbortController().signal,
             isCurrent: () => true,
           },
         });
         expect(result.ok).toBe(false);
-        expect(nativeWrites).toBe(0);
+        expect(cli.writes()).toBe(0);
         return;
       }
       const steering = Promise.race([
@@ -570,13 +606,116 @@ it.each([
       } else {
         await expect(steering).rejects.not.toThrow("STEERING_DEADLOCK");
       }
-      expect(nativeWrites).toBe(injectable ? 1 : 0);
+      expect(cli.writes()).toBe(injectable ? 1 : 0);
     } finally {
       clearTimeout(timeout);
-      finish.resolve();
+      cli.finish();
       await first;
       expect(runner.runPrompt.claimAppend()).toBe(true);
       runAuthority.release();
+    }
+  },
+);
+
+async function toolCall(question: string, relaySessionId: string) {
+  const callId = randomUUID();
+  const { runId } = await rpc("talk.client.toolCall", {
+    sessionKey,
+    relaySessionId,
+    voiceSessionId: relaySessionId,
+    callId,
+    name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+    args: { question },
+  });
+  return { callId, runId: expectDefined(runId as string | undefined, "consult run ID") };
+}
+
+it.each([
+  { pendingQuestion: false, name: "steered into the running one" },
+  { pendingQuestion: true, name: "steered past a pending question" },
+])(
+  "speaks the answer to a voice consult $name before its transcript settles",
+  async ({ pendingQuestion }) => {
+    await prepare({});
+    const questionManager = new QuestionManager(createTestGatewayScheduler());
+    context.questionManager = questionManager;
+    const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+    const provider = createIdleRelayProvider();
+    const createBridge = provider.createBridge;
+    const sendUserMessage = vi.fn<(text: string) => void>();
+    provider.createBridge = (request) =>
+      Object.assign(createBridge(request), { submitToolResult, sendUserMessage });
+    const sessionTarget = await prepareTalkSessionTarget(getRuntimeConfig(), sessionKey);
+    const { relaySessionId } = createTalkRealtimeRelaySession({
+      context,
+      connId: connectionId,
+      provider,
+      providerConfig: {},
+      controlSource: "transcript",
+      sessionTarget,
+      instructions: "Test relay",
+      tools: [],
+    });
+    const relay = expectDefined(relaySessions.get(relaySessionId), "relay session");
+    rememberUnifiedTalkSession(relaySessionId, {
+      kind: "realtime-relay",
+      connId: connectionId,
+      relaySessionId,
+      sessionTarget,
+    });
+    const runAuthority = await retainTalkClientRunAuthority({ client, context });
+    const requester = client;
+    client = {
+      ...requester,
+      internal: { ...requester.internal, operatorRunAuthority: runAuthority.operatorAuthority },
+    };
+    const transcript = createDeferredCore();
+    const cli = mockCliTurn("CLI_FINAL_REPORT", { transcriptSettled: transcript.promise });
+    const active = await toolCall("Start the long voice task", relaySessionId);
+    await cli.started;
+    try {
+      const runId = expectDefined(cli.runId(), "active CLI run ID");
+      if (pendingQuestion) {
+        const question = expectDefined(requestParams.questions[0], "question");
+        questionManager.request({
+          ...requestParams,
+          questions: [question, { ...question, questionId: "second" }],
+          timeoutMs: 60_000,
+          requesterRun: getAgentRunContext(runId)?.delegatedAuthority?.operationalRunInstance,
+        });
+      }
+      const steered = await toolCall("STEERED_QUESTION", relaySessionId);
+      await vi.waitFor(() => expect(relay.steeredReplies.size).toBe(1));
+      expect(cli.writes()).toBe(1);
+      const text = "STEERED_INTERIM_REPLY";
+      emitAgentEvent({ runId, stream: "assistant", data: { text, delta: text } });
+      emitAgentEvent({ runId, stream: "tool", data: { phase: "start", name: "read" } });
+      await vi.waitFor(() =>
+        expect(submitToolResult.mock.calls.map(([callId, result]) => [callId, result])).toEqual([
+          [steered.callId, expect.objectContaining({ result: text })],
+        ]),
+      );
+      expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(text));
+      if (!pendingQuestion) {
+        await rpc("chat.send", { sessionKey, message: "Typed", idempotencyKey: randomUUID() });
+        await vi.waitFor(() => expect(cli.writes()).toBe(2));
+        const follower = [...relay.steeredReplies.values()][0];
+        await vi.waitFor(() => expect(follower).toMatchObject({ nextInChat: true }));
+        relay.speech.noteOutputCleared();
+        const typed = "TYPED_INTERIM_REPLY";
+        emitAgentEvent({ runId, stream: "assistant", data: { text: typed, delta: typed } });
+        emitAgentEvent({ runId, stream: "tool", data: { phase: "start", name: "read" } });
+        expect(sendUserMessage).toHaveBeenCalledOnce();
+      }
+    } finally {
+      transcript.resolve();
+      cli.finish();
+      await vi.waitFor(() =>
+        expect(getRpcSourceForGateway(active.runId, context.resolveGatewayContext)).toBeUndefined(),
+      );
+      client = requester;
+      runAuthority.release();
+      await closeRelaySession(relay, "completed");
     }
   },
 );

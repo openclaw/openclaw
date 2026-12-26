@@ -107,6 +107,8 @@ export function createCliEventHandlers(params: {
   };
   let commentaryCounter = 0;
   let assistantVisibleText = "";
+  let replyStart = 0;
+  let startsReply = false;
   const toolSummaryById = new Map<string, { failed: boolean; terminalObserved?: boolean }>();
   const toolArgsByCallId = new Map<
     string,
@@ -572,6 +574,11 @@ export function createCliEventHandlers(params: {
       ? sourceText.slice(assistantVisibleText.length)
       : sourceText;
     assistantVisibleText = sourceText;
+    replyStart = Math.min(replyStart, sourceText.length);
+    const opensReply = startsReply && !replace;
+    if (opensReply) {
+      startsReply = false;
+    }
     const preparedText = applyPluginTextReplacements(
       sourceText,
       context.backendResolved.textTransforms?.output,
@@ -588,11 +595,16 @@ export function createCliEventHandlers(params: {
               context.backendResolved.textTransforms?.output,
             ),
         ...(replace ? { replace } : {}),
+        ...(opensReply ? { startsReply: true } : {}),
       }),
       assistantSource,
     );
   };
-  const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
+  const emitCliCompletedReply = (
+    text: string,
+    assistantMessageIndex?: number,
+    streamedText?: string,
+  ) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
     }
@@ -600,7 +612,13 @@ export function createCliEventHandlers(params: {
       runParams.diagnosticOwner?.watchdogAttempt?.progress("semantic", "cli:completed_reply");
       observedCliActivity = true;
     }
-    assistantVisibleText = "";
+    // Later deltas still carry this reply in their cumulative text, and may have come before it.
+    const streamed =
+      streamedText === undefined
+        ? undefined
+        : (stripMixedSilentReplyTokens(streamedText) ?? streamedText);
+    replyStart = streamed?.length ?? replyStart;
+    startsReply = !assistantVisibleText.slice(replyStart).trim();
     const prepared = prepareAgentRunTerminalReply({ rawText: text });
     const visibleText = applyPluginTextReplacements(
       prepared.text,
@@ -610,8 +628,18 @@ export function createCliEventHandlers(params: {
       return;
     }
     emitLiveEvent("assistant", () => ({
-      assistantMessageIndex,
+      ...(assistantMessageIndex === undefined
+        ? { repeatsEarlierReply: true }
+        : { assistantMessageIndex }),
       completedText: visibleText,
+      ...(streamed === undefined
+        ? {}
+        : {
+            streamedThrough: applyPluginTextReplacements(
+              streamed,
+              context.backendResolved.textTransforms?.output,
+            ).length,
+          }),
     }));
   };
 

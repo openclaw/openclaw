@@ -763,6 +763,23 @@ describe("CLI prepared live output", () => {
     },
   );
 
+  it("marks streamed replies and where the next one starts", () => {
+    const { handlers, events } = eventFixture(buildContext("cli-streamed-reply"));
+    handlers.emitCliAssistantDelta({ text: "Checking. Done.", delta: "Checking. Done." });
+    handlers.emitCliCompletedReply("Done.", 0, "Checking. Done.");
+    handlers.emitCliCompletedReply("Done.", 1);
+    handlers.emitCliAssistantDelta({ text: "Checking. Done.Next", delta: "Next" });
+    handlers.emitCliAssistantDelta({ text: "Checking. Done.Next one", delta: " one" });
+    const itemId = "cli-assistant:cli-streamed-reply";
+    expect(events.map(({ data }) => data)).toEqual([
+      { itemId, text: "Checking. Done.", delta: "Checking. Done." },
+      { assistantMessageIndex: 0, completedText: "Done.", streamedThrough: 15 },
+      { assistantMessageIndex: 1, completedText: "Done." },
+      { itemId, text: "Checking. Done.Next", delta: "Next", startsReply: true },
+      { itemId, text: "Checking. Done.Next one", delta: " one" },
+    ]);
+  });
+
   it("uses the current output replacements for commentary, streaming, and completion", () => {
     const context = buildContext("cli-live-output-policy");
     context.backendResolved.textTransforms = { output: [{ from: /MARKER/g, to: "first" }] };

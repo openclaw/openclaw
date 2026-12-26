@@ -84,6 +84,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let segmentStart = 0;
   let preserveFrom = 0;
   let flushedMessageStart = 0;
+  /** Where the text after the last tool call of a message begins, once for each content block. */
+  let replyStarts = [0];
+  let finishedReplies: Array<{ starts: number[]; end: number }> = [];
+  let reportedThrough = 0;
+  let messageOpen = false;
   let sawToolUseSinceText = false;
   let currentMessageHadToolUse = false;
   let previousMessageHadToolUse = false;
@@ -150,6 +155,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     finalItemText = undefined;
     currentMessageHadToolUse = true;
     flushPendingClaudeText("commentary");
+    replyStarts = [assistantText.length];
   };
 
   const emitClaudeVisibleText = (delta: string) => {
@@ -194,6 +200,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const beginClaudeMessage = (messageId?: string) => {
     finishTaggedReasoningMessage();
+    if (assistantText.length > Math.max(reportedThrough, replyStarts[0] ?? 0)) {
+      finishedReplies.push({ starts: replyStarts, end: assistantText.length });
+    }
+    replyStarts = [assistantText.length];
+    messageOpen = false;
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
     pendingMessageSeparator = true;
@@ -334,6 +345,29 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     previousMessageHadToolUse = false;
   };
 
+  /** The next reply may have begun before this one is reported, even with the same words. */
+  const takeStreamedReply = (reply: string): string | undefined => {
+    if (!reply && messageOpen) {
+      return assistantText.slice(0, reportedThrough);
+    }
+    const latest = { starts: replyStarts, end: assistantText.length };
+    const candidates = messageOpen ? finishedReplies : [...finishedReplies, latest];
+    // A result without text of its own stands for everything streamed so far.
+    const streamed = reply
+      ? candidates.find(({ starts, end }) =>
+          [reportedThrough, ...starts].some(
+            (start) => assistantText.slice(start, end).trim() === reply,
+          ),
+        )
+      : latest;
+    if (!streamed || !assistantText.slice(reportedThrough, streamed.end).trim()) {
+      return undefined;
+    }
+    reportedThrough = streamed.end;
+    finishedReplies = finishedReplies.filter(({ end }) => end > reportedThrough);
+    return assistantText.slice(0, reportedThrough);
+  };
+
   const handleParsedRecord = (parsed: Record<string, unknown>) => {
     if (parseErrorText) {
       return;
@@ -431,6 +465,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText = "";
     }
     if (stopHook) {
+      reportedThrough = assistantText.length;
+      finishedReplies = [];
+      replyStarts = [reportedThrough];
       resetReplySegment();
     }
 
@@ -553,9 +590,19 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           settled.terminalFailure = { reason: "synthetic_no_response" };
         }
       }
+      const finalReply = result.text.trim();
+      const repeatsEarlierReply =
+        !completedText || `\n\n${output?.text.trim()}`.endsWith(`\n\n${finalReply}`);
       output = withCliRawFinalText(settled, finalMessageText);
+      if (!interim && !result.errorText && !streamedText && finalReply && repeatsEarlierReply) {
+        params.onRepeatedFinalReply?.(finalReply);
+      }
       if (completedInterim) {
-        params.onCompletedReply?.(completedInterim, partIndex);
+        params.onCompletedReply?.(
+          completedInterim,
+          partIndex,
+          takeStreamedReply(result.text.trim()),
+        );
       }
       resetReplySegment();
       return;
@@ -569,6 +616,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       if (evt.type === "message_start") {
         const message = isRecord(evt.message) ? evt.message : undefined;
         beginClaudeMessage(typeof message?.id === "string" ? message.id : undefined);
+        messageOpen = true;
       } else if (evt.type === "message_stop") {
         finishTaggedReasoningMessage();
       }
@@ -580,6 +628,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         beginToolSegment();
       } else if (evt.type === "content_block_start" || evt.type === "message_stop") {
         flushPendingClaudeText("assistant");
+        replyStarts.push(assistantText.length);
+        messageOpen &&= evt.type !== "message_stop";
       }
     }
 
