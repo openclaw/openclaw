@@ -2,9 +2,10 @@ import { z } from "zod";
 import { listAgentEntries } from "../agents/agent-roster.js";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import {
-  buildAgentMainSessionKey,
   DEFAULT_AGENT_ID,
   normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
+  normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -43,31 +44,30 @@ export const OpenClawSchema = z.strictObject(OpenClawSchemaShape).superRefine((c
   if (typeof notificationSessionKey === "string") {
     const issuePath = ["gateway", "nodes", "notifications", "sessionKey"];
     const parsed = parseAgentSessionKey(notificationSessionKey);
+    const agent = normalizeAgentIdSelectorStrict(parsed?.agentId);
     if (!parsed) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: issuePath,
         message: `"${notificationSessionKey}" is not an agent session key (agent:<id>:<session>).`,
       });
-    } else if (!effectiveAgentIds.has(normalizeAgentId(parsed.agentId))) {
+    } else if (!agent.ok || !effectiveAgentIds.has(agent.value)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: issuePath,
         message: `Unknown agent id "${parsed.agentId}" (not in agents.entries).`,
       });
-    } else if (cfg.session?.scope === "global") {
-      const owner = tryResolveAmbientOwnerAgentId(config);
-      const globalTarget = owner
-        ? buildAgentMainSessionKey({ agentId: owner, mainKey: cfg.session?.mainKey })
-        : undefined;
-      if (`agent:${normalizeAgentId(parsed.agentId)}:${parsed.rest}` !== globalTarget) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: issuePath,
-          message:
-            'With session.scope "global" every notification goes to the one global session, owned by the system agent. Set the system agent\'s main session key, or unset it.',
-        });
-      }
+    } else if (
+      cfg.session?.scope === "global" &&
+      ["main", normalizeMainKey(cfg.session.mainKey)].includes(parsed.rest) &&
+      agent.value !== tryResolveAmbientOwnerAgentId(config)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: issuePath,
+        message:
+          'With session.scope "global" every agent\'s main session is the one global session, owned by the system agent. Name the system agent, or a session other than main.',
+      });
     }
   }
 

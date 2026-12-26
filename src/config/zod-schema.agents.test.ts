@@ -186,6 +186,10 @@ describe("explicit ambient agent targets", () => {
 
   it.each([
     { name: "an unknown agent", sessionKey: "agent:missing:notifications" },
+    {
+      name: "an agent id that only normalizes to a known one",
+      sessionKey: "agent:!:notifications",
+    },
     { name: "a blank value", sessionKey: " " },
     { name: "a key that names no agent", sessionKey: "notifications" },
   ])("rejects a notification session key with $name", ({ sessionKey }) => {
@@ -213,28 +217,30 @@ describe("explicit ambient agent targets", () => {
     ).toBe(true);
   });
 
-  it("allows only the owner's main session as the notification target under the global scope", () => {
+  it("lets only the owner name the main session as the notification target under the global scope", () => {
     const base = {
       agents: {
         ownership: "explicit" as const,
         entries: { main: {}, ops: {} },
         defaults: { systemAgent: { agentId: "ops" } },
       },
-      session: { scope: "global" as const },
+      session: { scope: "global" as const, mainKey: "home" },
     };
-    for (const sessionKey of ["agent:main:main", "agent:ops:notifications"]) {
+    for (const sessionKey of ["agent:main:main", "agent:main:home"]) {
       const refused = OpenClawSchema.safeParse({
         ...base,
         gateway: { nodes: { notifications: { sessionKey } } },
       });
       expect(refused.success).toBe(false);
     }
-    expect(
-      OpenClawSchema.safeParse({
-        ...base,
-        gateway: { nodes: { notifications: { sessionKey: "agent:ops:main" } } },
-      }).success,
-    ).toBe(true);
+    for (const sessionKey of ["agent:ops:main", "agent:ops:home", "agent:main:notifications"]) {
+      expect(
+        OpenClawSchema.safeParse({
+          ...base,
+          gateway: { nodes: { notifications: { sessionKey } } },
+        }).success,
+      ).toBe(true);
+    }
   });
 
   it("accepts configured system-agent, compatibility, and Talk targets", () => {

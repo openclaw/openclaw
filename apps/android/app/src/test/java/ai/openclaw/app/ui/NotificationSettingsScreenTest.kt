@@ -207,8 +207,9 @@ class NotificationSettingsScreenTest {
     composeRule.onNodeWithText("Android QA").performClick()
     composeRule.runOnIdle { assertEquals("discord:android", prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
 
-    composeRule.onNodeWithText("Use Main Thread").performScrollTo().performClick()
+    composeRule.onNodeWithText("Use Gateway Default").performScrollTo().performClick()
     composeRule.runOnIdle { assertNull(prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+    composeRule.onNodeWithText("Gateway default").assertExists()
   }
 
   @Test
@@ -228,7 +229,7 @@ class NotificationSettingsScreenTest {
     }
 
     composeRule.onNodeWithText("Choose Thread").performScrollTo().performClick()
-    composeRule.onAllNodesWithText("Main thread").assertCountEquals(2)
+    composeRule.onAllNodesWithText("Main thread").assertCountEquals(1)
     composeRule.onNodeWithText("Subagent · 0F69D5AE").assertExists()
     composeRule.onNodeWithText(channel).assertExists()
     composeRule.onNodeWithText("Subagent · 7A1C9E02").performClick()
