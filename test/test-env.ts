@@ -25,7 +25,7 @@ type InstallTestEnvOptions =
   | { mode: "hermetic" };
 
 type TestEnvCleanupOptions = { preserveHome?: boolean };
-type TestEnvHandle = {
+export type TestEnvHandle = {
   cleanup: (options?: TestEnvCleanupOptions) => void;
   tempHome: string;
 };
