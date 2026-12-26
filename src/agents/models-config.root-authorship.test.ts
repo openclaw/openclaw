@@ -537,33 +537,60 @@ it("keeps legacy generated output budgets until an authoritative catalog refresh
     ["large", 65536, 32000, 48384],
   ] as const;
   await check(readCatalog(providers), legacy);
-  metadata = createPluginMetadataSnapshotFixture({
-    plugins: [
-      {
-        ...catalogOwner,
-        modelCatalog: {
-          providers: {
-            fixture: {
-              ...route,
-              models: ["small", "default", "large"].map((id) =>
-                Object.assign(modelDefinition(id, { contextWindow: 128000, maxTokens: 100000 }), {
-                  input: ["text" as const],
-                }),
-              ),
+  const catalogMetadata = (maxTokens: number) =>
+    createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          ...catalogOwner,
+          modelCatalog: {
+            providers: {
+              fixture: {
+                ...route,
+                models: ["small", "default", "large", "omitted"].map((id) =>
+                  Object.assign(modelDefinition(id, { contextWindow: 128000, maxTokens }), {
+                    input: ["text" as const],
+                  }),
+                ),
+              },
             },
           },
         },
-      },
-    ],
-  });
+      ],
+    });
+  metadata = catalogMetadata(100000);
+  const largerMetadata = metadata;
+  const effectiveLegacy = [
+    ["small", 100000, 32000, 48384],
+    ["default", 100000, 32000, 48384],
+    ["large", 100000, 32000, 48384],
+  ] as const;
   await check(
     ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
       modelsJsonContents: null,
       pluginCatalogs: loadPersistedPluginModelCatalogsReadOnly(agentDir),
       pluginMetadataSnapshot: metadata,
     }),
-    legacy,
+    effectiveLegacy,
   );
+  metadata = catalogMetadata(4096);
+  await check(readCatalog(providers), [["small", 4096, 4096, 4096]]);
+  metadata = largerMetadata;
+  const savedCatalog = loadPersistedPluginModelCatalogsReadOnly(agentDir).find(
+    (catalog) => catalog.pluginId === "catalog-owner",
+  );
+  assert(savedCatalog);
+  expect(JSON.parse(savedCatalog.contents)).toMatchObject({
+    providers: {
+      fixture: {
+        models: [
+          { id: "small", maxTokens: 8192 },
+          { id: "default", maxTokens: 32768 },
+          { id: "large", maxTokens: 100000 },
+        ],
+      },
+    },
+    pluginModelDefaults: { fixture: { large: { maxTokens: 65536 } } },
+  });
   const configured = {
     ...providers,
     fixture: { ...route, models: [modelDefinition("large", { maxTokens: 65536 })] },
@@ -575,7 +602,7 @@ it("keeps legacy generated output budgets until an authoritative catalog refresh
   );
   await refresh(configured, "custom");
   await check(readCatalog(configured), [["large", 65536, 65536, 65536]]);
-  await check(readCatalog(providers), legacy);
+  await check(readCatalog(providers), effectiveLegacy);
   discoverProviders.mockResolvedValue([
     {
       ...discovery(),
@@ -588,13 +615,14 @@ it("keeps legacy generated output budgets until an authoritative catalog refresh
     },
   ]);
   await refresh(configured, "fixture");
-  await check(readCatalog(providers), legacy);
+  await check(readCatalog(providers), effectiveLegacy);
   const listed = buildOpenAICompatibleLiveModels(
     [
       { id: "small", reasoning: true, max_tokens: 8192 },
       { id: "default", reasoning: true, max_tokens: 32768 },
       { id: "large", reasoning: true, max_tokens: 65536 },
       { id: "omitted", reasoning: true },
+      { id: "omitted-unmatched", reasoning: true },
     ],
     { ...route, models: [] },
     undefined,
@@ -614,7 +642,8 @@ it("keeps legacy generated output budgets until an authoritative catalog refresh
     ["small", 8192, 8192, 8192],
     ["default", 32768, 32768, 32768],
     ["large", 65536, 65536, 65536],
-    ["omitted", 32768, 32000, 32768],
+    ["omitted", 100000, 32000, 48384],
+    ["omitted-unmatched", 32768, 32000, 32768],
   ]);
   const model = readCatalog(providers).find("fixture", "omitted");
   assert(model);
