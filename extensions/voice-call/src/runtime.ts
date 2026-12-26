@@ -199,6 +199,7 @@ export async function createVoiceCallRuntime(params: {
   logger?: PluginLogger;
   deliveryRuntime?: Pick<OpenClawPluginApi["runtime"], "gateway" | "subagent">;
   runInServiceContext?: <T>(run: () => T) => T;
+  whenPublished?: () => Promise<void>;
 }): Promise<VoiceCallRuntime> {
   params.scheduler.signal.throwIfAborted();
   const {
@@ -228,7 +229,13 @@ export async function createVoiceCallRuntime(params: {
   if (stateRuntime) {
     setVoiceCallStateRuntime({ state: stateRuntime });
   }
-  const manager = new CallManager(config, undefined, cfg.session, stateRuntime);
+  const manager = new CallManager(
+    config,
+    undefined,
+    cfg.session,
+    stateRuntime,
+    params.whenPublished,
+  );
   const realtimeVoiceRuntime = config.realtime.enabled
     ? await import("./realtime-voice.runtime.js")
     : null;
