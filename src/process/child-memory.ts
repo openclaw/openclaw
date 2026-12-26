@@ -177,10 +177,11 @@ function createCensus(forceExact = false): Census {
         return rollup;
       }
     } catch (error) {
+      if (status && hasErrnoCode(error, "ENOENT")) {
+        return status;
+      }
       if (hasErrnoCode(error, "ESRCH")) {
         status = undefined;
-      } else if (status && hasErrnoCode(error, "ENOENT")) {
-        await readdir(`/proc/${pid}/task`);
       }
     }
     status ??= await readStatus(pid);

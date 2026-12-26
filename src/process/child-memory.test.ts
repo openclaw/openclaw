@@ -369,6 +369,33 @@ it.each([
   expect(onLimit).toHaveBeenCalledOnce();
 });
 
+it.each(["zombie", "live"])(
+  "uses current status for a %s child without rollup support",
+  async (state) => {
+    const files = {
+      "/proc/100/status": "VmRSS: 80 kB\n",
+      "/proc/100/task/100/children": "200",
+      "/proc/200/status": "VmRSS: 96 kB\n",
+      "/proc/200/task/200/children": "",
+    };
+    mockFiles(files, (file) => {
+      if (file === "/proc/200/smaps_rollup" && state === "zombie") {
+        files["/proc/200/status"] = "State: Z (zombie)\n";
+      }
+    });
+    procfs.readdir.mockImplementation(async (dir) =>
+      dir === "/proc/100/task" ? ["100"] : ["200"],
+    );
+    const { onLimit, onDiagnostic } = watch();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(procfs.readFile).toHaveBeenCalledWith("/proc/200/smaps_rollup");
+    expect(onLimit).toHaveBeenCalledTimes(state === "live" ? 1 : 0);
+    if (state === "zombie") {
+      expect(onDiagnostic).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it("still charges a live command when its last listed worker thread disappears", async () => {
   mockFiles({
     "/proc/100/status": "VmRSS: 144 kB\n",
