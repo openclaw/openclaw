@@ -38,23 +38,25 @@ export class RelayLateResults {
   private readonly unsubscribe = onInternalSessionTranscriptUpdate((update) =>
     this.observe(update),
   );
-  private readonly unsubscribeStop = onSessionRunStopped(({ wholeChat, runIds, sessions }) => {
-    const session = this.getSession();
-    const target = session?.sessionTarget;
-    if (
-      session &&
-      sessions.some(
-        ({ agentId, sessionKey }) =>
-          agentId === target?.agentId && sessionKey === target?.canonicalKey,
-      ) &&
-      (wholeChat ||
-        runIds.some((runId) => this.runs.has(runId) || session.activeAgentRuns.has(runId)))
-    ) {
-      this.discard();
-      this.stopped = true;
-      stopRelayToolCalls(session);
-    }
-  });
+  private readonly unsubscribeStop = onSessionRunStopped(
+    ({ keptQueued, wholeChat, runIds, sessions }) => {
+      const session = this.getSession();
+      const target = session?.sessionTarget;
+      if (
+        session &&
+        sessions.some(
+          ({ agentId, sessionKey }) =>
+            agentId === target?.agentId && sessionKey === target?.canonicalKey,
+        ) &&
+        (wholeChat ||
+          runIds.some((runId) => this.runs.has(runId) || session.activeAgentRuns.has(runId)))
+      ) {
+        this.discard();
+        this.stopped = true;
+        stopRelayToolCalls(session, keptQueued);
+      }
+    },
+  );
 
   private readonly unsubscribeReplaced = onSessionIdentityMutation(
     ({ agentId, kind, previous }) => {

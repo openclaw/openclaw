@@ -101,6 +101,10 @@ export class RelayToolCallLedger {
     return this.entries.get(callId)?.stopped === true;
   }
 
+  clearStopped(callId: string): void {
+    delete this.entries.get(callId)?.stopped;
+  }
+
   markStopped(callIds: Iterable<string>): boolean {
     return this.mark(callIds, (entry) => {
       entry.stopped = true;

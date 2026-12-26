@@ -4,7 +4,11 @@ import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions
 import type { OpenClawConfig } from "../../../config/types.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
-import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
+import {
+  getRpcSourceForGateway,
+  isRpcSourceQueued,
+  listRpcSourceEntriesForTarget,
+} from "../../../sessions/session-controller.rpc-sources.js";
 import type { BoundedSerialQueue } from "../../../shared/bounded-serial-queue.js";
 import type { RealtimeVoiceAgentControlResult } from "../../../talk/agent-run-control.js";
 import type {
@@ -320,6 +324,7 @@ export type RelaySession = {
   pendingWorkingToolResults: Map<string, Promise<void>>;
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
   toolResultEpoch: number;
+  keptQueuedRunIds?: ReadonlySet<string>;
   lateResults: {
     follow: (runId: string) => void;
     settle: (
@@ -482,7 +487,20 @@ export function openRelayToolCallIds(session: RelaySession): Set<string> {
   return callIds;
 }
 
-export function stopRelayToolCalls(session: RelaySession): void {
+export function stopRelayToolCalls(session: RelaySession, keptQueued = false): void {
+  session.keptQueuedRunIds = keptQueued
+    ? new Set(
+        listRpcSourceEntriesForTarget(
+          captureSessionTarget({
+            storeScope: session.sessionTarget.storePath,
+            sessionKey: session.sessionTarget.canonicalKey,
+            agentId: session.sessionTarget.agentId,
+          }),
+        )
+          .filter(([, entry]) => isRpcSourceQueued(entry))
+          .map(([runId]) => runId),
+      )
+    : undefined;
   session.harness.forcedConsults.clearPending();
   session.outputOwnership.stoppedResponse = session.outputOwnership.phase === "owned";
   session.toolCalls.markStopped(openRelayToolCallIds(session));

@@ -440,6 +440,7 @@ export function prepareChatSessionAbort(
         sessions: [{ agentId: params.agentId, sessionKey: params.sessionKey }],
         runIds: selectedRunIds,
         wholeChat: !params.requester.participationOnly && !hasUnauthorizedOwner,
+        keptQueued: keepQueued,
       });
     }
     const stopRequest = {

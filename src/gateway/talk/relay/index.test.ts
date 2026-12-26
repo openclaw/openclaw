@@ -3064,12 +3064,16 @@ describe("talk realtime gateway relay", () => {
     });
   }
 
-  function stopChat(sessionKey = "agent:main:main", stop?: { runId: string; participant?: true }) {
+  function stopChat(
+    sessionKey = "agent:main:main",
+    stop?: { runId?: string; participant?: true; keptQueued?: true },
+  ) {
     notifySessionRunStopped({
-      source: stop && !stop.participant ? "client-run" : "client-session",
+      source: stop?.runId && !stop.participant ? "client-run" : "client-session",
       sessions: [{ agentId: "main", sessionKey }],
       runIds: [stop?.runId ?? "run-1"],
       ...(stop?.participant ? { wholeChat: false } : {}),
+      ...(stop?.keptQueued ? { keptQueued: true } : {}),
     });
   }
 
@@ -3231,6 +3235,46 @@ describe("talk realtime gateway relay", () => {
     expect(submitToolResult).toHaveBeenLastCalledWith(
       "call-2",
       { text: "Lint is clean" },
+      undefined,
+    );
+  });
+
+  it("after a Stop that keeps queued work, runs and speaks a queued lookup but refuses one not yet sent", async () => {
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay(
+      { sendUserMessage: vi.fn(), submitToolResult },
+      { register: false },
+    );
+    const target = await prepareTalkSessionTarget({}, "main");
+    const queued = createRpcSourceForTest(
+      {
+        requester: { connectionId: "conn-1" },
+        lifecycleGeneration: getAgentEventLifecycleGeneration(),
+      },
+      {
+        runId: "run-2",
+        sessionId: "run-1",
+        sessionKey: target.canonicalKey,
+        agentId: "main",
+        storeScope: target.storePath,
+        phase: "waiting",
+      },
+    );
+    rpcSourceTesting.set("run-2", queued);
+    askForTests(captured.request);
+    providerEvent(captured.request, "response.created", { responseId: "ask-2" });
+    consultCall(captured.request, "call-2", "call-2", "run the lint");
+    captured.request?.onResponseDone?.({ status: "completed", responseId: "ask-2" });
+    stopChat("agent:main:main", { keptQueued: true });
+    await claimRelayRunForTest(queued);
+    await registerRun(fixture.session, "call-1", "run-2");
+    await expect(registerRun(fixture.session, "call-2")).rejects.toThrow(
+      "The chat was stopped before this voice request started",
+    );
+    await fixture.submit({ text: "42 tests passed" });
+    expect(submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { text: "42 tests passed" },
       undefined,
     );
   });
