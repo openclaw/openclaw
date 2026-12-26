@@ -9,20 +9,20 @@ enum WatchChatDisplayText {
 
     static func plainText(from markdown: String) -> String {
         let lines = markdown.components(separatedBy: "\n")
-        if Self.isLiteralIndentedFence(lines) {
+        if self.isLiteralIndentedFence(lines) {
             return markdown
         }
         var output: [String] = []
         var openFence: Fence?
         for (index, line) in lines.enumerated() {
             if let current = openFence, index == lines.count - 1,
-               Self.isClippedCloser(line, marker: current.marker)
+               self.isClippedCloser(line, marker: current.marker)
             {
                 output.append("...")
                 openFence = nil
                 continue
             }
-            if let fence = Self.fence(in: line) {
+            if let fence = self.fence(in: line) {
                 if let current = openFence {
                     if fence.marker == current.marker, fence.length >= current.length, fence.isBare {
                         openFence = nil
@@ -38,8 +38,12 @@ enum WatchChatDisplayText {
         return output.joined(separator: "\n")
     }
 
+    static func plainText(from markdown: String, role: String) -> String {
+        role.lowercased() == "user" ? markdown : self.plainText(from: markdown)
+    }
+
     private static func isLiteralIndentedFence(_ lines: [String]) -> Bool {
-        guard let first = lines.first, let opener = Self.fence(in: first),
+        guard let first = lines.first, let opener = self.fence(in: first),
               lines.last?.hasSuffix("...") != true
         else {
             return false
@@ -47,12 +51,12 @@ enum WatchChatDisplayText {
         var hasBareCloser = false
         var hasIndentedFence = false
         for line in lines.dropFirst() {
-            if let fence = Self.fence(in: line), fence.marker == opener.marker,
+            if let fence = self.fence(in: line), fence.marker == opener.marker,
                fence.length >= opener.length, fence.isBare
             {
                 hasBareCloser = true
             }
-            if Self.indentedFenceMarker(in: line) == opener.marker {
+            if self.indentedFenceMarker(in: line) == opener.marker {
                 hasIndentedFence = true
             }
         }

@@ -440,7 +440,7 @@ struct WatchInboxView: View {
         if let record = store.activeExecApproval {
             return record.approval.commandPreview ?? record.approval.commandText
         }
-        return self.chatItems.last?.text ?? self.store.gatewaySummaryText
+        return self.latestChatDisplayText ?? self.store.gatewaySummaryText
     }
 
     private var primarySubtitle: String {
@@ -501,13 +501,19 @@ struct WatchInboxView: View {
         return String(localized: "Review")
     }
 
+    private var latestChatDisplayText: String? {
+        guard let item = self.chatItems.last else { return nil }
+        let displayText = WatchChatDisplayText.plainText(from: item.text, role: item.role)
+        return displayText.trimmedNonEmpty == nil ? nil : displayText
+    }
+
     private var chatPreviewTitle: String {
         guard let item = chatItems.last else { return String(localized: "No chat synced") }
         return item.localizedRoleTitle
     }
 
     private var chatPreviewSubtitle: String {
-        self.chatItems.last?.text ?? self.chatStatusText
+        self.latestChatDisplayText ?? self.chatStatusText
     }
 
     private var chatStatusText: String {
@@ -1064,10 +1070,7 @@ private struct WatchChatBubble: View {
                 Text(self.item.localizedRoleTitle)
                     .font(WatchClawType.label(size: 9, weight: .bold))
                     .foregroundStyle(self.isUser ? .secondary : WatchClawStyle.accent)
-                Text(
-                    self.isUser
-                        ? self.item.text
-                        : WatchChatDisplayText.plainText(from: self.item.text))
+                Text(WatchChatDisplayText.plainText(from: self.item.text, role: self.item.role))
                     .font(WatchClawType.body(size: 13))
                     .fixedSize(horizontal: false, vertical: true)
             }

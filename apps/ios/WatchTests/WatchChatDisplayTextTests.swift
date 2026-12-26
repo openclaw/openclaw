@@ -55,6 +55,17 @@ struct WatchChatDisplayTextTests {
         #expect(WatchChatDisplayText.plainText(from: markdown) == markdown)
     }
 
+    @Test func stripsOpeningFenceForAssistantPreviewText() {
+        let markdown = "```\n4:45 up 12 days\n```"
+        #expect(WatchChatDisplayText.plainText(from: markdown, role: "assistant") == "4:45 up 12 days")
+    }
+
+    @Test func keepsUserMessageFencesVerbatim() {
+        let markdown = "```\nmy code\n```"
+        #expect(WatchChatDisplayText.plainText(from: markdown, role: "user") == markdown)
+        #expect(WatchChatDisplayText.plainText(from: markdown, role: "User") == markdown)
+    }
+
     @Test func handlesCRLFLineEndings() {
         let markdown = "a\r\n```\r\nx\r\n```\r\nb"
         #expect(WatchChatDisplayText.plainText(from: markdown) == "a\r\nx\r\nb")
