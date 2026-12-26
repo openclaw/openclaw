@@ -183,7 +183,7 @@ describe("Telegram transcript echo durable ownership", () => {
       const keys = { bound: "agent:alpha:fork", other: "agent:alpha:elsewhere" };
       const sessionKey =
         before === "bound" || before === "expires" ? keys.bound : "agent:alpha:direct:123";
-      const select = (name?: string) =>
+      const select = (name?: string): string | undefined =>
         name === "same"
           ? sessionKey
           : keys[(name === "expires" ? "bound" : name) as keyof typeof keys];
