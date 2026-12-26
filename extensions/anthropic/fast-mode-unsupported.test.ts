@@ -34,6 +34,7 @@ afterEach(() => {
   setLearnedFastModeUnsupported({
     live: () => true,
     ready: async () => true,
+    saveUnsaved: () => {},
     settled: () => true,
     has: () => false,
     record: () => {},

@@ -12,6 +12,7 @@ export type AnthropicServiceTier = "auto" | "standard_only";
 type LearnedFastModeUnsupported = {
   live(): boolean;
   ready(): Promise<boolean>;
+  saveUnsaved(): void;
   settled(): boolean;
   has(modelId: string): boolean;
   record(modelId: string): void;
@@ -52,6 +53,11 @@ export async function whenFastModeAnswersLoaded(
   ) {
     await whenFastModeAnswersLoaded(installed);
   }
+}
+
+export function retryFastModeSaves(serving: LearnedFastModeUnsupported): void {
+  const owner = !hasStartedFastModeAnswers() && serving.live() ? serving : learnedUnsupported;
+  owner?.saveUnsaved();
 }
 
 export function recordFastModeUnsupported(modelId: string): void {

@@ -81,12 +81,13 @@ export function createFastModeUnsupportedModels(params: {
       ));
   return {
     live,
-    ready: async () => {
-      const readable = await load();
-      for (const modelId of unsaved) {
-        save(modelId, () => {});
+    ready: load,
+    saveUnsaved: () => {
+      if (!params.stopped?.()) {
+        for (const modelId of unsaved) {
+          save(modelId, () => {});
+        }
       }
-      return readable;
     },
     settled: () => params.answers.settled,
     has: (modelId: string) => known.has(modelId),

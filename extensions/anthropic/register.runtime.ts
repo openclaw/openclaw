@@ -51,6 +51,7 @@ import {
 import {
   hasStartedFastModeAnswers,
   resolveFastModeSupport,
+  retryFastModeSaves,
   setLearnedFastModeUnsupported,
   startLearnedFastModeUnsupported,
   stopLearnedFastModeUnsupported,
@@ -639,14 +640,16 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     wrapStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
         runtime.createAnthropicClaudeCodeIdentityWrapper(
-          runtime.wrapAnthropicProviderStream(ctx),
+          runtime.wrapAnthropicProviderStream(ctx, waitForAnswers),
           identity,
         ),
       );
       return async (...args) => {
         const stream = await loadStream();
         if (args[0].provider === PROVIDER_ID) {
-          await waitForAnswers();
+          if (fastModeUnsupportedAnswers.unsaved.size > 0) {
+            retryFastModeSaves(fastModeUnsupported);
+          }
         }
         return stream(...args);
       };

@@ -31,6 +31,7 @@ function register(
     failReads?: boolean;
     retireOnRead?: boolean;
     holdRead?: Promise<void>;
+    writeStore?: (key: string) => void;
     registerPlugin?: typeof registerAnthropicPlugin;
   } = {},
 ) {
@@ -58,6 +59,7 @@ function register(
         return storedUnsupported.map((key) => ({ key }));
       },
       register: async (key: string) => {
+        options.writeStore?.(key);
         if (retired) {
           throw new Error('Plugin "anthropic" runtime is no longer active.');
         }
@@ -106,7 +108,13 @@ function register(
   };
 }
 
-async function send(provider: ProviderPlugin, modelId: string, rejectSpeed = false) {
+async function send(
+  provider: ProviderPlugin,
+  modelId: string,
+  rejectSpeed = false,
+  fastMode = true,
+  signal?: AbortSignal,
+) {
   const payload: Record<string, unknown> = {};
   const base: StreamFn = (model, _context, options) => {
     options?.onPayload?.(payload as never, model);
@@ -121,9 +129,12 @@ async function send(provider: ProviderPlugin, modelId: string, rejectSpeed = fal
     provider: "anthropic",
     modelId,
     streamFn: base,
-    extraParams: { fastMode: true },
+    extraParams: { fastMode },
   } as never)!;
-  await stream(makeModel(modelId), {} as never, { apiKey: "sk-ant-api03-test-key" });
+  await stream(makeModel(modelId), {} as never, {
+    apiKey: "sk-ant-api03-test-key",
+    signal,
+  });
   return payload;
 }
 
@@ -465,4 +476,61 @@ it("reads the replacement's store when the running service stops during a reques
   abortRead(new Error("aborted"));
   expect(await request).not.toHaveProperty("speed");
   expect(retiring.warn).not.toHaveBeenCalled();
+});
+
+it("sends a Standard request while a retried store read is pending", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const options: Parameters<typeof register>[1] = { registerPlugin, failReads: true };
+  const live = register(["claude-opus-5-5", "claude-opus-4-8"], options);
+  await live.startServices();
+  await vi.waitFor(() => expect(live.warn).toHaveBeenCalledOnce());
+  const { promise, resolve: release } = Promise.withResolvers<void>();
+  Object.assign(options, { failReads: false, holdRead: promise });
+  const fast = send(live.provider, "claude-opus-5-5");
+  await vi.waitFor(() => expect(live.readStore).toHaveBeenCalledTimes(2));
+
+  expect(await send(live.provider, "claude-opus-5-5", false, false)).toEqual({});
+  const tiered = send(live.provider, "claude-opus-4-8", false, false);
+  release();
+  expect(await fast).not.toHaveProperty("speed");
+  expect(await tiered).toHaveProperty("service_tier", "standard_only");
+});
+
+it("leaves unsaved refusals to the active service when its predecessor stops during a read", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const { promise: holdRead, reject: abortRead } = Promise.withResolvers<void>();
+  const failing = register([], { registerPlugin, failWrites: true });
+  await send(failing.provider, "claude-opus-5-5", true);
+  const writeStore = vi.fn();
+  const stopping = register([], { registerPlugin, holdRead, writeStore });
+  await stopping.startServices();
+  await vi.waitFor(() => expect(stopping.readStore).toHaveBeenCalledOnce());
+  await stopping.stopServices();
+  abortRead(new Error("aborted"));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  await send(stopping.provider, "claude-opus-5-5");
+  expect(writeStore).not.toHaveBeenCalled();
+
+  const stored: string[] = [];
+  const active = register(stored, { registerPlugin });
+  await active.startServices();
+  await send(stopping.provider, "claude-opus-5-5");
+  await vi.waitFor(() => expect(stored).toEqual(["claude-opus-5-5"]));
+  expect(writeStore).not.toHaveBeenCalled();
+});
+
+it("releases a cancelled request that waits for the store", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const live = register([], { registerPlugin, holdRead: new Promise(() => {}) });
+  const controller = new AbortController();
+  const request = send(live.provider, "claude-opus-5-5", false, true, controller.signal);
+  await vi.waitFor(() => expect(live.readStore).toHaveBeenCalledOnce());
+
+  controller.abort();
+  await expect(request).resolves.toBeDefined();
 });

@@ -15,7 +15,7 @@ import {
   resolveAnthropicPayloadPolicy,
   streamWithPayloadPatch,
 } from "openclaw/plugin-sdk/provider-stream-shared";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { createSubsystemLogger, waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   normalizeAnthropicServiceTier,
@@ -146,6 +146,7 @@ export function createAnthropicFastModeWrapper(
   baseStreamFn: StreamFn | undefined,
   enabled: DynamicFastMode,
   extraParams?: Record<string, unknown>,
+  waitForAnswers?: () => Promise<void>,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   const fastPayloadWrapper = createPayloadPatchStreamWrapper(underlying, ({ payload }) => {
@@ -157,14 +158,20 @@ export function createAnthropicFastModeWrapper(
     if (resolved === undefined) {
       return underlying(model, context, options);
     }
-    return withPlan(model, context, options, resolved);
+    return withPlan(model, context, options, resolved, waitForAnswers);
   };
   function withPlan(
     model: Parameters<StreamFn>[0],
     context: Parameters<StreamFn>[1],
     options: Parameters<StreamFn>[2],
     resolved: boolean,
+    wait: typeof waitForAnswers,
   ): ReturnType<StreamFn> {
+    const { allowsServiceTier } = resolveAnthropicPayloadPolicy({
+      provider: model.provider,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    });
     const plan = resolveAnthropicFastModePlan({
       provider: model.provider,
       modelId: model.id,
@@ -175,13 +182,20 @@ export function createAnthropicFastModeWrapper(
       authMode: isAnthropicOAuthApiKey(options?.apiKey) ? "oauth" : "api_key",
       requestCapabilities: {
         endpointClass: resolveProviderEndpoint(model.baseUrl).endpointClass,
-        allowsAnthropicServiceTier: resolveAnthropicPayloadPolicy({
-          provider: model.provider,
-          api: model.api,
-          baseUrl: model.baseUrl,
-        }).allowsServiceTier,
+        allowsAnthropicServiceTier: allowsServiceTier,
       },
     });
+    if (
+      plan === "native" &&
+      wait &&
+      (resolved || (allowsServiceTier && supportsAnthropicPriorityTier(model)))
+    ) {
+      const loaded = wait();
+      const signal = options?.signal;
+      return (signal ? waitForAbortSignal(signal, loaded) : loaded).then(() =>
+        withPlan(model, context, options, resolved, undefined),
+      );
+    }
     if (plan === "native") {
       if (!resolved) {
         return underlying(model, context, options);
@@ -248,7 +262,10 @@ export function resolveAnthropicServiceTier(
   return normalized;
 }
 
-export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
+export function wrapAnthropicProviderStream(
+  ctx: ProviderWrapStreamFnContext,
+  waitForFastModeAnswers?: () => Promise<void>,
+): StreamFn {
   const anthropicBetas = resolveAnthropicBetas(ctx.extraParams, ctx.modelId);
   const needsAnthropicBetaWrapper =
     anthropicBetas !== undefined || hasConfiguredAnthropicBeta(ctx.extraParams);
@@ -270,6 +287,7 @@ export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): S
             streamFn,
             () => resolveAnthropicFastMode(ctx.extraParams),
             ctx.extraParams,
+            waitForFastModeAnswers,
           )
       : undefined,
   );
