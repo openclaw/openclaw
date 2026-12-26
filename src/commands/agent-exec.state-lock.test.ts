@@ -23,6 +23,7 @@ import {
   closeOpenClawAgentDatabaseByPathAsync,
   withOpenClawAgentDatabaseAsync,
 } from "../state/openclaw-agent-db.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
   openOpenClawStateDatabase,
@@ -149,6 +150,46 @@ describe("agent exec retained-state ownership", () => {
           await fs.rm(stateDir, { recursive: true, force: true });
         }
       }
+    },
+  );
+
+  it.each(["success", "timeout"])(
+    "keeps the %s result when closing an explicit state database fails",
+    async (outcome) => {
+      const { stateDir } = stateFixture();
+      const runtime = createTestRuntime();
+      const result = await runExec("inspect", { stateDir }, runtime, async () => {
+        getOpenClawDatabaseMaintenanceScope()?.own({}, "agent-handles", async () => {
+          throw new Error("database close failed");
+        });
+        if (outcome === "timeout") {
+          throw new Error("deadline", { cause: { code: "ETIMEDOUT" } });
+        }
+        return success();
+      });
+      if (outcome === "timeout") {
+        expect(result).toMatchObject({
+          exitCode: 2,
+          envelope: {
+            status: "timeout",
+            error: { kind: "timeout", message: "deadline | status=unknown code=ETIMEDOUT" },
+          },
+        });
+        expect(runtime.error).toHaveBeenCalledWith(
+          "Agent exec cleanup failed: database close failed",
+        );
+      } else {
+        expect(result).toMatchObject({
+          exitCode: 1,
+          envelope: {
+            ok: false,
+            final: "done",
+            payloads: [{ text: "done" }],
+            error: { kind: "cleanup", message: "Agent exec cleanup failed: database close failed" },
+          },
+        });
+      }
+      await expectOwner(stateDir, true);
     },
   );
 
