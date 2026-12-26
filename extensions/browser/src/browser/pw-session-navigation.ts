@@ -111,15 +111,16 @@ export function wasBrowserNavigationSourcePreservedAfterPolicyDenial(err: unknow
   return typeof err === "object" && err !== null && sourcePreservedPolicyDenials.has(err);
 }
 
+export type NavigationPolicyDeniedEvent =
+  | { state: "detected"; error: unknown }
+  | { state: "handled"; error: unknown; sourcePreserved: boolean }
+  | { state: "subframe"; error: unknown };
+
 export async function withPageNavigationRequestGuard<T>(
   opts: {
     action: (baselineUrl: string) => Promise<T>;
     onPolicyCheckStarted?: (check: Promise<void>) => void;
-    onPolicyDenied?: (
-      event:
-        | { state: "detected"; error: unknown }
-        | { state: "handled"; error: unknown; sourcePreserved: boolean },
-    ) => void;
+    onPolicyDenied?: (event: NavigationPolicyDeniedEvent) => void;
     page: Page;
     signal?: AbortSignal;
   } & BrowserNavigationPolicyOptions,
@@ -156,11 +157,7 @@ export async function withPageNavigationRequestGuard<T>(
     hasGuardError = true;
     firstGuardError = err;
   };
-  const emitPolicyDenied = (
-    event:
-      | { state: "detected"; error: unknown }
-      | { state: "handled"; error: unknown; sourcePreserved: boolean },
-  ) => {
+  const emitPolicyDenied = (event: NavigationPolicyDeniedEvent) => {
     try {
       opts.onPolicyDenied?.(event);
     } catch {}
@@ -223,23 +220,50 @@ export async function withPageNavigationRequestGuard<T>(
     }
     await route.abort().catch(() => {});
   };
+  const assertCurrent = navigationPolicy.assertNavigationCurrent;
   const handleRoute = async (route: Route, request: Request) => {
     const preserveDocument = true;
     if (preserveDocument) {
+      const topLevel = request.isTopLevel();
+      let revocation: unknown;
       const policyCheck = assertBrowserNavigationAllowed({
         url: request.url(),
         ...navigationPolicy,
+        ...(assertCurrent
+          ? {
+              assertNavigationCurrent: () => {
+                try {
+                  assertCurrent();
+                } catch (err) {
+                  revocation = err ?? new Error("navigation authority revoked");
+                  throw err;
+                }
+              },
+            }
+          : {}),
         ...(opts.signal ? { signal: opts.signal } : {}),
       });
-      try {
-        opts.onPolicyCheckStarted?.(policyCheck);
-      } catch {}
+      if (topLevel) {
+        try {
+          opts.onPolicyCheckStarted?.(policyCheck);
+        } catch {}
+      }
       try {
         await policyCheck;
       } catch (err) {
-        recordGuardError(err);
+        if (!topLevel && !opts.signal?.aborted && revocation === undefined) {
+          emitPolicyDenied({ state: "subframe", error: err });
+          try {
+            await route.preserve();
+          } catch {
+            await route.abort().catch(recordGuardError);
+          }
+          return;
+        }
+        const failure = revocation ?? err;
+        recordGuardError(failure);
         notifyPolicyDeniedDetected();
-        await stopGuardedRoute(route, true, err);
+        await stopGuardedRoute(route, true, failure);
         return;
       }
     }

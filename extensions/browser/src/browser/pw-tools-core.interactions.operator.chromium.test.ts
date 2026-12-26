@@ -159,9 +159,12 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
       .toBe(true);
   });
 
-  it("stops input when an iframe navigates to a blocked address", async () => {
-    const { send } = await openFormPage("/f");
-    await expect(send(keys("dz"))).rejects.toThrow(/blocked|private|not allowed/i);
+  it("keeps typing when an iframe navigates to a blocked address", async () => {
+    const { page, send } = await openFormPage("/f");
+    expect(await send(keys("dz"))).toMatchObject({ sent: 2 });
+    expect(await page.locator("#q").inputValue()).toBe("dz");
+    const embed = page.frames().find((frame) => frame !== page.mainFrame());
+    expect(embed?.url()).toBe(new URL("/frame", page.url()).href);
   });
 
   it("keeps policy denial for navigation started inside a session", async () => {

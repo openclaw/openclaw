@@ -93,8 +93,10 @@ has an optional `targetId` and `inputs`, an ordered list of up to 100 entries:
 `{"kind":"press","key":...}`, `{"kind":"insertText","text":...}`, or
 `{"kind":"clickCoords","x":...,"y":...}`. Agent tools use `POST /act`.
 
-A main-frame navigation stops the remaining inputs. The response contains `sent`
-(inputs delivered) and `navigated: true` when later inputs were withheld.
+A main-frame navigation stops the remaining inputs. A denied subframe request is
+canceled and the frame keeps its current document while the inputs continue.
+The response contains `sent` (inputs delivered) and `navigated: true` when later
+inputs were withheld.
 Existing-session profiles answer `501` with code `OPERATOR_INPUT_UNSUPPORTED`.
 
 ### Screencast stream
