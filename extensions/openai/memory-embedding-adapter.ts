@@ -4,13 +4,17 @@ import {
   type MemoryEmbeddingProviderAdapter,
 } from "openclaw/plugin-sdk/embedding-provider-adapter";
 import { OPENAI_DEFAULT_EMBEDDING_MODEL } from "./default-models.js";
+import {
+  isNativeOpenAiEmbeddingHost,
+  resolveOpenAiEmbeddingIndexModel,
+} from "./embedding-model.js";
 
 function resolveEmbeddingCacheExcludedHeaders(providerId: string, baseUrl: string): string[] {
   const excludedHeaders = ["authorization", "x-api-key", "api-key"];
   if (providerId !== "openai") {
     return excludedHeaders;
   }
-  if (URL.parse(baseUrl)?.hostname.toLowerCase().replace(/\.+$/, "") === "api.openai.com") {
+  if (isNativeOpenAiEmbeddingHost(baseUrl)) {
     excludedHeaders.push("version", "user-agent");
   }
   return excludedHeaders;
@@ -22,6 +26,9 @@ export const openAiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
   transport: "remote",
   authProviderId: "openai",
   autoSelectPriority: 20,
+  resolveIndexIdentity: (options) => ({
+    model: resolveOpenAiEmbeddingIndexModel(options),
+  }),
   create: async (options) => {
     const resolvedProvider = options.provider ?? "openai";
     const { createOpenAiEmbeddingProvider } = await import("./embedding-provider.js");

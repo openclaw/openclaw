@@ -1,5 +1,8 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { EmbeddingProviderCreateOptions } from "../../../../src/plugins/embedding-provider-types.js";
+import {
+  normalizeEmbeddingDestinationKey,
+  resolveRemoteEmbeddingBaseUrl,
+} from "./embedding-provider-adapter-utils.js";
 import { requireApiKey, resolveApiKeyForProvider } from "./openclaw-runtime-auth.js";
 import {
   resolveProviderRequestPolicyConfig,
@@ -18,17 +21,6 @@ function resolveOpenClawAttributionHeaders(): Record<string, string> {
     ...(version ? { version } : {}),
     "User-Agent": version ? `openclaw/${version}` : "openclaw",
   };
-}
-
-function normalizeEmbeddingDestinationKey(baseUrl: string): string | undefined {
-  const parsed = URL.parse(baseUrl);
-  if (!parsed) {
-    return undefined;
-  }
-  const hostname = parsed.hostname.toLowerCase();
-  const port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
-  const pathname = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/$/, "");
-  return `${parsed.protocol}//${hostname}:${port}${pathname}${parsed.search}`;
 }
 
 export function embeddingProviderOwnsDestination(params: {
@@ -73,19 +65,6 @@ function isNativeOpenAIEmbeddingRoute(provider: string, baseUrl: string): boolea
   );
 }
 
-const NATIVE_CHAT_ONLY_SUBSCRIPTION_BASE_URL = "https://chatgpt.com/backend-api/codex";
-
-function isNativeChatOnlySubscriptionRoute(
-  api: string | undefined,
-  baseUrl: string | undefined,
-): boolean {
-  return (
-    api === "openai-chatgpt-responses" &&
-    normalizeEmbeddingDestinationKey(NATIVE_CHAT_ONLY_SUBSCRIPTION_BASE_URL) ===
-      normalizeEmbeddingDestinationKey(baseUrl ?? "")
-  );
-}
-
 export async function resolveRemoteEmbeddingBearerClient(params: {
   provider: RemoteEmbeddingProviderId;
   capability?: string;
@@ -102,15 +81,12 @@ export async function resolveRemoteEmbeddingBearerClient(params: {
     value: remote?.apiKey,
     path: "memory.search.remote.apiKey",
   });
-  const remoteBaseUrl = normalizeOptionalString(remote?.baseUrl);
   const providerConfig = params.options.config.models?.providers?.[params.provider];
-  const providerBaseUrl = isNativeChatOnlySubscriptionRoute(
-    normalizeOptionalString(providerConfig?.api),
-    normalizeOptionalString(providerConfig?.baseUrl),
-  )
-    ? params.defaultBaseUrl
-    : normalizeOptionalString(providerConfig?.baseUrl) || params.defaultBaseUrl;
-  const baseUrl = remoteBaseUrl || providerBaseUrl;
+  const { baseUrl, providerBaseUrl } = resolveRemoteEmbeddingBaseUrl({
+    provider: params.provider,
+    options: params.options,
+    defaultBaseUrl: params.defaultBaseUrl,
+  });
   const providerOwnsDestination = embeddingProviderOwnsDestination({
     baseUrl,
     providerBaseUrl,
