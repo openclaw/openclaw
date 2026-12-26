@@ -4,8 +4,7 @@ import type { ApplicationGateway } from "../app/gateway.ts";
 import { invalidateUserPreferences, saveUserPreferences } from "../app/user-prefs-cache.ts";
 import { loadUserPreferences } from "../app/user-prefs-request.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
-import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
-import { isIncognitoInboxEntry } from "./sidebar-snapshot-model.ts";
+import { isIncognitoInboxEntry, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
 
 const INBOX_SEEN_PREFERENCE_KEY = "ui.inbox.seen";
 const MAX_SEEN_IDS = 300;
@@ -28,7 +27,9 @@ function inboxEntrySeenId(entry: SidebarInboxEntry): string | null {
     case "mention":
       return inboxSeenId(["mention", entry.mention.id]);
     case "attention":
-      return inboxSeenId(["attention", entry.kind, entry.signature]);
+      return entry.arrivedAtMs === undefined
+        ? null
+        : inboxSeenId(["attention", entry.kind, entry.signature]);
     case "outbox":
       return inboxSeenId(["outbox", entry.id, entry.sessionKey]);
     case "update":
@@ -55,12 +56,14 @@ export function isNewInboxEntry(
 
 export class SidebarInboxSeen {
   #record: InboxSeenRecord | null | undefined = undefined;
-  #stored: string[] = [];
+  #confirmed: string[] = [];
+  #pending: string[] | null = null;
   #raw: unknown = null;
   readonly #memory = new Set<string>();
   #client: GatewayBrowserClient | null = null;
   #profileId: string | null = null;
   #available = false;
+  #loaded = false;
   #generation = 0;
   readonly #stop: Array<() => void>;
 
@@ -91,9 +94,18 @@ export class SidebarInboxSeen {
   }
 
   markSeen(entries: readonly SidebarInboxEntry[]): void {
-    if (this.#available && this.#record) {
-      this.#merge(entries, true);
+    if (!this.#available || this.#record === undefined) {
+      return;
     }
+    if (this.#loaded) {
+      this.#merge(entries, true);
+      return;
+    }
+    void this.#load().then((loaded) => {
+      if (loaded) {
+        this.#merge(entries, true);
+      }
+    });
   }
 
   dispose(): void {
@@ -105,7 +117,10 @@ export class SidebarInboxSeen {
   }
 
   #publish(): void {
-    this.#record = this.#available ? { ids: new Set([...this.#stored, ...this.#memory]) } : null;
+    this.#record =
+      this.#available && this.#loaded
+        ? { ids: new Set([...(this.#pending ?? this.#confirmed), ...this.#memory]) }
+        : null;
     this.onChange();
   }
 
@@ -119,23 +134,17 @@ export class SidebarInboxSeen {
         visible.push(id);
       }
     }
-    const previous = this.#stored;
-    const next = [...new Set([...visible, ...previous])].slice(0, MAX_SEEN_IDS);
-    const changed = next.length !== previous.length || next.some((id, i) => previous[i] !== id);
-    this.#stored = changed ? next : previous;
-    this.#publish();
-    if (changed) {
-      void this.#save(entries, previous, retry);
+    const base = this.#pending ?? this.#confirmed;
+    const next = [...new Set([...visible, ...base])].slice(0, MAX_SEEN_IDS);
+    if (next.length !== base.length || next.some((id, i) => base[i] !== id)) {
+      this.#pending = next;
+      void this.#save(entries, next, retry);
     }
+    this.#publish();
   }
 
-  async #save(
-    entries: readonly SidebarInboxEntry[],
-    previous: string[],
-    retry: boolean,
-  ): Promise<void> {
+  async #save(entries: readonly SidebarInboxEntry[], ids: string[], retry: boolean) {
     const client = this.#client;
-    const ids = this.#stored;
     let status = "failed";
     try {
       if (client) {
@@ -147,20 +156,18 @@ export class SidebarInboxSeen {
         ).status;
       }
     } catch {}
-    if (this.#stored !== ids || client !== this.#client) {
+    if (this.#pending !== ids || client !== this.#client) {
       return;
     }
+    this.#pending = null;
     if (status === "ok") {
+      this.#confirmed = ids;
       this.#raw = { ids };
-    } else if (status === "conflict" && retry) {
-      await this.#load();
-      if (this.#record) {
-        this.#merge(entries, false);
-      }
-    } else {
-      this.#stored = previous;
-      this.#publish();
+    } else if (status === "conflict" && retry && (await this.#load())) {
+      this.#merge(entries, false);
+      return;
     }
+    this.#publish();
   }
 
   #synchronize(): void {
@@ -175,9 +182,11 @@ export class SidebarInboxSeen {
       return;
     }
     if (profileId !== this.#profileId) {
-      this.#stored = [];
+      this.#confirmed = [];
+      this.#pending = null;
       this.#raw = null;
       this.#memory.clear();
+      this.#loaded = false;
       this.#record = undefined;
     }
     this.#client = client;
@@ -189,13 +198,13 @@ export class SidebarInboxSeen {
     void this.#load();
   }
 
-  async #load(): Promise<void> {
+  async #load(): Promise<boolean> {
     const client = this.#client;
     const profileId = this.#profileId;
     const generation = ++this.#generation;
     if (!client || !profileId || !this.#available) {
       this.#publish();
-      return;
+      return false;
     }
     let raw: unknown;
     try {
@@ -204,22 +213,19 @@ export class SidebarInboxSeen {
       });
       if (result.status === "ok") {
         raw = result.entries[INBOX_SEEN_PREFERENCE_KEY] ?? null;
-      } else if (result.status === "no_durable_identity") {
+      } else {
         this.#available = false;
       }
     } catch {}
     if (generation !== this.#generation) {
-      return;
+      return false;
     }
     if (raw !== undefined) {
       this.#raw = raw;
-      this.#stored = readStoredIds(raw);
-      this.#publish();
-    } else if (!this.#available) {
-      this.#publish();
-    } else if (this.#record === undefined) {
-      this.#record = null;
-      this.onChange();
+      this.#confirmed = readStoredIds(raw);
+      this.#loaded = true;
     }
+    this.#publish();
+    return raw !== undefined;
   }
 }

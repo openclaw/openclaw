@@ -1,3 +1,4 @@
+import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
 import type { NavigationRouteId } from "../app-navigation.ts";
 import type { ExecApprovalRequest } from "../app/exec-approval.ts";
@@ -69,6 +70,18 @@ export type SidebarInboxEntry =
       type: "update";
       retainedDismissal?: SidebarAttentionDismissal | null;
     });
+
+export function isIncognitoInboxEntry(entry: SidebarInboxEntry): boolean {
+  const keys =
+    entry.type === "outbox"
+      ? [entry.sessionKey]
+      : entry.type === "approval"
+        ? [entry.approval.request.sessionKey, entry.approval.sourceSessionKey]
+        : entry.type === "mention"
+          ? [entry.mention.sessionKey]
+          : [];
+  return keys.some((key) => isIncognitoSessionKey(key));
+}
 
 function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {
   switch (entry.type) {

@@ -24,6 +24,7 @@ import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts
 import { readCompactCronInventory } from "../lib/cron/inventory-source.ts";
 import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
+import { createIdleImport } from "../lib/idle-import.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
@@ -59,7 +60,7 @@ import {
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
 import { SidebarGatewayHealth } from "./sidebar-gateway-health.ts";
-import type { InboxSeenRecord, isNewInboxEntry, SidebarInboxSeen } from "./sidebar-inbox-seen.ts";
+import type * as SeenModule from "./sidebar-inbox-seen.ts";
 
 registerSidebarAttentionEnglish();
 
@@ -117,8 +118,9 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
 
 export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
-  #seen: SidebarInboxSeen | null = null;
-  #isNewInboxEntry: typeof isNewInboxEntry | null = null;
+  #seen: SeenModule.SidebarInboxSeen | null = null;
+  readonly #seenLoad: ReturnType<typeof createIdleImport<typeof SeenModule>>;
+  #isNewInboxEntry: typeof SeenModule.isNewInboxEntry | null = null;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   readonly #automationOffers = new Map<string, { name: string; review: CronJobReview }>();
@@ -214,14 +216,14 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         }
       })
       .catch(() => {});
-    void import("./sidebar-inbox-seen.ts")
-      .then((seen) => {
-        if (!this.#disposed) {
-          this.#isNewInboxEntry = seen.isNewInboxEntry;
-          this.#seen = new seen.SidebarInboxSeen(sources.gateway, onChange);
-        }
-      })
-      .catch(() => {});
+    this.#seenLoad = createIdleImport(
+      () => import("./sidebar-inbox-seen.ts"),
+      (seen) => {
+        this.#isNewInboxEntry = seen.isNewInboxEntry;
+        this.#seen = new seen.SidebarInboxSeen(sources.gateway, onChange);
+      },
+    );
+    void this.#seenLoad.load().catch(() => undefined);
     this.#requestAutomationRecovery();
     this.#synchronizeGateway();
   }
@@ -261,11 +263,11 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     );
   }
 
-  get seen(): InboxSeenRecord | null | undefined {
+  get seen(): SeenModule.InboxSeenRecord | null | undefined {
     return this.#seen?.record;
   }
 
-  isNew(entry: SidebarInboxEntry, record: InboxSeenRecord | null | undefined): boolean {
+  isNew(entry: SidebarInboxEntry, record: SeenModule.InboxSeenRecord | null | undefined): boolean {
     return this.#isNewInboxEntry?.(entry, record) ?? false;
   }
 
@@ -991,6 +993,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       stop();
     }
     this.mentions.dispose();
+    this.#seenLoad.dispose();
     this.#seen?.dispose();
   }
 }

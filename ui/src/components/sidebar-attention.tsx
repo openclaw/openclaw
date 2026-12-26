@@ -18,7 +18,6 @@ import "../styles/sidebar-attention-floating.css";
 import {
   sidebarInboxTabCounts,
   type SidebarAttentionItem,
-  type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
 import type { SidebarAttentionPanelPosition } from "./sidebar-attention-panel.runtime.tsx";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
@@ -70,18 +69,27 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
   let disposed = false;
   const seen = projectSidebarAttentionSeen(context.sidebarAttention);
   const [visit, setVisit] = createSignal<InboxSeenRecord | null | undefined>(undefined);
-  const isNew = (entry: SidebarInboxEntry, record = seen.read()) =>
-    context.sidebarAttention.isNew(entry, record);
-  const outstanding = createMemo(
-    () => props.cachedCount ?? sidebarInboxTabCounts(attention.read()).all,
-  );
-  const count = createMemo(() =>
+  const held = createMemo((previous: { count?: number; newCount?: number } = {}) =>
     props.cachedCount === undefined
-      ? attention.read().filter((entry) => entry.requiresAction && isNew(entry)).length
-      : (props.cachedNewCount ?? props.cachedCount),
+      ? previous
+      : { count: props.cachedCount, newCount: props.cachedNewCount },
   );
-  const tracked = () =>
-    props.cachedCount === undefined ? Boolean(seen.read()) : props.cachedNewCount !== undefined;
+  const badge = createMemo(() => {
+    const entries = attention.read();
+    const total = sidebarInboxTabCounts(entries).all;
+    const record = props.cachedCount === undefined ? seen.read() : undefined;
+    if (record !== undefined) {
+      const fresh = entries.filter(
+        (entry) => entry.requiresAction && context.sidebarAttention.isNew(entry, record),
+      );
+      return { total, count: fresh.length, tracked: record !== null };
+    }
+    const { count = total, newCount } = held();
+    return { total: count, count: newCount ?? count, tracked: newCount !== undefined };
+  });
+  const count = () => badge().count;
+  const outstanding = () => badge().total;
+  const tracked = () => badge().tracked;
   const waiting = createMemo(() => tracked() && count() === 0 && outstanding() > 0);
   const label = createMemo(() =>
     tracked() && count() > 0
@@ -243,7 +251,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
         <Loading>
           <Panel
             entries={attention.read()}
-            isNew={(entry) => isNew(entry, visit())}
+            isNew={(entry) => context.sidebarAttention.isNew(entry, visit())}
             onClose={() => closePanel(true)}
             onDismiss={(dismissal) => context.sidebarAttention.dismiss(dismissal)}
             onNavigate={(route, options) => {

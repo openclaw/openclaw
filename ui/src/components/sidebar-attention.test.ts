@@ -738,20 +738,29 @@ describe("sidebar attention refresh ownership", () => {
     await waitForFast(() => expect(badge()).toEqual([null, true, "23 notifications"]));
   });
 
-  it("retries a failed visit and keeps Incognito requests out of the profile", async () => {
+  it("retries failed reads and saves and keeps Incognito requests out of the profile", async () => {
     const profile = seenProfile();
+    profile.state.readsFail = true;
     const desktop = await profile.device();
     await waitForFast(() => expect(desktop.count()).toBe("1"));
+    profile.state.readsFail = false;
+    await desktop.open();
+    await desktop.close();
+    await waitForFast(() => expect(profile.storedIds()).toHaveLength(1));
+    expect(desktop.count()).toBeNull();
 
+    profile.state.mentions = [mentionItem("second"), ...profile.state.mentions];
+    desktop.receive("mentions");
+    await waitForFast(() => expect(desktop.count()).toBe("1"));
     profile.state.writesFail = true;
     await desktop.open();
     await desktop.close();
     await waitForFast(() => expect(desktop.count()).toBe("1"));
-    expect(profile.storedIds()).toBeUndefined();
+    expect(profile.storedIds()).toHaveLength(1);
     profile.state.writesFail = false;
     await desktop.open();
     await desktop.close();
-    await waitForFast(() => expect(profile.storedIds()).toHaveLength(1));
+    await waitForFast(() => expect(profile.storedIds()).toHaveLength(2));
     expect(desktop.count()).toBeNull();
 
     profile.state.mentions = [
@@ -763,11 +772,16 @@ describe("sidebar attention refresh ownership", () => {
     await desktop.open();
     await desktop.close();
     expect(desktop.count()).toBeNull();
-    expect(profile.storedIds()).toHaveLength(1);
+    expect(profile.storedIds()).toHaveLength(2);
 
     profile.state.readsFail = true;
-    profile.state.mentions = [mentionItem("second"), ...profile.state.mentions];
+    profile.state.mentions = [mentionItem("third"), ...profile.state.mentions];
     desktop.receive("prefs", "mentions");
+    await waitForFast(() => expect(desktop.count()).toBe("1"));
+
+    profile.state.stored = { "ui.inbox.seen": { ids: ["from-another-device"] } };
+    await desktop.open();
+    await desktop.close();
     await waitForFast(() => expect(desktop.count()).toBe("1"));
   });
 
