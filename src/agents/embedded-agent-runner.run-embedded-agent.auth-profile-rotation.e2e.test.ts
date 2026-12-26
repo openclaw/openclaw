@@ -563,7 +563,7 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     },
   );
 
-  it("keeps a failed summary hand-off for the next attempt only, then asks no fallback again", async () => {
+  it("keeps a refused summary hand-off for the next attempt only and the untried fallbacks for later", async () => {
     await writeAuthStore(agentDir);
     const refused = new FailoverError("summary refused", {
       reason: "format",
@@ -590,11 +590,11 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     });
 
     const calls = runEmbeddedAttemptMock.mock.calls.map(([params]) => params);
-    expect(calls.slice(0, 2)).toMatchObject([
+    expect(calls).toMatchObject([
       { summaryFallback: {} },
       { summaryFallback: { handOff: { failed: refused } } },
+      { summaryFallback: {} },
     ]);
-    expect(calls[2]).toEqual(expect.not.objectContaining({ summaryFallback: expect.anything() }));
   });
 
   it.each([

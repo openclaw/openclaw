@@ -573,10 +573,12 @@ export async function recoverEmbeddedRunAttempt(input: {
       input.contextRecoveryState.handOffSummary({ retrying: true });
       return false;
     }
-    const compacted =
-      outcome.decision.action === "fallback_model" &&
-      (await compactForEngineRequest(commonRecoveryInput));
-    input.contextRecoveryState.handOffSummary(compacted ? undefined : { failed: failure });
+    const fallbacksTried = outcome.decision.action === "fallback_model";
+    const compacted = fallbacksTried && (await compactForEngineRequest(commonRecoveryInput));
+    input.contextRecoveryState.handOffSummary(
+      compacted ? undefined : { failed: failure },
+      fallbacksTried && !compacted,
+    );
     return false;
   };
   const emitNetworkWaitStatus = async () => {

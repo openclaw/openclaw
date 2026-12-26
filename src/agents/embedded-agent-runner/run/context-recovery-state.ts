@@ -47,9 +47,9 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
     repetitiveOutputContinueAttempted: false,
-    handOffSummary(next: SummaryHandOff | undefined) {
+    handOffSummary(next: SummaryHandOff | undefined, fallbacksFailed = false) {
       summaryHandOff = next;
-      summaryFallbackSpent ||= next !== undefined && "failed" in next;
+      summaryFallbackSpent ||= fallbacksFailed;
     },
     takeSummaryFallback(): SummaryFallback | undefined {
       const handOff = summaryHandOff;
