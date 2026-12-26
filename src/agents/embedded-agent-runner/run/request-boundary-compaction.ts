@@ -164,7 +164,12 @@ export function createRequestBoundaryCompaction(params: {
   projectedPressure?: LlmBoundaryTokenPressure,
   assembledView?: ReturnType<typeof captureSessionModelContextView>,
 ) => Promise<void> {
-  let failed = false;
+  const { summaryHandOff } = params;
+  let retryingHandOff = summaryHandOff !== undefined && "retrying" in summaryHandOff;
+  let handedOffFailure =
+    summaryHandOff !== undefined && "failed" in summaryHandOff ? summaryHandOff.failed : undefined;
+  let failed = handedOffFailure !== undefined;
+  const onFallbackRequested = failed ? undefined : params.onFallbackRequested;
   const engineBoundary =
     params.engineRequest &&
     createEngineRequestedCompactionBoundary({ ...params, ...params.engineRequest });
@@ -300,7 +305,9 @@ export function createRequestBoundaryCompaction(params: {
     ): Promise<Error | undefined> => {
       const idle = source.precomputed;
       let compactionError: Error | undefined;
-      if (params.hookContext && !(params.summaryHandOff && "retrying" in params.summaryHandOff)) {
+      const announce = !retryingHandOff;
+      retryingHandOff = false;
+      if (params.hookContext && announce) {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
         await runCompactionHooks({
           ...params.hookContext,
@@ -537,21 +544,13 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     const boundarySafe = params.isToolBoundarySafe?.() === true;
+    const priorFailure = handedOffFailure;
+    handedOffFailure = undefined;
     if (failed && !(historyGuard.shouldCompact && boundarySafe)) {
-      return continueWithoutCompaction();
+      return continueWithoutCompaction(priorFailure);
     }
     if (!overWindow && !boundarySafe) {
       return undefined;
-    }
-    const fallbackFailed =
-      params.summaryHandOff && "failed" in params.summaryHandOff
-        ? params.summaryHandOff.failed
-        : undefined;
-    if (fallbackFailed) {
-      if (!historyGuard.shouldCompact && !overWindow) {
-        return undefined;
-      }
-      throw fallbackFailed;
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
@@ -627,7 +626,6 @@ export function createRequestBoundaryCompaction(params: {
               },
       },
     );
-    const { onFallbackRequested } = params;
     const fallbackFailure =
       onFallbackRequested && compactionError
         ? resolveCompactionFailoverError(compactionError, model)

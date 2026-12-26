@@ -1476,7 +1476,7 @@ describe("warm text compaction at the request boundary", () => {
     { need: "optional", contextWindow: 32_000 },
     { need: "required", contextWindow: 8_000 },
   ])(
-    "asks no model again for a $need summary once the fallbacks failed",
+    "asks no model again for a $need summary once the fallbacks failed, and reports their failure once",
     async ({ need, contextWindow }) => {
       const failed = new FailoverError("Insufficient Balance", { reason: "billing" });
       const onFallbackRequested = vi.fn();
@@ -1490,13 +1490,24 @@ describe("warm text compaction at the request boundary", () => {
 
       if (need === "optional") {
         await expect(result).resolves.toBeUndefined();
+        await expect(f.prepareRequest()).resolves.toBeUndefined();
       } else {
         await expect(result).rejects.toBe(failed);
+        await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
       }
       expect(requests).toEqual([]);
       expect(onFallbackRequested).not.toHaveBeenCalled();
     },
   );
+
+  it("announces a summary retried on another account only once", async () => {
+    const f = await oversizedHistory({ summaryHandOff: { retrying: true } });
+    replies = ["summary"];
+
+    await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(hookCalls).not.toContain("hooks:before");
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
 
   it("hands off an optional summary after an unrelated engine decline", async () => {
     const onFallbackRequested = vi.fn();
