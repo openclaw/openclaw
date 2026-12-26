@@ -407,7 +407,7 @@ export function createTeamsReplyStreamController(params: {
     pushApprovalEvent: progressDraft.pushApprovalEvent.bind(progressDraft),
     pushPlanProgress: progressDraft.pushPlanProgress.bind(progressDraft),
 
-    preparePayload(payload: ReplyPayload): ReplyPayload | undefined {
+    preparePayload(payload: ReplyPayload, isToolResult = false): ReplyPayload | undefined {
       if (!stream) {
         return payload;
       }
@@ -436,6 +436,11 @@ export function createTeamsReplyStreamController(params: {
       }
       if (tokensEmitted) {
         const hasMedia = Boolean(payload.mediaUrl || payload.mediaUrls?.length);
+        // A tool can send media between previews. Keep its receipt separate so
+        // the assistant's own final payload can still settle this stream.
+        if (isToolResult && hasMedia) {
+          return payload;
+        }
         pendingFinalPayload = fallbackPayloadForSuppressedFinal(payload);
         streamFinalizationPending = true;
         tokensEmitted = false;
@@ -456,7 +461,7 @@ export function createTeamsReplyStreamController(params: {
     },
 
     claimNativeDelivery(): boolean {
-      if (!nativeDispatchStarted || nativeDeliveryClaimed) {
+      if (!streamFinalizationPending || nativeDeliveryClaimed) {
         return false;
       }
       nativeDeliveryClaimed = true;

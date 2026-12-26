@@ -369,6 +369,59 @@ describe("createMSTeamsReplyDispatcher", () => {
     expect(sendMessagesMock).toHaveBeenCalledTimes(1);
   });
 
+  function createImageDispatcher() {
+    renderMessagesMock.mockImplementation((payloads) =>
+      payloads.map(({ text, mediaUrl }) => ({ text, mediaUrl })),
+    );
+    sendMessagesMock.mockResolvedValueOnce(["image-id"]).mockResolvedValueOnce(["text-id"]);
+    return createDispatcher("personal", { streaming: { mode: "partial" } });
+  }
+
+  it("keeps a tool image separate from the preview and its final receipt", async () => {
+    const teams = createImageDispatcher();
+    const stream = teams.stream();
+    const image = { mediaUrl: "https://example.com/image.png" };
+    teams.replyOptions.onPartialReply?.({ text: "Done" });
+    stream.acknowledge("Done");
+    const tool = await teams.delivery.deliver(image, { kind: "tool" });
+    const final = await teams.send({ text: "Done" });
+    await teams.dispatcherOptions.onSettled?.();
+
+    await expect(tool?.finalization).resolves.toEqual({
+      visibleReplySent: true,
+      messageIds: ["image-id"],
+    });
+    await expectFinalization(final, "Done", ["stream-final"]);
+    expect(stream.close).toHaveBeenCalledTimes(1);
+    expect(sendMessagesMock).toHaveBeenCalledTimes(1);
+    expect(sendMessagesMock.mock.calls[0]?.[0].messages).toEqual([image]);
+  });
+
+  it.each(["tool", "final"] as const)(
+    "does not use an unseen preview as a %s image caption",
+    async (kind) => {
+      const teams = createImageDispatcher();
+      const image = { mediaUrl: "https://example.com/image.png" };
+      const answer = { text: "**Deployment complete.**" };
+      teams.replyOptions.onPartialReply?.(answer);
+      const media = await teams.delivery.deliver(image, { kind });
+      const final = kind === "tool" ? await teams.send(answer) : undefined;
+      await teams.dispatcherOptions.onSettled?.();
+
+      await expect(media?.finalization).resolves.toEqual({
+        visibleReplySent: true,
+        messageIds: ["image-id"],
+      });
+      if (kind === "tool") {
+        await expectFinalization(final, answer.text, ["text-id"]);
+      }
+      expect(teams.stream().emit).not.toHaveBeenCalled();
+      expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual(
+        kind === "tool" ? [image, answer] : [image],
+      );
+    },
+  );
+
   it("preserves acknowledged text when a media-only final has no logical text", async () => {
     renderMessagesMock.mockReturnValue([{ mediaUrl: "https://example.com/image.png" }] as never);
     sendMessagesMock.mockResolvedValue(["media-id"] as never);

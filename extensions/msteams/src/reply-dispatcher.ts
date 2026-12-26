@@ -332,7 +332,7 @@ export function createMSTeamsReplyDispatcher(params: {
   };
   const delivery: ChannelInboundTurnPlan["delivery"] = {
     observeMessageSent: true,
-    deliver: async (payload) => {
+    deliver: async (payload, info) => {
       if (pendingSettlement) {
         await pendingSettlement;
       }
@@ -357,7 +357,10 @@ export function createMSTeamsReplyDispatcher(params: {
         );
         resolvedPayload = nativePayload ?? fallbackPayload;
       }
-      const preparedPayload = streamController.preparePayload(resolvedPayload);
+      const preparedPayload = streamController.preparePayload(
+        resolvedPayload,
+        info.kind === "tool",
+      );
       const native = streamController.claimNativeDelivery();
       if (preparedPayload && !native && findPendingNativeDelivery()) {
         await settleDelivery();
