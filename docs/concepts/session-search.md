@@ -69,7 +69,7 @@ Excerpts are not masked and can contain credentials.
 - In the command palette, exact titles come first, followed by the newest match. When the list is full, one older, shorter title can appear next.
 - If no active chat or message matches, the command palette checks a limited set of titles and excerpts for partial words and common typos. Try `court dep` for **courtyard deposit** or `tram deposit` for words in separate messages in the same chat. Select an excerpt to open that message.
 - The command palette includes sessions that an agent created and that you put in a sidebar group. It leaves out ungrouped spawned sessions and subagent runs.
-- Chats in [cold storage](/reference/session-management-compaction/maintenance#cold-transcript-storage) are searched too. After an upgrade, chats moved there by an earlier version are added in the background. Until then, search reports how many it left out.
+- Chats in [cold storage](/reference/session-management-compaction/maintenance#cold-transcript-storage) are searched too. After an upgrade, chats moved there by an earlier version are added in the background. Until then, search reports how many it left out. If that count stays the same, run `openclaw doctor --fix`. Some chats stored by older versions can be added only after Doctor updates them.
 
 <a id="index-lifecycle" />
 

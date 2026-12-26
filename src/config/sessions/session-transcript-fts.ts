@@ -169,18 +169,16 @@ function buildPostgresSessionTranscriptFtsRows(
 }
 
 const TEXT_PENDING_ID = "openclaw:text-pending";
-const TEXT_ABSENT_ID = "openclaw:text-absent";
+const TEXT_COMPLETE_ID = "openclaw:text-complete";
 
 export function lacksSessionTranscriptText(db: EngineConnection, sessionId: Expression<string>) {
-  const rows = getNodeSqliteKysely<TranscriptFtsDatabase>(db)
+  const complete = getNodeSqliteKysely<TranscriptFtsDatabase>(db)
     .selectFrom("session_transcript_fts_rows")
     .select("id")
-    .where("session_id", "=", sessionId);
+    .where("session_id", "=", sessionId)
+    .where("message_id", "=", TEXT_COMPLETE_ID);
   const eb = expressionBuilder<TranscriptFtsDatabase>();
-  return eb.or([
-    eb.not(eb.exists(rows)),
-    eb.exists(rows.where("message_id", "=", TEXT_PENDING_ID)),
-  ]);
+  return eb.not(eb.exists(complete));
 }
 
 function insertOlderIdentities(
@@ -272,16 +270,16 @@ export function completeSessionTranscriptTextInTransaction(
 ): void {
   deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, { messageIds: [TEXT_PENDING_ID] });
   withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () => {
-    const text = executeSqliteQueryTakeFirstSync(
+    const complete = executeSqliteQueryTakeFirstSync(
       db,
       getNodeSqliteKysely<TranscriptFtsDatabase>(db)
         .selectFrom("session_transcript_fts_rows")
         .select("id")
         .where("session_id", "=", sessionId)
-        .limit(1),
+        .where("message_id", "=", TEXT_COMPLETE_ID),
     );
-    if (!text) {
-      insertOlderIdentities(db, sessionId, [TEXT_ABSENT_ID]);
+    if (!complete) {
+      insertOlderIdentities(db, sessionId, [TEXT_COMPLETE_ID]);
     }
   });
 }

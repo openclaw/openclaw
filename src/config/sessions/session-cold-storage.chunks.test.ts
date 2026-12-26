@@ -395,6 +395,28 @@ it("finishes an interrupted text backfill below the rows of newer chats", async 
   expect(Math.max(...rowIds("= ?"))).toBeLessThan(Math.min(...rowIds("!= ?")));
 });
 
+it("refills a chat whose text an earlier version only partly cleared", async () => {
+  await archive();
+  const find = () =>
+    searchSessionTranscriptsReadOnlySync(
+      { agentId: "main", query: "hello", sessionId: historicalId, limit: 25 },
+      fixture.options,
+    );
+  fixture
+    .database()
+    .prepare(
+      "DELETE FROM session_transcript_fts_rows WHERE id IN (SELECT id FROM session_transcript_fts_rows WHERE session_id = ? ORDER BY id LIMIT 7)",
+    )
+    .run(historicalId);
+  expect(find()).toMatchObject({ hits: { length: 6 }, archivedTranscriptsExcluded: 1 });
+
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
+  expect(find().hits).toHaveLength(12);
+  expect(find()).not.toHaveProperty("archivedTranscriptsExcluded");
+});
+
 it("leaves out text that index cleanup would drop until doctor migrates the chat's navigation", async () => {
   await archive();
   const database = fixture.database();
