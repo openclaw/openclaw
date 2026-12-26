@@ -11,6 +11,7 @@ import {
   collectSourceCheckoutPluginBuildEntries,
   createBundledPluginBuildInventory,
 } from "./scripts/lib/bundled-plugin-build-entries.mjs";
+import { createCompactImportBindingsPlugin } from "./scripts/lib/compact-import-bindings.mts";
 import { createCompactModuleLabelsPlugin } from "./scripts/lib/compact-module-labels.mts";
 import { createEmptyRuntimeChunksPlugin } from "./scripts/lib/empty-runtime-chunks.mts";
 import { createFsSafeWindowsHelperAssetPlugin } from "./scripts/lib/fs-safe-windows-helper-asset.mts";
@@ -321,6 +322,9 @@ function nodeBuildConfig(
     plugins: [
       !(typeof declarations === "object" && declarations.emitDtsOnly) && config.minify === undefined
         ? createCompactModuleLabelsPlugin()
+        : undefined,
+      !(typeof declarations === "object" && declarations.emitDtsOnly) && config.minify === undefined
+        ? createCompactImportBindingsPlugin()
         : undefined,
       typeof declarations === "object" && declarations.emitDtsOnly
         ? undefined
