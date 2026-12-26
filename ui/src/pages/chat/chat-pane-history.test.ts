@@ -808,10 +808,11 @@ it.each([false, true])(
   "releases a pending page as soon as the window changes (reset=%s)",
   async (reset) => {
     const held = createDeferred<ChatHistoryResult>();
+    const total = reset ? 8 : 2_000;
     const { pane, state, request } = historyPane(
       held.promise,
-      historyPage([7, 8], { sessionId: "current", ...pagination(8, 2), windowReset: reset }),
-      historyPage([5, 6], { sessionId: "current", totalMessages: 8 }),
+      historyPage([7, 8], { sessionId: "current", ...pagination(total, 2), windowReset: reset }),
+      historyPage([5, 6], { sessionId: "current", totalMessages: total }),
     );
     state.currentSessionId = "current";
     const older = pane.loadOlderMessages();
@@ -1362,7 +1363,7 @@ it.each([false, true])("silently stops unanchored history (trimmed=%s)", async (
 it.each([
   ["replacement", [7, 8], 2, [7, 8], false],
   ["overlapping", [3, 4], 4, [1, 2, 3, 4], false],
-  ["disjoint", [7, 8], 8, [7, 8], true],
+  ["disjoint", [7, 8], 2_000, [7, 8], true],
   ["tail reset", [3, 4], 4, [3, 4], true],
   ["older reset", [3, 4], 4, [3, 4], true],
 ] as const)(

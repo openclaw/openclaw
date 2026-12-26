@@ -629,7 +629,6 @@ export async function hydrateChatHistory(
       return undefined;
     }
     if (
-      beforeReset &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
       heldSession &&
@@ -643,6 +642,7 @@ export async function hydrateChatHistory(
         response,
         isCurrent,
         read.signal,
+        Boolean(beforeReset),
       );
       if (!isCurrent()) {
         return undefined;

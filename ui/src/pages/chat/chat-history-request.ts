@@ -310,6 +310,7 @@ export async function requestOlderChatHistoryPage(
   isCurrent: () => boolean,
   signal?: AbortSignal,
   compactFill = false,
+  limit = compactFill ? 16 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
 ): Promise<ChatHistoryResult> {
   const result = attachHistoryActivity(
     await retryChatHistoryRead({
@@ -327,7 +328,7 @@ export async function requestOlderChatHistoryPage(
               ? CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS
               : CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
             ...(requestAgentId ? { agentId: requestAgentId } : {}),
-            limit: "messageId" in selector ? 1 : compactFill ? 16 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
+            limit: "messageId" in selector ? 1 : limit,
             maxBytes: compactFill
               ? CHAT_HISTORY_REQUEST_MAX_BYTES
               : CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,

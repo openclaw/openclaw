@@ -744,7 +744,7 @@ describe("full tail after a long live turn", () => {
       {
         messages: transcript.slice(0, initialEnd),
         totalMessages: initialEnd,
-        deltaCursor: "before-stop",
+        ...(cursorReset ? { deltaCursor: "before-stop" } : {}),
         sessionInfo: { ...sessionInfo, hasActiveRun: true, activeLeafEntryId: previousLeaf },
       },
       tail,
@@ -895,6 +895,21 @@ describe("full tail after a long live turn", () => {
     expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
   });
 
+  it.each([2, 3])("joins held rows without a cursor when the tail starts at %s", async (start) => {
+    const { state, request } = await loadAfterLiveTurn(
+      tailFrom(start),
+      async () => ({ messages: transcript.slice(0, start), sessionInfo }),
+      { cursorReset: false },
+    );
+    expect(request).toHaveBeenLastCalledWith(
+      "chat.history",
+      expect.objectContaining({ cursor: "older:tail", limit: start }),
+      expect.anything(),
+    );
+    expect(state.chatMessages).toEqual(transcript);
+    expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
+  });
+
   it.each([
     ["Stop advances the leaf within the prior read", false],
     ["a refresh supersedes the Stop fallback", true],
@@ -925,15 +940,74 @@ describe("full tail after a long live turn", () => {
     expect(state.lastError).toBeNull();
   });
 
-  it.each([
-    ["the full read did not follow a cursor reset", tailFrom(2), { cursorReset: false }],
-    ["the gap exceeds one older page", tailFrom(2, 2000), {}],
-  ])("keeps the lazy boundary when %s", async (_case, tail, options) => {
-    const older = vi.fn(async () => ({ messages: transcript.slice(0, 2), sessionInfo }));
-    const { state } = await loadAfterLiveTurn(tail, older, options);
-    expect(older).not.toHaveBeenCalled();
-    expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older:tail" });
-  });
+  it.each([true, false])(
+    "keeps the lazy boundary when the gap exceeds one older page (cursor reset=%s)",
+    async (cursorReset) => {
+      const older = vi.fn(async () => ({ messages: transcript.slice(0, 2), sessionInfo }));
+      const { state } = await loadAfterLiveTurn(tailFrom(2, 2000), older, { cursorReset });
+      expect(older).not.toHaveBeenCalled();
+      expect(state.chatHistoryPagination).toMatchObject({
+        hasMore: true,
+        olderCursor: "older:tail",
+      });
+    },
+  );
+});
+
+it.each([
+  { name: "past them", first: 1901, held: 1950, total: 2090, older: 1935, limit: 76 },
+  { name: "exactly where they end", first: 1901, held: 1950, total: 2030, older: 1935, limit: 16 },
+  { name: "with fewer than 16", first: 1944, held: 1951, total: 2090, older: 1936, limit: 75 },
+])("joins positioned answers and imported tool rows reopened $name", async (testCase) => {
+  const { first: firstHeld, held, total, older, limit } = testCase;
+  const rows = (first: number, last: number) =>
+    Array.from({ length: last - first + 1 }, (_, index) => {
+      const seq = first + index;
+      return seq % 25 === 1
+        ? message("assistant", `answer ${seq}`, {
+            id: `answer-${seq}`,
+            seq,
+            transcriptPosition: { source: "transcript", rawSeq: seq },
+          })
+        : message("assistant", `tool ${seq}`, {
+            id: `tool-${seq}`,
+            seq,
+            importedFrom: "claude-cli",
+            cliSessionId: "cli-session",
+            externalId: `tool-${seq}`,
+          });
+    });
+  const state = createState({ messages: [] });
+  state.currentSessionId = "session";
+  state.chatDisplayedLeafEntryId = "leaf-held";
+  state.chatMessages = rows(firstHeld, held);
+  state.chatHistoryPagination = { hasMore: true, olderCursor: "older:held", totalMessages: held };
+  const sessionInfo = { ...historySession, activeLeafEntryId: `leaf-${total}` };
+  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) =>
+    (params as { cursor?: string }).cursor === "older:tail"
+      ? {
+          messages: rows(older, total - 80),
+          hasMore: true,
+          olderCursor: "older:gap",
+          sessionInfo,
+        }
+      : {
+          messages: rows(total - 79, total),
+          hasMore: true,
+          olderCursor: "older:tail",
+          nextOffset: 80,
+          totalMessages: total,
+          sessionInfo,
+        },
+  );
+  await loadChatHistory(state);
+  expect(request).toHaveBeenLastCalledWith(
+    "chat.history",
+    expect.objectContaining({ cursor: "older:tail", limit }),
+    expect.anything(),
+  );
+  expect(state.chatMessages).toEqual(rows(Math.min(firstHeld, older), total));
+  expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older:held" });
 });
 
 it("clears live projection ownership after history access is denied", async () => {
