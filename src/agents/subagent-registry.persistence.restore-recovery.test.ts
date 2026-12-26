@@ -22,7 +22,10 @@ import {
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryToSqlite,
 } from "./subagents/registry/subagent-registry-state.fixture.test-support.js";
-import { activateSubagentPersistenceRegistry } from "./subagents/registry/subagent-registry.persistence-fixture.test-support.js";
+import {
+  activateSubagentPersistenceRegistry,
+  announceSpy,
+} from "./subagents/registry/subagent-registry.persistence-fixture.test-support.js";
 import {
   canonicalSubagentRunFixtures,
   settleSubagentRegistryPersistenceWork,
@@ -38,14 +41,9 @@ import {
 } from "./subagents/registry/subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagents/registry/subagent-registry.types.js";
 
-const { announceSpy } = vi.hoisted(() => ({
-  announceSpy: vi.fn(async () => "delivered" as const),
-}));
-// mock-isolation: Announce flows are recorded without delivering through the Gateway.
-vi.mock("./subagents/announce/subagent-announce.js", () => ({
-  runSubagentAnnounceFlow: announceSpy,
-  captureSubagentCompletionReply: vi.fn(async () => undefined),
-}));
+// The persistence fixture mocks this module around the real one. Load it here so its
+// first import does not run inside a timed registry wait.
+await import("./subagents/announce/subagent-announce.js");
 
 // No persistence redirect: upstream (14fe10d01c) deleted persistSubagentRunsToDisk,
 // and every registry write now goes through mutateSubagentRuns to the real SQLite worker.
@@ -162,7 +160,7 @@ describe("subagent registry persistence", () => {
   afterEach(async () => {
     await settleSubagentRegistryPersistenceWork();
     await resetSubagentRegistryForTests({ persist: false });
-    await cleanupSessionStateForTest();
+    await cleanupSessionStateForTest({ stateDir: tempStateDir ?? undefined });
     closeOpenClawStateDatabaseForTest();
     if (tempStateDir) {
       await fs.rm(tempStateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
@@ -244,7 +242,11 @@ describe("subagent registry persistence", () => {
     await settleSubagentRegistryPersistenceWork();
 
     expect(callGateway).not.toHaveBeenCalled();
-    expect(announceSpy).not.toHaveBeenCalled();
+    // Cleanup still resolves the continuation election, with nothing posted to the requester.
+    expect(announceSpy).toHaveBeenCalledTimes(1);
+    expect(announceSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ childRunId: runId, suppressRequesterPost: true }),
+    );
     expect(readPersistedRuns().get(runId)?.execution).toMatchObject({
       status: "terminal",
       outcome: { status: "error", error: expect.stringContaining("interrupted") },
