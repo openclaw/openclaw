@@ -171,6 +171,12 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
     (await import("../agents/workspace.js")).DEFAULT_AGENT_WORKSPACE_DIR;
   const shouldWriteWorkspace =
     !snapshot.exists || (desiredWorkspace !== undefined && configuredWorkspace !== workspace);
+  const updateAgentWorkspaceOnly =
+    snapshot.exists &&
+    Boolean(defaultEntryWorkspace) &&
+    listAgentEntries(resolvedConfig).length > 1 &&
+    (!resolvedDefaults.workspace ||
+      resolveUserPath(defaultEntryWorkspace!) !== resolveUserPath(resolvedDefaults.workspace));
   const selectedDir =
     shouldWriteWorkspace && defaultEntryWorkspace ? resolveUserPath(workspace) : undefined;
   const keepSharedRoot =
@@ -178,6 +184,7 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
     defaultEntryWorkspace &&
     selectedDir === resolveUserPath(defaultEntryWorkspace) &&
     (!resolvedDefaults.workspace || selectedDir !== resolveUserPath(resolvedDefaults.workspace));
+  const keepSharedDefaults = updateAgentWorkspaceOnly || Boolean(keepSharedRoot);
   const shouldWriteGatewayMode = resolvedConfig.gateway?.mode === undefined;
   const writeInheritedGatewayModeOverride =
     shouldWriteGatewayMode && isInheritedPath(["gateway", "mode"]);
@@ -209,7 +216,7 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
         ...next,
         agents: {
           ...next.agents,
-          ...(!keepSharedRoot ? { defaults: { ...next.agents?.defaults, workspace } } : {}),
+          ...(!keepSharedDefaults ? { defaults: { ...next.agents?.defaults, workspace } } : {}),
           ...(entries ? { entries } : {}),
         },
       };
@@ -242,7 +249,11 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
   const updates: string[] = [];
   if (shouldWriteWorkspace) {
     updates.push(
-      keepSharedRoot ? `set workspace for ${selectedAgentId}` : "set agents.defaults.workspace",
+      updateAgentWorkspaceOnly
+        ? `set agents.entries.${selectedAgentId}.workspace`
+        : keepSharedRoot
+          ? `set workspace for ${selectedAgentId}`
+          : "set agents.defaults.workspace",
     );
   }
   if (shouldWriteGatewayMode) {
