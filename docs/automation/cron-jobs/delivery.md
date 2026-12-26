@@ -42,7 +42,7 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 
 ### Chat results
 
-When `gateway.publicOrigin` is configured and the Control UI is enabled, chat notifications include an **Inspect** link to the run or its session.
+When `gateway.publicOrigin` is configured and the Control UI is enabled, chat notifications include an **Inspect** link to the run or its session. Set `cron.announce.inspectLinks` to `errors` to include links only in failure alerts, or `never` to omit them from all chat notifications. The default is `always`.
 
 With `cron.labelResults: true` (default off), an announced result with text opens with a `[job name]` line (the job id when it has no name).
 
@@ -172,7 +172,7 @@ A job with a failure route alerts from its first failure. The route is a configu
 - The same unresolved failure repeats at most once a day. A different failure can alert again after the cooldown (default 1 hour). A successful run clears the failure silently.
 - A run whose reply says the task is blocked is a successful run. It follows normal delivery and sends no failure alert. Provider failures and execution timeouts do.
 - When delivery was requested, chat alerts say whether a message from the run reached its primary channel. A progress update counts as a message.
-- Chat alerts give a plain cause and the next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks keep the raw error; read `runAtMs` for the start time.
+- Chat alerts give a plain cause and the next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks keep the raw error; read `runAtMs` for the start time. With `gateway.publicOrigin` and the Control UI enabled, chat alerts include an `Inspect` link unless `cron.announce.inspectLinks` is `never`.
 - The "times in a row" count covers failures with the same cause. `failureAlert.after` counts every consecutive failure.
 - Sign-in failures can post a notice in the agent's conversation even without an alert route.
 - A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. An `on-exit` job ends on any execution error.
