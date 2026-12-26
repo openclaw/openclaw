@@ -52,8 +52,8 @@ const controlUiPerformanceBudgets = {
   // Sidebar route flags read at render time: +2,177 B gzip (+3,769 B raw), measured on the PR head over base 4885df11; about 1.4 KB is the sidebar code, the rest is how two chat chunks compress.
   // Incremental sidebar row projection: +1,525 B gzip, measured on the PR head over base 31d7e0a8.
   // Side chat pane opens while its fork is created: +839 B gzip, measured on the PR head over base ddedaaa8.
-  // New Notifications since the last visit: +1,076 B gzip, measured on the PR head over base 2f6f7667; the badge must be right on first paint, and the seen-state module loads after boot.
-  chatBootJsGzipBytes: 1_364_657,
+  // New Notifications since the last visit: +613 B gzip, measured on the PR head over base 2f6f7667; the badge must be right on first paint, and the seen-state module loads after boot.
+  chatBootJsGzipBytes: 1_364_194,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,

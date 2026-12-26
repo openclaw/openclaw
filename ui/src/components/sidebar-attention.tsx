@@ -15,10 +15,7 @@ import { listen } from "../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { showToast } from "../lib/toast.ts";
 import "../styles/sidebar-attention-floating.css";
-import {
-  sidebarInboxTabCounts,
-  type SidebarAttentionItem,
-} from "./sidebar-attention-entries.ts";
+import { sidebarInboxTabCounts, type SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 import type { SidebarAttentionPanelPosition } from "./sidebar-attention-panel.runtime.tsx";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import type { InboxSeenRecord } from "./sidebar-inbox-seen.ts";

@@ -24,9 +24,9 @@ import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts
 import { readCompactCronInventory } from "../lib/cron/inventory-source.ts";
 import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
-import { createIdleImport } from "../lib/idle-import.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
+import { createIdleImport } from "../lib/idle-import.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import {
   loadModelAuthStatus,

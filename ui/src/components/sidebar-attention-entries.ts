@@ -1,5 +1,5 @@
-import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
+import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import type { NavigationRouteId } from "../app-navigation.ts";
 import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import type { CustodianAlert } from "./custodian-alert-contract.ts";
