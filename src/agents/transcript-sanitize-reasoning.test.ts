@@ -30,4 +30,56 @@ describe("Responses reasoning transcript preservation", () => {
     });
     expect(JSON.stringify(redacted)).not.toContain("\u2026");
   });
+  it("keeps plaintext reasoning for Responses-compatible endpoints without ciphertext", () => {
+    // DeepSeek-style endpoints return reasoning as plaintext and require it back verbatim on
+    // continuations; they carry no encrypted_content, so the transcript must keep the plaintext.
+    const signature = JSON.stringify({
+      id: "rs_deepseek_1",
+      type: "reasoning",
+      summary: [{ type: "summary_text", text: "summary of the chain of thought" }],
+      content: [{ type: "reasoning_text", text: "the chain of thought" }],
+      status: "completed",
+    });
+    const message = castAgentMessage({
+      role: "assistant",
+      provider: "deepseek",
+      api: "openai-responses",
+      model: "deepseek-flash",
+      content: [
+        { type: "thinking", thinking: "the chain of thought", thinkingSignature: signature },
+      ],
+    });
+
+    const sanitized = sanitizeTranscriptMessage(message);
+    const stored = JSON.parse(String((sanitized as any).content[0].thinkingSignature));
+
+    expect(stored.summary).toEqual([]);
+    expect(stored.content).toEqual([{ type: "reasoning_text", text: "the chain of thought" }]);
+    expect(stored.encrypted_content).toBeUndefined();
+  });
+
+  it("drops summary-only reasoning for Responses-compatible endpoints without ciphertext", () => {
+    // Only reasoning_text can verify a stateless continuation; a retained summary would add
+    // transcript text and poison the next cached continuation without enabling the request.
+    const signature = JSON.stringify({
+      id: "rs_deepseek_2",
+      type: "reasoning",
+      summary: [{ type: "summary_text", text: "summary of the chain of thought" }],
+      status: "completed",
+    });
+    const message = castAgentMessage({
+      role: "assistant",
+      provider: "deepseek",
+      api: "openai-responses",
+      model: "deepseek-flash",
+      content: [{ type: "thinking", thinking: "", thinkingSignature: signature }],
+    });
+
+    const sanitized = sanitizeTranscriptMessage(message);
+    const stored = JSON.parse(String((sanitized as any).content[0].thinkingSignature));
+
+    expect(stored.summary).toEqual([]);
+    expect(stored.content).toBeUndefined();
+    expect(stored.id).toBe("rs_deepseek_2");
+  });
 });
