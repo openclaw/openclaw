@@ -119,6 +119,32 @@ function replayAdmitted(
   if (bytes > maxBytes) {
     return projection;
   }
+  const retention = replaySnapshots.evictedRetention + version.rawSeq;
+  let retainedBytes = bytes;
+  let retainedCount = 1;
+  for (const snapshot of replaySnapshots.entries.values()) {
+    retainedBytes += snapshot.bytes;
+    retainedCount++;
+  }
+  const evicted: [string, ReplaySnapshot][] = [];
+  for (const entry of [...replaySnapshots.entries].toSorted(
+    (left, right) => left[1].retention - right[1].retention,
+  )) {
+    if ((retainedCount <= 16 && retainedBytes <= maxBytes) || entry[1].retention > retention) {
+      break;
+    }
+    evicted.push(entry);
+    retainedCount--;
+    retainedBytes -= entry[1].bytes;
+  }
+  if (retainedCount > 16 || retainedBytes > maxBytes) {
+    replaySnapshots.evictedRetention = retention;
+    return projection;
+  }
+  for (const [scope, snapshot] of evicted) {
+    replaySnapshots.evictedRetention = snapshot.retention;
+    discardReplaySnapshot(scope);
+  }
   replaySnapshots.unsubscribe ??= sessionChanges.subscribeFacts((change) => {
     if ("all" in change || change.facts?.kind === "removed") {
       for (const [scope, snapshot] of replaySnapshots.entries) {
@@ -139,27 +165,9 @@ function replayAdmitted(
     projection,
     sessionKey: binding.actor.target.sessionKey,
     bytes,
-    retention: replaySnapshots.evictedRetention + version.rawSeq,
+    retention,
     unregister,
   });
-  let retainedBytes = 0;
-  for (const snapshot of replaySnapshots.entries.values()) {
-    retainedBytes += snapshot.bytes;
-  }
-  while (replaySnapshots.entries.size > 16 || retainedBytes > maxBytes) {
-    let evicted: [string, ReplaySnapshot] | undefined;
-    for (const entry of replaySnapshots.entries) {
-      if (!evicted || entry[1].retention < evicted[1].retention) {
-        evicted = entry;
-      }
-    }
-    if (!evicted) {
-      break;
-    }
-    replaySnapshots.evictedRetention = evicted[1].retention;
-    retainedBytes -= evicted[1].bytes;
-    discardReplaySnapshot(evicted[0]);
-  }
   return projection;
 }
 
