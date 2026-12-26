@@ -100,6 +100,134 @@ describe("ClickClack discussion service", () => {
     }
   });
 
+  it("drains an admitted discussion open before cancelling background work", async () => {
+    await h.service.bindGatewayEvents(undefined, createTestPluginServiceScheduler());
+    const entered = createDeferred<void>();
+    const release = createDeferred<ClickClackChannel>();
+    h.createChannel.mockImplementationOnce(async (_workspaceId) => {
+      entered.resolve();
+      return await release.promise;
+    });
+
+    const opening = h.service.open(sessionKey);
+    await entered.promise;
+    let cleaned = false;
+    const cleanup = h.service.cleanup().then(() => {
+      cleaned = true;
+    });
+    await Promise.resolve();
+    expect(cleaned).toBe(false);
+
+    const createInput = h.createChannel.mock.calls[0]?.[1];
+    if (!createInput) {
+      throw new Error("Expected the delayed discussion create request");
+    }
+    release.resolve(discussionChannel(createInput));
+    await expect(opening).resolves.toMatchObject({ state: "open" });
+    await cleanup;
+  });
+
+  it("drains an admitted existing-binding rename before cancelling background work", async () => {
+    await h.service.bindGatewayEvents(undefined, createTestPluginServiceScheduler());
+    await h.service.open(sessionKey);
+    h.setSessionEntry({ label: "Renamed" });
+    const entered = createDeferred<void>();
+    const release = createDeferred<ClickClackChannel>();
+    h.updateChannel.mockImplementationOnce(async (channelId, patch) => {
+      entered.resolve();
+      const response = await release.promise;
+      return { ...response, id: channelId, ...patch };
+    });
+
+    const opening = h.service.open(sessionKey);
+    await entered.promise;
+    let cleaned = false;
+    const cleanup = h.service.cleanup().then(() => {
+      cleaned = true;
+    });
+    await Promise.resolve();
+    expect(cleaned).toBe(false);
+
+    release.resolve(
+      discussionChannel({ id: "chn_discussion", route_id: "route_discussion", name: "renamed" }),
+    );
+    await expect(opening).resolves.toMatchObject({ state: "open" });
+    await cleanup;
+    expect(h.store.lookup(sessionKey)).toMatchObject({ label: "Renamed" });
+  });
+
+  it("drains an admitted discussion.info rename before cancelling background work", async () => {
+    await h.service.bindGatewayEvents(undefined, createTestPluginServiceScheduler());
+    await h.service.open(sessionKey);
+    h.setSessionEntry({ label: "Renamed" });
+    const entered = createDeferred<void>();
+    const release = createDeferred<ClickClackChannel>();
+    h.updateChannel.mockImplementationOnce(async (channelId, patch) => {
+      entered.resolve();
+      const response = await release.promise;
+      return { ...response, id: channelId, ...patch };
+    });
+
+    const operation = h.service.info(sessionKey);
+    await entered.promise;
+    const cleanup = h.service.cleanup();
+    await Promise.resolve();
+    expect(h.store.lookup(sessionKey)?.label).toBe("Title");
+
+    release.resolve(
+      discussionChannel({ id: "chn_discussion", route_id: "route_discussion", name: "renamed" }),
+    );
+    await expect(operation).resolves.toMatchObject({ state: "open" });
+    await cleanup;
+    expect(h.store.lookup(sessionKey)).toMatchObject({ label: "Renamed" });
+  });
+
+  it("drains a scheduled discussion rename before cancelling background work", async () => {
+    await h.service.bindGatewayEvents(undefined, createTestPluginServiceScheduler());
+    await h.service.open(sessionKey);
+    h.setSessionEntry({ label: "Renamed" });
+    const entered = createDeferred<void>();
+    const release = createDeferred<ClickClackChannel>();
+    h.updateChannel.mockImplementationOnce(async (channelId, patch) => {
+      entered.resolve();
+      const response = await release.promise;
+      return { ...response, id: channelId, ...patch };
+    });
+
+    const operation = h.service.reconcile(sessionKey);
+    await entered.promise;
+    const cleanup = h.service.cleanup();
+    await Promise.resolve();
+    expect(h.store.lookup(sessionKey)?.label).toBe("Title");
+
+    release.resolve(
+      discussionChannel({ id: "chn_discussion", route_id: "route_discussion", name: "renamed" }),
+    );
+    await expect(operation).resolves.toBeUndefined();
+    await cleanup;
+    expect(h.store.lookup(sessionKey)).toMatchObject({ label: "Renamed" });
+  });
+
+  it("cancels a scheduled rename while channel-name preparation is still pending", async () => {
+    await h.service.bindGatewayEvents(undefined, createTestPluginServiceScheduler());
+    await h.service.open(sessionKey);
+    h.setSessionEntry({ label: "Renamed" });
+    const lookupEntered = createDeferred<void>();
+    h.channels.mockImplementationOnce(async () => {
+      lookupEntered.resolve();
+      return await new Promise<ClickClackChannel[]>(() => {});
+    });
+
+    const operation = h.service.reconcile(sessionKey);
+    await lookupEntered.promise;
+    const cleanup = h.service.cleanup();
+
+    await cleanup;
+    await expect(operation).rejects.toThrow(/abort/i);
+    expect(h.updateChannel).not.toHaveBeenCalled();
+    expect(h.store.lookup(sessionKey)).toMatchObject({ label: "Title" });
+  });
+
   it.each(["disabled", "retargeted", "revoked", "replaced"] as const)(
     "does not update or resurrect a discussion after %s during binding preparation",
     async (change) => {

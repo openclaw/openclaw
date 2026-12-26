@@ -8,6 +8,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveClickClackInboundAccess } from "./access.js";
 import {
   getClickClackDiscussionBindingStore,
   type ClickClackDiscussionBinding,
@@ -114,6 +115,35 @@ function handleCurrent(
 }
 
 describe("ClickClack inbound mention gating", () => {
+  it("cancels the bot-thread root lookup with the Gateway signal", async () => {
+    const account = threadAccount();
+    const abort = new AbortController();
+    const rootLookup = vi.fn<typeof fetch>((_input, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(init.signal?.reason ?? new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      });
+    });
+    vi.stubGlobal("fetch", rootLookup);
+
+    const resolving = resolveClickClackInboundAccess({
+      account,
+      config: accountConfig(account),
+      message: threadMessage(),
+      signal: abort.signal,
+    });
+    await vi.waitFor(() => expect(rootLookup).toHaveBeenCalledOnce());
+    const requestSignal = rootLookup.mock.calls[0]?.[1]?.signal;
+    expect(requestSignal).toBeDefined();
+
+    abort.abort();
+    expect(requestSignal?.aborted).toBe(true);
+    await expect(resolving).resolves.toMatchObject({ shouldDispatch: false });
+  });
+
   it.each([
     { body: "! poll", allowed: false },
     { body: "hello ! poll", allowed: false },
