@@ -79,7 +79,7 @@ import {
 } from "../daemon-cli/shared.js";
 import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
-import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import { resolveNodeGatewayOptions } from "./gateway-options.js";
 
 type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
@@ -139,7 +139,8 @@ function formatNodeStateSelectors(
   return [
     ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
     ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
-    ...(env.OPENCLAW_CONFIG_PATH?.trim()
+    ...(normalizePathForComparison(configPath) !==
+    normalizePathForComparison(resolveConfigPath({}, stateDir))
       ? [`OPENCLAW_CONFIG_PATH=${quoteCliArg(configPath)}`]
       : []),
   ];
@@ -147,8 +148,13 @@ function formatNodeStateSelectors(
 
 function formatNodeServiceConfigMismatch(
   serviceEnv: NodeJS.ProcessEnv,
+  workingDirectory: string | undefined,
 ): { message: string; hints: string[] } | undefined {
-  const serviceConfig = resolveConfigPath(serviceEnv);
+  const selector = serviceEnv.OPENCLAW_CONFIG_PATH?.trim();
+  const serviceConfig =
+    selector && workingDirectory && !path.isAbsolute(selector) && !selector.startsWith("~")
+      ? path.resolve(workingDirectory, selector)
+      : resolveConfigPath(serviceEnv);
   const shellConfig = resolveConfigPath(process.env);
   if (normalizePathForComparison(serviceConfig) === normalizePathForComparison(shellConfig)) {
     return undefined;
@@ -167,7 +173,10 @@ export async function findNodeServiceConfigMismatch(): Promise<string | undefine
   if (!resolveManagedGatewayServiceCommand(command)) {
     return undefined;
   }
-  const mismatch = formatNodeServiceConfigMismatch(mergeGatewayServiceEnv(process.env, command));
+  const mismatch = formatNodeServiceConfigMismatch(
+    mergeGatewayServiceEnv(process.env, command),
+    command?.workingDirectory,
+  );
   return mismatch ? [mismatch.message, ...mismatch.hints].join("\n") : undefined;
 }
 
@@ -269,11 +278,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
     OPENCLAW_HOME: process.env.OPENCLAW_HOME,
-    OPENCLAW_CONFIG_PATH: hasEnvironmentFileSource(
-      existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH,
-    )
-      ? undefined
-      : process.env.OPENCLAW_CONFIG_PATH,
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ??
       existingManagedCommand?.environment?.OPENCLAW_WRAPPER ??
@@ -394,7 +398,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const configMismatch = existingManagedCommand
-    ? formatNodeServiceConfigMismatch(serviceEnv)
+    ? formatNodeServiceConfigMismatch(serviceEnv, existingManagedCommand.workingDirectory)
     : undefined;
   if (configMismatch) {
     fail(configMismatch.message, configMismatch.hints);
@@ -470,6 +474,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     runtime,
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
   });
+  if (
+    hasEnvironmentFileSource(existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH)
+  ) {
+    delete environment.OPENCLAW_CONFIG_PATH;
+  }
   if (gatewayTarget?.kind === "openclaw-id") {
     delete environment.OPENCLAW_GATEWAY_TOKEN;
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
@@ -517,20 +526,22 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const updateSelectors =
     process.platform === "win32"
       ? []
-      : formatNodeStateSelectors(
-          { ...environment, OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH },
-          shellState,
-          shellConfig,
-        );
+      : formatNodeStateSelectors(environment, shellState, shellConfig);
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
     "openclaw",
     "npx -y openclaw@latest",
   );
+  const windowsConfigSelector =
+    process.platform === "win32" &&
+    normalizePathForComparison(shellConfig) !==
+      normalizePathForComparison(resolveConfigPath({}, shellState))
+      ? `$env:OPENCLAW_CONFIG_PATH = ${quotePowerShellArg(shellConfig)}; `
+      : "";
   const installationMessage = [
     `OpenClaw ${VERSION}`,
     `Runtime: ${runtime} (${programArguments[0]})`,
     `Service command: ${programArguments.map(quoteCliArg).join(" ")}`,
-    `Update this node: ${[...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ")}`,
+    `Update this node: ${windowsConfigSelector}${[...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ")}`,
   ].join("\n");
 
   if (!json) {

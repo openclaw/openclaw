@@ -360,6 +360,32 @@ describe("runNodeDaemonInstall", () => {
     });
     await runNodeDaemonInstall({ force: true });
     expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBeUndefined();
+    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+  });
+
+  it("prints the config path in the Windows update command", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const config = path.resolve("custom", "node.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+    await runNodeDaemonInstall({ force: true });
+    installedPlan();
+    expect(mocks.runtime.log.mock.calls.join("\n")).toContain(
+      `Update this node: $env:OPENCLAW_CONFIG_PATH = '${config}'; npx -y openclaw@latest node install --force`,
+    );
+  });
+
+  it("reads a relative service config path from the service's working directory", async () => {
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.resolve("/home/pi/node.json"));
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      workingDirectory: path.resolve("/home/pi"),
+      environment: { OPENCLAW_CONFIG_PATH: "./node.json" },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(
+      path.resolve("/home/pi/node.json"),
+    );
   });
   const plaintextGateway = ["--host", "gateway.internal", "--port", "18789", "--no-tls"];
   it.each([
