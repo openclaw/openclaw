@@ -339,8 +339,7 @@ function ChatThreadContent(
     if (!messages) {
       return input.props;
     }
-    const thread = merge(input.props, { messages });
-    return thread;
+    return merge(input.props, { messages, messagesWithContext: input.props.messages });
   });
   const current = createMemo(() => {
     const searchState = search().read();

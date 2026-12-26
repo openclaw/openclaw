@@ -4,7 +4,7 @@ import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { waitForFast } from "../../../test-helpers/wait-for.ts";
 // @vitest-environment jsdom
-import { createRealtimeTalkConversationState } from "./conversation-state.ts";
+import { createRealtimeTalkConversationState, visibleTalkCaptions } from "./conversation-state.ts";
 import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
 import { useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
 import { RealtimeTalkSession } from "./session.ts";
@@ -113,7 +113,7 @@ function createCall(
               payload: {
                 ...(role === "user" ? { role } : {}),
                 text,
-                transcriptId: isFinal ? `voice:${voiceSessionId}:gateway-${role}` : undefined,
+                transcriptId: `voice:${voiceSessionId}:gateway-${role}`,
               },
             },
           },
@@ -122,7 +122,7 @@ function createCall(
     },
     entries: () => conversation.entries.map(({ role, text }) => ({ role, text })),
     entryStates: () => conversation.entries,
-    texts: () => conversation.entries.map(({ text }) => text),
+    texts: () => visibleTalkCaptions(conversation.entries).map(({ text }) => text),
     saved: () =>
       requests
         .filter(({ method }) => method === "talk.client.transcript")
@@ -216,7 +216,9 @@ describe("browser Talk provider item ordering", () => {
         { role: "user", text: expected[0] },
         { role: "assistant", text: expected[1] },
       ]);
-      expect(call.entryStates().every((entry) => entry.isStreaming)).toBe(true);
+      expect(call.entryStates().every((entry) => entry.isStreaming && entry.transcriptId)).toBe(
+        true,
+      );
       expect(transcripts.every((entry) => !entry.final && entry.itemId === undefined)).toBe(true);
       call.gatewaySpeech("user", "Other call", true, "voice-2");
       expect(call.texts()).toEqual(expected);
@@ -455,17 +457,18 @@ describe("browser Talk provider item ordering", () => {
 
   it("drains a known successor when its predecessor never arrives before stop", async () => {
     const call = await start();
-    item(call.peer, "a2", "assistant", "a1");
+    item(call.peer, "a2", "assistant", "tool");
     final(call.peer, "a2", "assistant", "next answer");
     item(call.peer, "a1", "assistant", "missing-user");
     final(call.peer, "a1", "assistant", "known answer");
+    added(call.peer, "a1", { id: "tool", type: "function_call_output" });
     expect(call.close).not.toHaveBeenCalled();
     expect(call.writes()).toEqual([]);
-    expect(call.texts()).toEqual(["known answer", "next answer"]);
+    expect(call.texts()).toEqual(["next answer"]);
     void call.session.stop();
     await waitForFast(() => expect(call.requests.at(-1)?.method).toBe("talk.client.close"));
     expect(call.saved()).toEqual(["known answer", "next answer"]);
-    // The late order determines storage IDs without swapping captions already on screen.
+    // Drain in provider order, including the intervening tool item.
     expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual([
       ["known answer", "voice:voice-1:1"],
       ["next answer", "voice:voice-1:2"],

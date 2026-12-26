@@ -31,7 +31,6 @@ export type RealtimeTalkTranscript = {
   itemId?: string;
   transcriptId?: string;
   order?: number;
-  previousItemId?: string;
 };
 
 export type RealtimeTalkTranscriptItem =

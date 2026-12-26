@@ -58,6 +58,7 @@ export function createTalkClientGatewayControlOwner(
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let transcriptSequence = 0;
+  const pendingEntries: Partial<Record<"user" | "assistant", string>> = {};
   let acceptingProviderTranscripts = true;
   let appendTranscript = params.appendTranscript;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
@@ -373,7 +374,12 @@ export function createTalkClientGatewayControlOwner(
     if (final ? !text.trim() : !text) {
       return;
     }
-    const entryId = final ? `${entryPrefix}-${++transcriptSequence}` : undefined;
+    // The provider drains one aggregate per speaker. Its final can be
+    // persisted after the browser has already closed the media channel.
+    const entryId = (pendingEntries[role] ??= `${entryPrefix}-${++transcriptSequence}`);
+    if (final) {
+      delete pendingEntries[role];
+    }
     if (!signal.aborted) {
       const turnId = harness.ensureTurn();
       harness.emit({
@@ -389,14 +395,12 @@ export function createTalkClientGatewayControlOwner(
         payload: {
           ...(role === "user" ? { role } : {}),
           text,
-          ...(entryId
-            ? { transcriptId: voiceTranscriptEventId(params.voiceSessionId, entryId) }
-            : {}),
+          transcriptId: voiceTranscriptEventId(params.voiceSessionId, entryId),
         },
         final,
       });
     }
-    if (!entryId || !acceptingProviderTranscripts) {
+    if (!final || !acceptingProviderTranscripts) {
       return;
     }
     void appendTranscript({

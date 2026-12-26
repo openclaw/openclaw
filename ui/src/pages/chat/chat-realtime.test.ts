@@ -421,6 +421,9 @@ it.each(["microphone", "preparation"] as const)(
     if (failure === "microphone") {
       await read().realtimeTalkUseSystemDefault!();
       expect(inspectSession().localOptions.inputDeviceId).toBeUndefined();
+      inspectSession().callbacks.onStatus?.("error", "Disconnected.");
+      dismissRealtimeTalkError(state);
+      expect(read().realtimeTalkSession).toBeNull();
     }
     expect(endedTalkPlacements(entries(), state.sessionKey)).toEqual([
       expect.objectContaining({ transcriptId: "voice:call:1", afterMessageId: "reply" }),

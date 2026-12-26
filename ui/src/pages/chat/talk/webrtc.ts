@@ -455,29 +455,22 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       if (typeof text !== "string" || !text) {
         return;
       }
-      switch (frame.type) {
-        case "output.text.delta":
-        case "transcript.delta":
-          this.emitTranscript(
-            frame.type === "transcript.delta" ? "user" : "assistant",
-            text,
-            false,
-            undefined,
-            "verbatim",
-          );
-          break;
-        case "output.text.done":
-        case "transcript.done":
-          if (frame.final === true && typeof transcriptId === "string" && transcriptId) {
-            const role = frame.type === "transcript.done" ? "user" : "assistant";
-            callbacks.onTranscript?.({
-              role,
-              text,
-              transcriptId,
-              final: true,
-              textMode: "snapshot",
-            });
-          }
+      const final = frame.final === true;
+      const role =
+        frame.type === (final ? "transcript.done" : "transcript.delta")
+          ? "user"
+          : frame.type === (final ? "output.text.done" : "output.text.delta")
+            ? "assistant"
+            : undefined;
+      const id = typeof transcriptId === "string" && transcriptId ? transcriptId : undefined;
+      if (role && (!final || id)) {
+        callbacks.onTranscript?.({
+          role,
+          text,
+          transcriptId: id,
+          final,
+          textMode: final ? "snapshot" : "verbatim",
+        });
       }
     });
   }

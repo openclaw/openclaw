@@ -70,7 +70,7 @@ it("trims caption text like the saved message it becomes", () => {
 });
 
 it.each(["saved", "reset", "other session"])(
-  "retires finalized End Talk placements after %s",
+  "retains exact End Talk IDs only in the same session after %s",
   (outcome) => {
     const state = getTranscriptState("retire-old-captions-" + outcome);
     const caption = {
@@ -100,7 +100,9 @@ it.each(["saved", "reset", "other session"])(
         : readRealtimeTalkConversation;
     const sessionKey = outcome === "other session" ? "other" : "main";
     placeTalkCaptions({ sessionKey, messages, readRealtimeTalkConversation: read }, state);
-    expect([...state.talkCaptionAnchors!.keys()]).toEqual(outcome === "saved" ? ["voice:q:1"] : []);
+    expect([...state.talkCaptionAnchors!.keys()]).toEqual(
+      outcome === "saved" ? ["voice:q:1", "voice:q:2"] : [],
+    );
     placeTalkCaptions({ sessionKey, messages: [], readRealtimeTalkConversation: read }, state);
     expect(state.talkCaptionAnchors?.size).toBe(0);
   },

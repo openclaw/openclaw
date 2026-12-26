@@ -133,7 +133,7 @@ export function stopChatRealtimeTalk(
   // the final transcript IDs WebRTC assigns synchronously during stop.
   const captureIds = options.preserveConversation || options.userStopped;
   if (!captureIds) {
-    // Discard a failed startup's captions without losing writes from prior calls.
+    // Discard a failed call's captions without losing writes from prior calls.
     const empty = createRealtimeTalkConversationState();
     retire(
       options.preservePlacements
@@ -181,6 +181,7 @@ export function dismissRealtimeTalkError(state: ChatRealtimeState) {
   }
   stopChatRealtimeTalk(state, {
     preserveConversation: !state.realtimeTalk.snapshot.realtimeTalkSession,
+    preservePlacements: true,
   });
 }
 
