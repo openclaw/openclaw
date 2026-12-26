@@ -409,13 +409,12 @@ describe("requester settle retry lifetime", () => {
       name: "already delivered status",
       delivery: {
         status: "delivered" as const,
-        disposition: "delivered" as const,
         deliveredAt: 5_000,
         announcedAt: 5_000,
       },
       delivered: true,
       expectedStatus: "delivered",
-      expectedDisposition: "delivered",
+      expectedDisposition: undefined,
     },
     {
       name: "already delivered disposition",
