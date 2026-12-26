@@ -1172,7 +1172,7 @@ describe("sidebar projection memo", () => {
         .zonedVisibleSections([])
         .sections.find(({ id }) => id === `category:${category}`)!
         .rows.map((row) => row.key);
-    return { sidebar, owner, keys, shown };
+    return { sidebar, sessions, owner, keys, shown };
   }
 
   it("keeps a visited off-page chat in one cached group while another group changes", async () => {
@@ -1579,6 +1579,71 @@ describe("sidebar projection memo", () => {
     owner.invalidate();
     await vi.waitFor(() => expect(sessions.refresh).toHaveBeenCalled());
     await vi.waitFor(() => expect(shown()).toBe(30));
+  });
+
+  it("pages rows cached under another grouping by the current one, through the live handoff", async () => {
+    const rows = Array.from({ length: 60 }, (_, index) =>
+      session(`row-${index}`, { updatedAt: 60 - index }),
+    );
+    const mounted = await mount(rows.slice(0, 32));
+    const { sidebar, sessions } = mounted;
+    const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 32 };
+    sessions.publishList({ result: first });
+    sessions.refresh.mockImplementation(async (options) => {
+      if (options?.offset) {
+        sessions.publishList({
+          result: { ...first, sessions: rows, count: 60, nextOffset: null, hasMore: false },
+        });
+      }
+    });
+    setSessionsGrouping(getAppSidebarOwner(sidebar.hostElement)!.sessionOrganizer, "none");
+    const owner = await restoreCachedRows(
+      mounted,
+      rows,
+      { totalRowCount: 60, visibleRowCount: 0, visibleLimit: 15, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    const shown = () => sidebar.querySelectorAll(".sidebar-recent-session").length;
+    const buttons = () =>
+      [...sidebar.querySelectorAll(".sidebar-session-pagination__button")].map((button) =>
+        button.textContent?.trim(),
+      );
+    expect(shown()).toBe(30);
+    await vi.waitFor(() => expect(buttons()).toHaveLength(1));
+
+    owner.setVisibleSessionLimit("ungrouped", 45);
+    await settleLitElement(sidebar);
+    expect(shown()).toBe(45);
+    expect(buttons()).toHaveLength(2);
+    owner.resetVisibleSessionLimit("ungrouped");
+    await settleLitElement(sidebar);
+    expect(shown()).toBe(30);
+    expect(buttons()).toHaveLength(1);
+
+    owner.setVisibleSessionLimit("ungrouped", 45);
+    sessions.publishList({ result: first });
+    const loadMore = vi.spyOn(owner, "loadMoreSidebarSessions");
+    owner.releaseSidebarSnapshot();
+    expect(loadMore).toHaveBeenCalledWith(new Set(["ungrouped"]));
+    owner.invalidate();
+    await vi.waitFor(() => expect(sessions.sessions.state.result!.sessions).toHaveLength(60));
+    await settleLitElement(sidebar);
+    expect(shown()).toBe(45);
+  });
+
+  it("does not page the live list for a cached group the current grouping lacks", async () => {
+    const { sidebar, sessions, owner } = await restoreGroups();
+    owner.sessionsGrouping = "none";
+    owner.setVisibleSessionLimit("category:B", 30);
+    await settleLitElement(sidebar);
+    sessions.publishList({
+      result: { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 },
+    });
+    sessions.refresh.mockClear();
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(sessions.refresh).not.toHaveBeenCalled();
   });
 
   it("collapses cached rows of a headerless Other despite a saved collapse", async () => {

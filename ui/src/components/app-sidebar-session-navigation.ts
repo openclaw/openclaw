@@ -585,8 +585,12 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       model.mode === "roster"
         ? this.rosterVisibleSessionLimits
         : this.sessionData.visibleSessionLimits;
-    const currentLimit = (id: string) =>
-      limits.get(sidebarSessionPagination(this.effectiveSessionsGrouping(), id).key);
+    const grouping = this.effectiveSessionsGrouping();
+    const regrouped = model.mode === "chip" && model.grouping !== grouping;
+    const pagination = (id: string) => {
+      const { key, initialLimit } = sidebarSessionPagination(grouping, id);
+      return { limit: limits.get(key), initialLimit: regrouped ? initialLimit : undefined };
+    };
     const nested = this.sessionsNestProjectGroups;
     const open = saved.sections.filter((section) => !isSidebarSectionCollapsed(section, collapsed));
     if ([...this.snapshotWindows.keys()].some((id) => !open.some((section) => section.id === id))) {
@@ -596,8 +600,8 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     }
     const readPage = () =>
       this.snapshotPage.read(
-        () => [saved, collapsed, limits, this.snapshotWindows, nested],
-        () => pageSnapshotNavigation(saved, collapsed, currentLimit, this.snapshotWindows, nested),
+        () => [saved, collapsed, limits, this.snapshotWindows, nested, grouping],
+        () => pageSnapshotNavigation(saved, collapsed, pagination, this.snapshotWindows, nested),
       );
     const page = readPage();
     // Only a chat that is not on screen changes the rows, and rows on screen stay beside it.

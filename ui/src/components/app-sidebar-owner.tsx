@@ -138,12 +138,13 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       return;
     }
     const savedGrouping = snapshot.grouping;
-    const requestedSections = new Set(
+    const grouping = this.effectiveSessionsGrouping();
+    let requestedSections = new Set(
       snapshot.mode === "chip" && savedGrouping
         ? snapshot.sections
             .filter(({ id }) => {
               // Cached rows may fill an expansion that the first live window cannot.
-              const { key, initialLimit } = sidebarSessionPagination(savedGrouping, id);
+              const { key, initialLimit } = sidebarSessionPagination(grouping, id);
               return (this.sessionData.visibleSessionLimits.get(key) ?? 0) > initialLimit;
             })
             .map(({ id }) => id)
@@ -165,11 +166,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
           ] as const,
       );
       this.rosterVisibleSessionLimits = new Map([...limits, ...this.rosterVisibleSessionLimits]);
-    } else if (snapshot.grouping) {
-      const grouping = snapshot.grouping;
+    } else if (savedGrouping) {
       const limits = snapshot.sections.map(
         ({ id, visibleLimit }) =>
-          [sidebarSessionPagination(grouping, id).key, visibleLimit] as const,
+          [sidebarSessionPagination(savedGrouping, id).key, visibleLimit] as const,
       );
       this.sessionData.visibleSessionLimits = new Map([
         ...limits,
@@ -184,6 +184,15 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.sessionProjection.retainMembership(this.snapshotWindows);
     this.snapshotWindows = new Map();
     this.sidebarSnapshot = null;
+    if (requestedSections.size > 0 && savedGrouping !== grouping) {
+      // Waiting for a group that this grouping does not have would page through every session.
+      const live = this.zonedVisibleSections(
+        this.selectedAgentSessionRows(this.getSessionNavigationState()),
+      ).sections;
+      requestedSections = new Set(
+        live.map(({ id }) => id).filter((id) => requestedSections.has(id)),
+      );
+    }
     if (requestedSections.size > 0 && this.sessionData.sessionsResult?.hasMore) {
       void this.loadMoreSidebarSessions(requestedSections);
     }

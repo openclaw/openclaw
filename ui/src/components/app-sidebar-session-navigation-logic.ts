@@ -361,12 +361,24 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
 export function pageSnapshotNavigation(
   saved: ReturnType<typeof restoreSnapshotNavigation>,
   collapsedSections: ReadonlySet<string>,
-  currentLimit: (sectionId: string) => number | undefined,
+  /** `initialLimit` is set when the rows were cached under another grouping. */
+  pagination: (sectionId: string) => { limit?: number; initialLimit?: number },
   windows: ReadonlyMap<string, ReadonlySet<string>>,
   nestProjectGroups: boolean,
 ): ReturnType<typeof restoreSnapshotNavigation> {
-  const sections = saved.sections.map((section) => {
-    const limit = currentLimit(section.id);
+  const sections = saved.sections.map((cached) => {
+    const { limit, initialLimit } = pagination(cached.id);
+    const section =
+      initialLimit === undefined || cached.id === "work"
+        ? cached
+        : {
+            ...cached,
+            visibleLimit: initialLimit,
+            collapsedVisibleRowCount: Math.max(
+              Math.min(cached.totalRowCount, initialLimit),
+              cached.rows.filter((row) => row.pinned).length,
+            ),
+          };
     // Older snapshots can hold a Coding section, which has no paging controls.
     if (
       section.id === "work" ||
