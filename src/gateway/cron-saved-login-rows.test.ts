@@ -209,23 +209,18 @@ async function updateFromTelegram(
   const respond = vi.fn();
   try {
     await runWithCronCreatorAuthorityCapability(scope, () =>
-      withGatewayToolCallerIdentity(
-        { ...identity, approvalAuthority: authority },
-        async () => {
-          identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint(
-            "cron.update",
-          );
-          const { id, patch } = params;
-          await cronHandlers["cron.update"]!({
-            req: { type: "req", id: "edit", method: "cron.update", params: { id, patch } },
-            params: { id, patch },
-            respond,
-            context,
-            client,
-            isWebchatConnect: () => false,
-          });
-        },
-      ),
+      withGatewayToolCallerIdentity({ ...identity, approvalAuthority: authority }, async () => {
+        identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint("cron.update");
+        const { id, patch } = params;
+        await cronHandlers["cron.update"]!({
+          req: { type: "req", id: "edit", method: "cron.update", params: { id, patch } },
+          params: { id, patch },
+          respond,
+          context,
+          client,
+          isWebchatConnect: () => false,
+        });
+      }),
     );
   } finally {
     revokeCronCreatorAuthorityRunScope(scope);
@@ -377,7 +372,10 @@ it("stores a guest's old job as switched off and leaves the others alone", async
         source: { ...operatorSource.source, snapshot: { profileId, ...snapshot } },
       });
       write.run(
-        JSON.stringify({ ...readRow(member), operatorSource: login({ scopes: ["operator.read"] }) }),
+        JSON.stringify({
+          ...readRow(member),
+          operatorSource: login({ scopes: ["operator.read"] }),
+        }),
         member,
       );
       write.run(

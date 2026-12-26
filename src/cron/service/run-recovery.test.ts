@@ -17,11 +17,11 @@ import type { CronJob } from "../types.js";
 import { start, stop } from "./ops-lifecycle.js";
 import { update, updateWithPrecondition } from "./ops-mutations.js";
 import { run } from "./ops-run.js";
+import stableInterruptedJobs from "./run-recovery-upgrade.fixture.json" with { type: "json" };
 import { recoverCronRuns } from "./run-recovery.js";
 import { makeCronRecoveryState } from "./run-recovery.test-support.js";
 import { createCronServiceState } from "./state.js";
 import { ensureLoaded } from "./store.js";
-import stableInterruptedJobs from "./run-recovery-upgrade.fixture.json" with { type: "json" };
 import { resolveCronJobTimeoutMs } from "./timeout-policy.js";
 import { authorCronRunCompletion } from "./timer-job-runner.js";
 

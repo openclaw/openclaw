@@ -447,8 +447,7 @@ export function planCronJobMutation(
       previousJob,
       saver: options.saver,
       togglesOnly:
-        mutation.kind === "update" &&
-        Object.keys(mutation.patch).every((key) => key === "enabled"),
+        mutation.kind === "update" && Object.keys(mutation.patch).every((key) => key === "enabled"),
     });
     if (changedOwner) {
       const accepted = options.saver?.profileId === nextJob.ownerProfileId;
