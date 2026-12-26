@@ -15,10 +15,12 @@ import {
 } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "../methods/core-method-policy.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   catalogHost,
   catalogProvider as provider,
@@ -200,10 +202,7 @@ describe("session catalog Gateway methods", () => {
           client: { connId: "metadata-client", connect: gatewayConnect([]) },
         } as never);
       await readMetadata();
-      expect(list).not.toHaveBeenCalled();
-      expect(createListOperation).not.toHaveBeenCalled();
-      expect(readProjection).not.toHaveBeenCalled();
-      expect(broadcastToConnIds).not.toHaveBeenCalled();
+      expectNoCalls(list, createListOperation, readProjection, broadcastToConnIds);
       expect(metadata).toHaveBeenCalledWith(true, expected);
 
       const full = await listCatalogs({}, config);
@@ -220,8 +219,7 @@ describe("session catalog Gateway methods", () => {
       metadata.mockClear();
       await readMetadata();
       expect(metadata).toHaveBeenCalledWith(true, expected);
-      expect(readProjection).not.toHaveBeenCalled();
-      expect(broadcastToConnIds).not.toHaveBeenCalled();
+      expectNoCalls(readProjection, broadcastToConnIds);
       expect(list).toHaveBeenCalledOnce();
       expect(createListOperation).toHaveBeenCalledOnce();
     },
@@ -416,14 +414,10 @@ describe("session catalog Gateway methods", () => {
       cursors: { "gateway:local": "next" },
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: ErrorCodes.INVALID_REQUEST,
-        message: "catalogId is required when cursors are provided",
-      }),
-    );
+    expectRpcError(respond, {
+      code: ErrorCodes.INVALID_REQUEST,
+      message: "catalogId is required when cursors are provided",
+    });
   });
 
   it("memoizes create targets until config changes", async () => {

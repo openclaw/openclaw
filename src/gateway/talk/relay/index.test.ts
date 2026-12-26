@@ -1870,7 +1870,9 @@ describe("talk realtime gateway relay", () => {
   });
 
   it("splits large provider audio into ordered 20 ms relay frames", async () => {
-    const { session, captured, events } = await createEventRelay();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({ outputAudioTargetMs: 250 }),
+    );
     void transmitAudio(session, Buffer.from("audio").toString("base64"));
     const audio = Buffer.from(Array.from({ length: 960 * 33 + 137 }, (_, i) => i % 251));
     providerEvent(captured.request, "response.created", { responseId: "response-1" });
@@ -1887,6 +1889,7 @@ describe("talk realtime gateway relay", () => {
     expect(Buffer.concat(frames)).toEqual(audio);
     for (const [i, payload] of payloads.entries()) {
       expect(payload).toMatchObject({
+        outputAudioTargetMs: 250,
         itemId: "item-1",
         responseId: "response-1",
         talkEvent: {
@@ -1945,6 +1948,11 @@ describe("talk realtime gateway relay", () => {
       resetContinuity(captured.request);
     } else {
       captured.request.onClearAudio("barge-in");
+    }
+    if (resetting && !activeTurnId) {
+      expect(mockEventPayloads(broadcastToConnIds, "clear").at(-1)).toMatchObject({
+        reason: "session.continuity.reset",
+      });
     }
     const expectedClears: Array<{ turnId?: string; type: string; reason: string }> = [];
     if (!resetting || !activeTurnId || (playbackTurnId && playbackTurnId !== activeTurnId)) {

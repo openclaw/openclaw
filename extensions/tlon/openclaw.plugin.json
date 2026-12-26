@@ -6,6 +6,9 @@
   },
   "name": "Tlon/Urbit",
   "description": "OpenClaw Tlon/Urbit channel plugin for chat workflows.",
+  "homepage": "https://tlon.io/",
+  "privacyPolicyUrl": "https://tlon.io/privacy",
+  "termsOfServiceUrl": "https://tlon.io/terms",
   "activation": {
     "onStartup": false
   },

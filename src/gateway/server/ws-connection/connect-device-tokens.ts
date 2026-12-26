@@ -199,6 +199,9 @@ export function createGatewayConnectDeviceTokenPreparation(
       state.remoteIngressPrincipal ||
       authResult.delegation ||
       authResult.openclawId?.kind === "member" ||
+      (authResult.openclawId?.kind === "node" &&
+        authResult.openclawId.authority &&
+        "v" in authResult.openclawId.authority) ||
       (!personal &&
         role === "operator" &&
         authResult.openclawId?.kind !== "owner" &&

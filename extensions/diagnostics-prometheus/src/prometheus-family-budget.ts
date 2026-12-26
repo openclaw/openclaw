@@ -1,11 +1,13 @@
 export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_chat_history_requests_total: 128,
+  openclaw_chat_history_resets_total: 128,
   openclaw_chat_history_response_bytes_total: 128,
   openclaw_chat_send_phase_seconds: 128,
   openclaw_child_process_spawn_total: 128,
   openclaw_code_mode_worker_heap_bytes: 128,
   openclaw_code_mode_worker_memory_bytes: 128,
   openclaw_control_ui_document_duration_seconds: 128,
+  openclaw_control_ui_interaction_seconds: 64,
   openclaw_cron_list_requests_total: 128,
   openclaw_diagnostic_async_queue_dropped_total: 128,
   openclaw_diagnostic_async_queue_length: 128,
@@ -174,6 +176,19 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_worker_started_total: 128,
   openclaw_worker_tasks_completed_total: 128,
   openclaw_worktree_preparation_seconds: 128,
+  openclaw_audit_buffered_run_starts: 1,
+  openclaw_audit_oldest_buffered_start_seconds: 1,
+  openclaw_audit_pending_run_terminals: 1,
+  openclaw_audit_writer_in_flight_rows: 1,
+  openclaw_audit_writer_maintenance_errors_total: 1,
+  openclaw_audit_writer_oldest_pending_seconds: 1,
+  openclaw_audit_writer_pending_requests: 1,
+  openclaw_audit_writer_pending_rows: 1,
+  openclaw_audit_writer_retries_total: 1,
+  openclaw_audit_writer_retrying: 1,
+  openclaw_audit_writer_rows_total: 8,
+  openclaw_audit_writer_unknown_outcomes_total: 1,
+  openclaw_audit_writers: 1,
 } as const;
 
 export type PrometheusMetricName = keyof typeof PROMETHEUS_FAMILY_LIMITS;

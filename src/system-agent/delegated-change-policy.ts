@@ -22,6 +22,9 @@ export function describeDelegatedChangePolicyApproval(
   config?: OpenClawConfig,
   sessionFullAccessConsent = false,
 ): string | undefined {
+  if (operation.kind === "channel-bot-setting") {
+    return "Changing what a channel bot can do or read always needs a person's approval, including in Full Access.";
+  }
   if (sessionFullAccessConsent) {
     return undefined;
   }

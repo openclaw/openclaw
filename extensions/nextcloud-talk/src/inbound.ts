@@ -606,6 +606,9 @@ export async function handleNextcloudTalkInbound(params: {
       extra: {
         GroupSubject: isGroup ? roomName || roomToken : undefined,
         GroupSystemPrompt: isGroup ? normalizeOptionalString(roomConfig?.systemPrompt) : undefined,
+        ExternalReply: visibleQuote?.id
+          ? { channelLabel: "Nextcloud", messageId: visibleQuote.id }
+          : undefined,
         ReplyChain:
           quote && visibleQuote
             ? [

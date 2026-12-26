@@ -1,6 +1,7 @@
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { describe, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../../test-support/model-provider-config.test-support.js";
+import { normalizeConfig } from "../provider-policy-api.js";
 import {
   isLocalOllamaBaseUrl,
   resolveOllamaDiscoveryResult,
@@ -452,6 +453,14 @@ describe("shouldUseSyntheticOllamaAuth", () => {
         models: [discoveredModel],
       }),
     ).toBe(synthetic);
+  });
+
+  it.each([
+    { apiKey: "ollama-local", synthetic: true },
+    { apiKey: "OLLAMA_API_KEY", synthetic: false },
+  ])("resolves $apiKey at the normalized default endpoint", ({ apiKey, synthetic }) => {
+    const providerConfig = normalizeConfig({ provider: "ollama", providerConfig: { apiKey } });
+    expect(shouldUseSyntheticOllamaAuth(providerConfig)).toBe(synthetic);
   });
 });
 

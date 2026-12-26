@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parse as parseYaml } from "yaml";
 import { normalizeCoordinatorUrl, validateCoordinatorToken } from "./coordinator-auth.js";
 import type { Plan } from "./plan.js";
@@ -91,10 +92,10 @@ function parseCrabboxYamlBroker(content: string): {
   if (doc === null || doc === undefined) {
     return {};
   }
-  if (typeof doc !== "object" || Array.isArray(doc)) {
+  if (!isRecord(doc)) {
     return { unreadable: true };
   }
-  const root = doc as Record<string, unknown>;
+  const root = doc;
   const out: {
     url?: string;
     token?: string;
@@ -113,10 +114,10 @@ function parseCrabboxYamlBroker(content: string): {
   let brokerUrl: string | undefined;
   let brokerToken: string | undefined;
   if (root.broker !== undefined && root.broker !== null) {
-    if (typeof root.broker !== "object" || Array.isArray(root.broker)) {
+    if (!isRecord(root.broker)) {
       return { unreadable: true };
     }
-    const broker = root.broker as Record<string, unknown>;
+    const broker = root.broker;
     brokerUrl = nonEmptyYamlString(broker.url);
     brokerToken = nonEmptyYamlString(broker.token);
     const mode = nonEmptyYamlString(broker.mode);
@@ -599,10 +600,10 @@ function redactLeaseCredentials(
   if (Array.isArray(value)) {
     return value.map((item) => redactLeaseCredentials(item, token, inheritedProvider));
   }
-  if (!value || typeof value !== "object") {
+  if (!isRecord(value)) {
     return value;
   }
-  const source = value as Record<string, unknown>;
+  const source = value;
   const provider =
     typeof source.provider === "string" ? source.provider.trim().toLowerCase() : inheritedProvider;
   const secretBacked =

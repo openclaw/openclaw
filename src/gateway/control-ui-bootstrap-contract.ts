@@ -78,6 +78,7 @@ export type ControlUiBootstrapConfig = {
   allowExternalEmbedUrls?: boolean;
   automaticallyFetchFavicons?: boolean;
   chatBubblesEnabled?: boolean;
+  audioRecordingsEnabled?: boolean;
   openclawIdEnabled?: boolean;
   composerPredictionsEnabled?: boolean;
   seamColor?: string;

@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
@@ -118,7 +118,7 @@ describe("Goal operation persistence", () => {
 
   it("keeps later Goal edits behind an accepted edit's authority preparation", async () => {
     const goal = await createGoal("original");
-    const entered = createDeferredCore();
+    const entered = createTestCheckpoint();
     const release = createDeferredCore();
     const first = mutate(
       editOperation("fifo-first", goal.id, "first"),
@@ -132,11 +132,7 @@ describe("Goal operation persistence", () => {
     );
     let second: ReturnType<typeof mutateSessionGoal> | undefined;
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        first,
-        "Goal edit skipped authority preparation",
-      );
+      await entered.waitBefore(first, "Goal edit skipped authority preparation");
       second = mutate(editOperation("fifo-second", goal.id, "second"));
     } finally {
       release.resolve();

@@ -1,5 +1,5 @@
 import type { ModelCatalogEntry } from "../../../api/types.ts";
-import { normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
+import { chatModelKey, normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
 import type { ChatModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import type { ChatComposerSnapshot } from "../session-message-cache.ts";
 
@@ -20,8 +20,8 @@ export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
   const qualified = new Map<string, ModelCatalogEntry[]>();
   const ids = new Map<string, ModelCatalogEntry[]>();
   for (const entry of catalog) {
-    const id = entry.id.trim().toLowerCase();
-    const key = `${normalizeChatModelProviderId(entry.provider)}/${id}`;
+    const id = entry.id.trim();
+    const key = chatModelKey(entry);
     const qualifiedRows = qualified.get(key) ?? [];
     qualifiedRows.push(entry);
     qualified.set(key, qualifiedRows);
@@ -32,12 +32,11 @@ export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
   return {
     provider(value: string, providerHint = ""): string {
       const modelRef = value.trim();
-      const normalizedModelRef = modelRef.toLowerCase();
-      const qualifiedCatalogEntry = qualified.get(normalizedModelRef)?.[0];
+      const qualifiedCatalogEntry = qualified.get(chatModelKey(modelRef))?.[0];
       if (qualifiedCatalogEntry) {
         return normalizeChatModelProviderGroupId(qualifiedCatalogEntry.provider);
       }
-      const idMatches = ids.get(normalizedModelRef) ?? [];
+      const idMatches = ids.get(modelRef) ?? [];
       const normalizedHint = normalizeChatModelProviderId(providerHint);
       const hintOwnsRawId = idMatches.some(
         (entry) => normalizeChatModelProviderId(entry.provider) === normalizedHint,
@@ -55,14 +54,7 @@ export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
       return "other";
     },
     entry(value: string): ModelCatalogEntry | undefined {
-      const trimmedValue = value.trim().toLowerCase();
-      const separator = trimmedValue.indexOf("/");
-      const normalizedValue =
-        separator > 0
-          ? `${normalizeChatModelProviderId(trimmedValue.slice(0, separator))}/${trimmedValue.slice(
-              separator + 1,
-            )}`
-          : trimmedValue;
+      const normalizedValue = chatModelKey(value);
       if (!normalizedValue) {
         return undefined;
       }
@@ -73,7 +65,7 @@ export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
           matches[0]
         );
       }
-      const idMatches = ids.get(normalizedValue) ?? [];
+      const idMatches = ids.get(value.trim()) ?? [];
       return idMatches.length === 1 ? idMatches[0] : undefined;
     },
   };

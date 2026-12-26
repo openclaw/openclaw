@@ -58,6 +58,7 @@ export type FsSafeStoreCommand = (
 export type FsSafeExecCommand = {
   type: "exec-scratch";
   workspaceDir: string;
+  allowMissingWorkspace?: boolean;
   stateDir: string;
   preferredDir: string;
   nativeMode: FsSafeNativeMode;

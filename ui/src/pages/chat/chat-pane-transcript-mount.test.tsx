@@ -49,6 +49,10 @@ it("defers hidden transcripts, retains revealed content, and cancels a closed pa
       flush();
     }
   };
+  const routePlaceholder = (container: HTMLElement) =>
+    [...container.querySelectorAll(".chat-conversation-loading")].find(
+      (element) => !element.closest(".chat-transcript-positioning"),
+    ) ?? null;
   function mountPane(paneId: string, restoring = false, initialSubmission = false) {
     const chat = createChatProps({
       paneId,
@@ -165,12 +169,12 @@ it("defers hidden transcripts, retains revealed content, and cancels a closed pa
 
   const restored = mountPane("mount-restored", true);
   expect(restored.container.querySelector('.chat-thread[role="log"]')).not.toBeNull();
-  expect(restored.container.querySelector(".chat-conversation-loading")).toBeNull();
+  expect(routePlaceholder(restored.container)).toBeNull();
   restored.unmount();
 
   const created = mountPane("mount-created", false, true);
   expect(created.container.querySelector('.chat-thread[role="log"]')).not.toBeNull();
-  expect(created.container.querySelector(".chat-conversation-loading")).toBeNull();
+  expect(routePlaceholder(created.container)).toBeNull();
   created.unmount();
 
   document.documentElement.setAttribute("data-openclaw-warm-frame", "holding");

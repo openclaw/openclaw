@@ -6,6 +6,7 @@ import type {
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { waitForSolid as waitForFast } from "../test-helpers/solid-settle.ts";
 import {
   deferredDetail,
@@ -190,13 +191,7 @@ describe("Plugin link reader panel", () => {
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
     expect(panel.querySelector(".lr-document")).toBe(document);
     expect(panel.textContent).toContain("Showing previous details");
-    reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Temporary failure",
-        retryable: true,
-      }),
-    );
+    reject(gatewayRequestError("UNAVAILABLE", "Temporary failure", { retryable: true }));
     await waitForFast(() =>
       expect(panel.querySelector(".lr-document-header .lr-notice")?.textContent).toContain(
         "Temporary failure",
@@ -635,10 +630,10 @@ describe("Plugin link reader panel", () => {
       message: "Try again or open the original",
     },
     {
-      error: new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "GitHub API rate limit exceeded (HTTP 403). Wait 120 seconds and retry.",
-      }),
+      error: gatewayRequestError(
+        "UNAVAILABLE",
+        "GitHub API rate limit exceeded (HTTP 403). Wait 120 seconds and retry.",
+      ),
       message: "GitHub API rate limit exceeded (HTTP 403). Wait 120 seconds and retry.",
     },
   ])("keeps failure and disconnect states actionable: $message", async ({ error, message }) => {

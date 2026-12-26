@@ -25,7 +25,8 @@
           "openSettings": "打开设置",
           "retry": "重试",
           "refresh": "刷新状态",
-          "unavailable": "记忆功能不可用"
+          "unavailable": "记忆功能不可用",
+          "loadingDescription": "正在检查此智能体的记忆引擎。"
         },
         "health": {
           "title": "引擎健康状况",
@@ -100,7 +101,8 @@
           "openSettings": "開啟設定",
           "retry": "重試",
           "refresh": "重新整理狀態",
-          "unavailable": "記憶功能無法使用"
+          "unavailable": "記憶功能無法使用",
+          "loadingDescription": "正在檢查此代理程式的記憶引擎。"
         },
         "health": {
           "title": "引擎健康狀態",
@@ -175,7 +177,8 @@
           "openSettings": "Abrir Configurações",
           "retry": "Tentar novamente",
           "refresh": "Atualizar status",
-          "unavailable": "A memória está indisponível"
+          "unavailable": "A memória está indisponível",
+          "loadingDescription": "Verificando o mecanismo de memória deste agente."
         },
         "health": {
           "title": "Integridade do mecanismo",
@@ -250,7 +253,8 @@
           "openSettings": "Einstellungen öffnen",
           "retry": "Erneut versuchen",
           "refresh": "Status aktualisieren",
-          "unavailable": "Erinnerungen sind nicht verfügbar"
+          "unavailable": "Erinnerungen sind nicht verfügbar",
+          "loadingDescription": "Die Speicher-Engine dieses Agenten wird überprüft."
         },
         "health": {
           "title": "Engine-Zustand",
@@ -325,7 +329,8 @@
           "openSettings": "Abrir Configuración",
           "retry": "Reintentar",
           "refresh": "Actualizar estado",
-          "unavailable": "La memoria no está disponible"
+          "unavailable": "La memoria no está disponible",
+          "loadingDescription": "Comprobando el motor de memoria de este agente."
         },
         "health": {
           "title": "Estado del motor",
@@ -400,7 +405,8 @@
           "openSettings": "設定を開く",
           "retry": "再試行",
           "refresh": "状態を更新",
-          "unavailable": "メモリは利用できません"
+          "unavailable": "メモリは利用できません",
+          "loadingDescription": "このエージェントのメモリエンジンを確認しています。"
         },
         "health": {
           "title": "エンジンの稼働状態",
@@ -475,7 +481,8 @@
           "openSettings": "설정 열기",
           "retry": "다시 시도",
           "refresh": "상태 새로고침",
-          "unavailable": "메모리를 사용할 수 없습니다"
+          "unavailable": "메모리를 사용할 수 없습니다",
+          "loadingDescription": "이 에이전트의 메모리 엔진을 확인하고 있습니다."
         },
         "health": {
           "title": "엔진 상태",
@@ -550,7 +557,8 @@
           "openSettings": "Ouvrir les Paramètres",
           "retry": "Réessayer",
           "refresh": "Actualiser l’état",
-          "unavailable": "La mémoire n’est pas disponible"
+          "unavailable": "La mémoire n’est pas disponible",
+          "loadingDescription": "Vérification du moteur de mémoire de cet agent."
         },
         "health": {
           "title": "État du moteur",
@@ -625,7 +633,8 @@
           "openSettings": "सेटिंग्स खोलें",
           "retry": "फिर से प्रयास करें",
           "refresh": "स्थिति रीफ़्रेश करें",
-          "unavailable": "मेमोरी उपलब्ध नहीं है"
+          "unavailable": "मेमोरी उपलब्ध नहीं है",
+          "loadingDescription": "इस एजेंट के मेमोरी इंजन की जाँच की जा रही है।"
         },
         "health": {
           "title": "इंजन की स्थिति",
@@ -700,7 +709,8 @@
           "openSettings": "فتح الإعدادات",
           "retry": "إعادة المحاولة",
           "refresh": "تحديث الحالة",
-          "unavailable": "الذاكرة غير متاحة"
+          "unavailable": "الذاكرة غير متاحة",
+          "loadingDescription": "جارٍ التحقق من محرك ذاكرة هذا الوكيل."
         },
         "health": {
           "title": "سلامة المحرك",
@@ -775,7 +785,8 @@
           "openSettings": "Apri Impostazioni",
           "retry": "Riprova",
           "refresh": "Aggiorna stato",
-          "unavailable": "La memoria non è disponibile"
+          "unavailable": "La memoria non è disponibile",
+          "loadingDescription": "Verifica del motore di memoria di questo agente in corso."
         },
         "health": {
           "title": "Stato del motore",
@@ -850,7 +861,8 @@
           "openSettings": "Ayarlar'ı aç",
           "retry": "Yeniden dene",
           "refresh": "Durumu yenile",
-          "unavailable": "Bellek kullanılamıyor"
+          "unavailable": "Bellek kullanılamıyor",
+          "loadingDescription": "Bu ajanın bellek motoru kontrol ediliyor."
         },
         "health": {
           "title": "Motor sağlığı",
@@ -925,7 +937,8 @@
           "openSettings": "Відкрити налаштування",
           "retry": "Повторити спробу",
           "refresh": "Оновити стан",
-          "unavailable": "Пам’ять недоступна"
+          "unavailable": "Пам’ять недоступна",
+          "loadingDescription": "Перевірка механізму пам’яті цього агента."
         },
         "health": {
           "title": "Стан рушія",
@@ -1000,7 +1013,8 @@
           "openSettings": "Buka Pengaturan",
           "retry": "Coba lagi",
           "refresh": "Segarkan status",
-          "unavailable": "Memori tidak tersedia"
+          "unavailable": "Memori tidak tersedia",
+          "loadingDescription": "Memeriksa mesin memori agen ini."
         },
         "health": {
           "title": "Kesehatan mesin",
@@ -1075,7 +1089,8 @@
           "openSettings": "Otwórz Ustawienia",
           "retry": "Ponów próbę",
           "refresh": "Odśwież stan",
-          "unavailable": "Pamięć jest niedostępna"
+          "unavailable": "Pamięć jest niedostępna",
+          "loadingDescription": "Sprawdzanie mechanizmu pamięci tego agenta."
         },
         "health": {
           "title": "Stan silnika",
@@ -1150,7 +1165,8 @@
           "openSettings": "เปิดการตั้งค่า",
           "retry": "ลองอีกครั้ง",
           "refresh": "รีเฟรชสถานะ",
-          "unavailable": "ไม่สามารถใช้งานหน่วยความจำได้"
+          "unavailable": "ไม่สามารถใช้งานหน่วยความจำได้",
+          "loadingDescription": "กำลังตรวจสอบระบบความจำของเอเจนต์นี้"
         },
         "health": {
           "title": "สถานะการทำงานของเอนจิน",
@@ -1225,7 +1241,8 @@
           "openSettings": "Mở Cài đặt",
           "retry": "Thử lại",
           "refresh": "Làm mới trạng thái",
-          "unavailable": "Bộ nhớ không khả dụng"
+          "unavailable": "Bộ nhớ không khả dụng",
+          "loadingDescription": "Đang kiểm tra cơ chế bộ nhớ của tác tử này."
         },
         "health": {
           "title": "Tình trạng bộ máy",
@@ -1300,7 +1317,8 @@
           "openSettings": "Instellingen openen",
           "retry": "Opnieuw proberen",
           "refresh": "Status vernieuwen",
-          "unavailable": "Geheugen is niet beschikbaar"
+          "unavailable": "Geheugen is niet beschikbaar",
+          "loadingDescription": "De geheugenengine van deze agent wordt gecontroleerd."
         },
         "health": {
           "title": "Enginestatus",
@@ -1375,7 +1393,8 @@
           "openSettings": "باز کردن تنظیمات",
           "retry": "تلاش مجدد",
           "refresh": "تازه‌سازی وضعیت",
-          "unavailable": "حافظه در دسترس نیست"
+          "unavailable": "حافظه در دسترس نیست",
+          "loadingDescription": "در حال بررسی موتور حافظهٔ این عامل."
         },
         "health": {
           "title": "سلامت موتور",
@@ -1450,7 +1469,8 @@
           "openSettings": "Открыть настройки",
           "retry": "Повторить",
           "refresh": "Обновить статус",
-          "unavailable": "Память недоступна"
+          "unavailable": "Память недоступна",
+          "loadingDescription": "Проверяем механизм памяти этого агента."
         },
         "health": {
           "title": "Состояние движка",
@@ -1551,7 +1571,8 @@
           "openSettings": "Öppna inställningar",
           "retry": "Försök igen",
           "refresh": "Uppdatera status",
-          "unavailable": "Minnet är inte tillgängligt"
+          "unavailable": "Minnet är inte tillgängligt",
+          "loadingDescription": "Kontrollerar den här agentens minnesmotor."
         },
         "health": {
           "title": "Motorns hälsostatus",
@@ -1626,7 +1647,8 @@
           "openSettings": "Obre Configuració",
           "retry": "Torna-ho a provar",
           "refresh": "Actualitza l'estat",
-          "unavailable": "La memòria no està disponible"
+          "unavailable": "La memòria no està disponible",
+          "loadingDescription": "S'està comprovant el motor de memòria d'aquest agent."
         },
         "health": {
           "title": "Estat del motor",

@@ -16,7 +16,10 @@ import {
   serializeConversation,
   shouldCompact,
 } from "openclaw/plugin-sdk/agent-core";
-import { buildCurrentInboundPrompt } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  buildCurrentInboundPrompt,
+  createAgentHarnessAttemptLifecycle,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
@@ -25,6 +28,7 @@ import {
   buildHarnessVisibleReplyGuidance,
   clearActiveEmbeddedRun,
   emitAgentEvent,
+  emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
   resolveBootstrapContextForRun,
@@ -96,6 +100,25 @@ type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEve
 type ActiveRunInjection = NonNullable<
   Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]
 >;
+
+const ACP_TOOL_NARRATION =
+  'Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").';
+
+// Gemini-based ACP agents sometimes close their silent reply with Liquid tags
+// ("NO_REPLY{% endraw %}"). Read that line as the plain token; core rules do the rest.
+const LIQUID_ENDRAW = "{% ENDRAW %}";
+const TAGGED_SILENT_LINE = /^(\s*NO_REPLY)[ \t]*\{% endraw %\}(?=[ \t]*(?:\n|$))/iu;
+const plainSilentLine = (text: string) => text.replace(TAGGED_SILENT_LINE, "$1");
+function mayBecomeAcpSilentText(text: string): boolean {
+  const candidate = plainSilentLine(text).trimStart().toUpperCase();
+  if (candidate.length <= SILENT_REPLY_TOKEN.length) {
+    return SILENT_REPLY_TOKEN.startsWith(candidate);
+  }
+  const tail = candidate.slice(SILENT_REPLY_TOKEN.length).replace(/^[ \t]+/u, "");
+  return (
+    candidate.startsWith(SILENT_REPLY_TOKEN) && (!tail.trim() || LIQUID_ENDRAW.startsWith(tail))
+  );
+}
 
 const log = createSubsystemLogger("acpx");
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
@@ -408,6 +431,19 @@ async function assembleHandoffContext(params: {
   return { promptParts, images };
 }
 
+/** Same rule as the host's findAcpRequest, for entries this turn already read. */
+function isAcpRequest(entry: SessionEntry, requestId?: string) {
+  if (entry.type !== "message") {
+    return false;
+  }
+  const key: unknown = Reflect.get(entry.message, "idempotencyKey");
+  return requestId === undefined
+    ? typeof key === "string" && key.includes(":acp:")
+    : key === `${requestId}:acp:assistant` ||
+        (entry.message.role === "user" &&
+          (entry.id === requestId || requestId.startsWith(`${entry.id}:acp:`)));
+}
+
 function isSteeredInput(entry: SessionEntry) {
   if (entry.type !== "message" || entry.message.role !== "user") {
     return false;
@@ -551,18 +587,27 @@ export async function runAcpHarnessAttempt(params: {
   let replaySafe = true;
   let staleRetried = false;
   let text = "";
+  let preToolFallbackText = "";
   let publishedLength = 0;
   let segmentText = "";
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
   let fallbackBoundary = false;
+  let toolBoundaryPending = false;
+  let preToolEmitted = false;
+  let pendingNewAssistantStream = false;
+  let hasPublishedAssistantText = false;
+  let assistantMessageIndex = 0;
+  let commentaryIndex = 0;
+  let lastCommentaryItemId: string | undefined;
+  let requestTextStart = 0;
   let antigravity = false;
   const joinedText = () => {
     if (!text) {
-      return segmentText;
+      return plainSilentLine(segmentText);
     }
-    const reply = segmentText.replace(/^\r?\n\r?\n/u, "");
+    const reply = plainSilentLine(segmentText.replace(/^\r?\n\r?\n/u, ""));
     const control = `${SILENT_REPLY_TOKEN}\n`;
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
@@ -579,7 +624,7 @@ export async function runAcpHarnessAttempt(params: {
     return isSilentReplyText(visible) ? "" : visible;
   };
   const finishSegment = () => {
-    if (isSilentReplyText(segmentText)) {
+    if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
     } else if (segmentText.trim()) {
       text = joinedText();
@@ -983,11 +1028,33 @@ export async function runAcpHarnessAttempt(params: {
       controller.abort();
     }, input.timeoutMs);
     timer.unref();
-    const sessionContext = await SessionManager.openModelContextAsync(transcript, {
-      cwd: input.workspaceDir,
-      signal,
-    });
-    const entries = sessionContext.getBranch();
+    const { findAcpRequest } = input.hostCapabilities;
+    const readHistory = (forkRead?: "history") =>
+      SessionManager.openModelContextAsync(transcript, {
+        cwd: input.workspaceDir,
+        signal,
+        forkRead,
+      });
+    const sessionContext = await readHistory(findAcpRequest && "history");
+    let entries = sessionContext.getBranch();
+    let partial = entries.some((entry) => entry.type === "compaction" || entry.type === "reset");
+    const findRequest = async (requestId?: string) => {
+      const find = () => entries.findLast((entry) => isAcpRequest(entry, requestId));
+      const kept = find();
+      if (kept || !partial) {
+        return kept;
+      }
+      try {
+        // SAFETY: the host returns the stored transcript entry unchanged.
+        return (await findAcpRequest?.(requestId, signal)) as SessionEntry | undefined;
+      } catch (error) {
+        signal.throwIfAborted();
+        log.warn(`ACP lookup failed (${toErrorObject(error, "").name}); reading full history`);
+        entries = (await readHistory()).getBranch();
+        partial = false;
+        return find();
+      }
+    };
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
     const contained =
@@ -1009,11 +1076,7 @@ export async function runAcpHarnessAttempt(params: {
         runKind: input.bootstrapContextRunKind,
       });
     const sessionBootstrap =
-      params.agent === "antigravity" &&
-      !entries.some((entry) => {
-        const key = entry.type === "message" ? Reflect.get(entry.message, "idempotencyKey") : null;
-        return typeof key === "string" && key.includes(":acp:");
-      })
+      params.agent === "antigravity" && !(await findRequest())
         ? await resolveBootstrap()
         : undefined;
     assertActive();
@@ -1033,30 +1096,16 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     const { lastRequestId } = prepared;
     const resumed = !lastRequestId && prepared.status.sessionOrigin === "resume";
-    let previousIndex = -1;
-    let interrupted = false;
-    if (lastRequestId) {
-      const assistantKey = `${lastRequestId}:acp:assistant`;
-      previousIndex = entries.findLastIndex(
-        (entry) =>
-          entry.type === "message" &&
-          "idempotencyKey" in entry.message &&
-          entry.message.idempotencyKey === assistantKey,
+    const previousEntry = lastRequestId ? await findRequest(lastRequestId) : undefined;
+    if (lastRequestId && !previousEntry) {
+      throw new Error(
+        "ACP conversation history cannot be reconciled; reset this session before continuing",
       );
-      if (previousIndex < 0) {
-        previousIndex = entries.findLastIndex(
-          (entry) =>
-            entry.type === "message" &&
-            entry.message.role === "user" &&
-            (entry.id === lastRequestId || lastRequestId.startsWith(`${entry.id}:acp:`)),
-        );
-        if (previousIndex < 0) {
-          throw new Error(
-            "ACP conversation history cannot be reconciled; reset this session before continuing",
-          );
-        }
-        interrupted = true;
-      }
+    }
+    const interrupted = previousEntry?.type === "message" && previousEntry.message.role === "user";
+    if (interrupted && !entries.includes(previousEntry) && entries.some(isSteeredInput)) {
+      // Whether that request received these steers depends on the entries between them.
+      entries = (await readHistory()).getBranch();
     }
     await recorder?.persistApproved({ expectedSessionId: input.sessionId });
     assertActive();
@@ -1064,10 +1113,13 @@ export async function runAcpHarnessAttempt(params: {
     if (recorder && (recorder.isBlocked() || !recorder.hasPersisted() || !admission)) {
       throw new Error("ACP input was not admitted to its transcript");
     }
-    const requestAnchor =
-      admission?.entryId ??
-      entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id ??
-      input.runId;
+    const findLastInput = () =>
+      entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id;
+    if (partial && !admission && !findLastInput()) {
+      entries = (await readHistory()).getBranch();
+    }
+    const previousIndex = entries.findIndex((entry) => entry.id === previousEntry?.id);
+    const requestAnchor = admission?.entryId ?? findLastInput() ?? input.runId;
     const bootstrapAppended =
       systemPromptAppend !== undefined &&
       !lastRequestId &&
@@ -1099,6 +1151,9 @@ export async function runAcpHarnessAttempt(params: {
           })
         : undefined,
       contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
+      // Other runtimes get this from the core tool-call style section; ACP agents bring
+      // native tools unless contained, so ask for the same pre-tool commentary.
+      contained && !toolNames.length ? undefined : ACP_TOOL_NARRATION,
       input.extraSystemPrompt,
     ]
       .filter(Boolean)
@@ -1151,7 +1206,6 @@ export async function runAcpHarnessAttempt(params: {
       (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) -
       (bootstrapAppended && systemPromptAppend ? estimateTextTokens(systemPromptAppend) : 0);
     const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
-    const previousEntry = entries[previousIndex];
     const measured =
       previousEntry?.type === "message" && previousEntry.message.role === "assistant"
         ? previousEntry.message.usage?.contextUsage
@@ -1452,7 +1506,29 @@ export async function runAcpHarnessAttempt(params: {
       }
     }
     assertActive();
+    const emit = (
+      update: AgentEvent,
+      assistantProjection?: { itemId: string; text: string; replace: boolean },
+    ) => {
+      const event = { runId: input.runId, sessionKey, sessionId: input.sessionId, ...update };
+      if (assistantProjection) {
+        emitAgentEventWithAssistantSourceIfCurrent(event, undefined, assistantProjection);
+      } else {
+        emitAgentEvent(event);
+      }
+      return input.onAgentEvent?.(update);
+    };
+    const { emitExecutionPhaseOnce } = createAgentHarnessAttemptLifecycle({
+      attempt: input,
+      backend: "acpx",
+      startedAtMs,
+      state: { lifecycleStarted: false, lifecycleTerminalEmitted: false },
+      emitEvent: async (event) => {
+        await emit(event);
+      },
+    });
     const promptText = promptParts.join(PART_SEPARATOR);
+    emitExecutionPhaseOnce("context_assembled", { phase: "context_assembled" });
     if (
       prepared.status.availableCommands?.some((command) => command.name === "compact") &&
       sameNativeContext &&
@@ -1554,24 +1630,85 @@ export async function runAcpHarnessAttempt(params: {
       delivery: input,
       isActive: () => !signal.aborted,
     });
-    const emit = (update: AgentEvent) => {
-      emitAgentEvent({ runId: input.runId, sessionKey, sessionId: input.sessionId, ...update });
-      return input.onAgentEvent?.(update);
-    };
+    let textBeforeTool = false;
+    let anonymousToolIndex = 0;
     const publishText = async (next: string) => {
-      if (next.length === publishedLength) {
+      let replace = false;
+      if (pendingNewAssistantStream) {
+        if (!next) {
+          return;
+        }
+        pendingNewAssistantStream = false;
+        assistantMessageIndex += 1;
+        publishedLength = 0;
+        replace = hasPublishedAssistantText;
+        const supersededText = preToolFallbackText.trimEnd();
+        const handoffItemId = lastCommentaryItemId;
+        lastCommentaryItemId = undefined;
+        if (replace && supersededText.trim()) {
+          const preambleItemId =
+            handoffItemId ?? `${requestId}:acp:commentary:${++commentaryIndex}`;
+          await emit(
+            {
+              stream: "item",
+              data: {
+                kind: "preamble",
+                itemId: preambleItemId,
+                phase: "end",
+                progressText: supersededText,
+              },
+            },
+            { itemId: assistantItemId, text: "", replace: true },
+          );
+          assertActive();
+        }
+        await input.onAssistantMessageStart?.();
+        assertActive();
+      }
+      if (!replace && next.length === publishedLength) {
         return;
       }
-      const delta = next.slice(publishedLength);
+      const delta = replace ? "" : next.slice(publishedLength);
       publishedLength = next.length;
-      await emit({ stream: "assistant", data: { text: next, delta, itemId: assistantItemId } });
+      hasPublishedAssistantText = true;
+      textBeforeTool ||= Boolean((replace ? next : delta).trim());
+      if (next.trim()) {
+        emitExecutionPhaseOnce("assistant_output_started", { phase: "assistant_output_started" });
+      }
+      await emit({
+        stream: "assistant",
+        data: {
+          text: next,
+          delta,
+          itemId: assistantItemId,
+          replaceable: true,
+          ...(replace ? { replace: true } : {}),
+        },
+      });
       assertActive();
       await input.onPartialReply?.({ text: next });
     };
     const toolCalls = createAcpToolCallProjection({
       label: params.label,
       openclawToolTitles,
+      takeFollowsAssistantText: () => {
+        const follows = textBeforeTool;
+        textBeforeTool = false;
+        return follows;
+      },
       emit: async (update) => {
+        if (update.stream === "tool" && update.data.phase === "start") {
+          const toolCallId =
+            typeof update.data.toolCallId === "string" ? update.data.toolCallId : undefined;
+          const itemId = typeof update.data.itemId === "string" ? update.data.itemId : toolCallId;
+          const tool = typeof update.data.name === "string" ? update.data.name : undefined;
+          emitExecutionPhaseOnce(`tool:id:${toolCallId ?? itemId ?? toolUpdates.size}`, {
+            phase: "tool_execution_started",
+            ...(tool ? { tool } : {}),
+            ...(toolCallId ? { toolCallId } : {}),
+            ...(itemId ? { itemId } : {}),
+          });
+        }
         await emit(update);
         assertActive();
       },
@@ -1665,6 +1802,9 @@ export async function runAcpHarnessAttempt(params: {
             record: handoffRecord,
           });
         }
+        if (!signal.aborted) {
+          emitExecutionPhaseOnce("turn_accepted", { phase: "turn_accepted" });
+        }
         input.onExecutionStarted?.();
       },
       onOutputEvent: async (
@@ -1686,6 +1826,12 @@ export async function runAcpHarnessAttempt(params: {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
+            const sameIdentifiedSegment = Boolean(
+              segmentText &&
+              event.messageId &&
+              segmentMessageId &&
+              event.messageId === segmentMessageId,
+            );
             if (
               segmentText &&
               (event.messageId && segmentMessageId
@@ -1694,15 +1840,23 @@ export async function runAcpHarnessAttempt(params: {
             ) {
               finishSegment();
             }
+            if (toolBoundaryPending) {
+              toolBoundaryPending = false;
+              if (!sameIdentifiedSegment) {
+                preToolEmitted = false;
+                if (text.trim()) {
+                  preToolFallbackText = text;
+                  text = "";
+                  requestTextStart = 0;
+                  pendingNewAssistantStream = true;
+                }
+              }
+            }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
             if (segmentMayBeSilent) {
-              const candidate = segmentText.trimStart();
-              segmentMayBeSilent =
-                (candidate.length <= SILENT_REPLY_TOKEN.length &&
-                  SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
-                isSilentReplyText(segmentText);
+              segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
@@ -1710,6 +1864,30 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           fallbackBoundary = true;
+          if (text.trim() || segmentText.trim()) {
+            toolBoundaryPending = true;
+          }
+          const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
+          if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
+            preToolEmitted = true;
+            if (input.onCommentaryText) {
+              commentaryIndex += 1;
+              lastCommentaryItemId = `${requestId}:acp:commentary:${commentaryIndex}`;
+              await input.onCommentaryText({
+                itemId: lastCommentaryItemId,
+                text: commentary,
+              });
+              assertActive();
+            } else if (input.onBlockReply && input.onBlockReplyFlush) {
+              await input.onBlockReply({ text: commentary });
+              assertActive();
+              await input.onBlockReplyFlush({ reason: "tool_start", assistantMessageIndex });
+              assertActive();
+            } else if (input.onBlockReply) {
+              await input.onBlockReply({ text: commentary, isCommentary: true });
+              assertActive();
+            }
+          }
           if (event.toolCallId) {
             if (event.status === "completed" || event.status === "failed") {
               runningTools.delete(event.toolCallId);
@@ -1723,12 +1901,18 @@ export async function runAcpHarnessAttempt(params: {
             meta: event.text,
             isError: event.status === "failed",
           });
+          if (!event.toolCallId) {
+            anonymousToolIndex += 1;
+            emitExecutionPhaseOnce(`tool:anonymous:${anonymousToolIndex}`, {
+              phase: "tool_execution_started",
+              tool: event.title ?? event.kind ?? "tool",
+            });
+          }
           await toolCalls.observe(event);
           await input.onToolResult?.({ text: event.text });
         }
       },
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
-    let requestTextStart = 0;
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
       const notice = antigravity ? AGY_NOTICE.exec(text) : null;
@@ -1744,7 +1928,7 @@ export async function runAcpHarnessAttempt(params: {
         return undefined;
       }
       text = text.slice(0, notice.index).trimEnd();
-      if (isSilentReplyText(text)) {
+      if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
       }
@@ -1769,7 +1953,10 @@ export async function runAcpHarnessAttempt(params: {
           mayRetry &&
           (status === 429 ||
             status >= 500 ||
-            (status === 404 && Boolean(text || sawSilentSegment || reasoning || toolUpdates.size))),
+            (status === 404 &&
+              Boolean(
+                text || preToolFallbackText || sawSilentSegment || reasoning || toolUpdates.size,
+              ))),
         error: Object.assign(
           new Error(`${params.label} backend error: ${code} (code ${httpStatus}): ${message}`),
           { status, code },
@@ -1807,6 +1994,10 @@ export async function runAcpHarnessAttempt(params: {
     if (backendError) {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
+    }
+    if (!text && preToolFallbackText) {
+      text = preToolFallbackText;
+      pendingNewAssistantStream = false;
     }
     if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;
@@ -1990,6 +2181,7 @@ export async function runAcpHarnessAttempt(params: {
       await SessionManager.openModelContextAsync(transcript, {
         cwd: input.workspaceDir,
         through: terminalAnchor,
+        forkRead: "history",
       })
     ).buildSessionContext().messages;
   } catch (error) {

@@ -3,7 +3,7 @@ import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { FailoverError } from "../failover-error.js";
 import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { resolveEmbeddedCyberFailoverConfig } from "./embedded-cyber-failover.js";
@@ -331,7 +331,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
     {
       name: "a generic external runner failure",
-      createPayloads: () => [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+      createPayloads: () => [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
       code: "generic_external_run_failure",
       reason: "format",
     },
@@ -412,16 +412,20 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         code,
       });
       if (code === "generic_external_run_failure") {
-        expect(result.attempts[0]?.error).toBe(GENERIC_EXTERNAL_RUN_FAILURE_TEXT);
+        expect(result.attempts[0]?.error).toBe(LEGACY_EXTERNAL_RUN_FAILURE_TEXT);
       }
     },
   );
 
   it.each([
     {
+      name: "only the ordinary short sentence",
+      payload: { text: "OpenClaw couldn’t finish this reply." },
+    },
+    {
       name: "non-text visible content",
       payload: {
-        text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+        text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
         mediaUrl: "https://example.com/failure-screenshot.png",
         channelData: { delivered: true },
       },
@@ -429,7 +433,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     {
       name: "interactive content",
       payload: {
-        text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+        text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
         interactive: { type: "button", label: "Retry" },
       },
     },
@@ -446,7 +450,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   it("does not retry generic external runner failure text after committed delivery", () => {
     expect(
       classifyResult("external", "primary", {
-        payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+        payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
         messagingToolSentTexts: ["already delivered"],
         meta: { durationMs: 42 },
       }),
@@ -456,10 +460,10 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   it("preserves hook blocks with generic external runner failure text", () => {
     expect(
       classifyResult("external", "primary", {
-        payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+        payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
         meta: {
           durationMs: 42,
-          error: { kind: "hook_block", message: GENERIC_EXTERNAL_RUN_FAILURE_TEXT },
+          error: { kind: "hook_block", message: LEGACY_EXTERNAL_RUN_FAILURE_TEXT },
         },
       }),
     ).toBeNull();
@@ -771,6 +775,31 @@ describe("classifyEmbeddedRunnerResultForModelFallback", () => {
       code: "PROVIDER_REFUSAL",
       preserveResultOnExhaustion: true,
     });
+  });
+
+  it("sends a refusal after settled tools to the next model despite delivered progress", () => {
+    const refused = safetyRefusalResult({ category: "bio" }, { replayInvalid: true });
+    const result = {
+      ...refused,
+      messagingToolSentTexts: ["Still working on it."],
+      meta: { ...refused.meta, providerRefusalHandoff: true as const },
+    };
+    const params = {
+      provider: "claude-proxy",
+      model: "claude-opus",
+      hasDirectlySentBlockReply: true,
+      hasBlockReplyPipelineOutput: true,
+    };
+    expect(classifyEmbeddedRunnerResultForModelFallback({ ...params, result })).toMatchObject({
+      code: "PROVIDER_REFUSAL",
+      preserveResultOnExhaustion: true,
+    });
+    expect(
+      classifyEmbeddedRunnerResultForModelFallback({
+        ...params,
+        result: { ...result, meta: { ...result.meta, aborted: true } },
+      }),
+    ).toBeNull();
   });
 
   it("leaves the exported harness classifier's terminal refusal contract unchanged", () => {

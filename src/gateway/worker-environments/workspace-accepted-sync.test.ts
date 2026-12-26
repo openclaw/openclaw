@@ -213,7 +213,7 @@ function createPublisher(
   });
 }
 
-async function gatedApplyFixture(signal: AbortSignal, deadline = false) {
+async function gatedApplyFixture(signal: AbortSignal, deadline: boolean) {
   const root = tempDirs.make("openclaw-accepted-apply-");
   const local = path.join(root, "local");
   let workspace = path.join(root, "workspace");

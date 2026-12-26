@@ -18,6 +18,7 @@ import {
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { getGlobalPluginRegistry } from "../../plugins/hook-runner-global.js";
 import { waitForReplyBarrierSettlement } from "../../sessions/session-controller.js";
+import { getRpcSourceForSignal } from "../../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { isNativeCommandTurn } from "../command-turn-context.js";
@@ -201,10 +202,15 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
         if (modelSelection) {
           params.replyOptions?.onModelSelected?.(modelSelection);
         }
+        const source = input?.protocolRunId
+          ? getRpcSourceForSignal(input.protocolRunId, input.abortSignal)
+          : undefined;
+        const gatewayOwnsTranscript =
+          source?.input === input && source?.adapter.kind === "chat-send";
         const sent = sendReplyWithTranscriptMirror({
           dispatcher,
           cfg,
-          metadata,
+          metadata: gatewayOwnsTranscript ? undefined : metadata,
           payload: fast.payload,
           send: (payload) => turnLedger.sendQueued("final", payload),
         });

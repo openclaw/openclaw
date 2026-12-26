@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasSymbolicLinkInDirectoryPath } from "../infra/session-sqlite-migration-manifest.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
+import { isLiveStateRead } from "../state/artifact-preserving-state-reads.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { collectUpdateCleanupInventoryAsync } from "./doctor-session-sqlite-recovery-inventory.js";
@@ -36,7 +37,9 @@ export async function collectRecoveryDiskUsage(params: {
     const readHistory =
       !isStatePostgres() &&
       !hasSymbolicLinkInDirectoryPath(database) &&
-      [database, `${database}-wal`, `${database}-shm`].every((file) => scan.metadata(file));
+      [database, `${database}-wal`, `${database}-shm`].every((file) =>
+        scan.metadata(file, !isLiveStateRead()),
+      );
     if (!readHistory) {
       scan.reasons.add("eligibility-not-verified");
     }

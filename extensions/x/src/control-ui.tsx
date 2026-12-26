@@ -370,7 +370,10 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
                       </p>
                     )}
                   </Show>
-                  <div class="x-replies__list" aria-busy={view.busy ? "true" : "false"}>
+                  <div
+                    class="x-replies__list x-replies__manual"
+                    aria-busy={view.busy ? "true" : "false"}
+                  >
                     {currentSnapshot().entries.length ? (
                       <table>
                         <thead>
@@ -405,7 +408,12 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
                                       : "xReplies.allowlist.stored",
                                   )}
                                 </td>
-                                <td>{entry.addedBy ?? "—"}</td>
+                                <td>
+                                  <span class="x-replies__added-label" aria-hidden="true">
+                                    {t("xReplies.allowlist.addedBy")}{" "}
+                                  </span>
+                                  {entry.addedBy ?? "—"}
+                                </td>
                                 <td class="x-replies__row-action">
                                   {entry.editable ? (
                                     <button

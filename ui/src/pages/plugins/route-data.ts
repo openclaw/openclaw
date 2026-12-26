@@ -30,6 +30,14 @@ export function pluginsRouteLocation(location: RouteLocation): RouteLocation {
   );
 }
 
+export function isPluginPromptLink(location: RouteLocation | undefined, basePath = "") {
+  return Boolean(
+    location?.search.includes("tryPrompt") &&
+    new URLSearchParams(location.search).has("tryPrompt") &&
+    pluginCatalogIdFromPath(location.pathname, basePath)?.startsWith("ch_"),
+  );
+}
+
 export function canonicalPluginsRouteLocation(
   location: RouteLocation,
   basePath = "",

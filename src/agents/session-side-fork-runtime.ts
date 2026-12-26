@@ -319,6 +319,7 @@ export type SessionSideForkParams = Omit<
    * default the fork runs on `provider`/`model`, the caller's current selection.
    */
   forkModel?: "latest-turn";
+  sideForkHistory?: "recent";
   /** Side questions from independent chats may run concurrently within the background budget. */
   concurrentOwner?: true;
   /**

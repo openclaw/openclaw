@@ -12,6 +12,7 @@ import {
 import { registerChatMediaEnglish } from "../i18n/locales/en-chat-media.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { showToast } from "../lib/toast.ts";
+import { lightboxImageDownloadKind } from "./image-lightbox-files.ts";
 import type { ImageLightboxItem } from "./image-lightbox.types.ts";
 import { Icon } from "./solid/icon.tsx";
 
@@ -47,7 +48,8 @@ export function LightboxChrome(props: {
   originalUrl: Promise<string>;
   externalImageUrl: string;
   hasGallery: boolean;
-  isVideo: boolean;
+  kind: "image" | "video" | "document";
+  imageType?: string;
   onDownloadImage: () => Promise<void>;
   onClose: (event?: Event) => void;
   children: JSX.Element;
@@ -64,9 +66,11 @@ export function LightboxChrome(props: {
             type="button"
             autofocus
             aria-label={
-              props.isVideo
-                ? t("chat.mediaPlayer.closeVideoPreview")
-                : t("chat.imageLightbox.close")
+              props.kind === "document"
+                ? t("common.close")
+                : props.kind === "video"
+                  ? t("chat.mediaPlayer.closeVideoPreview")
+                  : t("chat.imageLightbox.close")
             }
             onClick={() => props.onClose()}
           >
@@ -76,29 +80,31 @@ export function LightboxChrome(props: {
       </header>
       {props.children}
       <Show
-        when={props.isVideo}
-        fallback={
-          <openclaw-modal-actions class="lightbox-footer">
-            <LightboxImageDownload
-              focusableRef={props.focusableRef}
-              onDownload={props.onDownloadImage}
-            />
-            <Show when={props.externalImageUrl}>
-              <a
-                ref={props.focusableRef()}
-                class="action external-image"
-                href={props.externalImageUrl}
-                target="_blank"
-                rel="noreferrer"
-                aria-label={t("chat.imageLightbox.openOriginal")}
-              >
-                <Icon name="externalLink" />
-              </a>
-            </Show>
-          </openclaw-modal-actions>
+        when={
+          props.kind === "image" &&
+          (props.imageType === undefined || lightboxImageDownloadKind(props.imageType))
         }
       >
-        {}
+        <openclaw-modal-actions class="lightbox-footer">
+          <LightboxImageDownload
+            focusableRef={props.focusableRef}
+            onDownload={props.onDownloadImage}
+          />
+          <Show when={props.externalImageUrl}>
+            <a
+              ref={props.focusableRef()}
+              class="action external-image"
+              href={props.externalImageUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={t("chat.imageLightbox.openOriginal")}
+            >
+              <Icon name="externalLink" />
+            </a>
+          </Show>
+        </openclaw-modal-actions>
+      </Show>
+      <Show when={props.kind === "video"}>
         <Errored fallback={null}>
           <Loading
             on={props.originalUrl}

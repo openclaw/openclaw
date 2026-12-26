@@ -174,6 +174,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
                 prepare: async (redirectUrl) => {
                   const started = await startMcpOAuthAuthorization(identity, config, {
                     redirectUrl,
+                    allowCallbackRelay: true,
                     login,
                   });
                   return started.status === "authorized" ? { result: "authorized" } : started;

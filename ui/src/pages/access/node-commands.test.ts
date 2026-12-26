@@ -7,7 +7,8 @@ describe("browser node join commands", () => {
     const joinLink = "openclaw-node://join#i=synthetic.'$(printf injected);& space";
     const discoveryUrl = "https://discovery.example.test/'$(printf injected)";
     const version = "2026.11.5'; printf injected #";
-    const commands = buildNodeJoinCommands({ joinLink, discoveryUrl, version })!;
+    const displayName = `Sam's "Mac Studio"; $(printf injected) & $HOME`;
+    const commands = buildNodeJoinCommands({ joinLink, discoveryUrl, version, displayName })!;
     for (const [prefix, command] of [
       ["npx", commands.command],
       ["openclaw", commands.installedCommand],
@@ -24,6 +25,8 @@ describe("browser node join commands", () => {
         joinLink,
         "--discovery-url",
         discoveryUrl,
+        "--display-name",
+        displayName,
         "--service",
       ]);
     }

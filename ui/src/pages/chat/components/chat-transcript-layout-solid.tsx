@@ -1,7 +1,6 @@
 import { dynamic, render, type JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, runWithOwner, Show, useContext } from "solid-js";
 import type { MarkdownPrewarmMode } from "../../../components/markdown.ts";
-import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { createIdleImport } from "../../../lib/idle-import.ts";
 import { PRESENTATION_CHANGED_EVENT, type PresentationBinding } from "../../../lib/presentation.ts";
 import { ApplicationProvider } from "../../../lib/reactive/context.ts";
@@ -17,6 +16,7 @@ import {
 } from "../solid-render-lifecycle.ts";
 import { yieldChatTask } from "../yield-chat-task.ts";
 import { createTranscriptPluginCards, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
+import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
   TranscriptRowKeyContext,
@@ -431,7 +431,7 @@ export class ChatTranscriptRenderer {
                 <ContentPresentation value={active}>
                   <Show when={positioning()}>
                     <div class="chat-transcript-positioning">
-                      <PanelLoadingSkeleton variant="chat" label={t("chat.thread.loading")} />
+                      <ChatConversationLoading route />
                     </div>
                   </Show>
                   <TranscriptRows

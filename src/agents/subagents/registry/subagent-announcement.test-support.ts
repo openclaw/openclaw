@@ -3,6 +3,7 @@ import { getRuntimeConfig } from "../../../config/config.js";
 import { callGateway } from "../../../gateway/call.js";
 import { WRITE_SCOPE } from "../../../gateway/method-scopes.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { canonicalizeSessionKeyForAgent } from "../../../gateway/session-store-key.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
@@ -95,17 +96,25 @@ export function announcementFixture(
   return async (
     runId: string,
     options: Partial<
-      Pick<Registration, "cleanup" | "expectsCompletionMessage" | "requesterSessionKey">
+      Pick<
+        Registration,
+        "cleanup" | "expectsCompletionMessage" | "requesterSessionKey" | "childSessionKey"
+      >
     > & { holdForRequester?: boolean } = {},
   ) => {
-    const { holdForRequester, ...overrides } = options;
+    const { holdForRequester, childSessionKey: requestedChildKey, ...overrides } = options;
     const write = writeChildSession.bind(null, fixture.stateDir);
-    const childSessionKey = `agent:main:subagent:${runId}`;
+    const canonicalChildKey = `agent:main:subagent:${runId}`;
+    const childSessionKey = requestedChildKey ?? canonicalChildKey;
     const sessionEntry = {
       sessionId: delivery ? `${runId}-session` : "ordinary-child-session",
       lifecycleRevision: delivery ? "original-child" : "ordinary-child-revision",
     };
-    await write(childSessionKey, sessionEntry.sessionId, sessionEntry.lifecycleRevision);
+    await write(
+      canonicalizeSessionKeyForAgent("main", childSessionKey),
+      sessionEntry.sessionId,
+      sessionEntry.lifecycleRevision,
+    );
     fixture.capture.mockResolvedValue("Synthetic completed result.");
     let gatewayContextResolver: Registration["gatewayContextResolver"];
     if (delivery) {
@@ -123,6 +132,10 @@ export function announcementFixture(
             params,
             timeoutMs: opts?.timeoutMs,
             assertDispatchCurrent: opts?.assertCurrent,
+            onDispatch: opts?.onDispatch,
+            ...(opts?.expectedSessionMutationTarget
+              ? { expectedSessionMutationTarget: opts.expectedSessionMutationTarget }
+              : {}),
           }),
         waitForAgent: (params, timeoutMs) => forward({ method: "agent.wait", params, timeoutMs }),
         dispatchAgent: () => Promise.reject(new Error("fixture dispatches no agent turns")),

@@ -117,6 +117,9 @@ export function createStatusModelResolver(params: StatusModelContext) {
   }): Promise<StatusModelAuth & { endpoint?: string }> => {
     const decisions = await preparation;
     const { provider, model, runtimeId } = selection;
+    if (!provider || !model) {
+      return {};
+    }
     const usesHostAuth =
       !owner ||
       !runtimeId ||
