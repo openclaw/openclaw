@@ -215,9 +215,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       ) {
         existing.release = null;
       }
-      const blocking =
-        existing.release ??
-        (deadline !== undefined && (existing.approvalRequest?.ready ?? existing.wireRequest));
+      const replay = existing.approvalRequest;
+      const separate =
+        waiter.opening ||
+        (includeApprovals && replay && [...replay.waiters].some((owner) => owner.opening));
+      const blocking = existing.release ?? (separate && (replay?.ready ?? existing.wireRequest));
       if (!blocking) {
         entry = existing;
         if (entry.admission === "uncertain" && !entry.pending.size) {

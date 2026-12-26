@@ -212,9 +212,7 @@ function expectLastRequest(
   return frame;
 }
 
-async function beginDelayedOpening(inline: boolean, approvals = false, dispose = false) {
-  const connection = await handshake();
-  const { socket: ws } = connection;
+function historyClock(ws: (typeof wsInstances)[number]) {
   const start = Date.now();
   vi.spyOn(performance, "now").mockImplementation(() => Date.now() - start);
   const send = ws.send.bind(ws);
@@ -223,11 +221,17 @@ async function beginDelayedOpening(inline: boolean, approvals = false, dispose =
     sentAt = Date.now();
     send(frame);
   });
+  return (ms: number) => vi.advanceTimersByTimeAsync(sentAt + ms - Date.now());
+}
+
+async function beginDelayedOpening(inline: boolean, approvals = false, dispose = false) {
+  const connection = await handshake();
+  const { socket: ws } = connection;
+  const advanceTo = historyClock(ws);
   const first = await acceptHello(
     connection,
     approvals ? { role: "operator", scopes: ["operator.approvals"] } : undefined,
   );
-  const advanceTo = (ms: number) => vi.advanceTimersByTimeAsync(sentAt + ms - Date.now());
   const events: string[] = [];
   ws.emitMessage({ type: "event", event: "first" });
   expect(boot.adopt({ ...options, onEvent: (frame) => events.push(frame.event) })).toBe(
@@ -510,12 +514,7 @@ it.each(["late", "lost", "overflow", "closed", "closed after drain"])(
   async (outcome) => {
     const connection = await handshake();
     const { socket } = connection;
-    const send = socket.send.bind(socket);
-    let sentAt = 0;
-    vi.spyOn(socket, "send").mockImplementationOnce((frame) => {
-      sentAt = Date.now();
-      send(frame);
-    });
+    const advanceTo = historyClock(socket);
     const request = await acceptHello(connection);
     const events: unknown[] = [];
     const emit = (seq: number) =>
@@ -560,7 +559,7 @@ it.each(["late", "lost", "overflow", "closed", "closed after drain"])(
         return;
       }
       const history = { ok: true, payload: { messages: ["late snapshot"] } };
-      await vi.advanceTimersByTimeAsync(sentAt + 44_999 - Date.now());
+      await advanceTo(44_999);
       expect(events).toEqual([1, 2, 3, 4, 5, 6, 7]);
       if (outcome === "lost") {
         await vi.advanceTimersByTimeAsync(1);
