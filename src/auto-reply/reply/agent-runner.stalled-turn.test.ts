@@ -118,6 +118,8 @@ async function createStalledRun(
     queuedFollowupReplyDisposition?: FollowupRun["queuedFollowupReplyDisposition"];
     originatingChannel?: string;
     skillLibraryAuthoring?: FollowupRun["run"]["skillLibraryAuthoring"];
+    createChannelCronAuthority?: FollowupRun["createChannelCronAuthority"];
+    createPersonalCronEditor?: FollowupRun["createPersonalCronEditor"];
   } = {},
 ): Promise<StalledRun> {
   const followupRun = createTestFollowupRun({
@@ -131,6 +133,8 @@ async function createStalledRun(
   followupRun.operatorAuthority = options.operatorAuthority;
   followupRun.queuedFollowupReplyDisposition = options.queuedFollowupReplyDisposition;
   followupRun.run.skillLibraryAuthoring = options.skillLibraryAuthoring;
+  followupRun.createChannelCronAuthority = options.createChannelCronAuthority;
+  followupRun.createPersonalCronEditor = options.createPersonalCronEditor;
   followupRun.images = [{ type: "image", data: "aW1n", mimeType: "image/png" }];
   followupRun.transcriptPrompt = "what is good at the hotel restaurant?";
   const transcriptTarget = createSqliteTranscriptTarget({
@@ -337,6 +341,8 @@ describe("runReplyAgent stalled turn continuation", () => {
 
   it("queues one transcript-only recovery without transferring personal authoring authority", async () => {
     const stalled = await createStalledRun({
+      createChannelCronAuthority: vi.fn(),
+      createPersonalCronEditor: vi.fn(),
       skillLibraryAuthoring: {
         target: "personal",
         defaultTarget: "workspace",
@@ -359,6 +365,8 @@ describe("runReplyAgent stalled turn continuation", () => {
     expect(recovery?.prompt).toContain(STALLED_TURN_GUIDANCE);
     await expectTranscriptOnlyRecovery(stalled, recovery);
     expect(recovery?.disableTools).toBeUndefined();
+    expect(recovery?.createChannelCronAuthority).toBeUndefined();
+    expect(recovery?.createPersonalCronEditor).toBeUndefined();
     const authoring = recovery?.run.skillLibraryAuthoring;
     expect(authoring?.defaultTarget).toBe("personal");
     expect(() => authoring?.bind({} as never)).not.toThrow();
