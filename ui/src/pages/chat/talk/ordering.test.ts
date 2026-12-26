@@ -1098,6 +1098,10 @@ describe("browser Talk provider item ordering", () => {
       { opening: "", ackText: "Right. Hold on.", expected: forecastText },
       { opening: "I'll check.", ackText: "Right!", expected: undefined },
       { opening: "", ackText: "Right!", expected: undefined },
+      { opening: "", phrase: "Okay.", ackText: "OK.", expected: undefined },
+      { opening: "", phrase: "OK.", ackText: "Okay.", expected: undefined },
+      { opening: "", phrase: "O K.", ackText: "Okay.", expected: undefined },
+      { opening: "", phrase: "Can't.", ackText: "Cannot.", expected: undefined },
       { opening: "", ackText: "Right!", expected: undefined, parts: ["Right", ".", " Right."] },
       { opening: "", ackText: "Right!", expected: undefined, parts: ["R", "ight.", " Right."] },
       {
@@ -1112,12 +1116,13 @@ describe("browser Talk provider item ordering", () => {
         expected: forecastText,
         parts: ["Right.", " Right", "."],
       },
+      { opening: "I'll check.", ackText: "Sure.", expected: repeated },
       { opening: "", ackText: "Sure.", expected: repeated },
       { opening: "", ackText: "Ready.", expected: repeated },
     ])(
       "settles the named acknowledgement %j",
-      async ({ opening, ackText, expected, lateAck, parts }) => {
-        const [fragment, ...rest] = parts ?? [opening ? " Right." : "Right.", " Right."];
+      async ({ opening, ackText, expected, lateAck, parts, phrase = "Right." }) => {
+        const [fragment, ...rest] = parts ?? [opening ? " " + phrase : phrase, " " + phrase];
         const { call, ack, forecast, writes } = await startSpeechOverlap(
           opening,
           fragment!,
@@ -1129,8 +1134,8 @@ describe("browser Talk provider item ordering", () => {
         if (lateAck) {
           emit(call.peer, { type: "turn.created", turn: { ...ack, transcript: opening } });
         }
-        emit(call.peer, { type: "turn.created", turn: { ...forecast, transcript: "Right." } });
-        expect(call.texts().join(" ")).not.toContain("Right. Right.");
+        emit(call.peer, { type: "turn.created", turn: { ...forecast, transcript: phrase } });
+        expect(call.texts().join(" ")).not.toContain(phrase + " " + phrase);
         const acknowledgement = { ...ack, transcript: [opening, ackText].join(" ").trim() };
         for (const turn of first === "forecast"
           ? [forecast, forecast, acknowledgement, acknowledgement]
@@ -1141,7 +1146,9 @@ describe("browser Talk provider item ordering", () => {
         expect(writes()).toEqual([
           ...(opening ? [[opening, undefined]] : []),
           ...(!opening || expected ? [[ackText, undefined]] : []),
-          expected ? [expected, "weather"] : [repeated, undefined],
+          expected
+            ? [expected, "weather"]
+            : [[phrase, phrase, "Sunny tomorrow."].join(" "), undefined],
         ]);
       },
     );
@@ -1198,6 +1205,67 @@ describe("browser Talk provider item ordering", () => {
       ]);
     },
   );
+
+  describe.each(["ack", "forecast"])("delayed acknowledgement with %s finishing first", (first) => {
+    it.each([false, true])(
+      "writes only the unsaved continuation (partial flush %s)",
+      async (partial) => {
+        const { call, ack, forecast, writes } = await startSpeechOverlap(
+          "Checking",
+          partial ? " the weather" : "Sunny",
+        );
+        if (partial) {
+          emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+        }
+        emit(call.peer, { type: "turn.created", turn: { ...forecast, transcript: "Sunny" } });
+        const transcript = partial ? "Checking the weather now." : "Checking -2°C";
+        const complete = { ...ack, transcript };
+        for (const turn of first === "forecast"
+          ? [forecast, ack, complete]
+          : [complete, forecast]) {
+          emit(call.peer, { type: "turn.done", turn });
+        }
+        emit(call.peer, { type: "turn.done", turn: complete });
+        await call.session.stop();
+        const tail = [partial ? "now." : "-2°C", undefined];
+        const linked = ["Sunny", "weather"];
+        expect(writes()).toEqual([
+          ["Checking", undefined],
+          ...(partial ? [["the weather", undefined]] : []),
+          ...(first === "forecast" ? [linked, tail] : [tail, linked]),
+        ]);
+      },
+    );
+  });
+
+  it.each(["now.", "-2°C"])(
+    "preserves the named tail %s before the forecast snapshot",
+    async (tail) => {
+      const { call, ack, forecast, writes } = await startSpeechOverlap("Checking", "Sunny");
+      emit(call.peer, { type: "turn.created", turn: forecast });
+      emit(call.peer, { type: "turn.done", turn: { ...ack, transcript: "Checking " + tail } });
+      emit(call.peer, { type: "turn.done", turn: { ...forecast, transcript: "Sunny" } });
+      await call.session.stop();
+      expect(writes()).toEqual([
+        ["Checking", undefined],
+        [tail, undefined],
+        ["Sunny", "weather"],
+      ]);
+    },
+  );
+
+  it("ignores surrounding whitespace when a saved acknowledgement ends", async () => {
+    const { call, ack, forecast, writes } = await startSpeechOverlap("", " Checking ");
+    emit(call.peer, { type: "turn.created", turn: forecast });
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+    emit(call.peer, { type: "turn.done", turn: forecast });
+    emit(call.peer, { type: "turn.done", turn: { ...ack, transcript: "Checking" } });
+    await call.session.stop();
+    expect(writes()).toEqual([
+      ["Checking", undefined],
+      ["Sunny", "weather"],
+    ]);
+  });
 
   it.each([7999, 8000, 8100])(
     "slices a late final at the original %i character boundary",
