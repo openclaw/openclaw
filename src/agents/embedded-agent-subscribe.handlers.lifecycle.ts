@@ -545,10 +545,15 @@ export function handleAgentEnd(
   };
 
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
-    if (ctx.state.unsubscribed) {
-      return undefined;
-    }
-    if (ctx.state.approvalDeliveryClosed === "abort") {
+    if (ctx.state.presentationClosed) {
+      if (decision?.suppressTerminalDelivery === true) {
+        ctx.clearDeferredBlockReplies();
+      } else {
+        ctx.releaseDeferredReplies();
+      }
+      if (ctx.state.unsubscribed) {
+        return undefined;
+      }
       finalizeAgentEnd();
       return emitLifecycleTerminalOnce();
     }

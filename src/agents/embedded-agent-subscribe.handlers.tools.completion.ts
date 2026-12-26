@@ -500,7 +500,21 @@ export async function prepareToolExecutionEnd(
   return Object.assign(terminal, { isError: observerIsError, publishPresentation });
 
   async function publish(): Promise<void> {
+    const settleOutput = () =>
+      emitToolResultOutput({
+        ctx,
+        nested: nestedToolUsageId !== undefined,
+        toolName,
+        rawToolName: evt.toolName,
+        meta,
+        isToolError,
+        result,
+        sanitizedResult,
+      });
     if (ctx.state.presentationClosed) {
+      if (!isToolError && !approvalNotice && !planUpdate) {
+        await settleOutput();
+      }
       return;
     }
     if (planUpdate) {
@@ -640,20 +654,8 @@ export async function prepareToolExecutionEnd(
       }
     }
 
-    if (!planUpdate) {
-      const output = await emitToolResultOutput({
-        ctx,
-        nested: nestedToolUsageId !== undefined,
-        toolName,
-        rawToolName: evt.toolName,
-        meta,
-        isToolError,
-        result,
-        sanitizedResult,
-      });
-      if (output === "interrupted") {
-        return;
-      }
+    if (!planUpdate && (await settleOutput()) === "interrupted") {
+      return;
     }
     if (ctx.state.presentationClosed) {
       return;

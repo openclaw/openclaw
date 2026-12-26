@@ -266,23 +266,55 @@ it.each(["release", "abort", "unsubscribe", "abort after deadline", "abort after
   },
 );
 
-it("restores ordinary deferred media when unsubscribe interrupts the terminal decision", async () => {
-  const decision = createEnteredGate();
-  const h = setup({ internalEvents, onBeforeTerminalDelivery: decision.hold });
-  const reply = answer("Your track.");
-  h.message(reply, false);
-  const drain = h.finish([reply]);
-  try {
-    await decision.waitForEntry(drain, "Missing decision");
-    expectMediaState(h, null, 0);
-    h.subscription.unsubscribe();
-  } finally {
-    decision.release();
-    await drain;
-  }
-  expectNoReplies(h);
-  expectMediaState(h, generatedMedia, 0);
-});
+it.each(["release", "suppress"])(
+  "restores ordinary deferred media only after the terminal decision at unsubscribe (%s)",
+  async (action) => {
+    const decision = createEnteredGate();
+    const h = setup({
+      internalEvents,
+      onBeforeTerminalDelivery: async () => {
+        await decision.hold();
+        return { suppressTerminalDelivery: action === "suppress" };
+      },
+    });
+    const reply = answer("Your track.");
+    h.message(reply, false);
+    const drain = h.finish([reply]);
+    try {
+      await decision.waitForEntry(drain, "Missing decision");
+      expectMediaState(h, null, 0);
+      h.subscription.unsubscribe();
+      expectMediaState(h, null, 0);
+    } finally {
+      decision.release();
+      await drain;
+    }
+    expectNoReplies(h);
+    expectMediaState(h, action === "release" ? generatedMedia : null, 0);
+  },
+);
+
+it.each(["abort", "unsubscribe"])(
+  "keeps settled media queued behind approval delivery on %s",
+  async (action) => {
+    const notice = createEnteredGate();
+    const output = vi.fn().mockImplementationOnce(notice.hold);
+    const h = setup({ builtinToolNames: new Set(["tts"]), onToolResult: output });
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    h.tool("tts", voiceResult);
+    if (action === "unsubscribe") {
+      h.subscription.unsubscribe();
+    } else {
+      void h.subscription.interruptApprovalDelivery?.("abort");
+    }
+    notice.release();
+    await h.drain();
+    expect(output).toHaveBeenCalledOnce();
+    expectNoReplies(h);
+    expectMediaState(h, voiceMedia, 0);
+  },
+);
 
 it.each(["answer", "silent final", "answer and silent final"])(
   "keeps a queued completed answer before persisted input at unsubscribe (%s)",

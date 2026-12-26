@@ -394,7 +394,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     const pending = state.interruptApprovalDelivery(reason);
     if (state.presentationClosed) {
       clearAssistantStream();
-      clearDeferredBlockReplies({ restoreToolMedia: true });
     }
     return pending;
   };

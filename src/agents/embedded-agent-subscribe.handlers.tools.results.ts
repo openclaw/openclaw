@@ -572,6 +572,7 @@ export async function emitToolResultOutput(params: {
     hasStructuredMedia &&
     mediaUrls.length > 0;
   const shouldEmitOutput =
+    !ctx.state.presentationClosed &&
     !suppressStructuredTtsOutput &&
     (isToolError || readAutomationDisplayState(ctx.params.runId) === "ordinary") &&
     ctx.shouldEmitToolOutput();

@@ -504,6 +504,16 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     emitBlockReplySafely(taggedPayload, { pendingToolMedia, autoDeliveryMediaUrls });
   };
   const releaseDeferredReplies = () => {
+    if (state.presentationClosed) {
+      for (const payload of state.deferredBlockReplies.toReversed()) {
+        const media = deferredToolMediaReplies.get(payload);
+        if (media) {
+          restorePendingToolMediaReply(state, media.pendingToolMedia);
+        }
+      }
+      clearDeferredBlockReplies();
+      return;
+    }
     const isSuperseded = (index: number | undefined) => {
       if (index === undefined) {
         return false;
@@ -549,15 +559,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       emitBlockReplySafely(payload, deferredToolMedia);
     }
   };
-  const clearDeferredBlockReplies = (options?: { restoreToolMedia: true }) => {
-    if (options?.restoreToolMedia) {
-      for (const payload of state.deferredBlockReplies.toReversed()) {
-        const media = deferredToolMediaReplies.get(payload);
-        if (media) {
-          restorePendingToolMediaReply(state, media.pendingToolMedia);
-        }
-      }
-    }
+  const clearDeferredBlockReplies = () => {
     state.deferredBlockReplies.length = 0;
   };
 
