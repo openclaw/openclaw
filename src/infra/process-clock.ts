@@ -1,5 +1,5 @@
 // Stock Bun (including 1.4.4) restarts hrtime and performance.now in each worker.
-// Only the verified fork in scripts/lib/openclaw-bun.json can use native clocks on Bun.
+// Only the verified fork in scripts/lib/openclaw-bun.json shares native clocks across Bun workers.
 function hasSharedBunClock(runtime: unknown): boolean {
   if (typeof runtime !== "object" || runtime === null || !("Bun" in runtime)) {
     return false;
@@ -19,9 +19,13 @@ const readWallMs = Date.now;
 let wallMs = 0;
 let tick = 0n;
 
+export function readLocalElapsedNs(): bigint {
+  return hostClock.bigint();
+}
+
 export function readProcessClockNs(): bigint {
   if (threadsShareHostClock) {
-    return hostClock.bigint();
+    return readLocalElapsedNs();
   }
   const now = readWallMs();
   tick = now === wallMs ? tick + 1n : 0n;

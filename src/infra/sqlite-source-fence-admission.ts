@@ -1,4 +1,4 @@
-import { readProcessClockNs } from "./process-clock.js";
+import { readLocalElapsedNs } from "./process-clock.js";
 import {
   SOURCE_FENCE_ACCEPTED,
   SOURCE_FENCE_READY,
@@ -59,7 +59,7 @@ export function createSqliteSourceFenceAdmission(options: {
       }
       if (
         Atomics.load(decision, 0) === SOURCE_FENCE_REVOKED ||
-        readProcessClockNs() >= options.deadlineNs
+        readLocalElapsedNs() >= options.deadlineNs
       ) {
         throw new SqliteWorkerError("SQLite source fence authority expired", "closed");
       }
@@ -104,7 +104,7 @@ export function createSqliteSourceFenceAdmission(options: {
         Atomics.store(
           new BigInt64Array(attachment.remainingNs),
           0,
-          options.deadlineNs - readProcessClockNs(),
+          options.deadlineNs - readLocalElapsedNs(),
         );
         if (
           !grant(() => {

@@ -3,7 +3,7 @@ import { MessageChannel, receiveMessageOnPort, MessagePort } from "node:worker_t
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { StateDatabaseAdmissionPendingError } from "./gateway-state-owner-errors.js";
-import { readProcessClockNs } from "./process-clock.js";
+import { readLocalElapsedNs } from "./process-clock.js";
 import { currentHostedWorkerEndpoint } from "./shared-worker-host-endpoint.js";
 import { captureSqliteDatabaseAdmissions } from "./sqlite-database-admission-context.js";
 import {
@@ -112,10 +112,10 @@ export function exchangeDatabaseAdmissions(
     deadlineAtMs === undefined
       ? ADMISSION_PEER_SAFETY_TIMEOUT_MS
       : Math.max(0, deadlineAtMs - Date.now());
-  const deadlineNs = readProcessClockNs() + BigInt(Math.ceil(timeoutMs)) * 1_000_000n;
+  const deadlineNs = readLocalElapsedNs() + BigInt(Math.ceil(timeoutMs)) * 1_000_000n;
   const remaining = () => {
     assertSqliteDatabaseAdmissionWaitActive();
-    const remainingMs = Number(deadlineNs - readProcessClockNs()) / 1e6;
+    const remainingMs = Number(deadlineNs - readLocalElapsedNs()) / 1e6;
     if (remainingMs <= 0) {
       throw new SqliteDatabaseAdmissionTimeoutError();
     }
