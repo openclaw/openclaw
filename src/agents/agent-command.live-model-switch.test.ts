@@ -1857,38 +1857,52 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      name: "watchdog stall",
-      reason: () => describeWatchdogStop([], undefined, undefined, false),
-      errorNotice:
-        "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
-    },
-    {
-      name: "execution deadline",
-      reason: () => describeWatchdogStop([], undefined, undefined, true),
-    },
-    {
-      name: "provider rate limit",
-      reason: () => describeWatchdogStop([], undefined, "Wait", false),
-    },
-    { name: "user Stop", reason: () => createAgentRunDirectAbortError("user-stop") },
-    { name: "Gateway restart", reason: () => createAgentRunRestartAbortError() },
-  ])(
-    "reports a stalled turn only after a watchdog stop: $name",
-    async ({ reason, errorNotice }) => {
+  it.each(
+    [
+      {
+        name: "watchdog stall",
+        reason: () => describeWatchdogStop([], undefined, undefined, false),
+        errorNotice:
+          "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
+      },
+      {
+        name: "execution deadline",
+        reason: () => describeWatchdogStop([], undefined, undefined, true),
+      },
+      {
+        name: "provider rate limit",
+        reason: () => describeWatchdogStop([], undefined, "Wait", false),
+      },
+      { name: "user Stop", reason: () => createAgentRunDirectAbortError("user-stop") },
+      { name: "Gateway restart", reason: () => createAgentRunRestartAbortError() },
+    ].flatMap((testCase) => [
+      { ...testCase, ending: "throws" },
+      { ...testCase, ending: "returns" },
+    ]),
+  )(
+    "reports a stalled turn only after a watchdog stop: $name, attempt $ending",
+    async ({ reason, errorNotice, ending }) => {
       setupSingleAttemptFallback();
       const controller = new AbortController();
       const error = reason();
       state.runAgentAttemptMock.mockImplementationOnce(async () => {
         controller.abort(error);
-        throw error;
+        if (ending === "throws") {
+          throw error;
+        }
+        const result = makeSuccessResult("anthropic", "claude");
+        return { ...result, payloads: [], meta: { ...result.meta, aborted: true } };
       });
 
-      await expect(runBasicAgentCommand({ abortSignal: controller.signal })).rejects.toThrow();
+      await runBasicAgentCommand({ abortSignal: controller.signal }).catch(() => undefined);
 
-      expectLifecycleError({ aborted: true });
-      const notices = agentLifecycleEvents().map((event) => event.data?.errorNotice);
+      const ended = agentLifecycleEvents().filter((event) =>
+        ["end", "error"].includes(String(event.data?.phase)),
+      );
+      expect(ended).toEqual([
+        expect.objectContaining({ data: expect.objectContaining({ aborted: true }) }),
+      ]);
+      const notices = ended.map((event) => event.data?.errorNotice);
       expect(notices.filter(Boolean)).toEqual(errorNotice ? [errorNotice] : []);
     },
   );

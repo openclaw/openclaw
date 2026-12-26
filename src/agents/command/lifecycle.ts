@@ -5,6 +5,7 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { readSessionStallFields } from "../../sessions/session-controller.watchdog-error.js";
 import { resolveSettledProviderRefusalNotice } from "../../shared/assistant-error-format.js";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
 import { resolveCompactionRecoveryLifecycleError } from "../compaction-recovery-lifecycle-error.js";
@@ -164,6 +165,7 @@ export function createAgentCommandLifecycle(params: {
           ? { errorObservation: params.state.lifecycleErrorObservation }
           : {}),
         ...(phase !== "finishing" ? { executionSettled: true } : {}),
+        errorNotice: readSessionStallFields(params.abortSignal?.reason).errorNotice,
         ...(terminalDelivery ? { terminalDelivery } : {}),
         ...(terminalReceipt ? { terminalReceipt } : {}),
         ...(terminalReply ? { terminalReply } : {}),
