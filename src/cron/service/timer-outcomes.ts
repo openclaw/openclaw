@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
@@ -101,6 +102,7 @@ export function applyJobResult(
     scheduleMode?: "advance" | "preserve";
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
+    replacedOneShot?: boolean;
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
     onExitWatcherCompletion?: boolean;
@@ -229,7 +231,7 @@ export function applyJobResult(
     result.triggerEval?.fired !== false,
   );
   if (result.status === "error") {
-    if (runFailed) {
+    if (runFailed && !opts.replacedOneShot) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;
     }
     job.state.consecutiveSkipped = 0;
@@ -830,6 +832,10 @@ export function applyOutcomeToAuthoritativeJob(
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
     scheduleOwnership,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
+    replacedOneShot:
+      scheduleOwnership === "stale" &&
+      job.schedule.kind === "at" &&
+      !isDeepStrictEqual(result.job.schedule, job.schedule),
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,
   });

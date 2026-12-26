@@ -165,6 +165,9 @@ export function finalizeUpdatedJob(params: {
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;
     nextJob.state.pacedNextRunAtMs = undefined;
+    if (nextJob.schedule.kind === "at" && !isDeepStrictEqual(job.schedule, nextJob.schedule)) {
+      nextJob.state.consecutiveErrors = 0;
+    }
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly
       ? resolveForcePreservedOneShotAtMs(job)
       : undefined;
