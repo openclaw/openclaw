@@ -236,31 +236,52 @@ describe("Gateway dispatch run ownership", () => {
     );
   });
 
-  it.each([
-    {
-      name: "stall",
-      reason: describeWatchdogStop([], undefined, undefined, false),
-      expected: "the agent made no progress, so OpenClaw stopped it",
-    },
-    {
-      name: "execution deadline",
-      reason: describeWatchdogStop([], undefined, undefined, true),
-      expected: undefined,
-    },
-  ])("gives waiters the plain reason only for a watchdog stall ($name)", async (testCase) => {
-    const { params } = createDispatch(true);
-    mocks.agentCommand.mockRejectedValueOnce(testCase.reason);
-    const onSettled = vi.fn((_settlement: { terminalOutcome: { error?: string } }) => true);
+  it.each(
+    [
+      {
+        name: "stall",
+        reason: describeWatchdogStop([], undefined, undefined, false),
+        expected: "the agent made no progress, so OpenClaw stopped it",
+      },
+      {
+        name: "execution deadline",
+        reason: describeWatchdogStop([], undefined, undefined, true),
+        expected: undefined,
+      },
+    ].flatMap((testCase) => [
+      { ...testCase, ending: "throws" },
+      { ...testCase, ending: "returns" },
+    ]),
+  )(
+    "gives waiters the plain reason only for a watchdog stall ($name, run $ending)",
+    async ({ reason, expected, ending }) => {
+      const { params, entry } = createDispatch(true);
+      if (ending === "throws") {
+        mocks.agentCommand.mockRejectedValueOnce(reason);
+      } else {
+        const abortController = new AbortController();
+        abortController.abort(reason);
+        Object.assign(entry.input, {
+          claim: {
+            abortController,
+            operation: { abortSignal: abortController.signal, hasOwnedSessionId: () => true },
+          },
+        });
+        mocks.agentCommand.mockResolvedValueOnce({ payloads: [], meta: { aborted: true } });
+      }
+      const onSettled = vi.fn((_settlement: { terminalOutcome: { error?: string } }) => true);
 
-    await dispatchAgentRunFromGateway({ ...params, onSettled });
+      await dispatchAgentRunFromGateway({ ...params, onSettled });
+      Object.assign(entry.input, { claim: undefined });
 
-    const error = onSettled.mock.calls[0]?.[0].terminalOutcome.error;
-    if (testCase.expected) {
-      expect(error).toBe(testCase.expected);
-    } else {
-      expect(error).toContain(testCase.reason.message);
-    }
-  });
+      const error = onSettled.mock.calls[0]?.[0].terminalOutcome.error;
+      if (expected || ending === "returns") {
+        expect(error).toBe(expected);
+      } else {
+        expect(error).toContain(reason.message);
+      }
+    },
+  );
 
   it.each(["rpc", "timeout", "late-timeout"] as const)(
     "publishes confirmed withdrawal after cleanup (%s)",
