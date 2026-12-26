@@ -103,7 +103,7 @@ async function pairedDevice(options: { offline?: boolean } = {}) {
 }
 
 function expectFilesDiscarded({ service, environmentId }: PairedDevice) {
-  expect(["destroying", "destroyed"]).toContain(service.get(environmentId)?.state);
+  expect(service.get(environmentId)?.destroyRequestedAtMs).toEqual(expect.any(Number));
 }
 
 function expectFilesStay({ service, environmentId }: PairedDevice) {
