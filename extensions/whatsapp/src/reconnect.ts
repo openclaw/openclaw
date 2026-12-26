@@ -40,6 +40,27 @@ export function resolveReconnectPolicy(overrides?: Partial<ReconnectPolicy>): Re
   return merged;
 }
 
+// WhatsApp closes clients whose advertised Web version it has retired with status 405.
+// Each new socket re-reads the live Web version, so a later attempt can connect even after
+// the retry budget is spent; keep retrying slowly instead of stopping for good.
+const CLIENT_VERSION_REJECTED_STATUS = 405;
+const CLIENT_VERSION_REJECTED_RETRY_MS = 5 * 60_000;
+
+/** Wait before the next reconnect attempt, or null once the attempt budget is spent. */
+export function resolveReconnectDelayMs(
+  policy: ReconnectPolicy,
+  attempts: number,
+  statusCode?: number,
+): number | null {
+  if (policy.maxAttempts <= 0 || attempts < policy.maxAttempts) {
+    return computeBackoff(policy, attempts);
+  }
+  if (statusCode === CLIENT_VERSION_REJECTED_STATUS) {
+    return Math.max(policy.maxMs, CLIENT_VERSION_REJECTED_RETRY_MS);
+  }
+  return null;
+}
+
 export { computeBackoff, sleepWithAbort };
 
 export function newConnectionId() {
