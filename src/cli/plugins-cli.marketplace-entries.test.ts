@@ -221,8 +221,13 @@ describe("plugins marketplace refresh", () => {
   it.each(["", "   "])(
     "rejects blank --expected-sha256 %j before loading the feed",
     async (expectedSha256) => {
+      const program = new Command().exitOverride();
+      registerPluginsCli(program);
       await expect(
-        marketplaceCommand(["refresh", "--expected-sha256", expectedSha256, "--json"]),
+        program.parseAsync(
+          ["plugins", "marketplace", "refresh", "--expected-sha256", expectedSha256, "--json"],
+          { from: "user" },
+        ),
       ).rejects.toMatchObject({ code: "commander.invalidArgument", exitCode: 1 });
       expect(loadFeed).not.toHaveBeenCalled();
       expect(runtime.writeJson).not.toHaveBeenCalled();
