@@ -41,11 +41,15 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
         event.sessionKey === cacheKey ||
         (!event.sessionKey && (!event.scopePrefix || cacheKey.startsWith(event.scopePrefix)))
       ) {
-        clear(cacheKey);
+        if (event.sessionKey) {
+          setRetiredKey(cacheKey);
+        } else {
+          clear(cacheKey);
+        }
       }
     });
     if (peekPrewarmedChatSnapshot()?.cacheKey !== props.data.cacheKey) {
-      clear(props.data.cacheKey);
+      setRetiredKey(props.data.cacheKey);
     }
     const composer = bootComposerElement();
     const unqueue = () => composer?.removeAttribute("data-submit-queued");

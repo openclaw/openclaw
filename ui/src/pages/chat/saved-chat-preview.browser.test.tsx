@@ -13,7 +13,10 @@ import { createSolidApplicationContextProvider } from "../../test-helpers/solid-
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { discardPrewarmedChatSnapshot, prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
 import { SavedChatPreview } from "./saved-chat-preview.tsx";
-import { clearStoredChatSnapshots } from "./session-snapshot-invalidation.ts";
+import {
+  clearStoredChatSnapshots,
+  deleteStoredChatSnapshot,
+} from "./session-snapshot-invalidation.ts";
 import { resolveChatSnapshotScopeKey } from "./session-snapshot-key.ts";
 
 const sessionKey = "agent:main:chat:12345678-90ab-cdef-1234-567890abcdef";
@@ -69,7 +72,7 @@ function showPreview() {
       expect(preview()).not.toBeNull();
       expect(composer.hasAttribute("data-submit-queued")).toBe(false);
     });
-  return { harness, scope, preview, composer, view, settled };
+  return { harness, scope, cacheKey, preview, composer, view, settled };
 }
 
 it("removes the preview for good once the Gateway refuses the sign-in", async () => {
@@ -107,4 +110,14 @@ it("removes the preview and the text typed under it when that account's saved ch
   await waitForSolid(() => expect(preview()).toBeNull());
   view.unmount();
   expect(takeBootComposer()?.text).toBe("");
+});
+
+it("keeps the text typed under the preview when only its saved transcript is evicted", async () => {
+  const { cacheKey, preview, composer, view, settled } = showPreview();
+  await settled();
+  composer.value = "A reply to the saved chat";
+  await deleteStoredChatSnapshot(cacheKey, "cache-eviction");
+  await waitForSolid(() => expect(preview()).toBeNull());
+  view.unmount();
+  expect(takeBootComposer()?.text).toBe("A reply to the saved chat");
 });
