@@ -38,7 +38,6 @@ import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-re
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
-import { isTruthyEnvValue } from "./env.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
@@ -622,12 +621,7 @@ export function projectExistingAgentDatabaseTargets(
       return [{ agentId: owner.agentId, sqlitePath, storePath: target.storePath }];
     }
     // Repairs that move or merge history must not see a former database.
-    if (
-      !options.includeFormerOwners ||
-      isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS) ||
-      !owner.confirmed ||
-      isRetained(sqlitePath, owner.agentId)
-    ) {
+    if (!options.includeFormerOwners || !owner.confirmed || isRetained(sqlitePath, owner.agentId)) {
       return [];
     }
     return [{ agentId: owner.agentId, sqlitePath, storePath: sqlitePath }];
@@ -652,9 +646,8 @@ export function listFormerAgentDatabaseTargets(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
 ): ExistingAgentDatabaseTarget[] {
-  const outsideUpdate = { ...env, OPENCLAW_UPDATE_IN_PROGRESS: undefined };
   const current = new Set(listExistingAgentDatabaseTargets(cfg, env).map((t) => t.sqlitePath));
-  return listExistingAgentDatabaseTargets(cfg, outsideUpdate, { includeFormerOwners: true }).filter(
+  return listExistingAgentDatabaseTargets(cfg, env, { includeFormerOwners: true }).filter(
     (target) => !current.has(target.sqlitePath),
   );
 }
