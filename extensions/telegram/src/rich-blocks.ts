@@ -274,7 +274,13 @@ function irRangeToRichText(
         text: recordText,
         literal: recordText,
         wrap: (range, wrap, children) => {
-          spans.push({ kind: "html", ...local(range), wrap });
+          // The unclipped range keeps enclosing HTML outside spans that fill this block.
+          spans.push({
+            kind: "html",
+            start: range.start - rangeStart,
+            end: range.end - rangeStart,
+            wrap,
+          });
           return children();
         },
         atom: (range, value) => {

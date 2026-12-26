@@ -242,6 +242,36 @@ describe("inline HTML islands", () => {
     ]);
   });
 
+  it("keeps formatting after an unclosed <code>", () => {
+    expect(blocksFor("<code>one\n\n<b>two</b>")).toEqual([
+      { type: "paragraph", text: "<code>one" },
+      { type: "paragraph", text: ["\n", { type: "bold", text: "two" }] },
+    ]);
+  });
+
+  it("does not close an unclosed <code> with a later line's </code>", () => {
+    expect(blocksFor("<code>one\n\n<b>two</b>\n\n<code>three</code>")).toEqual([
+      { type: "paragraph", text: "<code>one" },
+      { type: "paragraph", text: ["\n", { type: "bold", text: "two" }] },
+      { type: "paragraph", text: ["\n", { type: "code", text: "three" }] },
+    ]);
+  });
+
+  it("keeps the tags of an HTML sample that contains its own <code>", () => {
+    const sample = "<pre><code>\n<p>Run <code>npm test</code></p>\n</code></pre>";
+    expect(blocksFor(sample)).toEqual([{ type: "paragraph", text: sample }]);
+  });
+
+  it("keeps a Markdown link's own target inside a link that spans paragraphs", () => {
+    const outer = "https://example.org/outer";
+    const inner = "https://example.org/inner";
+    expect(blocksFor(`<a href="${outer}">one\n\n[two](${inner})\n\nthree</a>`)).toEqual([
+      { type: "paragraph", text: { type: "url", url: outer, text: "one" } },
+      { type: "paragraph", text: ["\n", { type: "url", url: inner, text: "two" }] },
+      { type: "paragraph", text: ["\n", { type: "url", url: outer, text: "three" }] },
+    ]);
+  });
+
   it("keeps a supported div transparent across paragraphs", () => {
     expect(blocksFor("<div>one\n\n<b>two</b></div>")).toEqual([
       { type: "paragraph", text: "one" },

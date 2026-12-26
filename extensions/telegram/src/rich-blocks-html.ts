@@ -55,6 +55,28 @@ export function parseHtmlFragment(ir: MarkdownIR): HtmlNode[] {
     ...ir.styles.filter((span) => span.style === "code" || span.style === "code_block"),
     ...(ir.annotations ?? []),
   ];
+  const isLiteral = (tag: { start: number }) =>
+    literalRanges.some((range) => tag.start >= range.start && tag.start < range.end);
+  const closedCode = new Set<number>();
+  let closings = 0;
+  let nextStart: number | undefined;
+  for (const tag of ir.htmlTags?.toReversed() ?? []) {
+    if (tag.name !== "code" || isLiteral(tag)) {
+      continue;
+    }
+    if (tag.closing) {
+      closings += 1;
+      continue;
+    }
+    if (closings > 0) {
+      closings -= 1;
+    } else if (nextStart === undefined || text.slice(tag.end, nextStart).includes("\n")) {
+      nextStart = undefined;
+      continue;
+    }
+    closedCode.add(tag.start);
+    nextStart = tag.start;
+  }
   const root: HtmlNode[] = [];
   const stack: Array<Extract<HtmlNode, { kind: "element" }>> = [];
   const childrenOf = () => stack.at(-1)?.children ?? root;
@@ -67,8 +89,8 @@ export function parseHtmlFragment(ir: MarkdownIR): HtmlNode[] {
   for (const tag of ir.htmlTags ?? []) {
     const parent = stack.at(-1);
     if (
-      literalRanges.some((range) => tag.start >= range.start && tag.start < range.end) ||
-      ((parent?.name === "code" || parent?.name === "pre") &&
+      isLiteral(tag) ||
+      (((parent?.name === "code" && closedCode.has(parent.start)) || parent?.name === "pre") &&
         !(tag.closing && tag.name === parent.name) &&
         !(parent.name === "pre" && !tag.closing && tag.name === "code"))
     ) {
