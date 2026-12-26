@@ -370,8 +370,8 @@ it("starts at the limit that a larger reply reserve sets", async () => {
   const key = "agent:main:reserve";
   await fs.writeFile(
     path.join(resolveAgentDir({}, "main"), "settings.json"),
-    JSON.stringify({ compaction: { keepRecentTokens: 1_000, reserveTokens: 100_000 } }),
+    JSON.stringify({ compaction: { keepRecentTokens: 1_000, reserveTokens: 50_000 } }),
   );
-  await fill(key, 85_000);
+  await fill(key, 130_000);
   await until(() => expect(held).toHaveLength(1));
 }, 180_000);
