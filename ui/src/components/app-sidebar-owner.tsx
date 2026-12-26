@@ -20,6 +20,7 @@ import { SidebarPanelHeader } from "./app-sidebar-panel-headers.tsx";
 import "./sidebar-attention.tsx";
 import "./tooltip.ts";
 import { renderSidebarRail } from "./app-sidebar-rail.tsx";
+import { sidebarRouteBelow } from "./app-sidebar-route-selection.ts";
 import { loadSidebarSessionCatalog } from "./app-sidebar-session-catalog-loader.ts";
 import type { SessionCatalogGroupsRenderer } from "./app-sidebar-session-catalog-render.tsx";
 import "../styles/sidebar-reorder.css";
@@ -123,7 +124,9 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.navigationView = model.navigationView;
     this.sessionOrganizer.collapsedSessionSections = new Set([
       ...model.collapsedSections,
-      ...[...this.collapsedSessionSections].filter((id) => id.startsWith("project-category:")),
+      ...[...this.sessionOrganizer.collapsedSessionSections].filter(
+        (id) => id.startsWith("project-category:") || id.startsWith("catalog-"),
+      ),
     ]);
     const rows = [...model.pinnedSessions, ...model.sections.flatMap((section) => section.rows)];
     for (const row of rows) {
@@ -344,28 +347,34 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.selectedAgentSessionRows(this.getSessionNavigationState()),
     ).sections;
     const disclosure = this.sessionProjection.children;
-    const { highlightedKey } = this.sidebarRouteSelection();
-    for (const section of sections) {
-      for (const row of section.rows) {
-        if (row.key !== disclosure.selectedRootKey || row.key === highlightedKey) {
-          continue;
-        }
-        if (
-          disclosure.revealOnce("section:" + section.id) &&
-          this.sessionOrganizer.collapsedSessionSections.has(section.id)
-        ) {
-          this.sessionOrganizer.toggleSection(section.id);
-        }
-        if (this.sessionsNestProjectGroups && section.project && row.category?.trim()) {
-          const id = projectSessionGroupId(section.project.path, row.category.trim());
-          if (disclosure.revealOnce("section:" + id) && this.collapsedSessionSections.has(id)) {
-            this.sessionOrganizer.toggleSection(id);
-          }
-        }
-        return;
-      }
+    const route = this.sidebarRouteSelection();
+    const cached = this.sidebarSnapshot;
+    if (!route.highlightedKey || (!cached && disclosure.selectedRootKey === route.highlightedKey)) {
+      return;
     }
-    this.catalogRenderer?.revealSidebarCatalogSelection(this, this.sidebarSessionCatalogs());
+    const revealSection = (id: string, legacyId?: string) => {
+      if (disclosure.revealSection(this.sessionOrganizer.collapsedSessionSections, id, legacyId)) {
+        this.invalidate();
+      }
+    };
+    for (const section of sections) {
+      const root = section.rows.find((row) =>
+        cached ? sidebarRouteBelow(row, route) : row.key === disclosure.selectedRootKey,
+      );
+      if (!root) {
+        continue;
+      }
+      revealSection(section.id);
+      if (this.sessionsNestProjectGroups && section.project && root.category?.trim()) {
+        revealSection(projectSessionGroupId(section.project.path, root.category.trim()));
+      }
+      return;
+    }
+    this.catalogRenderer?.revealSidebarCatalogSelection(
+      this,
+      this.sidebarSessionCatalogs(),
+      revealSection,
+    );
   }
 
   toggleSessionMenu(session: SidebarRecentSession, trigger: HTMLElement): void {
@@ -380,6 +389,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   toggleSection(sectionId: string): void {
     if (!this.collapsedSessionSections.has(sectionId)) {
       this.sessionProjection.resetMembership(sectionId);
+      if (this.sessionProjection.children.dismissSection(sectionId)) {
+        this.invalidate();
+        return;
+      }
     }
     this.sessionOrganizer.toggleSection(sectionId);
   }

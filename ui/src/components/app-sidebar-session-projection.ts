@@ -596,15 +596,16 @@ export class SidebarSessionProjection {
       this.resetMembership();
     }
     this.children.beginPass(input, previous);
+    const collapsedSections = this.children.collapsedSections(input.collapsedSections);
     if (scopeChanged) {
       this.#heldSubtitles.clear();
     }
-    for (const sectionId of input.collapsedSections) {
+    for (const sectionId of collapsedSections) {
       if (!previous?.collapsedSections.has(sectionId)) {
         this.resetMembership(sectionId);
       }
     }
-    this.#previousInput = { ...input, subtitle: { ...input.subtitle } };
+    this.#previousInput = { ...input, collapsedSections, subtitle: { ...input.subtitle } };
 
     const observed = new Set<string>();
     const pending = [...input.rows, ...(input.referencedRows ?? [])];
@@ -693,8 +694,7 @@ export class SidebarSessionProjection {
           section.id !== soloOwnerSectionId &&
           (section.id !== "ungrouped" || ungroupedHasPeerHeader));
       const collapsed =
-        (renderHeader || section.id.startsWith("agent:")) &&
-        input.collapsedSections.has(section.id);
+        (renderHeader || section.id.startsWith("agent:")) && collapsedSections.has(section.id);
       const initialCount = Math.min(totalRowCount, initialLimit);
       let hiddenIncognitoCount = 0;
       if (!collapsed) {
@@ -727,7 +727,7 @@ export class SidebarSessionProjection {
         const { direct, groups } = splitSidebarProjectRows(visible);
         visibleRows.push(...direct);
         for (const [category, rows] of groups) {
-          if (!input.collapsedSections.has(projectSessionGroupId(section.project.path, category))) {
+          if (!collapsedSections.has(projectSessionGroupId(section.project.path, category))) {
             visibleRows.push(...rows);
           }
         }

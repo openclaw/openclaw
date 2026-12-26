@@ -79,6 +79,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOwnershipVisibility: { readonly filters: boolean };
   readonly sessionOrganizer: {
+    readonly collapsedSessionSections: ReadonlySet<string>;
     readonly draggingSession: SidebarRecentSession | null;
     readonly draggingPinToOther: boolean;
   };
@@ -397,7 +398,7 @@ export function memoizedSidebarSections(
         selfOwnerId: context?.gateway.snapshot.selfUser?.id ?? null,
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
-        collapsedSections: host.collapsedSessionSections,
+        collapsedSections: host.sessionOrganizer.collapsedSessionSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
         nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,
         showEmptyOther,

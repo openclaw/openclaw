@@ -188,10 +188,11 @@ menu offers **New session defaults** (working directory and Local or Worktree),
 **Rename group**, **New group**, and **Delete group**. Deleting a group moves its
 sessions to Other. A Worktree needs a repository with at least one commit.
 
-**Nested sessions.** Drag a chat onto another chat of the same agent to nest it. To undo
-this, drag it onto **Move to top level** or choose that menu action. The chat itself
-does not change. Subagent runs are not rows: open **Subagents** on the parent, or use
-[the subagent commands](/tools/subagents/slash-command).
+**Nested sessions.** Drag a chat onto another for the same agent. To undo, drag it
+onto **Move to top level** or choose that menu action. Your chat stays intact.
+Opening a nested session temporarily expands collapsed groups without changing your
+preference. Subagent runs have no rows. Open **Subagents** on the parent or use
+[subagent commands](/tools/subagents/slash-command).
 
 **Row indicators.**
 

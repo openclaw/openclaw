@@ -180,21 +180,17 @@ export function catalogSessionGroups(
 
 export function revealSidebarCatalogSelection(
   host: SidebarProjectionHost &
-    Pick<SessionListHost, "toggleSection" | "setVisibleSessionLimit"> & {
+    Pick<SessionListHost, "setVisibleSessionLimit"> & {
       readonly catalogProjectGrouping: CatalogProjectGrouping;
     },
   catalogs: readonly SidebarSessionCatalog[],
+  revealSection: (id: string, legacyId?: string) => void,
 ) {
   const disclosure = host.sessionProjection.children;
   const row = host.catalogSessionRows().get(disclosure.selectedRootKey ?? "");
   if (!row || !sidebarRouteBelow(row, host.sidebarRouteSelection())) {
     return;
   }
-  const revealSection = (id: string) => {
-    if (disclosure.revealOnce("section:" + id) && host.collapsedSessionSections.has(id)) {
-      host.toggleSection(id);
-    }
-  };
   for (const catalog of catalogs) {
     for (const source of catalog.visibleHosts) {
       if (!source.sessions.some((entry) => entry.sessionKey === row.key)) {
@@ -211,10 +207,11 @@ export function revealSidebarCatalogSelection(
           ? `catalog-${host.catalogProjectGrouping}-ungrouped:${catalog.id}:${source.hostId}`
           : `catalog-host:${catalog.id}:${source.hostId}`;
       if (group) {
-        revealSection(sectionId);
-        if (group.legacySectionKey) {
-          revealSection(`catalog-project:${catalog.id}:${source.hostId}:${group.legacySectionKey}`);
-        }
+        revealSection(
+          sectionId,
+          group.legacySectionKey &&
+            `catalog-project:${catalog.id}:${source.hostId}:${group.legacySectionKey}`,
+        );
       }
       const sessions = group?.sessions ?? grouped?.ungrouped ?? source.sessions;
       const index = sessions.findIndex((entry) => entry.sessionKey === row.key);

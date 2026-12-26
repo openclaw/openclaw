@@ -933,23 +933,59 @@ describe("sidebar projection memo", () => {
     expect(row(other.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
   });
 
-  it("keeps a saved group collapsed when opening its top-level session", async () => {
-    const storageKey = "openclaw:sidebar:sessions:collapsed-sections";
-    const saved = JSON.stringify(["category:Alpha"]);
-    localStorage.setItem(storageKey, saved);
-    const current = session("alpha", { category: "Alpha" });
-    const { sidebar } = await mount([current]);
+  it.each(["category", "project"] as const)(
+    "reveals a collapsed %s path only while its nested session is selected",
+    async (grouping) => {
+      const storageKey = "openclaw:sidebar:sessions:collapsed-sections";
+      const project = grouping === "project";
+      const section = project ? "project:/repo" : "category:Alpha";
+      const subgroup = 'project-category:["/repo","Alpha"]';
+      const saved = JSON.stringify(project ? [section, subgroup] : [section]);
+      localStorage.setItem(storageKey, saved);
+      localStorage.setItem("openclaw:sidebar:sessions:grouping", grouping);
+      localStorage.setItem("openclaw:sidebar:sessions:project-groups", "true");
+      const parent = session("parent", {
+        category: "Alpha",
+        spawnedCwd: "/repo",
+        childSessions: [key("child")],
+      });
+      const child = session("child", { parentSessionKey: parent.key, spawnedBy: parent.key });
+      const peer = session("peer", { category: "Beta" });
+      const { sidebar, row } = await mount([parent, child, peer]);
+      const open = (sessionKey: string) => update(sidebar, { activeRouteId: "chat", sessionKey });
+      const toggle = (id = section) =>
+        sidebar.querySelector<HTMLButtonElement>(
+          `[data-session-section='${id}'] .sidebar-session-group-toggle`,
+        )!;
 
-    await update(sidebar, { activeRouteId: "chat", sessionKey: current.key });
+      await open(parent.key);
+      expect(toggle().ariaExpanded).toBe("false");
+      expect(row(parent.key)).toBeNull();
+      expect(localStorage.getItem(storageKey)).toBe(saved);
 
-    const group = sidebar.querySelector('[data-session-section="category:Alpha"]');
-    expect(group).not.toBeNull();
-    expect(
-      group?.querySelector(".sidebar-session-group-toggle")?.getAttribute("aria-expanded"),
-    ).toBe("false");
-    expect(group?.querySelector(".sidebar-recent-session")).toBeNull();
-    expect(localStorage.getItem(storageKey)).toBe(saved);
-  });
+      await open(child.key);
+      expect(toggle().ariaExpanded).toBe("true");
+      if (project) {
+        expect(toggle(subgroup).ariaExpanded).toBe("true");
+      }
+      expect(row(child.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
+      expect(localStorage.getItem(storageKey)).toBe(saved);
+
+      await open(peer.key);
+      expect(toggle().ariaExpanded).toBe("false");
+      expect(row(parent.key)).toBeNull();
+      expect(row(peer.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
+
+      await open(child.key);
+      await update(sidebar, () => toggle().click());
+      expect(toggle().ariaExpanded).toBe("false");
+      expect(localStorage.getItem(storageKey)).toBe(saved);
+      await update(sidebar, () => toggle().click());
+      await open(peer.key);
+      expect(toggle().ariaExpanded).toBe("true");
+      expect(localStorage.getItem(storageKey)).toBe(project ? JSON.stringify([subgroup]) : "[]");
+    },
+  );
 
   it("reuses a held roster without enumerating it for each navigation read", async () => {
     const first = session("first");

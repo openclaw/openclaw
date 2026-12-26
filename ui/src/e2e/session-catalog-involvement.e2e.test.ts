@@ -223,6 +223,10 @@ suite.define(() => {
       await catalog.locator("[data-session-catalog-project]").click();
       await coding.click();
       await expectBrowser(parent).toBeHidden();
+      const savedGroups = () =>
+        page.evaluate(() => localStorage.getItem("openclaw:sidebar:sessions:collapsed-sections"));
+      const collapsed = await savedGroups();
+      expect(collapsed).toContain("catalog:codex");
       await sidebar.getByText(native.label, { exact: true }).click();
       await expect
         .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().sessionKey))
@@ -233,6 +237,7 @@ suite.define(() => {
         .toBe(children[0]!.key);
       await expectBrowser(disclosure).toHaveAttribute("aria-expanded", "true");
       await expectBrowser(catalog.getByText(children[0]!.label, { exact: true })).toBeVisible();
+      expect(await savedGroups()).toBe(collapsed);
       await catalog.locator("[data-session-catalog-project]").click();
       await expectBrowser(parent).toBeHidden();
       await catalog.locator("[data-session-catalog-project]").click();
