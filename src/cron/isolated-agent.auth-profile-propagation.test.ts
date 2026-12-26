@@ -25,16 +25,20 @@ import {
 } from "./isolated-agent/job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./isolated-agent/run.suite-helpers.js";
 import * as h from "./isolated-agent/run.test-harness.js";
+import { transferredCronAuthContext } from "./owner-transfer-account.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
+import { makeCronStreamOperatorSnapshot } from "./stream-sandbox.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
 const runCronIsolatedAgentTurn = await h.loadRunCronIsolatedAgentTurn();
 const { resolveAgentDir } = await import("./isolated-agent/run.runtime.js");
+const { resolveCronAuthSelection } = await import("./isolated-agent/run-prepare-runtime.js");
 const platformId = "openai:platform";
 const subscriptionId = "openai:subscription";
 const claudeProfile = "anthropic:default";
 const claudeModel = "claude-opus-4-6";
 const claudeRef = `anthropic/${claudeModel}`;
+const accountPinKey = "agent:main:cron:account-pin";
 const cliReply = (model: string) => ({
   payloads: [{ text: "account reply" }],
   meta: { agentMeta: { provider: "claude-cli", model } },
@@ -433,6 +437,39 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     },
   );
 
+  async function resolveScheduledAuth(
+    params: Pick<
+      Parameters<typeof resolveCronAuthSelection>[0],
+      "cfg" | "configuredProfileId" | "transferAuth"
+    > & { sessionEntry: SessionEntry },
+  ) {
+    const { resolveSessionAuthSelection } = await vi.importActual<
+      typeof import("../agents/auth-profiles/session-override.js")
+    >("../agents/auth-profiles/session-override.js");
+    h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
+    const { sessionEntry, ...selection } = params;
+    return await resolveCronAuthSelection({
+      ...selection,
+      agentId: "main",
+      agentDir: state.agentDir(),
+      provider: "anthropic",
+      modelId: claudeModel,
+      cronSession: {
+        sessionEntry,
+        store: { [accountPinKey]: sessionEntry },
+        storePath: state.statePath("agents", "main", "sessions", "sessions.json"),
+        lifecycleRevision: "account-pin-revision",
+        systemSent: false,
+        isNewSession: false,
+        previousSessionId: undefined,
+        resetBoundaryPending: undefined,
+        initialSessionEntry: sessionEntry,
+      },
+      sessionKey: accountPinKey,
+      isNewSession: false,
+    });
+  }
+
   it.each(["unavailable stored profile", "native login default"])(
     "keeps a session account pin above a configured %s",
     async (selection) => {
@@ -440,43 +477,68 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       if (selection === "native login default") {
         cfg.agents!.defaults!.model = `${claudeRef}@anthropic:claude-cli`;
       }
-      const { resolveSessionAuthSelection } = await vi.importActual<
-        typeof import("../agents/auth-profiles/session-override.js")
-      >("../agents/auth-profiles/session-override.js");
-      h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
-      const { resolveCronAuthSelection } = await import("./isolated-agent/run-prepare-runtime.js");
-      const sessionKey = "agent:main:cron:account-pin";
-      const sessionEntry: SessionEntry = {
-        sessionId: "account-pin-session",
-        updatedAt: 1,
-        lifecycleRevision: "account-pin-revision",
-        authProfileOverride: claudeProfile,
-        authProfileOverrideSource: "user",
-      };
-      const resolved = await resolveCronAuthSelection({
+      const resolved = await resolveScheduledAuth({
         cfg,
-        agentId: "main",
-        agentDir: state.agentDir(),
-        provider: "anthropic",
-        modelId: claudeModel,
-        agentRuntime: "claude-cli",
         configuredProfileId:
           selection === "unavailable stored profile" ? "anthropic:missing" : "anthropic:claude-cli",
-        cronSession: {
-          sessionEntry,
-          store: { [sessionKey]: sessionEntry },
-          storePath: state.statePath("agents", "main", "sessions", "sessions.json"),
+        sessionEntry: {
+          sessionId: "account-pin-session",
+          updatedAt: 1,
           lifecycleRevision: "account-pin-revision",
-          systemSent: false,
-          isNewSession: false,
-          previousSessionId: undefined,
-          resetBoundaryPending: undefined,
-          initialSessionEntry: sessionEntry,
+          authProfileOverride: claudeProfile,
+          authProfileOverrideSource: "user",
         },
-        sessionKey,
-        isNewSession: false,
       });
       expect(resolved).toMatchObject({ profileId: claudeProfile, source: "user" });
     },
   );
+
+  it("keeps the native login of a transferred job on the session's own runtime", async () => {
+    setupClaudeCliBackend();
+    const profileId = "receiving-owner";
+    const sessionEntry: SessionEntry = {
+      sessionId: "account-pin-session",
+      updatedAt: 1,
+      agentRuntimeOverride: "claude-cli",
+    };
+    const transferAuth = transferredCronAuthContext(
+      makeAuthJob({
+        ownerProfileId: profileId,
+        useTransferredOwnerAccount: true,
+        operatorSource: {
+          executionRevision: "transfer",
+          source: {
+            version: 1,
+            kind: "gateway",
+            agentId: "main",
+            sourceRunId: "transfer",
+            snapshot: { ...makeCronStreamOperatorSnapshot(), profileId },
+          },
+        },
+      }),
+      {
+        profileId,
+        canonicalIdentity: { profileId },
+        scopes: [],
+        grant: {
+          owner: false,
+          automations: "none",
+          skillAuthoring: false,
+          questionReplace: false,
+          commands: "none",
+        },
+      },
+      sessionEntry,
+      accountPinKey,
+      "anthropic:claude-cli",
+    );
+    await expect(
+      resolveScheduledAuth({
+        cfg: config(claudeRef),
+        configuredProfileId: "anthropic:claude-cli",
+        sessionEntry,
+        transferAuth,
+      }),
+    ).resolves.toMatchObject({ profileId: "anthropic:claude-cli", source: "user" });
+  });
 });

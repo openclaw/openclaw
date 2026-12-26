@@ -607,7 +607,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             cfg: admittedConfig,
             provider,
             modelId: model,
-            agentRuntime: effectiveAgentRuntime,
             ...(configuredProfileId ? { configuredProfileId } : {}),
             agentDir,
             cronSession,

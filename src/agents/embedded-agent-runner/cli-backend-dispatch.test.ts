@@ -179,6 +179,19 @@ describe("resolveEmbeddedCliBackendDispatchEligibility", () => {
     expect(resolveModelAuthMode).not.toHaveBeenCalled();
   });
 
+  it("dispatches a native login pin that has no stored credential", () => {
+    ensureAuthProfileStore.mockReturnValue({
+      profiles: { "anthropic:api": profiles["anthropic:api"] },
+    });
+    resolveAuthProfileOrder.mockReturnValue(["anthropic:api"]);
+    expect(
+      resolveEmbeddedCliBackendDispatchEligibility({
+        provider: "claude-cli",
+        authProfileId: "anthropic:claude-cli",
+      }),
+    ).toEqual({ provider: "claude-cli" });
+  });
+
   it("forwards the pinned auth profile into runtime resolution", () => {
     resolveCliRuntimeExecutionProvider.mockReturnValue("claude-cli");
     ensureAuthProfileStore.mockReturnValue({

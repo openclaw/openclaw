@@ -197,25 +197,34 @@ export async function resolveRuntimeModel(params: {
   const nativeOwnership = await readSessionRuntimeOwnershipAsync({ ...params, config: cfg });
   const modelRef = nativeOwnership?.modelRef ?? params;
   const { authStorage, modelRegistry } = preparedModelRuntime.createStores();
-  if (nativeOwnership?.auth === "native") {
+  const withoutOpenClawAuth = (provider: string, modelId: string) => {
     const plan = buildAgentRuntimeAuthPlan({
-      provider: modelRef.provider,
-      modelId: modelRef.model,
+      provider,
+      modelId,
       config: cfg,
       workspaceDir,
       metadataSnapshot: preparedModelRuntime.metadataSnapshot,
       harnessId: params.harnessId,
       allowHarnessAuthProfileForwarding: false,
     });
+    const runtimeAuthPreparation: SideForkRuntimeAuthPreparation = {
+      plan,
+      attempts: [{ kind: "implicit", plan }],
+    };
     return {
+      authProfileStore: createEmptyAuthProfileStore(),
+      runtimeAuthPreparation,
+      authStorage,
+      modelRegistry,
+    };
+  };
+  if (nativeOwnership?.auth === "native") {
+    return {
+      ...withoutOpenClawAuth(modelRef.provider, modelRef.model),
       model: createNativeModelOwnedRuntimeModel({
         provider: modelRef.provider,
         modelId: modelRef.model,
       }),
-      authProfileStore: createEmptyAuthProfileStore(),
-      runtimeAuthPreparation: { plan, attempts: [{ kind: "implicit", plan }] },
-      authStorage,
-      modelRegistry,
       nativeOwnership,
     };
   }
@@ -248,6 +257,15 @@ export async function resolveRuntimeModel(params: {
     sessionKey: params.sessionKey,
     isNewSession: params.isNewSession,
   });
+  if (authSelection?.nativeLogin) {
+    return {
+      ...withoutOpenClawAuth(runtimeProvider, runtimeModelId),
+      model,
+      authProfileId: authSelection.profileId,
+      authProfileIdSource: authSelection.source,
+      nativeOwnership,
+    };
+  }
   const { store: authProfileStore, preparation: runtimeAuthPreparation } =
     await prepareSideForkRuntimeAuth({
       cfg,

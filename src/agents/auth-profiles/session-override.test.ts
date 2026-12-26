@@ -8,6 +8,7 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -41,26 +42,128 @@ async function persistSession(state: OpenClawTestState, initial: SessionEntry) {
 }
 
 describe("resolveSessionAuthProfileOverride", () => {
+  const nativeProfileId = "anthropic:claude-cli";
+  const modelRuntime = (id: string) => ({ "anthropic/model-x": { agentRuntime: { id } } });
+  const claudeCliConfig: OpenClawConfig = {
+    agents: { defaults: { models: modelRuntime("claude-cli") } },
+  };
+  const resolveNativePin = async (
+    state: OpenClawTestState,
+    options: Partial<Parameters<typeof resolveSession>[0]> & { entry?: Partial<SessionEntry> } = {},
+  ) => {
+    const warn = vi.spyOn(authProfilesLog, "warn").mockImplementation(() => {});
+    const { entry, ...params } = options;
+    const sessionEntry = automaticSession({
+      authProfileOverride: nativeProfileId,
+      authProfileOverrideSource: "user",
+      ...entry,
+    });
+    try {
+      const resolved = await resolveSession({
+        agentDir: state.agentDir(),
+        provider: "anthropic",
+        cfg: claudeCliConfig,
+        sessionEntry,
+        ...params,
+      });
+      return { resolved, sessionEntry, warned: warn.mock.calls.length > 0 };
+    } finally {
+      warn.mockRestore();
+    }
+  };
+
   it.each(["user", "user-link", "auto"] as const)(
     "recognizes runtime-owned native pins with %s provenance",
     (source) =>
       withAuthState(async (state) => {
-        const warn = vi.spyOn(authProfilesLog, "warn").mockImplementation(() => {});
-        const profileId = "anthropic:claude-cli";
-        const sessionEntry = automaticSession({
-          authProfileOverride: profileId,
-          authProfileOverrideSource: source,
+        const { resolved, sessionEntry, warned } = await resolveNativePin(state, {
+          entry: { authProfileOverrideSource: source },
         });
-        const resolved = await resolveSession({
-          agentDir: state.agentDir(),
-          provider: "anthropic",
-          nativeAuthProfileIds: [profileId],
-          sessionEntry,
-        });
-        expect(resolved).toBe(source === "auto" ? undefined : profileId);
+        expect(resolved).toBe(source === "auto" ? undefined : nativeProfileId);
         expect(sessionEntry.authProfileOverride).toBe(resolved);
-        expect(warn).not.toHaveBeenCalled();
+        expect(warned).toBe(false);
       }),
+  );
+
+  const twoAnthropicAccounts: OpenClawConfig["auth"] = {
+    profiles: {
+      [nativeProfileId]: { provider: "claude-cli", mode: "oauth" },
+      "anthropic:default": { provider: "anthropic", mode: "api_key" },
+    },
+  };
+  type NativePinCase = [name: string, options: Parameters<typeof resolveNativePin>[1]];
+
+  it.each<NativePinCase>([
+    ["the model's runtime", {}],
+    [
+      "the provider's runtime",
+      {
+        cfg: {
+          models: {
+            providers: {
+              anthropic: { agentRuntime: { id: "claude-cli" }, baseUrl: "", models: [] },
+            },
+          },
+        },
+      },
+    ],
+    [
+      "the agent's own model runtime",
+      {
+        cfg: {
+          agents: {
+            defaults: { models: modelRuntime("openclaw") },
+            entries: { main: { models: modelRuntime("claude-cli") } },
+          },
+        },
+      },
+    ],
+    ["the session's runtime", { cfg: {}, entry: { agentRuntimeOverride: "claude-cli" } }],
+    ["a Claude CLI model ref", { cfg: {}, provider: "claude-cli" }],
+    ["the account's own runtime", { cfg: { auth: twoAnthropicAccounts } }],
+  ])("accepts a native pin that runs on Claude CLI through %s", (_name, options) =>
+    withAuthState(async (state) => {
+      const { resolved, warned } = await resolveNativePin(state, options);
+      expect(resolved).toBe(nativeProfileId);
+      expect(warned).toBe(false);
+    }),
+  );
+
+  it.each<NativePinCase>([
+    ["no runtime is set", { cfg: {} }],
+    [
+      "the model runs on the direct API",
+      { cfg: { agents: { defaults: { models: modelRuntime("openclaw") } } } },
+    ],
+    ["the session switched to the direct API", { entry: { agentRuntimeOverride: "openclaw" } }],
+    [
+      "another harness owns the session",
+      { entry: { agentHarnessId: "codex", modelSelectionLocked: true } },
+    ],
+    [
+      "turns must run on a cloud worker",
+      { cfg: { ...claudeCliConfig, cloudWorkers: { requiredProfile: "worker" } } },
+    ],
+    ["the pinned profile is missing", { entry: { authProfileOverride: "anthropic:missing" } }],
+  ])("still warns when %s", (_name, options) =>
+    withAuthState(async (state) => {
+      const { warned } = await resolveNativePin(state, options);
+      expect(warned).toBe(true);
+    }),
+  );
+
+  it.each<NativePinCase>([
+    ["the model's runtime", {}],
+    ["the account's own runtime", { cfg: { auth: twoAnthropicAccounts } }],
+  ])("accepts the native login on a model ref through %s", (_name, options) =>
+    withAuthState(async (state) => {
+      const { resolved } = await resolveNativePin(state, {
+        ...options,
+        configuredProfileId: nativeProfileId,
+        entry: { authProfileOverride: undefined, authProfileOverrideSource: undefined },
+      });
+      expect(resolved).toBe(nativeProfileId);
+    }),
   );
 
   it("returns early when no auth sources exist", () =>
