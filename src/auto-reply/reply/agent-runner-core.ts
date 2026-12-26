@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { hasSessionAutoModelFallbackProvenance } from "../../agents/agent-scope.js";
 import { hasVisibleCommittedMessagingToolDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { renderOverloadCause } from "../../agents/failover/user-copy.js";
+import { readReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import {
@@ -30,6 +31,7 @@ import {
   type DeliveryContext,
   normalizeDeliveryContext,
 } from "../../utils/delivery-context.shared.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
 import {
   getReplyPayloadMetadata,
@@ -180,6 +182,20 @@ export function resolveReplyRunDeliveryContext(
       sessionKey: params.sessionCtx.SessionKey ?? params.sessionKey,
     }),
   });
+}
+
+export function isDirectChatAppReply(
+  params: Parameters<typeof resolveSourceReplyPolicy>[0] & {
+    followupRun: Pick<FollowupRun, "run">;
+  },
+): boolean {
+  const channel = readReplyInputChannel(params.followupRun.run);
+  return (
+    channel !== undefined &&
+    !isInternalMessageChannel(channel) &&
+    channel === params.sessionCtx.OriginatingChannel &&
+    resolveReplyRunDeliveryContext(params) !== undefined
+  );
 }
 
 export function hasSuccessfulSourceReplyDelivery(params: {

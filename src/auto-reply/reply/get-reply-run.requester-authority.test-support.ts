@@ -72,6 +72,7 @@ export function registerPendingRequesterAuthorityCases({
       bindUnlinkedChannelRequester(params.ctx, () => true);
       await runPrepared(params);
       const sourceContext = { ...requireRunReplyAgentCall().followupRun.run };
+      expect(readReplyInputChannel(sourceContext)).toBe(internal ? undefined : "discord");
       const source = new AbortController();
       const prepare = (runId: string) =>
         prepareChannelRunAdmission({

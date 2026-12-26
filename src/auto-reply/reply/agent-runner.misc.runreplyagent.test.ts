@@ -7,10 +7,7 @@ import { persistApprovedCliUserTurnTranscript } from "../../agents/cli-runner/cl
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
-import {
-  buildAgentHarnessQuestionPromptPayload,
-  deliverAgentHarnessQuestionPrompt,
-} from "../../agents/harness/user-input-bridge.js";
+import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { modelDefinition, providerConfig } from "../../agents/model-auth.fixtures.test-support.js";
 import {
   beginForegroundSessionMaintenance,
@@ -206,14 +203,21 @@ function readQuestionRun(runId: string) {
 }
 
 it.each([
-  { label: "sending is allowed", shown: true },
-  { label: "/send off denies it", sendPolicy: "deny" as const, shown: false },
+  { label: "a message sent in that chat", input: "telegram", shown: true },
   {
-    label: "session.sendPolicy denies it",
+    label: "a message sent there after /send off",
+    input: "telegram",
+    sendPolicy: "deny" as const,
+    shown: false,
+  },
+  {
+    label: "a message sent there while session.sendPolicy denies replies",
+    input: "telegram",
     config: { session: { sendPolicy: { default: "deny" as const } } },
     shown: false,
   },
-  { label: "the run stays private", sessionEventOrigin: { deliver: false as const }, shown: false },
+  { label: "a scheduled job", input: undefined, shown: false },
+  { label: "a Gateway send that names that chat", input: "webchat", shown: false },
 ])("records whether a direct reply shows questions: $label", async (test) => {
   const sessionEntry = { sessionId: "session", updatedAt: 1, sendPolicy: test.sendPolicy };
   let recorded: unknown;
@@ -221,54 +225,46 @@ it.each([
     recorded = readQuestionRun(params.runId);
     return replyResult("done", {});
   });
-
-  await channelRun("telegram", directChat.to, {
+  const { followupRun, run } = channelRun("telegram", directChat.to, {
     context: { OriginatingChannel: "telegram" },
-    run: { config: test.config ?? {}, sessionEventOrigin: test.sessionEventOrigin },
+    run: { config: test.config ?? {} },
     reply: { sessionKey: "main", sessionEntry, sessionStore: { main: sessionEntry } },
-  }).run();
+  });
+  bindReplyInputChannel(followupRun.run, test.input);
+
+  await run();
 
   expect(recorded).toEqual({ replyOrigin: directChat, replyShowsQuestions: test.shown });
 });
 
-it.each(["ask_user", "the runtime"])(
-  "does not count on a queued reply to show a question from %s",
-  async (source) => {
-    const { storePath, sessionKey, reply } = await storedSession({}, "agent:main:main");
-    const questions = [{ id: "color", header: "Color", question: "Which color?" }];
-    let recorded: unknown;
-    runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
-      if (source === "ask_user") {
-        await params.onToolResult?.(
-          buildAgentHarnessQuestionPromptPayload({ questionId: "ask_1", questions }),
-        );
-      } else {
-        await deliverAgentHarnessQuestionPrompt(params, "ask_1", questions);
-      }
-      recorded = readQuestionRun(params.runId);
-      return replyResult("done", {});
-    });
-    const { createFollowupRunner } =
-      await vi.importActual<typeof import("./followup-runner.js")>("./followup-runner.js");
-    const { followupRun } = channelRun("telegram", directChat.to, {
-      followup: {
-        originatingChannel: "telegram",
-        originatingTo: directChat.to,
-        originatingAccountId: directChat.accountId,
-        originatingChatType: "direct",
-      },
-      run: { agentId: "main", sessionKey, config: { session: { store: storePath } } },
-    });
+it("does not count on a queued reply to show questions", async () => {
+  const { storePath, sessionKey, reply } = await storedSession({}, "agent:main:main");
+  let recorded: unknown;
+  runEmbeddedAgentMock.mockImplementationOnce(async (params: { runId: string }) => {
+    recorded = readQuestionRun(params.runId);
+    return replyResult("done", {});
+  });
+  const { createFollowupRunner } =
+    await vi.importActual<typeof import("./followup-runner.js")>("./followup-runner.js");
+  const { followupRun } = channelRun("telegram", directChat.to, {
+    followup: {
+      originatingChannel: "telegram",
+      originatingTo: directChat.to,
+      originatingAccountId: directChat.accountId,
+      originatingChatType: "direct",
+    },
+    run: { agentId: "main", sessionKey, config: { session: { store: storePath } } },
+  });
+  bindReplyInputChannel(followupRun.run, "telegram");
 
-    await createFollowupRunner({
-      typingMode: "never",
-      defaultModel: "anthropic/claude-opus-4-6",
-      ...reply,
-    })(followupRun);
+  await createFollowupRunner({
+    typingMode: "never",
+    defaultModel: "anthropic/claude-opus-4-6",
+    ...reply,
+  })(followupRun);
 
-    expect(recorded).toEqual({ replyOrigin: directChat, replyShowsQuestions: undefined });
-  },
-);
+  expect(recorded).toEqual({ replyOrigin: directChat, replyShowsQuestions: undefined });
+});
 
 describe("runReplyAgent auto-compaction token update", () => {
   it.each([
