@@ -42,6 +42,7 @@ function buildOpenClawIdKeyAttention(
       status.link.clawId,
       refused ? status.status.reason : "binding_superseded",
     ]),
+    recurring: true,
     label: t(
       refused
         ? status.status.reason === "key_mismatch"
@@ -80,6 +81,7 @@ function buildOpenClawIdStandbyAttention(
     requiresAction: true,
     dismissal: null,
     signature: JSON.stringify([status.link.clawId, reason]),
+    recurring: true,
     label: t(`openclawId.${label}`),
     detail: t(`openclawId.${label}Detail`, {
       hostname: status.status.hostname ?? status.link.hostname ?? t("openclawId.thisClaw"),

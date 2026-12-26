@@ -266,8 +266,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     return this.#seen?.record;
   }
 
-  markSeen(entries: readonly SidebarInboxEntry[]): void {
-    this.#seen?.markSeen(entries);
+  markSeen(): void {
+    this.#seen?.markSeen(this.entries);
   }
 
   get reefReviews() {

@@ -15,6 +15,7 @@ import type {
 } from "../lib/openclaw-id/types.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { bindJoinRequestPrompt } from "./openclaw-id/join-request-prompt.tsx";
+import { inboxSeenId, isNewInboxEntry } from "./sidebar-attention-entries.ts";
 import {
   createStore,
   cronPage,
@@ -38,6 +39,11 @@ const status: OpenClawIdStatusResult = {
 };
 const superseded = { state: "failed", code: "binding_superseded", message: "superseded" } as const;
 let store: SidebarAttentionStore | undefined;
+const newAfterVisit = () => {
+  const entries = store?.entries ?? [];
+  const visited = { ids: new Set(entries.flatMap((entry) => inboxSeenId(entry) ?? [])) };
+  return entries.map((entry) => isNewInboxEntry(entry, visited));
+};
 let endFeature = () => {};
 let unbindPrompt = () => {};
 beforeEach(() => {
@@ -155,6 +161,7 @@ it.each(["keys_missing", "key_mismatch"] as const)(
       ]),
     );
     expect(h.request.mock.calls.some(([method]) => method === "openclawId.people")).toBe(false);
+    expect(newAfterVisit()).toEqual([true]);
   },
 );
 
@@ -187,6 +194,7 @@ it.each([
   const detail = store?.entries[0]?.type === "attention" ? store.entries[0].detail : "";
   expect(detail).toContain("test.claw.example");
   expect(detail).toContain(fix);
+  expect(newAfterVisit()).toEqual([true]);
 });
 
 it("does not alarm while the first registration answer is pending", async () => {

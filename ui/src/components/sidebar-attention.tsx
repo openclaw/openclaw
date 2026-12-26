@@ -111,7 +111,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
     const scope = routeScope();
     const trigger = restoreFocus && panelOpen() ? panelTrigger?.element : null;
     if (panelOpen()) {
-      context.sidebarAttention.markSeen(attention.read());
+      context.sidebarAttention.markSeen();
     }
     setPanelOpen(false);
     panelTrigger = null;
