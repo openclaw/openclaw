@@ -33,6 +33,7 @@ scenario:
   codeRefs:
     - test/e2e/qa-lab/runtime/gateway-compaction-abort.ts
     - test/e2e/qa-lab/runtime/gateway-compaction-provider.fixture.ts
+    - test/e2e/qa-lab/runtime/gateway-compaction-runtime.fixture.ts
     - test/e2e/qa-lab/runtime/gateway-compaction-state.fixture.ts
     - src/context-engine/delegate.ts
     - src/agents/embedded-agent-runner/compaction-session-execution.ts
