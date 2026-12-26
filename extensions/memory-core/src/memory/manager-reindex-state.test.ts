@@ -363,6 +363,7 @@ describe("memory reindex state", () => {
       reason: "index scope changed",
       code: "scope",
       owner: "configuration",
+      scopeOnly: true,
     });
     expect(resolveMemoryIndexIdentityState({ ...params, vectorReady: true })).toEqual({
       status: "mismatched",
@@ -456,7 +457,13 @@ describe("memory reindex state", () => {
         meta: createMeta({ scopeHash: firstScopeHash }),
         configuredScopeHash: secondScopeHash,
       }),
-    ).toMatchObject({ status: "mismatched", code: "scope", owner: "configuration" });
+    ).toMatchObject({ status: "mismatched", code: "scope", scopeOnly: true });
+    expect(
+      identity({
+        meta: createMeta({ scopeHash: firstScopeHash, chunkTokens: 1 }),
+        configuredScopeHash: secondScopeHash,
+      }),
+    ).not.toHaveProperty("scopeOnly");
   });
 
   it("keeps the default scope and invalidates it only for opted-in exclusions", () => {

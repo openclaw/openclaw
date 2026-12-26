@@ -10,10 +10,13 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
+import { classifyFailoverSignal } from "../../failover/classify.js";
+import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -518,12 +521,7 @@ export function createRequestBoundaryCompaction(params: {
     }
     const continueWithoutCompaction = (compactionError?: Error) => {
       if (historyGuard.shouldCompact) {
-        throw (
-          compactionError ??
-          new Error(
-            "History maintenance could not summarize the conversation before its history limit. Saved history has not been deleted; retry to continue.",
-          )
-        );
+        throw compactionError ?? new Error(HISTORY_SUMMARY_FAILED_MESSAGE);
       }
       if (overWindow) {
         if (compactionError !== undefined) {
@@ -533,10 +531,11 @@ export function createRequestBoundaryCompaction(params: {
       }
       return undefined;
     };
-    if (failed) {
+    const boundarySafe = params.isToolBoundarySafe?.() === true;
+    if (failed && !(historyGuard.shouldCompact && boundarySafe)) {
       return continueWithoutCompaction();
     }
-    if (!overWindow && params.isToolBoundarySafe?.() !== true) {
+    if (!overWindow && !boundarySafe) {
       return undefined;
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
@@ -613,12 +612,24 @@ export function createRequestBoundaryCompaction(params: {
               },
       },
     );
+    const alreadyFailed = failed;
     failed = true;
     log.warn(
       historyGuard.shouldCompact
         ? "Request-boundary compaction committed nothing; stopping before the history limit"
         : "Request-boundary compaction committed nothing; continuing without it",
     );
+    const failure = compactionError && formatErrorMessage(compactionError);
+    const failureKind =
+      failure && classifyFailoverSignal({ message: failure, provider: model.provider })?.kind;
+    if (
+      alreadyFailed &&
+      failure &&
+      (failureKind ? failureKind === "context_overflow" : isLikelyContextOverflowError(failure))
+    ) {
+      log.warn(`Required summary was refused as too long: ${failure}`);
+      return continueWithoutCompaction();
+    }
     return continueWithoutCompaction(compactionError);
   };
 }

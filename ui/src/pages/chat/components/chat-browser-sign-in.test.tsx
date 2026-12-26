@@ -13,7 +13,11 @@ import { createContext } from "../../plugins/plugins-page.test-support.ts";
 import { createChatProps } from "../chat-view.test-helpers.ts";
 import ChatBrowserSignIn from "./chat-browser-sign-in.tsx";
 
-function mount(request: Parameters<typeof createTestGatewayClient>[0], recover = () => true) {
+function mount(
+  request: Parameters<typeof createTestGatewayClient>[0],
+  recover = () => true,
+  savedHistory?: unknown[],
+) {
   const sessionKey = "agent:main:chat";
   const client = createTestGatewayClient(request);
   const { gateway, publishEvent } = createApplicationGateway(
@@ -32,7 +36,7 @@ function mount(request: Parameters<typeof createTestGatewayClient>[0], recover =
   const chat = {
     ...createChatProps({ sessionKey }),
     get messages() {
-      return recover() ? history : emptyHistory;
+      return savedHistory ?? (recover() ? history : emptyHistory);
     },
   };
   onTestFinished(() => chat.transcript.dispose());
@@ -111,4 +115,55 @@ it("recovers an existing sign-in when browser history arrives after mounting", a
     expect(view.getByRole("button", { name: "Open in browser" })).toBeTruthy(),
   );
   expect(request).toHaveBeenCalledOnce();
+});
+
+it("recovers an existing sign-in in a saved Claude Code chat", async () => {
+  const request = vi.fn().mockResolvedValue({ pendingLoginId: "pending" });
+  const { view } = mount(request, () => true, [
+    {
+      role: "assistant",
+      provider: "claude-cli",
+      content: [
+        {
+          type: "toolcall",
+          id: "call-1",
+          name: "mcp__openclaw__browser",
+          arguments: { action: "requestLogin", target: "host", targetUrl: "https://example.com/" },
+        },
+        {
+          type: "tool_result",
+          tool_use_id: "call-1",
+          name: "mcp__openclaw__browser",
+          content: [{ type: "text", text: '{"status":"login_requested","targetId":"tab-1"}' }],
+        },
+      ],
+    },
+  ]);
+  await waitForSolid(() =>
+    expect(view.getByRole("button", { name: "Open in browser" })).toBeTruthy(),
+  );
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("asks for no sign-in in a chat that never used the browser", async () => {
+  const request = vi.fn().mockResolvedValue({ pendingLoginId: "pending" });
+  mount(request, () => true, [
+    {
+      role: "assistant",
+      content: [
+        {
+          type: "toolcall",
+          id: "call-1",
+          name: "mcp__openclaw__exec",
+          arguments: { command: "ls" },
+        },
+        {
+          type: "tool_result",
+          tool_use_id: "call-1",
+          content: [{ type: "text", text: "ok" }],
+        },
+      ],
+    },
+  ]);
+  await waitForSolid(() => expect(request).not.toHaveBeenCalled());
 });

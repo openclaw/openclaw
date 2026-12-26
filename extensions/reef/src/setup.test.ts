@@ -13,7 +13,7 @@ import {
   loadReefIdentityBinding,
   reserveReefIdentityBinding,
 } from "./state.js";
-import { createRuntime } from "./state.test-support.js";
+import { cleanupStateTestDirectory, createRuntime } from "./state.test-support.js";
 import { ReefRelayError, ReefTransportClient } from "./transport.js";
 
 function createPrompter(handle = "molty", complete: boolean | "oauth" = false, accepted = false) {
@@ -66,11 +66,7 @@ beforeEach(() => {
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-reef-setup-"));
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  resetPluginStateStoreForTests();
-  fs.rmSync(stateDir, { recursive: true, force: true });
-});
+afterEach(() => cleanupStateTestDirectory(stateDir));
 
 function installRuntime() {
   const runtime = createRuntime(stateDir);
