@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.imageLoadKey
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
 import ai.openclaw.app.i18n.nativeString
@@ -10,6 +11,7 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -62,12 +64,14 @@ internal fun ChatFileAttachment(
 ) {
   val context = LocalContext.current
   val name = content.fileName?.takeIf(String::isNotBlank) ?: nativeString("Attachment")
-  var requestedAction by remember(content.artifactId) { mutableStateOf<ChatFileAction?>(null) }
-  var retryAction by remember(content.artifactId) { mutableStateOf(ChatFileAction.Open) }
-  var downloaded by remember(content.artifactId) { mutableStateOf<ChatDownloadedFile?>(null) }
-  var error by remember(content.artifactId) { mutableStateOf<String?>(null) }
+  val sentBytes = content.base64?.takeIf(String::isNotBlank)
+  val source = sentBytes ?: content.imageLoadKey()
+  var requestedAction by remember(source) { mutableStateOf<ChatFileAction?>(null) }
+  var retryAction by remember(source) { mutableStateOf(ChatFileAction.Open) }
+  var downloaded by remember(source) { mutableStateOf<ChatDownloadedFile?>(null) }
+  var error by remember(source) { mutableStateOf<String?>(null) }
   val loading = requestedAction != null
-  val available = !content.artifactId.isNullOrBlank()
+  val available = source != null
 
   fun request(action: ChatFileAction) {
     if (!resolverReady || loading || !available) return
@@ -76,15 +80,20 @@ internal fun ChatFileAttachment(
     requestedAction = action
   }
 
-  LaunchedEffect(content.artifactId, resolverReady, requestedAction) {
+  LaunchedEffect(source, resolverReady, requestedAction) {
     val action = requestedAction ?: return@LaunchedEffect
     try {
       if (!resolverReady) return@LaunchedEffect
       val local =
         downloaded?.takeIf { it.file.isFile } ?: run {
           val loaded =
-            loadMedia(checkNotNull(content.artifactId), GatewayMediaKind.File, false) as? GatewayLoadedMedia.Buffered
-              ?: error("File unavailable")
+            if (sentBytes != null) {
+              withContext(Dispatchers.IO) {
+                GatewayLoadedMedia.Buffered(Base64.decode(sentBytes, Base64.DEFAULT), content.mimeType ?: "application/octet-stream")
+              }
+            } else {
+              loadMedia(checkNotNull(source), GatewayMediaKind.File, false) as? GatewayLoadedMedia.Buffered ?: error("File unavailable")
+            }
           stageChatFile(context, name, loaded).also { downloaded = it }
         }
       currentCoroutineContext().ensureActive()
@@ -135,7 +144,7 @@ internal fun ChatFileAttachment(
           loading -> nativeString("Downloading…")
           !available -> nativeString("File unavailable. Ask for it to be sent again.")
           !resolverReady -> nativeString("Reconnect to open or share this file.")
-          downloaded != null -> nativeString("Downloaded · Ready to open or share")
+          downloaded != null || sentBytes != null -> nativeString("Downloaded · Ready to open or share")
           else -> nativeString("Download to open or share")
         },
         style = ClawTheme.type.caption,

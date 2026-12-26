@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.GatewayLoadedImage
+import ai.openclaw.app.gateway.GatewayMediaKind
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
@@ -24,7 +25,8 @@ class ChatControllerImageLoadTest {
             artifactKeys += artifactId
             GatewayLoadedImage(byteArrayOf(1), "image/png")
           },
-          loadGatewayInboundImage = { gatewayId, _, _, source ->
+          loadGatewayInboundImage = { gatewayId, _, _, source, kind ->
+            assertEquals(GatewayMediaKind.Image, kind)
             inboundSources += gatewayId to source
             GatewayLoadedImage(byteArrayOf(2), "image/jpeg")
           },

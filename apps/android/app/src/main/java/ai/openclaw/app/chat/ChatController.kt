@@ -249,7 +249,8 @@ class ChatController internal constructor(
     sessionKey: String,
     agentId: String?,
     source: String,
-  ) -> GatewayLoadedImage? = { _, _, _, _ -> null },
+    kind: GatewayMediaKind,
+  ) -> GatewayLoadedImage? = { _, _, _, _, _ -> null },
   private val loadGatewayMediaArtifact: suspend (
     gatewayId: String?,
     sessionKey: String,
@@ -305,8 +306,8 @@ class ChatController internal constructor(
     currentDefaultAgentId = currentDefaultAgentId,
     currentDefaultAgentRevision = currentDefaultAgentRevision,
     loadGatewayImageArtifact = session::loadImageArtifact,
-    loadGatewayInboundImage = { gatewayId, sessionKey, agentId, source ->
-      session.loadInboundImage(gatewayId, inboundMediaBasePath(), sessionKey, agentId, source)
+    loadGatewayInboundImage = { gatewayId, sessionKey, agentId, source, kind ->
+      session.loadInboundImage(gatewayId, inboundMediaBasePath(), sessionKey, agentId, source, kind)
     },
     loadGatewayMediaArtifact = session::loadMediaArtifact,
     commandOutbox = commandOutbox,
@@ -321,13 +322,10 @@ class ChatController internal constructor(
     val normalizedKey = imageLoadKey.trim().takeIf(String::isNotEmpty) ?: return null
     if (normalizedKey.startsWith("media://", ignoreCase = true) && !isInboundMediaSource(normalizedKey)) return null
     val sessionKey = normalizeRequestedSessionKey(_sessionKey.value)
-    val load = if (isInboundMediaSource(normalizedKey)) loadGatewayInboundImage else loadGatewayImageArtifact
-    return load(
-      currentCacheScope()?.gatewayId,
-      sessionKey,
-      resolveAgentIdForSessionKey(sessionKey),
-      normalizedKey,
-    )
+    val gatewayId = currentCacheScope()?.gatewayId
+    val agentId = resolveAgentIdForSessionKey(sessionKey)
+    if (!isInboundMediaSource(normalizedKey)) return loadGatewayImageArtifact(gatewayId, sessionKey, agentId, normalizedKey)
+    return loadGatewayInboundImage(gatewayId, sessionKey, agentId, normalizedKey, GatewayMediaKind.Image)
   }
 
   suspend fun loadMediaArtifact(
@@ -338,6 +336,10 @@ class ChatController internal constructor(
     val normalizedArtifactId = artifactId.trim().takeIf(String::isNotEmpty) ?: return null
     if (kind == GatewayMediaKind.Image) return null
     val sessionKey = normalizeRequestedSessionKey(_sessionKey.value)
+    if (kind == GatewayMediaKind.File && isInboundMediaSource(normalizedArtifactId)) {
+      return loadGatewayInboundImage(currentCacheScope()?.gatewayId, sessionKey, resolveAgentIdForSessionKey(sessionKey), normalizedArtifactId, kind)
+        ?.let { GatewayLoadedMedia.Buffered(bytes = it.bytes, mimeType = it.mimeType) }
+    }
     return loadGatewayMediaArtifact(
       currentCacheScope()?.gatewayId,
       sessionKey,
@@ -9789,7 +9791,7 @@ internal fun parseChatMessageContents(obj: JsonObject): List<ChatMessageContent>
       ?: obj["content"].asStringOrNull()?.let { listOf(ChatMessageContent(type = "text", text = it)) }
       ?: obj["text"].asStringOrNull()?.let { listOf(ChatMessageContent(type = "text", text = it)) }
       ?: emptyList()
-  val content = parsed + parseHistoryMediaImages(obj, parsed)
+  val content = parsed + parseHistoryMediaAttachments(obj, parsed)
   val transcriptAudio = parseTranscriptAudioContents(obj)
   if (transcriptAudio.isEmpty()) return content
   val matched = BooleanArray(transcriptAudio.size)
@@ -9863,11 +9865,11 @@ internal fun parseChatMessageCost(obj: JsonObject): ChatMessageCost? {
 }
 
 /**
- * When the Gateway rewrites a user turn (e.g. with a voice transcription) the photo can survive
- * only in `__openclaw.media`. Restore managed and canonical inbound images; inbound
+ * When the Gateway rewrites a user turn (e.g. with a voice transcription) the attachment can survive
+ * only in `__openclaw.media`. Restore managed and canonical inbound media except audio; inbound
  * references are loaded through the Gateway's authenticated assistant-media route.
  */
-private fun parseHistoryMediaImages(
+private fun parseHistoryMediaAttachments(
   obj: JsonObject,
   existing: List<ChatMessageContent>,
 ): List<ChatMessageContent> {
@@ -9876,15 +9878,17 @@ private fun parseHistoryMediaImages(
     val fact = element.asObjectOrNull() ?: return@mapNotNull null
     val mimeType = fact["contentType"].asStringOrNull()
     val kind = fact["kind"].asStringOrNull() ?: mimeType?.substringBefore('/')
-    if (kind != "image" || mimeType.equals("image/svg+xml", ignoreCase = true)) return@mapNotNull null
+    if (kind == "audio") return@mapNotNull null
+    val isSvg = mimeType?.substringBefore(';')?.trim().equals("image/svg+xml", ignoreCase = true)
+    val type = if ((kind == "image" && !isSvg) || kind == "video") kind else "file"
     val url = (fact["url"] ?: fact["path"]).asStringOrNull()?.trim()
-    val artifactId = managedImageArtifactId(url)
+    val artifactId = if (type == "image") managedImageArtifactId(url) else managedMediaArtifactId(url)
     if (artifactId == null && !isInboundMediaSource(url)) return@mapNotNull null
-    if (existing.any { it.type == "image" && ((artifactId != null && it.artifactId == artifactId) || (url != null && it.url == url)) }) {
+    if (existing.any { (artifactId != null && it.artifactId == artifactId) || (url != null && it.url == url) }) {
       return@mapNotNull null
     }
     ChatMessageContent(
-      type = "image",
+      type = type,
       mimeType = mimeType,
       fileName = fact["fileName"].asStringOrNull(),
       artifactId = artifactId,
