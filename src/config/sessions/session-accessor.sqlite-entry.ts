@@ -1,5 +1,6 @@
 import { normalizeInternalTurnContext } from "../../auto-reply/internal-turn-source.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
+import { getGatewayShutdownCleanupSignal } from "../../process/gateway-work-admission.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { runOpenClawAgentWriteWithYieldingAdmission } from "../../state/openclaw-agent-db-transaction.js";
@@ -10,7 +11,10 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import {
+  captureOpenClawAgentDatabaseExecution,
+  captureOpenClawAgentDatabaseExecutionAsync,
+} from "../../state/openclaw-agent-execution.js";
 import { prepareSessionMetaPatch } from "./metadata.js";
 import type {
   RecordInboundSessionMetaParams,
@@ -407,22 +411,29 @@ async function patchSqliteSessionEntrySnapshot(
       : operation();
   };
   let writtenSource: AgentDatabaseExecutionFileIdentity | undefined;
-  // Shutdown retires idle workers after each write. Hold the file-bound execution
-  // while lifecycle patches queue so overlapping writes share one generation.
-  const shutdownLifecycle =
+  const captureWorker = useWorker && !options.retainedExecution;
+  const creatingExecution =
+    captureWorker && targetIdentity.key.startsWith("path:")
+      ? captureOpenClawAgentDatabaseExecution(databaseOptions, {
+          expectedCreationIdentity: targetIdentity,
+        })
+      : undefined;
+  const shutdownCapture =
+    captureWorker &&
+    !creatingExecution &&
     typeof params.update !== "function" &&
     params.update.kind === "lifecycle" &&
-    params.update.lifecycle.gatewayShutdown &&
-    typeof captured?.databaseIdentity === "string";
-  const queuedExecution =
-    useWorker &&
-    !options.retainedExecution &&
-    (targetIdentity.key.startsWith("path:") || shutdownLifecycle)
-      ? captureOpenClawAgentDatabaseExecution(
+    typeof captured?.databaseIdentity === "string" &&
+    getGatewayShutdownCleanupSignal().aborted
+      ? captureOpenClawAgentDatabaseExecutionAsync(
           databaseOptions,
           toAgentExecutionConstraints(targetIdentity),
+        ).then(
+          (execution) => ({ execution }),
+          (error: unknown) => ({ error }),
         )
       : undefined;
+  let queuedExecution = creatingExecution;
   const workerPatch = (source: PreparedSessionSourceAuthority, assertSource?: () => void) =>
     patchSessionEntryInWorker({
       database: { ...databaseOptions, path: databasePath },
@@ -474,6 +485,13 @@ async function patchSqliteSessionEntrySnapshot(
     resolved,
     async () => {
       if (useWorker) {
+        if (shutdownCapture) {
+          const result = await shutdownCapture;
+          if ("error" in result) {
+            throw result.error;
+          }
+          queuedExecution = result.execution;
+        }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
         const locality: "same-store" | "cross-store" =
           !source.nativeSource &&
@@ -602,7 +620,14 @@ async function patchSqliteSessionEntrySnapshot(
   try {
     committed = await pendingCommit;
   } finally {
-    await queuedExecution?.release();
+    if (shutdownCapture) {
+      const result = await shutdownCapture;
+      if ("execution" in result) {
+        await result.execution.release();
+      }
+    } else {
+      await creatingExecution?.release();
+    }
   }
   if (writtenSource) {
     kickSessionEntryMaintenanceAfterWrite({

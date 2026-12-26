@@ -398,7 +398,7 @@ it("preserves parser values and last duplicate owner fields through native admis
   expect(observed).toEqual(expected);
 });
 
-it.each(["success", "abort", "replace"] as const)(
+it.each(["success", "abort", "replace", "cron"] as const)(
   "releases a queued shutdown lifecycle writer on %s",
   async (mode) => {
     const source = sourceFor(database);
@@ -432,7 +432,7 @@ it.each(["success", "abort", "replace"] as const)(
           currentLifecycleGeneration: "current",
           canonicalKey: sessionKey,
           exactCronRun: false,
-          gatewayShutdown: true,
+          gatewayShutdown: mode === "cron" ? undefined : true,
         },
       },
       { signal: controller.signal, skipMaintenance: true },
@@ -446,11 +446,13 @@ it.each(["success", "abort", "replace"] as const)(
         fs.copyFileSync(`${path}.original`, path);
       }
       release.resolve();
-      if (mode === "success") {
+      if (mode === "success" || mode === "cron") {
         await write;
       } else {
         await expect(write).rejects.toThrow(
-          mode === "abort" ? "cancel queued lifecycle" : "SQLite database file identity changed",
+          mode === "abort"
+            ? "cancel queued lifecycle"
+            : /^SQLite database (?:pathname changed during admission|file identity changed before existing-only open)$/u,
         );
       }
       await held;
