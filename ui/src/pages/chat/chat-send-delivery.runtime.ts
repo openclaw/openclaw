@@ -433,9 +433,11 @@ export async function sendPreparedChatQueueItem(
           ...(sendingItem.offlineTarget === "guarded"
             ? { requireIdle: true, retryAbortedAttempt: options?.retryAbortedAttempt }
             : {}),
-          ...(sendingItem.offlineTarget === "guarded" && options?.retryAbortedAttempt
-            ? {}
-            : { resentOnReconnect: true }),
+          ...((sendingItem.offlineTarget !== "guarded" || !options?.retryAbortedAttempt) &&
+          !attachments.some((clip) => clip.recordedAudio && !clip.recordingRevision) &&
+          (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)
+            ? { resentOnReconnect: true }
+            : {}),
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
           settingsPrepared,
           ...(sendingItem.offlineTarget ? { expectedSessionId: sendingItem.sessionId } : {}),
