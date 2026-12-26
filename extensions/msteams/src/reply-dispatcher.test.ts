@@ -369,12 +369,12 @@ describe("createMSTeamsReplyDispatcher", () => {
     expect(sendMessagesMock).toHaveBeenCalledTimes(1);
   });
 
-  function createImageDispatcher() {
+  function createImageDispatcher(record?: (ids: string[]) => void) {
     renderMessagesMock.mockImplementation((payloads) =>
       payloads.map(({ text, mediaUrl }) => ({ text, mediaUrl })),
     );
     sendMessagesMock.mockResolvedValueOnce(["image-id"]).mockResolvedValueOnce(["text-id"]);
-    return createDispatcher("personal", { streaming: { mode: "partial" } });
+    return createDispatcher("personal", { streaming: { mode: "partial" } }, record);
   }
 
   it.each(["42 servers passed", "✅ Deployment complete"])(
@@ -403,7 +403,8 @@ describe("createMSTeamsReplyDispatcher", () => {
   );
 
   function makeImageQueue() {
-    const teams = createImageDispatcher();
+    const record = vi.fn();
+    const teams = createImageDispatcher(record);
     const stream = teams.stream();
     const image = { mediaUrl: "https://example.com/image.png" };
     const deliveries: Array<Awaited<ReturnType<typeof teams.delivery.deliver>>> = [];
@@ -417,7 +418,7 @@ describe("createMSTeamsReplyDispatcher", () => {
         await teams.dispatcherOptions.onSettled?.();
       },
     });
-    return { teams, stream, image, producer, deliveries };
+    return { teams, stream, image, producer, deliveries, record };
   }
 
   it("settles a tool image before the delayed final without closing its preview", async () => {
@@ -438,17 +439,20 @@ describe("createMSTeamsReplyDispatcher", () => {
     expect(sendMessagesMock.mock.calls[0]?.[0].messages).toEqual([image]);
   });
 
-  it.each(["stop", "same", "extended", "failed"])(
+  it.each(["stop", "same", "extended", "failed", "acknowledged"])(
     "settles the replacement before a tool image and a delayed answer (%s)",
     async (outcome) => {
-      const { teams, stream, image, producer, deliveries } = makeImageQueue();
+      const { teams, stream, image, producer, deliveries, record } = makeImageQueue();
       teams.replyOptions.onPartialReply?.({ text: "Done" });
       stream.acknowledge("Done");
       const text = outcome === "failed" ? "# Status" : "Revised answer";
       teams.replyOptions.onPartialReply?.({ text });
-      if (outcome === "stop" || outcome === "failed") {
+      if (outcome === "stop" || outcome === "failed" || outcome === "acknowledged") {
         stream.close.mockImplementationOnce(async () => {
           stream.canceled = outcome === "stop";
+          if (outcome === "acknowledged") {
+            stream.acknowledge(text);
+          }
           return undefined;
         });
       }
@@ -456,11 +460,20 @@ describe("createMSTeamsReplyDispatcher", () => {
       await producer.waitForIdle();
       expect(stream.close).toHaveBeenCalledTimes(1);
       const stopped = outcome === "stop";
-      const preview = stopped || outcome === "failed";
-      await expectFinalization(deliveries[0], preview ? "Done" : text, [
-        preview ? "stream-acknowledged" : "stream-final",
-        ...(stopped ? [] : ["image-id"]),
-      ]);
+      const original = stopped || outcome === "failed";
+      const streamId =
+        original || outcome === "acknowledged" ? "stream-acknowledged" : "stream-final";
+      if (original) {
+        await expectFinalization(deliveries[0], "Done", [
+          streamId,
+          ...(stopped ? [] : ["image-id"]),
+        ]);
+      } else {
+        await expect(deliveries[0]?.finalization).resolves.toEqual({
+          visibleReplySent: true,
+          messageIds: ["image-id"],
+        });
+      }
       if (!stopped) {
         expect(stream.close.mock.invocationCallOrder[0]).toBeLessThan(
           sendMessagesMock.mock.invocationCallOrder[0]!,
@@ -469,16 +482,19 @@ describe("createMSTeamsReplyDispatcher", () => {
       const answer = outcome === "extended" ? text + " today" : text;
       expect(producer.sendFinalReply({ text: answer })).toBe(true);
       producer.markComplete();
-      await producer.waitForIdle();
+      const receipt = await producer.waitForIdle();
       const remaining = outcome === "extended" ? " today" : outcome === "failed" ? text : undefined;
-      if (remaining) {
-        await expectFinalization(deliveries[1], remaining, ["text-id"]);
-      } else {
+      if (stopped) {
         expect(deliveries[1]).toMatchObject({
           visibleReplySent: false,
           suppression: { reason: "no_visible_result" },
         });
+      } else {
+        const ids = [...(original ? [] : [streamId]), ...(remaining ? ["text-id"] : [])];
+        await expectFinalization(deliveries[1], answer, ids);
+        expect(receipt).toMatchObject({ counts: { final: { delivered: 1 } } });
       }
+      expect(record.mock.calls.flat(2).filter((id) => id === streamId)).toHaveLength(1);
       expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual(
         stopped ? [] : remaining ? [image, { text: remaining }] : [image],
       );
@@ -525,7 +541,10 @@ describe("createMSTeamsReplyDispatcher", () => {
     teams.replyOptions.onPartialReply?.({ text });
     expect(producer.sendToolResult(image)).toBe(true);
     await producer.waitForIdle();
-    await expectFinalization(deliveries[0], text, ["stream-final", "image-id"]);
+    await expect(deliveries[0]?.finalization).resolves.toEqual({
+      visibleReplySent: true,
+      messageIds: ["image-id"],
+    });
     teams.replyOptions.onAssistantMessageStart?.();
     teams.replyOptions.onPartialReply?.({ text });
     expect(producer.sendFinalReply({ text })).toBe(true);
@@ -549,7 +568,10 @@ describe("createMSTeamsReplyDispatcher", () => {
       teams.replyOptions.onPartialReply?.({ text });
       expect(producer.sendToolResult(image)).toBe(true);
       await producer.waitForIdle();
-      await expectFinalization(deliveries[0], text, ["stream-final", "image-id"]);
+      await expect(deliveries[0]?.finalization).resolves.toEqual({
+        visibleReplySent: true,
+        messageIds: ["image-id"],
+      });
 
       teams.replyOptions.onAssistantMessageStart?.(1);
       teams.replyOptions.onPartialReply?.({ text });
@@ -559,14 +581,7 @@ describe("createMSTeamsReplyDispatcher", () => {
           { kind: "block", assistantMessageIndex: index },
         );
         await teams.dispatcherOptions.onSettled?.();
-        if (index === 0) {
-          expect(result).toEqual({
-            visibleReplySent: false,
-            suppression: { reason: "no_visible_result" },
-          });
-        } else {
-          await expectFinalization(result, text, ["text-id"]);
-        }
+        await expectFinalization(result, text, [index === 0 ? "stream-final" : "text-id"]);
       }
       producer.markComplete();
       await producer.waitForIdle();

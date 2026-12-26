@@ -371,9 +371,15 @@ export function createMSTeamsReplyDispatcher(params: {
       // A replacement can still discover Stop on close. Keep tools behind that decision,
       // without letting their captions take the place of the assistant's final text.
       const holdTool = separateTool && streamController.isReplacementPending();
+      const preview =
+        info.kind !== "tool"
+          ? streamController.takeSettledPreview(resolvedPayload, info.assistantMessageIndex)
+          : undefined;
       const preparedPayload = separateTool
         ? resolvedPayload
-        : streamController.preparePayload(resolvedPayload, info.assistantMessageIndex);
+        : preview
+          ? preview.remaining
+          : streamController.preparePayload(resolvedPayload);
       const native = !separateTool && streamController.claimNativeDelivery();
       if (preparedPayload && !native && !holdTool && findPendingNativeDelivery()) {
         await settleDelivery();
@@ -382,7 +388,7 @@ export function createMSTeamsReplyDispatcher(params: {
         preparedPayload && !streamController.wasCanceled()
           ? renderReplyPayload(preparedPayload)
           : [];
-      if (!native && messages.length === 0) {
+      if (!native && !preview && messages.length === 0) {
         return {
           visibleReplySent: false,
           suppression: { reason: "no_visible_result" },
@@ -393,7 +399,10 @@ export function createMSTeamsReplyDispatcher(params: {
         messages,
         finalization: createDeferred<DeliveryOutcome>(),
         content:
-          !native && preparedPayload !== resolvedPayload ? preparedPayload?.text : payload.text,
+          !native && !preview && preparedPayload !== resolvedPayload
+            ? preparedPayload?.text
+            : payload.text,
+        nativeResult: preview?.receipt,
         waitForStream: native || holdTool,
         blockResults: [],
         nativeSettled: !native,
@@ -486,9 +495,10 @@ export function createMSTeamsReplyDispatcher(params: {
         nativeDelivery.nativeSettled = true;
         await flushPendingMessages(true);
         settlePendingDelivery(nativeDelivery);
-        if (nativeResult.messageId) {
+        const sentId = nativeResult.messageId ?? nativeResult.previewMessageId;
+        if (sentId) {
           try {
-            params.onSentMessageIds?.([nativeResult.messageId]);
+            params.onSentMessageIds?.([sentId]);
           } catch (error) {
             params.log.warn?.("failed to record sent Teams message id", {
               error: formatUnknownError(error),

@@ -30,6 +30,7 @@ type MSTeamsNativeDeliveryFinalization = {
   content?: string;
   logicalContent?: string;
   messageId?: string;
+  previewMessageId?: string;
   fallbackPayload?: ReplyPayload;
   postNativePayloads?: ReplyPayload[];
 };
@@ -159,7 +160,7 @@ export function createTeamsReplyStreamController(params: {
   let replacementFinalPending = false;
   let replacementSettlementPending = false;
   let previewMessageIndex: number | undefined;
-  let settledPreview: string | undefined;
+  let settledPreview: { text: string; messageId?: string } | undefined;
   let replacementTextAwaitingAcknowledgement: { text: string; logicalText: string } | undefined;
   let deferredReplacementEntries: { kind: "payload" | "replacement"; payload: ReplyPayload }[] = [];
   let queuedFinalActivity: ReturnType<typeof finalStreamActivity> | undefined;
@@ -284,10 +285,26 @@ export function createTeamsReplyStreamController(params: {
       return [{ ...entry.payload, text: text || undefined }];
     });
 
+  // A tool can drain the queue before the answer. Record the stream ID immediately,
+  // but keep its delivery receipt for the assistant payload that owns the preview.
+  const reservePreview = (text: string, messageId?: string): MSTeamsNativeDeliveryFinalization => {
+    settledPreview = { text, messageId };
+    return { visibleReplySent: false, previewMessageId: messageId };
+  };
+
   const finalizeWithoutReceipt = (
-    logicalContent?: string,
-    canceled = false,
+    logicalContent: string | undefined,
+    toolPreview: string | undefined,
+    canceled = wasCanceled(),
   ): MSTeamsNativeDeliveryFinalization => {
+    if (
+      !canceled &&
+      toolPreview &&
+      !replacementTextAwaitingAcknowledgement &&
+      acknowledgedLogicalText === toolPreview
+    ) {
+      return reservePreview(toolPreview, acknowledgedStreamId);
+    }
     const fallback =
       pendingFinalPayload && !canceled
         ? fallbackPayloadAfterAcknowledgedText(pendingFinalPayload)
@@ -395,10 +412,28 @@ export function createTeamsReplyStreamController(params: {
       return replacementSettlementPending;
     },
 
-    preparePayload(
-      payload: ReplyPayload,
-      assistantMessageIndex?: number,
-    ): ReplyPayload | undefined {
+    takeSettledPreview(payload: ReplyPayload, assistantMessageIndex?: number) {
+      if (!settledPreview || !payload.text || wasCanceled()) {
+        return;
+      }
+      const sameSegment =
+        previewMessageIndex !== undefined && assistantMessageIndex !== undefined
+          ? assistantMessageIndex === previewMessageIndex
+          : !streamSkipped;
+      if (!sameSegment) {
+        return;
+      }
+      const { text, messageId } = settledPreview;
+      settledPreview = undefined;
+      if (retainedPrefix(payload.text, text)) {
+        return {
+          remaining: fallbackPayloadAfterAcknowledgedText(payload, text),
+          receipt: { content: text, messageIds: messageId ? [messageId] : [] },
+        };
+      }
+    },
+
+    preparePayload(payload: ReplyPayload): ReplyPayload | undefined {
       if (!stream) {
         return payload;
       }
@@ -419,15 +454,6 @@ export function createTeamsReplyStreamController(params: {
         queueFinalReplacement(stream, payload.text);
         tokensEmitted = false;
         return undefined;
-      }
-      const sameSegment =
-        previewMessageIndex !== undefined && assistantMessageIndex !== undefined
-          ? assistantMessageIndex === previewMessageIndex
-          : !streamSkipped;
-      if (settledPreview && payload.text && sameSegment) {
-        const prefix = settledPreview;
-        settledPreview = undefined;
-        return fallbackPayloadAfterAcknowledgedText(payload, prefix);
       }
       if (streamMode === "progress" && payload.text && !nativeDispatchStarted) {
         queueFinalReplacement(stream, payload.text);
@@ -544,13 +570,12 @@ export function createTeamsReplyStreamController(params: {
         }
         const result = await stream.close();
         if (!result) {
-          return finalizeWithoutReceipt(logicalContent, wasCanceled());
-        }
-        if (toolPreview) {
-          settledPreview = toolPreview;
-          logicalContent = toolPreview;
+          return finalizeWithoutReceipt(logicalContent, toolPreview);
         }
         const messageId = extractMessageId(result) ?? acknowledgedStreamId;
+        if (toolPreview) {
+          return reservePreview(toolPreview, messageId);
+        }
         const postNativePayloads = replacementSettlementPending
           ? deferredReplacementPayloads(undefined)
           : pendingFinalPayload?.presentation
@@ -568,15 +593,8 @@ export function createTeamsReplyStreamController(params: {
           return acknowledgedNativeDelivery();
         }
         params.log?.warn?.(`msteams stream finalize failed: ${coerceErrorMessage(err)}`);
-        return finalizeWithoutReceipt(logicalContent);
+        return finalizeWithoutReceipt(logicalContent, toolPreview);
       } finally {
-        if (
-          toolPreview &&
-          !replacementTextAwaitingAcknowledgement &&
-          acknowledgedLogicalText === toolPreview
-        ) {
-          settledPreview = toolPreview;
-        }
         tokensEmitted = false;
         pendingFinalPayload = undefined;
         streamFinalizationPending = false;
