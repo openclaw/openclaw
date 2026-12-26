@@ -199,15 +199,29 @@ it.each([false, true])("inherits sender tools/root (sandboxed=%s)", async (sandb
   expect(request("agent")?.params.sessionKey).toBe(result.childSessionKey);
 });
 
-it("records that the helper's limits came from a chat turn", async () => {
+it.each([
+  { name: "a chat turn", deny: undefined, marker: "restricted-conversation" },
+  { name: "a profile that denies exec", deny: ["exec"], marker: undefined },
+])("records whether the helper's limits came from $name", async ({ deny, marker }) => {
+  const subagentProfile = deny && {
+    pluginId: "test",
+    id: "reviewer",
+    description: "Reviews",
+    instructionsFile: "reviewer.md",
+    instructionsSha256: "0",
+    instructions: "Review.",
+    deny,
+  };
   const result = await spawn(
     { agentId: "main" },
-    { ...context, readInheritedToolPolicyScope: () => "restricted-conversation" },
+    {
+      ...context,
+      ...(subagentProfile ? { subagentProfile } : {}),
+      readInheritedToolPolicyScope: () => "restricted-conversation",
+    },
   );
   expect(result.status).toBe("accepted");
-  expect(store[result.childSessionKey!]).toMatchObject({
-    inheritedToolPolicyScope: "restricted-conversation",
-  });
+  expect(store[result.childSessionKey!]?.inheritedToolPolicyScope).toBe(marker);
 });
 
 it.each([{ agentId: "ops" }, { cwd: "/tmp" }, { worktree: true }])(
