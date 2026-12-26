@@ -103,6 +103,13 @@ function buildOllamaCloudSigninLines(signinUrl?: string): string[] {
 export async function checkOllamaCloudAuth(
   baseUrl: string,
 ): Promise<{ signedIn: boolean; signinUrl?: string }> {
+  const { signedIn, signinUrl } = await readOllamaCloudAuth(baseUrl);
+  return { signedIn, signinUrl };
+}
+
+async function readOllamaCloudAuth(
+  baseUrl: string,
+): Promise<{ signedIn: boolean; signinUrl?: string; signedOut?: boolean }> {
   try {
     const apiBase = resolveOllamaApiBase(baseUrl);
     const { response, release } = await fetchWithSsrFGuard({
@@ -120,8 +127,8 @@ export async function checkOllamaCloudAuth(
         const data = await readProviderJsonResponse<{ signin_url?: string }>(
           response,
           "ollama.cloud-auth",
-        );
-        return { signedIn: false, signinUrl: data.signin_url };
+        ).catch(() => undefined);
+        return { signedIn: false, signedOut: true, signinUrl: data?.signin_url };
       }
       if (!response.ok) {
         return { signedIn: false };
@@ -350,6 +357,18 @@ export async function promptAndConfigureOllama(params: {
   };
 }
 
+async function filterSignedOutOllamaCloudModels(
+  baseUrl: string,
+  models: OllamaTagModel[],
+): Promise<OllamaTagModel[]> {
+  const needsCloud = (model: OllamaTagModel) =>
+    isOllamaCloudModel(model.name) || isHostedOllamaCloud(model.remote_host);
+  if (models.some(needsCloud) && (await readOllamaCloudAuth(baseUrl)).signedOut) {
+    return models.filter((model) => !needsCloud(model));
+  }
+  return models;
+}
+
 function requireOllamaChatModel(model: OllamaTagModel): void {
   if (isOllamaNonChatModel(model)) {
     const reason = model.capabilities?.includes("embedding")
@@ -444,7 +463,7 @@ export async function configureOllamaNonInteractive(params: {
   if (isHostedOllamaCloud(baseUrl)) {
     throw new Error(OLLAMA_HOSTED_BASE_URL_MESSAGE);
   }
-  const { models, discoveredModelsByName } = await discoverOllamaModelsForSetup({
+  const { models: inventory, discoveredModelsByName } = await discoverOllamaModelsForSetup({
     baseUrl,
     discoveryMode: "strict",
   }).catch((error: unknown) => {
@@ -456,7 +475,16 @@ export async function configureOllamaNonInteractive(params: {
   });
   const explicitModel = normalizeOllamaModelName(params.opts.customModelId);
 
+  const models = explicitModel
+    ? inventory
+    : await filterSignedOutOllamaCloudModels(baseUrl, inventory);
   const modelNames = models.map((model) => model.name);
+  if (models !== inventory) {
+    const retained = new Set(modelNames);
+    for (const name of discoveredModelsByName.keys()) {
+      if (!retained.has(name)) discoveredModelsByName.delete(name);
+    }
+  }
   // Configured local models are advertised as available, so suggested models
   // belong in the inventory only when Ollama actually reports them as installed.
   const orderedModelNames = mergeUniqueModelNames(
@@ -480,7 +508,7 @@ export async function configureOllamaNonInteractive(params: {
 
   if (requestedCloudModel) {
     availableModelNames.add(requestedDefaultModelId);
-  } else if (!availableDefaultModelId) {
+  } else if (!availableDefaultModelId && models === inventory) {
     pulledRequestedModel = await pullOllamaModelNonInteractive(
       baseUrl,
       requestedDefaultModelId,
@@ -519,10 +547,14 @@ export async function configureOllamaNonInteractive(params: {
   };
 
   if (!findAvailableOllamaModelName(defaultModelId, availableModelNames)) {
+    const fallbackModels = explicitModel
+      ? await filterSignedOutOllamaCloudModels(baseUrl, models)
+      : models;
+    const fallbackModelNames = fallbackModels.map((model) => model.name);
     let fallbackModelId: string | undefined;
     for (const name of allModelNames) {
-      const availableName = findAvailableOllamaModelName(name, availableModelNames);
       // Fallbacks beyond the initial scan must be inspected before becoming the chat default.
+      const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
       if (availableName && !isOllamaNonChatModel(await inspectAvailableModel(availableName))) {
         fallbackModelId = availableName;
         break;

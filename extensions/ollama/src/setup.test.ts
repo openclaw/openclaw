@@ -707,6 +707,60 @@ describe("Ollama non-interactive onboarding", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    { customModelId: undefined, status: 401, expected: "qwen3:0.6b" },
+    { customModelId: undefined, status: 503, expected: "gpt-oss:120b-cloud" },
+    { customModelId: "qwen3:nope", status: 401, expected: "qwen3:0.6b" },
+    { customModelId: "qwen3:nope", status: 200, expected: "gpt-oss:120b-cloud" },
+    { customModelId: "qwen3:nope", status: 503, expected: "gpt-oss:120b-cloud" },
+  ])(
+    "selects $expected for request $customModelId when the account check returns $status",
+    async ({ customModelId, status, expected }) => {
+      const cloud = "gpt-oss:120b-cloud";
+      const local = "qwen3:0.6b";
+      const { configure } = startNonInteractive({
+        tagModels: [
+          { name: cloud, size: 307 },
+          { name: local, size: 522_653_767 },
+        ],
+        show: { [cloud]: 131_072, [local]: 40_960 },
+        meResponse: new Response(null, { status }),
+        pullResponse: jsonResponse({ error: "model not found" }, 404),
+      });
+      const config = await configure({ customModelId });
+      expect(config.agents?.defaults?.model).toEqual({ primary: `ollama/${expected}` });
+    },
+  );
+
+  it.each([
+    { customModelId: undefined, tagCapabilities: undefined },
+    { customModelId: "qwen3:nope", tagCapabilities: ["embedding"] },
+  ])(
+    "keeps inspected chat capabilities when skipping a Cloud alias for $customModelId",
+    async ({ customModelId, tagCapabilities }) => {
+      const { configure, fetchMock } = startNonInteractive({
+        tagModels: [
+          { name: "gemma4:latest", remote_host: "https://ollama.com" },
+          {
+            name: "team-model",
+            remote_host: "http://ollama.internal:11434",
+            capabilities: tagCapabilities,
+          },
+        ],
+        capabilities: { "team-model": ["embedding", "completion", "tools"] },
+        meResponse: new Response(null, { status: 401 }),
+        pullResponse: jsonResponse({ error: "model not found" }, 404),
+      });
+      const config = await configure({ customModelId });
+      expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/team-model" });
+      expect(
+        fetchMock.mock.calls
+          .filter(([input]) => requestUrl(input).endsWith("/api/pull"))
+          .map(([, init]) => JSON.parse(requestBodyText(init?.body))),
+      ).toEqual(customModelId ? [expect.objectContaining({ model: customModelId })] : []);
+    },
+  );
+
   it("rejects a decision model in both non-interactive validation and setup", async () => {
     const { configure, runtime, nextConfig } = startNonInteractive({
       tags: ["classifier"],
