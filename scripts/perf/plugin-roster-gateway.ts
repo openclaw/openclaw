@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
@@ -200,6 +201,9 @@ async function setup(cwd: string) {
 try {
   const before = await setup(base);
   const after = await setup(head);
+  if (size === 1) {
+    await delay(6500);
+  }
   const results = {
     base: [] as Awaited<ReturnType<typeof before>>[],
     head: [] as Awaited<ReturnType<typeof after>>[],
