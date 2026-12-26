@@ -8,6 +8,7 @@ export * from "./model-catalog-connect.js";
 export * from "./protocol-client.js";
 export { isGatewayProtocolResponseError } from "./protocol-request.js";
 export * from "./reconnect-policy.js";
+export { recoverTerminalReply } from "./run-recovery-text.js";
 export * from "./session-projection.js";
 export * from "./session-subscriptions.js";
 export {

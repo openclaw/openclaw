@@ -112,6 +112,7 @@ it("uses selected-agent starters only without recents and sends only a clicked s
   setRecents([
     {
       key: "agent:briefing:dashboard:recent",
+      sessionId: "recent-session",
       name: "Recent work",
       subtitle: undefined,
       updatedAt: 0,
@@ -143,7 +144,13 @@ it.each(["incognito", "model setup"])("preserves %s behavior with agent metadata
       hideSecondaryContent={variant === "incognito"}
       modelSetupRequired={variant === "model setup"}
       preparedRecents={[
-        { key: "recent", name: "Private recent chat", subtitle: undefined, updatedAt: 0 },
+        {
+          key: "recent",
+          sessionId: "recent-session",
+          name: "Private recent chat",
+          subtitle: undefined,
+          updatedAt: 0,
+        },
       ]}
       onDraftChange={() => {}}
       onSend={() => {}}

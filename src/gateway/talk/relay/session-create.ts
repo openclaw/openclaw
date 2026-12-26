@@ -139,6 +139,7 @@ export function createTalkRealtimeRelaySession(
   const clearPlayback = (reason?: RelayClearReason) => {
     const turnId = playbackTurnId;
     playbackTurnId = undefined;
+    outputOwnership.unplayedMarks.clear();
     const audioReason = reason === "session.continuity.reset" ? "clear" : (reason ?? "clear");
     emit(
       { type: "clear", ...(reason ? { reason } : {}) },
@@ -315,6 +316,7 @@ export function createTalkRealtimeRelaySession(
           }
           return;
         }
+        outputOwnership.unplayedMarks.add(markName);
         emit({ type: "mark", markName });
       },
     },
@@ -508,6 +510,10 @@ export function createTalkRealtimeRelaySession(
       if (!relayCallId) {
         return;
       }
+      const stopped = outputOwnership.stoppedResponse;
+      if (stopped) {
+        relay.toolCalls.markStopped([relayCallId]);
+      }
       let shouldSubmitWorkingResult = false;
       if (toolCall.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
         const forcedConsult = relay.harness.forcedConsults.recordNativeConsult(
@@ -531,9 +537,11 @@ export function createTalkRealtimeRelaySession(
           if (relay.forcedTerminalProviderResults.has(forcedConsult.handle.id)) {
             return relay.pendingFinalToolResults.get(forcedConsult.handle.id);
           }
-          return submitRealtimeAgentConsultWorkingResponse(relay, relayCallId);
+          return stopped
+            ? undefined
+            : submitRealtimeAgentConsultWorkingResponse(relay, relayCallId);
         }
-        shouldSubmitWorkingResult = true;
+        shouldSubmitWorkingResult = !stopped;
       }
       emit(
         {

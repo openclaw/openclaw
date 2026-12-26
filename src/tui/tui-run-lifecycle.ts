@@ -33,6 +33,7 @@ type TuiRunLifecycleContext = {
     addSystem: (text: string) => void;
     addPendingSystem: (runId: string, text: string) => void;
     dismissPendingSystem: (runId: string) => void;
+    finishAssistant?: (runId: string) => void;
   };
   btw: { clear: () => void };
   tui: { requestRender: (force?: boolean) => void };
@@ -290,6 +291,7 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
       wasActiveRun: boolean;
       status: "idle" | "aborted" | "error";
       runOutcome?: TuiRunOutcome;
+      firstEventFinal?: boolean;
       localModelMayStillBeFinishing?: boolean;
     },
     reconcileIdle: boolean,
@@ -304,6 +306,8 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
         clearCancellationNotice();
         if (params.runOutcome === "completed" && hasPendingSubmit(state)) {
           setActivityStatus(state.pendingSubmit?.phase === "sending" ? "sending" : "waiting");
+        } else if (params.firstEventFinal && params.runOutcome === "completed") {
+          setActivityStatus("idle", "completed", "first-event-final");
         } else if (params.runOutcome) {
           setActivityStatus(params.status, params.runOutcome);
         } else {
@@ -344,6 +348,7 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
     wasActiveRun: boolean;
     status: "idle" | "error";
     runOutcome?: TuiRunOutcome;
+    firstEventFinal?: boolean;
     displayedFinal?: boolean;
     reconcileIdle?: boolean;
   }) => {
@@ -415,6 +420,7 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
     }
     const renderedError = formatRawAssistantErrorForUi(errorMessage);
     chatLog.dismissPendingSystem(runId);
+    chatLog.finishAssistant?.(runId);
     const displayMessage = resolveAuthErrorHint(errorMessage) ?? `run error: ${renderedError}`;
     liveTerminalErrorMessages.set(runId, displayMessage);
     chatLog.addSystem(displayMessage);

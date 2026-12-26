@@ -1,7 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
-import { defaultOptions, runPrompt, scribeSetup, setupPrompt } from "./scribes-catalog.js";
+import {
+  defaultOptions,
+  ongoingPrompt,
+  runPrompt,
+  scribeSetup,
+  setupPrompt,
+} from "./scribes-catalog.js";
 import { countScribesOn } from "./scribes-view.js";
 import {
   buttonNamed,
@@ -1808,6 +1814,27 @@ function settingsFixture(
   ];
   return { ...host, update };
 }
+
+it("keeps an all-time schedule fixed until its owner chooses automatic catch-up", async () => {
+  const setup = scribeSetup("conversations", "ongoing", { scope: "all", since: "all" }, "UTC");
+  const adaptive = ongoingPrompt(setup);
+  const fixed = runPrompt(setup);
+  const missing = await settingsFixture(conversations, fixed, { sessionKey: "deleted" }).render();
+  expect(missing.textContent).not.toMatch(/Keep caught up|Replace with new/);
+  const paced = await settingsFixture(conversations, fixed, { pacing: {} }).render();
+  expect(paced.textContent).not.toMatch(/Keep caught up|Replace with new/);
+  const rolling = await settingsFixture(
+    conversations,
+    adaptive.replace("from any time", "from the last 30 days"),
+  ).render();
+  expect(rolling.textContent).not.toContain("Recovery check");
+  const { render, calls, update } = settingsFixture(conversations, fixed);
+  const view = await render();
+  expect(calls.some(([method]) => method === "cron.update")).toBe(false);
+  buttonNamed(view, "Keep caught up").click();
+  await vi.waitFor(() => expect(calls).toContainEqual(update(adaptive)));
+  expect(calls).toContainEqual(["cron.run", { id: "job-conversations", mode: "force" }]);
+});
 
 const mailRun = (sent: boolean) =>
   runPrompt(scribeSetup("mail", "ongoing", { ...defaultOptions("mail"), sent }, "UTC"));

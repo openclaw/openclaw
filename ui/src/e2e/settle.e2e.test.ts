@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { isComposerDraftCommitted, waitForCommittedState } from "./settle.test-support.ts";
+import { readComposerDraftStatus, waitForCommittedState } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI committed-state waits" });
 
@@ -62,10 +62,10 @@ suite.define(() => {
         });
 
       await commit(`${finalComment}\nKeep the existing draft.`);
-      const committed = () => page.evaluate(isComposerDraftCommitted, { context, expected });
-      expect(await committed()).toBe(false);
+      const status = () => page.evaluate(readComposerDraftStatus, { context, expected });
+      expect(await status()).toBe("annotation comments differ");
       await commit(finalComment);
-      expect(await committed()).toBe(true);
+      expect(await status()).toBe("committed");
     }));
 
   it("retries async false results until commitment survives a render boundary", () =>

@@ -79,11 +79,25 @@ describe("launchTuiCli", () => {
     expectSpawned(["--import", "tsx", "--no-warnings", ...cli, ...authArgs]);
   });
 
-  it("passes initial message and timeout through to the relaunched TUI", async () => {
+  it("passes screen reader, initial message and timeout through to the relaunched TUI", async () => {
     const message = "Wake up, my friend!";
-    await launchTuiCli({ local: true, deliver: false, message, timeoutMs: 300_000 });
+    await launchTuiCli({
+      local: true,
+      deliver: false,
+      screenReader: true,
+      message,
+      timeoutMs: 300_000,
+    });
 
-    expectSpawned([...cli, "--local", "--message", message, "--timeout-ms", "300000"]);
+    expectSpawned([
+      ...cli,
+      "--local",
+      "--message",
+      message,
+      "--timeout-ms",
+      "300000",
+      "--screen-reader",
+    ]);
     expect(pauseSpy).toHaveBeenCalledOnce();
     expect(resumeSpy).not.toHaveBeenCalled();
   });

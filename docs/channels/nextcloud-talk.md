@@ -181,7 +181,7 @@ Keys live under `channels.nextcloud-talk`. Full configuration: [Configuration](/
 | `legacyWebhook`                          | `false \| { port, host? }`. Opens a forwarding listener; `host` defaults to `0.0.0.0`. Named accounts inherit the root value; set `false` to override it |
 | `webhookPath`                            | Webhook path (default: `/nextcloud-talk-webhook`)                                                                                                        |
 | `webhookPublicUrl`                       | Externally reachable webhook URL                                                                                                                         |
-| `dmPolicy`                               | `pairing \| allowlist \| open \| disabled` (default: pairing). `open` requires `allowFrom: ["*"]`                                                        |
+| `dmPolicy`                               | `pairing \| allowlist \| open \| disabled` (default: pairing). `open` admits everyone only with `allowFrom: ["*"]`                                       |
 | `allowFrom`                              | DM allowlist (user IDs or `accessGroup:<name>`)                                                                                                          |
 | `mediaAllowFrom`                         | Inbound attachment allowlist. Named accounts inherit the root list; an explicit empty list denies media                                                  |
 | `groupPolicy`                            | `allowlist \| open \| disabled` (default: allowlist)                                                                                                     |

@@ -566,19 +566,19 @@ it.each([
   },
 );
 
-it("does not inherit wildcard echo suppression when an exact group only sets requireMention", async () => {
+it("inherits wildcard echo suppression when an exact group only sets requireMention", async () => {
   const cfg = audioConfig(config({ requireMention: true, echoTranscript: false }));
   cfg.channels!.telegram!.groups!["-10042001"] = { requireMention: true };
   transcribe.mockResolvedValue("assistant please help");
   mentionConfig(["assistant"], cfg);
   await receive(await inputBot(cfg), voiceMessage());
-  expect(transcribe.mock.calls[0]?.[0].ctx.AudioTranscriptEchoEnabled).toBeUndefined();
-  expect(agentInput()?.AudioTranscriptEchoEnabled).toBeUndefined();
+  expect(transcribe.mock.calls[0]?.[0].ctx.AudioTranscriptEchoEnabled).toBe(false);
+  expect(agentInput()?.AudioTranscriptEchoEnabled).toBe(false);
   expect(agentInput()?.BodyForAgent).toContain("assistant please help");
 });
 
 it.each([
-  { direct: { echoTranscript: false }, expected: false },
+  { direct: {}, expected: false },
   { direct: { echoTranscript: false, topics: { "77": { echoTranscript: true } } }, expected: true },
   {
     direct: { echoTranscript: true, topics: { "77": { echoTranscript: false } } },
@@ -588,7 +588,7 @@ it.each([
   "passes DM echo policy to preflight and agent context: $expected",
   async ({ direct, expected }) => {
     const cfg = audioConfig();
-    cfg.channels!.telegram!.direct = { "42001": direct };
+    cfg.channels!.telegram!.direct = { "*": { echoTranscript: false }, "42001": direct };
     transcribe.mockResolvedValue("hello from a voice note");
     await receive(await inputBot(cfg, true), { ...voiceMessage(false), message_thread_id: 77 });
     expect(transcribe.mock.calls[0]?.[0].ctx.AudioTranscriptEchoEnabled).toBe(expected);

@@ -29,7 +29,13 @@ export function resolveTelegramScopedGroupConfig(
   const chatIdStr = String(chatId);
   const scopedConfigs = chatIdStr.startsWith("-") ? telegramCfg.groups : telegramCfg.direct;
   const groupKey = [chatIdStr, "*"].find((key) => Object.hasOwn(scopedConfigs ?? {}, key));
-  const groupConfig = groupKey ? scopedConfigs?.[groupKey] : undefined;
+  const selected = groupKey ? scopedConfigs?.[groupKey] : undefined;
+  // An unrelated chat setting must not re-enable transcript posts. Keep other fields scoped.
+  const defaultEcho = scopedConfigs?.["*"]?.echoTranscript;
+  const groupConfig =
+    selected && selected.echoTranscript === undefined && defaultEcho !== undefined
+      ? { ...selected, echoTranscript: defaultEcho }
+      : selected;
   const topics = messageThreadId == null ? undefined : groupConfig?.topics;
   const defaultConfig = topics?.["*"];
   const exactConfig = topics?.[String(messageThreadId)];
