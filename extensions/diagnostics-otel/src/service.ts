@@ -1,4 +1,12 @@
-import { createNoopMeter, diag, metrics, trace } from "@opentelemetry/api";
+import {
+  createNoopMeter,
+  diag,
+  metrics,
+  ROOT_CONTEXT,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+} from "@opentelemetry/api";
 import * as otelCore from "@opentelemetry/core";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
@@ -51,6 +59,31 @@ import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { resolveTraceOptions } from "./service-trace-options.js";
 import { createDiagnosticsTraceRuntime } from "./service-traces.js";
 import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./service-types.js";
+
+const mcpMethods = new Set([
+  "initialize",
+  "server/discover",
+  "ping",
+  "tools/list",
+  "tools/call",
+  "tasks/list",
+  "tasks/get",
+  "tasks/result",
+  "tasks/cancel",
+  "resources/list",
+  "resources/read",
+  "resources/templates/list",
+  "resources/subscribe",
+  "resources/unsubscribe",
+  "prompts/list",
+  "prompts/get",
+  "completion/complete",
+  "logging/setLevel",
+]);
+
+function mcpName(value: string) {
+  return /^[a-zA-Z0-9_.-]{1,128}$/.test(value) ? value : "_OTHER";
+}
 
 const OTLP_HTTP_PROTOBUF_PROTOCOL = "http/protobuf";
 const DEFAULT_SERVICE_NAME = "openclaw";
@@ -654,6 +687,47 @@ export function createDiagnosticsOtelService(
                 recorders["tool.execution.started"](event, metadata);
               }
             },
+            startMcpRequest(child, request) {
+              const id = child.spanId;
+              const parent =
+                child.parentSpanId && diagnosticsTrace.activeTrustedSpans.get(child.parentSpanId);
+              if (!id || !parent) {
+                return undefined;
+              }
+              const method = mcpMethods.has(request.method) ? request.method : "_OTHER";
+              const span = diagnosticsTrace.spanWithDuration(
+                method,
+                {
+                  "mcp.method.name": method,
+                  "openclaw.mcp.server": mcpName(request.serverName),
+                  "openclaw.mcp.transport": request.transport,
+                  "network.transport": request.transport === "stdio" ? "pipe" : "tcp",
+                  ...(request.toolName
+                    ? {
+                        "gen_ai.operation.name": "execute_tool",
+                        "gen_ai.tool.name": mcpName(request.toolName),
+                      }
+                    : {}),
+                },
+                undefined,
+                { kind: SpanKind.CLIENT, parentContext: trace.setSpan(ROOT_CONTEXT, parent) },
+              );
+              diagnosticsTrace.activeTrustedSpans.set(id, span);
+              return (failure) => {
+                if (!diagnosticsTrace.activeTrustedSpans.delete(id)) {
+                  return;
+                }
+                span.setAttribute("openclaw.outcome", failure ? "error" : "success");
+                if (failure) {
+                  span.setStatus({ code: SpanStatusCode.ERROR });
+                  span.setAttribute("error.type", failure.type);
+                  if (failure.rpcCode) {
+                    span.setAttribute("rpc.status_code", failure.rpcCode);
+                  }
+                }
+                span.end();
+              };
+            },
             resolveTraceContext(traceContext, purpose) {
               const dispatch =
                 purpose === "postgres" ? dispatchSpans.liveContext(traceContext) : undefined;
@@ -676,6 +750,9 @@ export function createDiagnosticsOtelService(
                     traceId: spanContext.traceId,
                     spanId: spanContext.spanId,
                     traceFlags: spanContext.traceFlags.toString(16).padStart(2, "0"),
+                    ...(purpose === "mcp"
+                      ? { traceState: spanContext.traceState?.serialize() }
+                      : {}),
                     exportEligible:
                       spanProcessor !== undefined &&
                       traceContext.spanId !== undefined &&

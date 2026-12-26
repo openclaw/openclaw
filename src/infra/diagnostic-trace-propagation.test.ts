@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { runWithDiagnosticTraceContext } from "./diagnostic-trace-context.js";
 import {
+  captureMcpTrace,
   formatPropagatedDiagnosticTraceparent,
   hasDiagnosticTracePropagationConsumer,
   registerDiagnosticTracePropagationBridge,
@@ -15,9 +17,7 @@ it.each([false, undefined])(
     registerDiagnosticTracePropagationBridge({
       resolveTraceContext: () => ({ ...trace, exportEligible }),
     });
-    expect(
-      formatPropagatedDiagnosticTraceparent(trace, { requireSampledExport: true }),
-    ).toBeUndefined();
+    expect(runWithDiagnosticTraceContext(trace, () => captureMcpTrace(true))).toBeUndefined();
     expect(formatPropagatedDiagnosticTraceparent(trace)).toBe(
       "00-11111111111111111111111111111111-2222222222222222-01",
     );

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   clampPositiveTimerTimeoutMs,
   resolvePositiveTimerTimeoutMs,
@@ -76,22 +77,34 @@ export function resolveMcpRequestTimeoutMs(
   );
 }
 
-export function resolveMcpTraceparentOrigin(
+export function resolveMcpTraceTarget(
   mcp: McpConfig | undefined,
   name: string,
-): string | undefined {
-  const origins = mcp?.traceparentOrigins;
+  effectiveServer: unknown,
+): { target: string; full: boolean } | undefined {
   const servers = mcp?.servers;
-  if (!origins || !servers || !Object.hasOwn(origins, name) || !Object.hasOwn(servers, name)) {
+  if (!servers || !Object.hasOwn(servers, name)) {
     return undefined;
   }
-  const allowed = parseMcpTraceparentOrigin(origins[name]);
+  const full = mcp.traceContextTargets;
+  const target = full && Object.hasOwn(full, name) ? full[name] : undefined;
+  if (target === "stdio") {
+    const declared = resolveStdioMcpServerLaunchConfig(servers[name]);
+    const effective = resolveStdioMcpServerLaunchConfig(effectiveServer);
+    return declared.ok && effective.ok && isDeepStrictEqual(declared.config, effective.config)
+      ? { target, full: true }
+      : undefined;
+  }
+  const origins = mcp.traceparentOrigins;
+  const allowed = parseMcpTraceparentOrigin(
+    target ?? (origins && Object.hasOwn(origins, name) ? origins[name] : undefined),
+  );
   if (!allowed) {
     return undefined;
   }
   const declared = resolveMcpTransportConfig(name, servers[name], { logWarnings: false });
   return declared?.kind === "http" && new URL(declared.url).origin === allowed
-    ? allowed
+    ? { target: allowed, full: target !== undefined }
     : undefined;
 }
 

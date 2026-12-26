@@ -10,7 +10,7 @@ import {
   partitionMcpServersByConnectionScope,
   redactMcpServersForFingerprint,
 } from "./mcp-connection-resolver.js";
-import { resolveMcpTraceparentOrigin } from "./mcp-transport-config.js";
+import { resolveMcpTraceTarget } from "./mcp-transport-config.js";
 import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
 type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig>;
@@ -79,12 +79,12 @@ export function loadSessionMcpConfig(params: {
       Object.hasOwn(mcpServers, serverName),
     ),
   );
-  const origins = params.cfg?.mcp?.traceparentOrigins;
-  const traceparentOrigins =
-    origins &&
-    Object.keys(mcpServers).flatMap((name) => {
-      const origin = resolveMcpTraceparentOrigin(params.cfg?.mcp, name);
-      return origin ? [[name, origin]] : [];
+  const mcp = params.cfg?.mcp;
+  const traceTargets =
+    (mcp?.traceparentOrigins || mcp?.traceContextTargets) &&
+    Object.entries(mcpServers).flatMap(([name, server]) => {
+      const consent = resolveMcpTraceTarget(mcp, name, server);
+      return consent ? [[name, consent]] : [];
     });
   const fingerprintServers = params.redactConnectionServerNames?.size
     ? redactMcpServersForFingerprint(mcpServers, params.redactConnectionServerNames)
@@ -99,7 +99,7 @@ export function loadSessionMcpConfig(params: {
     fingerprint: sha256Hex(
       JSON.stringify({
         servers: fingerprintServers,
-        ...(traceparentOrigins?.length ? { traceparentOrigins } : {}),
+        ...(traceTargets?.length ? { traceTargets } : {}),
         mcpAppsEnabled,
         ...(safeServerNames ? { safeServerNames } : {}),
         mcpToolsDeny,

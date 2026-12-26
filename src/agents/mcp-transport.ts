@@ -21,7 +21,7 @@ import {
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
-import { resolveMcpTraceparentOrigin, resolveMcpTransportConfig } from "./mcp-transport-config.js";
+import { resolveMcpTraceTarget, resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 type ResolvedMcpTransport = {
   description: string;
@@ -90,6 +90,7 @@ export function resolveMcpTransport(
   if (!resolved) {
     return null;
   }
+  const consent = resolveMcpTraceTarget(options?.cfg?.mcp, serverName, rawServer);
   const metadata = {
     description: resolved.description,
     connectionTimeoutMs: resolved.connectionTimeoutMs,
@@ -103,6 +104,7 @@ export function resolveMcpTransport(
       env: resolved.env,
       cwd: resolved.cwd,
       prepareDataDir: options?.prepareDataDir,
+      propagateTraceContext: consent?.target === "stdio",
     });
     return {
       transport,
@@ -133,8 +135,8 @@ export function resolveMcpTransport(
     clientCert: resolved.clientCert,
     clientKey: resolved.clientKey,
     resourceUrl: resolved.url,
-    propagateTraceparent:
-      resolveMcpTraceparentOrigin(options?.cfg?.mcp, serverName) === endpoint.origin,
+    propagateTraceparent: consent?.target === endpoint.origin,
+    propagateTraceState: consent?.full === true && consent.target === endpoint.origin,
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
     observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,

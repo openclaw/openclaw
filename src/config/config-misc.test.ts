@@ -167,6 +167,10 @@ const schemaCases: Array<[string, unknown, boolean]> = [
     false,
   ]),
   ["mcp.traceparentOrigins.probe", true, false],
+  ["mcp.traceContextTargets.probe", "stdio", true],
+  ["mcp.traceContextTargets.probe", "https://mcp.example.test", true],
+  ["mcp.traceContextTargets.probe", "https://mcp.example.test/path", false],
+  ["nodeHost.mcp.traceContextTargets.probe", "stdio", false],
   ["nodeHost.mcp.traceparentOrigins.probe", "https://mcp.example.test", false],
   ...[
     "https://mcp-apps.example.com/path",

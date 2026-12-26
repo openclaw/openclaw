@@ -436,6 +436,7 @@ function createServerMcpRuntime(
                 }),
           },
         );
+        client.traceTarget = { serverName, transport: transport.transportType };
         const createdSession: BundleMcpSession = {
           serverName,
           client,

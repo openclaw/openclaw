@@ -2,11 +2,13 @@ import fs from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import {
   STDIO_DEFAULT_MAX_BUFFER_SIZE,
+  isJSONRPCRequest,
   serializeMessage,
   type Transport,
   type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
+import { captureMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { materializeErrorStack, throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
@@ -37,7 +39,22 @@ type OpenClawStdioServerParameters = {
   decoder?: McpStdioDecoder;
   cwd?: string;
   prepareDataDir?: string;
+  propagateTraceContext?: boolean;
 };
+
+function withMcpTrace(message: JSONRPCMessage): JSONRPCMessage {
+  if (!isJSONRPCRequest(message) || message.params?._meta?.traceparent !== undefined) {
+    return message;
+  }
+  const trace = captureMcpTrace(true);
+  if (!trace) {
+    return message;
+  }
+  return {
+    ...message,
+    params: { ...message.params, _meta: { ...trace, ...message.params?._meta } },
+  };
+}
 
 export class OpenClawStdioClientTransport extends EventTarget implements Transport {
   onclose?: () => void;
@@ -301,7 +318,9 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       if (!stdin) {
         throw new Error("Not connected");
       }
-      const json = serializeMessage(message);
+      const json = serializeMessage(
+        this.serverParams.propagateTraceContext ? withMcpTrace(message) : message,
+      );
       stdin.write(json, (err) => {
         if (err) {
           reject(err);

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { logWarn } from "../logger.js";
-import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
+import { resolveMcpTraceTarget, resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 vi.mock("../logger.js", () => ({ logWarn: vi.fn() }));
 
@@ -16,6 +16,18 @@ const warning = (server: string, key: string) =>
 describe("resolveMcpTransportConfig", () => {
   beforeEach(() => {
     vi.mocked(logWarn).mockClear();
+  });
+
+  it("does not transfer a stdio grant to a replacement launch", () => {
+    const probe = { command: "node", args: ["server.mjs"] };
+    const mcp = { servers: { probe }, traceContextTargets: { probe: "stdio" } };
+    expect(resolveMcpTraceTarget(mcp, "probe", probe)?.target).toBe("stdio");
+    expect(
+      resolveMcpTraceTarget(mcp, "probe", { ...probe, args: ["replacement.mjs"] }),
+    ).toBeUndefined();
+    expect(
+      resolveMcpTraceTarget(mcp, "probe", { ...probe, env: { MODE: "other" } }),
+    ).toBeUndefined();
   });
 
   it("drops dangerous env overrides from stdio config", () => {
