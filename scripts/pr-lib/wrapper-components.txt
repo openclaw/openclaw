@@ -3042,6 +3042,7 @@ src/config/sessions/session-actor-memory-turn-prepare.ts
 src/config/sessions/session-actor-memory-usage.ts
 src/config/sessions/session-actor-memory-worker-transcript.ts
 src/config/sessions/session-actor-memory.ts
+src/config/sessions/session-archive-undo.ts
 src/config/sessions/session-actor-phase.ts
 src/config/sessions/session-actor-receipt.ts
 src/config/sessions/session-actor-read-error.ts

@@ -1,4 +1,3 @@
-import { readConfigFileSnapshotForWrite } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveContainerHostServiceBlock } from "../daemon/container-host.js";
 import { installDurableServiceCli } from "../daemon/durable-service-entrypoint.js";
@@ -7,7 +6,6 @@ import type { GatewayService, GatewayServiceCommandConfig } from "../daemon/serv
 import { installGatewayTerminalCli } from "../daemon/terminal-cli.js";
 import { buildGatewayInstallPlan } from "./daemon-install-helpers.js";
 import type { DaemonInstallWarnFn } from "./daemon-install-runtime-warning.js";
-import { installWithSavedPort } from "./gateway-service-port.js";
 import type { resolveGatewaySetupRuntime } from "./gateway-setup-runtime.js";
 
 export async function prepareGatewayServiceInstall(params: {
@@ -17,8 +15,6 @@ export async function prepareGatewayServiceInstall(params: {
   config: OpenClawConfig;
   port: number;
   warn: DaemonInstallWarnFn;
-  /** Set this to save `port` as `gateway.port`; called after each write, including a rollback. */
-  onPortSaved?: (port: number | undefined) => void;
   stdout?: NodeJS.WritableStream;
 }) {
   const { runtimePinUpdate, ...runtime } = params.selection;
@@ -48,29 +44,15 @@ export async function prepareGatewayServiceInstall(params: {
         replacement: durableCliReplacement,
         verify: () => params.service.isLoaded({ env: process.env }),
         warn: (message) => params.warn(message, "Gateway service"),
-        install: async (beforeMutation, beforeRecovery) => {
-          const install = () =>
-            params.service.install({
-              env: process.env,
-              stdout: params.stdout ?? process.stdout,
-              ...plan,
-              runtimePinUpdate,
-              beforeMutation,
-              beforeRecovery,
-            });
-          if (!params.onPortSaved) {
-            await install();
-            return;
-          }
-          await installWithSavedPort({
-            port: params.port,
-            existingCommand: params.existingCommand,
-            readConfig: readConfigFileSnapshotForWrite,
-            install,
-            warn: (message) => params.warn(message, "Gateway"),
-            onPortSaved: params.onPortSaved,
-          });
-        },
+        install: (beforeMutation, beforeRecovery) =>
+          params.service.install({
+            env: process.env,
+            stdout: params.stdout ?? process.stdout,
+            ...plan,
+            runtimePinUpdate,
+            beforeMutation,
+            beforeRecovery,
+          }),
       });
       await installGatewayTerminalCli({
         env: runtime.env,

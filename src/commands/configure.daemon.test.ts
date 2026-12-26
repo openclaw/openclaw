@@ -1,9 +1,6 @@
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { PassThrough } from "node:stream";
 import { select as clackSelect } from "@clack/prompts";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runtimeFixture } from "../cli/update-cli/update-command-fixtures.test-support.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import type { GatewayService } from "../daemon/service-types.js";
@@ -275,100 +272,45 @@ it("carries installed pin intent through setup", async () => {
   expect(select).toHaveBeenCalledTimes(1);
 });
 
-describe("new Daemon port", () => {
-  const port = 29890;
-  const onPortSaved = vi.fn();
-  const gateway = { mode: "local", port: 18790 };
-  let root: string;
-  let configPath: string;
-  let portAtInstall: number | undefined;
-
-  const writeConfig = (config: unknown) => fs.writeFile(configPath, JSON.stringify(config));
-  const savedPort = async (): Promise<number | undefined> =>
-    JSON.parse(await fs.readFile(configPath, "utf8")).gateway.port;
-  const commandOnPort = (value: number) => ({
-    programArguments: ["openclaw", "gateway", "run", "--port", String(value)],
-  });
-
-  beforeEach(async () => {
-    root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "oc-daemon-port-")));
-    configPath = path.join(root, "openclaw.json");
-    vi.stubEnv("OPENCLAW_STATE_DIR", root);
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-    vi.stubEnv("OPENCLAW_GATEWAY_PORT", "");
-    service.install.mockImplementation(async () => {
-      portAtInstall = await savedPort();
-    });
-  });
-  afterEach(async () => {
-    vi.unstubAllEnvs();
-    await fs.rm(root, { recursive: true, force: true });
-  });
-
-  it.each([18790, undefined])("is saved before the install (saved port: %s)", async (previous) => {
-    await writeConfig({ gateway: { ...gateway, port: previous } });
-
-    expect(await maybeInstallDaemon({ port, onPortSaved })).toBe("succeeded");
-    expect(portAtInstall).toBe(port);
-    expect(await savedPort()).toBe(port);
-    expect(onPortSaved).toHaveBeenCalledOnce();
-  });
-
-  it.each([18790, undefined])(
-    "is undone when the install fails (saved port: %s)",
-    async (previous) => {
-      await writeConfig({ gateway: { ...gateway, port: previous } });
-      service.install.mockImplementationOnce(async () => {
-        portAtInstall = await savedPort();
-        throw new Error("start failed");
+it.each([
+  { service: "uses it", args: ["--port", "29890"], saved: 1 },
+  { service: "keeps an overridden port", args: ["--port", "18790"], saved: 0 },
+  { service: "takes its port from the environment", args: [], saved: 0 },
+  { service: "cannot be read", args: undefined, saved: 0 },
+])("saves a new port $saved times when the installed service $service", async ({ args, saved }) => {
+  const savePort = vi.fn(async () => {});
+  service.install.mockImplementationOnce(async () => {
+    expect(savePort).not.toHaveBeenCalled();
+    if (args) {
+      service.readCommand.mockResolvedValue({
+        programArguments: ["openclaw", "gateway", "run", ...args],
       });
-
-      expect(await maybeInstallDaemon({ port, onPortSaved })).toBe("failed");
-      expect(portAtInstall).toBe(port);
-      expect(await savedPort()).toBe(previous);
-      expect(onPortSaved.mock.calls).toEqual([[port], [previous]]);
-    },
-  );
-
-  it("is saved only when a Reinstall moves the service", async () => {
-    await writeConfig({ gateway });
-    service.isLoaded.mockResolvedValue(true);
-    service.readCommand.mockResolvedValue(commandOnPort(18790));
-    for (const action of ["restart", "skip"]) {
-      select.mockResolvedValueOnce(action);
-      await maybeInstallDaemon({ port, onPortSaved });
+    } else {
+      service.readCommand.mockRejectedValue(new Error("unreadable"));
     }
-    for (const command of [
-      commandOnPort(port),
-      {
-        ...commandOnPort(18790),
-        managedDefinition: commandOnPort(18790),
-        managedOverrides: { launcher: "command" },
-      },
-    ]) {
-      reinstall();
-      service.readCommand.mockResolvedValue(command);
-      expect(await maybeInstallDaemon({ port, onPortSaved })).toBe("succeeded");
-    }
-    expect(await savedPort()).toBe(18790);
-    expectUncalled(onPortSaved);
-
-    reinstall();
-    service.readCommand.mockResolvedValue(commandOnPort(18790));
-    expect(await maybeInstallDaemon({ port, onPortSaved })).toBe("succeeded");
-    expect(await savedPort()).toBe(port);
   });
 
-  it("is still installed when the config cannot be saved", async () => {
-    await fs.writeFile(configPath, "{");
-    service.install.mockResolvedValueOnce(undefined);
+  expect(await maybeInstallDaemon({ port: 29890, savePort })).toBe("succeeded");
+  expect(service.readCommand).toHaveBeenLastCalledWith(process.env, { requireEffective: true });
+  expect(savePort).toHaveBeenCalledTimes(saved);
+});
 
-    expect(await maybeInstallDaemon({ port, onPortSaved })).toBe("succeeded");
-    expect(service.install).toHaveBeenCalledOnce();
-    expect(note).toHaveBeenCalledWith(
-      expect.stringContaining(`Could not save port ${port} in the config`),
-      "Gateway",
-    );
-    expectUncalled(onPortSaved);
+it("saves a new port on Reinstall, but not on Restart, Skip or a failed install", async () => {
+  const savePort = vi.fn(async () => {});
+  service.isLoaded.mockResolvedValue(true);
+  service.readCommand.mockResolvedValue({
+    programArguments: ["openclaw", "gateway", "run", "--port", "29890"],
   });
+  for (const action of ["restart", "skip"]) {
+    select.mockResolvedValueOnce(action);
+    await maybeInstallDaemon({ port: 29890, savePort });
+  }
+  reinstall();
+  service.install.mockRejectedValueOnce(new Error("start failed"));
+  expect(await maybeInstallDaemon({ port: 29890, savePort })).toBe("failed");
+  expectUncalled(savePort);
+
+  reinstall();
+  expect(await maybeInstallDaemon({ port: 29890, savePort })).toBe("succeeded");
+  expect(savePort).toHaveBeenCalledOnce();
 });

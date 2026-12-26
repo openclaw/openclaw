@@ -5,6 +5,7 @@ import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import { describeGatewayServiceRestart, resolveGatewayService } from "../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../daemon/systemd.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { defaultRuntime } from "../runtime.js";
 import { configurePrompts as prompts } from "./configure.prompts.js";
 import { gatewayInstallErrorHint } from "./daemon-install-helpers.js";
@@ -18,7 +19,8 @@ export type DaemonSetupOutcome = "succeeded" | "failed" | "skipped";
 
 export async function maybeInstallDaemon(params: {
   port: number;
-  onPortSaved?: (port: number | undefined) => void;
+  /** Called after an install if the loaded service command has `--port <port>`. */
+  savePort?: () => Promise<void>;
 }): Promise<DaemonSetupOutcome> {
   const service = resolveGatewayService();
   let installed;
@@ -100,7 +102,6 @@ export async function maybeInstallDaemon(params: {
           port: params.port,
           existingCommand,
           warn: (message, title) => note(message, title),
-          onPortSaved: params.onPortSaved,
           config: cfg,
         });
         progress.setLabel("Installing Gateway service…");
@@ -117,6 +118,15 @@ export async function maybeInstallDaemon(params: {
       note("Gateway service install failed: ".concat(installError), "Gateway");
       note(gatewayInstallErrorHint(), "Gateway");
       return "failed";
+    }
+    if (params.savePort) {
+      // An override such as a systemd drop-in can keep the service on another port.
+      const command = await service
+        .readCommand(process.env, { requireEffective: true })
+        .catch(() => null);
+      if (parseTcpPortFromArgs(command?.programArguments) === params.port) {
+        await params.savePort();
+      }
     }
   }
 
