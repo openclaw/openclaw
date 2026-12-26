@@ -43,6 +43,7 @@ export function recordingDecision(input: {
   cfg: OpenClawConfig;
   agentId: string;
   scope?: ChatMetadataReadParams;
+  turnTarget: ChatMetadataReadParams["turnModel"];
   draft?: ModelsListParams["recordingTarget"];
   operatorModelPolicy?: PreparedOperatorModelPolicy;
   discovered?: ModelCatalogSnapshot;
@@ -68,12 +69,7 @@ export function recordingDecision(input: {
   };
   const primary = resolveDefaultModelForAgent(normalization);
   const turn = scope?.turnModel;
-  const initial =
-    draft ??
-    (turn?.probeFallback && operatorModelPolicy && !operatorModelPolicy.allows(turn)
-      ? turn.probeFallback
-      : turn) ??
-    primary;
+  const initial = draft ?? input.turnTarget ?? primary;
   if (!initial) {
     return unavailable;
   }

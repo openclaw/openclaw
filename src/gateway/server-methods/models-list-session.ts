@@ -104,7 +104,6 @@ export async function prepareSessionModelsList({
         });
     const policy = presentation?.forAgent(agentId, projected.models);
     const catalog = policy ? policy.catalog(projected) : projected;
-    const current = runtimeOwnership?.modelRef ?? scope?.turnModel;
     if (
       params.view === "configured" &&
       !params.provider &&
@@ -112,19 +111,30 @@ export async function prepareSessionModelsList({
         request.includeManualSelection ||
         currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
+      const turn = scope?.turnModel;
+      const operatorModelPolicy = presentation?.modelPolicy;
+      const turnTarget =
+        turn?.probeFallback && operatorModelPolicy && !operatorModelPolicy.allows(turn)
+          ? turn.probeFallback
+          : turn;
       const recording = recordingDecision({
         discovered,
         cfg: currentConfig,
         agentId,
         scope,
         draft: params.sessionKey ? undefined : params.recordingTarget,
-        operatorModelPolicy: presentation?.modelPolicy,
+        operatorModelPolicy,
+        turnTarget,
         result,
         catalog,
       });
-      return { catalog: { ...catalog, recording }, restricted: Boolean(policy), current };
+      return {
+        catalog: { ...catalog, recording },
+        restricted: Boolean(policy),
+        current: runtimeOwnership?.modelRef ?? turnTarget,
+      };
     }
-    return { catalog, restricted: Boolean(policy), current };
+    return { catalog, restricted: Boolean(policy) };
   };
 }
 

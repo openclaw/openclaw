@@ -162,7 +162,9 @@ For a chat composer, send `mode: "composer"` and `sessionKey` to `chat.metadata`
 The reply contains `currentModel` (one visible model or `null`), recording support and its
 revision, whether manual choices exist, and whether discovery is pending. It does not
 include the list of choices, account details, or commands. Omit `includeModels`,
-`ifRevision`, and `authProfileId` for this view.
+`ifRevision`, and `authProfileId` for this view. As with regular chat metadata, an authorized
+chat without a saved session row previews the agent default. The reply does not create or
+confirm a saved conversation.
 
 ## Skill registry details
 
