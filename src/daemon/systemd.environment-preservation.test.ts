@@ -680,6 +680,36 @@ it.skipIf(process.platform === "win32").each([
     expectCustomUnitDiagnostic: true,
   },
   {
+    name: "base unit legacy inline OPENCLAW_GATEWAY_TOKEN stays eligible for confirmed config reinstall with MALLOC_ARENA_MAX",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    baseExtraEnvironment: {
+      OPENCLAW_GATEWAY_TOKEN: "legacy-inline-token-fixture",
+    } as Record<string, string> | undefined,
+    passPlannedCommand: true,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: true,
+    expectRepairable: false,
+    expectPreserveMissing: false,
+    verifyConfirmedConfigStage: true,
+  },
+  {
+    name: "base unit MemoryMax=1G with preserved TimeoutStopSec=600 and KillMode=control-group keeps custom unit preserved",
+    baseKillMode: "control-group",
+    baseTimeoutStopSec: "600",
+    baseUnset: undefined,
+    baseExtraLines: ["MemoryMax=1G"],
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
     name: "unavailable manager environment reports unverified diagnostic without rewriting clean unit",
     baseKillMode: undefined,
     baseUnset: undefined,
@@ -754,6 +784,7 @@ it.skipIf(process.platform === "win32").each([
   "evaluates effective systemd unset semantics for MALLOC_ARENA_MAX ($name)",
   async ({
     baseKillMode,
+    baseTimeoutStopSec,
     baseUnset,
     baseExtraLines,
     baseDescription,
@@ -770,6 +801,7 @@ it.skipIf(process.platform === "win32").each([
     expectPreserveMissing,
     expectUnverifiedDiagnostic = false,
     expectCustomUnitDiagnostic = false,
+    verifyConfirmedConfigStage = false,
   }) => {
     const home = await fs.realpath(tempDirs.make("systemd-malloc-unset-"));
     const stateDir = path.join(home, "state");
@@ -787,12 +819,15 @@ it.skipIf(process.platform === "win32").each([
       OPENCLAW_STATE_DIR: stateDir,
       ...baseExtraEnvironment,
     };
-    const baseUnit = buildSystemdUnit({
+    let baseUnit = buildSystemdUnit({
       ...(baseDescription ? { description: baseDescription } : {}),
       programArguments,
       ...(baseWorkingDirectory ? { workingDirectory: baseWorkingDirectory } : {}),
       environment: baseEnvironment,
     }).replace("KillMode=mixed", baseKillMode ? `KillMode=${baseKillMode}` : "KillMode=mixed");
+    if (baseTimeoutStopSec) {
+      baseUnit = baseUnit.replace("TimeoutStopSec=330", `TimeoutStopSec=${baseTimeoutStopSec}`);
+    }
     const injectedBaseLines = [
       ...(baseUnset ? [`UnsetEnvironment=${baseUnset}`] : []),
       ...(baseExtraLines ?? []),
@@ -906,12 +941,26 @@ it.skipIf(process.platform === "win32").each([
           }),
         );
       }
+      if (baseTimeoutStopSec === "600") {
+        expect(audit.definitionDrift).toContainEqual(
+          expect.objectContaining({
+            kind: "preserved",
+            key: "Service.TimeoutStopSec",
+            sourcePath: unitPath,
+            message: "Custom Service.TimeoutStopSec; not changed.",
+          }),
+        );
+      }
     } else {
       expect(audit.definitionNotes).toBeUndefined();
     }
     expect(hasRepairableServiceDefinitionDrift(audit)).toBe(expectRepairable);
-    if (expectRepairable) {
-      expect(isServiceDefinitionOnlyRepair(audit)).toBe(true);
+    if (expectRepairable || verifyConfirmedConfigStage) {
+      if (expectRepairable) {
+        expect(isServiceDefinitionOnlyRepair(audit)).toBe(true);
+      } else {
+        expect(isServiceDefinitionOnlyRepair(audit)).toBe(false);
+      }
       const managed = expectDefined(resolveManagedGatewayServiceCommand(command), "managed base");
       const plan = applyServiceAuditToInstallPlan(
         await buildGatewayInstallPlan({
@@ -935,6 +984,10 @@ it.skipIf(process.platform === "win32").each([
         expect(repairedUnit).not.toContain("MALLOC_ARENA_MAX");
       } else {
         expect(parseSystemdInlineEnvironment(repairedUnit).MALLOC_ARENA_MAX).toBe("2");
+      }
+      if (verifyConfirmedConfigStage) {
+        expect(parseSystemdInlineEnvironment(repairedUnit).OPENCLAW_GATEWAY_TOKEN).toBeUndefined();
+        expect(repairedUnit).not.toContain("legacy-inline-token-fixture");
       }
       if (baseKillMode === "control-group") {
         expect(repairedUnit).toContain("KillMode=mixed");

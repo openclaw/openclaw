@@ -463,13 +463,8 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
 
-  const hasReplacedUnknownEdit =
-    audit.definitionDrift?.some((finding) =>
-      auditUi.isReplacedServiceUnknownEdit(finding, command, platform),
-    ) === true;
   const needsAggressive =
     audit.issues.some((issue) => issue.level === "aggressive") ||
-    hasReplacedUnknownEdit ||
     (installationDrift !== undefined &&
       (audit.definitionDriftError !== undefined ||
         audit.definitionDrift?.some((finding) => finding.kind === "unknown-edit") === true));
@@ -550,7 +545,6 @@ export async function maybeRepairGatewayServiceConfig(
       runtimeIssues: audit.issues,
       definitionDrift: audit.definitionDrift,
       pinnedRuntimePath: pinSnapshot.pin?.path,
-      platform,
     });
   note(preview, "Gateway service repair preview");
   const repair = await prompter.confirmRuntimeRepair({
@@ -659,8 +653,7 @@ export async function maybeRepairGatewayServiceConfig(
               ...(expectedRoot &&
               !expectedLayout?.entrypointSourceCheckout &&
               (runtimeRepair ||
-                (!hasReplacedUnknownEdit &&
-                  audit.definitionDrift?.some((finding) => finding.kind === "preserved")))
+                audit.definitionDrift?.some((finding) => finding.kind === "preserved"))
                 ? { root: expectedRoot }
                 : {}),
             },

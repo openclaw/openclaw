@@ -10,7 +10,6 @@ import {
   hasRepairableServiceDefinitionDrift,
   isBlockedMallocArenaMaxWarning,
   isOperatorOwnedServiceIssue,
-  isReplacedServiceUnknownEdit,
   isServiceDefinitionOnlyRepair,
   isServiceInstallationOnlyRepair,
 } from "./doctor-service-audit.js";
@@ -361,96 +360,127 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
     ).toBe(false);
   });
 
-  it("distinguishes replaced base-unit custom edits from preserved Linux drop-ins in preview", () => {
-    const unitPath = "/home/test/.config/systemd/user/openclaw-gateway.service";
-    const dropInPath = `${unitPath}.d/override.conf`;
-    const command = {
-      programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
-      environment: { PATH: "/usr/bin:/bin" },
-      sourcePath: unitPath,
-      definitionPaths: [unitPath, dropInPath],
+  it("keeps confirmed config reinstall route eligible when MALLOC_ARENA_MAX is the only outdated drift alongside config issues", () => {
+    for (const configIssue of [
+      {
+        code: SERVICE_AUDIT_CODES.gatewayTokenEmbedded,
+        message: "Gateway service embeds OPENCLAW_GATEWAY_TOKEN and should be reinstalled.",
+        level: "recommended" as const,
+      },
+      {
+        code: SERVICE_AUDIT_CODES.gatewayPasswordEmbedded,
+        message: "Gateway service embeds OPENCLAW_GATEWAY_PASSWORD and should be reinstalled.",
+        level: "recommended" as const,
+      },
+      {
+        code: SERVICE_AUDIT_CODES.gatewayProxyEnvEmbedded,
+        message: "Gateway service embeds proxy environment values that should not be persisted.",
+        environmentKeys: ["HTTP_PROXY"],
+        level: "recommended" as const,
+      },
+      {
+        code: SERVICE_AUDIT_CODES.gatewayPathNonMinimal,
+        message: "Gateway service PATH includes version managers",
+        level: "recommended" as const,
+      },
+      {
+        code: SERVICE_AUDIT_CODES.gatewayRuntimeBun,
+        message: "Bun runtime is unsupported",
+        level: "recommended" as const,
+      },
+      {
+        code: SERVICE_AUDIT_CODES.gatewayPortMismatch,
+        message: "Gateway service port does not match current gateway config.",
+        level: "recommended" as const,
+      },
+    ]) {
+      const audit = {
+        ok: false,
+        issues: [configIssue, issue],
+        definitionDrift: [drift],
+      };
+      expect(hasRepairableServiceDefinitionDrift(audit)).toBe(false);
+      expect(isServiceDefinitionOnlyRepair(audit)).toBe(false);
+
+      const preview = formatGatewayServiceRepairPreview({
+        command: {
+          programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+          environment: { PATH: "/usr/bin:/bin" },
+        },
+        managedDefinition: {
+          programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+          environment: { PATH: "/usr/bin:/bin" },
+        },
+        plan: {
+          programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+        },
+        currentLayout: undefined,
+        plannedLayout: undefined,
+        missingSystemNode: false,
+        runtimeIssues: audit.issues,
+        definitionDrift: audit.definitionDrift,
+      });
+      expect(preview.preview).toContain("MALLOC_ARENA_MAX: not set -> 2");
+    }
+
+    const withHostOnlyIssue = {
+      ok: false,
+      issues: [
+        issue,
+        {
+          code: SERVICE_AUDIT_CODES.systemdUserManagerStopTimeout,
+          message: "Host shutdown limits Gateway drain",
+          level: "recommended" as const,
+          repair: "host" as const,
+        },
+        {
+          code: SERVICE_AUDIT_CODES.systemdExecDelegation,
+          message: "User manager lacks io",
+          level: "recommended" as const,
+          repair: "host" as const,
+        },
+      ],
+      definitionDrift: [
+        drift,
+        {
+          kind: "outdated" as const,
+          key: "Service.Delegate",
+          current: null,
+          expected: "yes",
+          message: "Systemd Service.Delegate differs from the installer value yes.",
+        },
+      ],
     };
-    const baseEdit = {
-      kind: "unknown-edit" as const,
-      key: "Service.MemoryMax",
-      sourcePath: unitPath,
-      reason: "The installer would replace a custom directive in the managed unit.",
-      message: "Custom systemd Service.MemoryMax; not changed.",
+    expect(hasRepairableServiceDefinitionDrift(withHostOnlyIssue)).toBe(true);
+    expect(isServiceDefinitionOnlyRepair(withHostOnlyIssue)).toBe(true);
+
+    const withPolicyAndToken = {
+      ok: false,
+      issues: [
+        {
+          code: SERVICE_AUDIT_CODES.gatewayTokenEmbedded,
+          message: "Gateway service embeds OPENCLAW_GATEWAY_TOKEN and should be reinstalled.",
+          level: "recommended" as const,
+        },
+        {
+          code: SERVICE_AUDIT_CODES.systemdKillModeControlGroup,
+          message: "KillMode=mixed is required",
+          level: "recommended" as const,
+        },
+        issue,
+      ],
+      definitionDrift: [
+        drift,
+        {
+          kind: "outdated" as const,
+          key: "Service.KillMode",
+          current: "control-group",
+          expected: "mixed",
+          message: "Systemd Service.KillMode differs from the installer value mixed.",
+        },
+      ],
     };
-    const dropInEdit = {
-      kind: "unknown-edit" as const,
-      key: "Service.UnsetEnvironment",
-      sourcePath: dropInPath,
-      reason: "Operator drop-in overrides installer policy.",
-      message: "Custom systemd Service.UnsetEnvironment; not changed.",
-    };
-
-    expect(isReplacedServiceUnknownEdit(baseEdit, command, "linux")).toBe(true);
-    expect(isReplacedServiceUnknownEdit(dropInEdit, command, "linux")).toBe(false);
-    expect(isReplacedServiceUnknownEdit(dropInEdit, command, "darwin")).toBe(true);
-    expect(
-      isReplacedServiceUnknownEdit(dropInEdit, { definitionPaths: [dropInPath] }, "linux"),
-    ).toBe(true);
-
-    const basePreview = formatGatewayServiceRepairPreview({
-      command,
-      managedDefinition: command,
-      plan: { programArguments: command.programArguments, environment: { PATH: "/usr/bin:/bin" } },
-      currentLayout: undefined,
-      plannedLayout: undefined,
-      missingSystemNode: false,
-      runtimeIssues: [],
-      definitionDrift: [baseEdit, dropInEdit],
-      platform: "linux",
-    });
-    expect(basePreview.preview).toContain("Custom edits replaced if approved: Service.MemoryMax");
-    expect(basePreview.preview).not.toContain("Service.UnsetEnvironment");
-
-    const dropInOnlyPreview = formatGatewayServiceRepairPreview({
-      command,
-      managedDefinition: command,
-      plan: { programArguments: command.programArguments, environment: { PATH: "/usr/bin:/bin" } },
-      currentLayout: undefined,
-      plannedLayout: undefined,
-      missingSystemNode: false,
-      runtimeIssues: [],
-      definitionDrift: [dropInEdit],
-      platform: "linux",
-    });
-    expect(dropInOnlyPreview.preview).not.toContain("Custom edits replaced if approved:");
-
-    const preservedEdit = {
-      kind: "preserved" as const,
-      key: "Service.TimeoutStopSec",
-      sourcePath: unitPath,
-      message: "Custom Service.TimeoutStopSec; not changed.",
-    };
-    const baseAndPreservedPreview = formatGatewayServiceRepairPreview({
-      command,
-      managedDefinition: command,
-      plan: { programArguments: command.programArguments, environment: { PATH: "/usr/bin:/bin" } },
-      currentLayout: undefined,
-      plannedLayout: undefined,
-      missingSystemNode: false,
-      runtimeIssues: [],
-      definitionDrift: [baseEdit, preservedEdit, dropInEdit],
-      platform: "linux",
-    });
-    expect(baseAndPreservedPreview.preview).toContain(
-      "Custom edits replaced if approved: Service.MemoryMax, Service.TimeoutStopSec",
-    );
-
-    const preservedOnlyPreview = formatGatewayServiceRepairPreview({
-      command,
-      managedDefinition: command,
-      plan: { programArguments: command.programArguments, environment: { PATH: "/usr/bin:/bin" } },
-      currentLayout: undefined,
-      plannedLayout: undefined,
-      missingSystemNode: false,
-      runtimeIssues: [],
-      definitionDrift: [preservedEdit],
-      platform: "linux",
-    });
-    expect(preservedOnlyPreview.preview).not.toContain("Custom edits replaced if approved:");
+    expect(hasRepairableServiceDefinitionDrift(withPolicyAndToken)).toBe(true);
   });
 });

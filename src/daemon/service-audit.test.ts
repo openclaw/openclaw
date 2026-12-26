@@ -1216,9 +1216,41 @@ describe("auditGatewayServiceConfig systemd", () => {
       withPlannedCommand: true,
       expectRepairable: true,
     },
+    {
+      name: "repairable embedded password with plannedCommand still promotes MALLOC_ARENA_MAX",
+      description: undefined,
+      commandOverrides: {
+        environment: {
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          OPENCLAW_GATEWAY_PASSWORD: "embedded-password-fixture",
+        },
+      },
+      withPlannedCommand: true,
+      expectRepairable: true,
+    },
+    {
+      name: "repairable embedded token alongside unpreserved custom env still blocks MALLOC_ARENA_MAX",
+      description: undefined,
+      commandOverrides: {
+        environment: {
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          OPENCLAW_GATEWAY_TOKEN: "embedded-token-fixture",
+          CUSTOM_FOO: "bar",
+        },
+      },
+      withPlannedCommand: true,
+      expectRepairable: false,
+      expectOk: false,
+    },
   ])(
     "evaluates rewrite-only custom edits before promoting Linux MALLOC_ARENA_MAX ($name)",
-    async ({ description, commandOverrides, withPlannedCommand, expectRepairable }) => {
+    async ({
+      description,
+      commandOverrides,
+      withPlannedCommand,
+      expectRepairable,
+      expectOk = true,
+    }) => {
       const unitLines = [...network, "KillMode=mixed", "TimeoutStopSec=330"];
       await writeUnit(unitLines);
       if (description) {
@@ -1265,7 +1297,7 @@ describe("auditGatewayServiceConfig systemd", () => {
       if (expectRepairable) {
         expect(result.definitionNotes).toBeUndefined();
       } else {
-        expect(result.ok).toBe(true);
+        expect(result.ok).toBe(expectOk);
         expect(result.definitionNotes).toHaveLength(1);
         expect(result.definitionNotes?.[0]).toMatch(
           /leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present/i,

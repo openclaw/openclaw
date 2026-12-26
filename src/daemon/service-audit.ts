@@ -482,7 +482,8 @@ function isRepairableEnvironmentDriftKey(
       issue.environmentKeys?.some(
         (candidate) =>
           candidate === envKey ||
-          normalizeServiceEnvKey(candidate) === normalizeServiceEnvKey(envKey),
+          (issue.code === SERVICE_AUDIT_CODES.gatewayManagedEnvEmbedded &&
+            normalizeServiceEnvKey(candidate) === normalizeServiceEnvKey(envKey)),
       ) === true
     );
   });
