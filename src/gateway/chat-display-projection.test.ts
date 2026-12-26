@@ -426,7 +426,10 @@ it.each([
     { path: "media://inbound/" + inboundId, contentType: "image/png" },
   ],
   [path.join("/tmp", "media", "inbound", inboundId), { contentType: "image/png" }],
-  [path.join(getMediaDir(), "inbound", "%"), { contentType: "image/png" }],
+  [
+    path.join(getMediaDir(), "inbound", "%"),
+    { path: "media://inbound/%25", contentType: "image/png" },
+  ],
 ])("projects only a valid managed inbound path: %s", (mediaPath, expected) => {
   expectSanitized(
     userRow("image", { media: [{ path: mediaPath, contentType: "image/png" }] }),
