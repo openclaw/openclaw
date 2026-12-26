@@ -69,4 +69,44 @@ describe("Codex app-server provider usage", () => {
     ).resolves.toBeNull();
     expect(readUsage).not.toHaveBeenCalled();
   });
+
+  it("binds a saved profile only when Codex directly owns the local agent-scoped process", async () => {
+    readUsage.mockResolvedValue({
+      rateLimits: {
+        rateLimitsByLimitId: {
+          codex: { limitId: "codex", primary: { usedPercent: 12, windowDurationMins: 300 } },
+        },
+      },
+      accountEmail: "saved@example.com",
+    });
+
+    const owned = await fetchCodexAppServerUsageSnapshot(
+      usageContext({ authProfileId: "openai:work" }),
+    );
+    expect(owned).toMatchObject({
+      authProfileId: "openai:work",
+      accountEmail: "saved@example.com",
+    });
+    expect(readUsage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ authProfileId: "openai:work" }),
+    );
+
+    for (const appServer of [
+      { args: ["app-server", "proxy", "--sock", "/tmp/codex.sock"] },
+      { homeScope: "user" as const },
+      { transport: "unix" as const, homeScope: "user" as const, url: "unix:///tmp/codex.sock" },
+      { transport: "websocket" as const, url: "ws://127.0.0.1:4500" },
+    ]) {
+      const external = await fetchCodexAppServerUsageSnapshot(
+        usageContext({
+          authProfileId: "openai:work",
+          email: "wham@example.com",
+          config: { plugins: { entries: { codex: { config: { appServer } } } } },
+        }),
+      );
+      expect(readUsage).toHaveBeenLastCalledWith(expect.objectContaining({ authProfileId: null }));
+      expect(external?.authProfileId).toBeUndefined();
+      expect(external?.accountEmail).toBe("saved@example.com");
+    }
+  });
 });

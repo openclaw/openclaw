@@ -241,13 +241,12 @@ export function describeCodexUsageLimitError(
   parts.push(
     `${recoveryAction}, use another Codex account if available, or switch to another configured model/provider.`,
   );
-  const hasResetCreditMetadata =
-    isJsonObject(params.rateLimits) && Object.hasOwn(params.rateLimits, "rateLimitResetCredits");
+  const hasKnownResetCount = readResetCount(params.rateLimits) !== undefined;
   return {
     message: parts.join(" "),
     needsRateLimitRefresh:
       !params.rateLimitsAuthoritative &&
-      (!nextReset || (canOfferResetCredits && !hasResetCreditMetadata)),
+      (!nextReset || (canOfferResetCredits && !hasKnownResetCount)),
   };
 }
 
@@ -320,6 +319,28 @@ export function resolveCodexBlockingReset(
   return resetsAtMs === undefined
     ? undefined
     : { limitId: blockingSnapshot?.limitId ?? CODEX_LIMIT_ID, resetsAtMs };
+}
+
+export function resolveCodexBlockingLimitIds(value: JsonValue | undefined): string[] {
+  const snapshots = collectCodexRateLimitSnapshots(value);
+  const selected = selectBlockingRateLimitSnapshot(snapshots, readOrdinaryUsageAllowed(value));
+  if (!selected) {
+    return [];
+  }
+  if (isCodexLimitSnapshot(selected)) {
+    return [CODEX_LIMIT_ID];
+  }
+  return [
+    ...new Set(
+      snapshots
+        .filter(
+          (snapshot) =>
+            !isCodexLimitSnapshot(snapshot) &&
+            (snapshotHasLimitBlock(snapshot) || Boolean(snapshot.spendControlReached)),
+        )
+        .map((snapshot) => snapshot.limitId ?? CODEX_LIMIT_ID),
+    ),
+  ];
 }
 
 export function isCodexBlockingLimitConfirmedAvailable(

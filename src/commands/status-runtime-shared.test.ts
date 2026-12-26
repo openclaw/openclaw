@@ -255,25 +255,43 @@ describe("status-runtime-shared", () => {
       .mockResolvedValueOnce(
         usageSummary(2, [{ ...openaiUsage(10), resetCredits: { availableCount: 1 } }]),
       );
-    const baseParams = usageParams();
-    const distinctLogin = await resolveStatusUsageSummary({
-      ...baseParams,
-      config: {
-        ...baseParams.config,
-        plugins: { entries: { codex: { config: { appServer: { homeScope: "user" } } } } },
-      },
-    });
-    expect(mocks.loadProviderUsageSummary).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        auth: [{ provider: "openai", token: "codex-app-server", hookProvider: "codex" }],
-      }),
-    );
+    const distinctLogin = await resolveStatusUsageSummary(usageParams());
     expect(distinctLogin.providers[0]).toMatchObject({
       windows: [{ label: "5h", usedPercent: 10 }],
       resetCredits: { availableCount: 1 },
     });
     expect(distinctLogin.providers[0]).not.toHaveProperty("billing");
     expect(distinctLogin.providers[0]).not.toHaveProperty("accountEmail");
+
+    const org = {
+      provider: "openai",
+      displayName: "OpenAI",
+      windows: [],
+      plan: "Admin API",
+      billing: [{ type: "spend" as const, amount: 25, unit: "USD", period: "30d" }],
+      costHistory: { unit: "USD", periodDays: 30, daily: [], models: [], categories: [] },
+      summary: "12 requests · 4,000 tokens",
+    };
+    mocks.loadProviderUsageSummary
+      .mockResolvedValueOnce(usageSummary(1, [org]))
+      .mockResolvedValueOnce(
+        usageSummary(2, [
+          {
+            ...openaiUsage(10),
+            accountEmail: "user@example.com",
+            resetCredits: { availableCount: 2 },
+          },
+        ]),
+      );
+    const withOrg = await resolveStatusUsageSummary(usageParams());
+    expect(withOrg.providers).toEqual([
+      org,
+      expect.objectContaining({
+        windows: [{ label: "5h", usedPercent: 10 }],
+        accountEmail: "user@example.com",
+        resetCredits: { availableCount: 2 },
+      }),
+    ]);
 
     mocks.loadProviderUsageSummary
       .mockResolvedValueOnce(usageSummary(1, [wham]))

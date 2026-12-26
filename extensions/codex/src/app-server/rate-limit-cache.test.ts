@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
 import {
+  clearCodexRateLimitsCache,
   mergeCodexRateLimitsUpdate,
   readCodexRateLimitsRevision,
   readRecentCodexRateLimits,
@@ -156,4 +157,25 @@ it("expires the count even while rolling quota remains fresh", () => {
   const recent = readRecentCodexRateLimits(client, 1_000);
   expect(recent).toHaveProperty("rateLimits.primary.usedPercent", 25);
   expect(recent).not.toHaveProperty("rateLimitResetCredits");
+});
+
+it("clears cached account inventory on native account transitions while keeping monotonic revision", () => {
+  const client = clientIdentity();
+  rememberCodexRateLimitsRead(client, {
+    ordinaryUsageAllowed: false,
+    rateLimits: { ...snapshot("codex", 90), ...account, spendControlReached: true },
+    rateLimitResetCredits: { availableCount: 2 },
+  });
+  expect(readCodexRateLimitsRevision(client)).toBe(1);
+
+  clearCodexRateLimitsCache(client);
+  expect(readRecentCodexRateLimits(client)).toBeUndefined();
+  expect(readCodexRateLimitsRevision(client)).toBe(1);
+
+  mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("codex", 15) });
+  expect(readCodexRateLimitsRevision(client)).toBe(2);
+  const next = readRecentCodexRateLimits(client);
+  expect(next).toEqual({ rateLimits: snapshot("codex", 15) });
+  expect(next).not.toHaveProperty("rateLimitResetCredits");
+  expect(next).not.toHaveProperty("ordinaryUsageAllowed");
 });

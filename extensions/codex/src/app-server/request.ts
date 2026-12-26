@@ -248,7 +248,7 @@ export async function readCodexAppServerUsage(
     | "preparedAuth"
     | "authRequirement"
     | "assertCurrent"
-  > & { timeoutMs: number; authProfileId?: string },
+  > & { timeoutMs: number; authProfileId?: string | null },
 ): Promise<{ rateLimits: JsonValue; accountEmail?: string }> {
   const deadline = performance.now() + options.timeoutMs;
   options.signal?.throwIfAborted();
@@ -278,7 +278,7 @@ export async function readCodexAppServerUsage(
       signal: options.signal,
       timeoutMessage: "codex app-server usage read timed out",
       agentDir: options.agentDir,
-      ...(options.authProfileId ? { authProfileId: options.authProfileId } : {}),
+      ...(options.authProfileId !== undefined ? { authProfileId: options.authProfileId } : {}),
       config: options.config,
       startOptions: options.startOptions,
       preparedAuth: options.preparedAuth,

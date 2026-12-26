@@ -80,18 +80,9 @@ export async function resolveStatusUsageSummary(params: StatusUsageSummaryOption
   if (resolveUsageCredentialType(authLabel) === "api_key") {
     return usage;
   }
-  const codexAppServer = (
-    config.plugins?.entries?.codex?.config as
-      | { appServer?: { homeScope?: string; transport?: string } }
-      | undefined
-  )?.appServer;
-  const usesExternalCodexAuth =
-    codexAppServer?.homeScope === "user" ||
-    codexAppServer?.transport === "unix" ||
-    codexAppServer?.transport === "websocket";
-  const existingOpenAiProfileId = usesExternalCodexAuth
-    ? undefined
-    : usage.providers.find((provider) => provider.provider === "openai")?.authProfileId?.trim();
+  const existingOpenAiProfileId = usage.providers
+    .find((provider) => provider.provider === "openai")
+    ?.authProfileId?.trim();
   const codexUsage = await loadProviderUsageSummary({
     timeoutMs: resolveStatusGatewayProbeTimeoutMs(params),
     providers: ["openai"],

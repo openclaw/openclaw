@@ -153,6 +153,15 @@ function mergeUsageSnapshots(
   };
 }
 
+function isOrganizationUsageSnapshot(snapshot: ProviderUsageSnapshot): boolean {
+  return (
+    !snapshot.authProfileId?.trim() &&
+    !snapshot.accountEmail?.trim() &&
+    snapshot.windows.length === 0 &&
+    Boolean(snapshot.costHistory)
+  );
+}
+
 export function mergeUsageSummaries(
   base: UsageSummary,
   extra: UsageSummary | undefined,
@@ -160,17 +169,24 @@ export function mergeUsageSummaries(
   if (!extra || extra.providers.length === 0) {
     return base;
   }
-  const providersById = new Map(base.providers.map((provider) => [provider.provider, provider]));
+  const providers = [...base.providers];
   for (const provider of extra.providers) {
-    const existing = providersById.get(provider.provider);
-    if (!existing) {
-      providersById.set(provider.provider, provider);
+    const existingIndex = providers.findIndex((entry) => entry.provider === provider.provider);
+    if (existingIndex === -1) {
+      providers.push(provider);
       continue;
     }
-    providersById.set(provider.provider, mergeUsageSnapshots(provider, existing));
+    const existing = providers[existingIndex]!;
+    if (isOrganizationUsageSnapshot(existing) && !isOrganizationUsageSnapshot(provider)) {
+      if (usageSnapshotRank(provider) >= 2) {
+        providers.push(provider);
+      }
+      continue;
+    }
+    providers[existingIndex] = mergeUsageSnapshots(provider, existing);
   }
   return {
     updatedAt: base.updatedAt,
-    providers: [...providersById.values()],
+    providers,
   };
 }

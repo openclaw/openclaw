@@ -6,7 +6,7 @@ const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
 
 type CodexRateLimitCacheState = {
-  value: JsonValue;
+  value: JsonValue | undefined;
   updatedAtMs: number;
   accountReadUpdatedAtMs?: number;
   revision: number;
@@ -58,6 +58,18 @@ export function mergeCodexRateLimitsUpdate(
   });
 }
 
+export function clearCodexRateLimitsCache(client: CodexAppServerClient): void {
+  const current = rateLimitsByClient.get(client);
+  if (!current) {
+    return;
+  }
+  rateLimitsByClient.set(client, {
+    value: undefined,
+    updatedAtMs: 0,
+    revision: current.revision,
+  });
+}
+
 export function readCodexRateLimitsRevision(client: CodexAppServerClient): number {
   return rateLimitsByClient.get(client)?.revision ?? 0;
 }
@@ -67,7 +79,7 @@ export function readRecentCodexRateLimits(
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
 ): JsonValue | undefined {
   const state = rateLimitsByClient.get(client);
-  if (!state) {
+  if (!state || state.value === undefined) {
     return undefined;
   }
   const now = Date.now();

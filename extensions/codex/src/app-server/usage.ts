@@ -2,6 +2,7 @@ import { CODEX_APP_SERVER_AUTH_MARKER } from "openclaw/plugin-sdk/agent-runtime"
 import type { ProviderFetchUsageSnapshotContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { ProviderUsageSnapshot } from "openclaw/plugin-sdk/provider-usage";
 import { readCodexPluginConfig, resolveCodexAppServerRuntimeOptions } from "./config.js";
+import { ownsCodexAppServerProcess } from "./launch-args.js";
 import { buildCodexAppServerUsageSnapshot } from "./rate-limits.js";
 import { readCodexAppServerUsage } from "./request.js";
 
@@ -15,17 +16,27 @@ export async function fetchCodexAppServerUsageSnapshot(
     return null;
   }
   const appServer = resolveCodexAppServerRuntimeOptions({
-    pluginConfig: readCodexPluginConfig(options.pluginConfig),
+    pluginConfig: readCodexPluginConfig(
+      options.pluginConfig ?? ctx.config.plugins?.entries?.codex?.config,
+    ),
+    env: ctx.env,
   });
+  const ownsProcess =
+    appServer.start.homeScope !== "user" && ownsCodexAppServerProcess(appServer.start);
+  const authProfileId = ownsProcess ? ctx.authProfileId : null;
   const usage = await readCodexAppServerUsage({
     timeoutMs: ctx.timeoutMs,
     signal: ctx.signal,
     agentDir: ctx.agentDir,
-    ...(ctx.authProfileId ? { authProfileId: ctx.authProfileId } : {}),
+    ...(authProfileId !== undefined ? { authProfileId } : {}),
     config: ctx.config,
     startOptions: appServer.start,
   });
   const snapshot = buildCodexAppServerUsageSnapshot(usage.rateLimits);
-  const accountEmail = ctx.email ?? usage.accountEmail;
-  return accountEmail && !snapshot.error ? { ...snapshot, accountEmail } : snapshot;
+  const accountEmail = (ownsProcess ? ctx.email : undefined) ?? usage.accountEmail;
+  return {
+    ...snapshot,
+    ...(accountEmail && !snapshot.error ? { accountEmail } : {}),
+    ...(ctx.authProfileId ? { authProfileId: ownsProcess ? ctx.authProfileId : undefined } : {}),
+  };
 }

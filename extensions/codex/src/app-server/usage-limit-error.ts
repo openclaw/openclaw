@@ -21,6 +21,7 @@ import {
   formatCodexUsageLimitErrorMessage,
   isCodexBlockingLimitConfirmedAvailable,
   readCodexRateLimitReachedType,
+  resolveCodexBlockingLimitIds,
   resolveCodexBlockingReset,
   resolveCodexRateLimitsReadParams,
   resolveCodexUsageLimitResetAtMs,
@@ -327,16 +328,20 @@ async function refreshCodexUsageLimitError(params: {
     ? params.source.rateLimits
     : undefined;
   const trustedBlock = resolveCodexBlockingReset(trustedRateLimits);
+  const trustedBlockingIds = resolveCodexBlockingLimitIds(trustedRateLimits);
   const refreshedBlock = resolveCodexBlockingReset(rateLimits);
   const recoveredTrustedBucket =
     rateLimits !== undefined &&
     trustedBlock !== undefined &&
-    isCodexBlockingLimitConfirmedAvailable(rateLimits, trustedBlock.limitId);
+    trustedBlockingIds.length > 0 &&
+    trustedBlockingIds.every((limitId) =>
+      isCodexBlockingLimitConfirmedAvailable(rateLimits, limitId),
+    );
   const preserveBlockingLimits =
     rateLimits !== undefined &&
     trustedBlock !== undefined &&
     !recoveredTrustedBucket &&
-    (refreshedBlock === undefined || refreshedBlock.limitId !== trustedBlock.limitId);
+    (refreshedBlock === undefined || !trustedBlockingIds.includes(refreshedBlock.limitId));
   const priorRateLimitReachedType =
     params.source.priorRateLimitReachedType ??
     readCodexRateLimitReachedType(params.source.rateLimits);

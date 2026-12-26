@@ -118,6 +118,33 @@ describe("mergeUsageSummaries", () => {
     });
   });
 
+  it("preserves configured organization usage separately from subscription quota", () => {
+    const org = {
+      windows: [],
+      plan: "Admin API",
+      billing: [spend],
+      costHistory: { unit: "USD", periodDays: 30, daily: [], models: [], categories: [] },
+      summary: "10 requests · 5,000 tokens",
+    };
+    const sub = {
+      ...shortWindow,
+      plan: "pro",
+      accountEmail: "user@example.com",
+      resetCredits: { availableCount: 2 },
+    };
+    const merged = mergeOpenAIUsage(org, sub);
+    expect(merged.providers).toEqual([
+      { provider: "openai", displayName: "OpenAI", ...org },
+      { provider: "openai", displayName: "Codex", ...sub },
+    ]);
+
+    const failedSub = mergeOpenAIUsage(org, {
+      windows: [],
+      error: "Codex account authentication required",
+    });
+    expect(failedSub.providers).toEqual([{ provider: "openai", displayName: "OpenAI", ...org }]);
+  });
+
   it.each([
     [
       "billing above errors",

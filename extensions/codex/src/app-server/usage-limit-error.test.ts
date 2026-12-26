@@ -317,3 +317,62 @@ it("does not declare model recovery while spendControlReached remains active", a
   expect(result?.message).not.toContain("does not report an exhausted limit");
   expect(result?.message).not.toMatch(/banked reset|redeem/i);
 });
+
+it("refreshes a later failure when cached reset inventory is null, but skips confirmed zero", async () => {
+  const rateLimits = exhaustedLimit();
+  const { client, startup, read } = quotaFailure({
+    ordinaryUsageAllowed: false,
+    rateLimits,
+    rateLimitResetCredits: { availableCount: 2 },
+  });
+  rememberCodexRateLimitsRead(client, {
+    ordinaryUsageAllowed: false,
+    rateLimits,
+    rateLimitResetCredits: { availableCount: 0 },
+  });
+  const zeroResult = await startup();
+  expect(read).not.toHaveBeenCalled();
+  expect(zeroResult?.message).toContain("Next reset in");
+  expect(zeroResult?.message).not.toMatch(/banked reset|redeem/i);
+
+  rememberCodexRateLimitsRead(client, {
+    ordinaryUsageAllowed: false,
+    rateLimits,
+    rateLimitResetCredits: null,
+  });
+  const refreshed = await startup();
+  expect(read).toHaveBeenCalledOnce();
+  expect(refreshed?.message).toContain("2 banked resets are available.");
+});
+
+it("keeps model cooldown when one of two exhausted model buckets recovers while the sibling stays blocked", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const failedBoth = {
+    ordinaryUsageAllowed: false,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 10, resetsAt: nowSec + 3600 } },
+      model_a: { limitId: "model_a", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+      model_b: { limitId: "model_b", primary: { usedPercent: 100, resetsAt: nowSec + 6 * 3600 } },
+    },
+  };
+  const refreshed = {
+    ordinaryUsageAllowed: true,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 10, resetsAt: nowSec + 3600 } },
+      model_a: { limitId: "model_a", primary: { usedPercent: 10, resetsAt: nowSec + 5 * 3600 } },
+      model_b: { limitId: "model_b", primary: { usedPercent: 100, resetsAt: nowSec + 6 * 3600 } },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  };
+  const { startup, read } = quotaFailure(refreshed);
+  const result = await startup(failedBoth);
+  expect(read).toHaveBeenCalledOnce();
+  expect(result?.rateLimitsForProfile).toMatchObject({
+    rateLimitsByLimitId: {
+      model_b: { limitId: "model_b", primary: { usedPercent: 100, resetsAt: nowSec + 6 * 3600 } },
+    },
+  });
+  expect(result?.message).toContain("Next reset in 6 hours");
+  expect(result?.message).not.toContain("does not report an exhausted limit");
+  expect(result?.message).not.toMatch(/banked reset|redeem/i);
+});

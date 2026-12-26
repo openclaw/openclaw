@@ -158,21 +158,26 @@ export async function loadProviderUsageSummary(
               },
             },
           });
-          return snapshot
-            ? {
-                ...snapshot,
-                displayName: resolveProviderDisplayName(snapshot.provider, {
-                  config,
-                  fallbackName: snapshot.displayName,
-                }),
-                authProfileId: auth.authProfileId,
-              }
-            : {
-                provider: auth.provider,
-                displayName: resolveProviderDisplayName(auth.provider, { config }),
-                windows: [],
-                error: "Unsupported provider",
-              };
+          if (!snapshot) {
+            return {
+              provider: auth.provider,
+              displayName: resolveProviderDisplayName(auth.provider, { config }),
+              windows: [],
+              error: "Unsupported provider",
+            };
+          }
+          const { authProfileId: snapshotAuthProfileId, ...rest } = snapshot;
+          const authProfileId = Object.hasOwn(snapshot, "authProfileId")
+            ? snapshotAuthProfileId
+            : auth.authProfileId;
+          return {
+            ...rest,
+            displayName: resolveProviderDisplayName(snapshot.provider, {
+              config,
+              fallbackName: snapshot.displayName,
+            }),
+            ...(authProfileId ? { authProfileId } : {}),
+          };
         }),
       timeoutMs,
       failureSnapshot(provider, "Timeout"),
