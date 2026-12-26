@@ -47,6 +47,7 @@ import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-me
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
 import {
+  canNameDirectTopic,
   getTopicName,
   resolveTelegramTopicNameCacheScope,
   updateTopicName,
@@ -334,7 +335,17 @@ export const dispatchTelegramMessage = async (
           direct: true,
         });
         topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
-        shouldLabelDmTopic = !entry?.systemSent || topicNameBeforeLabel === "New Thread";
+        shouldLabelDmTopic =
+          !entry?.label?.trim() &&
+          (!entry?.displayName?.trim() || entry.displayName === topicNameBeforeLabel) &&
+          (!entry?.topicName?.trim() || entry.topicName === topicNameBeforeLabel) &&
+          (await canNameDirectTopic(
+            dispatchContext.chatId,
+            dispatchContext.threadSpec.id!,
+            topicNameScope,
+            topicNameBeforeLabel,
+            !entry?.systemSent,
+          ));
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
@@ -550,7 +561,7 @@ export const dispatchTelegramMessage = async (
         await updateTopicName(
           dispatchContext.chatId,
           topicThreadId,
-          { name: label },
+          { name: label, isNameImplicit: false },
           topicNameScope,
         );
         await context.turn.recordInboundSession({

@@ -224,7 +224,7 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
   </Accordion>
 
   <Accordion title="DM topic auto-naming">
-    In private chats with topics enabled, OpenClaw names a topic from its first message. `channels.telegram.autoTopicLabel` is on by default. Group forum topics are not renamed.
+    In private chats with topics enabled, OpenClaw names implicit topics from the first message and retries if initial naming fails. It leaves established titles alone, including titles you set yourself. `channels.telegram.autoTopicLabel` is on by default. Group forum topics are not renamed.
 
     - `false` disables automatic naming.
     - `{ prompt: "..." }` sets a custom prompt.

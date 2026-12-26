@@ -13,6 +13,7 @@ import {
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
   getTopicName,
+  recordTopicCreation,
   resolveTelegramDirectTopicNameCacheScope,
   updateTopicName,
 } from "./topic-name-cache.js";
@@ -31,6 +32,57 @@ const replyWith = (text: string) =>
 describeTelegramDispatch("DM topic label recovery", () => {
   afterEach(() => vi.restoreAllMocks());
   const http = useTelegramHttpFixture();
+  it("leaves an explicit private topic title alone on its first task", async () => {
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      createContext().turn.storePath,
+      "default",
+    );
+    await recordTopicCreation(
+      123,
+      777,
+      { name: "Manual solar plan", isNameImplicit: false },
+      scope,
+    );
+    replyWith("Done");
+    const bot = createBot();
+    await dispatchWithContext({
+      context: topicContext("Check wiring", "Manual solar plan"),
+      bot,
+      streamMode: "off",
+    });
+    expect(generateTopicLabel).not.toHaveBeenCalled();
+    expect(bot.api.editForumTopic).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed initial label and leaves the generated title stable across seven tasks", async () => {
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      createContext().turn.storePath,
+      "default",
+    );
+    await recordTopicCreation(123, 777, { name: "Check wiring", isNameImplicit: true }, scope);
+    const bot = createBot();
+    replyWith("Done");
+    generateTopicLabel.mockResolvedValueOnce(null).mockResolvedValue("Solar planning");
+    const send = (title: string, text: string) =>
+      dispatchWithContext({ context: topicContext(text, title), bot, streamMode: "off" });
+    await send("Check wiring", "Check wiring");
+    await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(1));
+    mockDefaultSessionEntry({ sessionId: "s1", systemSent: true, topicName: "Check wiring" });
+    await send("Check wiring", "Add a battery");
+    await vi.waitFor(async () =>
+      expect(await getTopicName(123, 777, scope)).toBe("Solar planning"),
+    );
+    mockDefaultSessionEntry({ sessionId: "s1", systemSent: true, topicName: "Solar planning" });
+    // A native rename may produce no update. Keep feeding the stale name as Telegram did.
+    for (let i = 1; i <= 7; i++) {
+      await send("Solar planning", `Check battery ${i}`);
+    }
+    expect(generateTopicLabel).toHaveBeenCalledTimes(2);
+    expect(bot.api.editForumTopic).toHaveBeenCalledExactlyOnceWith(123, 777, {
+      name: "Solar planning",
+    });
+  });
+
   it("names from the first real message after a command, outside the closed turn scope", async () => {
     replyWith("Done");
     generateTopicLabel.mockImplementation(async () => {

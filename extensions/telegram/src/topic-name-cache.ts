@@ -15,6 +15,7 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 type TopicEntry = {
   name: string;
+  isNameImplicit?: boolean;
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
@@ -155,7 +156,9 @@ export async function updateTopicName(
   const iconCustomEmojiId = patch.iconCustomEmojiId ?? existing?.iconCustomEmojiId;
   const closed = patch.closed ?? existing?.closed;
   const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
+  const isNameImplicit = patch.name === undefined ? existing?.isNameImplicit : patch.isNameImplicit;
   const merged: TopicEntry = {
+    ...(isNameImplicit !== undefined ? { isNameImplicit } : {}),
     name: patch.name ?? existing?.name ?? "",
     updatedAt: nextUpdatedAt(scope),
     ...(iconColor !== undefined ? { iconColor } : {}),
@@ -172,6 +175,28 @@ export async function updateTopicName(
   if (evictedKey) {
     await state.persistentStore.delete(evictedKey);
   }
+}
+
+/** Only Telegram can identify an opening title inferred from the first message. */
+export async function canNameDirectTopic(
+  chatId: number | string,
+  threadId: number | string,
+  scope: string,
+  title: string | undefined,
+  firstTurn: boolean,
+): Promise<boolean> {
+  const state = getTopicStoreState(scope);
+  await hydrateTopicStoreState(state);
+  const entry = state.store.get(cacheKey(chatId, threadId));
+  if (entry && title && entry.name !== title) {
+    return false;
+  }
+  if (entry?.isNameImplicit !== undefined) {
+    return entry.isNameImplicit === true;
+  }
+  // Earlier versions stored no provenance. Preserve their placeholder retry.
+  const name = entry?.name || title;
+  return name === "New Thread" || (!name && firstTurn);
 }
 
 export async function getTopicName(
@@ -193,7 +218,10 @@ export async function getTopicName(
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Pick<TopicEntry, "name" | "creatorUserId" | "iconColor" | "iconCustomEmojiId">,
+  creation: Pick<
+    TopicEntry,
+    "name" | "isNameImplicit" | "creatorUserId" | "iconColor" | "iconCustomEmojiId"
+  >,
   scope?: string,
 ): Promise<void> {
   const state = getTopicStoreState(scope);

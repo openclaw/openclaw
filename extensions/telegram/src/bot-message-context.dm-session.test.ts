@@ -408,6 +408,27 @@ describe("Telegram recorded session destinations", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
+  it("keeps a user-chosen private topic name when Telegram omits the implicit flag", async () => {
+    cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+    const label = vi
+      .spyOn(replyRuntime, "generateConversationLabel")
+      .mockResolvedValue("Invoice review");
+    onTestFinished(() => label.mockRestore());
+    const bot = await createBot(false, true, cfg, true);
+    const topic = { message_thread_id: 77, is_topic_message: true };
+    await receive(
+      bot,
+      serviceMessage({
+        ...topic,
+        forum_topic_created: { name: "Manual invoices", icon_color: 7322096 },
+      }),
+    );
+    await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
+    expect(entry(privateTopicKey)?.topicName).toBe("Manual invoices");
+    expect(label).not.toHaveBeenCalled();
+    expect(apiCalls.mock.calls.map(([method]) => method)).not.toContain("editForumTopic");
+  });
+
   it("titles a private topic session with its auto label, which Telegram never echoes", async () => {
     cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
     const label = vi
@@ -420,7 +441,11 @@ describe("Telegram recorded session destinations", () => {
       bot,
       serviceMessage({
         ...topic,
-        forum_topic_created: { name: "Review an i...", icon_color: 7322096 },
+        forum_topic_created: {
+          name: "Review an i...",
+          icon_color: 7322096,
+          is_name_implicit: true,
+        },
       }),
     );
     await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
