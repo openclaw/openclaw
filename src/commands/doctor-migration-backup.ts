@@ -266,7 +266,9 @@ export async function backupDoctorMigrationDatabases(params: {
     }
   }
   if (postgresPaths.size > 0) {
-    const { backupDoctorPostgresMigration } = await import("./doctor-postgres-migration.js");
+    const { backupDoctorPostgresMigration, createDoctorPostgresLiveSchemaReader } =
+      await import("./doctor-postgres-migration.js");
+    const readLiveSchemas = createDoctorPostgresLiveSchemaReader(params.env);
     const changes: string[] = [];
     const warnings: string[] = [];
     const postgresGenerations: Record<string, string> = {};
@@ -280,6 +282,7 @@ export async function backupDoctorMigrationDatabases(params: {
         maintenance,
         params.env,
         resumeOnly ? "resume" : "capture",
+        readLiveSchemas,
       );
       changes.push(...backup.changes);
       if (params.onPostgresCleanupWarning) {

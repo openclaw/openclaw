@@ -20,6 +20,7 @@ import {
   captureFreshDoctorMigrationTables,
 } from "../../commands/doctor-migration-backup.js";
 import { backupDoctorPostgresMigration } from "../../commands/doctor-postgres-migration.js";
+import * as doctorStores from "../../commands/doctor-postgres-stores.js";
 import { createTestRuntime } from "../../commands/test-runtime-config-helpers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as doctor from "../../flows/doctor-health.js";
@@ -953,6 +954,7 @@ it
   .each([
     "published",
     "quoted names",
+    "orphan",
     "staged",
     "marker-only",
     "view after rename",
@@ -1015,8 +1017,10 @@ it
           : old.directory;
       if (phase === "staged") {
         await fs.rename(old.directory, directory);
-      } else if (phase === "marker-only") {
-        await markRetiring(client, old.schema);
+      } else if (phase === "marker-only" || phase === "orphan") {
+        if (phase === "marker-only") {
+          await markRetiring(client, old.schema);
+        }
         await fs.rm(directory, { recursive: true });
       }
       const readMarker = async () =>
@@ -1054,7 +1058,7 @@ it
           { title: "Captured" },
         ]);
       }
-      if (phase !== "marker-only") {
+      if (phase !== "marker-only" && phase !== "orphan") {
         expect((await fs.readdir(directory)).toSorted()).toEqual([
           "anchor.sqlite",
           "manifest.json",
@@ -1062,7 +1066,7 @@ it
       }
       expect(saved.cleanupWarnings).toEqual([expect.stringContaining(dependent)]);
       expect(saved.cleanupWarnings[0]).toContain(
-        phase === "published" || phase === "quoted names"
+        phase === "published" || phase === "quoted names" || phase === "orphan"
           ? "next standalone Doctor capture"
           : "openclaw doctor --fix",
       );
@@ -1806,6 +1810,7 @@ it.skipIf(!connection).each([
   { cleanup: "manual", session: "off", expected: "off" },
   { cleanup: "manual", session: "local", expected: "local" },
   { cleanup: "automatic", session: "off", expected: "on" },
+  { cleanup: "automatic", session: "remote_apply", expected: "remote_apply" },
 ])(
   "uses the correct synchronous_commit for $cleanup cleanup (session: $session)",
   ({ cleanup, session, expected }) =>
@@ -1843,7 +1848,7 @@ it.skipIf(!connection).each([
           }
         },
       });
-      expect(markerCommit).toBe(cleanup === "automatic" ? "on" : undefined);
+      expect(markerCommit).toBe(cleanup === "automatic" ? expected : undefined);
       expect(dropCommit).toBe(expected);
       expect(
         (await seeded.client.query("SHOW synchronous_commit")).rows[0].synchronous_commit,
@@ -2741,6 +2746,49 @@ async function legacyAgentCapture(
   const id = await omitCaptureOrigin(seeded.client, saved.schema);
   return { ...saved, id };
 }
+
+it.skipIf(!connection)("discovers live anchors once per Doctor recovery pass", () =>
+  withSeededAgent(async ({ state, agentPath, config, namespaces }) => {
+    const otherPath = path.join(state.agentDir("other"), "openclaw-agent.sqlite");
+    await fs.mkdir(path.dirname(otherPath), { recursive: true });
+    const other = await databaseBackup.clonePostgresUpgrade(agentPath, otherPath, config);
+    namespaces.add(other.namespace);
+    const selection = await resolveDatabaseEngineSelection(
+      {
+        database: {
+          ...config.database,
+          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+        },
+      },
+      state.env,
+    );
+    const maintenance = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      assertOwnerCurrent() {},
+    });
+    using inventory = vi.spyOn(doctorStores, "readDoctorPostgresStores");
+    try {
+      for (const count of [1, 2]) {
+        const result = await withDatabaseEngineSelection(selection, () =>
+          maintenance.run(() =>
+            withDoctorRetention({}, () =>
+              backupDoctorMigrationDatabases({
+                env: state.env,
+                pendingDatabasePaths: [],
+                databasePaths: [agentPath, otherPath],
+                versionMigrationsOnly: true,
+              }),
+            ),
+          ),
+        );
+        expect(result).toEqual({ changes: [], warnings: [] });
+        expect.soft(inventory).toHaveBeenCalledTimes(count);
+      }
+    } finally {
+      await maintenance.close();
+    }
+  }),
+);
 
 it.skipIf(!connection)(
   "protects a configured external anchor through automatic expiry and retirement retry",

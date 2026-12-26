@@ -736,7 +736,9 @@ export async function pruneOrphanedPostgresCaptures(
   ) => {
     await client.query(
       automatic
-        ? "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL synchronous_commit = on"
+        ? `BEGIN ISOLATION LEVEL READ COMMITTED;
+           SELECT pg_catalog.set_config('synchronous_commit', 'on', true)
+           WHERE pg_catalog.current_setting('synchronous_commit') <> 'remote_apply'`
         : "BEGIN",
     );
     try {
@@ -904,11 +906,16 @@ export async function pruneOrphanedPostgresCaptures(
           }
         }
         await commit(automatic, synchronousStandby ? cleanupTarget : undefined, async () => {
-          if (!automatic) {
-            await discardPostgresNamespace(client, schema);
-            return;
-          }
           await dropRetiredCapture(client, schema, assertCurrent, async () => {
+            if (!automatic) {
+              const { rows } = await client.query<{ store_id: string }>(
+                `SELECT store_id FROM "${schema}".openclaw_schema_meta LIMIT 2`,
+              );
+              if (rows.length !== 1 || rows[0]?.store_id !== params.storeId) {
+                throw new Error("PostgreSQL capture store changed before orphan cleanup.");
+              }
+              return;
+            }
             if (
               typeof captureFingerprint !== "string" ||
               captureFingerprint !==
@@ -932,6 +939,9 @@ export async function pruneOrphanedPostgresCaptures(
               }
             }
           });
+          if (!automatic) {
+            return;
+          }
           if (selected || pending) {
             await assertRetirementEntries(retired, false);
             for (const file of retirementFiles) {

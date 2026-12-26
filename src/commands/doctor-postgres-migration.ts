@@ -154,12 +154,23 @@ async function selectExpiredServerCaptures(params: {
 
 class CaptureCustodyError extends Error {}
 
+export function createDoctorPostgresLiveSchemaReader(env: NodeJS.ProcessEnv) {
+  let inventory: Promise<ReadonlySet<string>> | undefined;
+  return () => {
+    inventory ??= import("./doctor-postgres-stores.js").then(
+      async ({ readDoctorPostgresStores }) => (await readDoctorPostgresStores(env)).live,
+    );
+    return inventory;
+  };
+}
+
 export async function backupDoctorPostgresMigration(
   sourcePath: string,
   input: NonNullable<DatabaseEngineInput>,
   maintenance: { assertAdmission(): void },
   env: NodeJS.ProcessEnv = process.env,
   mode: "capture" | "resume" = "capture",
+  readLiveSchemas = createDoctorPostgresLiveSchemaReader(env),
 ): Promise<{ changes: string[]; cleanupWarnings: string[]; generation?: string }> {
   const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
@@ -239,10 +250,8 @@ export async function backupDoctorPostgresMigration(
   const prune = async (selected?: ReadonlyMap<string, string>) => {
     const protectedCopies = retention?.protectedCopies.get(anchor.storeId);
     try {
-      const { readDoctorPostgresStores } = await import("./doctor-postgres-stores.js");
-      const { live } = await readDoctorPostgresStores(env);
       await prunePostgresSchemaCaptures(config, {
-        liveSchemas: live,
+        liveSchemas: await readLiveSchemas(),
         ...anchor,
         directoryPrefix: prefix,
         signal,
