@@ -836,6 +836,8 @@ export function loadControlUiSourceCatalog(): TranslationMap {
             registerPermissionPickerEnglish.catalog.chat.permissionControls.fullRequiresAdmin,
           requiresAdmin:
             registerPermissionPickerEnglish.catalog.chat.permissionControls.requiresAdmin,
+          nativePermissions:
+            registerPermissionPickerEnglish.catalog.chat.permissionControls.nativePermissions,
           updateFailed: registerModelControlsEnglish.catalog.chat.permissionControls.updateFailed,
           refreshFailed: registerModelControlsEnglish.catalog.chat.permissionControls.refreshFailed,
           appliesNextTurn:

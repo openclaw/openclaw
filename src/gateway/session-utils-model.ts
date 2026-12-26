@@ -802,7 +802,7 @@ export function projectSessionPatchResult(params: {
     resolved: {
       modelProvider: displayModel.provider,
       model: displayModel.model,
-      agentRuntime: runtime.agentRuntime,
+      agentRuntime: projectWorkerPlacementAgentRuntime(runtime.agentRuntime),
       runtimeSelectionLocked: runtime.runtimeSelectionLocked,
       ...(thinking && contextWindow
         ? {

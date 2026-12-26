@@ -1,10 +1,12 @@
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
+import { registerPermissionPickerEnglish } from "../../i18n/locales/en-permission-picker.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import {
   readSessionMethodAccess,
   type SessionMethodAccess,
 } from "../../lib/session-method-access.ts";
+import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
 import { sessionPlacementDispatchParams } from "../../lib/sessions/session-placement-startup.ts";
 import type { ChatAttachmentReadLifecycle } from "../chat/components/chat-attachment-reads.ts";
@@ -23,6 +25,7 @@ import type {
 import { readNewSessionTerminalStartAccess } from "./terminal-start.ts";
 
 registerNewSessionSetupEnglish();
+registerPermissionPickerEnglish();
 
 type SilentSubmitGate = "submitting" | "empty-draft";
 type ReasonedSubmitGate =
@@ -30,6 +33,7 @@ type ReasonedSubmitGate =
   | "model-setup"
   | "route-pending"
   | "model-unavailable"
+  | "permission-mode"
   | "attachment-reads"
   | "outcome-unknown"
   | "disconnected"
@@ -148,6 +152,7 @@ export function requiresNewSessionModelSetup(options: {
 const uploadsFile = (attachment: ChatAttachment) => !isPastedTextAttachment(attachment);
 
 type SubmitGateDraft = {
+  readonly permissionMode: SessionCreateParams["permissionMode"];
   readonly pendingPlacement: PendingSessionPlacementRecoveryState;
   readonly message: string;
   readonly submissionOutcomeUnknown: SubmissionOutcomeReason | null;
@@ -331,6 +336,14 @@ export function resolveNewSessionSubmitBlock(
     kind === "session" && place.modelControl.modelSelectionBlockedReason(place.selectedAgent());
   if (modelUnavailableMessage) {
     return { gate: "model-unavailable", reason: modelUnavailableMessage };
+  }
+  if (kind === "session" && draft.permissionMode && draft.permissionMode !== "full") {
+    const runtime = place.modelControl.resolveAgentRuntime()?.nativePermissionsLabel;
+    if (runtime) {
+      const mode = t(`chat.permissionControls.modes.${draft.permissionMode}.label`);
+      const reason = t("chat.permissionControls.nativePermissions", { runtime });
+      return { gate: "permission-mode", reason: `${mode}. ${reason}` };
+    }
   }
   if (place.agents().length === 0) {
     return { gate: "agents", reason: t("newSession.agentsUnavailable") };

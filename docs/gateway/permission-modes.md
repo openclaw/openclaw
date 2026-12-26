@@ -49,7 +49,7 @@ With **Agent default** selected, the picker shows the matching mode when there i
 
 ## Change permissions during a task
 
-Choose a mode from the chat composer's **Permissions** menu.
+Choose a mode from the chat composer's **Permissions** menu. For harnesses that run only with **Full access**, the menu greys out **Read only**, **Ask me** and **Auto-review** and says why.
 
 | Runtime                | When the change applies                                            |
 | ---------------------- | ------------------------------------------------------------------ |
