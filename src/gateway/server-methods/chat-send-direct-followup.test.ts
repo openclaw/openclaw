@@ -58,7 +58,7 @@ import { initializeSessionReadContext } from "./sessions-read-cache.test-support
 import type { RespondFn } from "./types.js";
 
 installGatewayTestHooks();
-const createFixture = useBrowserFollowupFixture();
+const createFixture = useBrowserFollowupFixture({ gatewayScope: true });
 const runtime = vi.hoisted(() => ({ execute: vi.fn<typeof executeAgentTurn>() }));
 vi.mock("../../auto-reply/reply/agent-runner-execution.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auto-reply/reply/agent-runner-execution.js")>()),
