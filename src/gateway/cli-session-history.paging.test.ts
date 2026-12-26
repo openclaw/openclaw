@@ -80,7 +80,7 @@ function withPagingHistory<T>(
   );
 }
 
-function native(uuid: string, content = uuid, timestamp = 0, role = "assistant") {
+function native(uuid: string, content: unknown = uuid, timestamp = 0, role = "assistant") {
   return JSON.stringify({
     type: role,
     uuid,
@@ -512,6 +512,22 @@ it("reads only the new part of Claude's file when it grows, and all of it when i
       expect(await read()).toMatchObject({ total: 44, imported: 40 });
       await fs.appendFile(filePath, `${native("crlf-answer", undefined, 1006)}\r\n`);
       expect(await read()).toMatchObject({ total: 45, imported: 41 });
+
+      const call = [{ type: "tool_use", id: "tool-1", name: "Bash", input: {} }];
+      const result = [{ type: "tool_result", tool_use_id: "tool-1", content: "done" }];
+      const resultRow = native("tool-result", result, 1008, "user");
+      const beforeCall = turns("tools", 36);
+      await fs.writeFile(
+        filePath,
+        `${beforeCall}${native("tool-call", call, 1007)}\n${resultRow}\n`,
+      );
+      await read();
+      expect(JSON.stringify(imports.mock.calls)).toContain("Bash");
+      const longer = native("longer", "longer ".padEnd(1024, "x"), 1009);
+      await fs.writeFile(filePath, `${beforeCall}${resultRow}\n${longer}\n`);
+      expect((await read()).imported).toBeLessThan(15);
+      expect(JSON.stringify(imports.mock.calls)).toContain("tool-1");
+      expect(JSON.stringify(imports.mock.calls)).not.toContain("Bash");
     });
   });
 });

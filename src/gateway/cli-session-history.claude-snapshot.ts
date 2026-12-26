@@ -35,6 +35,7 @@ export type ClaudeHistoryCheckpoint = {
   position: ClaudeHistoryPosition;
   entryId: string;
   toolNames: Map<string, string>;
+  toolNameCount: number;
   finalSourceSendId: unknown;
   sourceReplyDelivered: boolean;
   turnExternalId: unknown;
@@ -177,7 +178,7 @@ export async function visitClaudeCliSessionMessages(
 ): Promise<boolean> {
   const messages: Message[] = [];
   const position = { offset: 0, lines: 0, ...resume?.position };
-  const toolNames = resume?.toolNames ?? new Map<string, string>();
+  const toolNames = new Map([...(resume?.toolNames ?? [])].slice(0, resume?.toolNameCount));
   const reseedState = createClaudeReseedImportState(params);
   reseedState.inspectedFirstUser = resume !== undefined;
   let previousResponseId: string | undefined;
@@ -199,7 +200,12 @@ export async function visitClaudeCliSessionMessages(
         throw new ClaudeHistoryRewrittenError();
       }
       resumed = true;
-      const before = { finalSourceSendId, sourceReplyDelivered, turnExternalId };
+      const before = {
+        toolNameCount: toolNames.size,
+        finalSourceSendId,
+        sourceReplyDelivered,
+        turnExternalId,
+      };
       const pastFirstUser = reseedState.inspectedFirstUser;
       let parsedMessage: Message | null = null;
       try {
