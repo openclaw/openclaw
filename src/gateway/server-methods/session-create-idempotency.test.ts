@@ -163,6 +163,77 @@ it("expires only settled successful results and immediately releases failed crea
   expect(failed.execute).toHaveBeenCalledTimes(2);
 });
 
+it.each(["responds", "throws"] as const)(
+  "lets an authorized retry take over once when the ended source %s",
+  async (failure) => {
+    const release = createDeferredCore();
+    const { client, connection, execute, invoke } = createFixture(async (request) => {
+      if (request.client?.connectionSignal?.aborted === undefined) {
+        request.respond(true, { key: "agent:main:recovered" });
+        return;
+      }
+      await release.promise;
+      if (failure === "throws") {
+        throw new Error("source ended");
+      }
+      request.respond(false, undefined, { code: "FORBIDDEN", message: "source ended" });
+    });
+    const source = new AbortController();
+    const sourceClient = { ...client, connectionSignal: source.signal };
+    const closedClient = { ...client, connectionSignal: AbortSignal.abort() };
+    const original = invoke(hello, sourceClient);
+    const originalSettled = original.done.catch(() => undefined);
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+
+    const closed = invoke(hello, closedClient);
+    const closedSettled = closed.done.catch(() => undefined);
+    const retries = [invoke(hello), invoke(hello)];
+    const downgraded = invoke(hello, connection({ scopes: ["operator.write"] }));
+    const changedRole = invoke(hello, connection({ role: "node" }));
+    source.abort();
+    release.resolve();
+    await Promise.all([
+      originalSettled,
+      closedSettled,
+      ...retries.map((retry) => retry.done),
+      downgraded.done,
+      changedRole.done,
+    ]);
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(retries[0]?.respond).toHaveBeenCalledWith(
+      true,
+      { key: "agent:main:recovered" },
+      undefined,
+      undefined,
+    );
+    expectCached(retries[1]!.respond, "agent:main:recovered");
+    expectRejected(downgraded.respond, "FORBIDDEN", "missing scope: operator.admin");
+    expectRejected(changedRole.respond, "FORBIDDEN");
+    expect(closed.respond).not.toHaveBeenCalledWith(true, expect.anything());
+    expect(original.respond).not.toHaveBeenCalledWith(true, expect.anything());
+  },
+);
+
+it("shares a failure without repeating the create while its source is connected", async () => {
+  const release = createDeferredCore();
+  const { execute, invoke } = createFixture(async (request) => {
+    await release.promise;
+    request.respond(false, undefined, { code: "FORBIDDEN", message: "not allowed" });
+  });
+  const requests = [invoke(hello), invoke(hello)];
+  release.resolve();
+  await Promise.all(requests.map((request) => request.done));
+
+  expect(execute).toHaveBeenCalledOnce();
+  for (const { respond } of requests) {
+    expect(respond.mock.calls[0]?.[2]).toMatchObject({
+      code: "FORBIDDEN",
+      message: "not allowed",
+    });
+  }
+});
+
 it("enforces capacity per owner without evicting retained successful creations", async () => {
   const { client, execute, invoke, call } = createFixture();
   for (let index = 0; index < DEDUPE_MAX; index += 1) {

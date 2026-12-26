@@ -25,7 +25,11 @@ type SessionCreateEntry = {
   authorization: SessionCreateAuthorization;
   expiresAt: number;
   state:
-    | { kind: "inflight"; work: Promise<GatewayInflightResult> }
+    | {
+        kind: "inflight";
+        work: Promise<GatewayInflightResult>;
+        sourceEnded: () => boolean;
+      }
     | { kind: "completed"; result: GatewayInflightResult };
 };
 
@@ -34,6 +38,10 @@ const sessionCreatesByContext = new WeakMap<
   Map<string, Map<string, SessionCreateEntry>>
 >();
 
+function requestSourceEnded({ client, signal }: GatewayRequestHandlerOptions): boolean {
+  return Boolean(signal?.aborted || client?.invalidated || client?.connectionSignal?.aborted);
+}
+
 export function idempotentSessionCreate(
   handler: GatewayRequestHandler,
   replay?: (
@@ -41,7 +49,7 @@ export function idempotentSessionCreate(
     result: GatewayInflightResult,
   ) => Promise<GatewayInflightResult>,
 ): GatewayRequestHandler {
-  return async (request) => {
+  const create: GatewayRequestHandler = async (request) => {
     const respond: RespondFn = (...args) => {
       if (args[0] && args.length > 1) {
         args[1] = projectSessionFastModeEntryResult(args[1], request.client);
@@ -123,8 +131,24 @@ export function idempotentSessionCreate(
         );
         return;
       }
-      let result =
-        existing.state.kind === "completed" ? existing.state.result : await existing.state.work;
+      const { state } = existing;
+      let result: GatewayInflightResult;
+      if (state.kind === "completed") {
+        result = state.result;
+      } else {
+        const canTakeOver = () => state.sourceEnded() && !requestSourceEnded(request);
+        try {
+          result = await state.work;
+        } catch (error) {
+          if (canTakeOver()) {
+            return await create(request);
+          }
+          throw error;
+        }
+        if (!result.ok && canTakeOver()) {
+          return await create(request);
+        }
+      }
       if (replay && result.ok) {
         result = await replay(request, result);
       }
@@ -187,10 +211,11 @@ export function idempotentSessionCreate(
       requestIdentity,
       authorization,
       expiresAt: now + SESSION_CREATE_IDEMPOTENCY_RETENTION_MS,
-      state: { kind: "inflight", work },
+      state: { kind: "inflight", work, sourceEnded: () => requestSourceEnded(request) },
     };
     entries.set(idempotencyKey, entry);
     const result = await work;
     respond(result.ok, result.payload, result.error, result.meta);
   };
+  return create;
 }
