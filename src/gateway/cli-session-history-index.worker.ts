@@ -76,6 +76,7 @@ export class CliSessionHistoryIndex {
   private readonly coverage = createCliAssistantCoverage();
   private readonly nativeToolResultImports: boolean[] = [];
   private aggregateTextRemovals = new Map<number, AggregateTextRemoval>();
+  private droppedLocalIds = new Set<number>();
   count = 0;
 
   constructor() {
@@ -208,6 +209,7 @@ export class CliSessionHistoryIndex {
     this.pendingImports.length = 0;
     this.nativeToolResultImports.length = 0;
     this.aggregateTextRemovals.clear();
+    this.droppedLocalIds.clear();
     this.database.close();
   }
 
@@ -496,6 +498,7 @@ export class CliSessionHistoryIndex {
     if (this.hasAggregates) {
       const reconciliation = readCoveredCliAggregateReconciliation(this.database);
       this.aggregateTextRemovals = reconciliation.aggregateTextRemovals;
+      this.droppedLocalIds = reconciliation.droppedAggregateIds;
       if (reconciliation.updatedImportPayloads.size > 0) {
         this.writeReconciledImportPayloads(reconciliation.updatedImportPayloads, selected);
       }
@@ -598,6 +601,26 @@ export class CliSessionHistoryIndex {
   projectLocalMessage(id: number, message: unknown): unknown {
     const removal = this.aggregateTextRemovals.get(id);
     return removal ? stripCoveredAggregateTextForDisplay(message, removal) : message;
+  }
+
+  isDroppedLocal(localSeq?: number, messageId?: string): boolean {
+    if (this.droppedLocalIds.size === 0) {
+      return false;
+    }
+    let query = this.db
+      .selectFrom("messages")
+      .select("id")
+      .where("local_seq", "is not", null)
+      .where("ordinal", "is", null);
+    if (localSeq !== undefined) {
+      query = query.where("local_seq", "=", localSeq);
+    } else if (messageId !== undefined) {
+      query = query.where("message_id", "=", JSON.stringify(messageId));
+    } else {
+      return false;
+    }
+    const row = executeSqliteQueryTakeFirstSync(this.database, query.limit(1));
+    return row !== undefined && this.droppedLocalIds.has(row.id);
   }
 
   localOrdinal(seq: number): number | undefined {

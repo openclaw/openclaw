@@ -986,7 +986,13 @@ function formatSurvivingMediaTokens(
     return `${leadingWhitespace}MEDIA:${combined}`;
   }
   const eol = lineSeparator || "\n";
-  return tokens.map((token) => `${leadingWhitespace}MEDIA:${token}`).join(eol);
+  return orderedTokens
+    .map((entry) =>
+      entry.url !== undefined
+        ? `${leadingWhitespace}MEDIA:${entry.raw}`
+        : `${leadingWhitespace}${entry.raw}`,
+    )
+    .join(eol);
 }
 
 export function stripMatchingMediaDirectives(

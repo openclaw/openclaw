@@ -1406,5 +1406,17 @@ describe("reconciles covered attachment-owning CLI assistant aggregates", () => 
     );
     expect(collectTexts(repeatedCaption)).toEqual(["Step A", "Final C", "Custom caption"]);
     expect(collectBlocks(repeatedCaption, "image")).toEqual([canonicalImageBlock]);
+
+    const wrappedAssistants = reconcileAssistants(
+      "Wrapped chart",
+      makeAgg("wrapped-agg", "Step A\n\nFinal C\n**MEDIA:/tmp/chart.png**", {
+        displayContent: [{ type: "text", text: "Step A\n\nFinal C" }, canonicalImageBlock],
+        mediaUrls: ["/tmp/chart.png"],
+      }),
+      [seg("w-a", "Step A", 1_001), seg("w-b", "Final C\n**MEDIA:/tmp/chart.png**", 1_002)],
+    );
+    expect(collectTexts(wrappedAssistants)).toEqual(["Step A", "Final C"]);
+    expect(collectBlocks(wrappedAssistants, "image")).toEqual([canonicalImageBlock]);
+    expect(JSON.stringify(wrappedAssistants)).not.toContain("MEDIA:");
   });
 });

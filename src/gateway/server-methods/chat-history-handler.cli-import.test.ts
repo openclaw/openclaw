@@ -1340,6 +1340,35 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
         },
         "legacy-inline-turn",
       );
+      await append("user", "Send wrapped chart", timestamp + 80);
+      await appendAggregate(
+        "legacy-wrapped-turn",
+        "Wrapped narration\n\nWrapped final\n**MEDIA:/tmp/wrapped.png**",
+        "Wrapped narration\n\nWrapped final",
+        imageBlock("wrapped.png"),
+        "/tmp/wrapped.png",
+        timestamp + 85,
+      );
+      await append("user", "Send delivery-only reply", timestamp + 100);
+      await append(
+        "assistant",
+        [{ type: "text", text: "Delivery narration\n\nDelivery final\nMEDIA:/tmp/deliv.png" }],
+        timestamp + 105,
+        {
+          idempotencyKey: "cli-assistant:legacy-delivery-only",
+          provider: "claude-cli",
+          model: "claude-sonnet-4-6",
+          openclawDelivery: { mediaUrls: ["/tmp/deliv.png"] },
+        },
+        "legacy-delivery-only",
+      );
+      await append(
+        "user",
+        "Quote dropped reply",
+        timestamp + 120,
+        { __openclaw: { replyToId: "legacy-delivery-only" } },
+        "u-quote-dropped",
+      );
 
       const assistant = (id: string, text: string, offset: number, parent: string) =>
         native(id, "assistant", [{ type: "text", text }], timestamp + offset, parent);
@@ -1356,6 +1385,12 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
         native("u4", "user", "Show inline snapshot", timestamp + 60, "seg-mixed-tail"),
         assistant("seg-f", "Inline narration", 61, "u4"),
         assistant("seg-g", "Inline done", 62, "seg-f"),
+        native("u5", "user", "Send wrapped chart", timestamp + 80, "seg-g"),
+        assistant("seg-w1", "Wrapped narration", 81, "u5"),
+        assistant("seg-w2", "Wrapped final\n**MEDIA:/tmp/wrapped.png**", 82, "seg-w1"),
+        native("u6", "user", "Send delivery-only reply", timestamp + 100, "seg-w2"),
+        assistant("seg-dl1", "Delivery narration", 101, "u6"),
+        assistant("seg-dl2", "Delivery final\nMEDIA:/tmp/deliv.png", 102, "seg-dl1"),
       ]);
       const nativeJsonlBefore = await fs.readFile(sourcePath, "utf8");
 
@@ -1381,11 +1416,16 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
         'Mixed final\nMEDIA:"https://example.com/other.png?sig=abc,"',
         "Inline narration",
         "Inline done",
+        "Wrapped narration",
+        "Wrapped final",
+        "Delivery narration",
+        "Delivery final\nMEDIA:/tmp/deliv.png",
       ]);
       expect(assistantField(full.messages, "image", "url")).toEqual([
         chartImage.url,
         secondImage.url,
         mixedOwnedImage.url,
+        imageBlock("wrapped.png").url,
       ]);
       const historyInlineMessage = messageWithId(full, "legacy-inline-turn") as
         | { content?: Array<{ type?: string; artifactId?: string }> }
@@ -1399,8 +1439,9 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
       ]);
       const historyInlineArtifactId = historyInlineMessage?.content?.[0]?.artifactId;
       expect(ids(full)).not.toContain("seg-media-only");
+      expect(ids(full)).not.toContain("legacy-delivery-only");
       expect(JSON.stringify(full.messages)).not.toMatch(
-        /MEDIA:\/tmp\/chart\.png|MEDIA:\/tmp\/second\.png|\/tmp\/mixed-chart\.png/,
+        /MEDIA:\/tmp\/chart\.png|MEDIA:\/tmp\/second\.png|\/tmp\/mixed-chart\.png|\/tmp\/wrapped\.png/,
       );
 
       let page = await read({ limit: 2 });
@@ -1465,6 +1506,18 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
           ],
         },
       });
+      expect(messageWithId(full, "u-quote-dropped")).toMatchObject({
+        __openclaw: {
+          replyToId: "legacy-delivery-only",
+          replyToMessage: notFound,
+        },
+      });
+      expect((await read({ messageId: "legacy-delivery-only", limit: 2 })).messages).toEqual([]);
+      expect(await getMessage("seg-w2")).toMatchObject({
+        ok: true,
+        message: { role: "assistant", content: [{ type: "text", text: "Wrapped final" }] },
+      });
+      expect(await getMessage("legacy-delivery-only")).toEqual(notFound);
       expect(await getMessage("seg-media-only")).toEqual(notFound);
 
       const stored = await readSessionMessageByIdAsync(scope, "legacy-image-turn");

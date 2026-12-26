@@ -30,7 +30,6 @@ import {
 import { projectTranscriptImageArtifacts } from "./transcript-image-artifacts.js";
 
 const CLI_ASSISTANT_IDEMPOTENCY_PREFIX = "cli-assistant:";
-const MEDIA_DIRECTIVE_LINE_RE = /(?:^|[\r\n])\s*MEDIA:/iu;
 const MANAGED_OUTGOING_MEDIA_PATH_PREFIX = "/api/chat/media/outgoing/";
 
 export type AggregateTextRemoval = "all" | readonly string[];
@@ -142,7 +141,7 @@ function extractAssistantDisplayBlockText(blocks: readonly unknown[]): string {
 
 function collectAssistantMediaDirectiveKeys(text: string): Set<string> {
   const keys = new Set<string>();
-  if (!MEDIA_DIRECTIVE_LINE_RE.test(text)) {
+  if (!/media:/i.test(text)) {
     return keys;
   }
   const parsed = splitMediaOutput(text, { extractAudioDirectives: false });
@@ -264,7 +263,7 @@ function stripOwnedMediaDirectivesFromText(
   ownedMediaKeys: ReadonlySet<string>,
   audioAsVoice = false,
 ): { text: string; stripped: boolean } {
-  if (ownedMediaKeys.size === 0 || !MEDIA_DIRECTIVE_LINE_RE.test(text)) {
+  if (ownedMediaKeys.size === 0 || !/media:/i.test(text)) {
     return { text, stripped: false };
   }
   const result = stripMatchingMediaDirectives(text, (url) =>

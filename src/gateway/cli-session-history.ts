@@ -488,6 +488,14 @@ export async function prepareCliSessionHistoryReader(
       return result;
     }
     const resultId = readChatHistoryMessageId(result.message);
+    if (
+      index.isDroppedLocal?.(result.seq, resultId ?? messageId) ||
+      (resultId !== undefined &&
+        resultId !== messageId &&
+        index.isDroppedLocal?.(undefined, messageId))
+    ) {
+      return { found: false, oversized: false };
+    }
     const ordinal =
       index.ordinal(messageId) ??
       (resultId !== undefined
@@ -554,6 +562,16 @@ export async function prepareCliSessionHistoryReader(
         options: Parameters<Readers["readSessionMessagesAroundIdWithStatsAsync"]>[1],
       ) => {
         const ordinal = index.ordinal(options.messageId);
+        if (ordinal === undefined && index.isDroppedLocal?.(undefined, options.messageId)) {
+          return {
+            messages: [],
+            totalMessages: index.count,
+            found: false,
+            offset: 0,
+            hasOverreadContext: false,
+            displaySource: key,
+          };
+        }
         if (
           ordinal === undefined ||
           canonicalAnchorPage ||
