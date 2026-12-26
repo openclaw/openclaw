@@ -55,28 +55,6 @@ export function parseHtmlFragment(ir: MarkdownIR): HtmlNode[] {
     ...ir.styles.filter((span) => span.style === "code" || span.style === "code_block"),
     ...(ir.annotations ?? []),
   ];
-  const isLiteral = (tag: { start: number }) =>
-    literalRanges.some((range) => tag.start >= range.start && tag.start < range.end);
-  const closedCode = new Set<number>();
-  let closings = 0;
-  let nextStart: number | undefined;
-  for (const tag of ir.htmlTags?.toReversed() ?? []) {
-    if (tag.name !== "code" || isLiteral(tag)) {
-      continue;
-    }
-    if (tag.closing) {
-      closings += 1;
-      continue;
-    }
-    if (closings > 0) {
-      closings -= 1;
-    } else if (nextStart === undefined || text.slice(tag.end, nextStart).includes("\n")) {
-      nextStart = undefined;
-      continue;
-    }
-    closedCode.add(tag.start);
-    nextStart = tag.start;
-  }
   const root: HtmlNode[] = [];
   const stack: Array<Extract<HtmlNode, { kind: "element" }>> = [];
   const childrenOf = () => stack.at(-1)?.children ?? root;
@@ -89,8 +67,8 @@ export function parseHtmlFragment(ir: MarkdownIR): HtmlNode[] {
   for (const tag of ir.htmlTags ?? []) {
     const parent = stack.at(-1);
     if (
-      isLiteral(tag) ||
-      (((parent?.name === "code" && closedCode.has(parent.start)) || parent?.name === "pre") &&
+      literalRanges.some((range) => tag.start >= range.start && tag.start < range.end) ||
+      ((parent?.name === "code" || parent?.name === "pre") &&
         !(tag.closing && tag.name === parent.name) &&
         !(parent.name === "pre" && !tag.closing && tag.name === "code"))
     ) {
@@ -200,11 +178,10 @@ function serializeHtmlNodes(nodes: readonly HtmlNode[]): string {
 }
 
 type HtmlRichTextRenderer = {
-  island?: (node: Extract<HtmlNode, { kind: "element" }>) => boolean;
   text: (node: Extract<HtmlNode, { kind: "text" }>) => RichText;
   literal: (range: { start: number; end: number }, serialize: () => string) => RichText;
   wrap: (
-    range: { start: number; end: number },
+    node: Extract<HtmlNode, { kind: "element" }>,
     wrap: (text: RichText) => RichText,
     children: () => RichText,
   ) => RichText;
@@ -221,24 +198,17 @@ const defaultHtmlRenderer: HtmlRichTextRenderer = {
 export function htmlNodesToRichText(
   nodes: readonly HtmlNode[],
   renderer: HtmlRichTextRenderer = defaultHtmlRenderer,
-  range?: { start: number; end: number },
 ): RichText {
   const renderNode = (node: HtmlNode): RichText | undefined => {
     if (node.kind === "text") {
       return renderer.text(node) || undefined;
     }
-    if (renderer.island?.(node)) {
-      return undefined;
-    }
-    const children = () => htmlNodesToRichText(node.children, renderer, range);
+    const children = () => htmlNodesToRichText(node.children, renderer);
     const emit = (build: () => RichText): RichText =>
       node.closed
         ? build()
         : [
-            renderer.literal(
-              { start: node.start, end: node.start + node.raw.length },
-              () => node.raw,
-            ),
+            renderer.atom({ start: node.start, end: node.start + node.raw.length }, node.raw),
             children(),
           ];
     const wrap = (build: (text: RichText) => RichText) =>
@@ -294,23 +264,7 @@ export function htmlNodesToRichText(
     return renderer.literal(node, () => serializeHtmlNodes([node]));
   };
   const parts: RichText[] = [];
-  let first = 0;
-  if (range && nodes[0] && nodes[0].end <= range.start) {
-    let high = nodes.length;
-    while (first < high) {
-      const mid = (first + high) >>> 1;
-      if (nodes[mid]!.end <= range.start) {
-        first = mid + 1;
-      } else {
-        high = mid;
-      }
-    }
-  }
-  for (let i = first; i < nodes.length; i++) {
-    const node = nodes[i]!;
-    if (range && node.start >= range.end) {
-      break;
-    }
+  for (const node of nodes) {
     const value = renderNode(node);
     if (value !== undefined) {
       parts.push(value);
