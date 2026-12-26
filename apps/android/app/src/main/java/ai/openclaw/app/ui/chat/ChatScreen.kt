@@ -1219,6 +1219,11 @@ internal fun ChatScreen(
       },
       progressCard = progressCard,
       progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
+      sessionReferences = { query, modifier, onInsert ->
+        SessionReferencePanel(viewModel, sessions, sessionKey, query, modifier) { title, key ->
+          onInsert(sessionReferenceLink(title, key, sourcePreviewConfig?.basePath.orEmpty()))
+        }
+      },
       readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
@@ -3528,6 +3533,7 @@ private fun ChatComposer(
   composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
   progressCardPaused: Boolean,
+  sessionReferences: @Composable (query: String, modifier: Modifier, onInsert: (String) -> Unit) -> Unit,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
@@ -3580,6 +3586,7 @@ private fun ChatComposer(
     remember(value, commands) {
       matchingSlashCommands(input = value, commands = commands)
     }
+  val sessionQuery = remember(value) { sessionReferenceQuery(value) }
   val dictationActive = dictationState.isActive
   val hasContent = value.trim().isNotEmpty() || attachments.isNotEmpty()
   // Offline sends queue durably too (text, images, and voice notes), so the gate is identical
@@ -3625,6 +3632,12 @@ private fun ChatComposer(
         },
         modifier = Modifier.heightIn(max = minOf(240.dp, availableHeight)),
       )
+    }
+    if (sessionQuery != null) {
+      sessionReferences(sessionQuery, Modifier.heightIn(max = minOf(240.dp, availableHeight))) { link ->
+        onDetailsExpandedChange(false)
+        onValueChange(value.dropLast(sessionQuery.length + 1) + link)
+      }
     }
 
     VoiceNoteRecorderError(voiceNoteState)

@@ -15,6 +15,7 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 
 @Composable
@@ -26,7 +27,8 @@ internal fun ChatTextFieldValueAdapter(
 ) {
   // Mirrors Compose's String adapter while exposing the IME composition range.
   var textFieldValueState by remember { mutableStateOf(TextFieldValue(text = value)) }
-  val textFieldValue = textFieldValueState.copy(text = value)
+  val textFieldValue =
+    if (textFieldValueState.text == value) textFieldValueState else TextFieldValue(value, TextRange(value.length))
   SideEffect {
     if (
       textFieldValue.selection != textFieldValueState.selection ||

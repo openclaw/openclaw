@@ -2092,7 +2092,8 @@ class MainViewModel internal constructor(
   suspend fun fetchChatSessionList(
     search: String?,
     archived: Boolean,
-  ): List<ChatSessionEntry>? = ensureRuntime().chat.fetchSessionList(search = search, archived = archived)
+    titlesOnly: Boolean = false,
+  ): List<ChatSessionEntry>? = ensureRuntime().chat.fetchSessionList(search = search, archived = archived, titlesOnly = titlesOnly)
 
   fun abortChat(): Unit = ensureRuntime().chat.abort()
 
