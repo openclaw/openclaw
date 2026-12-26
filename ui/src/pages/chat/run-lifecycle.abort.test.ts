@@ -114,6 +114,25 @@ describe("handleAbortChat", () => {
     expect(host.chatReplyTarget).toBeNull();
   });
 
+  it.each([
+    { outcome: "accepted", stopsAnswer: true },
+    { outcome: "rejected", stopsAnswer: false },
+  ])("tells the voice call to stop its answer when Stop is $outcome", async ({ stopsAnswer }) => {
+    const request = vi.fn(async () => {
+      if (!stopsAnswer) {
+        throw new Error("Stop failed");
+      }
+      return { status: "aborted" };
+    });
+    const stopAnswer = vi.fn();
+    const host = makeAbortHost({
+      client: createTestGatewayClient(request),
+      realtimeTalk: { snapshot: { realtimeTalkSession: { stopAnswer } } },
+    });
+    await handleAbortChat(host, { preserveDraft: true, scope: "session" });
+    expect(stopAnswer.mock.calls).toEqual(stopsAnswer ? [["agent:main"]] : []);
+  });
+
   it("refreshes an exact Stop when no active run remains", async () => {
     const request = vi.fn(async () => ({ ok: true, aborted: false, runIds: [] }));
     const refreshCurrentChat = vi.fn(async () => {});

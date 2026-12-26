@@ -43,6 +43,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private inputMeter: RealtimeTalkMediaStreamMeter | null = null;
   private closed = false;
   private responseState: "idle" | "requested" | "active" = "idle";
+  private outputAudioPlaying = false;
   private responseCreatePending = false;
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
@@ -253,6 +254,15 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
+  stopAnswer(): void {
+    if (this.responseState === "active") {
+      this.send({ type: "response.cancel" });
+    }
+    if (this.outputAudioPlaying) {
+      this.send({ type: "output_audio_buffer.clear" });
+    }
+  }
+
   private send(event: unknown): void {
     if (this.channel?.readyState === "open") {
       this.channel.send(JSON.stringify(event));
@@ -375,6 +385,13 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         return;
       case "input_audio_buffer.speech_stopped":
         this.ctx.callbacks.onStatus?.("thinking", "Processing speech");
+        return;
+      case "output_audio_buffer.started":
+        this.outputAudioPlaying = true;
+        return;
+      case "output_audio_buffer.stopped":
+      case "output_audio_buffer.cleared":
+        this.outputAudioPlaying = false;
         return;
       case "response.created":
         this.responseState = "active";

@@ -355,6 +355,32 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
     transport.stop();
   });
 
+  it("stops only the answer the voice is generating or playing", async () => {
+    const { transport, dispatch, sent } = await startWebRtcTransport();
+    const stopAnswer = () => {
+      const before = sent().length;
+      transport.stopAnswer();
+      return sent().slice(before);
+    };
+    dispatch({ type: "response.created", response: { id: "response-1" } });
+    dispatch({ type: "output_audio_buffer.started" });
+    expect(stopAnswer()).toEqual([
+      { type: "response.cancel" },
+      { type: "output_audio_buffer.clear" },
+    ]);
+    dispatch({ type: "response.done", response: { id: "response-1", status: "cancelled" } });
+    dispatch({ type: "output_audio_buffer.cleared" });
+    expect(stopAnswer()).toEqual([]);
+
+    dispatch({ type: "response.created", response: { id: "response-2" } });
+    dispatch({ type: "output_audio_buffer.started" });
+    dispatch({ type: "response.done", response: { id: "response-2", status: "completed" } });
+    expect(stopAnswer()).toEqual([{ type: "output_audio_buffer.clear" }]);
+    dispatch({ type: "output_audio_buffer.stopped" });
+    expect(stopAnswer()).toEqual([]);
+    transport.stop();
+  });
+
   it.each(["cancelled", "failed", "incomplete"] as const)(
     "keeps browser Talk reusable after a %s response",
     async (status) => {
