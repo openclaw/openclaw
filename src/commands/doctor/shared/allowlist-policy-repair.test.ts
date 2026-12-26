@@ -29,6 +29,17 @@ describe("doctor allowlist-policy repair", () => {
     readChannelAllowFromStoreMock.mockReset();
   });
 
+  it.each(["@alice:example.org,@eve:example.org", " ", 222])(
+    "does not replace a value outside a list: %j",
+    async (text) => {
+      readChannelAllowFromStoreMock.mockResolvedValue(["@bob:example.org"]);
+      const dm = { policy: "allowlist", allowFrom: text };
+      const config = { channels: { matrix: { accounts: { bot2: { dm } } } } } as never;
+
+      expect(await maybeRepairAllowlistPolicyAllowFrom(config)).toEqual({ config, changes: [] });
+    },
+  );
+
   it.each([
     ["inherited policy", [], {}, true],
     ["inherited allowlist", ["root-sender"], { dmPolicy: "allowlist" }, false],

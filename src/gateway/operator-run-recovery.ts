@@ -44,6 +44,7 @@ type RestoredOperatorAdmission = RestoredGatewayOperatorAuthority & { config: Op
 type QueuedRecoveryParams = {
   source: unknown;
   liveAuthority?: AdmittedRunOperatorAuthority;
+  held?: boolean;
   agentId?: string;
   context: OperatorAdmissionContext;
   assertCurrent: () => void;
@@ -160,7 +161,9 @@ async function admitQueuedSource(
     }
     live = captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: getConfig });
   }
-  const capturedFacts = live ? ({ kind: "live", authority: live } as const) : captured;
+  const capturedFacts = live
+    ? ({ kind: "live", authority: live, held: params.held } as const)
+    : captured;
   if (capturedFacts.kind === "unavailable" || capturedFacts.kind === "channel-owner") {
     throw new OperatorRefusalError("requester-source-unavailable", {
       action: "run your saved work",
@@ -197,12 +200,16 @@ async function admitQueuedSource(
     });
     return {
       ...admitted,
-      ...retainGatewayOperatorInvocation(admitted, {
-        participationCeiling: participation.ceiling,
-        assertCurrent: participation.assertCurrent,
-        assertFenceCurrent: participation.assertCurrent,
-        release: participation.release,
-      }),
+      ...retainGatewayOperatorInvocation(
+        admitted,
+        {
+          participationCeiling: participation.ceiling,
+          assertCurrent: participation.assertCurrent,
+          assertFenceCurrent: participation.assertCurrent,
+          release: participation.release,
+        },
+        params.held,
+      ),
     };
   } catch (error) {
     admitted.release();

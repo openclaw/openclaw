@@ -171,6 +171,34 @@ it("tells an idle parent's chat that a refused child result missed it, without t
     await expectIdleParentNotice(scope);
   }));
 
+it.each([
+  {
+    name: "a stall",
+    error: "the agent made no progress, so OpenClaw stopped it",
+    status: "killed: the agent made no progress, so OpenClaw stopped it",
+  },
+  { name: "another stop", error: "subagent run terminated", status: "killed" },
+])("saves why a child was stopped for the parent's next turn: $name", ({ error, status }) =>
+  withOpenClawTestState({ label: "child-status-stopped" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = {
+      ...completedChild(scope),
+      endedReason: "subagent-killed" as const,
+    };
+    child.execution = { ...child.execution, outcome: { status: "error", error } };
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    const [saved] = await customRows(scope, "subagent-completion");
+    expect(String(saved?.content).split("\n")).toContainEqual(
+      expect.stringMatching(new RegExp(`run child-run\\): ${status}$`)),
+    );
+  }),
+);
+
 it("saves an expired announce without exposing the task or implying an AI service sign-in failure", () =>
   withOpenClawTestState({ label: "child-status-notice-announce" }, async (state) => {
     const scope = await seedRequester(state);

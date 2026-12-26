@@ -10,6 +10,7 @@ import {
 } from "../../sessions/input-provenance.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 import type { TranscriptModelRow } from "../../shared/transcript-model-context.js";
+import { isOpenClawAutomationResultMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { SessionEntry, SessionMessageEntry } from "../sessions/session-manager.js";
 
 type CliTurnKind = "ordinary" | "preserved" | "background";
@@ -234,7 +235,7 @@ export function selectCliResumeEntries(
       }
       followingInputSelected = false;
     } else if (message.role === "assistant") {
-      followingReply = true;
+      followingReply ||= !isOpenClawAutomationResultMessage(message);
       if (row !== "replay") {
         continue;
       }

@@ -207,6 +207,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -311,6 +312,8 @@ internal fun resolveChatComposerPrimaryAction(
   }
 
 private enum class ChatComposerPickerPage { Models, Permissions }
+
+private const val PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS = 700L
 
 internal object ChatUserMessageDisclosurePolicy {
   const val collapsedLineLimit = 12
@@ -435,6 +438,7 @@ internal fun ChatScreen(
   val thinkingLevel by viewModel.chatThinkingLevel.collectAsState()
   val thinkingLevelSelection by viewModel.chatThinkingLevelSelection.collectAsState()
   val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
+  val refreshingReplies by viewModel.chatRefreshingReplies.collectAsState()
   val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
@@ -1152,6 +1156,7 @@ internal fun ChatScreen(
     pendingToolCalls = pendingToolCalls,
     questions = sessionQuestions,
     streamingAssistant = streamingAssistant,
+    refreshingReplies = refreshingReplies,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
     outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
@@ -1214,6 +1219,7 @@ internal fun ChatScreen(
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(
+      owner = composerOwner,
       onInputPositioned = { composerAnchor = it },
       agentName = viewModel.chatComposerAgentName(composerOwner),
       ownerReady = composerOwnerReady,
@@ -1926,6 +1932,7 @@ private fun ChatMessageList(
   pendingToolCalls: List<ChatPendingToolCall>,
   questions: List<ChatQuestionPrompt>,
   streamingAssistant: ChatController.StreamingAssistant?,
+  refreshingReplies: List<ChatController.ReplyRefresh>,
   healthOk: Boolean,
   gatewayOffline: Boolean,
   outboxItems: List<ChatOutboxItem>,
@@ -1958,8 +1965,14 @@ private fun ChatMessageList(
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
-  val streamingAssistantText = streamingAssistant?.text
+  val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
   val history = remember(messages, sessionKey, mainSessionKey) { prepareChatHistory(messages, sessionKey, mainSessionKey) }
+  val anchors = rememberChatReaderAnchors(readerKey)
+  val reply =
+    key(fullMessageOwner, selectionGeneration) {
+      anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
+    }
+  val streamingAssistantText = reply?.text
   val indicatorVisible = activeRunCount > 0
   val workingRunTracker = remember(sessionKey) { ChatWorkingRunTracker(sessionKey) }
   val workingRun =
@@ -1999,7 +2012,8 @@ private fun ChatMessageList(
     }
   val readerScroll =
     rememberChatReaderScrollController(
-      sessionKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|"),
+      sessionKey = readerKey,
+      anchors = anchors,
       timeline = timeline,
       historyLoading = historyLoading,
       localSendAdmission = localSendAdmission,
@@ -2043,7 +2057,7 @@ private fun ChatMessageList(
         ) { visibleContent, disclosure ->
           val codeReaderFor =
             key(fullMessageOwner, selectionGeneration, sessionKey) {
-              rememberChatCodeReaderForRow(messages, streamingAssistant, fullMessageOwner, activeRunCount, visibleContent)
+              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             LazyColumn(
@@ -3476,6 +3490,7 @@ private fun minimumChatInputHeight(): Dp {
 
 @Composable
 private fun ChatComposer(
+  owner: ChatComposerOwner,
   onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
@@ -3532,6 +3547,8 @@ private fun ChatComposer(
   onSend: () -> Unit,
 ) {
   val value = readValue()
+  val lastPrimaryActionTap = remember(owner) { mutableLongStateOf(-PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS) }
+  val replacementActionReady = { SystemClock.uptimeMillis() - lastPrimaryActionTap.longValue >= PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS }
   val slashCommands =
     remember(value, commands) {
       matchingSlashCommands(input = value, commands = commands)
@@ -3768,10 +3785,32 @@ private fun ChatComposer(
                 }
               }
               when (primaryAction) {
-                ChatComposerPrimaryAction.Send -> SendButton(enabled = inputEnabled && sendEnabled, onClick = onSend)
-                ChatComposerPrimaryAction.Stop -> StopButton(onClick = onAbort)
-                ChatComposerPrimaryAction.Talk -> LiveTalkButton(active = false, starting = talkStarting, enabled = inputEnabled && !dictationState.isActive && !talkStarting, onClick = { if (ownerReady) onToggleTalk() })
-                ChatComposerPrimaryAction.None -> Unit
+                ChatComposerPrimaryAction.Send -> {
+                  SendButton(enabled = inputEnabled && sendEnabled, onClick = {
+                    lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
+                    onSend()
+                  })
+                }
+
+                ChatComposerPrimaryAction.Stop -> {
+                  StopButton(onClick = {
+                    if (replacementActionReady()) {
+                      lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
+                      onAbort()
+                    }
+                  })
+                }
+
+                ChatComposerPrimaryAction.Talk -> {
+                  LiveTalkButton(
+                    active = false,
+                    starting = talkStarting,
+                    enabled = inputEnabled && !dictationState.isActive && !talkStarting,
+                    onClick = { if (ownerReady && replacementActionReady()) onToggleTalk() },
+                  )
+                }
+
+                ChatComposerPrimaryAction.None -> {}
               }
             }
           }

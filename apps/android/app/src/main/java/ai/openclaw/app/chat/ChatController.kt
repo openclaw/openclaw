@@ -88,6 +88,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal const val SESSION_LIST_FETCH_LIMIT = 200
 internal const val PERSONAL_SESSION_PINS_CAPABILITY = "personal-session-pins"
 internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
+internal const val CHAT_HISTORY_TRUNCATION_SUFFIX = "\n...(truncated)..."
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
 private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
@@ -528,6 +529,11 @@ class ChatController internal constructor(
     val readerKey: String? = owner?.runId,
   )
 
+  internal data class ReplyRefresh(
+    val run: ChatRunOwner,
+    val readerKey: String,
+  )
+
   private data class RunLifecycleOwner(
     val identity: ChatRunOwner,
     val awaitingCanonicalTerminal: Boolean = true,
@@ -612,6 +618,8 @@ class ChatController internal constructor(
 
   private val streamingAssistantState = MutableStateFlow<StreamingAssistant?>(null)
   internal val streamingAssistant: StateFlow<StreamingAssistant?> = streamingAssistantState.asStateFlow()
+  private val refreshingRepliesState = MutableStateFlow<List<ReplyRefresh>>(emptyList())
+  internal val refreshingReplies = refreshingRepliesState.asStateFlow()
 
   private val turnToolCallsById = ConcurrentHashMap<Pair<ChatRunOwner?, String>, ChatPendingToolCall>()
   private val _pendingToolCalls = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
@@ -7151,6 +7159,12 @@ class ChatController internal constructor(
           if (state == "error" && (isPending || ownsDiagnostic)) {
             updateLocalizedErrorText(payload["errorMessage"].asStringOrNull()?.let(::verbatimText) ?: nativeText("Chat failed"))
           }
+          val finalReply =
+            if (terminalHasAssistantMessage && runId != null) {
+              liveRunOwner(runId)?.let { ReplyRefresh(it, localRunKey(runId)) }
+            } else {
+              null
+            }
           if (runId != null && !isPending) {
             clearLiveRunUi(runId)
             if (resolvesWithoutReply) terminalWithoutReplyRunIds.add(runId)
@@ -7158,6 +7172,7 @@ class ChatController internal constructor(
             refreshCurrentHistoryBestEffort(
               runIdsToReconcile = setOf(runId),
               purpose = HistoryRefreshPurpose.RestoreSession,
+              finalReply = finalReply,
             )
             return
           }
@@ -7177,6 +7192,7 @@ class ChatController internal constructor(
           refreshCurrentHistoryBestEffort(
             runIdsToReconcile = terminalRunIds,
             purpose = HistoryRefreshPurpose.RestoreSession,
+            finalReply = finalReply,
           )
         }
       }
@@ -8348,6 +8364,7 @@ class ChatController internal constructor(
   private fun refreshCurrentHistoryBestEffort(
     runIdsToReconcile: Set<String> = emptySet(),
     purpose: HistoryRefreshPurpose = HistoryRefreshPurpose.ReconcileRun,
+    finalReply: ReplyRefresh? = null,
   ) {
     val sessionKey = _sessionKey.value
     val generation = historyLoadGeneration.get()
@@ -8399,7 +8416,9 @@ class ChatController internal constructor(
       )
       return
     }
-    scope.launch { refresh() }
+    if (finalReply != null) refreshingRepliesState.update { it + finalReply }
+    val job = scope.launch { refresh() }
+    if (finalReply != null) job.invokeOnCompletion { refreshingRepliesState.update { it - finalReply } }
   }
 
   private class InvalidHistoryCursor(
@@ -8723,7 +8742,6 @@ class ChatController internal constructor(
     // v2026.7.1-2 retains entry IDs but signals display caps with an exact terminal suffix.
     // Native clients can outlive their Gateway; normalize here until the minimum supported
     // Gateway guarantees the structural marker. The retrieval cap differs from history's.
-    val legacySuffix = "\n...(truncated)..."
     val truncated = metadata?.get("truncated")
     return ChatMessage(
       id = UUID.randomUUID().toString(),
@@ -8756,7 +8774,7 @@ class ChatController internal constructor(
       isSyntheticDisplay = obj["openclawMessageToolMirror"].asObjectOrNull() != null || obj["openclawStreamFallback"].asObjectOrNull() != null,
       truncated =
         truncated == JsonPrimitive(true) ||
-          (truncated == null && content.any { it.type == "text" && it.text?.length == maxChars + legacySuffix.length && it.text.endsWith(legacySuffix) }),
+          (truncated == null && content.any { it.type == "text" && it.text?.length == maxChars + CHAT_HISTORY_TRUNCATION_SUFFIX.length && it.text.endsWith(CHAT_HISTORY_TRUNCATION_SUFFIX) }),
       provenance = parseChatMessageProvenance(obj["provenance"]),
       transcriptMarker = parseChatTranscriptMarker(obj, role),
       senderLabel = obj["senderLabel"].asJsonStringOrNull()?.trim()?.takeIf { role == "user" && it.isNotEmpty() },

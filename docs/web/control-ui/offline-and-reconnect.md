@@ -18,6 +18,10 @@ What survives a dropped connection, and how the Control UI recovers when it retu
 A dropped Gateway connection does not sign you out. The dashboard stays visible
 and retries automatically.
 
+On a slow link, the dashboard can wait up to 65 seconds each for the WebSocket
+to open, for the Gateway challenge, and for sign-in to finish. The Gateway
+also has its own [handshake deadline](/gateway/protocol/handshake#hello-response).
+
 - The sidebar avatar has a connection dot: green when healthy, amber during
   recovery or suspension, red when disconnected or a refresh is required.
 - The sidebar footer explains the interruption and briefly shows **Connected**

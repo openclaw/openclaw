@@ -712,9 +712,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         this.state.updateSidebarLayout(layout, { geometryOnly: true });
       }
     }
-    this.setConversationVisible(
-      Boolean(
-        this.state &&
+    if (this.state) {
+      this.setConversationVisible(
         this.isSlotShown(
           resolveSidebarLayoutForBoard({
             board: this.resolveBoardView(),
@@ -723,8 +722,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           }),
           "conversation",
         ),
-      ),
-    );
+      );
+    }
     void this.startPresentedWelcome();
   }
 

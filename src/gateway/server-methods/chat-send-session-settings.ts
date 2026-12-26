@@ -6,13 +6,15 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 
 export const SESSION_SETTINGS_CHANGED_ERROR_REASON = "session-settings-changed";
-type AdmittedChatSendSessionSettings =
+export const ADOPTED_SESSION_SETTINGS_MESSAGE =
+  "This chat already has its own permission settings. Send the message again.";
+export type AdmittedChatSendSessionSettings =
   | Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>
   | undefined;
 
 export function captureAdmittedChatSendSessionSettings(params: {
   commit: boolean;
-  entry: SessionEntry | undefined;
+  entry: Pick<SessionEntry, "permissionMode" | "toolOverrides"> | undefined;
   expectedPermissionMode: NormalizedChatSendRequest["p"]["expectedPermissionMode"];
   expectedToolOverrides: NormalizedChatSendRequest["p"]["expectedToolOverrides"];
 }): AdmittedChatSendSessionSettings {
@@ -32,4 +34,24 @@ export function captureAdmittedChatSendSessionSettings(params: {
     permissionMode: entry?.permissionMode,
     toolOverrides: normalizeSessionToolOverrides(entry?.toolOverrides),
   });
+}
+
+export function assertAdoptedChatSendSessionSettings(params: {
+  admitted: AdmittedChatSendSessionSettings;
+  entry: Pick<SessionEntry, "permissionMode" | "toolOverrides">;
+  expectedPermissionMode: NormalizedChatSendRequest["p"]["expectedPermissionMode"];
+  expectedToolOverrides: NormalizedChatSendRequest["p"]["expectedToolOverrides"];
+}): void {
+  let adopted: AdmittedChatSendSessionSettings;
+  try {
+    adopted = captureAdmittedChatSendSessionSettings({ ...params, commit: true });
+  } catch {
+    throw new Error(ADOPTED_SESSION_SETTINGS_MESSAGE);
+  }
+  if (
+    (params.admitted?.permissionMode ?? null) !== (adopted?.permissionMode ?? null) ||
+    !sessionToolOverridesEqual(params.admitted?.toolOverrides, adopted?.toolOverrides)
+  ) {
+    throw new Error(ADOPTED_SESSION_SETTINGS_MESSAGE);
+  }
 }
