@@ -70,7 +70,11 @@ export async function acquireGitSource(params: {
     const safe = (value: string) => sanitizeForLog(redactSensitiveUrlLikeString(value));
     const label = safe(params.label);
     const ref = safe(params.ref ?? "");
-    const detail = safe(describeGitFailure(details));
+    const detail = describeGitFailure({
+      ...details,
+      stdout: safe(details.stdout.trim()),
+      stderr: safe(details.stderr.trim()),
+    });
     return {
       ok: false as const,
       error:

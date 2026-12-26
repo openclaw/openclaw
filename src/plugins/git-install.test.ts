@@ -585,6 +585,21 @@ describe("installPluginFromGitSpec", () => {
       error: "failed to clone github.com/acme/demo: signal SIGTERM: Cloning into 'repo'...",
     },
     {
+      failure: "clone timeout with a percent sign in its banner",
+      spec: "git:https://github.com/acme/demo.git",
+      results: [
+        {
+          code: 124,
+          stdout: "",
+          stderr: "Cloning into '/srv/50%-dir/repo'...\n",
+          signal: "SIGKILL",
+          termination: "timeout",
+        },
+      ],
+      error:
+        "failed to clone github.com/acme/demo: termination timeout: Cloning into '/srv/50%-dir/repo'...",
+    },
+    {
       failure: "silent checkout timeout",
       spec: "git:https://github.com/acme/demo.git@v1",
       results: [
