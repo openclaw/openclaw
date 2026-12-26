@@ -67,6 +67,17 @@ export function registerCopilotPromptTests({
       },
     );
 
+    it("sends current workspace guidance to the SDK while keeping the displayed prompt clean", async () => {
+      const { sdk, run } = makeAttempt();
+      const text = "Use the inherited workspace on this turn.";
+      await run({ prompt: "Start a helper", currentInboundContext: { text } });
+      expect(requireSession(sdk).sendAndWait.mock.calls[0]?.[0]).toMatchObject({
+        prompt: text + "\n\nStart a helper",
+        displayPrompt: "Start a helper",
+      });
+      expect(requireSystemMessage(sdk)).not.toContain(text);
+    });
+
     it("wraps minimal context without inventing workspace sections", async () => {
       const { sdk, run } = makeAttempt();
       await run({ extraSystemPrompt: "Child policy.", promptMode: "minimal" });

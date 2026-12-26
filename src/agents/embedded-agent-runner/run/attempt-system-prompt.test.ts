@@ -106,6 +106,7 @@ afterEach(() => {
 const tool = (name: string) => fakeTool(name, name);
 
 async function preparePermissionPrompt({
+  spawnWorkspacePolicy,
   codeModeActive = false,
   isRawModelRun = false,
   requireExplicitMessageTarget,
@@ -119,6 +120,9 @@ async function preparePermissionPrompt({
   contextFiles = [],
 }: {
   additionalToolNames?: string[];
+  spawnWorkspacePolicy?: Parameters<
+    typeof prepareEmbeddedAttemptSystemPrompt
+  >[0]["spawnWorkspacePolicy"];
   contextFiles?: ReturnType<typeof createEmptyPromptBootstrap>["contextFiles"];
   codeModeActive?: boolean;
   isRawModelRun?: boolean;
@@ -210,6 +214,7 @@ async function preparePermissionPrompt({
       })),
     },
     capabilityToolNames,
+    spawnWorkspacePolicy,
     effectiveTools,
     setup: createAttemptSetupFixture({
       effectiveCwd: "/tmp/openclaw",
@@ -456,6 +461,22 @@ describe("buildAttemptSystemPrompt", () => {
         );
       }),
   );
+
+  it("keeps the inherited helper workspace in current-turn facts and out of the reusable prompt", async () => {
+    const { prepared, capabilityToolNames } = await preparePermissionPrompt({
+      additionalToolNames: ["sessions_spawn"],
+      spawnWorkspacePolicy: "inherit-only",
+    });
+    const guide = "in the inherited workspace";
+    expect(
+      prepared.runtimeContextFragments?.some((fragment) => fragment.text.includes(guide)),
+    ).toBe(true);
+    expect(prepared.systemPromptText).not.toContain(guide);
+    capabilityToolNames.delete("sessions_spawn");
+    expect(
+      prepared.runtimeContextFragments?.some((fragment) => fragment.text.includes(guide)),
+    ).toBe(false);
+  });
 
   it("keeps watched membership and titles out of the system prefix across turns and refresh", async () => {
     await withOpenClawTestState({ label: "watched-turn-context" }, async () => {
