@@ -7,6 +7,7 @@ import {
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getActiveCronJobCount } from "../cron/active-jobs.js";
+import { cronJobReadView } from "../cron/job-read-view.js";
 import { CronService } from "../cron/service.js";
 import type { CronJobCreate, CronStoredJob } from "../cron/types.js";
 import {
@@ -184,6 +185,55 @@ const unknownOrigin = {
   callerOrigin: { kind: "unknown" },
 };
 
+async function updateFromTelegram(
+  context: ReturnType<typeof createContext>,
+  params: {
+    profileId: string;
+    accountId: string;
+    id: string;
+    patch: { payload: { kind: "agentTurn"; message?: string; toolsAllow?: string[] } };
+  },
+) {
+  const client = createCronCallerClient("main", params.accountId, chat);
+  client.authenticatedUserProfile = gatewayProfile(params.profileId);
+  const identity = client.internal!.agentRuntimeIdentity!;
+  identity.turnSourceChannel = "telegram";
+  context.validateAgentRuntimeApprovalAuthority = () => true;
+  const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
+  identity.delegatedAuthority = { kind: "local", ...authority };
+  const scope = createCronCreatorAuthorityRunScope(
+    identity.operationalRunInstance.runId,
+    { kind: "external", channel: "telegram" },
+    { source: "channel-owner" },
+  );
+  const respond = vi.fn();
+  try {
+    await runWithCronCreatorAuthorityCapability(scope, () =>
+      withGatewayToolCallerIdentity(
+        { ...identity, approvalAuthority: authority },
+        async () => {
+          identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint(
+            "cron.update",
+          );
+          const { id, patch } = params;
+          await cronHandlers["cron.update"]!({
+            req: { type: "req", id: "edit", method: "cron.update", params: { id, patch } },
+            params: { id, patch },
+            respond,
+            context,
+            client,
+            isWebchatConnect: () => false,
+          });
+        },
+      ),
+    );
+  } finally {
+    revokeCronCreatorAuthorityRunScope(scope);
+    releaseAgentRunDelegatedAuthority(authority);
+  }
+  return respond;
+}
+
 it.each([
   { policy: "account", scheduledToolPolicy: accountPolicy, toolsAllowProvenance: unknownOrigin },
   {
@@ -264,46 +314,12 @@ it.each([
             toolsAllowProvenance: tools.toolsAllowProvenance,
           });
 
-          const client = createCronCallerClient("main", "default", chat);
-          client.authenticatedUserProfile = gatewayProfile(telegramProfileId);
-          const identity = client.internal!.agentRuntimeIdentity!;
-          identity.turnSourceChannel = "telegram";
-          context.validateAgentRuntimeApprovalAuthority = () => true;
-          const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
-          identity.delegatedAuthority = { kind: "local", ...authority };
-          const scope = createCronCreatorAuthorityRunScope(
-            identity.operationalRunInstance.runId,
-            { kind: "external", channel: "telegram" },
-            { source: "channel-owner" },
-          );
-          const respond = vi.fn();
-          try {
-            await runWithCronCreatorAuthorityCapability(scope, () =>
-              withGatewayToolCallerIdentity(
-                { ...identity, approvalAuthority: authority },
-                async () => {
-                  identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint(
-                    "cron.update",
-                  );
-                  const params = {
-                    id,
-                    patch: { payload: { kind: "agentTurn", message: "Write a shorter report" } },
-                  };
-                  await cronHandlers["cron.update"]!({
-                    req: { type: "req", id: "edit", method: "cron.update", params },
-                    params,
-                    respond,
-                    context,
-                    client,
-                    isWebchatConnect: () => false,
-                  });
-                },
-              ),
-            );
-          } finally {
-            revokeCronCreatorAuthorityRunScope(scope);
-            releaseAgentRunDelegatedAuthority(authority);
-          }
+          const respond = await updateFromTelegram(context, {
+            profileId: telegramProfileId,
+            accountId: "default",
+            id,
+            patch: { payload: { kind: "agentTurn", message: "Write a shorter report" } },
+          });
           expect(respond.mock.calls[0]?.[2]).toBeUndefined();
           expect(respond.mock.calls[0]?.[0]).toBe(true);
 
@@ -323,6 +339,76 @@ it.each([
     );
   },
 );
+
+it("lets a Telegram creator reauthorize an automation after an operator's edit", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async ({ stateDir }) => {
+      const { id: profileId } = await ensureCanonicalUserProfileForEmail("owner@example.test");
+      const config: OpenClawConfig = { commands: { ownerAllowFrom: ["telegram:100"] } };
+      const { context, runs, start } = createHarness(stateDir, config);
+      const toolsAllow = ["read", "exec"];
+      const before = start();
+      const { id } = await before.add({
+        name: "Report",
+        agentId: "main",
+        enabled: true,
+        schedule: hourly,
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        owner: { agentId: "main", sessionKey: chat, accountId: "work" },
+        payload: { ...turn, toolsAllow },
+      });
+      before.stop();
+      await before.waitForIdle();
+      const row = readRow(id);
+      const { source } = operatorSource;
+      openOpenClawStateDatabase()
+        .db.prepare("UPDATE cron_jobs SET job_json = ? WHERE job_id = ?")
+        .run(
+          JSON.stringify({
+            ...row,
+            ownerProfileId: profileId,
+            scheduledToolPolicy: { ...accountPolicy, ownerAccountId: "work" },
+            toolsAllowProvenance: unknownOrigin,
+            operatorSource: {
+              ...operatorSource,
+              source: { ...source, snapshot: { ...source.snapshot, profileId } },
+            },
+          }),
+          id,
+        );
+      const cron = start();
+      try {
+        await cron.update(
+          id,
+          { payload: { kind: "agentTurn", message: "Edited by an operator" } },
+          { saver: { profileId } },
+        );
+        const edited = cron.getJob(id) as CronStoredJob;
+        expect(cronJobReadView(edited).reauthorizationRequired).toBe(true);
+        const respond = await updateFromTelegram(context, {
+          profileId,
+          accountId: "work",
+          id,
+          patch: { payload: { kind: "agentTurn", toolsAllow } },
+        });
+        expect(respond.mock.calls[0]?.[2]).toBeUndefined();
+        const saved = cron.getJob(id) as CronStoredJob;
+        expect(cronJobReadView(saved).reauthorizationRequired).toBe(false);
+        expect(saved.payload).toEqual(edited.payload);
+        expect(saved.schedule).toEqual(edited.schedule);
+        expect(saved.owner).toEqual(edited.owner);
+        await cron.run(id, "force");
+        expect(cron.getJob(id)?.state).toMatchObject({ lastRunStatus: "ok" });
+        expect(runs).toHaveLength(1);
+      } finally {
+        cron.stop();
+        await cron.waitForIdle();
+      }
+    },
+  );
+});
 
 it("leaves an old disabled job without a login or person off until an owner enables it", async () => {
   await withOpenClawTestState(
