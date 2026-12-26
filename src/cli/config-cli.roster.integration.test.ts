@@ -44,6 +44,7 @@ describe("config cli roster integration", () => {
         snapshot,
       });
       const command = warnings[0]?.match(/To restore this value, run "(.+)"\.$/)?.[1];
+      expect(command).toBe(`openclaw config set agents.defaults.sessionStore.agentId "'123'"`);
       const argv = splitShellArgs(command ?? "");
       expect(argv?.shift()).toBe("openclaw");
       await invoke(argv ?? []);
