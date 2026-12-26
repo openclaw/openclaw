@@ -173,6 +173,27 @@ it.each([
     expect(options.onStop).toHaveBeenCalledOnce();
   },
 );
+it("reports startup failure when the helper closes before replying to Configure", async () => {
+  const { checkNativeGatewayDesktop } = await import("./computer-process.js");
+  const { spawn } =
+    await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  mac.spawn.mockImplementationOnce(() =>
+    spawn(process.execPath, ["-e", "process.exit(1)"], {
+      env: {},
+      stdio: ["pipe", "pipe", "ignore"],
+      timeout: 5000,
+    }),
+  );
+  await expect(
+    checkNativeGatewayDesktop({
+      signal: new AbortController().signal,
+      assertCurrent: vi.fn(),
+      update: vi.fn(),
+    }),
+  ).rejects.toThrow("The desktop helper could not start");
+  expect(mac.spawn).toHaveBeenCalledOnce();
+});
+
 it.each([0, 1])(
   "joins an isolated helper and its driver before saving (driver exit %i)",
   async (status) => {

@@ -280,6 +280,9 @@ function start(app: string, home: string, request: string, options: Options) {
   async function release() {
     stop();
     if (!(await shutdown.promise)) {
+      if (finished && !leased && !signal.aborted) {
+        await response.promise;
+      }
       throw new MacGatewayDesktopError("cleanup");
     }
   }
