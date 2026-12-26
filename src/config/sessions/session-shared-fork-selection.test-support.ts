@@ -115,6 +115,11 @@ function history(sessionId: string, seed: number): TranscriptEvent[] {
         ...(next() < 0.4 ? {} : { label: "saved " + String(turn) }),
       });
     }
+    if (seed % 5 === 0 && next() < 0.1) {
+      const before: string | null = tip;
+      push({ type: "label", targetId: "event-" + String(ids.length + 1), label: "too early" });
+      tip = before;
+    }
   }
   return events;
 }

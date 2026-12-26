@@ -25,7 +25,7 @@ export function readActiveForkPosition(
   database: OpenClawAgentDatabase,
   sessionId: string,
   eventId: string,
-): number | undefined {
+): { position: number; seq: number } | undefined {
   return executeSqliteQueryTakeFirstSync(
     database.db,
     getForkPathKysely(database)
@@ -35,10 +35,10 @@ export function readActiveForkPosition(
           .onRef("active.session_id", "=", "identity.session_id")
           .onRef("active.event_seq", "=", "identity.seq"),
       )
-      .select("active.active_position")
+      .select(["active.active_position as position", "active.event_seq as seq"])
       .where("identity.session_id", "=", sessionId)
       .where("identity.event_id", "=", eventId),
-  )?.active_position;
+  );
 }
 
 export function readSharedForkPath(

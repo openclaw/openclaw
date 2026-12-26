@@ -285,8 +285,8 @@ function readForkLabels(
       latest.delete(targetId);
       continue;
     }
-    const position = readActiveForkPosition(database, sessionId, targetId);
-    if (position !== undefined && position < endPosition) {
+    const target = readActiveForkPosition(database, sessionId, targetId);
+    if (target && target.position < endPosition && target.seq < row.seq) {
       latest.set(targetId, { targetId, label: event.label || undefined, timestamp });
     }
   }

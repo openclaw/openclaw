@@ -30,7 +30,7 @@ export function forkSharedSessionAtMessage(
   if (sourceHead === null || !canCopySessionForkProjection(database, sourceSessionId, sourceHead)) {
     return undefined;
   }
-  const position = readActiveForkPosition(database, sourceSessionId, params.entryId);
+  const position = readActiveForkPosition(database, sourceSessionId, params.entryId)?.position;
   const path = position ? readSharedForkPath(database, sourceSessionId, position) : undefined;
   const header = readTranscriptEventAtSeqInTransaction(database, sourceSessionId, 0)?.event;
   if (!path || !header) {
