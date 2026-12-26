@@ -273,8 +273,23 @@ describe("application agent creation", () => {
     );
     expect(toast.toasts[0]?.active).toBe(true);
     expect(toast.querySelector(".app-toast__description")?.textContent).toContain(
-      "Provider credentials expired",
+      "Check your account in Models and try again. Provider credentials expired",
     );
+  });
+
+  it.each([
+    ["inherit-main", "INVALID_REQUEST", "No agent with ID main. Choose Default or Restricted."],
+    [undefined, "INVALID_REQUEST", "Choose another name."],
+    ["restricted", "UNAVAILABLE", "Inference unavailable."],
+  ] as const)("reports %s creation failures with code %s", async (accessPreset, code, reason) => {
+    const { context, request, toast } = await fixture();
+    request.mockRejectedValueOnce(agentCreationRejection(reason, code));
+    await createApplicationAgent(context, { name: "Scout", avatar: null, accessPreset });
+    const expected =
+      accessPreset === "inherit-main"
+        ? reason
+        : `Couldn’t create an agent. Check your account in Models and try again. ${reason}`;
+    await vi.waitFor(() => expect(toast.toasts[0]?.options.message).toBe(expected));
   });
 
   it("restores the prior chat if the same Gateway disconnects during verification", async () => {

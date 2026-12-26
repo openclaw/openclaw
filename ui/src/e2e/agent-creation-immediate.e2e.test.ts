@@ -183,6 +183,9 @@ suite.define(() => {
       const dialog = page.locator(".agent-create-dialog");
       await dialog.waitFor({ state: "visible" });
       await dialog.locator('input[name="name"]').fill("New agent");
+      const access = dialog.getByRole("combobox", { name: "Working access" });
+      expect(await access.inputValue()).toBe("");
+      await access.selectOption({ label: "Restricted: can't run commands or use files" });
       const submit = dialog.locator('button[type="submit"]');
       const proofTime = Date.now();
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
@@ -243,6 +246,7 @@ suite.define(() => {
         console.log("Creation copy proof:", artifacts);
       }
       const request = await gateway.waitForRequest("agents.create");
+      expect(request.params).toMatchObject({ accessPreset: "restricted", onboarding: true });
       if (
         !request.params ||
         typeof request.params !== "object" ||

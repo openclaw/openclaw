@@ -5,6 +5,9 @@ import { NonEmptyString } from "./primitives.js";
 
 export const AgentsCreateParamsSchema = closedObject({
   name: NonEmptyString,
+  accessPreset: Type.Optional(
+    Type.Union([Type.Literal("restricted"), Type.Literal("inherit-main")]),
+  ),
   agentId: Type.Optional(NonEmptyString),
   onboarding: Type.Optional(Type.Boolean()),
   locale: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),

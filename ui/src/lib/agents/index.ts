@@ -368,17 +368,18 @@ export function createAgentCapability(gateway: AgentGateway) {
     async create(
       name: string,
       onStarted?: (agentId: string) => void,
-      identity?: { avatar?: string },
+      identity?: Pick<AgentCreationAttempt, "avatar" | "accessPreset">,
     ): Promise<AgentCreationResult | null> {
       const client = state.client;
       if (!client || !state.connected || disposed || state.pendingAgent) {
         return null;
       }
-      const previous = creationAttempts.get(client.gatewayUrl);
+      const prior = creationAttempts.get(client.gatewayUrl);
+      const previous = prior?.accessPreset === identity?.accessPreset ? prior : undefined;
       const attempt = previous ?? {
         agentId: `bot-${crypto.randomUUID()}`,
         name,
-        ...(identity?.avatar ? { avatar: identity.avatar } : {}),
+        ...identity,
       };
       const { agentId } = attempt;
       const pending = beginCreation({ id: agentId, name: attempt.name });

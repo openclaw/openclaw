@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { AgentsCreateParams } from "@openclaw/gateway-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { applyAgentBindings, parseBindingSpecs } from "../commands/agents.bindings.js";
 import {
@@ -43,7 +44,7 @@ import {
 } from "./agent-create-retained-stores.js";
 import { claimCompletedAgentDeletion } from "./agent-lifecycle-registry.js";
 import { listAgentRoles, loadAgentRole } from "./agent-roles.js";
-import { toAgentEntriesRecord } from "./agent-scope-config.js";
+import { resolveAgentEntry, toAgentEntriesRecord } from "./agent-scope-config.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { resolveAuthProfileDatabasePath } from "./auth-profiles/sqlite.js";
@@ -83,6 +84,7 @@ type CreateError = {
     | "already-exists"
     | "deletion-pending"
     | "invalid-bindings"
+    | "invalid-access"
     | "unfinished-bootstrap"
     | "legacy-session-migration-required"
     | "shared-auth-store-owned-by-main"
@@ -102,6 +104,7 @@ type ConfigCommitReceipt = {
 };
 
 type CreateAgentParams = {
+  accessPreset?: AgentsCreateParams["accessPreset"];
   name?: string;
   role?: string;
   purpose?: string;
@@ -131,6 +134,7 @@ type CreateAgentParams = {
 };
 
 class InvalidWorkspaceError extends Error {}
+export class InvalidAccessError extends Error {}
 class InvalidAgentBindingsError extends Error {}
 class UnfinishedRoleBootstrapError extends Error {}
 
@@ -254,6 +258,33 @@ export async function checkAgentCreationGate(rawAgentId: string): Promise<Create
     }
     return undefined;
   });
+}
+
+export const EXISTING_AGENT_ACCESS_ERROR =
+  "Access presets apply only to new agents. Choose a new ID or change the agent's settings.";
+
+export function resolveAgentCreationAccess(
+  saved: OpenClawConfig | undefined,
+  preset: NonNullable<AgentsCreateParams["accessPreset"]>,
+): Pick<AgentEntryConfig, "tools" | "sandbox" | "newSessionPermissionMode"> {
+  if (preset === "restricted") {
+    return {
+      // workspaceOnly makes CLI runtimes drop their own file and command tools, or refuse to start.
+      tools: {
+        profile: "minimal",
+        alsoAllow: [],
+        deny: ["read", "exec"],
+        fs: { workspaceOnly: true },
+      },
+      newSessionPermissionMode: "read-only",
+    };
+  }
+  const main = saved && resolveAgentEntry(saved, BOOTSTRAP_AGENT_ID);
+  if (!main) {
+    throw new InvalidAccessError("No agent with ID main. Choose Default or Restricted.");
+  }
+  const { tools, sandbox, newSessionPermissionMode } = main;
+  return { tools, sandbox, newSessionPermissionMode };
 }
 
 export async function createAgent(params: CreateAgentParams): Promise<CreateAgentResult> {
@@ -410,6 +441,9 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           const currentEntries = bootstrappingFirstAgent ? [] : listAgentEntries(currentConfig);
           const existingIndex = findAgentEntryIndex(currentEntries, agentId);
           const existingEntry = currentEntries[existingIndex];
+          if (existingEntry && params.accessPreset) {
+            throw new DuplicateAgentError(EXISTING_AGENT_ACCESS_ERROR);
+          }
           if (existingIndex >= 0 && restoringRetained) {
             await migrateRetainedAgentStores({
               agentId,
@@ -489,9 +523,18 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             model,
             identity,
           });
-          if (params.entry || template) {
+          const access =
+            params.accessPreset &&
+            resolveAgentCreationAccess(context.snapshot.authoredConfig, params.accessPreset);
+          if (params.entry || template || access) {
             const list = listAgentEntries(nextConfig);
             const index = findAgentEntryIndex(list, agentId);
+            const entry = params.entry;
+            if (access && (entry?.tools || entry?.sandbox || entry?.newSessionPermissionMode)) {
+              throw new InvalidAccessError(
+                "This agent already has access settings. Choose Default to keep them.",
+              );
+            }
             list[index] = {
               ...list[index],
               ...(template
@@ -506,6 +549,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
                   }
                 : {}),
               ...params.entry,
+              ...access,
               id: agentId,
               name,
               workspace: workspaceDir,
@@ -556,7 +600,18 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           const skipBootstrap = template
             ? false
             : (params.skipBootstrap ?? nextConfig.agents?.defaults?.skipBootstrap);
-          if (template && (await isWorkspaceBootstrapPending(workspaceDir))) {
+          const templates =
+            identity &&
+            (params.accessPreset === "restricted" || (template && params.entry?.identity))
+              ? {
+                  ...template?.files,
+                  [DEFAULT_IDENTITY_FILENAME]: mergeIdentityMarkdownContent(
+                    template?.files[DEFAULT_IDENTITY_FILENAME],
+                    identity,
+                  ),
+                }
+              : template?.files;
+          if (templates && (await isWorkspaceBootstrapPending(workspaceDir))) {
             throw new UnfinishedRoleBootstrapError();
           }
           beforePersistentApply();
@@ -564,21 +619,8 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             dir: workspaceDir,
             guard: { assertHost, recoveryHoldPredicate: recoveryHoldPredicate() },
             ensureBootstrapFiles: !skipBootstrap && !params.deferInitialization,
+            templates,
             purpose: params.purpose,
-            ...(template
-              ? {
-                  templates:
-                    params.entry?.identity && identity
-                      ? {
-                          ...template.files,
-                          [DEFAULT_IDENTITY_FILENAME]: mergeIdentityMarkdownContent(
-                            template.files[DEFAULT_IDENTITY_FILENAME],
-                            identity,
-                          ),
-                        }
-                      : template.files,
-                }
-              : {}),
             skipOptionalBootstrapFiles: template
               ? []
               : (params.skipOptionalBootstrapFiles ??
@@ -604,7 +646,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           await fs.mkdir(resolveSessionTranscriptsDirForAgent(agentId), { recursive: true });
           if (
             identity &&
-            !template &&
+            !templates &&
             !workspace.bootstrapPending &&
             !skipBootstrap &&
             !params.deferInitialization
@@ -710,6 +752,9 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
         agentId,
       );
     }
+    if (error instanceof InvalidAccessError) {
+      return createError("invalid-access", error.message, agentId);
+    }
     if (error instanceof InvalidWorkspaceError) {
       return createError("invalid-workspace", error.message, agentId);
     }
@@ -719,7 +764,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
     if (error instanceof UnfinishedRoleBootstrapError) {
       return createError(
         "unfinished-bootstrap",
-        "The workspace has an unfinished bootstrap. Complete it first or choose a new workspace for this role.",
+        "The workspace has an unfinished bootstrap. Complete it first or choose a new workspace.",
         agentId,
       );
     }

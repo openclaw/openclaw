@@ -2,7 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadAgentRole } from "../agents/agent-roles.js";
+import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
 import { loadAgentIdentityFromWorkspace } from "../agents/identity-file.js";
+import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import {
   createSystemAgentTool,
   type SystemAgentToolDirective,
@@ -135,6 +137,47 @@ describe("custodian role creation through persisted configuration", () => {
         }
       }),
   );
+
+  it("creates a Restricted agent ready for its first task despite fleet file tools", () =>
+    withState(async ({ root, configPath, runtime }) => {
+      const workspace = path.join(root, "scout");
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({ ...(await readConfig()), tools: { alsoAllow: ["read", "write"] } }),
+      );
+      const args = {
+        action: "create_agent",
+        agentId: "scout",
+        name: "Scout",
+        workspace,
+        purpose,
+        accessPreset: "restricted",
+      };
+      const { tool, approvedTool, directiveRef } = toolPair();
+      await tool.execute("propose", args);
+      await approvedTool.execute("approve", { ...args, approved: true });
+      const directive = directiveRef.current;
+      if (directive?.kind !== "approved-operation") {
+        throw new Error("missing approved creation operation");
+      }
+      const result = await executeSystemAgentOperation(directive.operation, runtime, {
+        approved: true,
+      });
+      expect(result).toMatchObject({ applied: true, bootstrapPending: false });
+      await ensureAgentWorkspace({ dir: workspace, ensureBootstrapFiles: true });
+      await expectAbsent(path.join(workspace, "BOOTSTRAP.md"));
+      expect(loadAgentIdentityFromWorkspace(workspace)?.name).toBe("Scout");
+      expect(await readText(workspace, "AGENTS.md")).toContain(purpose);
+      const cfg = await readConfig();
+      const scout = cfg.agents?.entries?.scout;
+      expect(scout?.newSessionPermissionMode).toBe("read-only");
+      const policies = resolveConfiguredToolPolicies({ cfg, agentTools: scout?.tools });
+      expect(
+        ["read", "write", "exec", "session_status"].filter((name) =>
+          isToolAllowedByPolicies(name, policies),
+        ),
+      ).toEqual(["session_status"]);
+    }));
 
   it("preserves existing instructions", () =>
     withState(async ({ root, configPath, original, runtime }) => {

@@ -55,16 +55,6 @@ async function resolveTestProposal(
   return await resolveProposal(params.proposal);
 }
 
-async function queueDelegatedApproval(
-  params: Parameters<typeof resolveTestProposal>[0],
-): Promise<string> {
-  const resolution = await resolveTestProposal(params);
-  if (resolution.kind !== "approval") {
-    throw new Error("expected a human approval request");
-  }
-  return resolution.id;
-}
-
 function delegatedApproval(
   testContext: TestContext,
   resolveOperatorApproval = vi.fn().mockResolvedValue(null),
@@ -93,7 +83,11 @@ function delegatedApproval(
     worker ? "delegated-worker-run" : "delegated-run",
   );
   const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
-  const queue = (workerTurnClaim?: WorkerSessionTurnClaim, fullPermission?: boolean) =>
+  const request = (
+    workerTurnClaim?: WorkerSessionTurnClaim,
+    fullPermission?: boolean,
+    sessionFullAccessConsent = false,
+  ) =>
     withGatewayToolCallerIdentity(
       {
         agentId: "main",
@@ -104,11 +98,12 @@ function delegatedApproval(
           ? {}
           : {
               fullPermission,
+              sessionFullAccessConsent,
               assertAutoApproveChangesCurrent: fullPermission ? () => {} : undefined,
             }),
       },
       () =>
-        queueDelegatedApproval({
+        resolveTestProposal({
           context,
           sessions,
           session,
@@ -117,7 +112,14 @@ function delegatedApproval(
           proposal,
         }),
     );
-  return { proposal, session, manager, publishResolved, authority, queue };
+  const queue = async (workerTurnClaim?: WorkerSessionTurnClaim, fullPermission?: boolean) => {
+    const result = await request(workerTurnClaim, fullPermission);
+    if (result.kind !== "approval") {
+      throw new Error("expected a human approval request");
+    }
+    return result.id;
+  };
+  return { proposal, session, manager, publishResolved, authority, queue, request };
 }
 
 function pausedApply() {
@@ -140,6 +142,29 @@ function pausedApply() {
 }
 
 describe("prepareDelegatedSystemAgentApproval", () => {
+  it.for(["inherit-main", "restricted"] as const)(
+    "handles %s creation under Full Access",
+    async (accessPreset, context) => {
+      const apply = vi.fn().mockResolvedValue({ text: "Applied", action: "none", applied: true });
+      const { manager, request } = delegatedApproval(context, apply, undefined, true, {
+        kind: "create-agent",
+        agentId: "finch",
+        accessPreset,
+      });
+      const result = await request(undefined, true, true);
+      expect(result.kind).toBe(accessPreset === "inherit-main" ? "approval" : "completed");
+      if (result.kind === "approval") {
+        expect(apply).not.toHaveBeenCalled();
+        expect((await manager.getSnapshot(result.id))?.request.description).toContain(
+          "same as Main",
+        );
+        await manager.resolve(result.id, "allow-once", "operator-ui");
+        await result.completion;
+      }
+      expect(apply).toHaveBeenCalledOnce();
+    },
+  );
+
   const grantChanges: [SystemAgentOperation, OpenClawConfig | undefined, string[]][] = [
     [
       {

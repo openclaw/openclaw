@@ -55,12 +55,18 @@ If your config already has an agent with a reserved ID, move it to another ID an
 | `--workspace <dir>`            | Workspace directory. Required without prompts, unless you use `--role`. |
 | `--role <role>`                | Start from a [role template](#role-templates).                          |
 | `--model <id>`                 | Model for the agent.                                                    |
+| `--access-preset <preset>`     | `restricted` or `inherit-main`. Omit for Gateway defaults.              |
 | `--agent-dir <dir>`            | Agent state directory.                                                  |
 | `--bind <channel[:accountId]>` | [Route a channel](#routing-bindings) to the agent. Repeatable.          |
 | `--non-interactive`            | Do not prompt. The name is required.                                    |
 | `--json`                       | Print a JSON summary. Prompts go to stderr.                             |
 
 `--workspace`, `--model`, `--agent-dir`, and `--bind` also turn prompts off.
+
+The **New agent** dialog and the setup assistant offer the same choices:
+
+- **Restricted** starts ready to chat without first-run setup. It uses the minimal OpenClaw tool profile without fleet additions, denies file reads and commands, and starts operator chats in Read only. An external runtime has to turn off its own file and command tools, or it refuses to start. Some runtimes can still start if you allow their own permissions.
+- **Same as Main** copies the saved tools, sandbox and new-chat permission mode of agent `main` once. This can include credentials, mounts and automatic approvals. It does not copy the workspace or sign-ins. When another agent requests this choice, you must approve it.
 
 When the local Gateway creates the agent, a relative `--workspace` resolves from the Gateway’s working directory. For offline creation, it resolves from the directory where you run the command. Use an absolute path to select the same workspace in either case.
 

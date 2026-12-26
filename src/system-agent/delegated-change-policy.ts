@@ -25,6 +25,9 @@ export function describeDelegatedChangePolicyApproval(
   if (operation.kind === "channel-bot-setting") {
     return "Changing what a channel bot can do or read always needs a person's approval, including in Full Access.";
   }
+  if (operation.kind === "create-agent" && operation.accessPreset === "inherit-main") {
+    return "Copying Main’s access can grant credentials and automatic approvals. Review this change first.";
+  }
   if (sessionFullAccessConsent) {
     return undefined;
   }

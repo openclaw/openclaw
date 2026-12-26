@@ -485,6 +485,9 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
         `create agent ${operation.agentId} with workspace ${operation.workspace ? shortenHomePath(resolveUserPath(operation.workspace)) : "the default for this agent"}`,
         operation.name ? `name: ${JSON.stringify(operation.name)}` : undefined,
         operation.purpose ? `purpose: ${JSON.stringify(operation.purpose)}` : undefined,
+        operation.accessPreset === "inherit-main"
+          ? "access: same as Main (may copy credentials)"
+          : operation.accessPreset && "access: restricted",
         operation.role
           ? `role: ${operation.role === "coordinator" ? "Chief of staff" : operation.role.charAt(0).toUpperCase() + operation.role.slice(1)}`
           : undefined,

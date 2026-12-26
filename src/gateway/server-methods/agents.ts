@@ -6,7 +6,11 @@ import {
   validateAgentsDeleteParams,
   validateAgentsUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { validateAgentIdInput } from "../../agents/agent-create.js";
+import {
+  InvalidAccessError,
+  resolveAgentCreationAccess,
+  validateAgentIdInput,
+} from "../../agents/agent-create.js";
 import { AgentSharedStoreOwnerError } from "../../agents/agent-delete-databases.js";
 import { resolveAgentIdForDeletion } from "../../agents/agent-delete-safety.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -23,6 +27,7 @@ import {
   AgentDeletionTargetsPendingError,
   assertAgentDeletionTargetsUnchanged,
 } from "../../config/agent-workspace-roster-transition.js";
+import { readConfigFileSnapshot } from "../../config/config.js";
 import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
@@ -63,10 +68,12 @@ import {
   startAgentOnboardingConversation,
   type PreparedAgentOnboarding,
 } from "./agents-onboarding.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
 } from "./local-state-owner.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -132,6 +139,21 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
+    if (
+      params.accessPreset === "inherit-main" &&
+      (!client || isSyntheticGatewayCaller(client) || client.internal?.remoteIngressPrincipal)
+    ) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Ask an admin to copy Main’s access directly, or choose Default or Restricted.",
+        ),
+      );
+      return;
+    }
+    const authority = readGatewayRequestMutationAuthority(options);
     let assertOwnerCurrent: (() => void) | undefined;
     try {
       assertOwnerCurrent = params.expectedOwnerId
@@ -151,10 +173,17 @@ export const agentsHandlers: GatewayRequestHandlers = {
         return;
       }
       try {
+        authority.assertCurrent();
+        const snapshot = await readConfigFileSnapshot();
+        if (params.accessPreset) {
+          resolveAgentCreationAccess(snapshot.authoredConfig, params.accessPreset);
+        }
         diagnostics?.mark("inference");
-        preparation = await prepareAgentOnboarding(options, identity.agentId, params);
+        preparation = await prepareAgentOnboarding(options, identity.agentId, params, snapshot);
       } catch (error) {
-        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
+        const code =
+          error instanceof InvalidAccessError ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE;
+        respond(false, undefined, errorShape(code, formatErrorMessage(error)));
         return;
       }
     }
@@ -164,6 +193,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       const result = await createAgentConfigEntry(
         {
           name: params.name,
+          accessPreset: params.accessPreset,
           ...(params.agentId ? { entry: { id: params.agentId, name: params.name } } : {}),
           workspace: params.workspace,
           model: params.model,
@@ -171,14 +201,14 @@ export const agentsHandlers: GatewayRequestHandlers = {
           avatar: params.avatar,
           beforePersistentApply: () => {
             assertOwnerCurrent?.();
-            preparation?.assertAuthorityCurrent();
+            authority.assertCurrent();
           },
           ...(preparation
             ? {
                 expectedConfigHash: preparation.expectedConfigHash,
                 assertBeforePublish: preparation.assertCurrent,
               }
-            : {}),
+            : { assertBeforePublish: authority.assertCurrent }),
           assertIdentityInputAllowed: captureGatewayClientUploadCommitGuard({
             method: "agents.create",
             requestParams: params,

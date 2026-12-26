@@ -7,6 +7,7 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   checkAgentCreationGate,
   createAgent,
+  EXISTING_AGENT_ACCESS_ERROR,
   validateAgentIdInput,
   type CreateAgentSuccess,
 } from "../agents/agent-create.js";
@@ -61,6 +62,7 @@ import {
 import type { ChannelChoice } from "./onboard-types.js";
 
 type AgentsAddOptions = {
+  accessPreset?: Parameters<typeof createAgent>[0]["accessPreset"];
   name?: string;
   workspace?: string;
   role?: string;
@@ -162,6 +164,7 @@ export async function agentsAddCommand(
       method: "agents.create",
       params: {
         name: nameInput,
+        accessPreset: opts.accessPreset,
         workspace: workspaceFlag,
         ...(opts.model ? { model: opts.model } : {}),
       },
@@ -174,6 +177,7 @@ export async function agentsAddCommand(
         withPluginLifecycleLease({}, async () => {
           const result = await createAgent({
             name: nameInput,
+            accessPreset: opts.accessPreset,
             workspace: workspaceFlag,
             ...(opts.role ? { role: opts.role } : {}),
             ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
@@ -299,6 +303,9 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       (agent) => normalizeAgentId(agent.id) === agentId,
     );
     if (existingAgent) {
+      if (opts.accessPreset) {
+        throwExpectedCliError(EXISTING_AGENT_ACCESS_ERROR);
+      }
       if (opts.role) {
         throwExpectedCliError(
           `Agent "${agentId}" already exists. Choose a new id to create an agent from a role.`,
@@ -588,6 +595,7 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       const created = await withPluginLifecycleLease({}, async () => {
         return await createAgent({
           entry: { ...stagedEntry, id: agentId },
+          accessPreset: opts.accessPreset,
           ...(opts.role ? { role: opts.role } : {}),
           stagedConfig: { config: nextConfig, writeSnapshot },
           transformConfig: transformConfigWithPendingPluginInstalls,

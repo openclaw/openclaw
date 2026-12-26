@@ -102,8 +102,8 @@ describe("agent creation outcome recovery", () => {
     ]);
   });
 
-  it("retains an uncertain attempt across reconnect and checks it on retry instead of creating a duplicate", async () => {
-    const { create, request, harness, started } = await fixture();
+  it("recovers the original agent after reconnect even if the retry changes its name and avatar", async () => {
+    const { agents, create, request, harness, started } = await fixture();
     request.mockRejectedValueOnce(new Error("Response lost"));
     request.mockResolvedValueOnce(absentAgent);
     await expect(create()).rejects.toThrow("hasn’t confirmed");
@@ -114,9 +114,27 @@ describe("agent creation outcome recovery", () => {
     request.mockRejectedValueOnce(new Error("Read unavailable"));
     await expect(create()).rejects.toThrow("hasn’t confirmed");
     request.mockResolvedValueOnce(savedAgent(attemptedId));
-    await expect(create()).resolves.toHaveProperty("agentId", attemptedId);
+    await expect(agents.create("Renamed", started, { avatar: "new.png" })).resolves.toMatchObject({
+      agentId: attemptedId,
+      name: "Recovered name",
+    });
     expect(started.mock.calls).toEqual([[attemptedId], [attemptedId], [attemptedId]]);
     expect(request.mock.calls.filter(([method]) => method === "agents.create")).toHaveLength(1);
+  });
+
+  it("starts a new attempt when the retry changes access", async () => {
+    const { agents, create, request, started } = await fixture();
+    request.mockRejectedValueOnce(new Error("Response lost")).mockResolvedValueOnce(absentAgent);
+    await expect(create()).rejects.toThrow("hasn’t confirmed");
+    request.mockImplementationOnce(createResponse);
+    await agents.create("New agent", started, { accessPreset: "restricted" });
+    expect(request).toHaveBeenLastCalledWith(
+      "agents.create",
+      expect.objectContaining({
+        agentId: expect.not.stringMatching(started.mock.calls[0]![0]),
+        accessPreset: "restricted",
+      }),
+    );
   });
 
   it("permits a fresh identity after a correlated rejection and authoritative absence", async () => {

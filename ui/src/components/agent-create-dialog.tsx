@@ -16,6 +16,7 @@ import { LOBSTER_PALETTE_WEIGHTS } from "../components/lobster-pet-palettes.ts";
 import { Icon } from "../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
+import type { AgentCreationIdentity } from "../lib/agents/creation-recovery.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
@@ -39,7 +40,7 @@ export function AgentCreateDialog(props: {
   context: ApplicationContext;
   onBrowseTemplates?: () => void;
   onCancel: () => void;
-  onCreate: (identity: { name: string; avatar: string | null }) => void;
+  onCreate: (identity: AgentCreationIdentity) => void;
 }) {
   const [name, setName] = createSignal("");
   const [avatar, setAvatar] = createSignal<string | null>(null);
@@ -105,7 +106,7 @@ export function AgentCreateDialog(props: {
 
   let nameInput: HTMLInputElement | null = null;
   let submitted = false;
-  function submit() {
+  function submit(form: HTMLFormElement) {
     if (needsGeneration()) {
       if (!pickerBusy() && !uploadBusy() && pickerFooter().canGenerate) {
         void pickerActions()?.generate();
@@ -117,7 +118,12 @@ export function AgentCreateDialog(props: {
       return;
     }
     submitted = true;
-    props.onCreate({ name: submittedName, avatar: avatar() });
+    const accessPreset = new FormData(form).get("accessPreset");
+    props.onCreate({
+      name: submittedName,
+      avatar: avatar(),
+      ...(accessPreset === "restricted" || accessPreset === "inherit-main" ? { accessPreset } : {}),
+    });
   }
 
   return (
@@ -131,7 +137,7 @@ export function AgentCreateDialog(props: {
         class="oc-dialog agent-create-dialog"
         onSubmit={(event) => {
           event.preventDefault();
-          submit();
+          submit(event.currentTarget);
         }}
       >
         <DialogHeader
@@ -179,6 +185,14 @@ export function AgentCreateDialog(props: {
               onInput={(event) => setName(event.currentTarget.value)}
               autofocus
             />
+          </label>
+          <label class="field">
+            <span>{t("agentChip.access")}</span>
+            <select name="accessPreset">
+              <option value="">{t("agentChip.accessDefault")}</option>
+              <option value="restricted">{t("agentChip.accessRestricted")}</option>
+              <option value="inherit-main">{t("agentChip.accessMain")}</option>
+            </select>
           </label>
           <AvatarPicker
             agentId={draftAgentId}

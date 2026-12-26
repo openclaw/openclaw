@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import * as config from "../../config/config.js";
+import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
 import * as snapshots from "../../config/runtime-snapshot.js";
 import {
   loadSessionEntryReadOnly,
@@ -62,23 +62,21 @@ function activeConfig() {
   vi.spyOn(snapshots, "getRuntimeConfigAppliedHash").mockReturnValue(
     snapshots.hashRuntimeConfigValue(cfg),
   );
-  vi.spyOn(config, "readConfigFileSnapshot").mockResolvedValue({
-    exists: true,
-    valid: true,
-    sourceConfig: cfg,
-    config: cfg,
-    runtimeConfig: cfg,
-    hash: "source-hash",
-  } as Awaited<ReturnType<typeof config.readConfigFileSnapshot>>);
+  return { ...createTestConfigSnapshot(cfg), hash: "source-hash" };
 }
 it("verifies primary inference before creation without using its output as the greeting", async () => {
-  activeConfig();
+  const snapshot = activeConfig();
   vi.mocked(verifySetupInferenceConfig).mockResolvedValue(verified);
   const options = invocation();
-  const prepared = await prepareAgentOnboarding(options, "bot-stable", {
-    name: "New agent",
-    onboarding: true,
-  });
+  const prepared = await prepareAgentOnboarding(
+    options,
+    "bot-stable",
+    {
+      name: "New agent",
+      onboarding: true,
+    },
+    snapshot,
+  );
   expect(prepared.expectedConfigHash).toBe("source-hash");
   expect(vi.mocked(verifySetupInferenceConfig).mock.calls[0]?.[0]).toMatchObject({
     agentId: "bot-stable",
@@ -90,14 +88,14 @@ it("verifies primary inference before creation without using its output as the g
   expect(prepared.assertCurrent).toThrow("Gateway settings changed");
 });
 it("rejects failed inference and settings drift before persistence", async () => {
-  activeConfig();
+  const snapshot = activeConfig();
   vi.mocked(verifySetupInferenceConfig).mockResolvedValueOnce({
     ok: false,
     status: "unavailable",
     error: "Provider offline",
   });
   await expect(
-    prepareAgentOnboarding(invocation(), "bot-stable", { name: "New agent" }),
+    prepareAgentOnboarding(invocation(), "bot-stable", { name: "New agent" }, snapshot),
   ).rejects.toThrow("Provider offline");
   const options = invocation();
   vi.mocked(verifySetupInferenceConfig).mockImplementationOnce(async () => {
@@ -105,7 +103,7 @@ it("rejects failed inference and settings drift before persistence", async () =>
     return verified;
   });
   await expect(
-    prepareAgentOnboarding(options, "bot-stable", { name: "New agent" }),
+    prepareAgentOnboarding(options, "bot-stable", { name: "New agent" }, snapshot),
   ).rejects.toThrow("Gateway settings changed");
 });
 it("persists the ordinary greeting before a detached model turn", async () => {

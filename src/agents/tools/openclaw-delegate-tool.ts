@@ -244,7 +244,8 @@ export function createOpenClawDelegateToolsForRun(
     catalogMode: "direct-only",
     description:
       "Setup/repair: Gateway restart, config, channels, plugins, published ClawHub Template review/install, agents, models/providers, API keys. Routine status/session/workspace: use available tools. " +
-      "Natural language starts a model turn. Deterministic recovery without helper inference: message 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>', 'config validate'; same approval/write checks. " +
+      "New agents: Default, Restricted, or Same as Main (requires approval). " +
+      "Prose starts a model turn. Model-free recovery: 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>', 'config validate'; same approval/write checks. " +
       "Named custom/local endpoints; provider IDs user-defined; api selects protocol. " +
       "Masked entry hides keys from model context; pass only credentials the user supplied for this setup; never echo them. " +
       "connectMcpServer=<server>: shared MCP sign-in after setup in this call; owner direct chat only; human consent required. " +

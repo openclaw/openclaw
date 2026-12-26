@@ -379,6 +379,7 @@ it.each<[string, Options, boolean]>([
       ),
   );
   expect(tool.description).toContain("Changes wait for the user to approve");
+  expect(tool.description).toContain("Default, Restricted, or Same as Main (requires approval)");
   if (options.agentChannel === "telegram") {
     expect(tool.description).toBe(delegate({ ...options, agentChannel: "webchat" }).description);
     expect(callGateway.mock.calls[0]?.[1]).toMatchObject({

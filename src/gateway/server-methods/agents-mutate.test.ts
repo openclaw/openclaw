@@ -158,6 +158,7 @@ vi.mock("../../config/config.js", async (importOriginal) => {
   return {
     ...(await importOriginal<typeof import("../../config/config.js")>()),
     getRuntimeConfig: () => mocks.loadConfigReturn,
+    readConfigFileSnapshot: async () => ({ authoredConfig: mocks.loadConfigReturn }),
     writeConfigFile: mocks.writeConfigFile,
     replaceConfigFile: async (params: { nextConfig: unknown }) =>
       await mocks.writeConfigFile(params.nextConfig),

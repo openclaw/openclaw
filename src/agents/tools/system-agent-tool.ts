@@ -202,6 +202,12 @@ const SystemAgentToolSchema = Type.Object({
   name: Type.Optional(
     Type.String({ description: "Display name for create_agent, separate from agentId" }),
   ),
+  accessPreset: Type.Optional(
+    stringEnum(["restricted", "inherit-main"], {
+      description:
+        "create_agent: omit for defaults; restricted has no file or command tools; inherit-main may copy credentials",
+    }),
+  ),
   purpose: Type.Optional(
     Type.String({
       description: "Operating purpose for a custom agent, saved in its workspace AGENTS.md",
@@ -418,6 +424,16 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
       };
     }
     case "create_agent": {
+      const { accessPreset } = params;
+      if (
+        accessPreset !== undefined &&
+        accessPreset !== "restricted" &&
+        accessPreset !== "inherit-main"
+      ) {
+        throw new ToolInputError(
+          "Choose restricted or inherit-main, or omit accessPreset for defaults.",
+        );
+      }
       const role = listAgentRoles().find((candidate) => candidate === params.role);
       if (params.role !== undefined && !role) {
         throw new ToolInputError(`openclaw: unknown role; choose ${listAgentRoles().join(", ")}`);
@@ -427,6 +443,7 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
       const model = optionalStrings("model");
       return {
         kind: "create-agent",
+        ...(accessPreset ? { accessPreset } : {}),
         agentId: requireParam(params, "agentId"),
         ...identity,
         ...(role ? { role } : {}),

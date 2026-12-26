@@ -507,7 +507,10 @@ async function ensureAgentWorkspaceOwned(
     assertHost?.();
   };
   const purpose = params?.purpose?.trim();
-  if (purpose && (params?.templates || getAgentWorkspaceAccess(dir))) {
+  if (
+    purpose &&
+    (params?.templates?.[DEFAULT_AGENTS_FILENAME] !== undefined || getAgentWorkspaceAccess(dir))
+  ) {
     throw new WorkspaceBootstrapSeedConflictError(
       "A custom agent purpose requires a local workspace without a bundled role.",
     );
@@ -687,10 +690,11 @@ async function ensureAgentWorkspaceOwned(
 
   if (!state.bootstrapSeededAt && !state.setupCompletedAt && !bootstrapExists) {
     if (
-      await workspaceProfileLooksConfigured({
+      params.templates?.[DEFAULT_IDENTITY_FILENAME] !== undefined ||
+      (await workspaceProfileLooksConfigured({
         dir,
         includeGitEvidence: !reseedingExpiredWorkspaceState,
-      })
+      }))
     ) {
       markState({ setupCompletedAt: nowIso() });
     } else {

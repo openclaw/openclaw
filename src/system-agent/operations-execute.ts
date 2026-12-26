@@ -447,6 +447,7 @@ export async function executeSystemAgentOperation(
         const { createAgentIdentityConfig } = await import("../agents/identity-file.js");
         const result = await ctx.commit(() =>
           createAgent({
+            accessPreset: operation.accessPreset,
             entry: {
               id: operation.agentId,
               ...(operation.name

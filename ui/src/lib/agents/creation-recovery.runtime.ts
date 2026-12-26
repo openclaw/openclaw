@@ -60,6 +60,7 @@ async function executeAgentCreation(
       created = await client.request<AgentCreationResult>("agents.create", {
         agentId: attempt.agentId,
         name: attempt.name,
+        ...(attempt.accessPreset ? { accessPreset: attempt.accessPreset } : {}),
         ...(attempt.avatar ? { avatar: attempt.avatar } : {}),
         onboarding: true,
         locale: i18n.getRequestedLocale(),
