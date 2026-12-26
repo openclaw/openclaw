@@ -96,6 +96,119 @@ async function results(page: Page, source: string) {
   return palette.getByRole("option");
 }
 suite.define(() => {
+  it.each(
+    ["sessions", "palette"].flatMap((source) =>
+      ["start", "end"].map((position) => [source, position]),
+    ),
+  )(
+    "centers and marks a search passage from %s near the %s of a long answer",
+    async (source, position) => {
+      const context = await suite.newBrowserContext({
+        viewport,
+        colorScheme: "light",
+        serviceWorkers: "block",
+      });
+      const page = await context.newPage();
+      const paragraphs = Array.from(
+        { length: 60 },
+        (_, i) =>
+          `Paragraph ${i}: The synthetic field trip planning notes continue with a detailed explanation.`,
+      ).join("\n\n");
+      const longAnswer = entry(
+        "long-answer",
+        17,
+        position === "start"
+          ? `Travel budget is the first finding.\n\n${paragraphs}`
+          : `Field trip planning.\n\n${paragraphs}\n\nTravel budget is the last finding.`,
+      );
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [row],
+        historyMessages: [longAnswer],
+        methodResponses: {
+          "sessions.search": { results: [hit(longAnswer)] },
+          "chat.startup": { messages: [longAnswer], sessionId, hasMore: false },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "sessions");
+      const matches = await results(page, source);
+      const match = matches.filter({
+        hasText:
+          position === "start" ? "Travel budget is the first finding" : "Field trip planning",
+      });
+      await match.waitFor();
+      expect(await match.getAttribute("href")).not.toContain("travel%20budget");
+      await match.click();
+      await page.locator('[data-entry-id="long-answer"].chat-bubble--reply-target').waitFor();
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await page.screenshot({ path: `.artifacts/search-passage-${source}-${position}.png` });
+      }
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const highlight = CSS.highlights.get("openclaw-chat-found");
+            const range = highlight && Array.from(highlight)[0];
+            const thread = document.querySelector(".chat-pane-cache__pane--active .chat-thread");
+            if (!(range instanceof Range) || !thread) {
+              return false;
+            }
+            const box = range.getBoundingClientRect();
+            const view = thread.getBoundingClientRect();
+            return (
+              range.toString().toLowerCase() === "travel budget" &&
+              box.top >= view.top &&
+              box.bottom <= view.bottom
+            );
+          }),
+        )
+        .toBe(true);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await page.screenshot({
+          path: `.artifacts/search-passage-${source}-${position}-settled.png`,
+        });
+      }
+    },
+  );
+  it("brings a matching passage into view inside an unwrapped code block", async () => {
+    const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
+    const page = await context.newPage();
+    const original = entry(
+      "code-answer",
+      17,
+      `\`\`\`text\n${"field ".repeat(250)}travel budget\n\`\`\``,
+    );
+    await installMockGateway(page, {
+      sessionKey: key,
+      sessions: [row],
+      historyMessages: [original],
+      methodResponses: {
+        "sessions.search": { results: [{ ...hit(original), snippet: "travel budget" }] },
+        "chat.startup": { messages: [original], sessionId, hasMore: false },
+      },
+    });
+    await page.goto(suite.server.baseUrl + "sessions");
+    await (await results(page, "palette")).filter({ hasText: "travel budget" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const range = Array.from(CSS.highlights.get("openclaw-chat-found") ?? [])[0];
+          if (!(range instanceof Range)) {
+            return false;
+          }
+          const clip = range.startContainer.parentElement?.closest(".code-block-viewport");
+          if (!clip) {
+            return false;
+          }
+          const box = range.getBoundingClientRect();
+          const bounds = clip.getBoundingClientRect();
+          return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right;
+        }),
+      )
+      .toBe(true);
+    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      await page.screenshot({ path: ".artifacts/search-passage-code-after.png" });
+    }
+  });
   it.each(["dashboard", "apps"])(
     "reveals a loaded reply original without leaving %s",
     async (face) => {
@@ -378,18 +491,26 @@ suite.define(() => {
     const transcript = location === "previous" ? previousId : sessionId;
     const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
     const page = await context.newPage();
-    const original = earlier[location === "loaded" ? 0 : 1]!;
+    const original =
+      location === "loaded"
+        ? entry(
+            "budget-question",
+            16,
+            `${"Synthetic trip notes. ".repeat(400)}Travel budget`,
+            "user",
+          )
+        : earlier[1]!;
     const matched = {
       ...hit(original),
       sessionId: transcript,
-      snippet: original.content,
+      snippet: location === "loaded" ? "Travel budget" : original.content,
     };
     const anchor = { messageId: matched.messageId, sessionId: transcript };
     const preview =
       location !== "outside"
         ? {
             ...original,
-            content: "Travel …",
+            content: `${original.content.slice(0, 8_000)}…`,
             __openclaw: { ...original["__openclaw"], truncated: true, reason: "display-cap" },
           }
         : original;
@@ -429,6 +550,26 @@ suite.define(() => {
       .getByText(original.content, { exact: true })
       .waitFor();
     expect(await page.locator(".chat-thread").getByText(original.content).count()).toBe(0);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const range = Array.from(CSS.highlights.get("openclaw-chat-found") ?? [])[0];
+          const reader = document.querySelector(".sidebar-markdown-reader");
+          if (!(range instanceof Range) || !reader?.contains(range.startContainer)) {
+            return false;
+          }
+          const box = range.getBoundingClientRect();
+          const bounds = reader.closest(".sidebar-content")?.getBoundingClientRect();
+          return (
+            range.toString().toLowerCase() === "travel budget" &&
+            Boolean(bounds && box.top >= bounds.top && box.bottom <= bounds.bottom)
+          );
+        }),
+      )
+      .toBe(true);
+    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1" && location === "loaded") {
+      await page.screenshot({ path: ".artifacts/search-passage-review-after.png" });
+    }
   });
   it.each(["missing", "denied", "replaced"])(
     "does not reveal a substitute when the result is %s",

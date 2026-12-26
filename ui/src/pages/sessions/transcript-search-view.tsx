@@ -20,6 +20,7 @@ import { formatMs, formatRelativeTimestamp } from "../../lib/format.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { messageSearchDestination } from "../../lib/sessions/message-search-destination.ts";
+import { rememberMessageSearchPassage } from "../../lib/sessions/message-search-passage.ts";
 import {
   TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH,
   type TranscriptSearchState,
@@ -273,9 +274,10 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                     class="sessions-transcript-search__result"
                     href={target().href}
                     onClick={(event: MouseEvent) =>
-                      handleNavigationClick(event, () =>
-                        props.onNavigateToMessage(target().options),
-                      )
+                      handleNavigationClick(event, () => {
+                        rememberMessageSearchPassage(target().href, props.transcriptSearchQuery);
+                        props.onNavigateToMessage(target().options);
+                      })
                     }
                   >
                     <span class="sessions-transcript-search__result-header">

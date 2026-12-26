@@ -1,5 +1,6 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
 import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
+import { markFoundSearchRange, revealClippedSearchMatch } from "./chat-search-found.ts";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import type { TranscriptMessageTarget } from "./chat-transcript-session.ts";
 
@@ -11,7 +12,8 @@ const rowFor = (rows: RevealRows, target: TranscriptMessageTarget) =>
 export class ChatMessageReveal {
   candidate = emptyRows;
   committed = emptyRows;
-  private highlight: { elements: HTMLElement[]; timer: number } | null = null;
+  private highlight: { elements: HTMLElement[]; timer: number; clearRange?: () => void } | null =
+    null;
 
   constructor(private readonly messageElements: ReadonlyMap<string, HTMLElement>) {}
 
@@ -83,7 +85,13 @@ export class ChatMessageReveal {
       return false;
     }
     this.clear();
-    const rect = bubble.getBoundingClientRect();
+    const bubbleRect = bubble.getBoundingClientRect();
+    const found = typeof message === "string" ? null : message.passage?.firstMatch(bubble);
+    if (found) {
+      revealClippedSearchMatch(found.range, found.clip);
+    }
+    const foundRect = found?.range.getBoundingClientRect();
+    const rect = foundRect?.height ? foundRect : bubbleRect;
     const offset =
       element.scrollTop +
       rect.top -
@@ -101,11 +109,15 @@ export class ChatMessageReveal {
               messageKey,
               rowKey,
               top:
-                element.clientTop + (element.clientHeight - rect.height) / 2 + Math.min(0, offset),
+                bubbleRect.top -
+                element.getBoundingClientRect().top -
+                (Math.max(0, Math.min(offset, element.scrollHeight - element.clientHeight)) -
+                  element.scrollTop),
             }
           : undefined,
     };
     virtualizer.scrollToOffset(offset, { behavior });
+    const clearRange = foundRect?.height && found ? markFoundSearchRange(found.range) : undefined;
     const duration = behavior === "auto" ? 1_000 : 1_200;
     const elements = [bubble];
     if (typeof message !== "string" && message.matchedKeys) {
@@ -127,6 +139,7 @@ export class ChatMessageReveal {
     }
     this.highlight = {
       elements,
+      clearRange,
       timer: window.setTimeout(() => this.clear(), duration),
     };
     return true;
@@ -137,6 +150,7 @@ export class ChatMessageReveal {
       return;
     }
     window.clearTimeout(this.highlight.timer);
+    this.highlight.clearRange?.();
     for (const part of this.highlight.elements) {
       part.classList.remove("chat-bubble--reply-target");
       part.style.removeProperty("--duration");

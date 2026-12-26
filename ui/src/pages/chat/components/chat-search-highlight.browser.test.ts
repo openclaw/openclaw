@@ -5,6 +5,7 @@ import {
   renderMarkdownCodeBlock,
 } from "../../../components/markdown-code-blocks.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
+import { markFoundSearchRange } from "./chat-search-found.ts";
 import { registerChatSearchTextBlock, watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { TranscriptSearchState } from "./chat-transcript-search-state.ts";
@@ -22,6 +23,35 @@ const nextFrame = () =>
   new Promise<void>((resolve) => {
     requestAnimationFrame(() => resolve());
   });
+
+it("keeps another pane's revealed search range when one pane clears", () => {
+  const first = document.createTextNode("first match");
+  const second = document.createTextNode("second match");
+  document.body.append(first, second);
+  const range = (node: Text) => {
+    const result = document.createRange();
+    result.selectNodeContents(node);
+    return result;
+  };
+  const firstRange = range(first);
+  const secondRange = range(second);
+  const clearFirst = markFoundSearchRange(firstRange);
+  const clearSecond = markFoundSearchRange(secondRange);
+  onTestFinished(() => {
+    clearFirst();
+    clearSecond();
+    first.remove();
+    second.remove();
+  });
+  expect(Array.from(CSS.highlights.get("openclaw-chat-found") ?? [])).toEqual([
+    firstRange,
+    secondRange,
+  ]);
+  clearFirst();
+  expect(Array.from(CSS.highlights.get("openclaw-chat-found") ?? [])).toEqual([secondRange]);
+  clearSecond();
+  expect(CSS.highlights.has("openclaw-chat-found")).toBe(false);
+});
 
 it("updates changed text without replacing other blocks or panes and retires closed searches", async () => {
   const first = document.body.appendChild(document.createElement("section"));

@@ -57,7 +57,11 @@ export type TranscriptProjectionSource = {
 
 export type TranscriptMessageTarget =
   | string
-  | { messageKey: string; matchedKeys?: ReadonlySet<string> };
+  | {
+      messageKey: string;
+      matchedKeys?: ReadonlySet<string>;
+      passage?: import("./chat-search-highlight-matcher.ts").SearchHighlightMatcher;
+    };
 
 export type ChatTranscriptSession = {
   readonly layout: Pick<TranscriptLayoutOwner, "viewportResizePending" | "configureRows" | "ready">;

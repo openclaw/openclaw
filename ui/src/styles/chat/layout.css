@@ -251,6 +251,11 @@ openclaw-pending-session-create {
   color: MarkText;
 }
 
+:is(.chat-text, .sidebar-markdown-reader)::highlight(openclaw-chat-found) {
+  background-color: Mark;
+  color: MarkText;
+}
+
 .chat-workspace-conflict-notice__content p,
 .chat-workspace-conflict-event p {
   margin: 0;

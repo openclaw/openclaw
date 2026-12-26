@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../i18n/index.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
+import { takeMessageSearchPassage } from "../../lib/sessions/message-search-passage.ts";
 import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
@@ -9,6 +10,7 @@ import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { buildMessageItems, persistedMessageEntryId } from "./chat-thread-items.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 
 function selectedSearchKeys(
@@ -176,7 +178,25 @@ export async function revealOriginalMessage(
         .map(({ message }) => prepareChatMessageRender(message).displayMarkdown)
         .join("\n\n");
       if (content.trim()) {
-        const slot = state.handleOpenSidebar({ kind: "markdown", content });
+        const query = route && takeMessageSearchPassage(route.href);
+        let passage = query ? compileTranscriptSearch(query).highlightMatcher : undefined;
+        const expiry = passage
+          ? window.setTimeout(() => {
+              passage = undefined;
+            }, 30_000)
+          : undefined;
+        const slot = state.handleOpenSidebar({
+          kind: "markdown",
+          content,
+          takeSearchPassage: passage
+            ? () => {
+                window.clearTimeout(expiry);
+                const matcher = passage;
+                passage = undefined;
+                return matcher;
+              }
+            : undefined,
+        });
         if (slot) {
           pane.onSidebarPanelOpened(slot);
         }
@@ -197,8 +217,13 @@ export async function revealOriginalMessage(
       }
       return;
     }
+    const query = route && takeMessageSearchPassage(route.href);
+    const passage = query ? compileTranscriptSearch(query).highlightMatcher : undefined;
+    const targetKey = firstKey ?? (passage ? items[0]?.key : undefined);
     if (
-      !pane.transcript.revealMessage(firstKey ? { messageKey: firstKey, matchedKeys } : messageId)
+      !pane.transcript.revealMessage(
+        targetKey ? { messageKey: targetKey, matchedKeys, passage } : messageId,
+      )
     ) {
       state.lastError = t("chat.messages.originalUnavailable");
     }
