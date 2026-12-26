@@ -12,7 +12,7 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { createTranscriptMemo } from "../components/chat-transcript-memo.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
-import { carryTalkPlacements } from "./conversation-state.ts";
+import { carryTalkPlacements, continueRealtimeTalkConversation } from "./conversation-state.ts";
 import {
   bindEndedTalkPlacement,
   bindRealtimeTalkDelivery,
@@ -229,25 +229,55 @@ export function resolveSplitTalkOptions(
   };
 }
 
+// Only an active call can change voices. Keep its handoff in the Talk
+// runtime and close the old transport synchronously after Chat admits the restart.
+function prepareVoiceReplacement(
+  state: ChatRealtimeState,
+  voiceChange: TalkVoiceChangeEvent,
+  generation: number,
+) {
+  const { realtimeTalkSession: previous, realtimeTalkVoiceController: voiceController } =
+    state.realtimeTalk.snapshot;
+  const replacementTransport = previous?.getTransport();
+  if (!previous || !replacementTransport) {
+    throw new Error(t("chat.voice.selectionFailed"));
+  }
+  const closed = previous.stop();
+  const conversation = continueRealtimeTalkConversation(
+    state.realtimeTalk.snapshot.realtimeTalkConversationState,
+  );
+  state.realtimeTalk.update({
+    realtimeTalkSession: null,
+    realtimeTalkConsultRunId: null,
+    realtimeTalkVideoStream: null,
+    realtimeTalkCameraDevices: [],
+    realtimeTalkConversationState: conversation,
+  });
+  return {
+    voiceChange,
+    voiceController,
+    replacementTransport,
+    closed,
+    itemPrefix: `voice-${generation}:`,
+    orderOffset: conversation.entries.length,
+  };
+}
+
+export type TalkVoiceReplacement = ReturnType<typeof prepareVoiceReplacement>;
+
 type RealtimeTalkStart = {
   client: GatewayBrowserClient;
   sessionKey: string;
-  voiceController: RealtimeTalkVoiceSelection | null;
   useSystemDefault: boolean;
-  voiceChange?: TalkVoiceChangeEvent;
-  replacementTransport: ReturnType<RealtimeTalkSession["getTransport"]>;
-  inputDeviceId?: string;
-  videoDeviceId?: string;
+  replacement?: TalkVoiceReplacement;
+  talkSettings: ReturnType<typeof loadSettings>;
   split?: SplitTalkOptions;
   playback: GatewaySpeechPlayback;
-  autoEnableCamera: boolean;
   talkChimes?: TalkChimePreferences;
-  itemPrefix: string;
-  orderOffset: number;
   stopRealtimeTalk: typeof stopChatRealtimeTalk;
   startRealtimeTalk: (
     useSystemDefault: boolean,
-    voiceChange?: TalkVoiceChangeEvent,
+    prepareReplacement?: () => TalkVoiceReplacement,
   ) => Promise<RealtimeTalkSession | undefined>;
 };
 
@@ -256,24 +286,25 @@ export async function startChatRealtimeSession(
   {
     client,
     sessionKey,
-    voiceController: initialVoiceController,
     useSystemDefault,
-    voiceChange,
-    replacementTransport,
-    inputDeviceId,
-    videoDeviceId,
+    replacement,
+    talkSettings,
     split,
     playback,
-    autoEnableCamera,
     talkChimes,
-    itemPrefix,
-    orderOffset,
     startRealtimeTalk,
     stopRealtimeTalk,
   }: RealtimeTalkStart,
 ): Promise<RealtimeTalkSession | undefined> {
-  let voiceController = initialVoiceController;
+  const { voiceChange, replacementTransport, itemPrefix = "", orderOffset = 0 } = replacement ?? {};
+  const inputDeviceId = useSystemDefault
+    ? undefined
+    : talkSettings.realtimeTalkInputDeviceId?.trim() || undefined;
+  const videoDeviceId = talkSettings.realtimeTalkVideoDeviceId?.trim() || undefined;
+  const autoEnableCamera = talkSettings.talkCameraAutoEnable === true;
+  let voiceController = replacement?.voiceController;
   if (!voiceChange) {
+    let generation = 0;
     const controller: RealtimeTalkVoiceSelection = new RealtimeTalkVoiceSelection({
       client,
       sessionKey,
@@ -283,7 +314,10 @@ export async function startChatRealtimeSession(
         state.sessionKey === sessionKey &&
         state.connected,
       currentCall: () => state.realtimeTalk.snapshot.realtimeTalkSession,
-      restart: (request) => startRealtimeTalk(useSystemDefault, request),
+      restart: (request) =>
+        startRealtimeTalk(useSystemDefault, () =>
+          prepareVoiceReplacement(state, request, ++generation),
+        ),
       cancel: (message) => {
         stopRealtimeTalk(state, { preserveConversation: true });
         state.realtimeTalk.update({

@@ -1,4 +1,4 @@
-import type { TalkConfigResult, TalkVoiceChangeEvent } from "@openclaw/gateway-protocol";
+import type { TalkConfigResult } from "@openclaw/gateway-protocol";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../src/talk/provider-types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -9,6 +9,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { RealtimeTalkConversation } from "./components/chat-realtime-row.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
+import type { TalkVoiceReplacement } from "./talk/chat-actions-runtime.ts";
 import { prepareTalkChimes } from "./talk/chimes-gesture.ts";
 import {
   carryTalkPlacements,
@@ -192,7 +193,6 @@ export function attachChatRealtimePageActions(
   maxSpeechTextLength: () => number | Promise<number>,
 ) {
   state.adoptTalkConsultRun = (run) => adoptTalkConsultRun(state, run);
-  let conversationGeneration = 0;
   let actionsRuntime: typeof import("./talk/chat-actions-runtime.ts") | undefined;
   state.resetRealtimeTalkConversation = () => {
     state.realtimeTalk.update({
@@ -201,7 +201,7 @@ export function attachChatRealtimePageActions(
   };
   const startRealtimeTalk = async (
     useSystemDefault = false,
-    voiceChange?: TalkVoiceChangeEvent,
+    prepareReplacement?: () => TalkVoiceReplacement,
     preparedPlayback?: GatewaySpeechPlayback,
   ): Promise<RealtimeTalkSession | undefined> => {
     state.realtimeTalk.update({
@@ -216,59 +216,25 @@ export function attachChatRealtimePageActions(
       return undefined;
     }
     const talkSettings = loadSettings();
-    const inputDeviceId = useSystemDefault
-      ? undefined
-      : talkSettings.realtimeTalkInputDeviceId?.trim() || undefined;
     const { client, sessionKey } = state;
-    const voiceController = voiceChange
-      ? state.realtimeTalk.snapshot.realtimeTalkVoiceController
-      : null;
     const playback = preparedPlayback ?? new GatewaySpeechPlayback();
     const onSuperseded = () => {
       if (state.realtimeTalk.snapshot.realtimeTalkPlayback === playback) {
         stopChatRealtimeTalk(state, { preservePlacements: true });
       }
     };
-    const replacementTransport = voiceChange
-      ? state.realtimeTalk.snapshot.realtimeTalkSession?.getTransport()
-      : undefined;
-    if (voiceChange && !replacementTransport) {
-      throw new Error(t("chat.voice.selectionFailed"));
-    }
-    let closed: Promise<void> | undefined;
-    if (voiceChange) {
-      const previous = state.realtimeTalk.snapshot.realtimeTalkSession;
-      closed = previous?.stop();
-      state.realtimeTalk.update({
-        realtimeTalkSession: null,
-        realtimeTalkConsultRunId: null,
-        realtimeTalkVideoStream: null,
-        realtimeTalkCameraDevices: [],
-        realtimeTalkConversationState: continueRealtimeTalkConversation(
-          state.realtimeTalk.snapshot.realtimeTalkConversationState,
-        ),
-      });
-      conversationGeneration += 1;
-    } else {
-      conversationGeneration = 0;
+    const replacement = prepareReplacement?.();
+    if (!replacement) {
       state.realtimeTalk.snapshot.realtimeTalkVoiceController?.dispose();
-      state.realtimeTalk.update({
-        realtimeTalkVoiceController: null,
-      });
+      state.realtimeTalk.update({ realtimeTalkVoiceController: null });
     }
-    const itemPrefix = voiceChange ? `voice-${conversationGeneration}:` : "";
-    const orderOffset = voiceChange
-      ? state.realtimeTalk.snapshot.realtimeTalkConversationState.entries.length
-      : 0;
-    const videoDeviceId = talkSettings.realtimeTalkVideoDeviceId?.trim() || undefined;
-    const autoEnableCamera = talkSettings.talkCameraAutoEnable === true;
     const cues = {
       wake: talkSettings.talkChimeStart === true,
       bye: talkSettings.talkChimeEnd === true,
       follow: talkSettings.talkChimeReply === true,
     };
     const talkChimes = cues.wake || cues.bye || cues.follow ? cues : undefined;
-    if (talkChimes && !voiceChange) {
+    if (talkChimes && !replacement) {
       prepareTalkChimes();
     }
     state.realtimeTalk.update({
@@ -282,7 +248,7 @@ export function attachChatRealtimePageActions(
       realtimeTalkCameraError: false,
     });
     state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(0);
-    if (!voiceChange) {
+    if (!replacement) {
       state.realtimeTalk.update({
         realtimeTalkConversationState: createRealtimeTalkConversationState(
           state.realtimeTalk.snapshot.realtimeTalkConversationState.entries,
@@ -294,10 +260,10 @@ export function attachChatRealtimePageActions(
     try {
       playback.prepare(client, onSuperseded);
       const [result, maxTextLength, loaded] = await Promise.all([
-        voiceChange ? undefined : client.request<TalkConfigResult>("talk.config", {}),
-        voiceChange ? undefined : maxSpeechTextLength(),
+        replacement ? undefined : client.request<TalkConfigResult>("talk.config", {}),
+        replacement ? undefined : maxSpeechTextLength(),
         retryControlUiImport(() => import("./talk/chat-actions-runtime.ts")),
-        closed,
+        replacement?.closed,
       ]);
       split = loaded.resolveSplitTalkOptions(result, sendMessage, playback, maxTextLength);
       // Split Talk sends completed dictation through Chat and never renders live captions.
@@ -312,7 +278,7 @@ export function attachChatRealtimePageActions(
         !canStart()
       ) {
         playback.stop();
-        if (!voiceChange) {
+        if (!replacement) {
           onSuperseded();
         }
         return undefined;
@@ -320,7 +286,7 @@ export function attachChatRealtimePageActions(
       actionsRuntime = loaded;
     } catch (error) {
       playback.stop();
-      if (voiceChange) {
+      if (replacement) {
         throw error;
       }
       if (state.realtimeTalk.snapshot.realtimeTalkPlayback === playback) {
@@ -335,18 +301,12 @@ export function attachChatRealtimePageActions(
     return actionsRuntime.startChatRealtimeSession(state, {
       client,
       sessionKey,
-      voiceController,
       useSystemDefault,
-      voiceChange,
-      replacementTransport,
-      inputDeviceId,
-      videoDeviceId,
+      replacement,
+      talkSettings,
       split,
       playback,
-      autoEnableCamera,
       talkChimes,
-      itemPrefix,
-      orderOffset,
       startRealtimeTalk,
       stopRealtimeTalk: stopChatRealtimeTalk,
     });
