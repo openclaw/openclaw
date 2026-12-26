@@ -542,6 +542,8 @@ export async function reloadManagedPlugin(
         return {
           pluginId,
           pluginIds: ownedPluginIds,
+          installOwner:
+            ownership.value.kind === "package" ? ownership.value.installOwner : undefined,
           sourceDigests,
         };
       });
@@ -575,6 +577,9 @@ export async function reloadManagedPlugin(
         ? resolved.map((target) => target.pluginIds)
         : undefined;
     const pluginIds = [...new Set(resolved.flatMap((target) => target.pluginIds))].toSorted();
+    const installOwners = [
+      ...new Set(resolved.flatMap((target) => (target.installOwner ? [target.installOwner] : []))),
+    ].toSorted();
     const application = await params.applyRuntime({
       config,
       pluginIds,
@@ -585,6 +590,34 @@ export async function reloadManagedPlugin(
       metadata,
       assertInvokerOwned: beforePersistentApply,
     });
+    const {
+      cleanupRetiredGitPluginInstalls,
+      collectConfiguredPluginReferencePaths,
+      currentGatewayStartupPluginProtection,
+      gitInstallProtectPaths,
+    } = await import("./retired-git-installs.js");
+    const { getRuntimeConfigSnapshot } = await import("../config/runtime-snapshot.js");
+    const { getActivePluginRegistry } = await import("./runtime.js");
+    const startupProtection = currentGatewayStartupPluginProtection();
+    const retired = await cleanupRetiredGitPluginInstalls({
+      env,
+      pluginIds,
+      installOwners,
+      protectPaths: gitInstallProtectPaths({
+        installPaths: [
+          ...Object.values(metadata.index.installRecords ?? {}).map((record) => record.installPath),
+          ...startupProtection.paths,
+        ],
+        plugins: getActivePluginRegistry()?.plugins,
+        extra: collectConfiguredPluginReferencePaths([
+          config,
+          getRuntimeConfigSnapshot(),
+          ...startupProtection.configs,
+        ]),
+      }),
+      assertCurrent: beforePersistentApply,
+      beforePersistentApply,
+    });
     const applied = reloadGroups
       ? resolved.filter((target) =>
           target.pluginIds.every((id) => application.pluginIds.includes(id)),
@@ -593,17 +626,18 @@ export async function reloadManagedPlugin(
     const skipped = resolved
       .filter((target) => !applied.includes(target))
       .map((target) => target.pluginId);
+    const warnings = [
+      ...(application.warnings ?? []),
+      ...(skipped.length > 0
+        ? [
+            `Skipped busy plugins: ${skipped.join(", ")}. Reload them separately or use --wait to wait for the entire batch.`,
+          ]
+        : []),
+      ...retired.warnings,
+    ];
     return {
       pluginIds: applied.map((target) => target.pluginId),
-      application: skipped.length
-        ? {
-            ...application,
-            warnings: [
-              ...(application.warnings ?? []),
-              `Skipped busy plugins: ${skipped.join(", ")}. Reload them separately or use --wait to wait for the entire batch.`,
-            ],
-          }
-        : application,
+      application: warnings.length > 0 ? { ...application, warnings } : application,
     };
   });
 }
