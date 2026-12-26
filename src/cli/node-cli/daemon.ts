@@ -17,7 +17,6 @@ import {
   resolveConfigPath,
   resolveStateDir,
 } from "../../config/paths.js";
-import { readStateDirDotEnvFromStateDir } from "../../config/state-dir-dotenv.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -49,6 +48,7 @@ import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js"
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
+import { loadGlobalRuntimeDotEnvFiles } from "../../infra/dotenv-global.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
@@ -133,25 +133,33 @@ function formatNodeStateSelectors(
   env: Record<string, string | undefined>,
   stateDir: string,
   configPath: string,
+  defaultConfigPath = resolveConfigPath({}, stateDir),
 ): string[] {
   return [
     ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
     ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
-    ...(normalizePathForComparison(configPath) !==
-    normalizePathForComparison(resolveConfigPath({}, stateDir))
+    ...(normalizePathForComparison(configPath) !== normalizePathForComparison(defaultConfigPath)
       ? [`OPENCLAW_CONFIG_PATH=${quoteCliArg(configPath)}`]
       : []),
   ];
+}
+
+function resolveStartupConfigSelector(env: NodeJS.ProcessEnv): string | undefined {
+  const startupEnv: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(env).filter(([, value]) => value !== undefined),
+  );
+  loadGlobalRuntimeDotEnvFiles({
+    env: startupEnv,
+    stateEnvPath: path.join(resolveStateDir(env), ".env"),
+  });
+  return startupEnv.OPENCLAW_CONFIG_PATH?.trim() || undefined;
 }
 
 function formatNodeServiceConfigMismatch(
   serviceEnv: NodeJS.ProcessEnv,
   workingDirectory: string | undefined,
 ): { message: string; hints: string[] } | undefined {
-  const selector = (
-    serviceEnv.OPENCLAW_CONFIG_PATH ??
-    readStateDirDotEnvFromStateDir(resolveStateDir(serviceEnv)).entries.OPENCLAW_CONFIG_PATH
-  )?.trim();
+  const selector = resolveStartupConfigSelector(serviceEnv);
   const serviceConfig =
     selector && workingDirectory && !path.isAbsolute(selector) && !selector.startsWith("~")
       ? path.resolve(workingDirectory, selector)
@@ -406,6 +414,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const shellConfig = resolveConfigPath(process.env);
+  const freshShellEnv = { ...process.env, OPENCLAW_CONFIG_PATH: undefined };
+  const freshShellConfig = resolveConfigPath({
+    ...freshShellEnv,
+    OPENCLAW_CONFIG_PATH: resolveStartupConfigSelector(freshShellEnv),
+  });
 
   const recordedRuntime =
     opts.runtime === undefined &&
@@ -524,15 +537,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const updateSelectors =
     process.platform === "win32"
       ? []
-      : formatNodeStateSelectors(environment, shellState, shellConfig);
+      : formatNodeStateSelectors(environment, shellState, shellConfig, freshShellConfig);
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
     "openclaw",
     "npx -y openclaw@latest",
   );
   const windowsConfigSelector =
     process.platform === "win32" &&
-    normalizePathForComparison(shellConfig) !==
-      normalizePathForComparison(resolveConfigPath({}, shellState))
+    normalizePathForComparison(shellConfig) !== normalizePathForComparison(freshShellConfig)
       ? `$env:OPENCLAW_CONFIG_PATH = ${quotePowerShellArg(shellConfig)}; `
       : "";
   const installationMessage = [
