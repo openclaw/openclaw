@@ -37,8 +37,15 @@ import {
   prepareSessionStoreReaderCandidates,
   withSessionStoreTarget,
 } from "./session-store-target-runtime.js";
+import { prepareReconcileParams } from "./session-transcript-reconcile-readiness.js";
+import {
+  isSessionTranscriptIndexReconcileRunning,
+  waitForPreparedSessionTranscriptProjection,
+} from "./session-transcript-reconcile.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import type { SessionEntry } from "./types.js";
+
+const PROJECTION_WAIT_TIMEOUT_MS = 10_000;
 
 type ForkStoreScope = { agentId?: string; sessionKey: string; storePath: string };
 type ForkOwner = Pick<
@@ -289,10 +296,10 @@ export async function decideParentForkFromTail(
 }
 
 export async function forkParentEntryInWorker(
-  params: ParentForkEntryParams & { commitGuard?: () => void },
+  params: ParentForkEntryParams & { commitGuard?: () => void; signal?: AbortSignal },
   patch?: ParentForkEntryPatch,
 ) {
-  const { commitGuard: _guard, ...serializable } = params;
+  const { commitGuard: _guard, signal, ...serializable } = params;
   const planned = structuredClone(serializable);
   const plannedPatch = patch ? structuredClone(patch) : undefined;
   return withForkWorkers(
@@ -316,7 +323,25 @@ export async function forkParentEntryInWorker(
       const skipExisting = plannedPatch?.skipExisting && prepared.base.sessionId?.trim();
       let cliForkProviders: string[] | undefined;
       if (!skipExisting) {
-        await owner.restore(prepared.parentEntry.sessionId);
+        const { sessionId } = prepared.parentEntry;
+        await owner.restore(sessionId);
+        const index =
+          planned.contextOnly && isSessionTranscriptIndexReconcileRunning(owner.database)
+            ? await owner.readSource({
+                sessionId,
+                decideFor: prepared.parentEntry,
+                contextOnly: true,
+              })
+            : undefined;
+        if (index && "waitForIndex" in index && index.waitForIndex) {
+          const timeout = AbortSignal.timeout(PROJECTION_WAIT_TIMEOUT_MS);
+          await waitForPreparedSessionTranscriptProjection(
+            sessionId,
+            prepareReconcileParams(owner.database),
+            signal ? AbortSignal.any([signal, timeout]) : timeout,
+          ).catch(() => {});
+          signal?.throwIfAborted();
+        }
         const { cliBackendSupportsSessionFork } = await import("../../agents/cli-backends.js");
         owner.assertCurrent();
         cliForkProviders = Object.keys(

@@ -3,11 +3,13 @@ import {
   DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   GatewayProtocolClient,
   GatewayProtocolRequestError,
+  isGatewayProtocolResponseError,
   LONG_OPERATION_RECEIPTS,
   type GatewayProtocolRequestOptions,
   type EventFrame,
   shouldRetryGatewayWithDeviceToken,
   resolveGatewayStartupRetryAfterMs,
+  readMissingScopeErrorDetails,
   readPairingConnectErrorDetails,
 } from "@openclaw/gateway-client/browser";
 import type {
@@ -617,17 +619,36 @@ export class GatewayBrowserClient {
       };
       this.#inboundSilenceProbe = probe;
     }
+    const hello = this.#connectionHello;
     void this.#client
-      .request(
-        "health",
-        { probe: false },
-        {
-          timeoutMs: probe.expiresAfterMs - elapsedMs(probe.started, now),
-          signal: probe.abort.signal,
-          onSent: (id) => probe.sent.set(id, now),
-        },
-      )
-      .catch(() => {
+      .request("health.ping", undefined, {
+        timeoutMs: probe.expiresAfterMs - elapsedMs(probe.started, now),
+        signal: probe.abort.signal,
+        onSent: (id) => probe.sent.set(id, now),
+      })
+      .catch((error: unknown) => {
+        if (
+          hello === this.#connectionHello &&
+          isGatewayProtocolResponseError(error) &&
+          ((error.gatewayCode === "INVALID_REQUEST" &&
+            error.message === "unknown method: health.ping") ||
+            (error.gatewayCode === "FORBIDDEN" &&
+              readMissingScopeErrorDetails(error.details)?.missingScope === "operator.admin"))
+        ) {
+          this.stop();
+          const mismatch = new GatewayRequestError({
+            code: error.gatewayCode,
+            message: error.message,
+            details: { code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH },
+          });
+          this.#opts.onClose?.({
+            code: CONNECT_FAILED_CLOSE_CODE,
+            reason: "protocol mismatch",
+            error: toGatewayErrorInfo(mismatch),
+            willRetry: false,
+          });
+          return;
+        }
         if (this.#inboundSilenceProbe === probe) {
           this.checkInboundSilence();
         }
