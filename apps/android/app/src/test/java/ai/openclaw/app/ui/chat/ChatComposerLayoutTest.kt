@@ -231,9 +231,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowSpeechRecognizer
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.io.IOException
+import java.time.Duration
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -1264,6 +1266,111 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun repeatSendTapDoesNotActivateReplacementStopOrTalk() {
+    val permission = Manifest.permission.RECORD_AUDIO
+    val permissionWasGranted = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    shadowOf(app).grantPermissions(permission)
+    val chatVisible = mutableStateOf(true)
+    try {
+      prefs.gatewayRegistry.upsert(
+        GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+      )
+      prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+      val viewModel = showChat(useChatShell = true, chatVisible = { chatVisible.value })
+      val owner = viewModel.captureChatShareOwner()
+      val sendJob = AtomicReference<Job?>(null)
+      val aborts = ConcurrentLinkedQueue<JsonObject>()
+      val setupMessage = "Configure a Realtime Talk provider on the Gateway"
+      composeRule.runOnIdle {
+        @Suppress("UNCHECKED_CAST")
+        val readiness =
+          NodeRuntime::class.java
+            .getDeclaredField("_talkSetupReadiness")
+            .apply { isAccessible = true }
+            .get(runtime) as MutableStateFlow<GatewayTalkSetupReadiness>
+        readiness.value =
+          readiness.value.copy(
+            realtimeTalk =
+              GatewayTalkSetupState.NeedsSetup(
+                GatewayTalkSetupIssue.Targeted(GatewayTalkSetupTargetIssue.ConfigureProvider),
+              ),
+          )
+      }
+
+      fun finishRun(runId: String) {
+        composeRule.runOnIdle {
+          controller.handleGatewayEvent(
+            "agent",
+            """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"$runId","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
+          )
+        }
+      }
+      withChatSendRequests(onSendJob = sendJob::set, onAbort = { aborts.add(it) }) { sent ->
+        composeRule.onNodeWithContentDescription(nativeString("Stop")).performClick()
+        composeRule.waitUntil { aborts.isNotEmpty() }
+        assertEquals("An existing run must be stoppable without a local Send", 1, aborts.size)
+        assertEquals(JsonPrimitive("android-screenshot-active-run"), aborts.single()["runId"])
+        finishRun("android-screenshot-active-run")
+        aborts.clear()
+
+        for (replacement in listOf("Stop", "Start Talk")) {
+          composerEditor().performTextReplacement("Repeat tap before $replacement")
+          val send =
+            checkNotNull(
+              composeRule
+                .onNodeWithContentDescription(nativeString("Send"))
+                .fetchSemanticsNode()
+                .config[SemanticsActions.OnClick]
+                .action,
+            )
+          var sentAt = 0L
+          composeRule.runOnIdle {
+            sentAt = SystemClock.uptimeMillis()
+            assertTrue(send())
+          }
+          awaitChatSendSettlement(viewModel, owner, sendJob, sent)
+          composerEditor().assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+          val runId =
+            sent
+              .last()
+              .getValue("idempotencyKey")
+              .jsonPrimitive.content
+          if (replacement == "Start Talk") finishRun(runId)
+          val action = composeRule.onNodeWithContentDescription(nativeString(replacement)).assertIsDisplayed().assertIsEnabled()
+          composeRule.runOnIdle {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(150))
+            assertTrue("The repeat tap must occur inside the guard window", SystemClock.uptimeMillis() - sentAt < 700)
+          }
+          action.performClick()
+          composeRule.runOnIdle {
+            assertTrue("The repeat Send tap must not abort the run", aborts.isEmpty())
+            assertEquals("The repeat Send tap must not start Talk setup", null, viewModel.pendingTalkSetupMessage.value)
+            assertFalse(viewModel.talkModeEnabled.value)
+          }
+          composeRule.onNodeWithText(setupMessage).assertDoesNotExist()
+          composeRule.runOnIdle { ShadowSystemClock.advanceBy(Duration.ofMillis(700)) }
+          action.performClick()
+          if (replacement == "Stop") {
+            composeRule.waitUntil { aborts.isNotEmpty() }
+            assertEquals("A deliberate Stop must abort exactly once", 1, aborts.size)
+            assertEquals(JsonPrimitive(runId), aborts.single()["runId"])
+            finishRun(runId)
+            aborts.clear()
+          } else {
+            composeRule.onNodeWithText(setupMessage).assertIsDisplayed()
+            assertFalse(viewModel.talkModeEnabled.value)
+          }
+        }
+        assertEquals("Each draft must be sent once", 2, sent.size)
+      }
+    } finally {
+      composeRule.runOnIdle { chatVisible.value = false }
+      composeRule.waitForIdle()
+      if (!permissionWasGranted) shadowOf(app).denyPermissions(permission)
+    }
+  }
+
+  @Test
   fun physicalEnterPreservesTheDraftDuringTalkWithAnActiveRun() {
     assertPhysicalEnterDuringActiveRun(talkActive = true, expectedSends = 0)
   }
@@ -1984,6 +2091,8 @@ class ChatComposerLayoutTest {
 
   private fun withChatSendRequests(
     onSendJob: (Job) -> Unit = {},
+    responseGate: CompletableDeferred<Unit>? = null,
+    onAbort: (JsonObject) -> Unit = {},
     assertions: (ConcurrentLinkedQueue<JsonObject>) -> Unit,
   ) {
     val sent = ConcurrentLinkedQueue<JsonObject>()
@@ -1992,10 +2101,12 @@ class ChatComposerLayoutTest {
     @Suppress("UNCHECKED_CAST")
     val originalRequest = requestField.get(controller) as suspend (String, String, String?) -> String
     val request: suspend (String, String, String?) -> String = { gatewayId, method, params ->
+      if (method == "chat.abort") onAbort(Json.parseToJsonElement(requireNotNull(params)).jsonObject)
       if (method == "chat.send") {
         val payload = Json.parseToJsonElement(requireNotNull(params)).jsonObject
         onSendJob(currentCoroutineContext().job)
         sent.add(payload)
+        responseGate?.await()
         buildJsonObject {
           put("runId", payload.getValue("idempotencyKey"))
           put("status", JsonPrimitive("started"))
@@ -2008,6 +2119,7 @@ class ChatComposerLayoutTest {
       requestField.set(controller, request)
       assertions(sent)
     } finally {
+      responseGate?.complete(Unit)
       requestField.set(controller, originalRequest)
     }
   }
@@ -5591,8 +5703,13 @@ class ChatComposerLayoutTest {
 
   @Test
   fun progressCardDocksBehindIndependentComposerAndExpandsUpward() {
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
     val viewModel = showChat()
     showProgressCard(viewModel, listOf("Inspect the Android layout", "Implement the attached panel", "Verify the result"))
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
 
     val card = composeRule.onNodeWithTag("chat-progress-card", useUnmergedTree = true)
     val composer = composeRule.onNodeWithTag("chat-composer-surface")
@@ -5606,6 +5723,7 @@ class ChatComposerLayoutTest {
     val composerAfter = composer.getUnclippedBoundsInRoot()
     val editorAfter = editor.getUnclippedBoundsInRoot()
     val expectedUnderlap = 18.dp
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
     assertTrue(
       "The collapsed progress card must start above the independent composer surface",
       collapsedCard.top < composerBefore.top,
@@ -5628,6 +5746,50 @@ class ChatComposerLayoutTest {
     )
     assertTrue("The progress surface must expand upward", expandedCard.top < collapsedCard.top)
     assertComposerControlsVisible()
+
+    val savedCard = viewModel.chatProgressCard.value
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"android-screenshot-active-run","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
+      )
+    }
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
+    composeRule.onNodeWithContentDescription(nativeString("Collapse progress card")).performClick()
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
+    assertEquals(savedCard, viewModel.chatProgressCard.value)
+
+    withChatSendRequests(responseGate = CompletableDeferred()) { requests ->
+      composerEditor().performTextReplacement("Start another task")
+      composeRule.onNodeWithContentDescription(nativeString("Send")).performClick()
+      composeRule.waitUntil {
+        composeRule.runOnIdle { requests.isNotEmpty() && viewModel.pendingRunCount.value > 0 }
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
+      assertEquals(savedCard, viewModel.chatProgressCard.value)
+      val runId =
+        requests
+          .single()
+          .getValue("idempotencyKey")
+          .jsonPrimitive
+          .content
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent(
+          "agent",
+          """{"sessionKey":"${controller.sessionKey.value}","runId":"$runId","seq":1,"stream":"lifecycle","data":{"phase":"start"}}""",
+        )
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent(
+          "agent",
+          """{"sessionKey":"${controller.sessionKey.value}","runId":"$runId","seq":2,"stream":"lifecycle","data":{"phase":"end"}}""",
+        )
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
+      assertEquals(savedCard, viewModel.chatProgressCard.value)
+    }
   }
 
   @Test

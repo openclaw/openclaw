@@ -1,7 +1,12 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { UI_COMMAND_EVENT } from "../components/panel-toggle-contract.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import {
+  controlUiSessionUrl,
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -16,6 +21,8 @@ const composerSelector = ".agent-chat__composer-combobox textarea";
 
 async function openWork(page: Page) {
   await installMockGateway(page, {
+    terminalEnabled: true,
+    featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
     sessionKey: work.key,
     sessions,
     sessionTranscripts: Object.fromEntries(
@@ -135,6 +142,81 @@ suite.define(() => {
       await sheet.waitFor();
       await expect.poll(() => draft.inputValue()).toBe("Home draft");
       await expect.poll(scrollTop).toBe(latest - 2000);
+    });
+  });
+
+  it("keeps Home open while Terminal replaces Main in its split chat", async () => {
+    await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns([work, home], 0),
+        sidebarSessionLayouts: {
+          [home.key]: {
+            columns: [
+              {
+                id: "side-panel-column",
+                side: "right",
+                panels: [
+                  { id: "terminal", slot: "terminal" },
+                  { id: "conversation", slot: "conversation" },
+                ],
+                activePanelId: "conversation",
+                width: 480,
+                height: 360,
+              },
+            ],
+            mainPanelId: "terminal",
+            open: false,
+          },
+        },
+      });
+      const { cells, panel, select, sheet } = await openWork(page);
+      await cells.nth(1).locator('[data-panel-slot="terminal"][data-region="main"]').waitFor();
+      const width = async () => (await cells.first().boundingBox())?.width;
+      const before = await width();
+      for (const index of [1, 0]) {
+        await select(index);
+        await panel.locator(composerSelector).waitFor();
+        expect(await width()).toBe(before);
+      }
+      await cells.nth(1).getByRole("button", { name: "Panels", exact: true }).click();
+      await cells.nth(1).getByText("Main session 39.").waitFor();
+      await sheet.waitFor({ state: "hidden" });
+    });
+  });
+
+  it("attaches plugin context in the dock while its chat is in an unfocused split pane", async () => {
+    await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns([work, other], 0),
+      });
+      const { cells, panel } = await openWork(page);
+      const draft = cells.first().locator(composerSelector);
+      await draft.fill("Still typing");
+      const focused = (input: typeof draft) =>
+        input.evaluate((element) => element === document.activeElement);
+      for (const focusComposer of [false, true]) {
+        await evaluateControlUiContext(
+          page,
+          (context, params) => context.assistantDock.openSession(params, {}),
+          {
+            sessionKey: other.key,
+            agentId: "main",
+            label: "Website",
+            context: { page: "proof", title: `Card ${focusComposer}` },
+            focusComposer,
+          },
+        );
+        await panel
+          .locator(".chat-attachment-thumb", { hasText: `Card ${focusComposer}` })
+          .waitFor();
+        await expect.poll(() => focused(draft)).toBe(!focusComposer);
+        if (focusComposer) {
+          await expect.poll(() => focused(panel.locator(composerSelector))).toBe(true);
+        } else {
+          await draft.blur();
+        }
+      }
+      expect(await draft.inputValue()).toBe("Still typing");
     });
   });
 });

@@ -226,12 +226,12 @@ export function registerSkillsLibraryCli(skills: Command): void {
       execute(
         command,
         async (rpc) => {
+          const bundle = await readLibraryInput(input);
           const current = await callGatewayFromCliWithTransport<SkillsLibraryReadResult>(
             "skills.library.read",
             rpc,
             { skillId },
           );
-          const bundle = await readLibraryInput(input);
           const files = bundle.files ?? current.files;
           for (const deleted of opts.deleteFile ?? []) {
             if (!files.some((file) => file.path === deleted)) {
@@ -410,6 +410,9 @@ async function readLibraryInput(input: string): Promise<{
   content: string;
   files?: SkillLibraryFile[];
 }> {
+  if (input === "") {
+    throw new Error("Skill source path must not be empty.");
+  }
   const root = path.resolve(input);
   const info = await fs.lstat(root);
   let total = 0;

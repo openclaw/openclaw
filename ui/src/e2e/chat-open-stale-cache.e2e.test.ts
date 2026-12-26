@@ -202,13 +202,17 @@ async function openStaleCachedChat(page: Page) {
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, cached));
   await page.getByText("Cached thread line 40:", { exact: false }).waitFor();
   // A real visit leaves measured row heights in the snapshot it saves.
-  await page.waitForFunction((target) => {
-    const pane = document.querySelector(".chat-pane-cache__pane--active");
-    const cache: Map<string, { snapshot?: { widgetHeights?: object } }> | undefined =
-      pane && Reflect.get(pane, "state")?.chatMessagesBySession;
-    const entry = cache && [...cache].find(([key]) => key.endsWith(`\u0000${target}`))?.[1];
-    return Object.keys(entry?.snapshot?.widgetHeights ?? {}).length > 0;
-  }, cached);
+  const cachedSnapshotKey = await page
+    .waitForFunction((target) => {
+      const pane = document.querySelector(".chat-pane-cache__pane--active");
+      const cache: Map<string, { snapshot?: { widgetHeights?: object } }> | undefined =
+        pane && Reflect.get(pane, "state")?.chatMessagesBySession;
+      const entry = cache && [...cache].find(([key]) => key.endsWith(`\u0000${target}`));
+      return entry && Object.keys(entry[1].snapshot?.widgetHeights ?? {}).length > 0
+        ? entry[0]
+        : "";
+    }, cached)
+    .then((key) => key.jsonValue());
   await page.evaluate(async () => {
     const pane = document.querySelector(".chat-pane-cache__pane--active");
     await Reflect.get(pane!, "sessionSnapshotStore").flush();
@@ -237,6 +241,10 @@ async function openStaleCachedChat(page: Page) {
 
   const link = page.getByRole("link", { name: "Deployment notes" }).first();
   await link.hover();
+  await page.evaluate(async (key) => {
+    const pane = document.querySelector(".chat-pane-cache__pane--active");
+    await Reflect.get(pane!, "sessionSnapshotStore").warm(key);
+  }, cachedSnapshotKey);
   const observation = observeOpen(page, cached, OBSERVE_MS);
   await link.click();
   const result = await observation;

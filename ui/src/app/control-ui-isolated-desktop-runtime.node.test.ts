@@ -320,19 +320,20 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   expect(fixture.events).toEqual(["common", "online", "placement-dependency", "placement"]);
 });
 
-it("keeps shared path labels out of the chat presentation chunk", async () => {
-  const root = tempDirs.make("control-ui-shared-path-labels-");
+it("keeps shared text helpers out of the chat presentation chunk", async () => {
+  const root = tempDirs.make("control-ui-shared-text-helpers-");
   const local = (name: string) => path.join(root, name);
   const modulePath = (name: string) => fileURLToPath(new URL(name, import.meta.url));
   const fileKind = modulePath("../components/file-kind.ts");
   const labels = modulePath("../lib/shortest-suffix-labels.ts");
+  const textDirection = modulePath("../lib/text-direction.ts");
   const catalog = modulePath("../pages/plugins/plugin-icon-owner.ts");
   const chat = modulePath("../pages/chat/components/chat-thread-view.tsx");
   const sources = {
     [catalog]:
-      'import { shortestFileLabels } from "fixture:file-kind"; export const labels = shortestFileLabels(["/catalog/item.md"]);',
+      'import { shortestFileLabels } from "fixture:file-kind"; import { detectTextDirection } from "fixture:text-direction"; export const labels = shortestFileLabels(["/catalog/item.md"]); export const direction = detectTextDirection("catalog");',
     [chat]:
-      'import { shortestFileLabels } from "fixture:file-kind"; export const labels = shortestFileLabels(["/chat/item.md"]);',
+      'import { shortestFileLabels } from "fixture:file-kind"; import { detectTextDirection } from "fixture:text-direction"; export const labels = shortestFileLabels(["/chat/item.md"]); export const direction = detectTextDirection("chat");',
   };
   await fs.writeFile(local("package.json"), '{"type":"module"}');
   await fs.writeFile(
@@ -345,6 +346,7 @@ it("keeps shared path labels out of the chat presentation chunk", async () => {
   );
   const { chunks } = await buildFixture(root, local("dist"), sources, {
     "fixture:file-kind": fileKind,
+    "fixture:text-direction": textDirection,
     "fixture:catalog": catalog,
     "fixture:chat": chat,
   });

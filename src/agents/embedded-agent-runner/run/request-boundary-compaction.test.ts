@@ -30,6 +30,7 @@ import {
 } from "../../../sessions/user-turn-transcript.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import {
   registerProviderPlugin,
@@ -45,6 +46,7 @@ import {
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { classifyFailoverReason } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
+import { FailoverError } from "../../failover/error.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../../openai-completions-payload-policy.js";
 import {
   promptCacheKeepWarmCandidateKey,
@@ -92,7 +94,10 @@ import {
   createEngineRequestedCompactionBoundary,
   createRequestBoundaryCompaction,
 } from "./request-boundary-compaction.js";
-import { isRequestBoundaryCompactedMessage } from "./request-boundary-signal.js";
+import {
+  isRequestBoundaryCompactedMessage,
+  RequestBoundaryCompactedSignal,
+} from "./request-boundary-signal.js";
 import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
@@ -139,7 +144,9 @@ type Reply =
   | "hang"
   | "slow-summary"
   | "slow-done"
-  | "billing-error";
+  | "billing-error"
+  | "overloaded"
+  | "too-long";
 let requests: Payload[];
 let requestUrls: string[];
 let replies: Reply[];
@@ -149,7 +156,13 @@ let slowDeltas: number;
 const anthropicEvents = (
   reply: Exclude<
     Reply,
-    "tool-unless-none" | "hang" | "slow-summary" | "slow-done" | "billing-error"
+    | "tool-unless-none"
+    | "hang"
+    | "slow-summary"
+    | "slow-done"
+    | "billing-error"
+    | "overloaded"
+    | "too-long"
   >,
 ) => {
   const toolBlock = { type: "tool_use", id: "toolu_fixture", name: "lookup", input: {} };
@@ -252,6 +265,14 @@ beforeEach(() => {
     ) as Payload;
     requests.push(payload);
     const next = replies.shift() ?? "done";
+    if (next === "too-long") {
+      const message = "Your input exceeds the context window of this model.";
+      return Response.json({ error: { type: "invalid_request_error", message } }, { status: 400 });
+    }
+    if (next === "overloaded") {
+      const error = { type: "overloaded_error", message: "Overloaded" };
+      return Response.json({ type: "error", error }, { status: 529 });
+    }
     if (next === "billing-error") {
       return new Response(
         JSON.stringify({
@@ -363,6 +384,7 @@ async function fixture(
     initialHistoryGuard?: boolean;
     sessionKey?: string;
     toolSafe?: boolean;
+    isToolBoundarySafe?: () => boolean;
     engineRequest?: Parameters<typeof createRequestBoundaryCompaction>[0]["engineRequest"];
     compactBeforeRequest?: (
       session: AgentSession,
@@ -387,6 +409,10 @@ async function fixture(
     replayCurrentTranscript?: true | "with_tool_failure_instruction";
     beforeBoundaryCompaction?: () => Promise<string>;
     projectedHistory?: true;
+    onFallbackRequested?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["onFallbackRequested"];
+    summaryHandOff?: Parameters<typeof createRequestBoundaryCompaction>[0]["summaryHandOff"];
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -464,13 +490,15 @@ async function fixture(
             (await outputResolver(activeModel, options.outputProvider)),
           contextTokenBudget,
           reserveTokens: settingsManager.getCompactionReserveTokens(),
-          isToolBoundarySafe: () => options.toolSafe ?? true,
+          isToolBoundarySafe: options.isToolBoundarySafe ?? (() => options.toolSafe ?? true),
           projectedHistory: options.projectedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
           assertActive: () => {},
           withTranscriptWrite,
           onCompacted,
+          onFallbackRequested: options.onFallbackRequested,
+          summaryHandOff: options.summaryHandOff,
           ...(options.beforeBoundaryCompaction
             ? { beforeBoundaryCompaction: options.beforeBoundaryCompaction }
             : {}),
@@ -587,10 +615,11 @@ describe("history guard compaction at the request boundary", () => {
     scope: Awaited<ReturnType<typeof stored>>["scope"],
     limits = { maxBytes: 65_536, maxEvents: 40 },
   ) => SessionManager.openBoundedAsync(scope, limits);
-  const run = (history: SessionManager, sessionKey?: string) =>
+  const run = (history: SessionManager, sessionKey?: string, isToolBoundarySafe?: () => boolean) =>
     fixture({
       history,
       sessionKey,
+      isToolBoundarySafe,
       initialHistoryGuard: true,
       model: guardModel,
       contextTokenBudget: 128_000,
@@ -699,6 +728,57 @@ describe("history guard compaction at the request boundary", () => {
     expect(reopened.getHistoryGuardPressure({ maxBytes: 65_536, maxEvents: 40 })).toEqual({
       shouldCompact: false,
       historyDropped: false,
+    });
+  });
+
+  it("does not summarize again when the kept history starts with an older system prompt", async () => {
+    const { scope, writer } = await stored();
+    const answerWithPrompt = async (index: number) => {
+      await writer.appendMessageAsync({
+        role: "user",
+        content: `rolling history marker ${index}`,
+        timestamp: index,
+      });
+      await writer.appendCustomMessageEntryAsync(
+        "openclaw.runtime-context",
+        "Current time.",
+        false,
+      );
+      const promptId = await writer.appendCustomEntryAsync("openclaw.system-prompt", {
+        prefix: `prompt ${index}`,
+        restart: false,
+      });
+      await writer.appendMessageAsync(createAssistant(guardModel, "acknowledged", "stop", 100));
+      return promptId;
+    };
+    for (let i = 0; i < 4; i++) {
+      await appendTurn(writer, i);
+    }
+    const keptPromptId = await answerWithPrompt(4);
+    const work = prepareAgentCompactionWork(writer.getBranch(), {
+      itemId: "manual-checkpoint",
+      mode: "manual",
+      settings: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 20_000 },
+    });
+    if (work.status !== "prepared") {
+      throw new Error("Expected manual checkpoint preparation");
+    }
+    expect(work.preparation.firstKeptEntryId).toBe(keptPromptId);
+    await writer.appendCompactionAsync(
+      checkpointText({ Goal: "Preserve earlier history." }),
+      work.preparation.firstKeptEntryId,
+      work.preparation.tokensBefore,
+    );
+    await answerWithPrompt(5);
+
+    const f = await run(await open(scope, { maxBytes: 65_536, maxEvents: 10 }));
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(0);
+
+    const cutLimits = { maxBytes: 65_536, maxEvents: 4 };
+    expect((await open(scope, cutLimits)).getHistoryGuardPressure(cutLimits)).toEqual({
+      shouldCompact: true,
+      historyDropped: true,
     });
   });
 
@@ -1030,6 +1110,66 @@ describe("history guard compaction at the request boundary", () => {
     },
   );
 
+  it.each<{
+    name: string;
+    safe?: boolean;
+    contextTokens?: number;
+    next?: Reply[];
+    message?: string;
+    sent: number;
+  }>([
+    { name: "summarizes at a safe boundary", next: ["summary"], sent: 3 },
+    { name: "stops at an unsafe boundary", safe: false, sent: 2 },
+    { name: "stops there over the window too", safe: false, contextTokens: 130_000, sent: 2 },
+    { name: "stops after one refused round", next: ["too-long", "length"], sent: 4 },
+    {
+      name: "reports an overload after a refusal for length",
+      next: ["too-long", "overloaded"],
+      message: "Overloaded",
+      sent: 4,
+    },
+    {
+      name: "reports a billing failure",
+      next: ["billing-error", "billing-error"],
+      message: "Insufficient Balance",
+      sent: 4,
+    },
+  ])(
+    "at the history limit after a cut-off summary: $name",
+    async ({
+      safe = true,
+      contextTokens = 100,
+      next = [],
+      message = HISTORY_SUMMARY_FAILED_MESSAGE,
+      sent,
+    }) => {
+      const { scope, writer } = await stored();
+      for (let i = 0; i < 14; i++) {
+        await appendTurn(writer, i);
+      }
+      const manager = await open(scope);
+      let boundarySafe = true;
+      const f = await run(manager, undefined, () => boundarySafe);
+      replies = ["length", "length"];
+      await expect(f.prepareRequest(120_000)).resolves.toBeUndefined();
+      expect(requests).toHaveLength(2);
+      for (let i = 14; i < 18; i++) {
+        await appendTurn(manager, i);
+      }
+      boundarySafe = safe;
+      replies = [...next];
+      const error: unknown = await f.prepareRequest(contextTokens).catch((e: unknown) => e);
+      expect(requests).toHaveLength(sent);
+      expect(requests.every(isSummaryRequest)).toBe(true);
+      if (next[0] === "summary") {
+        expect(error).toBeInstanceOf(RequestBoundaryCompactedSignal);
+        expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+      } else {
+        expect(error).toMatchObject({ message: expect.stringContaining(message) });
+      }
+    },
+  );
+
   it("does not send a normal request when guard summarization fails", async () => {
     const { scope, writer } = await stored();
     for (let i = 0; i < 16; i++) {
@@ -1038,7 +1178,7 @@ describe("history guard compaction at the request boundary", () => {
     const manager = await open(scope);
     const f = await run(manager);
     replies = ["done", "done"];
-    await expect(f.prepareRequest(100)).rejects.toThrow("History maintenance could not summarize");
+    await expect(f.prepareRequest(100)).rejects.toThrow(HISTORY_SUMMARY_FAILED_MESSAGE);
     expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
     expect(requests.every(isSummaryRequest)).toBe(true);
     expect((await open(scope)).getEntries().some((entry) => entry.type === "compaction")).toBe(
@@ -1254,8 +1394,8 @@ describe("warm text compaction at the request boundary", () => {
     expect(f.onCompacted).not.toHaveBeenCalled();
   });
 
-  async function oversizedHistory() {
-    const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
+  async function oversizedHistory(options: Parameters<typeof fixture>[0] = {}) {
+    const f = await fixture({ model: { ...model, contextWindow: 8_000 }, ...options });
     await f.sessionManager.appendMessageAsync({
       role: "user",
       content: "Latest request",
@@ -1314,6 +1454,93 @@ describe("warm text compaction at the request boundary", () => {
     await resumed.submit("continue after restoring provider balance");
     expect(resumed.session.getLastAssistantText()).toBe("done");
     expect(resumed.session.sessionId).toBe(sessionId);
+  });
+
+  it("hands a failed summary on without writing a checkpoint", async () => {
+    const onFallbackRequested = vi.fn();
+    const f = await oversizedHistory({ onFallbackRequested });
+    const before = structuredClone(f.sessionManager.getBranch());
+    replies = ["billing-error", "billing-error"];
+
+    const handedOver = await f.prepareRequest().catch((error: unknown) => error);
+
+    expect(handedOver).toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+    expect(onFallbackRequested).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ reason: "billing", provider: model.provider, model: model.id }),
+    );
+    expect(f.sessionManager.getBranch()).toEqual(before);
+  });
+
+  it.each([
+    { need: "optional", contextWindow: 32_000, guard: false },
+    { need: "required", contextWindow: 8_000, guard: false },
+    { need: "history-guarded", contextWindow: 32_000, guard: true },
+  ])(
+    "asks no model again for a $need summary once the fallbacks failed, and reports their failure once",
+    async ({ need, contextWindow, guard }) => {
+      const failed = new FailoverError("Insufficient Balance", { reason: "billing" });
+      const onFallbackRequested = vi.fn();
+      const f = await oversizedHistory({
+        model: { ...model, contextWindow },
+        onFallbackRequested,
+        summaryHandOff: { failed },
+      });
+      if (guard) {
+        vi.spyOn(f.sessionManager, "getHistoryGuardPressure").mockReturnValueOnce({
+          shouldCompact: true,
+          historyDropped: false,
+        });
+      }
+
+      const result = f.prepareRequest();
+
+      if (need === "optional") {
+        await expect(result).resolves.toBeUndefined();
+        await expect(f.prepareRequest()).resolves.toBeUndefined();
+      } else if (need === "required") {
+        await expect(result).rejects.toBe(failed);
+        await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
+      } else {
+        await expect(result).rejects.toBe(failed);
+      }
+      expect(requests).toEqual([]);
+      expect(onFallbackRequested).not.toHaveBeenCalled();
+    },
+  );
+
+  it("announces a summary retried on another account only once", async () => {
+    const f = await oversizedHistory({ summaryHandOff: { retrying: true } });
+    replies = ["summary"];
+
+    await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(hookCalls).not.toContain("hooks:before");
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
+  it("hands off an optional summary after an unrelated engine decline", async () => {
+    const onFallbackRequested = vi.fn();
+    const f = await oversizedHistory({
+      model: { ...model, contextWindow: 32_000 },
+      onFallbackRequested,
+    });
+    declineEngineCompaction("warm-run");
+    replies = ["billing-error", "billing-error"];
+
+    await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+    expect(onFallbackRequested).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a summary refused as too long on the chat's model", async () => {
+    const onFallbackRequested = vi.fn();
+    const f = await oversizedHistory({ onFallbackRequested });
+    replies = ["too-long", "too-long"];
+
+    const failure = await f.prepareRequest().catch((error: unknown) => error);
+
+    expect(failure).not.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(onFallbackRequested).not.toHaveBeenCalled();
   });
 
   it("does not reuse a fitting request's compaction error on a later oversized request", async () => {
@@ -2663,6 +2890,7 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(f.manager)).toBeUndefined();
     await expect(f.prepareRequest(100)).resolves.toBeUndefined();
     expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(compactionEntries(f.manager)[0]?.["__openclaw"]).not.toHaveProperty("idle");
   });
 
   it("commits a held summary on a cold return without a summary request", async () => {
@@ -2673,6 +2901,7 @@ describe("idle summary held by keep-warm", () => {
     expect(hookCalls).toEqual(["hooks:before", "post-compaction", "hooks:after"]);
     expect(f.manager.getEntries().findLast((entry) => entry.type === "compaction")).toMatchObject({
       summary: heldSummary,
+      __openclaw: { idle: true },
     });
     const retried = f.manager.buildSessionContext().messages.map((m) => JSON.stringify(m));
     expect(retried[0]).toContain(heldSummary);

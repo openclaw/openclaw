@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveSessionKey } from "../../config/sessions/session-key.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isPendingChatRecovery,
+} from "../../infra/operator-authority-error.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   claimSessionControllerTask,
@@ -82,6 +86,63 @@ it("lets restart recovery claim its session before a fresh input reserves FIFO c
       }
     },
   );
+});
+
+it("keeps a channel message waiting while a turn waits for access after a restart", async () => {
+  const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
+  const settled = createDeferred();
+  const resume = Object.assign(
+    vi.fn(() => Promise.reject(new GatewayOperatorAccessUnavailableError())),
+    { settled: settled.promise },
+  );
+  const deferred = new Map([[key, resume]]);
+  owner.registerInputRecovery("main", {
+    sessions: new Map([[key, Promise.resolve()]]),
+    completion: new Promise(() => {}),
+    deferred,
+  });
+  await withAgentDatabasePreparationContext(
+    () => owner,
+    async () => {
+      const passed = vi.fn();
+      const message = prepare({ SessionKey: key, Provider: "telegram", Body: "Hello" }).then(
+        ({ input }) => {
+          passed();
+          retireUnadoptedReplySource(input);
+        },
+      );
+      await vi.waitFor(() => expect(resume).toHaveBeenCalled());
+      expect(passed).not.toHaveBeenCalled();
+      deferred.delete(key);
+      settled.resolve();
+      await message;
+      expect(passed).toHaveBeenCalledOnce();
+    },
+  );
+});
+
+it("reports a saved follow-up that waits for access as a general access error once its turn has resumed", async () => {
+  const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
+  const unavailable = new GatewayOperatorAccessUnavailableError();
+  const deferred = new Map<string, (() => Promise<void>) & { settled?: Promise<void> }>();
+  const replayFollowup = () => Promise.reject(unavailable);
+  const resumeTurn = Object.assign(
+    async () => {
+      deferred.set(key, replayFollowup);
+      await replayFollowup();
+    },
+    { settled: Promise.resolve() },
+  );
+  deferred.set(key, resumeTurn);
+  owner.registerInputRecovery("main", {
+    sessions: new Map([[key, Promise.resolve()]]),
+    completion: new Promise(() => {}),
+    deferred,
+  });
+  await expect(
+    owner.waitForAgentPreparation("main", { forInput: true, sessionKey: key }),
+  ).rejects.toBe(unavailable);
+  expect(isPendingChatRecovery(unavailable)).toBe(false);
 });
 
 it("marks who wrote an input, whether or not its place was reserved first", async () => {

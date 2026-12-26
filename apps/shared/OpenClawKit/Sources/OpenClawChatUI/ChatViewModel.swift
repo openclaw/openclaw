@@ -39,7 +39,6 @@ public final class OpenClawChatViewModel {
     let sourcePreviewState = ChatSourcePreviewState()
     var reactionState = ChatMessageReactionState()
     public let statusStrip = OpenClawChatStatusStrip()
-    var worktreeRestorePhase = ChatWorktreeRestorePhase.idle
 
     public var input: String = "" {
         didSet {
@@ -424,7 +423,7 @@ public final class OpenClawChatViewModel {
     var outboxFailuresByMessageID: [UUID: OutboxFailure] = [:]
     @ObservationIgnored var outboxRestoreEvidence = OutboxRestoreEvidence()
     /// "Not sent" notices for messages restored into a composer, by composer key.
-    var composerNoticesBySession: [String: String] = [:]
+    var composerNoticesBySession: [String: ComposerNotice] = [:]
     /// Recent canonical keys let the MainActor resolve proof that arrives
     /// after SQLite cancellation commits but before its UI continuation runs.
     @ObservationIgnored

@@ -75,7 +75,7 @@ Your host `openclaw` CLI controls the container with `openclaw --container <name
     openclaw dashboard --no-open
     openclaw gateway status --deep   # includes extra service scan
     openclaw doctor
-    openclaw channels login
+    openclaw channels login --channel whatsapp   # link WhatsApp
     ```
 
     On macOS, Podman machine may make the browser appear non-local to the gateway. If the Control UI reports device-auth errors after launch, use the Tailscale guidance in [Podman and Tailscale](#podman-and-tailscale).

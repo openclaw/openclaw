@@ -83,6 +83,7 @@ export { SystemAgentWizardAnswerError } from "./chat-wizard-host.js";
 export type SystemAgentChatTurnOptions = {
   uiContext?: SystemAgentChatParams["context"];
   askWorker?: (message: string) => Promise<string>;
+  assertCurrent?: () => void;
 };
 
 export type SystemAgentChatEngineOptions = {
@@ -445,7 +446,7 @@ export class SystemAgentChatEngine {
         if (!this.pendingExactConfig) {
           await this.requireVerifiedInference();
         }
-        return await this.applyPendingProposal(this.pending);
+        return await this.applyPendingProposal(this.pending, options?.assertCurrent);
       }
     }
     if (intent === "decline") {
@@ -475,11 +476,18 @@ export class SystemAgentChatEngine {
     return hasProposal ? classifySystemAgentApprovalText(text) : "other";
   }
 
-  private async applyPendingProposal(pending: SystemAgentOperation): Promise<SystemAgentChatReply> {
+  private async applyPendingProposal(
+    pending: SystemAgentOperation,
+    assertCurrent?: PersistentApplyGuard,
+  ): Promise<SystemAgentChatReply> {
     const exactConfig = this.pendingExactConfig;
     this.clearPendingProposals();
     this.proposalResolution = "approved";
-    return await this.applyApprovedPersistentOperation(pending, undefined, exactConfig);
+    return await this.applyApprovedPersistentOperation(
+      pending,
+      pending.kind === "channel-bot-setting" ? assertCurrent : undefined,
+      exactConfig,
+    );
   }
 
   private async applyApprovedPersistentOperation(
@@ -550,6 +558,16 @@ export class SystemAgentChatEngine {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
     this.proposalResolution = undefined;
+    await this.requireVerifiedInference();
+    if (approvalArmed && loopReply.directive?.kind !== "approved-operation") {
+      return {
+        text: this.getPendingOperatorProposal()
+          ? "The change you approved wasn't applied. Choose Yes to try again or No to cancel."
+          : "The change you approved wasn't applied. Ask for a new proposal.",
+        action: "none",
+        applied: false,
+      };
+    }
     if (loopReply.directive) {
       this.clearPendingProposals();
     } else if (this.inferenceRuntime.session.proposalRef.current !== undefined) {
@@ -557,12 +575,11 @@ export class SystemAgentChatEngine {
       this.pendingExactConfig = false;
       this.pendingDescription = undefined;
     }
-    await this.requireVerifiedInference();
     const proposed = this.inferenceRuntime.session.proposalRef.operation;
     if (!loopReply.directive && proposed?.kind === "channel-bot-setting") {
       this.clearPendingProposals();
       try {
-        this.pending = await reviewChannelBotSetting(proposed);
+        this.pending = await reviewChannelBotSetting(proposed, this.options.deps);
       } catch (error) {
         return { text: `No change was made. ${formatErrorMessage(error)}`, action: "none" };
       }

@@ -3,8 +3,8 @@ import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptRawDeltaResult,
   SessionTranscriptReadScope,
-  SessionTranscriptVisibleMessageDeltaLimits,
   SessionTranscriptVisibleMessageDeltaResult,
+  VisibleMessageDeltaReadOptions,
 } from "./session-accessor.sqlite-contract.js";
 import { toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
@@ -24,7 +24,7 @@ type SessionTranscriptDeltaReader = {
   ) => Promise<SessionTranscriptReplayGroup[]>;
   raw: (limits: SessionTranscriptRawDeltaLimits) => Promise<SessionTranscriptRawDeltaResult>;
   visible: (
-    limits: SessionTranscriptVisibleMessageDeltaLimits,
+    limits: VisibleMessageDeltaReadOptions,
   ) => Promise<SessionTranscriptVisibleMessageDeltaResult>;
 };
 

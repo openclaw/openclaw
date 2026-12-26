@@ -1,3 +1,4 @@
+import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
 import type {
   ChannelBotSettingChange,
   ChannelBotSettingsAdapter,
@@ -14,11 +15,15 @@ async function resolveChange({ cfg, accountId, setting }: ChannelBotSettingChang
       `Telegram has no bot setting named "${setting}". Available: read_all_group_messages.`,
     );
   }
-  const account = resolveTelegramAccount({ cfg, accountId });
+  const requestedAccountId = accountId?.trim();
+  const account = resolveTelegramAccount({ cfg, accountId: requestedAccountId });
   const accountIds = listTelegramAccountIds(cfg);
-  if (!accountIds.includes(account.accountId)) {
+  if (
+    (requestedAccountId && !normalizeOptionalAccountId(requestedAccountId)) ||
+    !accountIds.includes(account.accountId)
+  ) {
     throw new Error(
-      `There is no Telegram account "${account.accountId}". Choose one of: ${accountIds.join(", ")}.`,
+      `There is no Telegram account "${requestedAccountId ?? account.accountId}". Choose one of: ${accountIds.join(", ")}.`,
     );
   }
   if (!account.enabled || !account.token) {
@@ -74,6 +79,7 @@ export const telegramBotSettings: ChannelBotSettingsAdapter = {
       );
     }
     const { setTelegramReadsAllGroupMessages } = await import("./bot-settings.js");
+    change.assertCurrent();
     await setTelegramReadsAllGroupMessages({ token, readAll: change.enabled, connection });
     return {
       summary: `Telegram privacy mode is now ${change.enabled ? "off" : "on"} for ${botName}. If group messages do not follow the change, remove and re-add the bot.`,

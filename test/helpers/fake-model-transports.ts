@@ -17,6 +17,33 @@ export type FakeReply =
   | { calls: Array<{ tool: string; args: Record<string, unknown> }>; thinking?: string };
 export type WireRequest = { system: string; tools: string; messages: string[]; text: string };
 
+export function hasAppendOnlyUserTail(previous: WireRequest, current: WireRequest): boolean {
+  const last = previous.messages.length - 1;
+  if (
+    last < 0 ||
+    previous.system !== current.system ||
+    previous.tools !== current.tools ||
+    current.messages.length < previous.messages.length ||
+    previous.messages.slice(0, last).some((message, index) => current.messages[index] !== message)
+  ) {
+    return false;
+  }
+  const { content: before, ...beforeMessage }: Record<string, unknown> = JSON.parse(
+    previous.messages[last]!,
+  );
+  const { content: after, ...afterMessage }: Record<string, unknown> = JSON.parse(
+    current.messages[last]!,
+  );
+  return (
+    beforeMessage.role === "user" &&
+    JSON.stringify(beforeMessage) === JSON.stringify(afterMessage) &&
+    Array.isArray(before) &&
+    Array.isArray(after) &&
+    after.length > before.length &&
+    before.every((block, index) => JSON.stringify(block) === JSON.stringify(after[index]))
+  );
+}
+
 const MODEL_IDS: Record<FakeTransport, string> = {
   "anthropic-messages": "claude-opus-5",
   "openai-responses": "gpt-5.4",

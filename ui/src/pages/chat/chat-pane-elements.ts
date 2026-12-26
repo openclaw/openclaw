@@ -1,11 +1,13 @@
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
+import type { PrefetchedChatHistory } from "./session-prefetch-history.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
   agentId?: string;
   readonly conversationPresented?: boolean;
+  adoptPrefetchedHistory?: (history: PrefetchedChatHistory, requestedCursor?: string) => void;
   readonly composerElement?: HTMLTextAreaElement | null;
   readonly composerRestored?: Promise<void>;
   readonly headerElement?: HTMLElement | null;
@@ -15,9 +17,9 @@ export type ChatPaneElement = HTMLElement & {
   hasQueuedMessageEdit?: boolean;
   presented?: boolean;
   captureNavigationFace?: () => BoardFace | undefined;
-  readonly navigationFace?: BoardFace;
   routeFace?: BoardFace;
   sessionKey?: string;
+  settleSessionSwitch?: () => void;
   transcriptLoading?: boolean;
   transcriptReady?: boolean;
   updateComplete?: Promise<unknown>;

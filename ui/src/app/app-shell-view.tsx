@@ -597,6 +597,7 @@ export function ApplicationShell(props: {
           prop:firstUse={view().firstUse}
           prop:pageSessionKey={(props.host.shellRevision(), props.host.activeSessionKey)}
           prop:onNavigate={props.host.shellNavigation.navigate}
+          prop:onSheetOpen={props.host.openAssistantSheet}
           prop:getPrimaryChatPane={view().callbacks.getPrimaryChatPane}
           prop:getPresentedChatPanes={view().callbacks.getPresentedChatPanes}
           prop:pageAgentId={view().selectedAgentId}
@@ -637,8 +638,7 @@ export function ApplicationShell(props: {
                 decision: Parameters<
                   NonNullable<ShellViewHost["context"]>["overlays"]["decideApproval"]
                 >[0],
-                note?: string,
-              ) => view().context.overlays.decideApproval(decision, approvalId, undefined, note),
+              ) => view().context.overlays.decideApproval(decision, approvalId),
             }}
           />
         </ShellRequestedComponent>
