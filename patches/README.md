@@ -69,7 +69,21 @@ The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN
 | `build/src/third_party/index.js` | `e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b` | `35630b597be9cc96fa9c35700e4a181ea844523bf4ecd400a3aac3c32928e747` |
 | `build/src/tools/input.js` | `7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567` | `e670219eb9982e320e6e47c40e16fcb00edb5df47899f5a11e5558e23f19a5ee` |
 
-The root package bundles this patched dependency so npm installations preserve the same bytes as pnpm source installs. Browser launches the packaged CLI directly with the runtime running OpenClaw, Node or Bun. Track [uploads to remote Chrome](https://crbug.com/595086002) separately from snapshot identity. A successful tool response can still leave a zero-byte file in the browser. Remove this patch, its registration, and the patch-specific package checks when a published upstream version passes `pnpm test:e2e:browser-mcp` and the installed-package stdio proof, including renderer replacement, cross-origin frames, cancellation, snapshot → wait → action, and exact file bytes/metadata through direct inputs and chooser triggers.
+The root package bundles this dependency so npm and pnpm installations use the
+same patched bytes. Browser runs the packaged CLI with the same runtime as
+OpenClaw, either Node or Bun.
+
+For [uploads to remote Chrome](https://crbug.com/595086002), `filePaths` names
+files on the browser host. The patch adds `localFilePaths` to transfer files
+from the MCP host. A successful tool response can still leave a zero-byte file
+if the browser cannot read the path.
+
+Remove the patch, registration and patch-specific checks only when a published
+release passes `pnpm test:e2e:browser-mcp` and the installed-package stdio test.
+Cover renderer replacement, cross-origin frames, cancellation and snapshot →
+wait → action. Also run the MCP server and Chrome on separate hosts without a
+shared filesystem. Check the exact bytes and metadata in the browser for both
+direct inputs and file chooser triggers.
 
 `@novnc/novnc@1.7.0` has an approved temporary patch for ignored extended-clipboard payloads. The RFB owner consumes the remaining compressed bytes before returning for view-only clients or unsupported clipboard formats. It does not inflate or publish ignored clipboard data, and controlling text clipboard handling stays unchanged. This keeps clipboard bytes from becoming the next RFB message and disconnecting WebVNC.
 
@@ -77,11 +91,23 @@ Remove the noVNC patch, its registration, and its exact-version guard exception 
 
 `matrix-js-sdk@44.0.0` has an approved temporary patch for saved-sync verification replay. Classic sync propagates its existing cache provenance through ordinary client events, and the crypto listener ignores restored events. This preserves room history, sync cursors, ordinary event listeners, fresh verification events, and to-device processing while preventing cached verification requests from restarting after a clean client shutdown. Version 44.0.0 still routes restored events into crypto, so the patch remains necessary.
 
-The same patch lets CLI commands exit with pending request timers and catches late in-room verification failures after shutdown. Matrix [fixed the timers upstream](https://github.com/matrix-org/matrix-js-sdk/pull/5697). Check timer cleanup and late failures independently with `extensions/matrix/src/matrix/sdk/matrix-js-sdk-patch.sdk.test.ts` on the unpatched release. Neither result covers saved-sync replay.
+The same patch lets CLI commands exit with pending request timers and catches
+late in-room verification failures after shutdown. Matrix
+[fixed the timers upstream](https://github.com/matrix-org/matrix-js-sdk/pull/5697).
+That change covers only the first of these two cases.
 
 The published integrity is `sha512-5wjcYMIX1aqhJC9hSUGjfSW+7SWEaLC8NUaek0xH5KGXqAO11M4Z5Mk7Voodsk+16Jm9PYB8/wMtyqIKFm0VAQ==`; the patch SHA-256 is `823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48`.
 
-Remove the Matrix patch, its registration, and its exact-version guard exception when an upstream release passes `node scripts/run-vitest.mjs extensions/matrix/src/matrix/client/file-sync-store.test.ts` and the full Matrix QA catalog, including the original DM SAS-to-QR sequence. The regression exercises the real SQLite sync store, SDK cache hydration, and crypto event wiring; it observes crypto input rather than substituting for native verification proof.
+Remove the Matrix patch, its registration and its exact-version guard only when
+the same unpatched release passes all three checks.
+
+- Run `node scripts/run-vitest.mjs extensions/matrix/src/matrix/client/file-sync-store.test.ts`
+  to check saved-sync replay through the real SQLite store, SDK cache and crypto
+  event wiring.
+- Run `node scripts/run-vitest.mjs extensions/matrix/src/matrix/sdk/matrix-js-sdk-patch.sdk.test.ts`
+  to check CLI exit and late verification failures.
+- Run the full Matrix QA catalog, including the original DM SAS-to-QR sequence.
+  Observing crypto input in a test does not prove that native verification works.
 
 `tinyglobby@0.2.17` has an approved coordinate-matching repair in both published
 module formats. Absolute include and ignore patterns match absolute filesystem
