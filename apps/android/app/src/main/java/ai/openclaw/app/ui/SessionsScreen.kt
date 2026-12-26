@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -84,6 +85,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -161,6 +163,15 @@ internal fun SessionsScreen(
   val nextWake = SessionSnooze.nextWake(searchState.entries, sessionStatusNowMs, windowWake)
   val nextAttentionExpiry = listOfNotNull(nextSessionStatusExpiry(searchState.entries, sessionStatusNowMs), nextWake?.localMs).minOrNull()
   val storedGroups by viewModel.sessionCustomGroups.collectAsState()
+  val groupThreadsByProject by viewModel.groupThreadsByProject.collectAsState()
+  val questions by viewModel.chatQuestions.collectAsState()
+  val approvalInbox by viewModel.execApprovalInbox.collectAsState()
+  val sessionOwnerAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
+  val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
+  val attentionKeys =
+    remember(questions, approvalInbox, defaultAgentId, sessionStatusNowMs) {
+      sidebarAttentionRequests(questions, approvalInbox.approvals, defaultAgentId).mapTo(mutableSetOf()) { it.sessionKey }
+    }
   val sections =
     buildSessionTreeSections(
       entries = visibleSessions,
@@ -168,6 +179,8 @@ internal fun SessionsScreen(
       collapsedSessionKeys = collapsedSessionKeys,
       currentSessionKey = chatSessionKey,
       nowMs = sessionStatusNowMs,
+      groupByProject = groupThreadsByProject && filter == SessionFilter.Recent,
+      hasPendingRequest = { sidebarAttentionSessionKey(it.key, it.ownerAgentId ?: sessionOwnerAgentId ?: defaultAgentId) in attentionKeys },
     )
   // Stored group names stay offered as move targets even while they have no members.
   val categories =
@@ -327,6 +340,33 @@ internal fun SessionsScreen(
                       style = ClawTheme.type.body,
                       color = if (recentFirst == value) ClawTheme.colors.text else ClawTheme.colors.textMuted,
                     )
+                  }
+                }
+                if (filter == SessionFilter.Recent) {
+                  HorizontalDivider(color = ClawTheme.colors.border, thickness = 1.dp)
+                  Row(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                          value = groupThreadsByProject,
+                          role = Role.Checkbox,
+                          onValueChange = {
+                            viewModel.setGroupThreadsByProject(it)
+                            sortMenuExpanded = false
+                          },
+                        ).padding(horizontal = 9.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = nativeString("Group by Project"),
+                      modifier = Modifier.weight(1f),
+                      style = ClawTheme.type.body,
+                      color = if (groupThreadsByProject) ClawTheme.colors.text else ClawTheme.colors.textMuted,
+                    )
+                    if (groupThreadsByProject) {
+                      Icon(imageVector = Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp), tint = ClawTheme.colors.text)
+                    }
                   }
                 }
               }
@@ -1227,11 +1267,7 @@ internal fun sessionListSubtitle(
     }
   val declaredAttention = agentStatus?.takeIf { it.attention != null }?.note
   val runStatus = session.status?.trim()?.lowercase()
-  val failureAt = session.endedAt ?: session.updatedAtMs ?: 0L
-  val failedAttention =
-    session.lastRunError
-      ?.trim()
-      ?.takeIf { it.isNotEmpty() && (runStatus == "failed" || runStatus == "timeout") && (session.lastReadAt ?: 0L) < failureAt }
+  val failedAttention = unseenSessionFailure(session)
   val digest = session.observerDigest
   val running = isSessionRunActive(session.hasActiveRun, runStatus)
   val digestMatchesActiveRun =
@@ -1248,6 +1284,14 @@ internal fun sessionListSubtitle(
   // Stored queued status can outlive its reservation; this copy describes current waiting.
   val queued = nativeString("Waiting for a concurrency slot").takeIf { running && runStatus == "queued" }
   return declaredAttention ?: failedAttention ?: agentStatus?.note ?: queued ?: observer ?: activeRunLabel?.takeIf { running } ?: fallback
+}
+
+private fun unseenSessionFailure(session: ChatSessionEntry): String? {
+  val runStatus = session.status?.trim()?.lowercase()
+  val failureAt = session.endedAt ?: session.updatedAtMs ?: 0L
+  return session.lastRunError
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() && (runStatus == "failed" || runStatus == "timeout") && (session.lastReadAt ?: 0L) < failureAt }
 }
 
 internal data class SessionSection(
@@ -1375,13 +1419,16 @@ private val CollapsedSessionKeysSaver =
  * Child-to-parent links among [entries], shared by Threads and the sidebar so both nest the same
  * sessions. A parent outside [entries] or a link cycle leaves the row at the top level.
  */
-internal fun sessionParentLinks(entries: List<ChatSessionEntry>): Map<String, String> {
+internal fun sessionParentLinks(
+  entries: List<ChatSessionEntry>,
+  filedRowsAreRoots: Boolean = true,
+): Map<String, String> {
   val entriesByKey = entries.associateBy { it.key }
   val candidateParents =
     buildMap {
       entries.forEach { entry ->
         // Pinned and filed rows, and rows the Gateway marks as sidebar roots, keep their own place.
-        if (entry.pinned == true || !entry.category.isNullOrBlank()) return@forEach
+        if (entry.pinned == true || (filedRowsAreRoots && !entry.category.isNullOrBlank())) return@forEach
         if (entry.sidebarRoot == true && entry.classification != "subagent" && ":subagent:" !in entry.key) return@forEach
         val parentKey =
           entry.parentSessionKey?.trim()?.takeIf(String::isNotEmpty)
@@ -1419,9 +1466,11 @@ internal fun buildSessionTreeSections(
   collapsedSessionKeys: Set<String> = emptySet(),
   currentSessionKey: String = "",
   nowMs: Long = System.currentTimeMillis(),
+  groupByProject: Boolean = false,
+  hasPendingRequest: (ChatSessionEntry) -> Boolean = { false },
 ): List<SessionTreeSection> {
   if (entries.isEmpty()) return emptyList()
-  val parentByKey = sessionParentLinks(entries)
+  val parentByKey = sessionParentLinks(entries, filedRowsAreRoots = !groupByProject)
   val childrenByParent = entries.filter { it.key in parentByKey }.groupBy { parentByKey.getValue(it.key) }
   val roots = entries.filter { it.key !in parentByKey }
   val visited = mutableSetOf<String>()
@@ -1469,7 +1518,26 @@ internal fun buildSessionTreeSections(
     }
   }
 
-  return groupSessionEntries(roots, knownGroups = knownGroups).map { section ->
+  fun family(session: ChatSessionEntry): List<ChatSessionEntry> = listOf(session) + childrenByParent[session.key].orEmpty().flatMap(::family)
+
+  fun familyState(root: ChatSessionEntry): SessionDescendantState = ownState(root).merge(descendantState(root))
+
+  val sections =
+    if (groupByProject) {
+      groupSessionEntriesByProject(
+        roots = roots,
+        knownGroups = knownGroups,
+        needsAttention = { root ->
+          familyState(root).hasAttention || family(root).any { hasPendingRequest(it) || unseenSessionFailure(it) != null }
+        },
+        isWorking = { root ->
+          family(root).any { it.hasActiveSubagentRun == true || (it.hasActiveRun == true && isSessionRunActive(it.hasActiveRun, it.status)) }
+        },
+      )
+    } else {
+      groupSessionEntries(roots, knownGroups = knownGroups)
+    }
+  return sections.map { section ->
     SessionTreeSection(
       title = section.title,
       entries = section.entries.flatMap { root -> flatten(root, depth = 0) },
@@ -1548,8 +1616,9 @@ internal fun ChatSessionEntry.toActionTarget(gatewayStableId: String?): SessionA
 internal fun groupSessionEntries(
   entries: List<ChatSessionEntry>,
   knownGroups: List<String> = emptyList(),
+  followsSections: Boolean = false,
 ): List<SessionSection> {
-  if (entries.isEmpty()) return emptyList()
+  if (entries.isEmpty() && !followsSections) return emptyList()
   val (pinned, remaining) = entries.partition { it.pinned == true }
   val (ungrouped, grouped) = remaining.partition { it.category.isNullOrBlank() }
   val populated = grouped.groupBy { it.category.orEmpty().trim() }
@@ -1566,7 +1635,7 @@ internal fun groupSessionEntries(
     if (pinned.isNotEmpty()) add(SessionSection(title = nativeString("Pinned"), entries = pinned))
     categories.forEach { (category, sessions) -> add(SessionSection(title = category, entries = sessions, isCategory = true)) }
     if (ungrouped.isNotEmpty()) {
-      add(SessionSection(title = nativeString("Ungrouped").takeIf { pinned.isNotEmpty() || categories.isNotEmpty() }, entries = ungrouped))
+      add(SessionSection(title = nativeString("Ungrouped").takeIf { followsSections || pinned.isNotEmpty() || categories.isNotEmpty() }, entries = ungrouped))
     }
   }
 }

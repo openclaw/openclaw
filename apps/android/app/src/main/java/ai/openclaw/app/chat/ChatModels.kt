@@ -519,6 +519,7 @@ data class ChatSessionEntry(
   val sidebarRoot: Boolean? = null,
   val worktreeId: String? = null,
   val hasWorktreeMetadata: Boolean = worktreeId != null,
+  val projectSource: SessionProjectSource = SessionProjectSource(),
   val spawnDepth: Int? = null,
   val forkedFromParent: Boolean? = null,
   val spawnedBy: String? = null,
