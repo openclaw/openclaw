@@ -509,6 +509,29 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it.each(["text", "thinking"] as const)(
+    "bounds terminal-only %s before a delayed read",
+    async (type) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const message = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [type === "text" ? { type, text: "answer" } : { type, thinking: "analysis" }],
+      });
+      const events = await collect(async () => {
+        const producer = createAssistantMessageEventStream();
+        const stream = await wrap(() => producer)(responsesModel(), { messages: [] });
+        now += 70;
+        producer.push({ type: "done", reason: "stop", message });
+        now += 1000;
+        await drain(stream);
+        await stream.result();
+      });
+      expect(events[1]).toMatchObject({ durationMs: 1070, timeToFirstTokenUpperBoundMs: 70 });
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
+    },
+  );
+
   it("does not time reasoning separators as output", async () => {
     const events = await collect(async () => {
       const stream = await wrap(() => {

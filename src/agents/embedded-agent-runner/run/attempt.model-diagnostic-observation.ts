@@ -244,7 +244,11 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
   }
 }
 
-function observeOutputMessageContent(state: ModelCallObservationState, chunk: unknown): void {
+function observeOutputMessageContent(
+  state: ModelCallObservationState,
+  chunk: unknown,
+  elapsed: number,
+): void {
   if (!isRecord(chunk)) {
     return;
   }
@@ -257,6 +261,13 @@ function observeOutputMessageContent(state: ModelCallObservationState, chunk: un
   }
   if (message !== undefined) {
     observeModelCallTerminalMessage(state, message);
+    if (
+      state.timeToFirstTokenMs === undefined &&
+      state.timeToFirstTokenUpperBoundMs === undefined &&
+      modelCallResultOutput(message)
+    ) {
+      state.timeToFirstTokenUpperBoundMs = elapsed;
+    }
     if (state.contentCapture?.outputMessages) {
       state.outputMessages = [cloneDiagnosticContentValue(message)];
     }
@@ -272,6 +283,7 @@ function observeModelResponse(
 ): number {
   const now = Date.now();
   const timing = kind === "chunk" && isRecord(value) ? getAssistantEventTimes(value) : undefined;
+  const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
   if (kind === "chunk" && !state.terminalEventEmitted) {
     state.lastStreamActivityAtMs = timing?.last ?? now;
   }
@@ -280,7 +292,7 @@ function observeModelResponse(
   }
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
-    observeOutputMessageContent(state, value);
+    observeOutputMessageContent(state, value, elapsed);
   } else {
     observeModelCallTerminalMessage(state, value);
     if (state.contentCapture?.outputMessages && state.outputMessages === undefined) {
@@ -293,7 +305,7 @@ function observeModelResponse(
       state.responseStreamBytes += bytes;
     }
   }
-  return Math.max(0, (timing?.first ?? now) - startedAt);
+  return elapsed;
 }
 
 function isNormalizedToolCall(value: unknown): boolean {
@@ -404,13 +416,16 @@ export function createModelObserver(params: {
       }
     },
     observeFinalResult(eventBase: ModelCallEventBase, startedAt: number, result: unknown) {
-      observeModelResponse(state, startedAt, result, "result", params.captureByteStats);
+      const elapsed = observeModelResponse(
+        state,
+        startedAt,
+        result,
+        "result",
+        params.captureByteStats,
+      );
       const output = modelCallResultOutput(result);
       if (output && state.timeToFirstTokenMs === undefined) {
-        state.timeToFirstTokenUpperBoundMs ??= Math.max(
-          0,
-          (state.lastProviderActivityAtMs ?? startedAt) - startedAt,
-        );
+        state.timeToFirstTokenUpperBoundMs ??= elapsed;
       }
       if (!state.semanticProgressEmitted && output === "semantic") {
         state.semanticProgressEmitted = true;

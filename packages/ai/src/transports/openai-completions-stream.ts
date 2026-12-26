@@ -195,7 +195,7 @@ export async function processCompletionsStream(
     !directMode && compat.emitsDsmlToolCalls ? createDsmlRecoverer() : null;
   const gemmaToolCallRecoverer =
     !directMode && /gemma-?4/i.test(model.id) ? createGemmaToolCallRecoverer() : null;
-  const reasoningTagTextPartitioner = createReasoningTagTextPartitioner();
+  const reasoningTagTextPartitioner = createReasoningTagTextPartitioner({ markBufferedText: true });
   if (options?.strictReasoningTags) {
     reasoningTagTextPartitioner.markStrict();
   }
@@ -567,15 +567,14 @@ export async function processCompletionsStream(
       }
       for (const [contentDeltaIndex, contentDelta] of contentDeltas.entries()) {
         if (contentDelta.kind === "text") {
+          const held =
+            gemmaToolCallRecoverer?.hasPending() ||
+            deepSeekToolCallRecoverer?.hasPending() ||
+            deepSeekTextFilter?.hasPending();
           const parts = gemmaToolCallRecoverer?.push(contentDelta.text) ?? [contentDelta];
           for (const part of parts) {
-            const held =
-              reasoningTagTextPartitioner.hasPending() ||
-              deepSeekToolCallRecoverer?.hasPending() ||
-              deepSeekTextFilter?.hasPending() ||
-              part.text.length > contentDelta.text.length;
             for (const routedDelta of reasoningTagTextPartitioner.pushVisible(part.text)) {
-              if (held) {
+              if (held || (routedDelta.kind === "text" && routedDelta.buffered)) {
                 replayBufferedOutput(() => appendPartitionedVisibleDelta(routedDelta));
               } else {
                 appendPartitionedVisibleDelta(routedDelta);

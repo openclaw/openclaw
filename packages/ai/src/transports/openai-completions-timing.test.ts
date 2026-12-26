@@ -102,6 +102,7 @@ it.each([
   ["<", "this>", makeCompletionsModel()],
   ["<|DS", "MLsentence>", createDeepSeekCompletionsModel()],
   ["<|tool_", "box>", makeCompletionsModel({ id: "gemma-4" })],
+  ["<|tool_", "box>\n<|tool_", makeCompletionsModel({ id: "gemma-4" })],
 ] as const)("marks a literal prefix held across %s and %s", async (first, second, model) => {
   const { text, events } = streamFixture(model);
   await text([first, second, " next"]);
@@ -109,6 +110,17 @@ it.each([
   expect(deltas[0]).toMatchObject({ delta: first + second, buffered: true });
   expect(deltas.at(-1)).toMatchObject({ delta: " next" });
   expect(deltas.at(-1)).not.toHaveProperty("buffered");
+});
+
+it.each([
+  ["<think>hidden</thi", "nk>\nAnswer"],
+  ["<thi", "nk>hidden</think>\nAnswer"],
+])("keeps a live answer after a held reasoning tag %s", async (first, second) => {
+  const { text, events } = streamFixture();
+  await text([first, second]);
+  const answer = events.find((event) => event.type === "text_delta");
+  expect(answer?.delta.trim()).toBe("Answer");
+  expect(answer).not.toHaveProperty("buffered");
 });
 
 it("marks text released only by the final parser flush as buffered", async () => {
