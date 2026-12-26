@@ -664,7 +664,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
     "extensions/openai/capability-catalog",
     "extensions/anthropic/provider-discovery",
   ])(
-    "keeps %s inventory chunks local and shares the host SDK across lazy imports",
+    "keeps %s inventory chunks local, imports root zod, and shares the host SDK across lazy imports",
     async (entryName) => {
       const selected = configs.find((config) =>
         hasWorkerEntry(config, entryName, `${entryName}.ts`),
@@ -672,7 +672,14 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       expect(selected).toBeDefined();
       const root = fs.realpathSync(createTempDir("openclaw-tsdown-setup-"));
       const sdkSpecifier = "openclaw/plugin-sdk/ssrf-runtime-internal";
-      fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
+      fs.writeFileSync(
+        path.join(root, "package.json"),
+        '{"type":"module","dependencies":{"zod":"1.0.0"}}',
+      );
+      const zod = path.join(root, "node_modules/zod");
+      fs.mkdirSync(zod, { recursive: true });
+      fs.writeFileSync(path.join(zod, "package.json"), '{"type":"module","exports":"./index.js"}');
+      fs.writeFileSync(path.join(zod, "index.js"), 'export const z = "root zod";');
       const dependency = path.join(root, "node_modules/setup-private-dependency");
       fs.mkdirSync(dependency, { recursive: true });
       fs.writeFileSync(path.join(dependency, "package.json"), '{"exports":"./index.js"}');
@@ -685,7 +692,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         entry,
         [
           `import { identity } from ${JSON.stringify(sdkSpecifier)};`,
-          'export async function probe() { const lazy = await import("./provider.ts"); return [identity, lazy.identity, lazy.value]; }',
+          'export async function probe() { const lazy = await import("./provider.ts"); return [identity, lazy.identity, lazy.value, lazy.z]; }',
         ].join("\n"),
       );
       fs.writeFileSync(
@@ -693,6 +700,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         [
           `export { identity } from ${JSON.stringify(sdkSpecifier)};`,
           'export { value } from "setup-private-dependency";',
+          'export { z } from "zod";',
         ].join("\n"),
       );
       const buildOptions: InlineConfig = {
@@ -707,7 +715,9 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         const chunks = bundles.flatMap((bundle) =>
           bundle.chunks.filter((chunk) => chunk.type === "chunk"),
         );
-        expect(chunks.flatMap((chunk) => chunk.imports)).toContain(sdkSpecifier);
+        expect(chunks.flatMap((chunk) => chunk.imports)).toEqual(
+          expect.arrayContaining([sdkSpecifier, "zod"]),
+        );
         const privateChunks = chunks.filter((chunk) => !chunk.isEntry);
         expect(privateChunks.length).toBeGreaterThan(0);
         expect(
@@ -723,10 +733,11 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         import assert from "node:assert/strict";
         import { identity } from ${JSON.stringify(sdkEntry)};
         import { probe } from "./dist/${entryName}.js";
-        const [direct, lazy, value] = await probe();
+        const [direct, lazy, value, z] = await probe();
         assert.equal(direct, identity);
         assert.equal(lazy, identity);
         assert.equal(value, "bundled plugin dependency");
+        assert.equal(z, "root zod");
       `;
         const result = await runNodeFixture(["--input-type=module", "-e", script], {
           cwd: root,
