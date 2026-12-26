@@ -194,7 +194,7 @@ smallest static config that matches it.
 | `imageArg` / `imageMode`                                  | Image path flag and how to pass multiple images (`repeat` or `list`)                                   |
 | `imagePathScope`                                          | Where staged image files live before handoff: `temp` or `workspace`                                    |
 | `serialize`                                               | Keep same-backend runs ordered                                                                         |
-| `reseedFromRawTranscriptWhenUncompacted`                  | Opt in to bounded raw-transcript reseed before compaction for safe session resets                      |
+| `reseedFromRawTranscriptWhenUncompacted`                  | Allow bounded raw-transcript reseed before compaction for safe resets and single-use sessions          |
 | `freshSessionRecovery`                                    | Fresh recovery policy after a recoverable resumed-session failure                                      |
 | `reliability.watchdog`                                    | No-output timeout tuning, separate for fresh vs resumed runs. Omit it to inherit the standard profiles |
 
@@ -208,7 +208,7 @@ Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
 - Undefined or `"replace-binding"`: clear the persisted binding and retry with a
   fresh session when the failure is eligible for recovery.
 - `"invalidated-only"`: replace the session only when it is proven dead
-  (`session_expired`). The bundled Anthropic backend uses this.
+  (`session_expired`). Bundled Anthropic and Google backends use this.
 
 ## Advanced backend hooks
 
@@ -350,6 +350,7 @@ OpenClaw tool names. Declare how the backend enforces it:
 - `toolAvailabilityEnforcement: "prepare-execution"` requires `prepareExecution`.
   The hook must stage an exact per-run policy and return
   `toolAvailabilityEnforced: true`; otherwise launch is blocked.
+  Return `singleUseSession: true` if cleanup deletes the native session.
 
 Runtime caps such as cron `toolsAllow` disable native tools. A backend without a
 complete declared enforcement path fails before execution.
