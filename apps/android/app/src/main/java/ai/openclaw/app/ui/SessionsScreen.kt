@@ -1083,7 +1083,6 @@ internal fun rememberSessionBrowserSearchState(
   sessions: List<ChatSessionEntry>,
   query: String,
   archived: Boolean,
-  titlesOnly: Boolean = false,
 ): SessionBrowserSearchState {
   val normalizedQuery = query.trim()
   if (normalizedQuery.isEmpty() && !archived) return SessionBrowserSearchState(normalizedQuery, sessions, false)
@@ -1100,7 +1099,7 @@ internal fun rememberSessionBrowserSearchState(
     LaunchedEffect(revision) {
       try {
         if (normalizedQuery.isNotEmpty() && searchResults == null) delay(250)
-        viewModel.fetchChatSessionList(search = normalizedQuery, archived = archived, titlesOnly = titlesOnly)?.let { searchResults = it }
+        viewModel.fetchChatSessionList(search = normalizedQuery, archived = archived)?.let { searchResults = it }
       } finally {
         searchLoading = false
       }

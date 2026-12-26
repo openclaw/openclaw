@@ -2460,7 +2460,6 @@ class ChatController internal constructor(
   suspend fun fetchSessionList(
     search: String?,
     archived: Boolean,
-    titlesOnly: Boolean = false,
   ): List<ChatSessionEntry>? {
     val query = search?.trim()?.takeIf { it.isNotEmpty() }
     val requestCacheScope = currentCacheScope()
@@ -2486,7 +2485,7 @@ class ChatController internal constructor(
     }
     val entries =
       runCatchingCancellable {
-        val params = sessionListParams(ownerAgentId, SESSION_LIST_FETCH_LIMIT, archived, query, titlesOnly = titlesOnly)
+        val params = sessionListParams(ownerAgentId, SESSION_LIST_FETCH_LIMIT, archived, query)
         val sessions = parseSessions(requestGatewayBound(requestCacheScope?.gatewayId, "sessions.list", params.toString())).sessions
         sessions.map { session ->
           session.copy(ownerAgentId = ownerAgentId)
@@ -9538,7 +9537,6 @@ private fun sessionListParams(
   archived: Boolean = false,
   search: String? = null,
   offset: Int? = null,
-  titlesOnly: Boolean = false,
 ): JsonObject =
   buildJsonObject {
     put("includeGlobal", JsonPrimitive(true))
@@ -9547,7 +9545,6 @@ private fun sessionListParams(
     if (limit != null) put("limit", JsonPrimitive(limit))
     if (offset != null) put("offset", JsonPrimitive(offset))
     if (search != null) put("search", JsonPrimitive(search))
-    if (search != null && titlesOnly) put("searchTitlesOnly", JsonPrimitive(true))
     if (archived) put("archived", JsonPrimitive(true))
   }
 

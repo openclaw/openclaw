@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatSessionEntry
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -27,6 +28,20 @@ class ChatSessionReferencesTest {
     for (draft in listOf("#123", "#12 foo", "is it #123?", "(see #release)", "see #release. Then", "# Heading", "C#", "\\#rel", "https://example.com/#rel", "/new #rel", "#rel\n", "[#rel](/chat?session=a)")) {
       assertNull(draft, sessionReferenceQuery(draft))
     }
+  }
+
+  @Test
+  fun listsMatchingTitlesWithTheExactOneFirst() {
+    val sessions =
+      listOf(
+        ChatSessionEntry("agent:main:current", 5, displayName = "Release now"),
+        ChatSessionEntry("agent:main:release", 4, displayName = "Groceries"),
+        ChatSessionEntry("agent:main:notes", 3, displayName = "Release notes"),
+        ChatSessionEntry("agent:main:exact", 1, displayName = "Release"),
+        ChatSessionEntry("agent:main:notes", 3, displayName = "Release notes"),
+      )
+    val found = matchingSessionReferences(sessions, "agent:main:current", "release ") { it.displayName.orEmpty() }
+    assertEquals(listOf("agent:main:exact", "agent:main:notes"), found.map { it.key })
   }
 
   @Test

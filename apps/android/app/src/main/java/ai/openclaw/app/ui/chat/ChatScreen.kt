@@ -1210,6 +1210,15 @@ internal fun ChatScreen(
       conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
       composerNotices = {
         if (!tabletop) conversationStatus()
+        val draft = inputDrafts[composerOwner]
+        sessionReferenceQuery(draft)?.let { query ->
+          SessionReferenceList(viewModel, sessions, sessionKey, query) { title, key ->
+            if (viewModel.isCurrentChatComposerOwner(composerOwner)) {
+              inputDrafts[composerOwner] = draft.dropLast(query.length + 1) + sessionReferenceLink(title, key, sourcePreviewConfig?.basePath.orEmpty())
+              detailsExpanded = false
+            }
+          }
+        }
         renameWarnings.forEach { (id, warning) ->
           ComposerWarning(warning) {
             TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
@@ -1219,11 +1228,6 @@ internal fun ChatScreen(
       },
       progressCard = progressCard,
       progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
-      sessionReferences = { query, modifier, onInsert ->
-        SessionReferencePanel(viewModel, sessions, sessionKey, query, modifier) { title, key ->
-          onInsert(sessionReferenceLink(title, key, sourcePreviewConfig?.basePath.orEmpty()))
-        }
-      },
       readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
@@ -3533,7 +3537,6 @@ private fun ChatComposer(
   composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
   progressCardPaused: Boolean,
-  sessionReferences: @Composable (query: String, modifier: Modifier, onInsert: (String) -> Unit) -> Unit,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
@@ -3586,7 +3589,6 @@ private fun ChatComposer(
     remember(value, commands) {
       matchingSlashCommands(input = value, commands = commands)
     }
-  val sessionQuery = remember(value) { sessionReferenceQuery(value) }
   val dictationActive = dictationState.isActive
   val hasContent = value.trim().isNotEmpty() || attachments.isNotEmpty()
   // Offline sends queue durably too (text, images, and voice notes), so the gate is identical
@@ -3632,12 +3634,6 @@ private fun ChatComposer(
         },
         modifier = Modifier.heightIn(max = minOf(240.dp, availableHeight)),
       )
-    }
-    if (sessionQuery != null) {
-      sessionReferences(sessionQuery, Modifier.heightIn(max = minOf(240.dp, availableHeight))) { link ->
-        onDetailsExpandedChange(false)
-        onValueChange(value.dropLast(sessionQuery.length + 1) + link)
-      }
     }
 
     VoiceNoteRecorderError(voiceNoteState)

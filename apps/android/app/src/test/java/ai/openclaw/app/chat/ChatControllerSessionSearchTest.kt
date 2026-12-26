@@ -177,10 +177,6 @@ class ChatControllerSessionSearchTest {
       val searchCall = gateway.calls.last { it.method == "sessions.list" }
       assertEquals("trip", paramField(searchCall.paramsJson, "search"))
       assertEquals("200", paramField(searchCall.paramsJson, "limit"))
-      assertNull(paramField(searchCall.paramsJson, "searchTitlesOnly"))
-
-      controller.fetchSessionList(search = "trip", archived = false, titlesOnly = true)
-      assertEquals("true", paramField(gateway.calls.last { it.method == "sessions.list" }.paramsJson, "searchTitlesOnly"))
     }
 
   @Test
