@@ -40,6 +40,7 @@ import {
   agentSessionDeferredToolNames,
   agentSessionRunWarmCompaction,
   type AgentSessionConfig,
+  type AgentSessionEvent,
 } from "./agent-session-types.js";
 import { compactionErrorMessage } from "./agent-session-utils.js";
 import { formatNoModelSelectedMessage } from "./auth-guidance.js";
@@ -113,6 +114,7 @@ type CompactionWorkOptions = {
   pendingUserEntryId?: string;
   minimumTail?: true;
   onSummaryReady?: () => void;
+  onCheckpointFits?: () => void;
   warmSummary?: WarmCheckpointSummary;
   transport?: CompactionTransportBudget;
   precomputed?: PromptCacheIdleCompaction;
@@ -698,6 +700,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       );
     }
 
+    options.onCheckpointFits?.();
     const reported =
       options.tokensBefore === undefined
         ? completedCompaction
@@ -855,7 +858,20 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       : {};
 
     const itemId = generateSessionEntryId();
-    this.emit({ type: "compaction_start", reason, itemId, ...hooksHandled });
+    let started = false;
+    const start = () => {
+      started = true;
+      this.emit({ type: "compaction_start", reason, itemId, ...hooksHandled });
+    };
+    const end = (outcome: Extract<AgentSessionEvent, { type: "compaction_end" }>["outcome"]) => {
+      if (started) {
+        this.emit({ type: "compaction_end", reason, itemId, outcome, ...hooksHandled });
+      }
+    };
+    // A prepared summary that does not fit is replaced by an ordinary compaction, which announces itself.
+    if (!options.precomputed) {
+      start();
+    }
     const abortController = new AbortController();
     this.autoCompactionAbortController = abortController;
 
@@ -881,17 +897,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
         ...(summary ? { warmSummary: summary } : {}),
-        ...(options.precomputed ? { precomputed: options.precomputed } : {}),
+        ...(options.precomputed
+          ? { precomputed: options.precomputed, onCheckpointFits: start }
+          : {}),
         ...(options.tokensBefore === undefined ? {} : { tokensBefore: options.tokensBefore }),
       });
       if (outcome.status !== "completed") {
-        this.emit({
-          type: "compaction_end",
-          reason,
-          itemId,
-          outcome,
-          ...hooksHandled,
-        });
+        end(outcome);
         return undefined;
       }
       this.emitCompletedCompaction(reason, itemId, outcome, hooksHandled);
@@ -901,23 +913,11 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         throw error;
       }
       if (abortController.signal.aborted) {
-        this.emit({
-          type: "compaction_end",
-          reason,
-          itemId,
-          outcome: { status: "aborted" },
-          ...hooksHandled,
-        });
+        end({ status: "aborted" });
         return undefined;
       }
       const errorMessage = compactionErrorMessage(error, "compaction failed");
-      this.emit({
-        type: "compaction_end",
-        reason,
-        itemId,
-        ...hooksHandled,
-        outcome: { status: "failed", reason: `Auto-compaction failed: ${errorMessage}` },
-      });
+      end({ status: "failed", reason: `Auto-compaction failed: ${errorMessage}` });
       if (!(error instanceof CheckpointSummaryError) || error.hasRequestFailure) {
         options.onError?.(error);
       }

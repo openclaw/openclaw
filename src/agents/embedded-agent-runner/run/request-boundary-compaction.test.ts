@@ -2646,6 +2646,9 @@ describe("idle summary held by keep-warm", () => {
       expect(compactionEntries(f.manager)).toHaveLength(atTrigger ? 1 : 0);
       expect(JSON.stringify(compactionEntries(f.manager))).not.toContain(" detail detail");
       expect(hookCalls.filter((call) => call === "hooks:before")).toHaveLength(1);
+      expect(
+        f.events.flatMap(({ type }) => (type.startsWith("compaction_") ? [type] : [])),
+      ).toEqual(atTrigger ? ["compaction_start", "compaction_end"] : []);
     },
   );
 

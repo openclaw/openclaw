@@ -498,11 +498,14 @@ export function createRequestBoundaryCompaction(params: {
           }
           idle.applicationAttempted = true;
           heldSummaryTried = true;
-          await compact(undefined, {
+          const unapplied = await compact(undefined, {
             precomputed: idle,
             transport,
             ...(active ? { tokensBefore: outgoing.estimatedPromptTokens } : {}),
           });
+          if (unapplied) {
+            log.info(`Prepared summary not applied for ${sessionKey}: ${unapplied.message}`);
+          }
           await reconcile();
         }
       }
