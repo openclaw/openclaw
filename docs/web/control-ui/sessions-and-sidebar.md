@@ -205,7 +205,8 @@ does not change. Subagent runs are not rows: open **Subagents** on the parent, o
 | Archive glyph | Archived row (dimmed).                                                     |
 
 Hover the attention icon to see the pending question or approval. Hover a session to see
-its project, branch, pull requests with CI status, and automations.
+its project, branch, and pull requests with CI status. Attached automations are listed in
+the conversation's [**Details**](/web/control-ui/chat#session-details).
 
 **Multi-select.** Alt/Option-click toggles rows, and Shift-click extends the
 selection. The menu then offers **Mark N as unread/read**, **Move N to group**,
