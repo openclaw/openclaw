@@ -151,7 +151,7 @@ const a2aChannelMessageAdapter = defineChannelMessageAdapter({
         messageId: result.messageId,
         meta: {
           taskId: result.taskId,
-          contextId: result.contextId,
+          ...(result.contextId !== undefined ? { contextId: result.contextId } : {}),
           readAvailable: result.readAvailable,
         },
         receipt: createMessageReceiptFromOutboundResults({

@@ -145,7 +145,9 @@ Address outbound messages to `a2a:hermes`. OpenClaw uses the configured URL and 
 
 To skip discovery and use one version exclusively, set `channels.a2a.peers.hermes.outboundProtocolVersion` to `"0.3"` or `"1.0"`. This also disables protocol retries.
 
-By default OpenClaw checks `/.well-known/agent-card.json` on the same origin without credentials or redirects. The card cannot change the configured destination. OpenClaw starts with 0.3 if the card advertises that version for the exact JSON-RPC endpoint or if the card is absent (HTTP 404 or 410). This preserves delivery to older peers that omit the request ID when rejecting unsupported methods. All other responses, including timeouts, start with 1.0. For a cardless 1.0-only peer that cannot return a matching ID on a method rejection, pin `"1.0"` before sending.
+By default, OpenClaw checks `/.well-known/agent-card.json` on the same origin without credentials or redirects. The card cannot change the configured destination. OpenClaw prefers 1.0 when the card advertises a matching 1.0 JSON-RPC interface at the exact configured URL. It uses 0.3 for an advertised legacy interface or when discovery is inconclusive, including HTTP 503, a timeout or an unreadable card.
+
+If you are upgrading an existing configuration, keep your peer URL and tokens. Pin `"1.0"` before sending to a 1.0-only peer that lacks a usable card and rejects older methods without returning the request ID. Pin `"0.3"` to avoid discovery for a known legacy peer. A missing response ID never justifies repeating a send. Check the peer's task status before manually resending an unconfirmed message.
 
 Peers receive only the agent's final replies, not status notices or error details. A failed run marks its task `TASK_STATE_FAILED` with the reason `Agent run failed`.
 
@@ -167,7 +169,10 @@ the same task. Usually the send result's `messageId` is the same remote task ID.
 If the peer returns an empty or whitespace-only ID, or an ID equal to `unknown`,
 `skipped`, or `suppressed` (ignoring surrounding whitespace and case),
 `messageId` is the locally generated send ID instead. The exact peer value remains
-in `taskId`; an empty ID cannot authorize a read.
+in `taskId`. An empty ID cannot authorize a read. A peer context must contain
+1 to 512 printable ASCII bytes. If it falls outside that range, the send
+remains accepted with its task ID, the result omits `contextId`, and
+`readAvailable` is false.
 
 ```json
 { "action": "read", "channel": "a2a", "target": "hermes", "messageId": "<remote-task-id>" }
@@ -176,7 +181,7 @@ in `taskId`; an empty ID cannot authorize a read.
 A delegated read uses the version that accepted the task, even if the Agent Card
 goes offline. An explicit pin takes precedence. In automatic mode, OpenClaw can
 switch once from 1.0 (`SendMessage`, `GetTask`) to 0.3 (`message/send`,
-`tasks/get`), or from 0.3 to 1.0 when the card was absent, only when a JSON-RPC
+`tasks/get`), or from 0.3 to 1.0 after inconclusive discovery, only when a JSON-RPC
 2.0 error echoes the request ID and reports method not found (`-32601`) or
 version not supported (`-32009`). An error without a matching ID cannot trigger
 a second send. Native A2A sends reject `bestEffort: false` before contacting

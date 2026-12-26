@@ -87,9 +87,17 @@ beforeEach(() => {
   mockPinnedHostnameResolution();
   clearA2aTaskReadReceipts();
   fetchMock = vi.fn<typeof fetch>();
-  cardFetch = vi
-    .fn<typeof fetch>()
-    .mockImplementation(async () => new Response(null, { status: 503 }));
+  cardFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+    Response.json({
+      supportedInterfaces: [
+        {
+          url: "https://hermes.example/a2a/v1",
+          protocolBinding: "JSONRPC",
+          protocolVersion: "1.0",
+        },
+      ],
+    }),
+  );
   vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
     init?.method === "GET" ? cardFetch(url, init) : fetchMock(url, init),
   );
@@ -126,8 +134,8 @@ describe("A2A outbound channel delivery", () => {
     expect(handoff).toHaveBeenCalledTimes(2);
   });
 
-  it.each([404, 410])(
-    "delivers to a cardless 0.3 peer on the first write (HTTP %s)",
+  it.each([401, 404, 410, 429, 500, 503])(
+    "delivers to an unpinned 0.3 peer on the first write when discovery fails (HTTP %s)",
     async (status) => {
       cardFetch.mockResolvedValueOnce(new Response(null, { status }));
       fetchMock.mockImplementationOnce(async (_url, init) => {
@@ -143,39 +151,49 @@ describe("A2A outbound channel delivery", () => {
     },
   );
 
-  it("retries a correlated rejection from a cardless 1.0 peer with the same message ID", async () => {
-    cardFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
-    fetchMock
-      .mockImplementationOnce(async (_url, init) =>
-        rpcError(-32601, "Method not found", parseA2aRequestBody(init?.body).id),
-      )
-      .mockResolvedValueOnce(rpcTask("modern"));
-    await expect(send()).resolves.toMatchObject({ messageId: "modern" });
-    const calls = fetchMock.mock.calls.map(
-      ([, init]) =>
-        parseA2aRequestBody(init?.body) as {
-          id: string;
-          method: string;
-          params: { message: { messageId: string } };
-        },
-    );
-    expect(calls.map((rpc) => rpc.method)).toEqual(["message/send", "SendMessage"]);
-    expect(calls[0]!.id).not.toBe(calls[1]!.id);
-    expect(calls[0]!.params.message.messageId).toEqual(expect.any(String));
-    expect(calls[1]!.params.message.messageId).toBe(calls[0]!.params.message.messageId);
-    expect(calls[1]!.params.message).toMatchObject({
-      role: "ROLE_USER",
-      parts: [{ text: "hello" }],
-    });
-    expect(
-      fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("a2a-version")),
-    ).toEqual(["0.3", "1.0"]);
-  });
+  it.each([404, 503])(
+    "recovers a 1.0 peer with the same message ID after a correlated rejection (Card HTTP %i)",
+    async (status) => {
+      cardFetch.mockResolvedValueOnce(new Response(null, { status }));
+      fetchMock
+        .mockImplementationOnce(async (_url, init) =>
+          rpcError(-32601, "Method not found", parseA2aRequestBody(init?.body).id),
+        )
+        .mockResolvedValueOnce(rpcTask("modern"));
+      await expect(send()).resolves.toMatchObject({ messageId: "modern" });
+      const calls = fetchMock.mock.calls.map(
+        ([, init]) =>
+          parseA2aRequestBody(init?.body) as {
+            id: string;
+            method: string;
+            params: { message: { messageId: string } };
+          },
+      );
+      expect(calls.map((rpc) => rpc.method)).toEqual(["message/send", "SendMessage"]);
+      expect(calls[0]!.id).not.toBe(calls[1]!.id);
+      expect(calls[0]!.params.message.messageId).toEqual(expect.any(String));
+      expect(calls[1]!.params.message.messageId).toBe(calls[0]!.params.message.messageId);
+      expect(calls[1]!.params.message).toMatchObject({
+        role: "ROLE_USER",
+        parts: [{ text: "hello" }],
+      });
+      expect(
+        fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("a2a-version")),
+      ).toEqual(["0.3", "1.0"]);
+    },
+  );
 
-  it.each([undefined, null, "wrong-id"])(
-    "never repeats a cardless send on an ambiguous rejection (%s)",
-    async (id) => {
-      cardFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  it.each([
+    [404, undefined],
+    [404, null],
+    [404, "wrong-id"],
+    [503, undefined],
+    [503, null],
+    [503, "wrong-id"],
+  ] as const)(
+    "never repeats a send after Card HTTP %i and ambiguous rejection (%s)",
+    async (status, id) => {
+      cardFetch.mockResolvedValueOnce(new Response(null, { status }));
       fetchMock.mockResolvedValueOnce(rpcError(-32601, "Method not found", id));
       await expect(send()).rejects.toThrow(
         id === undefined ? "outboundProtocolVersion" : "mismatched request ID",
@@ -253,6 +271,32 @@ describe("A2A outbound channel delivery", () => {
   });
 
   it.each([
+    {
+      name: "modern interface at another destination",
+      card: () =>
+        Response.json({
+          supportedInterfaces: [
+            {
+              url: "https://elsewhere.example/a2a/v1",
+              protocolBinding: "JSONRPC",
+              protocolVersion: "1.0",
+            },
+          ],
+        }),
+    },
+    {
+      name: "modern interface for another binding",
+      card: () =>
+        Response.json({
+          supportedInterfaces: [
+            {
+              url: "https://hermes.example/a2a/v1",
+              protocolBinding: "HTTP+JSON",
+              protocolVersion: "1.0",
+            },
+          ],
+        }),
+    },
     { name: "another origin", card: () => legacyCard({ url: "https://elsewhere.example/a2a/v1" }) },
     { name: "another path", card: () => legacyCard({ url: "https://hermes.example/a2a/v2" }) },
     {
@@ -268,27 +312,30 @@ describe("A2A outbound channel delivery", () => {
     },
     { name: "malformed JSON", card: () => new Response("not JSON") },
     { name: "oversize", card: () => legacyCard({ description: "x".repeat(64 * 1024) }) },
-  ])("keeps 1.0 with an unverified Agent Card ($name)", async ({ card }) => {
-    cardFetch.mockResolvedValueOnce(card());
-    fetchMock.mockResolvedValueOnce(rpcError());
+  ])(
+    "uses the compatibility baseline without trusting an unrelated Agent Card ($name)",
+    async ({ card }) => {
+      cardFetch.mockResolvedValueOnce(card());
+      fetchMock.mockResolvedValueOnce(rpcError());
 
-    await expect(send()).rejects.toThrow("Method not found");
-    expect(cardFetch).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledOnce();
-    const [url, init] = fetchMock.mock.calls[0]!;
-    expect(url).toBe("https://hermes.example/a2a/v1");
-    expect(new Headers(init?.headers).get("a2a-version")).toBe("1.0");
-    expect(parseA2aRequestBody(init?.body).method).toBe("SendMessage");
-  });
+      await expect(send()).rejects.toThrow("Method not found");
+      expect(cardFetch).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      const [url, init] = fetchMock.mock.calls[0]!;
+      expect(url).toBe("https://hermes.example/a2a/v1");
+      expect(new Headers(init?.headers).get("a2a-version")).toBe("0.3");
+      expect(parseA2aRequestBody(init?.body).method).toBe("message/send");
+    },
+  );
 
-  it("uses the canonical path when discovery times out", async () => {
+  it("can still reach an old peer when discovery times out", async () => {
     cardFetch.mockRejectedValueOnce(new DOMException("synthetic timeout", "TimeoutError"));
-    fetchMock.mockResolvedValueOnce(rpcTask("modern-task"));
+    fetchMock.mockResolvedValueOnce(rpcTask("accepted"));
 
-    await expect(send()).resolves.toMatchObject({ messageId: "modern-task" });
+    await expect(send()).resolves.toMatchObject({ messageId: "accepted" });
     expect(cardFetch).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(parseA2aRequestBody(fetchMock.mock.calls[0]?.[1]?.body).method).toBe("SendMessage");
+    expect(parseA2aRequestBody(fetchMock.mock.calls[0]?.[1]?.body).method).toBe("message/send");
   });
 
   it.each([
@@ -320,6 +367,22 @@ describe("A2A outbound channel delivery", () => {
     );
     expect(cardFetch).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("prefers a matching 1.0 interface to a matching legacy interface", async () => {
+    const endpoint = { url: "https://hermes.example/a2a/v1", protocolBinding: "JSONRPC" };
+    cardFetch.mockResolvedValueOnce(
+      Response.json({
+        supportedInterfaces: [
+          { ...endpoint, protocolVersion: "0.3" },
+          { ...endpoint, protocolVersion: "1.0" },
+        ],
+      }),
+    );
+    fetchMock.mockResolvedValueOnce(rpcTask("modern"));
+    await expect(send()).resolves.toMatchObject({ messageId: "modern" });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(parseA2aRequestBody(fetchMock.mock.calls[0]?.[1]?.body).method).toBe("SendMessage");
   });
 
   it("selects an exact 0.3 JSON-RPC alternative without retrying a legacy rejection", async () => {

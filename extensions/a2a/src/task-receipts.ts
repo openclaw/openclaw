@@ -85,7 +85,7 @@ const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CONTEXT_ID_BYTES = 512;
 let receiptGeneration = 0;
 
-function isStorableContextId(value: string | undefined | null): value is string {
+export function isStorableContextId(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&

@@ -116,9 +116,17 @@ function fixture() {
     }
     return reply(rpc.id, tasks.get(rpc.params.id!));
   });
-  const cardFetch = vi
-    .fn<typeof fetch>()
-    .mockImplementation(async () => new Response(null, { status: 503 }));
+  const cardFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+    Response.json({
+      supportedInterfaces: [
+        {
+          url: "https://peer.example.test/a2a/v1",
+          protocolBinding: "JSONRPC",
+          protocolVersion: "1.0",
+        },
+      ],
+    }),
+  );
   vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
     init?.method === "GET" ? cardFetch(url, init) : fetchMock(url, init),
   );
@@ -688,25 +696,38 @@ describe("A2A source-bound task reads", () => {
     }
   });
 
-  it("stores no receipt when the peer reports an unbounded context id", async () => {
-    const f = fixture();
-    f.fetchMock.mockImplementationOnce(async (_url, init) => {
-      const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
-      return reply(rpc.id, {
-        task: {
-          id: "task-big",
-          contextId: "c".repeat(4096),
-          status: { state: "TASK_STATE_WORKING" },
-          artifacts: [],
-        },
+  it.each([
+    ["too long", "c".repeat(4096)],
+    ["past the boundary", "c".repeat(513)],
+    ["control character", "ctx\npeer"],
+    ["empty", ""],
+  ])(
+    "omits a %s peer context from send metadata and grants no read",
+    async (_reason, contextId) => {
+      const f = fixture();
+      f.fetchMock.mockImplementationOnce(async (_url, init) => {
+        const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
+        return reply(rpc.id, {
+          task: {
+            id: "task-big",
+            contextId,
+            status: { state: "TASK_STATE_WORKING" },
+            artifacts: [],
+          },
+        });
       });
-    });
-    expect((await handleA2aTaskAction(f.context)).details).toMatchObject({
-      messageId: "task-big",
-      readAvailable: false,
-    });
-    await expect(f.read("task-big")).rejects.toThrow("SendMessage receipt");
-  });
+      const sent = await handleA2aTaskAction(f.context);
+      expect(sent.details).toMatchObject({
+        ok: true,
+        messageId: "task-big",
+        taskId: "task-big",
+        readAvailable: false,
+      });
+      expect(sent.details).not.toHaveProperty("contextId");
+      expect(JSON.stringify(sent)).not.toContain("contextId");
+      await expect(f.read("task-big")).rejects.toThrow("SendMessage receipt");
+    },
+  );
 
   it("revokes an earlier receipt when a receipt-less send reports the same task ID", async () => {
     const f = fixture();

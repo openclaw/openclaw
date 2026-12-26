@@ -15,12 +15,19 @@ import {
   type TaskReceipt,
   a2aPeerScope,
   currentReceiptGeneration,
+  isStorableContextId,
   recordAcceptedSend,
 } from "./task-receipts.js";
 
 const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
 const A2A_CARD_TIMEOUT_MS = 1_000;
 const A2A_CARD_MAX_BYTES = 64 * 1024;
+
+const A2aAgentCardSchema = z.object({
+  supportedInterfaces: z.array(
+    z.object({ url: z.string(), protocolBinding: z.string(), protocolVersion: z.string() }),
+  ),
+});
 
 const A2aLegacyAgentCardSchema = z.object({
   protocolVersion: z.enum(["0.3", "0.3.0"]),
@@ -34,10 +41,10 @@ async function discoverPeerProtocol(
   url: string,
   signal: AbortSignal,
   assertCurrent?: () => void,
-): Promise<"legacy" | "cardless" | "default"> {
+): Promise<"legacy" | "modern" | "unknown"> {
   const endpoint = URL.parse(url);
   if (!endpoint || !["http:", "https:"].includes(endpoint.protocol)) {
-    return "default";
+    return "unknown";
   }
   const discoverySignal = AbortSignal.any([signal, AbortSignal.timeout(A2A_CARD_TIMEOUT_MS)]);
   let checkingAuthority = false;
@@ -58,20 +65,27 @@ async function discoverPeerProtocol(
       init: { method: "GET", credentials: "omit" },
     });
     try {
-      if (response.status === 404 || response.status === 410) {
-        return "cardless";
-      }
       if (!response.ok) {
-        return "default";
+        return "unknown";
       }
-      const card = A2aLegacyAgentCardSchema.safeParse(
-        await readProviderJsonResponse(response, "A2A Agent Card", {
-          maxBytes: A2A_CARD_MAX_BYTES,
-          signal: discoverySignal,
-        }),
-      );
+      const raw = await readProviderJsonResponse(response, "A2A Agent Card", {
+        maxBytes: A2A_CARD_MAX_BYTES,
+        signal: discoverySignal,
+      });
+      const modern = A2aAgentCardSchema.safeParse(raw);
+      if (modern.success) {
+        const bindings = modern.data.supportedInterfaces.filter(
+          (entry) =>
+            entry.protocolBinding === "JSONRPC" && URL.parse(entry.url)?.href === endpoint.href,
+        );
+        if (bindings.some((entry) => entry.protocolVersion === "1.0")) {
+          return "modern";
+        }
+        return bindings.some((entry) => entry.protocolVersion === "0.3") ? "legacy" : "unknown";
+      }
+      const card = A2aLegacyAgentCardSchema.safeParse(raw);
       if (!card.success) {
-        return "default";
+        return "unknown";
       }
       const matches =
         (card.data.preferredTransport === "JSONRPC" &&
@@ -80,7 +94,7 @@ async function discoverPeerProtocol(
           (entry) => entry.transport === "JSONRPC" && URL.parse(entry.url)?.href === endpoint.href,
         ) ??
           false);
-      return matches ? "legacy" : "default";
+      return matches ? "legacy" : "unknown";
     } finally {
       await release();
     }
@@ -88,7 +102,7 @@ async function discoverPeerProtocol(
     if (checkingAuthority || signal.aborted) {
       throw error;
     }
-    return "default";
+    return "unknown";
   }
 }
 
@@ -208,16 +222,17 @@ export async function requestA2aPeer(
     selected === undefined
       ? await discoverPeerProtocol(peer.url, signal, params.assertCurrent)
       : undefined;
-  // A missing card is not a protocol claim. Start cardless peers on the legacy
-  // binding so an ID-less method rejection never requires replaying a write.
+  // Start with the A2A compatibility baseline when discovery is inconclusive.
+  // A legacy peer can reject a newer binding without echoing our RPC ID, which
+  // cannot establish that it is safe to retry an already submitted message.
   let protocolVersion: TaskReceipt["protocolVersion"] =
-    selected ?? (discovery === "cardless" || discovery === "legacy" ? "0.3" : "1.0");
+    selected ?? (discovery === "modern" ? "1.0" : "0.3");
   const legacyMethod = params.method === "SendMessage" ? "message/send" : "tasks/get";
   let requestId = randomUUID();
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const useLegacy = protocolVersion === "0.3";
     const canRetryProtocol =
-      pin === undefined && attempt === 0 && (!useLegacy || discovery === "cardless");
+      pin === undefined && attempt === 0 && (!useLegacy || discovery === "unknown");
     const headers: Record<string, string> = {
       "content-type": "application/json",
       "A2A-Version": protocolVersion,
@@ -340,7 +355,7 @@ export async function sendA2aChannelText(params: A2aOutboundSendParams): Promise
   messageId: string;
   taskId?: string;
   reportedTaskId?: string;
-  contextId: string;
+  contextId?: string;
   readAvailable: boolean;
 }> {
   const messageId = randomUUID();
@@ -380,6 +395,9 @@ export async function sendA2aChannelText(params: A2aOutboundSendParams): Promise
   }
   // Preserve legacy send receipts, but only a correlated response can grant task reads.
   const taskId = response.correlated ? result.data.task?.id : undefined;
+  // Only an absent context can use the sent value. Never replace an invalid peer
+  // value with a local context that could incorrectly grant a read.
+  const acceptedContext = result.data.task?.contextId ?? contextId;
   // Settle every accepted send exactly once in the operation that owns peer resolution.
   // Uncorrelated or receiptless sends can revoke an old receipt, but cannot grant one.
   const readAvailable = recordAcceptedSend({
@@ -392,7 +410,7 @@ export async function sendA2aChannelText(params: A2aOutboundSendParams): Promise
     taskId: result.data.task?.id,
     protocolVersion: response.protocolVersion,
     source: response.correlated ? params.receiptSource : undefined,
-    contextId: result.data.task?.contextId ?? contextId,
+    contextId: acceptedContext,
     generation,
   });
   const reportedTaskId = result.data.task?.id;
@@ -408,7 +426,7 @@ export async function sendA2aChannelText(params: A2aOutboundSendParams): Promise
     messageId: deliveryId,
     taskId,
     reportedTaskId,
-    contextId: result.data.task?.contextId ?? contextId,
+    ...(isStorableContextId(acceptedContext) ? { contextId: acceptedContext } : {}),
     readAvailable,
   };
 }

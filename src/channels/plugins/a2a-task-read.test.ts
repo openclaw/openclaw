@@ -80,9 +80,17 @@ function fixture(taskIdOverride?: string) {
       { headers: { "content-type": "application/json" } },
     );
   });
-  const cardFetch = vi
-    .fn<typeof globalThis.fetch>()
-    .mockImplementation(async () => new Response(null, { status: 503 }));
+  const cardFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () =>
+    Response.json({
+      supportedInterfaces: [
+        {
+          url: "https://peer.example.test/a2a/v1",
+          protocolBinding: "JSONRPC",
+          protocolVersion: "1.0",
+        },
+      ],
+    }),
+  );
   vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
     init?.method === "GET" ? cardFetch(url, init) : fetch(url, init),
   );
@@ -249,10 +257,18 @@ describe("A2A task reads through real host action admission", () => {
     expect(methods).toEqual(["SendMessage", "GetTask"]);
   });
 
-  it.each(["v1", "legacy", "advertised-legacy", "cardless-legacy", "cardless-modern"] as const)(
+  it.each([
+    "v1",
+    "legacy",
+    "advertised-legacy",
+    "cardless-legacy",
+    "cardless-modern",
+    "offline-legacy",
+    "offline-modern",
+  ] as const)(
     "uses a %s HTTP peer and rejects task-ID reassignment before read I/O",
     async (protocol) => {
-      const legacy = protocol !== "v1" && protocol !== "cardless-modern";
+      const legacy = protocol !== "v1" && !protocol.endsWith("-modern");
       let cardOffline = false;
       const advertisedLegacy = protocol === "advertised-legacy";
       const f = fixture(advertisedLegacy ? "legacy-task-1" : undefined);
@@ -278,8 +294,8 @@ describe("A2A task reads through real host action admission", () => {
             // A repeat lookup during the delegated read would time out.
             return;
           }
-          if (protocol === "legacy" || protocol.startsWith("cardless-")) {
-            res.writeHead(protocol === "legacy" ? 503 : 404).end();
+          if (protocol.startsWith("offline-") || protocol.startsWith("cardless-")) {
+            res.writeHead(protocol.startsWith("offline-") ? 503 : 404).end();
             return;
           }
           const binding = advertisedLegacy
@@ -325,15 +341,12 @@ describe("A2A task reads through real host action admission", () => {
         const versionHeader = req.headers["a2a-version"];
         const version = typeof versionHeader === "string" ? versionHeader : undefined;
         requests.push({ method: rpc.method, version, historyLength: rpc.params.historyLength });
-        if (
-          (legacy && version === "1.0") ||
-          (protocol === "cardless-modern" && version === "0.3")
-        ) {
+        if ((legacy && version === "1.0") || (protocol.endsWith("-modern") && version === "0.3")) {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
-              id: advertisedLegacy || protocol === "cardless-legacy" ? undefined : rpc.id,
+              id: legacy && protocol !== "legacy" ? undefined : rpc.id,
               error: { code: -32601, message: "Method not found" },
             }),
           );
@@ -428,6 +441,8 @@ describe("A2A task reads through real host action admission", () => {
         const expected = {
           v1: ["SendMessage", "GetTask"],
           legacy: ["SendMessage", "message/send", "tasks/get"],
+          "offline-legacy": ["message/send", "tasks/get"],
+          "offline-modern": ["message/send", "SendMessage", "GetTask"],
           "cardless-legacy": ["message/send", "tasks/get"],
           "cardless-modern": ["message/send", "SendMessage", "GetTask"],
           "advertised-legacy": ["message/send", "tasks/get"],
@@ -530,6 +545,36 @@ describe("A2A task reads through real host action admission", () => {
         taskId === "peer-task" ? taskId : request.params.message.messageId,
       );
       expect(f.methods).toEqual(["SendMessage"]);
+    },
+  );
+
+  it.each([512, 513, 4096])(
+    "keeps accepted sends and bounds %i-byte peer contexts in both host results",
+    async (length) => {
+      const f = fixture("accepted-task");
+      const contextId = "c".repeat(length);
+      f.fetch.mockImplementationOnce(async (_url, init) => {
+        const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: { task: { id: "accepted-task", contextId } },
+        });
+      });
+
+      const { result, details } = await sendThroughCore(f.context);
+      const accepted = { taskId: "accepted-task", readAvailable: length <= 512 };
+      expect(result.payload).toMatchObject({ ...accepted, result: { meta: accepted } });
+      expect(details.messageId).toBe("accepted-task");
+      if (length <= 512) {
+        expect(result.payload).toMatchObject({ contextId, result: { meta: { contextId } } });
+      } else {
+        expect(result.payload).not.toHaveProperty("contextId");
+        expect(result.payload).not.toHaveProperty("result.meta.contextId");
+        expect(JSON.stringify(result)).not.toContain(contextId);
+        await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(/receipt/i);
+      }
+      expect(f.fetch).toHaveBeenCalledOnce();
     },
   );
 
