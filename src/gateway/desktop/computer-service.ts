@@ -198,14 +198,10 @@ export function createGatewayComputerService(options: {
       log.warn(error.message);
     }
   };
-  const checkRuntimeAccess = async (
-    runtime: HostRuntime,
-    waitForCleanup = true,
-    signal?: AbortSignal,
-  ) => {
+  const checkRuntimeAccess = async (runtime: HostRuntime, probe: boolean, signal?: AbortSignal) => {
     try {
       await requireConsent(runtime.consentCurrent);
-      if (runtime.assertLogin) {
+      if (probe && runtime.assertLogin) {
         signal?.throwIfAborted();
         await runtime.assertLogin(signal);
       }
@@ -213,7 +209,7 @@ export function createGatewayComputerService(options: {
       if (signal?.aborted && error === signal.reason) {
         throw error;
       }
-      if (waitForCleanup) {
+      if (probe) {
         await retireForShutdown(runtime);
       } else {
         retireInBackground(runtime);
@@ -414,7 +410,7 @@ export function createGatewayComputerService(options: {
             await checkRuntimeAccess(runtime, probe);
           }
           assertRuntime(runtime);
-          if (runtime.computerUse) {
+          if (runtime.computerUse && (probe || !runtime.assertLogin)) {
             return { configured: true, available: true, computerUse: runtime.computerUse };
           }
         }

@@ -810,6 +810,40 @@ describe("Gateway computer service", () => {
     f.calls({ act: 0, close: 1 });
   });
 
+  it("declares a warm login-bound desktop without probing the seat during tool preparation", async () => {
+    selectInteractive();
+    const read = vi.fn(async () => true);
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+    const login = vi.fn(async () => {});
+    const start = startHost.getMockImplementation()!;
+    startHost.mockImplementationOnce((options) => {
+      options.onLoginBound?.(login);
+      return start(options);
+    });
+    expect((await f.service.status()).available).toBe(true);
+    expect(capture).toHaveBeenCalledOnce();
+    login.mockClear();
+    const context = createContext();
+    context.gatewayComputerService = f.service;
+    const prepare = () =>
+      withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:discovery",
+          gatewayContextResolver: () => context,
+        },
+        () => loadPairedComputerUseAvailabilityForSurface({ computerAllowed: true }),
+      );
+    const prepared = (await prepare())?.prepared;
+    expect(login).not.toHaveBeenCalled();
+    expect(prepared?.gateway).toMatchObject({ configured: true, available: false });
+    expect(prepared?.actions).toContain("screenshot");
+    read.mockResolvedValue(false);
+    await prepare();
+    expect(f.children[0]!.close).toHaveBeenCalledOnce();
+    expect(login).not.toHaveBeenCalled();
+  });
+
   it.each(["revoked", "unreadable", "failed close", "shutdown"])(
     "returns passive tool availability before interactive cleanup: %s",
     async (mode) => {
