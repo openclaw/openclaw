@@ -453,10 +453,17 @@ export async function prepareSessionsSendCommunication(params: {
         import("../../gateway/operator-run-recovery.js"),
         import("../../gateway/session-sharing-authorization-async.js"),
       ]);
-      const live = captureQueuedOperatorRecoverySource(caller?.operatorAuthority);
+      const authority = caller?.operatorAuthority;
+      const live = captureQueuedOperatorRecoverySource(authority);
+      const liveAuthority =
+        authority?.authPolicy &&
+        authority.recoverySnapshotUnavailableReason &&
+        authority.recoverySnapshotUnavailableReason !== "unauthenticated"
+          ? authority
+          : undefined;
       const saved = source[0]?.entry?.operatorSources?.[grant.profileId];
       const signIn =
-        live && live.kind !== "unavailable" && live.kind !== "local-owner"
+        live && (liveAuthority || live.kind !== "unavailable") && live.kind !== "local-owner"
           ? live
           : saved && !saved.participationCeiling
             ? { kind: "gateway" as const, snapshot: saved }
@@ -475,6 +482,7 @@ export async function prepareSessionsSendCommunication(params: {
         (await restoreGatewayQueuedOperatorRecovery({
           context,
           source: signIn,
+          liveAuthority,
           agentId: targetAgentId,
           assertCurrent,
         }));
