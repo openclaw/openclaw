@@ -465,14 +465,12 @@ describe("models.list plugin metadata handoff", () => {
           const read = await prepareChatComposerMetadata(options, scope, () => {});
           return read(cfg).currentModel;
         };
-        expect(await selected("claude-opus-5")).toMatchObject({
-          provider: "anthropic",
-          id: "claude-opus-5",
-          agentRuntime: { id: "claude-cli" },
-        });
+        const id = "claude-opus-5";
+        const expected = { provider: "anthropic", id, agentRuntime: { id: "claude-cli" } };
+        expect(await selected(id)).toMatchObject(expected);
         expect(await selected("missing")).toBeNull();
         expectDefined(result.models[0], "canonical model").agentRuntime = undefined;
-        expect(await selected("claude-opus-5")).toBeNull();
+        expect(await selected(id)).toBeNull();
       }
     },
   );

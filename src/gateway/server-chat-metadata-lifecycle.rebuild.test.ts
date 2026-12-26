@@ -22,7 +22,9 @@ import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
 const mocks = getPreparedModelRuntimeMocks();
 const config = createMetadataConfig();
 config.plugins = { allow: [] };
-const route = expectDefined(config.agents?.defaults?.models?.["openai/gpt-5.4"], "fixture");
+const defaults = expectDefined(config.agents?.defaults, "fixture");
+defaults.modelPolicy = { allow: ["openai/gpt-5.4", "extra/*"] };
+const route = expectDefined(defaults.models?.["openai/gpt-5.4"], "fixture");
 route.agentRuntime = { id: "codex" };
 route.pickerRuntimes = ["codex"];
 const providerOwners = mocks.pluginMetadataSnapshot.owners.providers;
@@ -112,6 +114,7 @@ it("retains unchanged providers during discovery and immediately applies auth an
   mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(() => discovery.promise);
   const rebuild = publishOwner().catch((error: unknown) => error);
   try {
+    expect((await preview()).pending).toBe(false);
     expect(await read()).toContain("openai/gpt-5.4");
     activeConfig = { ...config, plugins: { allow: ["other-plugin"] } };
     expect(await read()).not.toContain("openai/gpt-5.4");
@@ -121,6 +124,10 @@ it("retains unchanged providers during discovery and immediately applies auth an
     expect(await read()).toContain("openai/gpt-5.4");
     activeConfig = config;
     const rotated = { ...signedIn.profiles["openai:default"], key: "replacement" };
+    const extra = { ...rotated, provider: "extra" };
+    const profiles = { ...signedIn.profiles, "extra:default": extra };
+    mocks.preparedAuthStore = { version: 1, profiles };
+    expect((await preview()).pending).toBe(true);
     mocks.preparedAuthStore = { version: 1, profiles: { "openai:default": rotated } };
     expect(await preview()).toMatchObject({ currentModel: null, hasChoices: false, pending: true });
     mocks.preparedAuthStore = { version: 1, profiles: {} };

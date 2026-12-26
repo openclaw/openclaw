@@ -5,6 +5,7 @@ import type { ModelsListResult } from "../../../packages/gateway-protocol/src/sc
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
 import { resolveProviderEnvAuthLookupMaps } from "../../agents/model-auth-env-vars.js";
+import { parseConfiguredModelVisibilityEntries } from "../../agents/model-selection-shared.js";
 import { resolveAdditionalConfiguredModelRefs } from "../../agents/model-visibility-policy.js";
 import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
@@ -140,8 +141,7 @@ export function retainPublishedModelsList(
       const pending = pendingProviders?.filter(keep);
       const { config, agentId, authStore } = current;
       const scope = (cfg: OpenClawConfig) => [cfg.agents, cfg.plugins, cfg.models?.mode];
-      const complete = retained.length === models.length;
-      if (complete || !isDeepStrictEqual(scope(config), scope(previous.config))) {
+      if (!isDeepStrictEqual(scope(config), scope(previous.config))) {
         return pending;
       }
       const agentDir = resolveEffectiveAgentDir(config, agentId);
@@ -153,7 +153,6 @@ export function retainPublishedModelsList(
       const configured = config.models?.providers ?? {};
       const keys = Object.keys(configured).filter((id) => configured[id]?.apiKey);
       const profiles = Object.values(authStore.profiles).map(({ provider }) => provider);
-      const providers = new Set(keys.concat(profiles).map(normalizeProviderId));
       const env = collectConfigRuntimeEnvVars(config);
       const present = (key: string) => normalizeOptionalSecretInput(process.env[key]) ?? env[key];
       const metadataSnapshot = recording?.projector.metadataSnapshot;
@@ -164,9 +163,12 @@ export function retainPublishedModelsList(
           metadataSnapshot,
           includeUntrustedWorkspacePlugins: false,
         }).envCandidateMap;
-      const rotating = [...kept.keys()].filter(
-        (id) => !kept.get(id) && (providers.has(id) || vars?.[id]?.some(present)),
-      );
+      const supplied = Object.keys(vars ?? {}).filter((id) => vars?.[id]?.some(present));
+      const candidates = keys.concat(profiles, supplied).map(normalizeProviderId);
+      const policy = recording && parseConfiguredModelVisibilityEntries(recording.params);
+      const added = (id: string) =>
+        policy && (!policy.hasEntries || policy.providerWildcards.has(id));
+      const rotating = candidates.filter((id) => (kept.has(id) || added(id)) && !keep(id));
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
     },
   };

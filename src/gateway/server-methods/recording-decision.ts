@@ -36,10 +36,8 @@ import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import { resolveSessionCatalogRuntime } from "./chat-metadata-session-projection.js";
 import { preparedRecordingCatalog } from "./models-list-context.js";
 
-type RecordingDecision = {
-  target?: ChatMetadataReadParams["turnModel"];
-  recording: NonNullable<ModelsListResult["recording"]>;
-};
+type Recording = NonNullable<ModelsListResult["recording"]>;
+type RecordingDecision = { recording: Recording; target?: ChatMetadataReadParams["turnModel"] };
 
 export function recordingDecision(input: {
   cfg: OpenClawConfig;

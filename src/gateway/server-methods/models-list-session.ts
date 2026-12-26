@@ -43,17 +43,14 @@ export async function prepareSessionModelsList({
   assertCurrent: () => void;
 }) {
   const { agentId, params, readScope } = input;
+  const config = context.getRuntimeConfig();
   const runtimeOwnership =
     readScope && params.view !== "provider-config"
-      ? await readSessionRuntimeOwnershipAsync({
-          ...readScope,
-          config: context.getRuntimeConfig(),
-          assertCurrent,
-        })
+      ? await readSessionRuntimeOwnershipAsync({ ...readScope, config, assertCurrent })
       : undefined;
   const modelRef = runtimeOwnership?.modelRef ?? (composer ? readScope?.turnModel : undefined);
   const changed = readScope?.turnModel?.replacedOverride ? modelRef : undefined;
-  const route = changed && { cfg: context.getRuntimeConfig(), provider: changed.provider };
+  const route = changed && { cfg: config, provider: changed.provider };
   const pinnedRuntime = modelRef && resolveSessionCatalogRuntime(readScope?.sessionEntry, route);
   const scope: ChatMetadataReadParams | undefined =
     readScope && modelRef ? { ...readScope, turnModel: { ...modelRef, pinnedRuntime } } : readScope;
