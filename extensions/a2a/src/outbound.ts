@@ -81,7 +81,10 @@ export async function sendA2aChannelText(params: {
   const signal = AbortSignal.timeout(A2A_OUTBOUND_TIMEOUT_MS);
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const requestHeaders = { ...headers, "A2A-Version": attempt === 0 ? "1.0" : "0.3" };
+    const requestHeaders = {
+      ...headers,
+      ...(attempt === 0 ? { "A2A-Version": "1.0" } : {}),
+    };
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
       timeoutMs: A2A_OUTBOUND_TIMEOUT_MS,
