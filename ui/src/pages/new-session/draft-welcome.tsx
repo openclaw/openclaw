@@ -1,16 +1,22 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo } from "solid-js";
+import { createEffect, createMemo } from "solid-js";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { createMemberWelcomeSlot } from "../../components/openclaw-id/member-welcome-slot.tsx";
+import { projectGateway } from "../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { projectSessionList } from "../../lib/reactive/domain-capabilities.ts";
 import { i18nRevision } from "../../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../../lib/reactive/parked-projection.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import type { SessionCapability } from "../../lib/sessions/session-capability.ts";
-import { resolveUiSelectedGlobalAgentId } from "../../lib/sessions/session-key.ts";
+import {
+  parseAgentSessionKey,
+  resolveUiSelectedGlobalAgentId,
+} from "../../lib/sessions/session-key.ts";
 import { prepareWelcomeRecentSessions } from "../chat/components/chat-welcome.ts";
 import { ChatWelcome, type ChatWelcomeProps } from "../chat/components/chat-welcome.tsx";
 
-type WelcomeSessions = Pick<SessionCapability, "listSnapshot" | "subscribeList">;
+type WelcomeSessions = Pick<SessionCapability, "listSnapshot" | "subscribeList" | "refreshList">;
 
 export type DraftWelcomeOptions = Omit<ChatWelcomeProps, "composer"> & { sessionKey?: string };
 
@@ -22,11 +28,10 @@ export function DraftWelcome(props: {
   assistantAvatarControl?: JSX.Element;
 }) {
   const source = createMemo(() => props.sessions);
-  const sessions = createMemo(() => {
-    const owner = source();
-    return owner ? projectSessionList({ sessions: owner, scope: {} }) : undefined;
-  });
   const application = useOptionalApplication();
+  const gateway = application && projectGateway(application.gateway);
+  const attention =
+    application && projectOwner(application.sidebarAttention, (owner) => owner.entries);
   const memberWelcome = createMemberWelcomeSlot(() => application);
   const options = () => memberWelcome.options(props.options);
   const scope = createMemo(
@@ -39,6 +44,52 @@ export function DraftWelcome(props: {
         previous.sessionKey === next.sessionKey && previous.defaultAgentId === next.defaultAgentId,
     },
   );
+  const roster = createMemo(() => {
+    const owner = source();
+    return owner && projectSessionList({ sessions: owner, scope: {} });
+  });
+  const audience = createMemo(() => {
+    const snapshot = gateway?.read().snapshot;
+    if (!application || !snapshot) {
+      return "everyone";
+    }
+    if (!snapshot.hello) {
+      return (roster()?.read().result?.owners?.length ?? 0) > 1 ? "resolving" : "everyone";
+    }
+    if (snapshot.hello.policy?.hasMultipleSessionSharingIdentities !== true) {
+      return "everyone";
+    }
+    if (gatewayPresentationScope(application.gateway).displayUser) {
+      return "viewer";
+    }
+    return snapshot.selfUser === null ? "everyone" : "resolving";
+  });
+  const agentId = createMemo(
+    () => parseAgentSessionKey(scope().sessionKey)?.agentId ?? scope().defaultAgentId,
+  );
+  const personal = createMemo(() => {
+    const owner = source();
+    if (!owner || audience() !== "viewer") {
+      return undefined;
+    }
+    const query = {
+      agentId: agentId(),
+      involvingMe: true,
+      excludeCron: true,
+      excludeSubagents: true,
+      excludeSystem: true,
+      includeDerivedTitles: true,
+    } as const;
+    return { owner, query, list: projectSessionList({ sessions: owner, scope: query }) };
+  });
+  createEffect(personal, (current) => {
+    if (!current) {
+      return undefined;
+    }
+    const stop = current.owner.subscribeList(current.query, () => {});
+    void current.owner.refreshList(current.query);
+    return stop;
+  });
   const excluded = createMemo(() => options().hideSecondaryContent || options().modelSetupRequired);
   const presented = createMemo(() => !excluded() && !options().fadeSecondaryContent);
   const recents = createParkedProjection(() => {
@@ -46,11 +97,16 @@ export function DraftWelcome(props: {
       return [];
     }
     i18nRevision();
+    const list = personal()?.list.read();
+    if (audience() === "resolving" || (list && !list.result && !list.error)) {
+      return undefined;
+    }
     const selected = scope();
     return prepareWelcomeRecentSessions(
-      sessions()?.read().result,
+      (list ?? roster()?.read())?.result,
       selected.sessionKey,
       selected.defaultAgentId,
+      attention?.read(),
     );
   }, presented);
   return (
@@ -60,6 +116,7 @@ export function DraftWelcome(props: {
       assistantAvatarControl={props.assistantAvatarControl}
       composer={memberWelcome.active() ? memberWelcome.step() : props.composer}
       preparedRecents={recents()}
+      recentsPending={recents() === undefined}
     />
   );
 }
