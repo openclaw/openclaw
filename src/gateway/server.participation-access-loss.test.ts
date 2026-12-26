@@ -1834,11 +1834,39 @@ it.skipIf(process.platform === "win32").for([
   { name: "arrives once", edit: undefined, turns: ["primary"] },
   { name: "is held back once read-only", edit: "read-only", cause: "revoked" },
   { name: "runs with a model still allowed", edit: "model", turns: ["fallback"] },
-  { name: "is held back after a late role edit", edit: "waiting", cause: "policy-refused" },
+  {
+    name: "is held back after a late role edit",
+    edit: "read-only",
+    waits: true,
+    cause: "policy-refused",
+  },
+  { name: "ends if the role changes on the way", edit: "binding", cause: "revoked" },
+  { name: "stays out of a chat reset on the way", edit: "reset", cause: "reset" },
+  { name: "keeps to a new invitation's tools", edit: "invited", turns: ["primary", "primary"] },
+  {
+    name: "keeps to an invitation added later",
+    edit: "invited",
+    waits: true,
+    turns: ["primary", "primary"],
+  },
+  {
+    name: "is held back once the chat is private",
+    edit: "private",
+    waits: true,
+    cause: "policy-refused",
+  },
+  { name: "arrives once after waiting", waits: true, turns: ["primary"] },
+  {
+    name: "arrives once after a setting changed",
+    edit: "setting",
+    waits: true,
+    turns: ["primary"],
+  },
+  { name: "arrives after two failed reads", failedReads: 2, waits: true, turns: ["primary"] },
 ])(
   "a command result of a signed-in person who went offline $name",
   { timeout: 120_000 },
-  async ({ edit, turns = [], cause }, { signal }) => {
+  async ({ edit, waits, failedReads = 0, turns = [], cause }, { signal }) => {
     const fallbackModelId = "still-allowed";
     await withInvitedGuestGateway(
       signal,
@@ -1857,14 +1885,22 @@ it.skipIf(process.platform === "win32").for([
               command: "until [ -e finish ]; do sleep 0.05; done; echo OUTPUT_'OF'_CAROL",
               background: true,
             });
+          } else if (
+            (edit === "invited" || edit === "private") &&
+            body.includes("OUTPUT_OF_CAROL") &&
+            !body.includes("_RESULT") &&
+            !body.includes("Generate a concise session title")
+          ) {
+            writeToolCall(response, "exec", { command: "echo RAN_'FOR'_RESULT" });
           } else {
             reply(body.includes("OUTPUT_OF_CAROL") ? "" : body, response);
           }
         };
-        const { key: sessionKey, sessionId } = await fixture.invited.request<{
+        const creator = edit === "invited" || edit === "private" ? fixture.sender : fixture.invited;
+        const { key: sessionKey, sessionId } = await creator.request<{
           key: string;
           sessionId: string;
-        }>("sessions.create", { agentId: "main" }, { signal });
+        }>("sessions.create", { agentId: "main", visibility: "shared" }, { signal });
         const message = "Start the command.";
         const { runId } = await fixture.invited.request<{ runId: string }>(
           "chat.send",
@@ -1882,32 +1918,82 @@ it.skipIf(process.platform === "win32").for([
         assert.isDefined(command?.cwd);
         await disconnectGatewayClient(fixture.invited);
 
-        const editRole = async (creator: object) => {
+        const editRole = async (definition: object) => {
           const { hash } = await fixture.sender.request<{ hash: string }>("config.get", {});
           await fixture.sender.request("config.patch", {
             baseHash: hash,
-            raw: JSON.stringify({ gateway: { roles: { definitions: { creator } } } }),
+            raw: JSON.stringify({ gateway: { roles: { definitions: { creator: definition } } } }),
             replacePaths: ["gateway.roles.definitions.creator.scopes"],
           });
         };
-        const readOnly = { scopes: ["operator.read"] };
         using enqueued = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
-        if (edit === "model") {
-          await editRole({
-            modelPolicy: { allow: [`${fixture.model.providerId}/${fallbackModelId}`] },
+        const bind = sessionEventHandoff.captureSessionEventTargetForHost;
+        using binding = vi.spyOn(sessionEventHandoff, "captureSessionEventTargetForHost");
+        if (edit === "binding" || edit === "reset") {
+          binding.mockImplementationOnce(async (...args) => {
+            await (edit === "reset"
+              ? fixture.sender.request(
+                  "sessions.reset",
+                  { agentId: "main", key: sessionKey },
+                  { signal },
+                )
+              : fixture.sender.request(
+                  "users.setRole",
+                  { profileId: fixture.carol.id, role: "guest" },
+                  { signal },
+                ));
+            return bind(...args);
           });
-        } else if (edit === "read-only") {
-          await editRole(readOnly);
-        } else if (edit === "waiting") {
+        }
+        const applyEdit = async () => {
+          if (edit === "model") {
+            await editRole({
+              modelPolicy: { allow: [`${fixture.model.providerId}/${fallbackModelId}`] },
+            });
+          } else if (edit === "setting") {
+            const { hash } = await fixture.sender.request<{ hash: string }>("config.get", {});
+            await fixture.sender.request("config.patch", {
+              baseHash: hash,
+              raw: JSON.stringify({ messages: { ackReaction: "eyes" } }),
+            });
+          } else if (edit === "private") {
+            await fixture.sender.request("session.visibility.set", {
+              agentId: "main",
+              sessionKey,
+              visibility: "draft",
+            });
+          } else if (edit === "read-only") {
+            await editRole({ scopes: ["operator.read"] });
+          } else if (edit === "invited") {
+            await editRole({
+              sessions: { others: "invited", maxInvitedAccess: "send", invitedTools: ["process"] },
+            });
+            await fixture.sender.request("session.members.add", {
+              agentId: "main",
+              sessionKey,
+              identityId: fixture.carol.id,
+              access: "send",
+            });
+          }
+        };
+        if (waits) {
           await startHeld(fixture, signal, "sender", sessionKey, "hold-chat");
           await vi.waitFor(() => expect(replies.held("hold-chat")).toBe(true), {
             timeout: 20_000,
           });
+        } else {
+          await applyEdit();
         }
         writeFileSync(path.join(command.cwd, "finish"), "");
-        if (edit === "waiting") {
-          await vi.waitFor(() => expect(enqueued).toHaveBeenCalledOnce(), { timeout: 20_000 });
-          await editRole(readOnly);
+        if (edit === "binding" || edit === "reset") {
+          await vi.waitFor(() => expect(binding).toHaveBeenCalled(), { timeout: 20_000 });
+        }
+        if (waits) {
+          await vi.waitFor(() => expect(getFollowupQueueDepth(sessionKey)).toBe(1), {
+            timeout: 20_000,
+          });
+          await applyEdit();
+          failingReads.left = failedReads;
           replies.release("hold-chat");
         }
         const results = async () =>
@@ -1919,17 +2005,12 @@ it.skipIf(process.platform === "win32").for([
               storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
             })
           ).items.map(({ state, endCause }) => ({ state, endCause }));
-        await vi.waitFor(
-          async () => {
-            expect(listRunningSessions()).toEqual([]);
-            expect(enqueued.mock.calls.length + (await results()).length).toBeGreaterThan(0);
-            expect((await results()).filter(({ state }) => state !== "cancelled")).toEqual([]);
-            await Promise.all(enqueued.mock.results.map(({ value }) => value.settled));
-          },
-          { timeout: 30_000 },
-        );
-        expect({
-          turns: requests
+        const ranExec = () => requests.some(({ body }) => body.includes("RAN_FOR_RESULT"));
+        if (edit === "invited") {
+          await denyExecUnlessRan(fixture, ranExec);
+        }
+        const resultTurns = () =>
+          requests
             .filter(
               ({ body }) =>
                 body.includes("OUTPUT_OF_CAROL") &&
@@ -1939,10 +2020,25 @@ it.skipIf(process.platform === "win32").for([
               ({ model }) =>
                 ({ [fallbackModelId]: "fallback", [fixture.model.modelId]: "primary" })[model] ??
                 model,
-            ),
+            );
+        await vi.waitFor(
+          async () => {
+            expect(listRunningSessions()).toEqual([]);
+            expect(enqueued.mock.calls.length + (await results()).length).toBeGreaterThan(0);
+            expect((await results()).filter(({ state }) => state !== "cancelled")).toEqual([]);
+            await Promise.all(enqueued.mock.results.map(({ value }) => value.settled));
+            expect(resultTurns()).toHaveLength(turns.length);
+            expect(failingReads.left).toBe(0);
+          },
+          { timeout: 30_000 },
+        );
+        expect({
+          turns: resultTurns(),
+          ranExec: ranExec(),
           results: await results(),
         }).toEqual({
           turns,
+          ranExec: false,
           results: cause ? [{ state: "cancelled", endCause: cause }] : [],
         });
       },

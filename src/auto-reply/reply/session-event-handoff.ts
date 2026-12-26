@@ -214,7 +214,7 @@ export function enqueueSessionEventForHost(
     get changed() {
       return senderPolicyChanged || input.configPolicy.changed;
     },
-    canReadmit: (attempt: number) => input.configPolicy.canReadmit(attempt),
+    canReadmit: (attempt: number) => !staysOwed && input.configPolicy.canReadmit(attempt),
   };
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
@@ -225,9 +225,10 @@ export function enqueueSessionEventForHost(
     staysOwed ||=
       options.execResultStored === true &&
       !recorder?.isPendingInputConsumed?.() &&
-      isQueueClearedWithoutStop(
-        (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))?.reason,
-      );
+      ((admissionPolicy.changed && !signal.aborted) ||
+        isQueueClearedWithoutStop(
+          (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))?.reason,
+        ));
     if (staysOwed) {
       recorder?.relinquishPendingInput?.();
       await recorder?.waitForPendingInputSettlement?.();
