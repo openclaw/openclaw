@@ -3,7 +3,9 @@ import { expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
+import { configResponse } from "./chat-flow-fixtures.test-support.ts";
 import {
+  chatMessage,
   chatThreadDistanceFromBottom,
   createChatFlowE2eSuite,
   installMockGateway,
@@ -15,7 +17,13 @@ import {
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
-import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
+import {
+  captureTopVisibleVirtualRow,
+  expectPaintedVirtualRowAnchor,
+  startVirtualRowPaintProbe,
+  stopVirtualRowPaintProbe,
+  waitForPaintedVirtualRowAnchor,
+} from "./virtual-row-anchor.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const scrollTop = (target: Locator) => target.evaluate((element) => element.scrollTop);
@@ -46,13 +54,82 @@ async function openHistory(prefix: string, options: Parameters<typeof installMoc
 }
 
 suite.define(() => {
+  it.each([
+    { mode: "steer", key: "Meta+Enter" },
+    { mode: "collect", key: "Enter" },
+  ])("keeps the reader's place when $key queues a message in $mode mode", async ({ mode, key }) => {
+    const runId = "active-run";
+    const messages = history("Reading history");
+    const { page, gateway } = await openHistory("Reading history", {
+      historyMessages: messages,
+      inFlightRun: { runId, text: "Working on it." },
+      methodResponses: {
+        "config.get": configResponse({ messages: { queue: { mode } } }, "follow-up-mode"),
+      },
+      sessionInfo: { key: "agent:main:main", activeRunIds: [runId], hasActiveRun: true },
+    });
+    const thread = page.locator(".chat-thread");
+    const composer = page.locator(".agent-chat__composer-combobox textarea");
+    const rows = page.locator(".chat-queue__item");
+    const queue = async (text: string) => {
+      await composer.fill(text);
+      await composer.press(key);
+      await expect.poll(() => composer.inputValue()).toBe("");
+    };
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+    await waitForChatScrollIdle(page);
+    await thread.hover();
+    await page.mouse.wheel(0, -1500);
+    await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeGreaterThan(1000);
+    await waitForChatScrollIdle(page);
+
+    const anchor = await captureTopVisibleVirtualRow(thread);
+    await startVirtualRowPaintProbe(thread, anchor);
+    await queue("Queued while reading");
+    if (mode === "steer") {
+      await rows.getByText("Queued while reading", { exact: true }).waitFor();
+      await composer.fill("/compact");
+      await composer.press("Escape");
+      await composer.press("Enter");
+      await rows.nth(1).locator(".chat-queue__remove").click();
+      await expect.poll(() => rows.count()).toBe(1);
+      const text = "The first reply is done.";
+      await gateway.setMethodResponse("chat.history", {
+        messages: [...messages, chatMessage("assistant", text, { timestamp: Date.now() })],
+        sessionId: "session:agent:main:main",
+        sessionInfo: {
+          key: "main",
+          hasActiveRun: false,
+          activeRunIds: [],
+          lastRunId: runId,
+          status: "done",
+        },
+        thinkingLevel: null,
+      });
+      await gateway.emitChatFinal({ runId, text });
+    }
+    const send = requireRecord((await gateway.waitForRequest("chat.send")).params);
+    expect(send.message).toBe("Queued while reading");
+    await expect.poll(() => rows.count()).toBe(0);
+    await waitForChatScrollIdle(page);
+    await waitForPaintedVirtualRowAnchor(thread);
+    expectPaintedVirtualRowAnchor(anchor, await stopVirtualRowPaintProbe(thread));
+
+    await page.getByRole("button", { name: "Scroll to latest" }).click();
+    await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(4);
+    await queue("Queued at the end");
+    await waitForChatScrollIdle(page);
+    expect(await chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(4);
+  });
+
   it("keeps the reader's place when saving a queued edit", async () => {
     const { page, gateway } = await openHistory("Queued edit history");
     await gateway.setOnline(false);
     await gateway.closeLatest();
+    await scrollChatThreadToTop(page);
     await queueMessages(page, ["Original follow-up"]);
     const row = page.locator(".chat-queue__item");
-    await scrollChatThreadToTop(page);
+    await waitForChatScrollIdle(page);
     expect(await chatThreadDistanceFromBottom(page)).toBeGreaterThan(0);
     await row.dblclick();
     await row.locator(".chat-queue__edit-input").fill("Edited follow-up");

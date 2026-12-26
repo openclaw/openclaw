@@ -9,7 +9,7 @@ import {
   getPendingChatPickerPatch,
   getPendingStoredChatPickerPatch,
 } from "./chat-settings-patches.ts";
-import { isChatBusy } from "./run-lifecycle.ts";
+import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 export function reconnectSafeQueuedSendState(
   host: Pick<ChatHost, "client" | "connected" | "gatewayWorkPaused">,
@@ -17,6 +17,13 @@ export function reconnectSafeQueuedSendState(
   return host.connected && host.client && !host.gatewayWorkPaused
     ? "waiting-idle"
     : "waiting-reconnect";
+}
+
+export function chatSendWaitsInQueue(host: ChatHost, joinsActiveRun = false): boolean {
+  return (
+    reconnectSafeQueuedSendState(host) === "waiting-reconnect" ||
+    (!joinsActiveRun && (isChatBusy(host) || hasDirectSessionRun(host)))
+  );
 }
 
 export function canSendVolatileQueueItem(
