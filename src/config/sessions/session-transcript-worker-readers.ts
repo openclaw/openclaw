@@ -203,6 +203,11 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "transcript-message-presence", ...input }),
     (value) => value.present,
   ),
+  readInactiveIdentity: reader(
+    "transcript-inactive-identity",
+    (input) => ({ kind: "transcript-inactive-identity", ...input }),
+    (value) => value.inactive,
+  ),
   readAnchors: reader(
     "transcript-anchors",
     (input) => ({ kind: "transcript-anchors", ...input }),
