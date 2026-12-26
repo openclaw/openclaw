@@ -46,9 +46,9 @@ describe("memory maintenance reindex backoff", () => {
     const fields = manager as unknown as {
       syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
       awaitManagerIdle(): Promise<void>;
-      processSessionUpdateBatch(): Promise<void>;
+      scheduleSessionIndexPass(): void;
     };
-    const passes = vi.spyOn(fields, "processSessionUpdateBatch");
+    const schedules = vi.spyOn(fields, "scheduleSessionIndexPass");
     memoryIndexFixtureWriter(manager).exec(oldChunking);
     await reviseMemory("first");
     const time = clock();
@@ -69,11 +69,14 @@ describe("memory maintenance reindex backoff", () => {
       await searchPublished(attempts);
       expect(manager.status().lastSyncError).toContain("full rebuild failed");
       time.now += delay - 1;
-      const before = passes.mock.calls.length;
+      const before = schedules.mock.calls.length;
       await searchPublished();
-      await vi.waitFor(() => expect(passes.mock.calls.length).toBeGreaterThan(before), {
-        timeout: 10_000,
-      });
+      await vi.waitFor(
+        () => expect(schedules.mock.calls.length).toBeGreaterThanOrEqual(before + 2),
+        {
+          timeout: 10_000,
+        },
+      );
       await fields.awaitManagerIdle();
       expect(embedding).toHaveBeenCalledTimes(attempts);
       time.now += 1;

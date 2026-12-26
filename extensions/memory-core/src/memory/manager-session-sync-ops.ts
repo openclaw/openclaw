@@ -473,6 +473,10 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         if (this.closing || this.closed) {
           return;
         }
+        if (performance.now() < deadline) {
+          this.scheduleSessionIndexPass();
+          return;
+        }
         const failed = (err: unknown) => {
           log.warn(`memory session update failed: ${formatErrorMessage(err)}`);
         };
