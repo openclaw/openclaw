@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type {
-  ErrorShape,
-  QuestionResolveParams,
-  SessionsPatchResult,
+import {
+  ErrorCodes,
+  errorShape,
+  type ErrorShape,
+  type QuestionResolveParams,
+  type SessionsPatchResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import { CHAT_HISTORY_MAX_ENTRIES } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readonly.js";
@@ -16,10 +18,19 @@ import {
   type AgentRunTerminalOutcome,
 } from "../agents/agent-run-terminal-outcome.js";
 import { resolveAgentVerboseDefault, resolveDefaultAgentId } from "../agents/agent-scope-config.js";
-import { resolveAgentDir, resolveSessionAgentId } from "../agents/agent-scope.js";
+import {
+  resolveAgentDir,
+  resolveAgentWorkspaceDir,
+  resolveSessionAgentId,
+} from "../agents/agent-scope.js";
+import { resolveCommandAuthProfileSelection } from "../agents/command/attempt-auth-selection.js";
 import { ensureContextWindowCacheLoaded } from "../agents/context.js";
+import { resolveManifestModelCatalogProviderAliasMetadata } from "../agents/embedded-agent-runner/model.manifest-alias.js";
+import { resolveRunEntryCliRuntime } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
 import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
+import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import { createConfiguredAuthProfileResolver } from "../agents/model-selection-config.js";
 import { NO_MODEL_CONFIGURED_MESSAGE, resolveThinkingDefault } from "../agents/model-selection.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import {
@@ -28,11 +39,13 @@ import {
   withPreparedModelCatalogOwner,
 } from "../agents/prepared-model-catalog.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../agents/prepared-model-runtime-auth.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js";
 import { bindEmbeddedSessionRowProjection } from "../agents/tools/embedded-gateway-stub.js";
 import { resolveTextCommand } from "../auto-reply/commands-registry.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import { executeSessionGoalCommand, parseGoalCommand } from "../auto-reply/reply/commands-goal.js";
+import { isKnownModelSelectionProvider } from "../auto-reply/reply/model-runtime-normalization.js";
 import { resolveQueueSettingsCore } from "../auto-reply/reply/queue/settings.js";
 import { DEFAULT_QUEUE_DEBOUNCE_MS } from "../auto-reply/reply/queue/state.js";
 import { createDraftStreamLoop } from "../channels/draft-stream-loop.js";
@@ -94,6 +107,7 @@ import {
   normalizeAgentId,
 } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -573,21 +587,89 @@ export class EmbeddedTuiBackend implements TuiBackend {
         });
         return { primaryKey, candidateKeys: migratedTarget.storeKeys };
       },
-      project: async ({ primaryKey, existingEntry, isLabelInUse }) =>
-        await projectSessionsPatchEntry({
+      project: async ({ primaryKey, existingEntry, isLabelInUse }) => {
+        let catalog: ModelCatalogEntry[] = [];
+        const projected = await projectSessionsPatchEntry({
           cfg,
           existingEntry,
           isLabelInUse,
           storeKey: primaryKey,
           agentId: target.agentId,
           patch: opts,
-          loadGatewayModelCatalogSnapshot: () =>
-            loadPreparedModelCatalogSnapshot({
+          loadGatewayModelCatalogSnapshot: async () => {
+            const snapshot = await loadPreparedModelCatalogSnapshot({
               config: cfg,
               agentId: target.agentId,
               readOnly: true,
+            });
+            catalog = snapshot.entries;
+            return snapshot;
+          },
+        });
+        if (!projected.ok || typeof opts.model !== "string") {
+          return projected;
+        }
+        const selected = resolveSessionModelRef(cfg, projected.entry, target.agentId);
+        if (!selected) {
+          return projected;
+        }
+        const alias = resolveManifestModelCatalogProviderAliasMetadata({
+          provider: selected.provider,
+          modelId: selected.model,
+          cfg,
+          workspaceDir: resolveAgentWorkspaceDir(cfg, target.agentId),
+        });
+        const knownProvider =
+          !alias.ambiguous &&
+          (alias.transport !== undefined ||
+            alias.provider !== selected.provider ||
+            isKnownModelSelectionProvider({
+              cfg,
+              provider: selected.provider,
+              catalog,
+              includeAgentHarnesses: true,
+            }));
+        if (knownProvider) {
+          return projected;
+        }
+        const resolveConfiguredAuthProfileId = createConfiguredAuthProfileResolver(
+          cfg,
+          target.agentId,
+        );
+        const authProfile = resolveCommandAuthProfileSelection({
+          sessionEntry: projected.entry,
+          configuredAuthProfileId: resolveConfiguredAuthProfileId(
+            selected.provider,
+            selected.model,
+          ),
+        });
+        if (
+          !resolveRunEntryCliRuntime({
+            config: cfg,
+            agentId: target.agentId,
+            provider: selected.provider,
+            model: selected.model,
+            authProfileId: authProfile?.id,
+            sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
+              cfg,
+              provider: selected.provider,
+              entry: projected.entry,
             }),
-        }),
+            pinnedHarnessId: resolveSessionPinnedHarnessId(projected.entry),
+          }).useCliExecution
+        ) {
+          return {
+            ok: false,
+            error: errorShape(
+              ErrorCodes.INVALID_REQUEST,
+              alias.ambiguous
+                ? `Provider alias "${selected.provider}" is ambiguous. Check for conflicting plugin aliases or choose a different provider ID.`
+                : `Unknown provider "${selected.provider}". Use /models to list providers.`,
+            ),
+          };
+        }
+        return projected;
+      },
     });
     if (!applied.ok) {
       throw new Error(applied.error.message);

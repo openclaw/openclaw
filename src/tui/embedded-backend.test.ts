@@ -6,6 +6,7 @@ import { QuestionAnswerUnconfirmedError } from "../agents/harness/gateway-questi
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { LoadPreparedModelCatalogParams } from "../agents/prepared-model-catalog.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
 import {
   clearEmbeddedPluginApprovalBroker,
@@ -15,6 +16,9 @@ import {
   clearEmbeddedQuestionBroker,
   getEmbeddedQuestionBroker,
 } from "../infra/embedded-question-broker.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
@@ -219,7 +223,8 @@ vi.mock("../agents/prepared-model-runtime.js", () => ({
   ) => refreshPreparedModelRuntimeSnapshotsMock(...args),
 }));
 
-vi.mock("../agents/model-selection.js", () => ({
+vi.mock("../agents/model-selection.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/model-selection.js")>()),
   resolveThinkingDefault: (...args: Parameters<typeof resolveThinkingDefault>) =>
     resolveThinkingDefaultMock(...args),
 }));
@@ -337,7 +342,13 @@ vi.mock("../gateway/session-utils.js", () => ({
     primaryKey: key,
     target: { storeKeys: [key] },
   }),
-  resolveSessionModelRef: () => ({ provider: "openai", model: "gpt-5.4" }),
+  resolveSessionModelRef: (
+    _cfg: unknown,
+    entry?: { providerOverride?: string; modelOverride?: string },
+  ) => ({
+    provider: entry?.providerOverride ?? "openai",
+    model: entry?.modelOverride ?? "gpt-5.4",
+  }),
 }));
 
 vi.mock("../gateway/session-utils-model.js", () => ({
@@ -813,6 +824,247 @@ describe("EmbeddedTuiBackend", () => {
     expect(projectSessionsPatchEntryMock).toHaveBeenCalledWith(
       expect.objectContaining({ storeKey: sessionKey, existingEntry: undefined }),
     );
+  });
+
+  it.each([
+    { provider: "nosuch", source: "nowhere", accepted: false },
+    {
+      provider: "runtime-only",
+      source: "a harness activation without provider ownership",
+      accepted: false,
+    },
+    {
+      provider: "runtime-provider",
+      source: "a harness plugin's separate provider",
+      accepted: true,
+    },
+    { provider: "native", source: "an enabled harness before catalog publication", accepted: true },
+    { provider: "native", source: "a disabled harness", accepted: false, disabled: true },
+    {
+      provider: "native",
+      source: "an untrusted workspace harness",
+      accepted: false,
+      workspace: true,
+    },
+    { provider: "fixture-alias", source: "a manifest alias", accepted: true },
+    { provider: "conflict", source: "conflicting manifest aliases", accepted: false },
+    {
+      provider: "conflict",
+      source: "a configured conflicting alias",
+      accepted: false,
+      configured: true,
+    },
+    {
+      provider: "conflict",
+      source: "a cataloged conflicting alias",
+      accepted: false,
+      cataloged: true,
+    },
+    { provider: "acme", source: "an embedded runtime pin", accepted: false, runtime: "openclaw" },
+    { provider: "acme", source: "a saved automatic runtime", accepted: true, runtime: "auto" },
+    {
+      provider: "acme",
+      source: "an unlocked prior harness",
+      accepted: true,
+      runtime: "acme-cli",
+      harness: "acme-cli",
+    },
+    { provider: "configured", source: "the config", accepted: true },
+    { provider: "cataloged", source: "the model catalog", accepted: true },
+    { provider: "acme-cli", source: "a standalone CLI backend", accepted: true },
+    { provider: "acme", source: "a configured CLI route", accepted: true },
+    { provider: "acme", source: "the default CLI account", accepted: true, account: true },
+    {
+      provider: "acme",
+      source: "the default over an automatic account",
+      accepted: true,
+      account: true,
+      pin: "auto" as const,
+    },
+    {
+      provider: "acme",
+      source: "an explicit non-CLI account",
+      accepted: false,
+      account: true,
+      pin: "user" as const,
+    },
+    {
+      provider: "acme",
+      source: "a non-default model without an account",
+      accepted: false,
+      account: true,
+      model: "other",
+    },
+    { provider: "acme", source: "an unrouted model", accepted: false, model: "other" },
+  ])("model choice with a provider from $source: accepted=$accepted", async (testCase) => {
+    const { provider, accepted, model = "x" } = testCase;
+    getRuntimeConfigMock.mockReturnValue({
+      agents: {
+        defaults: testCase.account
+          ? { model: { primary: "acme/x@work" } }
+          : { models: { "acme/x": { agentRuntime: { id: "acme-cli" } } } },
+      },
+      plugins: testCase.disabled ? { entries: { "native-owner": { enabled: false } } } : undefined,
+      auth: testCase.account
+        ? {
+            profiles: {
+              work: { provider: "acme-cli", mode: "oauth" },
+              api: { provider: "acme", mode: "api_key" },
+            },
+            order: { acme: [] },
+          }
+        : undefined,
+      models: {
+        providers: {
+          configured: { baseUrl: "http://127.0.0.1:1", models: [] },
+          ...(testCase.configured
+            ? { conflict: { baseUrl: "http://127.0.0.1:2", models: [] } }
+            : {}),
+        },
+      },
+    });
+    loadPreparedModelCatalogMock.mockReturnValue([
+      {
+        id: "x",
+        name: "X",
+        provider: testCase.cataloged ? "conflict" : "cataloged",
+        api: "openai-completions",
+      },
+    ]);
+    const entry: SessionEntry = {
+      sessionId: "local-model",
+      updatedAt: embeddedEventTimestamp,
+      providerOverride: provider,
+      modelOverride: model,
+      agentRuntimeOverride: testCase.runtime,
+      agentHarnessId: testCase.harness,
+      authProfileOverride: testCase.pin ? "api" : undefined,
+      authProfileOverrideSource: testCase.pin,
+    };
+    projectSessionsPatchEntryMock.mockImplementationOnce(
+      async (params: { loadGatewayModelCatalogSnapshot: () => Promise<unknown> }) => {
+        await params.loadGatewayModelCatalogSnapshot();
+        return { ok: true, entry };
+      },
+    );
+    const registry = createEmptyPluginRegistry();
+    registry.cliBackends.push({
+      pluginId: "acme-cli",
+      pluginName: "Acme CLI",
+      backend: { id: "acme-cli", modelProvider: "acme", config: { command: "acme" } },
+      source: "test",
+    });
+    const key = "agent:main:main";
+    const savedEntry = {
+      ...entry,
+      providerOverride: testCase.runtime ? provider : "configured",
+      modelOverride: "original",
+    };
+    const store: Record<string, SessionEntry> = { [key]: structuredClone(savedEntry) };
+    const commit = vi.fn((next: SessionEntry) => {
+      store[key] = structuredClone(next);
+    });
+    applySessionPatchProjectionMock.mockImplementation(
+      async (
+        params: Parameters<
+          typeof import("../config/sessions/session-accessor.js").applySessionPatchProjection
+        >[0],
+      ) => {
+        const target = params.resolveTarget({ store });
+        const projected = await params.project({
+          ...target,
+          store,
+          existingEntry: store[key],
+          isLabelInUse: () => false,
+        });
+        if (projected.ok) {
+          commit(projected.entry);
+        }
+        return projected;
+      },
+    );
+    const backend = new EmbeddedTuiBackend();
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "runtime-owner",
+          enabledByDefault: true,
+          activation: { onAgentHarnesses: ["runtime-only", "acme-cli"] },
+          providers: ["runtime-provider"],
+        },
+        {
+          id: "native-owner",
+          origin: testCase.workspace ? "workspace" : "bundled",
+          enabledByDefault: true,
+          activation: {
+            onAgentHarnesses: ["native", "conflict"],
+            agentHarnessesUseProviderId: true,
+          },
+        },
+        {
+          id: "fixture",
+          enabledByDefault: true,
+          providers: ["configured"],
+          providerAuthAliases: { "acme-cli": "acme" },
+          modelCatalog: {
+            aliases: {
+              "fixture-alias": { provider: "configured" },
+              conflict: { provider: "configured" },
+            },
+          },
+        },
+        {
+          id: "other",
+          enabledByDefault: true,
+          providers: ["other"],
+          modelCatalog: { aliases: { conflict: { provider: "other" } } },
+        },
+      ],
+    });
+    const patched = withPluginRuntimeGenerationScope(
+      { metadataSnapshot, pluginRegistry: registry },
+      () => backend.patchSession({ key, model: `${provider}/${model}` }),
+    );
+
+    if (accepted) {
+      await expect(patched).resolves.toMatchObject({ ok: true, entry });
+      expect(commit).toHaveBeenCalledExactlyOnceWith(entry);
+      expect(store[key]).toEqual(entry);
+    } else {
+      await expect(patched).rejects.toThrow(
+        provider === "conflict"
+          ? `Provider alias "${provider}" is ambiguous. Check for conflicting plugin aliases or choose a different provider ID.`
+          : `Unknown provider "${provider}". Use /models to list providers.`,
+      );
+      expect(commit).not.toHaveBeenCalled();
+      expect(store[key]).toEqual(savedEntry);
+
+      const recoveredEntry = {
+        sessionId: entry.sessionId,
+        updatedAt: entry.updatedAt,
+        providerOverride: "configured",
+        modelOverride: "recovered",
+      };
+      projectSessionsPatchEntryMock.mockResolvedValueOnce({ ok: true, entry: recoveredEntry });
+      await expect(
+        backend.patchSession({ key, model: "configured/recovered" }),
+      ).resolves.toMatchObject({
+        ok: true,
+        entry: recoveredEntry,
+      });
+      expect(commit).toHaveBeenCalledExactlyOnceWith(recoveredEntry);
+      expect(store[key]).toEqual(recoveredEntry);
+
+      const resetEntry = { sessionId: entry.sessionId, updatedAt: entry.updatedAt };
+      projectSessionsPatchEntryMock.mockResolvedValueOnce({ ok: true, entry: resetEntry });
+      await expect(backend.patchSession({ key, model: null })).resolves.toMatchObject({
+        ok: true,
+        entry: resetEntry,
+      });
+      expect(commit).toHaveBeenCalledTimes(2);
+      expect(store[key]).toEqual(resetEntry);
+    }
+    expect(loadPreparedModelCatalogMock).toHaveBeenCalledTimes(1);
   });
 
   it("allows local patches to an existing harness-owned session", async () => {

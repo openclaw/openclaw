@@ -43,7 +43,6 @@ import {
   resolveAutoFallbackPrimaryProbe,
   resolveAgentConfig,
   resolveAgentDir,
-  resolveNativeModelPrimary,
   resolveSessionAgentId,
 } from "../agent-scope.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "../auth-profiles/order.js";
@@ -58,6 +57,7 @@ import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import { prepareProvisionalModelProfile } from "../model-profile-selection.js";
 import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
+import { createConfiguredAuthProfileResolver } from "../model-selection-config.js";
 import { dedupeModelCatalogEntries } from "../model-selection-shared.js";
 import {
   NO_MODEL_CONFIGURED_MESSAGE,
@@ -117,9 +117,11 @@ export async function resolveEmbeddedModelSelection(params: {
     allowPluginNormalization: params.pluginsEnabled,
     ...params.modelManifestContext,
   });
-  const configuredDefaultAuthProfileId = splitTrailingAuthProfile(
-    resolveNativeModelPrimary(params.cfg, params.sessionAgentId) ?? "",
-  ).profile;
+  const resolveConfiguredAuthProfileId = createConfiguredAuthProfileResolver(
+    params.cfg,
+    params.sessionAgentId,
+    () => configuredDefaultRef,
+  );
   const defaultProvider = configuredDefaultRef?.provider ?? DEFAULT_PROVIDER;
   const defaultModel = configuredDefaultRef?.model;
   let provider = defaultProvider;
@@ -689,7 +691,7 @@ export async function resolveEmbeddedModelSelection(params: {
     requestedRouteResolution: "resolved" as const,
     defaultProvider,
     defaultModel,
-    configuredDefaultAuthProfileId,
+    resolveConfiguredAuthProfileId,
     providerForAuthProfileValidation,
     hasExplicitRunOverride,
     storedProviderOverride,
