@@ -207,6 +207,7 @@ function readIndexedLogicalParents(
 
 export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContextSelection & {
   maxMaterializedBytes?: number;
+  maxMaterializedRows?: number;
   carryCustomEntries?: boolean;
   ignoreReadFence?: boolean;
   held?: HeldTranscriptEntries;
@@ -648,11 +649,11 @@ export function createSessionTranscriptActiveContextReader(
     const serializedBytes = fitted.serializedBytes;
     if (
       materializeEvents &&
-      options.maxMaterializedBytes !== undefined &&
-      serializedBytes > options.maxMaterializedBytes
+      (serializedBytes > (options.maxMaterializedBytes ?? Infinity) ||
+        contextSequences.length > (options.maxMaterializedRows ?? Infinity))
     ) {
       throw new SqliteJsonlReadBudgetExceededError(
-        "Session transcript exceeds the materialized preparation byte limit",
+        "Session transcript exceeds the materialized preparation limit",
       );
     }
     truncated ||= fitted.truncated;
