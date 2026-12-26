@@ -713,7 +713,7 @@ Only enable direct mutable name/email/nick matching with each channel's `dangero
 
 ## Tips
 
-- If you set `dmPolicy: "open"`, the matching `allowFrom` list must include `"*"`.
+- `dmPolicy: "open"` admits everyone when `allowFrom` includes `"*"`. Otherwise that list decides who can DM. See [Pairing](/channels/pairing).
 - Provider IDs differ (phone numbers, user IDs, channel IDs). Use the provider docs to confirm the format.
 - Optional sections to add later: `web`, `browser`, `ui`, `discovery`, `plugins`, `talk`, `signal`, `imessage`.
 - See [Providers](/providers) and [Troubleshooting](/gateway/troubleshooting) for deeper setup notes.

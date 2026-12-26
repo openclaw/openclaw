@@ -111,7 +111,7 @@ Notes:
 
 - **pairing** (default): unknown senders get a pairing code.
 - **allowlist**: only pubkeys in `allowFrom` can DM.
-- **open**: public inbound DMs (requires `allowFrom: ["*"]`).
+- **open**: public inbound DMs with `allowFrom: ["*"]`; otherwise that list decides who can DM.
 - **disabled**: ignore inbound DMs.
 
 Gateway pairing approval notifications require a running Nostr account. If the account is stopped, approval still succeeds, but the Gateway reports that notification failed.
