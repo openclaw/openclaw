@@ -33,7 +33,12 @@ suite.define(() => {
         );
       await page.goto(suite.server.baseUrl + "chat");
       await gateway.waitForRequest("sessions.messages.subscribe");
+      for (const method of ["artifacts.list", "sessions.processes.list", "cron.list"]) {
+        await gateway.waitForRequest(method);
+      }
       await page.locator(".agent-chat__composer-combobox textarea").fill(prompt);
+      // Own the heartbeat phase: an automatic tick after chat.send cancels silence probing.
+      await gateway.suspendLatest();
       await pauseVirtualClock(page);
       await page.clock.runFor(150);
       await exactButton(page, "Send message").click();
@@ -48,7 +53,13 @@ suite.define(() => {
         const now = await page.evaluate(() => Date.now());
         await page.clock.runFor(sentAt + elapsedMs - now);
       };
-      await advanceTo(20_503);
+      // Respond as soon as both probes arrive, before the silence deadline can retire the socket.
+      for (let elapsed = 5_000; elapsed <= 12_000; elapsed += 1_000) {
+        await advanceTo(elapsed);
+        if ((await gateway.getRequests("health", { probe: false })).length >= 2) {
+          break;
+        }
+      }
       expect(await gateway.getRequests("health", { probe: false })).toHaveLength(2);
       await gateway.emitGatewayEvent("tick", {});
       await advanceTo(21_000);
