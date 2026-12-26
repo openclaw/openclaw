@@ -8,9 +8,7 @@ import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "../agents/context-window-guard.j
 import { DEFAULT_PROVIDER, resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import { buildModelAliasIndex, modelKey, type ModelRef } from "../agents/model-selection.js";
-import { modelForConfigWrite, normalizeAgentModelRefForConfig } from "../config/model-input.js";
-import { hasDefaultedMaxTokens } from "../config/model-provider-rows.js";
-import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
+import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
 import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSecretRef, type SecretInput } from "../config/types.secrets.js";
@@ -638,7 +636,7 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
     providerId: params.providerId,
   });
   const providerId = providerIdResult.providerId;
-  const providers = projectConfigOntoRuntimeSourceSnapshot(params.config).models?.providers ?? {};
+  const providers = params.config.models?.providers ?? {};
   const modelRef = modelKey(providerId, modelId);
 
   const alias = normalizeOptionalString(params.alias) ?? "";
@@ -654,14 +652,7 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
   }
 
   const existingProvider = providers[providerId];
-  const existingModels = Array.isArray(existingProvider?.models)
-    ? existingProvider.models.map((model) =>
-        modelForConfigWrite(providerId, {
-          ...model,
-          ...(hasDefaultedMaxTokens(model) ? { maxTokensDefaulted: true } : {}),
-        }),
-      )
-    : [];
+  const existingModels = Array.isArray(existingProvider?.models) ? existingProvider.models : [];
   const modelIds = params.modelIds ?? [modelId];
   const modelPositions = new Map(existingModels.map((model, index) => [model.id, index]));
   const mergedModels = [...existingModels];
@@ -684,7 +675,7 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
       explicitInput === undefined && (!isAzure || params.supportsImageInput === "infer")
         ? resolveCustomModelImageInputInference(id)
         : undefined;
-    const nextModel = modelForConfigWrite(providerId, {
+    const nextModel = {
       id,
       name: `${id} (Custom Provider)`,
       contextWindow: isAzure
@@ -693,12 +684,11 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
       maxTokens: isAzure
         ? AZURE_DEFAULT_MAX_TOKENS
         : resolveDefaultModelMaxTokens(CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS),
-      maxTokensDefaulted: !isAzure,
       input: explicitInput ?? customModelInputs(inferredInput?.supportsImageInput ?? isReasoning),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       reasoning: isReasoning,
       ...(isAzure ? { compat: { supportsStore: false } } : {}),
-    });
+    };
     if (existingModel && position !== undefined) {
       mergedModels[position] = {
         ...existingModel,

@@ -3,15 +3,12 @@ import path from "node:path";
 import { serializeModelRequestBody } from "@openclaw/ai/internal/shared";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
-import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
-import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import * as privateFileStoreRuntime from "../infra/private-file-store.js";
-import { buildOpenAICompatibleLiveModels } from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import { extractModelCompat } from "../plugins/provider-model-compat.js";
@@ -482,177 +479,6 @@ it("reads an older plugin cache and preserves its models across an unrelated ref
   expect(readCatalog(providers).find("fixture", "extra")).toMatchObject(route);
   await refresh(providers, "custom");
   expect(readCatalog(providers).find("fixture", "extra")).toMatchObject(route);
-});
-
-it("keeps legacy generated output budgets until an authoritative catalog refresh", async () => {
-  const contents = `{
-    "generatedBy": "openclaw-plugin-model-catalog-v1",
-    "providers": { "fixture": {
-      "api": "anthropic-messages", "baseUrl": "https://native.example/v1",
-      "models": [
-        { "id": "small", "reasoning": true, "contextWindow": 128000, "maxTokens": 8192 },
-        { "id": "default", "reasoning": true, "contextWindow": 128000, "maxTokens": 32768 },
-        { "id": "large", "reasoning": true, "contextWindow": 128000, "maxTokens": 100000 }
-      ]
-    } },
-    "pluginModelDefaults": { "fixture": { "large": {
-      "id": "large", "reasoning": true, "contextWindow": 128000, "maxTokens": 65536
-    } } }
-  }`;
-  await replacePersistedPluginModelCatalogs({
-    agentDir,
-    pluginCatalogWrites: { "plugins/catalog-owner/catalog.json": contents },
-  });
-  const route = { api: "anthropic-messages", baseUrl: native.baseUrl } as const;
-  const providers = { fixture: { ...route, models: [] }, custom: manualProvider };
-  async function check(
-    registry: ModelRegistry,
-    expected: readonly (readonly [string, number, number, number])[],
-  ) {
-    for (const [id, ceiling, off, thinking] of expected) {
-      const model = registry.find("fixture", id);
-      assert(model);
-      expect(model.maxTokens).toBe(ceiling);
-      const anthropic = { ...model, api: "anthropic-messages" as const };
-      for (const [reasoning, maxTokens] of [
-        ["off", off],
-        ["max", thinking],
-      ] as const) {
-        const options = resolveAnthropicTransportOptions(anthropic, { reasoning });
-        const { params } = await buildAnthropicRequest(
-          anthropic,
-          { messages: [] },
-          options,
-          "transport",
-          false,
-          false,
-        );
-        expect(params.max_tokens).toBe(maxTokens);
-      }
-    }
-  }
-  const legacy = [
-    ["small", 8192, 8192, 8192],
-    ["default", 32768, 32000, 32768],
-    ["large", 65536, 32000, 48384],
-  ] as const;
-  await check(readCatalog(providers), legacy);
-  const catalogMetadata = (maxTokens: number) =>
-    createPluginMetadataSnapshotFixture({
-      plugins: [
-        {
-          ...catalogOwner,
-          modelCatalog: {
-            providers: {
-              fixture: {
-                ...route,
-                models: ["small", "default", "large", "omitted"].map((id) =>
-                  Object.assign(modelDefinition(id, { contextWindow: 128000, maxTokens }), {
-                    input: ["text" as const],
-                  }),
-                ),
-              },
-            },
-          },
-        },
-      ],
-    });
-  metadata = catalogMetadata(100000);
-  const largerMetadata = metadata;
-  const effectiveLegacy = [
-    ["small", 100000, 32000, 48384],
-    ["default", 100000, 32000, 48384],
-    ["large", 100000, 32000, 48384],
-  ] as const;
-  await check(
-    ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
-      modelsJsonContents: null,
-      pluginCatalogs: loadPersistedPluginModelCatalogsReadOnly(agentDir),
-      pluginMetadataSnapshot: metadata,
-    }),
-    effectiveLegacy,
-  );
-  metadata = catalogMetadata(4096);
-  await check(readCatalog(providers), [["small", 4096, 4096, 4096]]);
-  metadata = largerMetadata;
-  const savedCatalog = loadPersistedPluginModelCatalogsReadOnly(agentDir).find(
-    (catalog) => catalog.pluginId === "catalog-owner",
-  );
-  assert(savedCatalog);
-  expect(JSON.parse(savedCatalog.contents)).toMatchObject({
-    providers: {
-      fixture: {
-        models: [
-          { id: "small", maxTokens: 8192 },
-          { id: "default", maxTokens: 32768 },
-          { id: "large", maxTokens: 100000 },
-        ],
-      },
-    },
-    pluginModelDefaults: { fixture: { large: { maxTokens: 65536 } } },
-  });
-  const configured = {
-    ...providers,
-    fixture: { ...route, models: [modelDefinition("large", { maxTokens: 65536 })] },
-  };
-  await check(readCatalog(configured), [["large", 65536, 65536, 65536]]);
-  await check(
-    readCatalog(providers, JSON.stringify({ providers: { fixture: configured.fixture } })),
-    [["large", 65536, 65536, 65536]],
-  );
-  await refresh(configured, "custom");
-  await check(readCatalog(configured), [["large", 65536, 65536, 65536]]);
-  await check(readCatalog(providers), effectiveLegacy);
-  discoverProviders.mockResolvedValue([
-    {
-      ...discovery(),
-      staticCatalog: {
-        order: "simple",
-        run: async () => {
-          throw new Error("listing unavailable");
-        },
-      },
-    },
-  ]);
-  await refresh(configured, "fixture");
-  await check(readCatalog(providers), effectiveLegacy);
-  const listed = buildOpenAICompatibleLiveModels(
-    [
-      { id: "small", reasoning: true, max_tokens: 8192 },
-      { id: "default", reasoning: true, max_tokens: 32768 },
-      { id: "large", reasoning: true, max_tokens: 65536 },
-      { id: "omitted", reasoning: true },
-      { id: "omitted-unmatched", reasoning: true },
-    ],
-    { ...route, models: [] },
-    undefined,
-    undefined,
-    "account",
-  );
-  discoverProviders.mockResolvedValue([discovery({ ...route, models: listed })]);
-  await captureProviderCatalogExpiries(
-    () =>
-      ensureModels(configForProviders(configured), agentDir, {
-        ...context(),
-        providerDiscoveryProviderIds: ["fixture"],
-      }),
-    { refresh: true, providerIds: ["fixture"] },
-  );
-  await check(readCatalog(providers), [
-    ["small", 8192, 8192, 8192],
-    ["default", 32768, 32768, 32768],
-    ["large", 65536, 65536, 65536],
-    ["omitted", 100000, 32000, 48384],
-    ["omitted-unmatched", 32768, 32000, 32768],
-  ]);
-  const model = readCatalog(providers).find("fixture", "omitted");
-  assert(model);
-  expect(
-    resolveAnthropicTransportOptions(
-      { ...model, api: "anthropic-messages" },
-      { maxTokens: 65000, reasoning: "off" },
-    ).maxTokens,
-  ).toBe(65000);
 });
 
 it.each(["legacy", "with stored defaults"] as const)(

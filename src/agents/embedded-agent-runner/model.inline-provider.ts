@@ -4,7 +4,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { MODEL_APIS } from "../../config/model-config-vocabulary.js";
 import { resolveMergedModelProviderModels } from "../../config/model-provider-config.js";
 import {
-  hasDefaultedMaxTokens,
+  authoredModelDefinition,
   hasDefaultedReasoning,
   projectModelThinkingDefaults,
 } from "../../config/model-provider-rows.js";
@@ -34,6 +34,7 @@ export type InlineModelEntry = Omit<ModelDefinitionConfig, "api" | "contextWindo
   baseUrl?: string;
   headers?: Record<string, string>;
   reasoningSource?: "default";
+  maxTokensSource?: ProviderRuntimeModel["maxTokensSource"];
 };
 
 export type InlineProviderConfig = {
@@ -155,7 +156,10 @@ export function buildInlineProviderModels(
               ...configuredRow,
               ...(hasDefaultedReasoning(model) ? { reasoningSource: "default" as const } : {}),
               ...(maxTokens !== undefined ? { maxTokens } : {}),
-              ...(hasDefaultedMaxTokens(model) ? { maxTokensDefaulted: true } : {}),
+              ...(authoredModelDefinition(model).maxTokens !== undefined ||
+              entry.maxTokens !== undefined
+                ? { maxTokensSource: "configured" as const }
+                : {}),
               ...(normalizeProviderId(trimmed) === "omlx" && input === undefined
                 ? {}
                 : {
@@ -197,7 +201,6 @@ export function completeInlineProviderModel(
     ...(model.contextWindow === undefined ? { contextWindowSource: "synthetic" as const } : {}),
     contextTokens: model.contextTokens,
     maxTokens: model.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
-    ...(model.maxTokens === undefined ? { maxTokensDefaulted: true } : {}),
     ...(providerConfig.authHeader !== undefined ? { authHeader: providerConfig.authHeader } : {}),
   };
 }

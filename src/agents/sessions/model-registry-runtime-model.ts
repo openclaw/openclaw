@@ -40,12 +40,9 @@ export function createRegistryRuntimeModel(
     contextWindows: model.contextWindows,
     contextWindowDefault: model.contextWindowDefault,
     maxTokens: catalog ? (model.maxTokens ?? 16384) : model.maxTokens,
-    ...(model.maxTokensDefaulted !== undefined
-      ? { maxTokensDefaulted: model.maxTokensDefaulted }
-      : catalog && model.maxTokens === undefined
-        ? { maxTokensDefaulted: true }
-        : {}),
-    ...(catalog && model.maxTokens !== undefined ? { maxTokensSource: model.maxTokensSource } : {}),
+    ...(model.maxTokens !== undefined
+      ? { maxTokensSource: catalog ? model.maxTokensSource : "configured" }
+      : {}),
     params: model.params,
     headers: undefined,
     compat: model.compat,

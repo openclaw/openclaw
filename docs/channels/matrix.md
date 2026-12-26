@@ -68,7 +68,7 @@ Use full Matrix user IDs in `groupAllowFrom`, `dm.allowFrom`, and `groups.<room>
 
 ### Access and policy
 
-`openclaw config validate` warns when `dm.allowFrom` is missing entries that `dm.policy` needs. For `"open"`, add `"*"` or run `openclaw doctor --fix`. For `"allowlist"`, add Matrix user IDs.
+`openclaw config validate` warns when `dm.allowFrom` is missing entries that `dm.policy` needs. For `"open"`, add `"*"` to let everyone DM, or use `"allowlist"` to admit only the listed users. For `"allowlist"`, add Matrix user IDs.
 
 | Key                            | Default       | Description                                                                                                                                                                                                             |
 | ------------------------------ | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,15 +1,12 @@
 import path from "node:path";
 import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildAnthropicRequest } from "../../../packages/ai/src/transports/anthropic-messages.js";
-import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
 import { normalizeGeminiToolSchemas } from "../../plugin-sdk/provider-tools.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
-import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { applyPreparedRuntimeAuthToModel } from "../provider-request-config.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { createToolSearchTools } from "../tool-search.js";
@@ -30,7 +27,7 @@ vi.mock("../../plugins/provider-runtime.js", () => ({
 }));
 
 function resolve(
-  overrides: Partial<Model & ProviderRuntimeModel> = {},
+  overrides: Partial<Model> = {},
   cfg?: OpenClawConfig,
   hooks: Partial<ProviderRuntimeHooks> = {},
 ): Model {
@@ -48,57 +45,6 @@ function resolve(
     runtimeHooks: { ...resolveRuntimeHooks(), ...hooks },
   });
 }
-
-it.each([
-  ["configured", false, false, 65_536, 65_536],
-  ["configured", true, false, 65_536, 65_536],
-  ["configured", false, true, 32_000, 48_384],
-  ["configured", true, true, 32_000, 48_384],
-  ["discovered", false, false, 65_536, 65_536],
-  ["discovered", true, false, 65_536, 65_536],
-  ["discovered", false, true, 32_000, 48_384],
-  ["discovered", true, true, 32_000, 48_384],
-] as const)(
-  "honors producer output provenance for %s (in-place: %s, defaulted: %s)",
-  async (maxTokensSource, inPlace, maxTokensDefaulted, off, thinking) => {
-    const model = resolve(
-      {
-        api: "anthropic-messages",
-        reasoning: true,
-        contextWindow: 262_144,
-        maxTokens: 200_000,
-        maxTokensSource,
-        maxTokensDefaulted: true,
-      },
-      undefined,
-      {
-        normalizeProviderResolvedModelWithPlugin: ({ context }) => {
-          const replacement = { maxTokens: 65_536, maxTokensDefaulted };
-          return inPlace
-            ? Object.assign(context.model, replacement)
-            : { ...context.model, ...replacement };
-        },
-      },
-    );
-    expect(model).toMatchObject({ api: "anthropic-messages", maxTokensSource, maxTokens: 65_536 });
-    const anthropic = { ...model, api: "anthropic-messages" as const };
-    for (const [reasoning, expected] of [
-      ["off", off],
-      ["max", thinking],
-    ] as const) {
-      const options = resolveAnthropicTransportOptions(anthropic, { reasoning });
-      const { params } = await buildAnthropicRequest(
-        anthropic,
-        { messages: [] },
-        options,
-        "transport",
-        false,
-        false,
-      );
-      expect(params.max_tokens).toBe(expected);
-    }
-  },
-);
 
 it.each([true, false])("takes required thinking from the final transport (%s)", (required) => {
   const resolved = resolve({ reasoning: false }, undefined, {

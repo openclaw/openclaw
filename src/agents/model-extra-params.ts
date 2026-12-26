@@ -1,12 +1,9 @@
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { normalizeStaticProviderModelIdWithPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
-import { resolveManifestModelIdNormalizationPolicies } from "../plugins/manifest-model-id-normalization.js";
 import { resolveAgentEntry } from "./agent-scope-config.js";
 import { configuredModelKey } from "./configured-provider-model.js";
 
@@ -145,68 +142,4 @@ export function resolveConfiguredCyberAccessProgram(
   return cyber === "standard" || cyber === "daybreak_blue" || cyber === "daybreak_red"
     ? cyber
     : undefined;
-}
-
-export function mergeModelParams(
-  ...entries: Array<Record<string, unknown> | undefined>
-): Record<string, unknown> | undefined {
-  const merged = Object.assign({}, ...entries);
-  return Object.keys(merged).length > 0 ? merged : undefined;
-}
-
-export function resolveConfiguredModelParams(params: {
-  cfg?: OpenClawConfig;
-  provider: string;
-  modelId: string;
-  catalogParams?: unknown;
-  modelParams?: unknown;
-  providerParams?: unknown;
-  configuredModelParams?: unknown;
-}): Record<string, unknown> | undefined {
-  const defaultModelParams = (() => {
-    const configuredModels = params.cfg?.agents?.defaults?.models;
-    if (!configuredModels) {
-      return undefined;
-    }
-    const directKeys = [
-      configuredModelKey(params.cfg, params.provider, params.modelId),
-      `${params.provider}/${params.modelId}`,
-    ];
-    for (const key of directKeys) {
-      const direct = asOptionalRecord(configuredModels[key]?.params);
-      if (direct) {
-        return direct;
-      }
-    }
-
-    const normalizedProvider = normalizeProviderId(params.provider);
-    const policies = resolveManifestModelIdNormalizationPolicies();
-    const normalizeModelId = (id: string) =>
-      normalizeStaticProviderModelIdWithPolicies(normalizedProvider, id, policies)
-        .trim()
-        .toLowerCase();
-    const normalizedModelId = normalizeModelId(params.modelId);
-    for (const [rawKey, entry] of Object.entries(configuredModels)) {
-      const slashIndex = rawKey.indexOf("/");
-      if (slashIndex <= 0) {
-        continue;
-      }
-      const candidateProvider = rawKey.slice(0, slashIndex);
-      const candidateModelId = rawKey.slice(slashIndex + 1);
-      if (
-        normalizeProviderId(candidateProvider) === normalizedProvider &&
-        normalizeModelId(candidateModelId) === normalizedModelId
-      ) {
-        return asOptionalRecord(entry.params);
-      }
-    }
-    return undefined;
-  })();
-  return mergeModelParams(
-    asOptionalRecord(params.catalogParams),
-    asOptionalRecord(params.modelParams),
-    asOptionalRecord(params.providerParams),
-    defaultModelParams,
-    asOptionalRecord(params.configuredModelParams),
-  );
 }

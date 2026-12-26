@@ -15,8 +15,8 @@ import {
 import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import {
+  authoredModelDefinition,
   authoredModelThinking,
-  hasDefaultedMaxTokens,
   hasDefaultedReasoning,
   materializeConfiguredProviderModelRows,
   projectModelThinkingDefaults,
@@ -31,10 +31,11 @@ import {
   resolveProviderModelRoutes,
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
+import { configuredModelKey } from "../configured-provider-model.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { mergeConfiguredRequestThinking } from "../model-catalog-metadata.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
-import { mergeModelParams, resolveConfiguredModelParams } from "../model-extra-params.js";
+import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
@@ -257,6 +258,13 @@ export function mergeCatalogInlineModel(
   } as Model;
 }
 
+function mergeModelParams(
+  ...entries: Array<Record<string, unknown> | undefined>
+): Record<string, unknown> | undefined {
+  const merged = Object.assign({}, ...entries);
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 function clampModelMaxTokensToContextWindow(
   maxTokens: number | undefined,
   contextWindow: number | undefined,
@@ -291,9 +299,7 @@ export function applyConfiguredProviderOverrides(params: {
     (source ? undefined : resolveConfiguredProviderConfig(params.cfg, params.provider));
   const discoveredModel = source
     ? attachModelProviderRequestRouteFacts<ProviderRuntimeModel>(
-        source.maxTokens === undefined || source.maxTokensSource !== undefined
-          ? source
-          : { ...source, maxTokensSource: "discovered" },
+        source,
         params.providerMetadataOwners,
       )
     : undefined;
@@ -301,6 +307,44 @@ export function applyConfiguredProviderOverrides(params: {
   const requestTimeoutMs = finiteSecondsToTimerSafeMilliseconds(providerConfig?.timeoutSeconds, {
     floorSeconds: true,
   });
+  const defaultModelParams = (() => {
+    const configuredModels = params.cfg?.agents?.defaults?.models;
+    if (!configuredModels) {
+      return undefined;
+    }
+    const directKeys = [
+      configuredModelKey(params.cfg, params.provider, params.modelId),
+      `${params.provider}/${params.modelId}`,
+    ];
+    for (const key of directKeys) {
+      const direct = readModelParams(configuredModels[key]?.params);
+      if (direct) {
+        return direct;
+      }
+    }
+
+    const normalizedProvider = normalizeProviderId(params.provider);
+    const normalizedModelId = normalizeStaticProviderModelId(normalizedProvider, params.modelId)
+      .trim()
+      .toLowerCase();
+    for (const [rawKey, entry] of Object.entries(configuredModels)) {
+      const slashIndex = rawKey.indexOf("/");
+      if (slashIndex <= 0) {
+        continue;
+      }
+      const candidateProvider = rawKey.slice(0, slashIndex);
+      const candidateModelId = rawKey.slice(slashIndex + 1);
+      if (
+        normalizeProviderId(candidateProvider) === normalizedProvider &&
+        normalizeStaticProviderModelId(normalizedProvider, candidateModelId)
+          .trim()
+          .toLowerCase() === normalizedModelId
+      ) {
+        return readModelParams(entry.params);
+      }
+    }
+    return undefined;
+  })();
   const discoveredHeaders = sanitizeModelHeaders(discoveredModel?.headers);
   const requestParams = {
     provider: params.provider,
@@ -315,12 +359,10 @@ export function applyConfiguredProviderOverrides(params: {
     if (!discoveredModel) {
       return undefined;
     }
-    const resolvedParams = resolveConfiguredModelParams({
-      cfg: params.cfg,
-      provider: params.provider,
-      modelId,
-      modelParams: discoveredModel.params,
-    });
+    const resolvedParams = mergeModelParams(
+      readModelParams(discoveredModel.params),
+      defaultModelParams,
+    );
     const aliasTransport = manifestAliasTransport
       ? resolveProviderTransport({
           ...params,
@@ -432,12 +474,10 @@ export function applyConfiguredProviderOverrides(params: {
       api: discoveredModel.api,
       baseUrl: discoveredModel.baseUrl,
     });
-    const resolvedParams = resolveConfiguredModelParams({
-      cfg: params.cfg,
-      provider: params.provider,
-      modelId,
-      modelParams: discoveredModel.params,
-    });
+    const resolvedParams = mergeModelParams(
+      readModelParams(discoveredModel.params),
+      defaultModelParams,
+    );
     return {
       ...discoveredModel,
       ...(resolvedParams ? { params: resolvedParams } : {}),
@@ -445,15 +485,13 @@ export function applyConfiguredProviderOverrides(params: {
       ...(providerConfig.authHeader !== undefined ? { authHeader: providerConfig.authHeader } : {}),
     };
   }
-  const resolvedParams = resolveConfiguredModelParams({
-    cfg: params.cfg,
-    provider: params.provider,
-    modelId,
-    catalogParams: configuredStaticCatalogModel?.params,
-    modelParams: discoveredModel?.params,
+  const resolvedParams = mergeModelParams(
+    readModelParams(configuredStaticCatalogModel?.params),
+    readModelParams(discoveredModel?.params),
     providerParams,
-    configuredModelParams: configuredModel?.params,
-  });
+    defaultModelParams,
+    readModelParams(configuredModel?.params),
+  );
   const normalizedInput = resolveProviderModelInput({
     provider: params.provider,
     modelId,
@@ -506,7 +544,6 @@ export function applyConfiguredProviderOverrides(params: {
   const {
     contextWindowSource,
     thinkingLevelMap: _discoveredMap,
-    maxTokensDefaulted: _defaultedMaxTokens,
     ...discoveredSizing
   } = discoveredModel ?? {};
   const matchingDiscovery =
@@ -514,11 +551,6 @@ export function applyConfiguredProviderOverrides(params: {
       ? discoveredModel
       : undefined;
   const configuredMaxTokens = metadataOverrideModel?.maxTokens ?? providerConfig.maxTokens;
-  const maxTokensDefaulted =
-    configuredMaxTokens !== undefined
-      ? hasDefaultedMaxTokens(metadataOverrideModel) ||
-        metadataOverrideModel?.maxTokensDefaulted === true
-      : (discoveredModel ?? configuredStaticCatalogModel)?.maxTokensDefaulted === true;
   const resolvedMaxTokens =
     configuredMaxTokens ??
     discoveredModel?.maxTokens ??
@@ -698,10 +730,12 @@ export function applyConfiguredProviderOverrides(params: {
             ? {
                 maxTokens: normalizedResolvedMaxTokens,
                 maxTokensSource:
-                  configuredMaxTokens !== undefined
+                  (authoredModel &&
+                    authoredModelDefinition(authoredModel).maxTokens !== undefined) ||
+                  providerConfig.maxTokens !== undefined
                     ? "configured"
-                    : (discoveredModel?.maxTokensSource ?? "discovered"),
-                ...(maxTokensDefaulted ? { maxTokensDefaulted: true } : {}),
+                    : (discoveredModel?.maxTokensSource ??
+                      configuredStaticCatalogModel?.maxTokensSource),
               }
             : {}),
           ...(resolvedParams ? { params: resolvedParams } : {}),

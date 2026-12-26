@@ -8,13 +8,13 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
-import { chunkMarkdownText, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import type { FlexContainer } from "./flex-templates/types.js";
 import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { deliverLinePushBatches, getLineRecoveryText } from "./push-recovery.js";
-import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
+import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
 import { applyLineQuoteToken, resolveLineQuoteToken } from "./quote-tokens.js";
 import { createLineQuickReply } from "./rich-messages.js";
 import { explainLineRefusal, lineReplyFailureAction } from "./send-retry.js";
@@ -24,6 +24,7 @@ import {
   createFlexMessage,
   createLocationMessage,
 } from "./template-messages.js";
+import { boundLineTextMessages, resolveLineTextLimit } from "./text-limit.js";
 import type { LineChannelData, LineQuickReplyItem } from "./types.js";
 
 type LineAutoReplyDeliveryResult =
@@ -49,10 +50,10 @@ export async function deliverLineAutoReply(params: {
   accountId?: string;
   cfg: OpenClawConfig;
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
-  textLimit: number;
   onReplyError?: (err: unknown) => void;
 }): Promise<LineAutoReplyDeliveryResult> {
-  const { payload, lineData, replyToken, accountId, to, textLimit } = params;
+  const { payload, lineData, replyToken, accountId, to } = params;
+  const textLimit = resolveLineTextLimit(params);
   let replyTokenUsed = params.replyTokenUsed;
   let visibleReplySent = false;
 
@@ -93,7 +94,7 @@ export async function deliverLineAutoReply(params: {
     (segment) =>
       segment.type === "flex"
         ? [createFlexMessage(segment.message.altText, segment.message.contents)]
-        : chunkLineText(segment, textLimit, chunkMarkdownText).map(({ text }) => ({
+        : chunkLineText(segment, textLimit, chunkText).map(({ text }) => ({
             type: "text" as const,
             text,
           })),
@@ -127,10 +128,7 @@ export async function deliverLineAutoReply(params: {
     ...mediaMessages,
   ];
   if (quickReply && textMessages.length === 0 && richMediaMessages.length === 0) {
-    textMessages.push({
-      type: "text",
-      text: buildLineQuickReplyFallbackText(quickReply),
-    });
+    textMessages.push(...buildLineQuickReplyFallbackMessages(quickReply, textLimit));
   }
   if (quickReply) {
     const targetMessages = textMessages.length > 0 ? textMessages : richMediaMessages;
@@ -156,6 +154,7 @@ export async function deliverLineAutoReply(params: {
   const options = { cfg: params.cfg, accountId };
   try {
     if (pending.length > 0 && replyToken && !replyTokenUsed) {
+      pending = boundLineTextMessages(pending, textLimit);
       const replyBatch = pending.slice(0, 5);
       pending = pending.slice(replyBatch.length);
       replyTokenUsed = true;
@@ -172,13 +171,14 @@ export async function deliverLineAutoReply(params: {
           pending = [...replyBatch, ...pending];
         } else {
           deliveryError ??= toLineDeliveryError(error);
-          pending = getLineRecoveryText(pending);
+          pending = getLineRecoveryText(pending, textLimit);
         }
       }
     }
     if (pending.length > 0) {
       const pushed = await deliverLinePushBatches({
         messages: pending,
+        textLimit,
         push: (batch) => pushMessagesLine(to, batch, options),
       });
       visibleReplySent = true;

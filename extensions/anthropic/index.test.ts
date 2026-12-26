@@ -432,17 +432,10 @@ describe("anthropic provider replay hooks", () => {
 
   it.each([
     [makeModel("claude-mythos-preview"), { thinkingLevelMap: { max: "max" } }],
-    ...([false, true] as const).map(
-      (maxTokensDefaulted) =>
-        [
-          makeModel("claude-sonnet-4-6", {
-            maxTokens: 128,
-            maxTokensSource: "configured",
-            maxTokensDefaulted,
-          }),
-          { maxTokens: 128, maxTokensSource: "configured" },
-        ] as const,
-    ),
+    [
+      makeModel("claude-sonnet-4-6", { maxTokens: 128, maxTokensSource: "configured" }),
+      { maxTokens: 128, maxTokensSource: "configured" },
+    ],
     [
       makeModel("claude-opus-4-7", { provider: "claude-cli", contextTokens: 200_000 }),
       { contextWindow: 200_000, contextTokens: 200_000, maxTokens: 128_000 },

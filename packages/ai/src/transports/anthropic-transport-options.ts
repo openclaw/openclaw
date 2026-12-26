@@ -1,5 +1,6 @@
 import {
-  usesAnthropicModelOutputLimit,
+  usesClaude5RequestContract,
+  usesClaudeRequestContract,
   type Model,
   type SimpleStreamOptions,
 } from "@openclaw/llm-core";
@@ -67,10 +68,11 @@ export function resolveAnthropicTransportOptions(
     modelContextWindow: model.contextWindow,
     modelMaxTokens: model.maxTokens,
     requestedMaxTokens: options?.maxTokens,
-    useModelDefault: usesAnthropicModelOutputLimit(
-      model,
-      !("maxTokensDefaulted" in model && model.maxTokensDefaulted === true),
-    ),
+    useModelDefault:
+      usesClaude5RequestContract(model) ||
+      (!usesClaudeRequestContract(model) &&
+        "maxTokensSource" in model &&
+        (model.maxTokensSource === "configured" || model.maxTokensSource === "discovered")),
   });
   if (baseMaxTokens === undefined) {
     throw new Error(

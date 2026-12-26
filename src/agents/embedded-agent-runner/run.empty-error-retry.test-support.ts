@@ -9,6 +9,7 @@ import {
   createSessionProviderReview,
   issueProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { hasRecordedModelFallbackStop } from "../failover-error.js";
@@ -448,13 +449,13 @@ describe("runEmbeddedAgent silent-error retry", () => {
         if (current) {
           expect(result.payloads?.[0]).toMatchObject({
             isError: true,
-            text: "The provider refused this request (category: cyber). Revise the request and try again.",
+            text: PROVIDER_REFUSAL_NOTICE,
           });
         } else {
           expect(result.meta.error).toBeUndefined();
-          expect(result.payloads?.some((payload) => payload.text?.includes("refused"))).not.toBe(
-            true,
-          );
+          expect(
+            result.payloads?.some((payload) => payload.text?.includes(PROVIDER_REFUSAL_NOTICE)),
+          ).not.toBe(true);
         }
       },
     );

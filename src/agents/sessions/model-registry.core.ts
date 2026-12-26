@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { hasDefaultedMaxTokens } from "../../config/model-provider-rows.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -349,7 +348,7 @@ export class ModelRegistry {
         : emptyCustomModelsResult();
     const capturedPluginResult =
       !replace && catalogs?.length
-        ? this.loadCapturedPluginCatalogs(catalogs, declarations, customResult.providers)
+        ? this.loadCapturedPluginCatalogs(catalogs, declarations)
         : emptyCustomModelsResult();
     const legacyWarning =
       prepared?.legacyWarning ??
@@ -417,8 +416,10 @@ export class ModelRegistry {
             ...model,
             api: model.api ?? saved?.api ?? configured.api,
             baseUrl: model.baseUrl ?? saved?.baseUrl ?? configured.baseUrl,
-            maxTokensSource: "configured",
-            ...(hasDefaultedMaxTokens(model) ? { maxTokensDefaulted: true } : {}),
+            maxTokensSource: sourceFields.get(JSON.stringify([providerId, model.id.trim()]))
+              ?.maxTokensOmitted
+              ? undefined
+              : "configured",
             headers: sanitizeModelHeaders(model.headers),
           };
         }),
@@ -454,7 +455,6 @@ export class ModelRegistry {
   private loadCapturedPluginCatalogs(
     pluginCatalogs: readonly PersistedPluginModelCatalog[],
     declarations: Record<string, ModelProviderConfig>,
-    authoredProviders?: RegistryProviderSources,
   ): CustomModelsResult {
     let providers: RegistryProviderSources = {};
     const errors: string[] = [];
@@ -464,7 +464,6 @@ export class ModelRegistry {
         declarations,
         {
           catalogPluginId: pluginCatalog.pluginId,
-          authoredProviders,
           contents: pluginCatalog.contents,
           includePluginCatalogs: false,
           requireGeneratedCatalog: true,
@@ -487,7 +486,6 @@ export class ModelRegistry {
     declarations: Record<string, ModelProviderConfig>,
     options: {
       catalogPluginId?: string;
-      authoredProviders?: RegistryProviderSources;
       contents?: string;
       includePluginCatalogs?: boolean;
       requireGeneratedCatalog?: boolean;
@@ -522,13 +520,11 @@ export class ModelRegistry {
         );
       }
 
-      const providers: RegistryProviderSources =
+      const providers =
         options.requireGeneratedCatalog === true
           ? readGeneratedPluginModelCatalogProviders({
               catalogPluginId: options.catalogPluginId,
-              authoredProviders: options.authoredProviders,
               config: this.config,
-              invalidCosts,
               isProviderAvailable: (providerId) =>
                 this.authStorage.hasAuth(normalizeProviderId(providerId)) ||
                 hasUsableCustomProviderApiKey(this.config, providerId) ||
@@ -592,11 +588,7 @@ export class ModelRegistry {
             }`,
           );
         }
-        const pluginResult = this.loadCapturedPluginCatalogs(
-          pluginCatalogs,
-          declarations,
-          sourceProviders,
-        );
+        const pluginResult = this.loadCapturedPluginCatalogs(pluginCatalogs, declarations);
         sourceProviders = mergeProviderSources(
           this.pluginMetadataSnapshot?.owners,
           pluginResult.providers,

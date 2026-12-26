@@ -598,15 +598,7 @@ export async function planOpenClawModelsJson(params: {
     Object.entries(pluginProviders).map(([pluginId, catalogProviders]) => {
       const configuredOnlyModelIds: Record<string, string[]> = {};
       const pluginModelDefaults: Record<string, Record<string, unknown>> = {};
-      for (const [id, provider] of Object.entries(catalogProviders)) {
-        const models: ProviderConfig["models"] = [];
-        for (const model of provider.models) {
-          models.push({
-            ...model,
-            maxTokensDefaulted: model.maxTokensDefaulted ?? model.maxTokens === undefined,
-          });
-        }
-        catalogProviders[id] = { ...provider, models };
+      for (const id of Object.keys(catalogProviders)) {
         const defaults = new Map<string, Partial<ProviderConfig["models"][number]>>();
         for (const [modelId, source] of configuredModelSources.get(id) ?? []) {
           if (source === null) {
@@ -620,7 +612,6 @@ export async function planOpenClawModelsJson(params: {
                 name: metadata.name || undefined,
                 contextWindow: asPositiveFiniteNumber(metadata.contextWindow),
                 maxTokens: asPositiveFiniteNumber(metadata.maxTokens),
-                maxTokensDefaulted: metadata.maxTokensDefaulted ?? metadata.maxTokens === undefined,
               }),
             );
           }

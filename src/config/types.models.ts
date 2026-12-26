@@ -43,7 +43,6 @@ export type ModelDefinitionConfig = Omit<
   input: NonNullable<ModelDefinitionSchemaInput["input"]>;
   cost: RawModelCostConfig;
   maxTokens: number;
-  maxTokensDefaulted?: boolean;
   agentRuntime?: AgentRuntimePolicyConfig;
   compat?: ModelCompatConfig;
   mediaInput?: ModelMediaInputConfig;

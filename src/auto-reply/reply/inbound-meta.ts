@@ -2,7 +2,10 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
+import type {
+  CurrentInboundPromptContext,
+  RuntimeContextFragment,
+} from "../../agents/internal-runtime-context.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionGoalDisplayState } from "../../config/sessions/goals.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -152,6 +155,21 @@ export function formatThreadHistoryNote(body: string) {
   return `[Thread history - for context]\n${body}`;
 }
 
+function insertBeforeFragment(
+  text: string,
+  anchor: RuntimeContextFragment | undefined,
+  insert: string,
+  first: boolean,
+): string {
+  if (first && anchor && text.startsWith(anchor.text)) {
+    return `${insert}\n\n${text}`;
+  }
+  const position = anchor ? text.lastIndexOf(`\n\n${anchor.text}`) : -1;
+  return position < 0
+    ? `${text}\n\n${insert}`
+    : `${text.slice(0, position)}\n\n${insert}${text.slice(position)}`;
+}
+
 export async function refreshQueuedThreadStarter(
   context: CurrentInboundPromptContext,
   starter: QueuedThreadStarter,
@@ -160,10 +178,13 @@ export async function refreshQueuedThreadStarter(
   const captured = starter.body.trim();
   const formatNote = starter.history ? formatThreadHistoryNote : formatThreadStarterNote;
   const original = formatNote(captured);
+  const slot = captured ? undefined : context.threadContextSlot;
   if (
-    !context.fragments?.some(
-      (fragment) => fragment.kind === "conversation-data" && fragment.text === original,
-    )
+    captured
+      ? !context.fragments?.some(
+          (fragment) => fragment.kind === "conversation-data" && fragment.text === original,
+        )
+      : !slot
   ) {
     return;
   }
@@ -179,6 +200,45 @@ export async function refreshQueuedThreadStarter(
     return;
   }
   const replacement = body ? formatNote(normalizeInboundTextNewlines(body)) : "";
+  if (slot) {
+    if (!replacement) {
+      return;
+    }
+    const inserts: Array<{ at: number; fragment: RuntimeContextFragment }> = [
+      { at: slot.at, fragment: { kind: "conversation-data", text: replacement } },
+      ...(slot.marker
+        ? [
+            {
+              at: slot.marker.at + 1,
+              fragment: { kind: "runtime-instruction" as const, text: slot.marker.text },
+            },
+          ]
+        : []),
+    ];
+    const insertText = (text: string, fragments: RuntimeContextFragment[]) =>
+      inserts.reduce(
+        (state, { at, fragment }) => ({
+          text: insertBeforeFragment(state.text, state.fragments[at], fragment.text, at === 0),
+          fragments: state.fragments.toSpliced(at, 0, fragment),
+        }),
+        { text, fragments },
+      );
+    const fragments = context.fragments ?? [];
+    const updated = insertText(context.text, fragments);
+    context.text = updated.text;
+    context.fragments = updated.fragments;
+    if (context.participationAssessed) {
+      context.participationAssessed = insertText(
+        context.participationAssessed.text,
+        context.participationAssessed.fragments,
+      );
+    }
+    if (context.resumableText) {
+      context.resumableText = insertText(context.resumableText, fragments).text;
+    }
+    delete context.threadContextSlot;
+    return;
+  }
   const labelField = (value?: string) => {
     const label = normalizePromptMetadataString(value);
     return label && `"thread_label":${formatContextJson(label)}`;
@@ -607,7 +667,15 @@ export function buildInboundUserContext(
   const rawReplyToBody = sanitizePromptBody(ctx.ReplyToBody);
   const replyToBody = rawReplyToBody ? truncateBodyHeadTail(rawReplyToBody) : rawReplyToBody;
   const replyToSender = normalizePromptMetadataString(ctx.ReplyToSender);
-  const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
+  const replyToStructuredContext = ctx.ReplyToStructuredContext?.map((entry) => ({
+    label: normalizePromptMetadataString(entry.label),
+    source: normalizePromptMetadataString(entry.source),
+    type: normalizePromptMetadataString(entry.type),
+    payload: entry.payload,
+  }));
+  const hasReplyTargetMetadata = Boolean(
+    replyToId || replyToSender || replyToBody || replyToStructuredContext?.length,
+  );
   let replyTarget: QueuedGroupHistory["replyTarget"];
   let initialReplyEdit: ReturnType<NonNullable<QueuedGroupHistory["replyTarget"]>["renderEdit"]>;
   if (replyChainPayload.length > 0 && !chatWindowCoversReplyContext && !currentMessageContext) {
@@ -619,9 +687,13 @@ export function buildInboundUserContext(
       sender_label: replyToSender,
       is_quote: ctx.ReplyToIsQuote === true ? true : undefined,
     };
-    const formatReply = (body?: string) =>
-      formatContextJsonBlock(label, { ...metadata, body: body || undefined });
-    const original = formatReply(replyToBody);
+    const formatReply = (body?: string, quotedContext?: typeof replyToStructuredContext) =>
+      formatContextJsonBlock(label, {
+        ...metadata,
+        body: body || undefined,
+        structured_context: quotedContext?.length ? quotedContext : undefined,
+      });
+    const original = formatReply(replyToBody, replyToStructuredContext);
     const target = pending?.replyTarget;
     if (
       replyToSender &&

@@ -170,28 +170,14 @@ export function bindsClaudeThinkingPrefix(ref: ClaudeModelRef): boolean {
   return id !== undefined && !CLAUDE_UNBOUND_THINKING.test(id);
 }
 
+export function usesClaudeRequestContract(ref: ClaudeModelRef): boolean {
+  return resolveClaudeContractId(ref) !== undefined;
+}
+
 export function usesClaude5RequestContract(ref: ClaudeModelRef): boolean {
   const id = resolveClaudeContractId(ref);
   return id !== undefined && !CLAUDE_BEFORE_5_CONTRACT.test(id);
 }
-
-export function usesAnthropicModelOutputLimit(
-  ref: ClaudeModelRef,
-  hasDeclaredModelLimit: boolean,
-): boolean {
-  const id = resolveClaudeContractId(ref);
-  return id === undefined ? hasDeclaredModelLimit : !CLAUDE_BEFORE_5_CONTRACT.test(id);
-}
-
-export const MODEL_CATALOG_LIMIT_POLICIES: ReadonlyMap<
-  string,
-  { preserveDiscoveredMaxTokens: (ref: ClaudeModelRef) => boolean }
-> = new Map([
-  [
-    "anthropic-messages",
-    { preserveDiscoveredMaxTokens: (ref) => resolveClaudeContractId(ref) === undefined },
-  ],
-]);
 
 export function rejectsClaudeAssistantPrefill(ref: ClaudeModelRef): boolean {
   const id = resolveClaudeContractId(ref);

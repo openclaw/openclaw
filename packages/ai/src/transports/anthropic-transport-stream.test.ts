@@ -1665,22 +1665,6 @@ describe("anthropic transport stream", () => {
     absent?: string[];
     responseModel?: string;
   }>([
-    ...(["off", "max"] as const).map((reasoning) => ({
-      name: `honors a non-Claude model output limit with thinking ${reasoning}`,
-      model: {
-        id: "compatible-model",
-        provider: "custom",
-        baseUrl: "https://provider.example.test",
-        reasoning: true,
-        maxTokens: 65_536,
-      },
-      options: { apiKey: "test-token", reasoning },
-      exact: {
-        max_tokens: 65_536,
-        thinking:
-          reasoning === "off" ? { type: "disabled" } : { type: "enabled", budget_tokens: 16_384 },
-      },
-    })),
     {
       name: "uses adaptive thinking for an unknown Claude model",
       model: {

@@ -34,10 +34,10 @@ import {
   normalizeAgentModelSelectionForConfig,
 } from "./model-input.js";
 import {
-  hasDefaultedMaxTokens,
+  authoredModelDefinition,
   materializeConfiguredProviderModelRows,
+  recordModelDefaults,
   recordDefaultedInput,
-  recordDefaultedMaxTokens,
   recordDefaultedReasoning,
   recordModelThinkingDefaults,
 } from "./model-provider-rows.js";
@@ -328,12 +328,10 @@ export function applyModelDefaults(
           asPositiveFiniteNumber(limits?.contextTokens);
 
         const maxTokenContextWindow = contextWindow ?? DEFAULT_CONTEXT_TOKENS;
-        const declaredMaxTokens =
+        const rawMaxTokens =
           asPositiveFiniteNumber(raw.maxTokens) ??
           providerMaxTokens ??
-          asPositiveFiniteNumber(limits?.maxTokens);
-        const rawMaxTokens =
-          declaredMaxTokens ??
+          asPositiveFiniteNumber(limits?.maxTokens) ??
           resolveDefaultModelMaxTokens(
             Math.min(contextTokens ?? maxTokenContextWindow, maxTokenContextWindow),
           );
@@ -420,10 +418,13 @@ export function applyModelDefaults(
         if (raw.input === undefined) {
           recordDefaultedInput(result);
         }
-        if (declaredMaxTokens === undefined || hasDefaultedMaxTokens(model)) {
-          recordDefaultedMaxTokens(result);
-        }
-        return result;
+        const source = authoredModelDefinition(model);
+        return recordModelDefaults(
+          providerMaxTokens !== undefined && source.maxTokens === undefined
+            ? { ...source, maxTokens: providerMaxTokens }
+            : source,
+          result,
+        );
       });
 
       nextProviders[providerId] = { ...normalizedProvider, models: nextModels };

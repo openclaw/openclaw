@@ -175,11 +175,15 @@ describe("session communication menu", () => {
     const { menu, advanced } = await setup({ context, session: target() });
     await waitForFast(() => expect(advanced.textContent).toContain("Settings unavailable"));
     expect(choice(advanced, "send", "always").disabled).toBe(true);
-    expect(advanced.querySelectorAll(':scope > [role="separator"]')).toHaveLength(2);
+    expect(
+      advanced.querySelectorAll(':scope > [data-part="list"] > [role="separator"]'),
+    ).toHaveLength(2);
     await selectMenuValue(menu, "reload-settings");
     await waitForFast(() => expect(pressed(advanced, "send", "never")).toBe("true"));
     expect(advanced.textContent).not.toContain("Settings unavailable");
-    expect(advanced.querySelectorAll(':scope > [role="separator"]')).toHaveLength(2);
+    expect(
+      advanced.querySelectorAll(':scope > [data-part="list"] > [role="separator"]'),
+    ).toHaveLength(2);
   });
 
   it("dispatches only the selected direction and resets raw overrides together", async () => {
@@ -195,7 +199,9 @@ describe("session communication menu", () => {
     await settleSessionMenu(menu);
     const reopened = await openSubmenu(menu, "Advanced");
     expect(choice(reopened, "send", "never").title).toBe("");
-    expect(reopened.querySelectorAll(':scope > [role="separator"]')).toHaveLength(2);
+    expect(
+      reopened.querySelectorAll(':scope > [data-part="list"] > [role="separator"]'),
+    ).toHaveLength(2);
     await selectMenuValue(menu, "communication:reset");
     expect(onAction).toHaveBeenLastCalledWith({ kind: "set-communication", communication: null });
   });

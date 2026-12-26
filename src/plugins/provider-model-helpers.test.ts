@@ -1,6 +1,5 @@
 import type { ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
 import { expect, it } from "vitest";
-import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import {
   cloneFirstTemplateModel,
   matchesExactOrPrefix,
@@ -31,48 +30,6 @@ function input(models: ProviderRuntimeModel[]) {
   };
 }
 const transport = { api: "anthropic-messages", baseUrl: "https://models.example" } as const;
-
-it.each([undefined, 65_536])(
-  "preserves omitted and declared output limits in synthesized models (%s)",
-  (limit) => {
-    const model = resolveFamilyForwardCompatModel({
-      ...input([]),
-      cases: [{ match: () => true }],
-      synthesize: true,
-      patch: { ...transport, provider, reasoning: true, input: ["text"], maxTokens: limit },
-    });
-    if (!model) {
-      throw new Error("Expected a synthesized model");
-    }
-    const anthropic = { ...model, api: transport.api };
-    expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }).maxTokens).toBe(
-      limit ?? 32_000,
-    );
-    expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "max" }).maxTokens).toBe(
-      limit ?? 48_384,
-    );
-  },
-);
-
-it.each([65_536, 200_000])("honors a declared limit replacing a template default (%s)", (limit) => {
-  const original = template("default-template", {
-    ...transport,
-    maxTokens: 200_000,
-    maxTokensDefaulted: true,
-  });
-  const model = cloneFirstTemplateModel({
-    ...input([original]),
-    templateIds: [original.id],
-    patch: { maxTokens: limit },
-  });
-  if (!model) {
-    throw new Error("Expected a cloned model");
-  }
-  expect(
-    resolveAnthropicTransportOptions({ ...model, api: "anthropic-messages" }, { reasoning: "off" })
-      .maxTokens,
-  ).toBe(limit);
-});
 
 it.each([false, true])("clones and normalizes the first available template (found=%s)", (found) => {
   const original = template("template-a", { name: "Template A" });

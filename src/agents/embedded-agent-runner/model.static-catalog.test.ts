@@ -1,11 +1,8 @@
 import type { ModelCatalogAlias } from "@openclaw/model-catalog-core/model-catalog-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { PluginManifestRecord } from "../../plugins/manifest-registry.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
-import { applyConfiguredProviderOverrides } from "./model.configured-overrides.js";
-import { createProviderRuntimeTestMock } from "./model.provider-runtime.test-support.js";
 import {
   createBundledStaticCatalogModelResolver,
   createBundledProviderStaticCatalogContextResolver,
@@ -117,65 +114,6 @@ beforeEach(() => {
 });
 
 describe("resolveBundledStaticCatalogModel", () => {
-  it.each([
-    [undefined, "anthropic-messages"],
-    [undefined, "openai-completions"],
-    [65_536, "anthropic-messages"],
-    [65_536, "openai-completions"],
-  ] as const)("preserves catalog output limit %s through an %s fallback", (limit, api) => {
-    setManifestPlugins(manifestMocks, [
-      createManifestRecord("custom", {
-        providers: ["custom"],
-        modelCatalog: {
-          providers: {
-            custom: {
-              api,
-              baseUrl: "https://provider.example.test",
-              models: [
-                {
-                  id: "model",
-                  name: "Model",
-                  reasoning: true,
-                  input: ["text"],
-                  ...(limit === undefined ? {} : { maxTokens: limit }),
-                },
-              ],
-            },
-          },
-          discovery: { custom: "static" },
-        },
-      }),
-    ]);
-    const model = resolveBundledStaticCatalogModel({
-      provider: "custom",
-      modelId: "model",
-      cfg: {},
-    });
-    if (!model) {
-      throw new Error("Expected a catalog model");
-    }
-    const resolved = applyConfiguredProviderOverrides({
-      provider: "custom",
-      modelId: "model",
-      providerConfig: { api: "anthropic-messages", baseUrl: model.baseUrl, models: [] },
-      staticCatalogModel: model,
-      manifestAlias: { provider: "custom" },
-      runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
-    });
-    if (!resolved) {
-      throw new Error("Expected a configured catalog fallback");
-    }
-    expect(resolved.api).toBe("anthropic-messages");
-    expect(resolved.maxTokensSource).toBe("discovered");
-    const anthropic = { ...resolved, api: "anthropic-messages" as const };
-    expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }).maxTokens).toBe(
-      limit ?? 32_000,
-    );
-    expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "max" }).maxTokens).toBe(
-      limit ?? 48_384,
-    );
-  });
-
   it("synthesizes a runtime model with normalized tiered pricing", () => {
     const cost: ModelDefinitionConfig["cost"] = {
       input: 1.5,

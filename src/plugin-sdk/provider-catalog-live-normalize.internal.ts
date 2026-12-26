@@ -12,7 +12,7 @@ import {
   modelTransportRoutesMatch,
   modelTransportRoutesPhysicallyMatch,
 } from "../agents/model-compat-catalog.js";
-import { hasDefaultedMaxTokens } from "../config/model-provider-rows.js";
+import { authoredModelDefinition, recordModelDefaults } from "../config/model-provider-rows.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
@@ -644,10 +644,7 @@ function buildOpenAICompatibleLiveModel(
   const modelInfo = asOptionalRecord(record.model_info);
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(record, "parameterCount");
   const advertisedChatCapability = readLiveModelChatCapability(record);
-  let exact = fallback.models.find((model) => model.id === id);
-  if (exact && hasDefaultedMaxTokens(exact)) {
-    exact = { ...exact, maxTokensDefaulted: true };
-  }
+  const exact = fallback.models.find((model) => model.id === id);
   if (metadataPolicy === "configured" && exact && !modelTransportRoutesMatch(fallback, exact)) {
     return exact;
   }
@@ -710,10 +707,11 @@ function buildOpenAICompatibleLiveModel(
             };
           })()
         : exact;
+    const sourced = recordModelDefaults(authoredModelDefinition(exact), classified);
     if (metadataPolicy !== "configured") {
-      return classified;
+      return sourced;
     }
-    configured = classified;
+    configured = sourced;
   }
   if (
     !exact &&
@@ -737,18 +735,11 @@ function buildOpenAICompatibleLiveModel(
     readLiveModelContextWindow(record) ??
     template?.contextWindow ??
     128_000;
-  const listedMaxTokens = readLiveModelMaxTokens(record);
   const maxTokens =
-    listedMaxTokens ??
+    readLiveModelMaxTokens(record) ??
     fallback.maxTokens ??
     template?.maxTokens ??
     resolveDefaultModelMaxTokens(contextWindow);
-  const maxTokensDefaulted =
-    configured?.maxTokens !== undefined
-      ? configured.maxTokensDefaulted === true
-      : listedMaxTokens === undefined &&
-        fallback.maxTokens === undefined &&
-        (exact?.maxTokens === undefined || exact.maxTokensDefaulted === true);
   const explicitReasoning = readLiveModelCatalogBooleanField(record, [
     "reasoning",
     "supports_reasoning",
@@ -817,14 +808,16 @@ function buildOpenAICompatibleLiveModel(
       configured?.maxTokens ??
       (configured ? asPositiveSafeInteger(fallback.maxTokens) : undefined) ??
       (metadataPolicy === "account" ? Math.min(maxTokens, contextWindow) : maxTokens),
-    maxTokensDefaulted,
   };
   if (configured) {
-    return { ...configured, ...discovered };
+    return recordModelDefaults(authoredModelDefinition(configured), {
+      ...configured,
+      ...discovered,
+    });
   }
 
   const { inference: _exactInference, ...exactWithoutInference } = exact ?? {};
-  return {
+  const result = {
     ...exactWithoutInference,
     ...(reasoning && defaults
       ? { compat: defaults.compat, thinkingLevelMap: defaults.thinkingLevelMap }
@@ -845,6 +838,10 @@ function buildOpenAICompatibleLiveModel(
       : {}),
     ...(template?.thinkingLevelMap ? { thinkingLevelMap: template.thinkingLevelMap } : {}),
   };
+  return recordModelDefaults(
+    { ...record, id, maxTokens: readLiveModelMaxTokens(record) ?? fallback.maxTokens },
+    result,
+  );
 }
 
 export function buildOpenAICompatibleLiveModels(
@@ -903,13 +900,16 @@ export function buildOpenAICompatibleLiveModels(
     const routeAllowsAudio = (model.api ?? fallback.api) !== "anthropic-messages";
     const currentInput = Array.isArray(model.input) ? model.input : undefined;
     if (!decision && model.inference?.audioInput !== false) {
-      reconciled.set(id, {
-        ...model,
-        ...(currentInput !== undefined
-          ? { input: applyAudioInputModality(currentInput, false, true) }
-          : {}),
-        inference: { ...model.inference, chat: true, audioInput: false },
-      });
+      reconciled.set(
+        id,
+        recordModelDefaults(authoredModelDefinition(model), {
+          ...model,
+          ...(currentInput !== undefined
+            ? { input: applyAudioInputModality(currentInput, false, true) }
+            : {}),
+          inference: { ...model.inference, chat: true, audioInput: false },
+        }),
+      );
     } else if (
       decision &&
       routeAllowsAudio &&
@@ -920,11 +920,14 @@ export function buildOpenAICompatibleLiveModels(
         clearDenial: true,
       });
       const { inference: _existingInference, ...modelWithoutInference } = model;
-      reconciled.set(id, {
-        ...modelWithoutInference,
-        input: applyAudioInputModality(currentInput ?? ["text"], true),
-        ...(nextInference ? { inference: nextInference } : {}),
-      });
+      reconciled.set(
+        id,
+        recordModelDefaults(authoredModelDefinition(model), {
+          ...modelWithoutInference,
+          input: applyAudioInputModality(currentInput ?? ["text"], true),
+          ...(nextInference ? { inference: nextInference } : {}),
+        }),
+      );
     } else {
       reconciled.set(id, model);
     }

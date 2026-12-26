@@ -14,32 +14,13 @@ type ThinkingRow = ModelThinking & ModelTransportRoute & { id: string };
 type ThinkingSeed = {
   authored?: object;
   materialized: object;
-  providerId: string;
-  modelId: string;
-  route: ModelTransportRoute;
+  providerId?: string;
+  modelId?: string;
+  route?: ModelTransportRoute;
 };
 const catalogSeeds = new WeakMap<object, ThinkingSeed>();
 const defaultedReasoningRows = new WeakSet<object>();
 const defaultedInputValues = new WeakMap<object, readonly string[]>();
-const defaultedMaxTokenValues = new WeakMap<object, number>();
-
-export function recordDefaultedMaxTokens(row: Pick<ModelDefinitionConfig, "maxTokens">): void {
-  defaultedMaxTokenValues.set(row, row.maxTokens);
-}
-
-export function hasDefaultedMaxTokens(
-  row: Pick<ModelDefinitionConfig, "maxTokens"> | undefined,
-): boolean {
-  const value = row && defaultedMaxTokenValues.get(row);
-  return value !== undefined && value === row?.maxTokens;
-}
-
-function copyDefaultedMaxTokens(source: object, target: object): void {
-  const value = defaultedMaxTokenValues.get(source);
-  if (value !== undefined) {
-    defaultedMaxTokenValues.set(target, value);
-  }
-}
 
 export function recordDefaultedReasoning(row: object): void {
   defaultedReasoningRows.add(row);
@@ -109,6 +90,17 @@ function authoredField<T extends object>(value: T | undefined): T | undefined {
   }) as T | undefined; // SAFETY: The seed and edits come from the same typed field, including across clones.
 }
 
+export function authoredModelDefinition<T extends object>(row: T): T {
+  return authoredField(row) ?? row;
+}
+
+export function recordModelDefaults<T extends object>(source: object, row: T): T {
+  if (source !== row) {
+    catalogSeeds.set(row, structuredClone({ authored: authoredField(source), materialized: row }));
+  }
+  return row;
+}
+
 export function authoredModelThinking(row: ModelThinking): ModelThinking {
   return {
     thinkingLevelMap: authoredField(row.thinkingLevelMap),
@@ -129,7 +121,7 @@ export function projectModelThinkingDefaults<T extends ThinkingRow>(
       !seed ||
       ((!providerId || seed.providerId === normalizeProviderId(providerId)) &&
         seed.modelId === row.id.trim() &&
-        modelTransportRoutesMatch(seed.route, modelRoute(row, provider)))
+        (!seed.route || modelTransportRoutesMatch(seed.route, modelRoute(row, provider))))
     ) {
       continue;
     }
@@ -186,12 +178,15 @@ export function copyConfiguredModelDefaults(source: unknown, clone: unknown) {
       if (!isRecord(row) || !isRecord(copy)) {
         return;
       }
+      const rowSeed = catalogSeeds.get(row);
+      if (rowSeed) {
+        catalogSeeds.set(copy, rowSeed);
+      }
       copySelectedOmlxDefaults(row, copy);
       if (defaultedReasoningRows.has(row)) {
         defaultedReasoningRows.add(copy);
       }
       copyDefaultedInput(row, copy);
-      copyDefaultedMaxTokens(row, copy);
       for (const field of ["thinkingLevelMap", "compat"]) {
         const original = row[field];
         const target = copy[field];
@@ -217,15 +212,12 @@ export function mergeProviderModelRows<T extends { id: string }>(existing: T, in
       (defaulted && !hasDefaultedInput(incoming)));
   const merged = { ...incoming, ...existing, ...(useIncoming ? { input: incomingInput } : {}) };
   copyDefaultedInput(useIncoming ? incoming : existing, merged);
-  const maxTokensSource = Object.hasOwn(existing, "maxTokens") ? existing : incoming;
-  copyDefaultedMaxTokens(maxTokensSource, merged);
-  const maxTokensDefaulted = asOptionalRecord(maxTokensSource)?.maxTokensDefaulted;
-  if (typeof maxTokensDefaulted === "boolean") {
-    Object.assign(merged, { maxTokensDefaulted });
-  } else {
-    Reflect.deleteProperty(merged, "maxTokensDefaulted");
-  }
-  return merged;
+  return catalogSeeds.has(incoming) || catalogSeeds.has(existing)
+    ? recordModelDefaults(
+        { ...authoredModelDefinition(incoming), ...authoredModelDefinition(existing) },
+        merged,
+      )
+    : merged;
 }
 
 export function mergeNormalizedProviderModel(
@@ -277,19 +269,19 @@ export function materializeConfiguredProviderModelRows<
     const selected = selectedRows.get(id)!;
     const row = selected.id === id ? selected : { ...selected, id };
     if (row !== selected) {
+      recordModelDefaults(authoredModelDefinition(selected), row);
       if (defaultedReasoningRows.has(selected)) {
         defaultedReasoningRows.add(row);
       }
       copyDefaultedInput(selected, row);
-      copyDefaultedMaxTokens(selected, row);
     }
     const projected = providerId ? projectModelThinkingDefaults(row, providerId, provider) : row;
     if (projected !== row) {
+      recordModelDefaults(authoredModelDefinition(row), projected);
       if (defaultedReasoningRows.has(row)) {
         defaultedReasoningRows.add(projected);
       }
       copyDefaultedInput(row, projected);
-      copyDefaultedMaxTokens(row, projected);
     }
     return [projected];
   });

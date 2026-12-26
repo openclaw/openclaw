@@ -24,11 +24,6 @@ export function restorePluginModelSources(
     const originals = isRecord(catalog.pluginModelDefaults) && catalog.pluginModelDefaults[id];
     const current = declarations[normalizeProviderId(id)];
     const api = current?.api ?? provider.api;
-    for (const row of provider.models) {
-      if (isRecord(row)) {
-        row.maxTokensDefaulted ??= true;
-      }
-    }
     if (!Array.isArray(only) && !isRecord(originals) && api === provider.api) {
       continue;
     }
@@ -43,7 +38,6 @@ export function restorePluginModelSources(
       }
       const original = isRecord(originals) && originals[row.id];
       const source = isRecord(original) && original.id === row.id ? original : row;
-      source.maxTokensDefaulted ??= true;
       const flags = isRecord(source.inheritedRoute) ? source.inheritedRoute : undefined;
       const override = overrides.get(row.id);
       const sourceApi = source.api ?? provider.api;

@@ -1,4 +1,4 @@
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { WorkerOperationHandlers } from "../state/worker-operation-registry.js";
@@ -11,19 +11,20 @@ import type { TranscriptReadOperations, TranscriptReadRequests } from "./store-w
 
 type ReadKey = keyof TranscriptReadRequests;
 
-export function transcriptReadResult<Key extends ReadKey>(
+function readIfAvailable<Key extends ReadKey>(
+  db: EngineConnection,
   read: () => TranscriptReadRequests[Key]["output"],
-): TranscriptReadOperations[Key]["output"] {
+): TranscriptReadOperations[Key]["output"] | undefined {
+  if (!hasMeetingTranscriptTables(db)) {
+    return undefined;
+  }
   try {
     return { ok: true, value: read() };
   } catch (error) {
-    if (!(error instanceof TranscriptLibraryError)) {
-      throw error;
+    if (error instanceof TranscriptLibraryError && !isPostgresSqlConnection(db)) {
+      return error.toReadFailure();
     }
-    return {
-      ok: false,
-      error: { type: error.type, message: error.message, maxBytes: error.maxBytes },
-    };
+    throw error;
   }
 }
 
@@ -43,21 +44,17 @@ export const meetingTranscriptLibraryReadOperations = {
     db,
   ) => ({
     type: "meetingTranscripts.readEntries" as const,
-    result: hasMeetingTranscriptTables(db)
-      ? transcriptReadResult<"transcripts.readEntries">(() =>
-          queryTranscriptReadEntries(db, params),
-        )
-      : undefined,
+    result: readIfAvailable<"transcripts.readEntries">(db, () =>
+      queryTranscriptReadEntries(db, params),
+    ),
   }),
   "meetingTranscripts.libraryEntry": (
     params: TranscriptReadRequests["transcripts.libraryEntry"]["input"],
     db,
   ) => ({
     type: "meetingTranscripts.libraryEntry" as const,
-    result: hasMeetingTranscriptTables(db)
-      ? transcriptReadResult<"transcripts.libraryEntry">(() =>
-          runSqliteReadSnapshotSync(db, () => readTranscriptLibraryEntry(db, params)),
-        )
-      : undefined,
+    result: readIfAvailable<"transcripts.libraryEntry">(db, () =>
+      runSqliteReadSnapshotSync(db, () => readTranscriptLibraryEntry(db, params)),
+    ),
   }),
 } satisfies WorkerOperationHandlers<EngineConnection>;
