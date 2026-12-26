@@ -102,10 +102,10 @@ struct ChatInfoPage: View {
                         ? min($0.contentOffset.y + $0.contentInsets.top, ChatInfoAvatarMotion.size)
                         : 0
                 } action: { _, offset in self.avatarScroll.offset = offset }
-                .onScrollGeometryChange(for: CGFloat.self) {
-                    // Already without the safe area and the navigation bar.
-                    self.visit.isProfile ? $0.containerSize.height : 0
-                } action: { _, height in self.visibleHeight = height }
+                // The scroll view's own frame ends at the safe area and the navigation bar.
+                .onGeometryChange(for: CGFloat.self) { self.visit.isProfile ? $0.size.height : 0 } action: {
+                    self.visibleHeight = $0
+                }
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 .overlay {
                     if self.visit.isProfile {
