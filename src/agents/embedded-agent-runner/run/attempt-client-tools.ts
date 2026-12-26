@@ -123,6 +123,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
         trustedLocalMediaToolNames.add(name);
       }
     }
+    const nonPluginBuiltinToolNames = collectRegisteredToolNames(
+      params.uncompactedEffectiveTools.filter((tool) => !getPluginToolMeta(tool)),
+    );
     const coreBuiltinToolNames = collectRegisteredToolNames(
       params.uncompactedEffectiveTools.filter(
         (tool) => !getPluginToolMeta(tool) && !getChannelAgentToolMeta(tool as never),
@@ -146,7 +149,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
     );
     const clientConflictToolNames = params.deferredDirectoryToolsCallable
       ? builtinToolNames
-      : coreBuiltinToolNames;
+      : nonPluginBuiltinToolNames;
     const clientToolNameConflicts = findClientToolNameConflicts({
       tools: params.clientTools ?? [],
       existingToolNames: [...clientConflictToolNames, ...AGENT_RESERVED_TOOL_NAMES],

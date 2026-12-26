@@ -5,7 +5,6 @@ import {
 } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { shellCallResultKey } from "../../../config/sessions/transcript-shell-receipt.js";
 import { runWithOwnedSessionTranscriptWrite } from "../../../config/sessions/transcript-write-context.js";
-import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import {
   createNestedToolActivity,
   isNestedToolActivityResultOmitted,
@@ -13,7 +12,6 @@ import {
 import { notifyToolActivity } from "../../../shared/tool-activity-heartbeat.js";
 import { raceWithAbortSignal } from "../../agent-tools.abort.js";
 import { recordStructuredReplayTrustForToolCall } from "../../agent-tools.before-tool-call.js";
-import { getChannelAgentToolMeta } from "../../channel-tool-metadata.js";
 import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import type { AgentSession } from "../../sessions/index.js";
@@ -139,12 +137,7 @@ export function createSubscribedToolSearchExecutor(params: {
     const startOrder = nestedStartOrder++;
     const manager = params.sessionManager;
     const afterEntryId = manager.getAppendParentId();
-    const isNativeCoreTool =
-      toolParams.coreTool ??
-      (toolParams.source === "openclaw" &&
-        toolParams.sourceName === "core" &&
-        !getPluginToolMeta(toolParams.tool as never) &&
-        !getChannelAgentToolMeta(toolParams.tool as never));
+    const isNativeCoreTool = toolParams.coreTool === true;
     if (isNativeCoreTool) {
       recordStructuredReplayTrustForToolCall(
         toolParams.toolCallId,

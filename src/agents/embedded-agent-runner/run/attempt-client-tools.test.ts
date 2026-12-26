@@ -22,6 +22,7 @@ import { createMockPluginRegistry } from "../../../plugins/hooks.test-fixtures.j
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
+import { setChannelAgentToolMeta } from "../../channel-tool-metadata.js";
 import { createCodeModeCatalogProjection } from "../../code-mode-catalog.js";
 import {
   applyCodeModeCatalog,
@@ -745,5 +746,37 @@ describe("prepareEmbeddedAttemptClientTools", () => {
             ],
       ),
     );
+  });
+
+  it("rejects deferred client tools that collide with enabled channel tools while excluding channel tools from coreBuiltinToolNames", () => {
+    const channelTool = createStubTool("channel_lookup");
+    setChannelAgentToolMeta(channelTool as never, { channelId: "slack" });
+    const nativeTool = createStubTool("skills_read");
+    const catalogRef = seedCatalog("tool-search", TOOL_SEARCH_CONFIG);
+    try {
+      expect(() =>
+        prepare({
+          attemptConfig: TOOL_SEARCH_CONFIG,
+          toolSearchRuntimeConfig: TOOL_SEARCH_CONFIG,
+          catalogRef,
+          effectiveTools: [createStubTool(TOOL_SEARCH_RAW_TOOL_NAME)],
+          uncompactedEffectiveTools: [channelTool, nativeTool],
+          clientTools: [clientTool("channel_lookup")],
+        }),
+      ).toThrow(/channel_lookup/);
+
+      const prepared = prepare({
+        attemptConfig: TOOL_SEARCH_CONFIG,
+        toolSearchRuntimeConfig: TOOL_SEARCH_CONFIG,
+        catalogRef,
+        effectiveTools: [createStubTool(TOOL_SEARCH_RAW_TOOL_NAME)],
+        uncompactedEffectiveTools: [channelTool, nativeTool],
+        clientTools: [clientTool("client_probe")],
+      });
+      expect(prepared.coreBuiltinToolNames.has("skills_read")).toBe(true);
+      expect(prepared.coreBuiltinToolNames.has("channel_lookup")).toBe(false);
+    } finally {
+      clearToolSearchCatalog({ catalogRef });
+    }
   });
 });
