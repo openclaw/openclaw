@@ -212,9 +212,22 @@ async function runWithModelFallbackInternal<T>(
     fallbackConfigured: hasFallbackCandidates,
   };
 
-  for (let i = 0; i < candidates.length; i += 1) {
+  for (let i = 0; ; i += 1) {
     if (stopped) {
       break;
+    }
+    if (i >= candidates.length) {
+      if (!(await params.startsOver?.())) {
+        break;
+      }
+      i = 0;
+      attempts.length = 0;
+      tlsFailedProviders.clear();
+      deferredSuspension.pending = undefined;
+      lastError = undefined;
+      transcriptRejection = undefined;
+      latestClassifiedResult = undefined;
+      exhaustionResult = undefined;
     }
     const candidate = candidates.at(i);
     if (!candidate) {
