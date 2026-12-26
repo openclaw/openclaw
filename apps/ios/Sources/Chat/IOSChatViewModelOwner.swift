@@ -170,7 +170,7 @@ final class IOSChatViewModelOwner {
             sessionRoutingContract: appModel.chatSessionRoutingContract,
             displayProfileID: { [weak appModel] in
                 guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return nil }
-                return appModel.sidebarProfileID
+                return appModel.sidebarProfileID ?? appModel.sidebarOwner?.profileID
             },
             attachmentOwnerIsActive: { [weak voiceNoteRecorder] in
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
