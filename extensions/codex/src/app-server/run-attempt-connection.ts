@@ -574,6 +574,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     const mutable = {
       startupBinding,
       startupContextTokens: startupBindingResolution.startupContextTokens,
+      replacementPredecessor: startupBindingResolution.replacementPredecessor,
       pluginAppServer: appServer,
       continuityCalibration: startupBindingBeforeRotation?.continuityCalibration,
     };
