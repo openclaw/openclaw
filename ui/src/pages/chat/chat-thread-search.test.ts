@@ -239,7 +239,7 @@ describe("recovered command output", () => {
     },
   );
 
-  it.each(["no reply was started", "Build failed"])(
+  it.each(["no reply was started", "Build failed", "text"])(
     "drops the notice when Find matches only text it doesn't show: %s",
     (query) => {
       expect(noticeTexts(query)).toEqual([]);

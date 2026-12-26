@@ -135,10 +135,7 @@ export function compileTranscriptSearch(
       text?.trim() ?? "",
     );
     if (recoveredOutput !== undefined) {
-      return (
-        sourceMatches(recoveredOutput) ||
-        visibleMatches(markdownVisibleTexts(message, recoveredOutput))
-      );
+      return visibleMatches(markdownVisibleTexts(message, recoveredOutput));
     }
     if (sourceMatches(text)) {
       return true;
