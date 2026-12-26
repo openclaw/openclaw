@@ -117,6 +117,7 @@ export function createWorkerMemoryBudget(params: {
   let lastUsage: number | null = null;
   let warned = false;
   let floorUsageExceeded = false;
+  let floorUsageWarned = false;
   let retired = false;
   const family = (name: string) => {
     let entry = families.get(name);
@@ -258,16 +259,20 @@ export function createWorkerMemoryBudget(params: {
         admitGrowth() {
           const { floorBytes, pendingBytes } = ledger();
           lastUsage = params.readUsageBytes() ?? null;
-          if (
-            !floorUsageExceeded &&
+          const floorUsageNowExceeded =
             lastUsage !== null &&
             lastUsage >= budgetBytes &&
-            [...families.values()].every((held) => held.growth === 0)
-          ) {
+            [...families.values()].every((held) => held.growth === 0);
+          if (floorUsageNowExceeded) {
             floorUsageExceeded = true;
-            log.warn(
-              `Lean Gateway memory use with only floor workers (${Math.round(lastUsage / MiB)} MiB measured) exceeds the ${Math.round(budgetBytes / MiB)} MiB worker memory budget. No worker growth will be admitted, and the Gateway may still reach its memory limit. Raise the memory limit or reduce enabled features.`,
-            );
+            if (!floorUsageWarned) {
+              floorUsageWarned = true;
+              log.warn(
+                `Lean Gateway memory use with only floor workers (${Math.round(lastUsage / MiB)} MiB measured) exceeds the ${Math.round(budgetBytes / MiB)} MiB worker memory budget. No worker growth will be admitted, and the Gateway may still reach its memory limit. Raise the memory limit or reduce enabled features.`,
+              );
+            }
+          } else if (lastUsage !== null && lastUsage < budgetBytes) {
+            floorUsageExceeded = false;
           }
           const estimate = entry.canHost && params.hosted()(entry.url) ? 0 : entry.estimate;
           const projectedBytes = (lastUsage ?? 0) + pendingBytes + estimate;
