@@ -430,6 +430,15 @@ function doctorConfigFlowPendingInputs(
         }),
     },
     {
+      id: "former-agent-databases",
+      check: () =>
+        withMigrationConfig(async ({ cfg }) => {
+          const { checkFormerAgentDatabasesPending } =
+            await import("./doctor-former-agent-database.js");
+          return decideLive([], () => checkFormerAgentDatabasesPending(cfg, env));
+        }),
+    },
+    {
       id: "relative-session-stores",
       check: () =>
         withMigrationConfig(async ({ cfg }) => {

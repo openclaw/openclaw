@@ -67,6 +67,14 @@ For an older schema, run `openclaw doctor --fix` first. For a newer one, upgrade
 OpenClaw or restore a compatible backup. See
 [Database schemas](/reference/database-schemas).
 
+## Former agent databases
+
+A database registered to a configured agent can remain in another agent's default
+folder, for example after the agent was renamed or moved. `openclaw doctor --fix`
+renames it to `openclaw-agent.former.sqlite` in the same folder and removes it
+from the agent database registry. OpenClaw no longer reads it, so its chats are
+not shown. The file is kept. Folders that a configured agent uses are not touched.
+
 ## Session SQLite migration
 
 Sessions and transcripts live in SQLite, by default at

@@ -148,6 +148,7 @@ describe("doctor config-flow pending", () => {
         "agent-databases",
         ...LEGACY_STATE_STEPS.map((step) => `legacy-state-steps.${step}`),
         "a2ui-widgets",
+        "former-agent-databases",
         "relative-session-stores",
         "update-history",
         "config-repairs",
@@ -259,6 +260,7 @@ describe("doctor config-flow pending", () => {
       "legacy-state-detection",
       "agent-databases",
       ...LEGACY_STATE_STEPS.map((step) => `legacy-state-steps.${step}`),
+      "former-agent-databases",
       "relative-session-stores",
       "update-history",
     ]) {

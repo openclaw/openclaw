@@ -292,6 +292,14 @@ async function runDoctorConfigPreflightOperation(
       await measurePreflightStep("retired-state-repair", () => repairRetiredDoctorState()),
     );
   }
+  if (options.doctorOnlyStateMigrations === true && stateDirMigrations) {
+    const { setAsideFormerAgentDatabases } = await import("./doctor-former-agent-database.js");
+    const setAside = await measurePreflightStep("former-agent-databases", () =>
+      setAsideFormerAgentDatabases(automaticConfigRepair?.config ?? baseConfig, process.env),
+    );
+    noteDoctorStateMigrationResult(setAside);
+    preflightWarnings.push(...setAside.warnings);
+  }
   if (
     stateDirMigrations &&
     (options.doctorOnlyStateMigrations || options.automaticHeartbeatRepair)
