@@ -582,8 +582,31 @@ describe("deriveGoalSessionTitle", () => {
       "Hey. Investigate why heartbeat failed overnight.",
       "Investigate why heartbeat failed overnight.",
     ],
-  ])("derives a task title from %s", (input, expected) => {
-    expect(deriveGoalSessionTitle(input)).toBe(expected);
+    [
+      '1. **"Not now" is usually a deferral** and not a no.',
+      '"Not now" is usually a deferral and not a no.',
+    ],
+    ["Fix `my_file_name`", "Fix my_file_name"],
+    ["Plan:\n1. **Ship** the fix", "Plan: Ship the fix"],
+    ["# AGENTS.md instructions for /workspace\n\nDo the thing", undefined],
+    ["```\nconst answer = 42;\n```", "``` const answer = 42; ```"],
+  ])("derives a plain-text display title from %s", (input, expected) => {
+    expect(deriveGoalSessionTitle(input, { plainText: true })).toBe(expected);
+  });
+
+  it.each([
+    ["Find \\*literal\\*", "Find *literal*"],
+    ["Check src/**/*.ts and test/**/*.ts", "Check src/**/*.ts and test/**/*.ts"],
+    ["Compare A*B*C", "Compare A*B*C"],
+  ])("keeps literal asterisks in display title %s", (input, expected) => {
+    expect(deriveGoalSessionTitle(input, { plainText: true })).toBe(expected);
+  });
+
+  it("keeps Markdown untouched for persisted title writers by default", () => {
+    expect(deriveGoalSessionTitle('1. **"Not now" is usually a deferral** and not a no.')).toBe(
+      '1. **"Not now" is usually a deferral** and not a no.',
+    );
+    expect(deriveGoalSessionTitle("Compare A*B*C")).toBe("Compare A*B*C");
   });
 });
 

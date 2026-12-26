@@ -103,7 +103,7 @@ export function deriveSessionTitle(
     normalizeOptionalString(externalDisplayName) ??
     normalizeOptionalString(entry.displayName) ??
     normalizeOptionalString(entry.subject) ??
-    (deriveGoalSessionTitle(firstUserMessage) || undefined)
+    (deriveGoalSessionTitle(firstUserMessage, { plainText: true }) || undefined)
   );
 }
 

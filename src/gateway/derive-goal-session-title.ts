@@ -1,3 +1,4 @@
+import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   resolveSessionTitleSource,
@@ -107,7 +108,35 @@ export function deriveTaskSessionTitle(task: string): string | undefined {
   return truncateTitle(next && /^\d+\.$/.test(opening) ? `${opening} ${next}` : opening);
 }
 
-export function deriveGoalSessionTitle(firstUserMessage?: string | null): string | undefined {
-  const text = firstUserMessage && sessionTitleText(resolveSessionTitleSource(firstUserMessage));
-  return text ? truncateTitle(toSentenceCase(pickGoalSentence(text))) : undefined;
+const LITERAL_PLACEHOLDER = /\uE000(\d+)\uE001/g;
+
+function flattenTitleMarkdown(source: string): string {
+  const literals: string[] = [];
+  const protect = (literal: string) => {
+    literals.push(literal);
+    return `\uE000${literals.length - 1}\uE001`;
+  };
+  const protectedSource = source
+    .replace(/\\([\\`*_{}[\]()#+\-.!|~>])/g, (_match, punct: string) => protect(punct))
+    .replace(/(?<=[\w/.-])\*+(?=[\w/.-])/g, (run) => protect(run));
+  return flattenMarkdownToPlainText(protectedSource).replace(
+    LITERAL_PLACEHOLDER,
+    (_match, index: string) => literals[Number(index)] ?? "",
+  );
+}
+
+export function deriveGoalSessionTitle(
+  firstUserMessage?: string | null,
+  options?: { plainText?: boolean },
+): string | undefined {
+  const source = firstUserMessage ? resolveSessionTitleSource(firstUserMessage) : null;
+  const text = sessionTitleText(source);
+  if (!text || !source) {
+    return undefined;
+  }
+  if (!options?.plainText) {
+    return truncateTitle(toSentenceCase(pickGoalSentence(text)));
+  }
+  const flattened = flattenTitleMarkdown(source) || text;
+  return truncateTitle(toSentenceCase(pickGoalSentence(flattened)));
 }

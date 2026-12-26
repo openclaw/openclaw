@@ -331,6 +331,7 @@ async function prepareHistoryRead(
               sessionId,
               sessionEntry: { sessionId },
             }).firstUserMessage,
+            { plainText: true },
           ),
         ),
       });

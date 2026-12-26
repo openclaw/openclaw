@@ -416,6 +416,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
             ((scope) =>
               title[1].deriveGoalSessionTitle(
                 title[0].readSessionTitleFieldsFromTranscript(scope).firstUserMessage,
+                { plainText: true },
               ) ?? null),
         );
       }
