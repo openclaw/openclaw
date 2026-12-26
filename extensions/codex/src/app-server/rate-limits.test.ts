@@ -175,6 +175,43 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       needsRateLimitRefresh: false,
     });
   });
+
+  it("honors account spend control when the only exhausted window is model-specific", () => {
+    const message = usageError({
+      rateLimits: {
+        ordinaryUsageAllowed: false,
+        ...byLimitId(
+          bucket({ spendControlReached: true, primary: window(35, nowSeconds + 1800) }),
+          {
+            model: bucket({ limitId: "model", primary: window(100, nowSeconds + 3600) }),
+          },
+        ),
+        rateLimitResetCredits: { availableCount: 1 },
+      },
+      nowMs,
+    });
+    expect(message).toContain("Next reset in");
+    expect(message).not.toMatch(/banked reset|redeem/i);
+  });
+
+  it("keeps the prior reset time when refreshed exhausted limits omit resetsAt", () => {
+    const message = usageError({
+      rateLimits: {
+        ordinaryUsageAllowed: false,
+        rateLimits: bucket({ primary: window(100, null) }),
+        rateLimitResetCredits: { availableCount: 1 },
+      },
+      rateLimitsAuthoritative: true,
+      priorBlockingRateLimits: {
+        ordinaryUsageAllowed: false,
+        rateLimits: bucket({ primary: window(100, nowSeconds + 3600) }),
+      },
+      nowMs,
+    });
+    expect(message).toContain("Next reset in 1 hour");
+    expect(message).toContain("1 banked reset is available.");
+    expect(message).not.toContain("could not determine a reset time");
+  });
 });
 
 describe("buildCodexAppServerUsageSnapshot", () => {

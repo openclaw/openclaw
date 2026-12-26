@@ -100,8 +100,17 @@ type CodexUsageLimitErrorParams = {
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
   rateLimitsAuthoritative?: boolean;
+  priorBlockingRateLimits?: JsonValue;
+  priorRateLimitReachedType?: string;
+  priorSpendControlReached?: boolean;
   nowMs?: number;
 };
+
+function isCreditsDepletedReachedType(type: string | undefined): boolean {
+  return (
+    type === "workspace_owner_credits_depleted" || type === "workspace_member_credits_depleted"
+  );
+}
 
 export function formatCodexUsageLimitErrorMessage(
   params: CodexUsageLimitErrorParams,
@@ -117,11 +126,25 @@ export function describeCodexUsageLimitError(
     return undefined;
   }
   const nowMs = params.nowMs ?? Date.now();
-  const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
+  const currentOrdinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
+  const priorOrdinaryUsageAllowed = readOrdinaryUsageAllowed(params.priorBlockingRateLimits);
+  const ordinaryUsageAllowed = params.priorBlockingRateLimits
+    ? (currentOrdinaryUsageAllowed ?? priorOrdinaryUsageAllowed)
+    : currentOrdinaryUsageAllowed;
   const allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
+  const priorSnapshots = collectCodexRateLimitSnapshots(params.priorBlockingRateLimits);
+  const codexSnapshot = allSnapshots.find(isCodexLimitSnapshot);
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
   const usageSnapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
-  const blockingSnapshot = selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
+  const currentBlockingSnapshot = selectBlockingRateLimitSnapshot(
+    snapshots,
+    currentOrdinaryUsageAllowed,
+  );
+  const priorBlockingSnapshot = selectBlockingRateLimitSnapshot(
+    priorSnapshots,
+    priorOrdinaryUsageAllowed,
+  );
+  const blockingSnapshot = currentBlockingSnapshot ?? priorBlockingSnapshot;
   const usageSummary = usageSnapshot
     ? summarizeRateLimitUsage(usageSnapshot, blockingSnapshot, nowMs)
     : undefined;
@@ -139,9 +162,14 @@ export function describeCodexUsageLimitError(
       needsRateLimitRefresh: false,
     };
   }
-  const blockingReset = blockingSnapshot
-    ? selectSnapshotBlockingReset(blockingSnapshot, nowMs)
-    : undefined;
+  const blockingReset =
+    (blockingSnapshot ? selectSnapshotBlockingReset(blockingSnapshot, nowMs) : undefined) ??
+    (priorBlockingSnapshot &&
+    (!currentBlockingSnapshot ||
+      (currentBlockingSnapshot.limitId ?? CODEX_LIMIT_ID) ===
+        (priorBlockingSnapshot.limitId ?? CODEX_LIMIT_ID))
+      ? selectSnapshotBlockingReset(priorBlockingSnapshot, nowMs)
+      : undefined);
   const nextReset =
     blockingReset ??
     (ordinaryUsageAllowed === undefined && !usageSummary?.blocked
@@ -167,11 +195,18 @@ export function describeCodexUsageLimitError(
     }
   }
   const accountBlock =
-    blockingSnapshot ?? usageSnapshot ?? allSnapshots.find(isCodexLimitSnapshot) ?? allSnapshots[0];
+    codexSnapshot ?? priorSnapshots.find(isCodexLimitSnapshot) ?? usageSnapshot ?? allSnapshots[0];
+  const spendControlReached =
+    blockingSnapshot?.spendControlReached === true ||
+    accountBlock?.spendControlReached === true ||
+    (params.priorSpendControlReached === true &&
+      blockingSnapshot?.spendControlReached !== false &&
+      accountBlock?.spendControlReached !== false);
   const canOfferResetCredits =
-    accountBlock?.spendControlReached !== true &&
-    accountBlock?.rateLimitReachedType !== "workspace_owner_credits_depleted" &&
-    accountBlock?.rateLimitReachedType !== "workspace_member_credits_depleted" &&
+    !spendControlReached &&
+    !isCreditsDepletedReachedType(blockingSnapshot?.rateLimitReachedType) &&
+    !isCreditsDepletedReachedType(accountBlock?.rateLimitReachedType) &&
+    !isCreditsDepletedReachedType(params.priorRateLimitReachedType) &&
     (ordinaryUsageAllowed === false ||
       (ordinaryUsageAllowed === undefined &&
         blockingSnapshot !== undefined &&
@@ -264,11 +299,24 @@ export function resolveCodexUsageLimitResetAtMs(
     : undefined;
 }
 
+export function isCodexOrdinaryUsageConfirmedAvailable(value: JsonValue | undefined): boolean {
+  return (
+    readOrdinaryUsageAllowed(value) === true &&
+    !selectBlockingRateLimitSnapshot(collectCodexRateLimitSnapshots(value), true)
+  );
+}
+
 export function readCodexRateLimitReachedType(value: JsonValue | undefined): string | undefined {
   const types = collectCodexRateLimitSnapshots(value).flatMap((snapshot) =>
     snapshot.rateLimitReachedType ? [snapshot.rateLimitReachedType] : [],
   );
   return types.find((type) => type !== "rate_limit_reached") ?? types[0];
+}
+
+export function hasCodexSpendControlReached(value: JsonValue | undefined): boolean {
+  return collectCodexRateLimitSnapshots(value).some(
+    (snapshot) => snapshot.spendControlReached === true,
+  );
 }
 
 export function summarizeCodexAccountUsage(

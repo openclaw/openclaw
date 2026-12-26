@@ -1,16 +1,6 @@
-import { afterEach, expect, it, vi } from "vitest";
-import {
-  createProviderUsageFetch,
-  makeResponse,
-  toRequestUrl,
-} from "../test-utils/provider-usage-fetch.js";
+import { expect, it } from "vitest";
+import { createProviderUsageFetch, makeResponse } from "../test-utils/provider-usage-fetch.js";
 import { fetchCodexUsage } from "./provider-usage.fetch.codex.js";
-
-const usagePath = "/backend-api/wham/usage";
-const resetCreditsPath = "/backend-api/wham/rate-limit-reset-credits";
-const nowMs = Date.UTC(2026, 0, 1);
-
-afterEach(() => vi.restoreAllMocks());
 
 const window = (seconds: number, used: number, reset?: number) => ({
   limit_window_seconds: seconds,
@@ -93,160 +83,27 @@ it("labels short secondary windows in hours", async () => {
 });
 
 it.each([undefined, 0, -1, 1.5, "1"])(
-  "does not fetch reset details for count %s",
+  "omits resetCredits for non-positive or invalid count %s",
   async (count) => {
-    const fetchFn = createProviderUsageFetch(() =>
+    const fetchFn = createProviderUsageFetch(async () =>
       makeResponse(
         200,
         count === undefined ? {} : { rate_limit_reset_credits: { available_count: count } },
       ),
     );
-    const snapshot = await fetchCodexUsage("token", undefined, 5000, fetchFn);
-    expect(snapshot).not.toHaveProperty("resetCredits");
-    expect(fetchFn).toHaveBeenCalledOnce();
-    expect(new URL(toRequestUrl(fetchFn.mock.calls[0]![0])).pathname).toBe(usagePath);
+    const result = await fetchCodexUsage("token", undefined, 5000, fetchFn);
+    expect(result).not.toHaveProperty("resetCredits");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   },
 );
 
-it.each([0, 2, 3])(
-  "summarizes available reset credits using the detail count %i",
-  async (count) => {
-    vi.spyOn(Date, "now").mockReturnValue(nowMs);
-    const fetchFn = createProviderUsageFetch((url) =>
-      new URL(url).pathname === usagePath
-        ? makeResponse(200, { rate_limit_reset_credits: { available_count: 3 } })
-        : makeResponse(200, {
-            available_count: count,
-            credits: [
-              {
-                id: "first",
-                status: "available",
-                reset_type: "codex_rate_limits",
-                granted_at: "2026-01-01T00:00:00Z",
-                expires_at: "2026-01-02T00:00:00Z",
-                title: "Banked reset",
-              },
-              { id: "second", granted_at: 1_767_225_600, expires_at: null },
-              { id: "redeemed", status: "redeemed", expires_at: 1_767_225_660 },
-              { id: "other", reset_type: "other", expires_at: 1_767_225_660 },
-              { id: "expired", expires_at: 1_767_225_600 },
-              { id: "invalid", expires_at: "invalid" },
-              { id: "  " },
-              null,
-            ],
-          }),
-    );
-    const snapshot = await fetchCodexUsage("token", "acct-1", 10_000, fetchFn);
-    expect(fetchFn).toHaveBeenCalledTimes(2);
-    const [url, init] = fetchFn.mock.calls[1]!;
-    expect(new URL(toRequestUrl(url))).toMatchObject({
-      protocol: "https:",
-      hostname: "chatgpt.com",
-      pathname: resetCreditsPath,
-    });
-    expect(init).toEqual(
-      expect.objectContaining({
-        method: "GET",
-        headers: expect.objectContaining({
-          Authorization: "Bearer token",
-          "ChatGPT-Account-Id": "acct-1",
-          originator: "openclaw",
-        }),
-        signal: expect.any(AbortSignal),
-      }),
-    );
-    if (count === 0) {
-      expect(snapshot).not.toHaveProperty("resetCredits");
-    } else {
-      expect(snapshot.resetCredits).toStrictEqual({
-        availableCount: count,
-        earliestExpiresAt: 1_767_312_000_000,
-        expiryComplete: count === 2,
-      });
-    }
-  },
-);
-
-it("omits expiry metadata when the listed reset credits do not expire", async () => {
-  const fetchFn = createProviderUsageFetch((url) =>
-    new URL(url).pathname === usagePath
-      ? makeResponse(200, { rate_limit_reset_credits: { available_count: 2 } })
-      : makeResponse(200, { credits: [{ id: "reset-1", expires_at: null }] }),
+it("surfaces positive banked reset counts without making a second request", async () => {
+  const fetchFn = createProviderUsageFetch(async () =>
+    makeResponse(200, {
+      rate_limit_reset_credits: { available_count: 2 },
+    }),
   );
-  const snapshot = await fetchCodexUsage("token", undefined, 5000, fetchFn);
-  expect(snapshot.resetCredits).toStrictEqual({ availableCount: 2 });
-});
-
-it.each(["HTTP 500", "network error", "malformed JSON", "timeout"])(
-  "retains the usage snapshot when reset details fail with %s",
-  async (failure) => {
-    const cancel = vi.fn();
-    const fetchFn = createProviderUsageFetch((url) => {
-      if (new URL(url).pathname === usagePath) {
-        return makeResponse(200, {
-          plan_type: "Plus",
-          rate_limit_reset_credits: { available_count: 2 },
-        });
-      }
-      switch (failure) {
-        case "HTTP 500":
-          return new Response(new ReadableStream({ cancel }), { status: 500 });
-        case "network error":
-          throw new TypeError("fetch failed");
-        case "timeout":
-          throw new DOMException("Timed out", "TimeoutError");
-        default:
-          return makeResponse(200, "{");
-      }
-    });
-    const snapshot = await fetchCodexUsage("token", undefined, 5000, fetchFn);
-    expect(snapshot).toMatchObject({ plan: "Plus", resetCredits: { availableCount: 2 } });
-    expect(snapshot.resetCredits).toStrictEqual({ availableCount: 2 });
-    expect(snapshot.error).toBeUndefined();
-    if (failure === "HTTP 500") {
-      expect(cancel).toHaveBeenCalledOnce();
-    }
-  },
-);
-
-it.each(["details disabled", "deadline elapsed"])(
-  "returns the count without a detail request when %s",
-  async (scenario) => {
-    const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
-    const fetchFn = createProviderUsageFetch(() => {
-      if (scenario === "deadline elapsed") {
-        now.mockReturnValue(15_000);
-      }
-      return makeResponse(200, { rate_limit_reset_credits: { available_count: 2 } });
-    });
-    try {
-      const snapshot = await fetchCodexUsage("token", undefined, 5_000, fetchFn, undefined, {
-        includeResetCreditDetails: scenario !== "details disabled",
-      });
-      expect(snapshot.resetCredits).toEqual({ availableCount: 2 });
-      expect(fetchFn).toHaveBeenCalledOnce();
-    } finally {
-      now.mockRestore();
-    }
-  },
-);
-
-it("bounds the detail request by the remaining budget", async () => {
-  const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
-  const timeout = vi.spyOn(AbortSignal, "timeout");
-  const fetchFn = createProviderUsageFetch((url) => {
-    if (new URL(url).pathname === usagePath) {
-      now.mockReturnValue(13_500);
-      return makeResponse(200, { rate_limit_reset_credits: { available_count: 1 } });
-    }
-    return makeResponse(200, { available_count: 1, credits: [] });
-  });
-  try {
-    await fetchCodexUsage("token", undefined, 5_000, fetchFn);
-    expect(timeout).toHaveBeenNthCalledWith(2, 1_500);
-    expect(fetchFn).toHaveBeenCalledTimes(2);
-  } finally {
-    now.mockRestore();
-    timeout.mockRestore();
-  }
+  const result = await fetchCodexUsage("token", undefined, 5000, fetchFn);
+  expect(result.resetCredits).toEqual({ availableCount: 2 });
+  expect(fetchFn).toHaveBeenCalledTimes(1);
 });

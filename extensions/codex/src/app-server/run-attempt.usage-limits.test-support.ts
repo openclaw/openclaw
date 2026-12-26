@@ -372,20 +372,29 @@ export function registerCodexUsageLimitTests() {
     });
 
     it.each([
-      { error: usageError, blocked: true },
+      { error: usageError, blocked: true, inventoryAvailable: false },
+      { error: usageError, blocked: true, inventoryAvailable: true },
       {
         error: {
           message: "Too many requests; please retry later.",
           codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
         },
         blocked: false,
+        inventoryAvailable: false,
       },
     ])(
-      "blocks only native usage exhaustion with trusted in-turn limits: $blocked",
-      async ({ error, blocked }) => {
+      "blocks only native usage exhaustion with trusted in-turn limits: $blocked (inventory $inventoryAvailable)",
+      async ({ error, blocked, inventoryAvailable }) => {
         const resetsAt = Math.ceil(Date.now() / 1000) + 120;
         const harness = createStartedThreadHarness(async (method) => {
           if (method === "account/rateLimits/read") {
+            if (inventoryAvailable) {
+              return {
+                ordinaryUsageAllowed: null,
+                rateLimits: {},
+                rateLimitResetCredits: { availableCount: 1 },
+              };
+            }
             throw new Error("Account usage unavailable.");
           }
           return undefined;
@@ -400,9 +409,11 @@ export function registerCodexUsageLimitTests() {
 
         const result = await run;
 
-        expect(expectUsageLimitPromptError(result).message).toContain(
-          blocked ? "Next reset in" : error.message,
-        );
+        const promptError = expectUsageLimitPromptError(result);
+        expect(promptError.message).toContain(blocked ? "Next reset in" : error.message);
+        if (inventoryAvailable) {
+          expect(promptError.message).toContain("1 banked reset is available");
+        }
         expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBe(
           blocked ? resetsAt * 1000 : undefined,
         );

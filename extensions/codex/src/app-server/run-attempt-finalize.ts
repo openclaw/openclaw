@@ -217,17 +217,19 @@ export async function finalizeCodexAttempt(
         connection.authority,
       );
     }
+    const trustedInTurnLimits =
+      enrichedPromptError instanceof CodexUsageLimitPromptError &&
+      state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
+      readCodexRateLimitsRevision(resourceState.client) >
+        state.rateLimitsRevisionBeforeLastTurnStart;
     const refreshedUsageLimitPromptError = await refreshCodexUsageLimitPromptError({
       client: resourceState.client,
       promptError: enrichedPromptError,
+      rateLimitsTrustedForProfile: trustedInTurnLimits,
       timeoutMs: appServer.requestTimeoutMs,
       signal: runAbortController.signal,
     });
     if (enrichedPromptError instanceof CodexUsageLimitPromptError) {
-      const trustedInTurnLimits =
-        state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
-        readCodexRateLimitsRevision(resourceState.client) >
-          state.rateLimitsRevisionBeforeLastTurnStart;
       const refreshedLimits = refreshedUsageLimitPromptError?.rateLimitsForProfile;
       await markCodexAuthProfileBlockedFromRateLimits({
         params,

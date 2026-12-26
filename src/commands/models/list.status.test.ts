@@ -124,9 +124,8 @@ vi.mock("./list.probe.js", async (importOriginal) => ({
 vi.mock("./load-config.js", () => ({
   loadModelsConfig: async () => mocks.loadConfig(),
 }));
-vi.mock("../../infra/provider-usage.js", async () => ({
-  formatUsageWindowSummary: (await import("../../infra/provider-usage.format.js"))
-    .formatUsageWindowSummary,
+vi.mock("../../infra/provider-usage.js", () => ({
+  formatUsageWindowSummary: vi.fn().mockReturnValue("-"),
   loadProviderUsageSummary: mocks.loadProviderUsageSummary,
   resolveUsageProviderId: vi.fn((providerId: string) => providerId),
 }));
@@ -217,25 +216,6 @@ async function failingStatus() {
   }
   return { payload: json.payload, text: text.text };
 }
-
-it("displays banked resets from compact OAuth usage", async () => {
-  mocks.loadProviderUsageSummary.mockResolvedValue({
-    updatedAt: 0,
-    providers: [
-      {
-        provider: "openai",
-        displayName: "OpenAI",
-        windows: [{ label: "5h", usedPercent: 25 }],
-        resetCredits: { availableCount: 2 },
-      },
-    ],
-  });
-  const { text } = await textStatus();
-  expect(mocks.loadProviderUsageSummary).toHaveBeenCalledWith(
-    expect.objectContaining({ includeResetCreditDetails: false }),
-  );
-  expect(text).toContain("5h 75% left · 2 banked resets");
-});
 function expectText(text: string, ...parts: string[]) {
   for (const part of parts) {
     expect(text).toContain(part);

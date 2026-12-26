@@ -58,8 +58,10 @@ export function shouldUseCodexSyntheticUsageForRuntime(params: {
 }
 
 function usageSnapshotRank(snapshot: ProviderUsageSnapshot): number {
+  if (snapshot.windows.length > 0) {
+    return 3;
+  }
   if (
-    snapshot.windows.length > 0 ||
     Boolean(snapshot.billing?.length) ||
     Boolean(snapshot.resetCredits && snapshot.resetCredits.availableCount > 0) ||
     Boolean(snapshot.summary?.trim())
@@ -67,6 +69,25 @@ function usageSnapshotRank(snapshot: ProviderUsageSnapshot): number {
     return 2;
   }
   return snapshot.error ? 0 : 1;
+}
+
+function hasMatchingUsageAccountIdentity(
+  left: ProviderUsageSnapshot,
+  right: ProviderUsageSnapshot,
+): boolean {
+  const leftProfileId = left.authProfileId?.trim();
+  const rightProfileId = right.authProfileId?.trim();
+  const leftEmail = normalizeOptionalLowercaseString(left.accountEmail);
+  const rightEmail = normalizeOptionalLowercaseString(right.accountEmail);
+  if (leftProfileId && rightProfileId && leftProfileId !== rightProfileId) {
+    return false;
+  }
+  if (leftEmail && rightEmail && leftEmail !== rightEmail) {
+    return false;
+  }
+  return Boolean(
+    (leftProfileId && leftProfileId === rightProfileId) || (leftEmail && leftEmail === rightEmail),
+  );
 }
 
 function billingEntryKey(entry: ProviderUsageBilling): string {
@@ -80,8 +101,15 @@ function mergeUsageSnapshots(
 ): ProviderUsageSnapshot {
   const candidateRank = usageSnapshotRank(candidate);
   const existingRank = usageSnapshotRank(existing);
+  const sameAccount = hasMatchingUsageAccountIdentity(candidate, existing);
+  const candidateCanBorrowWindows =
+    candidate.windows.length === 0 &&
+    existing.windows.length > 0 &&
+    sameAccount &&
+    (candidate.resetCredits?.availableCount ?? 0) > 0;
   const preferCandidate =
-    candidateRank >= existingRank && !(candidateRank === 0 && existingRank === 0);
+    candidateCanBorrowWindows ||
+    (candidateRank >= existingRank && !(candidateRank === 0 && existingRank === 0));
   const preferred = preferCandidate ? candidate : existing;
   const secondary = preferCandidate ? existing : candidate;
   const entries = new Map<string, ProviderUsageBilling>();
@@ -93,12 +121,15 @@ function mergeUsageSnapshots(
   }
   const billing = entries.size > 0 ? [...entries.values()] : undefined;
   const { resetCredits: _resetCredits, ...secondaryWithoutResetCredits } = secondary;
-  const { resetCredits, ...preferredWithoutResetCredits } = preferred;
+  const { resetCredits: preferredResetCredits, ...preferredWithoutResetCredits } = preferred;
+  const borrowsWindows = preferred.windows.length === 0 && secondary.windows.length > 0;
+  const resetCredits =
+    borrowsWindows && !sameAccount ? secondary.resetCredits : preferredResetCredits;
   return {
     ...secondaryWithoutResetCredits,
     ...preferredWithoutResetCredits,
     ...(resetCredits === undefined ? {} : { resetCredits }),
-    windows: preferred.windows.length > 0 ? preferred.windows : secondary.windows,
+    windows: borrowsWindows ? secondary.windows : preferred.windows,
     ...(billing ? { billing } : {}),
     ...(preferred.summary?.trim()
       ? { summary: preferred.summary }

@@ -2,13 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderResolveUsageAuthContext } from "../plugins/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { createProviderUsageFetch, makeResponse } from "../test-utils/provider-usage-fetch.js";
+import { createProviderUsageFetch } from "../test-utils/provider-usage-fetch.js";
 import {
   getProviderUsageAuthWithPluginMock,
   getProviderUsageSnapshotWithPluginMock,
   resetProviderUsageSnapshotWithPluginMock,
 } from "./provider-usage-plugin-runtime.test-mocks.js";
-import { fetchCodexUsage } from "./provider-usage.fetch.codex.js";
 import { loadProviderUsageSummary } from "./provider-usage.load.js";
 import { ignoredErrors } from "./provider-usage.shared.js";
 import type { ProviderUsageSnapshot, UsageSummary } from "./provider-usage.types.js";
@@ -183,58 +182,6 @@ describe("provider-usage.load", () => {
       }
     },
   );
-
-  it("keeps the Codex usage snapshot when the overall deadline interrupts reset details", async () => {
-    vi.useFakeTimers();
-    const detailsStarted = createDeferredCore();
-    const scope = new AsyncWorkScope();
-    const fetchFn = createProviderUsageFetch((url, init) => {
-      if (url.endsWith("/wham/usage")) {
-        return makeResponse(200, {
-          plan_type: "Plus",
-          rate_limit_reset_credits: { available_count: 2 },
-        });
-      }
-      return new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener(
-          "abort",
-          () => reject(new DOMException("Aborted", "AbortError")),
-          { once: true },
-        );
-        detailsStarted.resolve();
-      });
-    });
-    vi.spyOn(globalThis, "fetch").mockImplementation(fetchFn);
-    resolveProviderUsageSnapshotWithPluginMock.mockImplementation(({ context }) =>
-      fetchCodexUsage(
-        context.token,
-        context.accountId,
-        context.timeoutMs,
-        context.fetchFn,
-        context.onPartialSnapshot,
-      ),
-    );
-
-    const pending = scope.track(() =>
-      load({
-        auth: [{ provider: "openai", token: "fixture-token", authProfileId: "openai:fixture" }],
-        timeoutMs: 3_500,
-      }),
-    );
-    await detailsStarted.promise;
-    await vi.advanceTimersByTimeAsync(3_500);
-    expect((await pending).providers).toEqual([
-      {
-        provider: "openai",
-        displayName: "OpenAI",
-        windows: [],
-        plan: "Plus",
-        resetCredits: { availableCount: 2 },
-        authProfileId: "openai:fixture",
-      },
-    ]);
-    await scope.drain();
-  });
 
   it("returns completed non-ignored siblings at the deadline while retaining unfinished work", async () => {
     vi.useFakeTimers();

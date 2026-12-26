@@ -110,19 +110,10 @@ const catalog = [
   modelLimits(active.provider, active.model, 128_000),
 ];
 const oauth = { modelAuthOverride: "oauth", activeModelAuthOverride: "oauth" };
-const usageSummary = (enabled = true, availableResetCount?: number) => ({
+const usageSummary = (enabled = true) => ({
   updatedAt: Date.now(),
   providers: enabled
-    ? [
-        {
-          provider: "openai",
-          displayName: "Codex",
-          windows: [{ label: "5h", usedPercent: 25 }],
-          ...(availableResetCount === undefined
-            ? {}
-            : { resetCredits: { availableCount: availableResetCount } }),
-        },
-      ]
+    ? [{ provider: "openai", displayName: "Codex", windows: [{ label: "5h", usedPercent: 25 }] }]
     : [],
 });
 const params = (patch: Partial<Params> = {}): Params => ({
@@ -1081,16 +1072,14 @@ describe("prepared status", () => {
         providers[0] === "openai" &&
           auth?.[0]?.provider === "openai" &&
           auth[0].hookProvider === "codex",
-        2,
       ),
     );
     const text = await render({
       ...oauth,
       sessionEntry: entry({ agentRuntimeOverride: "openclaw", agentHarnessId: harness }),
     });
-    expect(mocks.usage.mock.calls[0]?.[0].includeResetCreditDetails).toBe(false);
     if (harness === "codex") {
-      expect(text).toContain("📊 Usage: 5h 75% left · 2 banked resets");
+      expect(text).toContain("📊 Usage: 5h 75% left");
     } else {
       expect(text).not.toContain("📊 Usage:");
       expect(mocks.usage.mock.calls[0]?.[0].auth).toBeUndefined();

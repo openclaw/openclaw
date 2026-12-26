@@ -44,9 +44,7 @@ describe("Codex app-server provider usage", () => {
       accountEmail: "codex-account@example.com",
     });
 
-    await expect(
-      fetchCodexAppServerUsageSnapshot(usageContext({ signal, includeResetCreditDetails: false })),
-    ).resolves.toEqual({
+    await expect(fetchCodexAppServerUsageSnapshot(usageContext({ signal }))).resolves.toEqual({
       provider: "openai",
       displayName: "OpenAI",
       windows: [{ label: "5h", usedPercent: 9, resetAt: 1_700_003_600_000 }],
@@ -59,7 +57,6 @@ describe("Codex app-server provider usage", () => {
       agentDir: undefined,
       config: {},
       requireResetCredits: true,
-      includeResetCreditDetails: false,
       startOptions: expect.objectContaining({
         command: "codex",
         commandSource: "managed",

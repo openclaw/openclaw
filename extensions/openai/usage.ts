@@ -39,23 +39,15 @@ export async function fetchOpenAIUsage(
 ): Promise<ProviderUsageSnapshot> {
   const adminKey = decodeProviderUsageAdminToken(OPENAI_ADMIN_TOKEN_PREFIX, ctx.token);
   if (!adminKey) {
+    const snapshot = await fetchCodexUsage(ctx.token, ctx.accountId, ctx.timeoutMs, ctx.fetchFn);
+    if (snapshot.error) {
+      return snapshot;
+    }
     const { token: accessToken, email: profileEmail } = ctx;
     const accountEmail =
       resolveOpenAICodexAuthIdentity({ access: accessToken, email: profileEmail }).email ??
       profileEmail;
-    const withEmail = (snapshot: ProviderUsageSnapshot) =>
-      accountEmail && !snapshot.error ? { ...snapshot, accountEmail } : snapshot;
-    const onPartialSnapshot = ctx.onPartialSnapshot;
-    return withEmail(
-      await fetchCodexUsage(
-        accessToken,
-        ctx.accountId,
-        ctx.timeoutMs,
-        ctx.fetchFn,
-        onPartialSnapshot && ((partial) => onPartialSnapshot(withEmail(partial))),
-        { includeResetCreditDetails: ctx.includeResetCreditDetails },
-      ),
-    );
+    return accountEmail ? { ...snapshot, accountEmail } : snapshot;
   }
   const projectId = cleanProviderUsageCredential(ctx.env.OPENAI_PROJECT_ID);
   const period = resolveProviderUsageDailyPeriod({

@@ -251,22 +251,16 @@ export async function readCodexAppServerUsage(
     timeoutMs: number;
     authProfileId?: string;
     requireResetCredits?: boolean;
-    includeResetCreditDetails?: boolean;
   },
 ): Promise<{ rateLimits: JsonValue; accountEmail?: string }> {
   const deadline = performance.now() + options.timeoutMs;
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
   const { readSharedCodexAppServerUsage } = await loadSharedClientUsage();
-  const cached = await withAbortableTimeout({
-    timeoutMs: options.timeoutMs,
-    signal: options.signal,
-    timeoutMessage: "codex app-server usage read timed out",
-    promise: readSharedCodexAppServerUsage(
-      { ...options, abandonSignal: options.signal },
-      options.config?.models?.usage?.cacheTtlMs ?? 60_000,
-    ),
-  });
+  const cached = await readSharedCodexAppServerUsage(
+    { ...options, timeoutMs: deadline - performance.now(), abandonSignal: options.signal },
+    options.config?.models?.usage?.cacheTtlMs ?? 60_000,
+  );
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
   if (cached) {
@@ -292,12 +286,7 @@ export async function readCodexAppServerUsage(
       isolatedShutdown: CODEX_USAGE_ISOLATED_SHUTDOWN,
     },
     async (request) => {
-      const rateLimits = await request<JsonValue>({
-        method: "account/rateLimits/read",
-        ...(options.includeResetCreditDetails === false
-          ? { requestParams: { excludeResetCreditDetails: true } }
-          : {}),
-      });
+      const rateLimits = await request<JsonValue>({ method: "account/rateLimits/read" });
       const accountEmail = await readCodexAccountEmailBestEffort(request, deadline);
       return { rateLimits, ...(accountEmail ? { accountEmail } : {}) };
     },

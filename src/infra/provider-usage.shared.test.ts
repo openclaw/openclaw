@@ -29,13 +29,7 @@ it("treats non-finite usage percentages as zero", () => {
 it("clears the timeout after successful work", async () => {
   vi.useFakeTimers();
   const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
-  await expect(
-    raceUsageTimeout(
-      async () => "ok",
-      100,
-      () => "fallback",
-    ),
-  ).resolves.toBe("ok");
+  await expect(raceUsageTimeout(async () => "ok", 100, "fallback")).resolves.toBe("ok");
   expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
 });
 
@@ -45,7 +39,7 @@ it("clamps oversized timeout delays before returning the fallback", async () => 
   const result = raceUsageTimeout(
     () => new Promise<string>(() => {}),
     Number.MAX_SAFE_INTEGER,
-    () => "fallback",
+    "fallback",
   );
   expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
   await vi.advanceTimersByTimeAsync(MAX_TIMER_TIMEOUT_MS);

@@ -1,73 +1,22 @@
 import {
   asNonNegativeInteger,
-  MAX_DATE_TIMESTAMP_MS,
-  parseDateStringTimestampMs,
   parseStrictFiniteNumber,
-  resolveExpiresAtMsFromEpochSeconds,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
 import { fetchUsageJson } from "./provider-usage.fetch.shared.js";
 import { clampPercent, PROVIDER_LABELS } from "./provider-usage.shared.js";
-import type {
-  ProviderUsageResetCredits,
-  ProviderUsageSnapshot,
-  UsageWindow,
-} from "./provider-usage.types.js";
+import type { ProviderUsageSnapshot, UsageWindow } from "./provider-usage.types.js";
 
 const WEEKLY_RESET_GAP_SECONDS = 3 * 24 * 60 * 60;
-
-function parseResetCreditTimestamp(value: unknown): number | undefined {
-  return typeof value === "number"
-    ? resolveExpiresAtMsFromEpochSeconds(value, { maxMs: MAX_DATE_TIMESTAMP_MS })
-    : parseDateStringTimestampMs(value);
-}
-
-function summarizeResetCredits(
-  availableCount: number,
-  credits: unknown,
-  nowMs: number,
-): ProviderUsageResetCredits {
-  let availableRows = 0;
-  let earliestExpiresAt: number | undefined;
-  for (const row of Array.isArray(credits) ? credits : []) {
-    const credit = asOptionalRecord(row);
-    if (
-      !credit ||
-      !normalizeOptionalString(credit.id) ||
-      (credit.status !== undefined && credit.status !== "available") ||
-      (credit.reset_type !== undefined && credit.reset_type !== "codex_rate_limits")
-    ) {
-      continue;
-    }
-    const expiresAt = parseResetCreditTimestamp(credit.expires_at);
-    if (credit.expires_at != null && (expiresAt === undefined || expiresAt <= nowMs)) {
-      continue;
-    }
-    availableRows++;
-    if (
-      expiresAt !== undefined &&
-      (earliestExpiresAt === undefined || expiresAt < earliestExpiresAt)
-    ) {
-      earliestExpiresAt = expiresAt;
-    }
-  }
-  return earliestExpiresAt === undefined
-    ? { availableCount }
-    : { availableCount, earliestExpiresAt, expiryComplete: availableRows >= availableCount };
-}
 
 export async function fetchCodexUsage(
   token: string,
   accountId: string | undefined,
   timeoutMs: number,
   fetchFn: typeof fetch,
-  onPartialSnapshot?: (snapshot: ProviderUsageSnapshot) => void,
-  options: { includeResetCreditDetails?: boolean } = {},
 ): Promise<ProviderUsageSnapshot> {
-  const deadline = Date.now() + timeoutMs;
   const version = process.env.OPENCLAW_VERSION?.trim();
   const defaultHeaders: Record<string, string> = {
     Authorization: `Bearer ${token}`,
@@ -88,15 +37,14 @@ export async function fetchCodexUsage(
       defaultHeaders,
     }) ?? defaultHeaders;
 
-  const usageRequest = {
+  const parsed = await fetchUsageJson({
     provider: "openai",
     url: "https://chatgpt.com/backend-api/wham/usage",
     init: { method: "GET", headers: omitNullRequestHeaders(headers) },
     timeoutMs,
     fetchFn,
     tokenExpiredStatuses: [401, 403],
-  };
-  const parsed = await fetchUsageJson(usageRequest);
+  });
   if (!parsed.ok) {
     return parsed.snapshot;
   }
@@ -160,56 +108,16 @@ export async function fetchCodexUsage(
     }
   }
 
-  const snapshot: ProviderUsageSnapshot = {
+  const availableResetCredits = asNonNegativeInteger(
+    asOptionalRecord(data.rate_limit_reset_credits)?.available_count,
+  );
+
+  return {
     provider: "openai",
     displayName: PROVIDER_LABELS.openai,
     windows,
     plan,
     ...(billing ? { billing } : {}),
-  };
-  const availableCount = asNonNegativeInteger(
-    asOptionalRecord(data.rate_limit_reset_credits)?.available_count,
-  );
-  if (!availableCount) {
-    return snapshot;
-  }
-
-  const summary = { ...snapshot, resetCredits: { availableCount } };
-  if (options.includeResetCreditDetails === false) {
-    return summary;
-  }
-  const remainingMs = Math.min(deadline - Date.now(), 5_000);
-  if (remainingMs <= 0) {
-    return summary;
-  }
-  onPartialSnapshot?.(summary);
-  const detailUrl = new URL("rate-limit-reset-credits", usageRequest.url).toString();
-  const details = await Promise.resolve()
-    .then(() => {
-      const detailHeaders =
-        resolveProviderRequestHeaders({
-          provider: "openai",
-          baseUrl: detailUrl,
-          capability: "other",
-          transport: "http",
-          defaultHeaders,
-        }) ?? defaultHeaders;
-      return fetchUsageJson({
-        provider: "openai",
-        url: detailUrl,
-        init: { method: "GET", headers: omitNullRequestHeaders(detailHeaders) },
-        timeoutMs: remainingMs,
-        fetchFn,
-      });
-    })
-    .catch(() => undefined);
-  const detail = details?.ok ? asOptionalRecord(details.data) : undefined;
-  const count = asNonNegativeInteger(detail?.available_count) ?? availableCount;
-  if (count === 0) {
-    return snapshot;
-  }
-  return {
-    ...snapshot,
-    resetCredits: summarizeResetCredits(count, detail?.credits, Date.now()),
+    ...(availableResetCredits ? { resetCredits: { availableCount: availableResetCredits } } : {}),
   };
 }

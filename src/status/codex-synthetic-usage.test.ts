@@ -74,6 +74,41 @@ describe("mergeUsageSummaries", () => {
   });
 
   it.each([
+    {},
+    { accountEmail: "other@example.com" },
+    { accountEmail: " " },
+    { authProfileId: "openai:workspace-b", accountEmail: "usage@example.com" },
+    { authProfileId: "openai:workspace-a", accountEmail: "other@example.com" },
+  ])("keeps WHAM resets with WHAM windows when the native account is unverified %j", (identity) => {
+    const merged = mergeOpenAIUsage(
+      {
+        ...week,
+        authProfileId: "openai:workspace-a",
+        accountEmail: "usage@example.com",
+        resetCredits: { availableCount: 2 },
+      },
+      { ...identity, windows: [], resetCredits: { availableCount: 1 } },
+    );
+    expect(merged.providers[0]).toMatchObject({
+      ...week,
+      authProfileId: "openai:workspace-a",
+      accountEmail: "usage@example.com",
+      resetCredits: { availableCount: 2 },
+    });
+  });
+
+  it.each([
+    [{ accountEmail: "usage@example.com" }, { accountEmail: " Usage@example.com " }],
+    [{ authProfileId: "openai:usage" }, { authProfileId: "openai:usage" }],
+  ])("combines native resets with matching WHAM windows %j", (whamIdentity, nativeIdentity) => {
+    const merged = mergeOpenAIUsage(
+      { ...week, ...whamIdentity, resetCredits: { availableCount: 2 } },
+      { ...nativeIdentity, windows: [], resetCredits: { availableCount: 1 } },
+    );
+    expect(merged.providers[0]).toMatchObject({ ...week, resetCredits: { availableCount: 1 } });
+  });
+
+  it.each([
     [
       "billing above errors",
       { billing: [{ ...balance, amount: 4 }] },

@@ -86,6 +86,67 @@ it.each<JsonValue>([null, { availableCount: 0 }])(
   },
 );
 
+it.each(["workspace_owner_credits_depleted", "workspace_member_credits_depleted"])(
+  "keeps %s when an inventory refresh omits the rejection reason",
+  async (rateLimitReachedType) => {
+    const { client } = createClientHarness();
+    const read = vi.spyOn(client, "request").mockResolvedValue({
+      ordinaryUsageAllowed: false,
+      rateLimits: exhaustedLimit(),
+      rateLimitResetCredits: { availableCount: 1 },
+    });
+    try {
+      const result = await resolveCodexTurnStartError({
+        client,
+        ...runtime,
+        error: Object.assign(new Error(source.message), {
+          data: { ...source, rateLimits: { rateLimits: { rateLimitReachedType } } },
+        }),
+      });
+      expect(read).toHaveBeenCalledOnce();
+      expect(result?.promptError).toMatchObject({ code: rateLimitReachedType });
+      expect(result?.message).toContain("Next reset in");
+      expect(result?.message).not.toMatch(/banked reset|redeem/i);
+    } finally {
+      client.close();
+    }
+  },
+);
+
+it.each([null, undefined, true, false])(
+  "treats refreshed ordinary usage %s separately from a trusted in-turn block",
+  async (ordinaryUsageAllowed) => {
+    const { client } = createClientHarness();
+    const original = { rateLimits: exhaustedLimit() };
+    const refreshed = {
+      ordinaryUsageAllowed,
+      rateLimits: ordinaryUsageAllowed === false ? exhaustedLimit() : {},
+      rateLimitResetCredits: { availableCount: 1 },
+    };
+    const read = vi.spyOn(client, "request").mockResolvedValue(refreshed);
+    try {
+      rememberCodexRateLimitsRead(client, original);
+      const promptError = resolveCodexPromptError({ ...source, rateLimits: original }, runtime);
+      const result = await refreshCodexUsageLimitPromptError({
+        client,
+        promptError,
+        rateLimitsTrustedForProfile: true,
+      });
+      expect(read).toHaveBeenCalledOnce();
+      const indeterminate = ordinaryUsageAllowed == null;
+      expect(result?.rateLimitsForProfile).toEqual(indeterminate ? original : refreshed);
+      if (ordinaryUsageAllowed === true) {
+        expect(result?.message).toContain("does not report an exhausted limit");
+      } else {
+        expect(result?.message).toContain("1 banked reset is available");
+        expect(result?.message).toContain("Next reset in");
+      }
+    } finally {
+      client.close();
+    }
+  },
+);
+
 it("keeps a spend-control block after a sparse update without refreshing reset credits", async () => {
   const { client } = createClientHarness();
   const read = vi.spyOn(client, "request");
@@ -115,6 +176,71 @@ it("keeps a spend-control block after a sparse update without refreshing reset c
     expect(read).not.toHaveBeenCalled();
   } finally {
     now.mockRestore();
+    client.close();
+  }
+});
+
+it.each(["startup", "streamed"] as const)(
+  "keeps a spend-control block without resetsAt across a %s inventory refresh",
+  async (phase) => {
+    const { client } = createClientHarness();
+    const refreshed = {
+      ordinaryUsageAllowed: false,
+      rateLimits: { ...exhaustedLimit(), spendControlReached: null },
+      rateLimitResetCredits: { availableCount: 1 },
+    };
+    const read = vi.spyOn(client, "request").mockResolvedValue(refreshed);
+    const spendControlLimits = {
+      ordinaryUsageAllowed: false,
+      rateLimits: { spendControlReached: true, primary: { usedPercent: 100, resetsAt: null } },
+    };
+    try {
+      const promptError = resolveCodexPromptError(
+        { ...source, rateLimits: spendControlLimits },
+        runtime,
+      );
+      const result =
+        phase === "startup"
+          ? await resolveCodexTurnStartError({
+              client,
+              ...runtime,
+              error: Object.assign(new Error(source.message), {
+                data: { ...source, rateLimits: spendControlLimits },
+              }),
+            })
+          : await refreshCodexUsageLimitPromptError({ client, promptError });
+      expect(read).toHaveBeenCalledOnce();
+      expect(result?.message).toContain("Next reset in");
+      expect(result?.message).not.toMatch(/banked reset|redeem/i);
+    } finally {
+      client.close();
+    }
+  },
+);
+
+it("preserves a trusted prior reset time when refreshed exhausted limits omit resetsAt", async () => {
+  const { client } = createClientHarness();
+  const original = { rateLimits: exhaustedLimit() };
+  const refreshed = {
+    ordinaryUsageAllowed: false,
+    rateLimits: { primary: { usedPercent: 100, resetsAt: null } },
+    rateLimitResetCredits: { availableCount: 1 },
+  };
+  const read = vi.spyOn(client, "request").mockResolvedValue(refreshed);
+  try {
+    rememberCodexRateLimitsRead(client, original);
+    const promptError = resolveCodexPromptError({ ...source, rateLimits: original }, runtime);
+    const result = await refreshCodexUsageLimitPromptError({
+      client,
+      promptError,
+      rateLimitsTrustedForProfile: true,
+    });
+    expect(read).toHaveBeenCalledOnce();
+    expect(result?.rateLimitsForProfile).toEqual(original);
+    expect(result?.message).toContain("Next reset in");
+    expect(result?.message).toContain("1 banked reset is available.");
+    expect(result?.message).not.toContain("could not determine a reset time");
+  } finally {
     client.close();
   }
 });

@@ -234,22 +234,6 @@ describe("status commands", () => {
 
   afterEach(restoreMocksAndEnvs);
 
-  it("renders the banked-reset summary for status --usage", async () => {
-    mocks.usage.mockResolvedValue({
-      updatedAt: Date.now(),
-      providers: [
-        {
-          provider: "openai",
-          displayName: "OpenAI",
-          windows: [{ label: "5h", usedPercent: 100 }],
-          resetCredits: { availableCount: 3 },
-        },
-      ],
-    });
-    await runStatusArgs(["--usage"]);
-    expect(mocks.runtime.log.mock.calls.flat().join("\n")).toContain("Banked resets: 3 available");
-  });
-
   it.each(["text", "commander-json", "fast-json"])(
     "shares the command deadline across remote usage and deep probes (%s)",
     async (mode) => {

@@ -70,7 +70,7 @@ export const clampPercent = (value: number) =>
 export const raceUsageTimeout = async <T>(
   work: (signal: AbortSignal) => Promise<T>,
   ms: number,
-  getFallback: () => T,
+  fallback: T,
 ): Promise<T> => {
   let timeout: NodeJS.Timeout | undefined;
   const controller = new AbortController();
@@ -79,7 +79,7 @@ export const raceUsageTimeout = async <T>(
     return await Promise.race([
       new Promise<T>((resolve) => {
         timeout = setTimeout(() => {
-          resolve(getFallback());
+          resolve(fallback);
           controller.abort(new DOMException("Usage collection timed out", "TimeoutError"));
         }, timeoutMs);
       }),
