@@ -38,6 +38,7 @@ import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
 import { cliBackendLog } from "./log.js";
+import { escapeCliFileReferences } from "./session-history.js";
 import { formatTomlConfigOverride } from "./toml-inline.js";
 
 const CLI_IMAGE_SWEEP_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -416,12 +417,13 @@ export async function prepareCliPromptImagePayload(
     preparedImages?: ImageContent[];
     preparedImageFailedCount?: number;
     geminiImageReferences?: boolean;
+    escapeFileReferences?: boolean;
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
 }> {
-  let prompt = params.prompt;
+  let prompt = params.escapeFileReferences ? escapeCliFileReferences(params.prompt) : params.prompt;
   const loaded = params.preparedImages
     ? { images: params.preparedImages, failedMediaCount: params.preparedImageFailedCount ?? 0 }
     : await loadCliPromptImagesOrDegrade(params);
@@ -517,16 +519,17 @@ export function buildCliArgs(params: {
     }
     args.push(params.backend.resumeAtArg, params.resumeAt);
   }
-  if (params.promptArg !== undefined) {
+  const promptArg = params.promptArg ?? (args.includes("{prompt}") ? "" : undefined);
+  if (promptArg !== undefined) {
     let replacedPromptPlaceholder = false;
     for (let i = 0; i < args.length; i += 1) {
       if (args[i] === "{prompt}") {
-        args[i] = params.promptArg;
+        args[i] = promptArg;
         replacedPromptPlaceholder = true;
       }
     }
     if (!replacedPromptPlaceholder) {
-      args.push(params.promptArg);
+      args.push(promptArg);
     }
   }
   const imageArg = params.backend.imageArg;

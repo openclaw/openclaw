@@ -187,6 +187,7 @@ export async function executePreparedCliRun(
         backend,
         prompt,
         geminiImageReferences: isBundledGeminiCliBackend(context.backendResolved),
+        escapeFileReferences: Boolean(params.cliToolAvailability) && backend.imageArg === "@",
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
         localRoots: getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),

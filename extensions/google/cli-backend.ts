@@ -180,6 +180,7 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
       ],
       output: "jsonl",
       input: "arg",
+      maxPromptArgChars: 24_000,
       jsonlDialect: "gemini-stream-json",
       imageArg: "@",
       imagePathScope: "workspace",
@@ -187,6 +188,8 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
       modelAliases: GEMINI_MODEL_ALIASES,
       sessionMode: "existing",
       sessionIdFields: ["session_id", "sessionId"],
+      reseedFromRawTranscriptWhenUncompacted: true,
+      freshSessionRecovery: "invalidated-only",
       serialize: true,
     },
   };

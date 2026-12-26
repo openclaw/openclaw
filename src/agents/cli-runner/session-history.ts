@@ -106,10 +106,15 @@ function renderHistoryMessage(entry: CliSessionReseedMessage): string | undefine
   return `${timestamp ? `[${timestamp}] ` : ""}${role}: ${text}`;
 }
 
+export function escapeCliFileReferences(text: string): string {
+  return text.replace(/(?<!\\)@(?=\\.|[^ \t\n\r,;!?()[\]{}.]|\.(?!$|[ \t\n\r]))/gu, "\\@");
+}
+
 export function buildCliSessionHistoryPrompt(params: {
   messages: CliSessionReseedMessage[];
   prompt: string;
   maxHistoryChars?: number;
+  escapeFileReferences?: boolean;
 }): string | undefined {
   const maxHistoryChars = params.maxHistoryChars ?? MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
   const historyBudget = maxHistoryChars - CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length - "\n".length;
@@ -119,25 +124,33 @@ export function buildCliSessionHistoryPrompt(params: {
 
   // Pin the leading compaction summary; tail-slicing the whole transcript would
   // discard it whenever the recent turns exceed the budget.
+  const render = (entry: CliSessionReseedMessage) => {
+    const line = renderHistoryMessage(entry);
+    return line && params.escapeFileReferences ? escapeCliFileReferences(line) : line;
+  };
   const firstEntry = params.messages[0];
   const firstIsCompaction = firstEntry?.role === "compactionSummary";
-  const summaryRendered = firstIsCompaction ? renderHistoryMessage(firstEntry) : undefined;
+  const summaryRendered = firstIsCompaction ? render(firstEntry) : undefined;
   const tailMessages = firstIsCompaction ? params.messages.slice(1) : params.messages;
 
-  const tailRaw = tailMessages.map(renderHistoryMessage).filter(Boolean).join("\n\n").trim();
+  const tailRaw = tailMessages.map(render).filter(Boolean).join("\n\n").trim();
 
   const truncationMarker = "[OpenClaw reseed history truncated; older turns dropped]";
+  const tailSlice = (raw: string, budget: number) => {
+    const kept = sliceUtf16Safe(raw, -budget).trimStart();
+    return params.escapeFileReferences ? kept.replace(/^@/u, "") : kept;
+  };
   const renderTruncatedTail = (raw: string, budget: number): string => {
     if (budget <= truncationMarker.length + "\n".length) {
-      return sliceUtf16Safe(raw, -budget).trimStart();
+      return tailSlice(raw, budget);
     }
     const tailBudget = budget - truncationMarker.length - "\n".length;
-    return `${truncationMarker}\n${sliceUtf16Safe(raw, -tailBudget).trimStart()}`;
+    return `${truncationMarker}\n${tailSlice(raw, tailBudget)}`;
   };
   const renderTruncatedSummaryWithTail = (renderedSummary: string): string => {
     if (historyBudget <= truncationMarker.length + "\n".length) {
       return tailRaw.length > 0
-        ? sliceUtf16Safe(tailRaw, -historyBudget).trimStart()
+        ? tailSlice(tailRaw, historyBudget)
         : truncateUtf16Safe(renderedSummary, historyBudget).trimEnd();
     }
     const tailBudget =
@@ -148,7 +161,7 @@ export function buildCliSessionHistoryPrompt(params: {
       historyBudget - truncationMarker.length - separatorBudget - tailBudget,
     );
     const summaryTruncated = truncateUtf16Safe(renderedSummary, summaryBudget).trimEnd();
-    const tailTruncated = tailBudget > 0 ? sliceUtf16Safe(tailRaw, -tailBudget).trimStart() : "";
+    const tailTruncated = tailBudget > 0 ? tailSlice(tailRaw, tailBudget) : "";
     return [truncationMarker, summaryTruncated, tailTruncated].filter(Boolean).join("\n");
   };
 

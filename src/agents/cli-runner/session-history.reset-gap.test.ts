@@ -12,7 +12,7 @@ import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
 import { cliBackendLog } from "./log.js";
-import { loadCliSessionPromptContext } from "./session-history.js";
+import { buildCliSessionHistoryPrompt, loadCliSessionPromptContext } from "./session-history.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
@@ -154,3 +154,20 @@ describe("Claude session gaps after a reset", () => {
     }
   });
 });
+
+it.each([4_000, 4_001, 4_002, 4_003])(
+  "keeps escaped file references inside a %i character history",
+  (maxHistoryChars) => {
+    const input = buildCliSessionHistoryPrompt({
+      messages: [{ role: "user", content: "@a ".repeat(4_000) }],
+      prompt: "see @current.txt",
+      maxHistoryChars,
+      escapeFileReferences: true,
+    });
+    const [, history = "", rest = ""] = input?.split(/<\/?conversation_history>\n/u) ?? [];
+    expect(history).toContain("reseed history truncated");
+    expect(history.length).toBeLessThanOrEqual(maxHistoryChars + 1);
+    expect(history).not.toMatch(/(?<!\\)@/u);
+    expect(rest).toContain("see @current.txt");
+  },
+);

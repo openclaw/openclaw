@@ -1158,6 +1158,12 @@ async function prepareCliRunContextWithinReadFence(
     );
     cleanupPreparedResources = preparedCleanup;
     const { liveSession: _liveSession, ...processPerTurnBackend } = preparedBackend.backend;
+    // Restricted Gemini homes are removed after the turn, along with the native session.
+    const singleUseGeminiSession =
+      backendResolved.id === "google-gemini-cli" &&
+      !params.isolatedCompletion &&
+      Boolean(params.cliToolAvailability) &&
+      preparedExecution?.toolAvailabilityEnforced === true;
     const preparedBackendFinal = {
       ...preparedBackend,
       ...(backendAuthPolicy &&
@@ -1165,11 +1171,12 @@ async function prepareCliRunContextWithinReadFence(
       savedAuthProfileIds.has(effectiveAuthProfileId)
         ? { prepareCredentialUse: createCliCredentialUseCheck(effectiveAuthProfileId, agentDir) }
         : {}),
-      backend: isSideQuestion
-        ? { ...processPerTurnBackend, sessionMode: "none" as const }
-        : params.disableCliLiveSession
-          ? processPerTurnBackend
-          : preparedBackend.backend,
+      backend:
+        isSideQuestion || singleUseGeminiSession
+          ? { ...processPerTurnBackend, sessionMode: "none" as const }
+          : params.disableCliLiveSession
+            ? processPerTurnBackend
+            : preparedBackend.backend,
       ...(preparedExecution?.clearEnv ? { resetEnv: preparedExecution.clearEnv } : {}),
       backendPreparedEnv: preparedExecution?.env,
       ...(preparedBackendEnv ? { env: preparedBackendEnv } : {}),
@@ -1398,7 +1405,7 @@ async function prepareCliRunContextWithinReadFence(
       history: {
         replayed: Boolean(
           sessionPromptContext?.resumeContext ||
-          (shouldPrepareOpenClawHistoryPrompt && sessionPromptContext?.reseedMessages.length),
+          (!reusableCliSessionId && sessionPromptContext?.reseedMessages.length),
         ),
         gapNotice: Boolean(sessionPromptContext?.sessionGapContext),
       },
@@ -1481,11 +1488,17 @@ async function prepareCliRunContextWithinReadFence(
         promptForHooks = current.renderPrompt(promptForHooks, preferResumableText);
       }
     }
+    const quoted = historyPromptCurrentTurn.replace(/["\\$`!]/gu, "$&$&").replace(/['@]/gu, "0000");
+    const room = Math.floor((114_000 - Buffer.byteLength(quoted)) / 4);
     const openClawHistoryPrompt = shouldPrepareOpenClawHistoryPrompt
       ? buildCliSessionHistoryPrompt({
           messages: sessionPromptContext?.reseedMessages ?? [],
           prompt: historyPromptCurrentTurn,
-          maxHistoryChars: autoReseedHistoryChars,
+          maxHistoryChars:
+            backendResolved.id === "google-gemini-cli"
+              ? Math.min(resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens), room)
+              : autoReseedHistoryChars,
+          escapeFileReferences: backendResolved.config.imageArg === "@",
         })
       : undefined;
     systemPrompt = skipsTurnPrefix

@@ -188,32 +188,32 @@ worked example above intentionally exercises the same command, resume, JSONL,
 model-alias, session, and image fields as the bundled
 `google-gemini-cli` adapter:
 
-| Field                                                     | Use                                                                               |
-| --------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `command`                                                 | Binary name or absolute command path                                              |
-| `args`                                                    | Base argv for fresh runs                                                          |
-| `resumeArgs`                                              | Alternate argv for resumed sessions; supports `{sessionId}`                       |
-| `output` / `resumeOutput`                                 | Parser: `json`, `jsonl`, or `text`                                                |
-| `jsonlDialect`                                            | JSONL event dialect: `claude-stream-json` or `gemini-stream-json`                 |
-| `liveSession`                                             | Long-lived CLI process mode (`claude-stdio`)                                      |
-| `input`                                                   | Prompt transport: `arg` or `stdin`                                                |
-| `maxPromptArgChars`                                       | Max prompt length for `arg` mode before falling back to stdin                     |
-| `env` / `clearEnv`                                        | Extra env vars to inject, or names to strip before launch                         |
-| `modelArg`                                                | Flag used before the model id                                                     |
-| `modelAliases`                                            | Map OpenClaw model ids to CLI-native ids                                          |
-| `sessionArgs`                                             | How to pass a session id using `{sessionId}`                                      |
-| `sessionMode`                                             | `always`, `existing`, or `none`                                                   |
-| `sessionIdFields`                                         | JSON fields OpenClaw reads from CLI output                                        |
-| `systemPromptArg` / `systemPromptFileArg`                 | System prompt transport                                                           |
-| `systemPromptFileConfigArg` / `systemPromptFileConfigKey` | Config-override transport for a system prompt file (for example `-c`)             |
-| `systemPromptMode`                                        | `append` or `replace`                                                             |
-| `systemPromptWhen`                                        | `first`, `always`, or `never`                                                     |
-| `imageArg` / `imageMode`                                  | Image path flag and how to pass multiple images (`repeat` or `list`)              |
-| `imagePathScope`                                          | Where staged image files live before handoff: `temp` or `workspace`               |
-| `serialize`                                               | Keep same-backend runs ordered                                                    |
-| `reseedFromRawTranscriptWhenUncompacted`                  | Opt in to bounded raw-transcript reseed before compaction for safe session resets |
-| `freshSessionRecovery`                                    | Fresh recovery policy after a recoverable resumed-session failure                 |
-| `reliability.watchdog`                                    | No-output timeout tuning, separate for fresh vs resumed runs                      |
+| Field                                                     | Use                                                                         |
+| --------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `command`                                                 | Binary name or absolute command path                                        |
+| `args`                                                    | Base argv for fresh runs                                                    |
+| `resumeArgs`                                              | Alternate argv for resumed sessions; supports `{sessionId}`                 |
+| `output` / `resumeOutput`                                 | Parser: `json`, `jsonl`, or `text`                                          |
+| `jsonlDialect`                                            | JSONL event dialect: `claude-stream-json` or `gemini-stream-json`           |
+| `liveSession`                                             | Long-lived CLI process mode (`claude-stdio`)                                |
+| `input`                                                   | Prompt transport: `arg` or `stdin`                                          |
+| `maxPromptArgChars`                                       | Max prompt length for `arg` mode before falling back to stdin               |
+| `env` / `clearEnv`                                        | Extra env vars to inject, or names to strip before launch                   |
+| `modelArg`                                                | Flag used before the model id                                               |
+| `modelAliases`                                            | Map OpenClaw model ids to CLI-native ids                                    |
+| `sessionArgs`                                             | How to pass a session id using `{sessionId}`                                |
+| `sessionMode`                                             | `always`, `existing`, or `none`                                             |
+| `sessionIdFields`                                         | JSON fields OpenClaw reads from CLI output                                  |
+| `systemPromptArg` / `systemPromptFileArg`                 | System prompt transport                                                     |
+| `systemPromptFileConfigArg` / `systemPromptFileConfigKey` | Config-override transport for a system prompt file (for example `-c`)       |
+| `systemPromptMode`                                        | `append` or `replace`                                                       |
+| `systemPromptWhen`                                        | `first`, `always`, or `never`                                               |
+| `imageArg` / `imageMode`                                  | Image path flag and how to pass multiple images (`repeat` or `list`)        |
+| `imagePathScope`                                          | Where staged image files live before handoff: `temp` or `workspace`         |
+| `serialize`                                               | Keep same-backend runs ordered                                              |
+| `reseedFromRawTranscriptWhenUncompacted`                  | Allow bounded raw-transcript reseed for safe resets and single-use sessions |
+| `freshSessionRecovery`                                    | Fresh recovery policy after a recoverable resumed-session failure           |
+| `reliability.watchdog`                                    | No-output timeout tuning, separate for fresh vs resumed runs                |
 
 `claude-stream-json` is more than a parser choice: it declares that the backend's `result` records carry Claude Code's terminal semantics, including `terminal_reason`. A reply-less `result` whose `terminal_reason` is `hook_stopped`, `stop_hook_prevented`, `aborted_tools`, `aborted_streaming`, `budget_exhausted`, or `max_turns` is a recorded turn stop: OpenClaw reports that reason to the user and does not replay the turn on a fallback model, because the backend's tool actions may already have run.
 
@@ -236,8 +236,8 @@ timeout.
   `session_expired` does so.
 
 Choose the value from the CLI or SDK session contract, not from a provider id
-or broad error class. The bundled Anthropic backend uses `"invalidated-only"`;
-its native session contract does not treat non-expiration failures as proof that the
+or broad error class. The bundled Anthropic and Google backends use `"invalidated-only"`;
+their native session contracts do not treat non-expiration failures as proof that the
 conversation can no longer resume.
 
 Prefer the smallest static config that matches the CLI. Add plugin callbacks
