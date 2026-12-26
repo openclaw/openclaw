@@ -10,6 +10,8 @@ final class RealtimeRelayDevice: @unchecked Sendable {
     private var storedFrames: [Data] = []
     private var callbacks: [@Sendable () -> Void] = []
     private var storedStops = 0
+    private var storedPrepares = 0
+    private var storedPlays = 0
     let scheduled = RealtimeRelayTestSignal<Int>(timeoutSeconds: 5)
     let prepared = RealtimeRelayTestSignal<Void>(timeoutSeconds: 5)
     let stopped = RealtimeRelayTestSignal<Int>(timeoutSeconds: 5)
@@ -31,7 +33,20 @@ final class RealtimeRelayDevice: @unchecked Sendable {
         self.lock.withLock { self.storedStops }
     }
 
+    var prepareCount: Int {
+        self.lock.withLock { self.storedPrepares }
+    }
+
+    var playCount: Int {
+        self.lock.withLock { self.storedPlays }
+    }
+
+    func play() {
+        self.lock.withLock { self.storedPlays += 1 }
+    }
+
     func prepare(_: Double) {
+        self.lock.withLock { self.storedPrepares += 1 }
         self.prepared.send(())
         self.prepareGate?.wait()
     }
@@ -89,8 +104,11 @@ final class RealtimeRelayProductionFixture {
             sessionid: "relay-1", mode: AnyCodable("realtime"), transport: AnyCodable("gateway-relay"),
             brain: AnyCodable("agent-consult"), relaysessionid: "relay-1"))
         self.player = RealtimePCMStreamingAudioPlayer(
-            preparePlayback: device.prepare, scheduleFrame: device.schedule,
-            stopPlayback: device.stop, playbackTime: { nil })
+            preparePlayback: device.prepare,
+            scheduleFrame: device.schedule,
+            startPlayback: device.play,
+            stopPlayback: device.stop,
+            playbackTime: { nil })
         self.session = RealtimeTalkRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { [events, runEvents, requests] _ in
@@ -168,6 +186,55 @@ extension RealtimeTalkRelaySessionPlaybackTests {
         #expect(!f.session._test_isOutputPlaying())
         #expect(f.device.frames == Array(repeating: Data(repeating: 1, count: 960), count: 20)
             + Array(repeating: Data(repeating: 2, count: 960), count: 20))
+    }
+}
+
+extension RealtimeTalkRelaySessionPlaybackTests {
+    enum InterruptionOutcome: CaseIterable { case ends, talkStops, userSpeaksAfterIt }
+
+    @Test(arguments: InterruptionOutcome.allCases)
+    func `reply that arrives during an interruption waits for it to end`(outcome: InterruptionOutcome) async throws {
+        let f = try RealtimeRelayProductionFixture()
+        defer { f.close() }
+        try await f.start()
+        f.player.setEngineInterrupted(true)
+        f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 1, count: 960 * 15)))
+        #expect(try await f.speaking.next("reply arrival"))
+        await f.player._test_waitForBackendOperations()
+        #expect(f.device.prepareCount == 0)
+
+        if outcome == .talkStops { f.session.stop() }
+        f.player.setEngineInterrupted(false)
+        await f.player._test_waitForBackendOperations()
+        guard outcome != .talkStops else {
+            #expect(f.device.prepareCount == 0)
+            return
+        }
+        try await f.device.waitForFrames(15)
+        guard outcome == .userSpeaksAfterIt else { return }
+        f.capture.emit(RealtimeTalkAudioFrame(
+            data: Data([1, 2]),
+            timestampMs: ProcessInfo.processInfo.systemUptime * 1000 + 1000,
+            rms: 0.5))
+        _ = try await f.device.stopped.next("reply stop")
+        #expect(!f.session._test_isOutputPlaying())
+    }
+
+    @Test func `reply that begins just before an interruption starts to play after it`() async throws {
+        let f = try RealtimeRelayProductionFixture()
+        defer { f.close() }
+        try await f.start()
+        f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 1, count: 960)))
+        try await f.device.waitForFrames(1)
+        f.player.setEngineInterrupted(true)
+        f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 1, count: 960 * 14)))
+        try await f.device.waitForFrames(15)
+        await f.player._test_waitForBackendOperations()
+        #expect(f.device.playCount == 0)
+
+        f.player.setEngineInterrupted(false)
+        await f.player._test_waitForBackendOperations()
+        #expect(f.device.playCount == 1)
     }
 }
 

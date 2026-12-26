@@ -575,17 +575,6 @@ public final class RealtimeTalkRelaySession {
         }
     }
 
-    public func setOutputInterrupted(_ interrupted: Bool) {
-        self.output.withLock { output in
-            output.isOutputPaused = interrupted
-            guard interrupted, output.isOutputPlaying else { return }
-            let marks = output.takePendingPlaybackMarks()
-            output.stopOutputPlayback()
-            output.acknowledgePlaybackMarks(marks)
-        }
-        self.drainOutputEffects()
-    }
-
     private func createRelaySession() async throws -> TalkSessionCreateResult {
         var payload: [String: AnyCodable] = [
             "sessionKey": AnyCodable(self.options.sessionKey),

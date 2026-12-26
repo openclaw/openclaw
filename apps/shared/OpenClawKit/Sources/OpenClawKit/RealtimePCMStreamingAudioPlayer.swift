@@ -35,7 +35,7 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
     typealias Completion = @Sendable () -> Void
     private let preparePlayback: (Double) throws -> Void
     private let scheduleFrame: (Data, Double, @escaping Completion) throws -> Void
-    private let startPlayback: () -> Void
+    private let startPlayback: () throws -> Void
     static let prebufferFrames = 15
     private var playbackStarted = false
     private let stopPlayback: () -> Void
@@ -48,6 +48,8 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
     private var playbackContinuation: AsyncStream<StreamingPlaybackResult>.Continuation?
     private var inputTask: Task<Void, Never>?
     private var inputFinished = false
+    private var isEngineInterrupted = false
+    private var interruptedStart: (@Sendable () -> Void)?
 
     public convenience init() {
         self.init(engine: AVAudioEngine(), ownsEngine: true)
@@ -57,7 +59,7 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
         self.init(engine: engine, ownsEngine: false)
     }
 
-    private convenience init(engine: AVAudioEngine, ownsEngine: Bool) {
+    convenience init(engine: AVAudioEngine, ownsEngine: Bool) {
         let node = AVAudioPlayerNode()
         engine.attach(node)
         #if os(iOS)
@@ -127,7 +129,14 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
                     completionCallbackType: .dataPlayedBack)
                 { _ in completion() }
             },
-            startPlayback: { if engine.isRunning { node.play() } },
+            startPlayback: {
+                if ownsEngine, !engine.isRunning {
+                    // Otherwise iOS skips the audio that was left when it stopped the engine.
+                    node.pause()
+                    try engine.start()
+                }
+                if engine.isRunning { node.play() }
+            },
             stopPlayback: {
                 node.stop()
                 if ownsEngine { engine.stop() }
@@ -143,7 +152,7 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
     init(
         preparePlayback: @escaping (Double) throws -> Void,
         scheduleFrame: @escaping (Data, Double, @escaping Completion) throws -> Void,
-        startPlayback: @escaping () -> Void = {},
+        startPlayback: @escaping () throws -> Void = {},
         stopPlayback: @escaping () -> Void,
         playbackTime: @escaping () -> Double?)
     {
@@ -182,7 +191,7 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
             let generation = self.generation
             self.playbackStarted = false
             self.playbackContinuation = results.continuation
-            self.backendQueue.async { [weak self] in
+            let start: @Sendable () -> Void = { [weak self] in
                 guard let self, self.isCurrent(generation) else { return }
                 do {
                     try self.preparePlayback(sampleRate)
@@ -196,6 +205,11 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
                     self.lock.withLock { self.finish(generation: generation, finished: false) }
                 }
             }
+            if self.isEngineInterrupted {
+                self.interruptedStart = start
+            } else {
+                self.backendQueue.async(execute: start)
+            }
             return resultTask
         }
     }
@@ -208,11 +222,23 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
         return interruptedAt
     }
 
+    public func setEngineInterrupted(_ interrupted: Bool) {
+        self.lock.withLock {
+            self.isEngineInterrupted = interrupted
+            guard !interrupted, let start = self.interruptedStart else { return }
+            self.interruptedStart = nil
+            self.backendQueue.async(execute: start)
+        }
+        if !interrupted { self.resumePlaybackAfterEngineRestart() }
+    }
+
     public func resumePlaybackAfterEngineRestart() {
         self.backendQueue.async { [weak self] in
             guard let self else { return }
-            let resume = self.lock.withLock { self.playbackStarted && self.playbackContinuation != nil }
-            if resume { self.startPlayback() }
+            let generation = self.lock.withLock {
+                self.playbackStarted && self.playbackContinuation != nil ? self.generation : nil
+            }
+            if let generation { self.startPlayback(generation: generation) }
         }
     }
 
@@ -315,7 +341,16 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
             return true
         }
         if start {
-            self.startPlayback()
+            self.startPlayback(generation: generation)
+        }
+    }
+
+    private func startPlayback(generation: UInt64) {
+        guard self.lock.withLock({ self.generation == generation && !self.isEngineInterrupted }) else { return }
+        do {
+            try self.startPlayback()
+        } catch {
+            self.lock.withLock { self.finish(generation: generation, finished: false) }
         }
     }
 

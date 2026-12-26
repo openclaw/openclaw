@@ -1,5 +1,4 @@
 import AVFAudio
-import OpenClawProtocol
 import XCTest
 @testable import OpenClaw
 @testable import OpenClawKit
@@ -51,44 +50,39 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
         XCTAssertEqual(failures, 1)
     }
 
-    func testReplyOnItsOwnEngineIsSilentOnlyWhileInterrupted() async throws {
-        var speaking = false
-        var statuses: [String] = []
-        let capture = try self.startCaptureWithoutHardware()
-        defer { capture.stop() }
-        let relay = RealtimeTalkRelaySession(
-            transport: RealtimeTalkRelayTransport(
-                subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
-                request: { _, _, _ in Data(#"{"ok":true}"#.utf8) }),
-            options: .init(sessionKey: "main", provider: nil, model: nil, voice: nil),
-            audioCapture: IOSRealtimeTalkAudioCapture(voiceProcessing: false),
-            pcmPlayer: RealtimePCMStreamingAudioPlayer(),
-            onStatus: { statuses.append($0) },
-            onSpeakingChanged: { speaking = $0 })
-        defer { relay.stop() }
-        relay._test_setRelaySessionId("relay-1")
-        capture.onInterruptionChanged = { relay.setOutputInterrupted(capture.isInterrupted) }
+    func testReplyOnItsOwnEnginePlaysToItsEndAfterAnInterruption() async throws {
+        for arrivesDuringInterruption in [false, true] {
+            let capture = try self.startCaptureWithoutHardware()
+            defer { capture.stop() }
+            let engine = AVAudioEngine()
+            let player = RealtimePCMStreamingAudioPlayer(engine: engine, ownsEngine: true)
+            defer { _ = player.stop() }
+            capture.onInterruptionChanged = { player.setEngineInterrupted(capture.isInterrupted) }
+            let node = try XCTUnwrap(engine.attachedNodes.compactMap { $0 as? AVAudioPlayerNode }.first)
+            let reply = AsyncThrowingStream<Data, Error>.makeStream()
+            reply.continuation.yield(Data(count: 48000))
+            reply.continuation.finish()
+            let finished = expectation(description: "The reply plays to its end")
 
-        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "turn-1"))
-        XCTAssertTrue(speaking)
-        self.postInterruption(.began)
-        XCTAssertFalse(speaking)
-        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "turn-1"))
-        XCTAssertFalse(speaking)
+            if arrivesDuringInterruption { self.postInterruption(.began) }
+            let playback = player.beginPlayback(stream: reply.stream, sampleRate: 24000)
+            Task {
+                if await playback.value.finished { finished.fulfill() }
+            }
+            if !arrivesDuringInterruption {
+                for _ in 0..<500 where !node.isPlaying {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                self.postInterruption(.began)
+                engine.pause()
+            }
+            await player._test_waitForBackendOperations()
+            XCTAssertFalse(engine.isRunning)
 
-        self.postInterruption(.ended)
-        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "turn-1"))
-        XCTAssertTrue(speaking)
-        XCTAssertEqual(statuses, [])
-    }
-
-    private func replyAudio(turnId: String) -> EventFrame {
-        EventFrame(type: "event", event: "talk.event", payload: AnyCodable([
-            "relaySessionId": "relay-1",
-            "type": "audio",
-            "audioBase64": Data(count: 48000).base64EncodedString(),
-            "talkEvent": ["turnId": turnId],
-        ] as [String: Any]))
+            capture.audioEngine.pause()
+            self.postInterruption(.ended)
+            await fulfillment(of: [finished], timeout: 5)
+        }
     }
 
     private func startCaptureWithoutHardware(

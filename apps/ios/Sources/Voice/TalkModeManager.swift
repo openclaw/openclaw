@@ -2803,20 +2803,20 @@ final class TalkModeManager {
         audioCapture.activateAudioSession = { [weak self] in try self?.configureOwnedRealtimeAudioSession() }
         self.realtimeRelayCapture = audioCapture
         self.isRealtimeRelaySpeaking = false
-        audioCapture.onInterruptionChanged = { [weak self] in
-            guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
-            let interrupted = self.isRealtimeRelayInterrupted
-            if !voiceProcessing {
-                self.realtimeRelaySession?.setOutputInterrupted(interrupted)
-            }
-            self.handleRealtimeRelayInterruption(interrupted)
-        }
         let pcmPlayer: RealtimePCMStreamingAudioPlayer
         if voiceProcessing {
             pcmPlayer = RealtimePCMStreamingAudioPlayer(sharedEngine: audioCapture.audioEngine)
             audioCapture.onEngineRestarted = { pcmPlayer.resumePlaybackAfterEngineRestart() }
         } else {
             pcmPlayer = RealtimePCMStreamingAudioPlayer()
+        }
+        audioCapture.onInterruptionChanged = { [weak self] in
+            guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
+            let interrupted = self.isRealtimeRelayInterrupted
+            if !voiceProcessing {
+                pcmPlayer.setEngineInterrupted(interrupted)
+            }
+            self.handleRealtimeRelayInterruption(interrupted)
         }
         return RealtimeTalkRelaySession(
             transport: .ios(gateway: gateway, route: gatewayRoute),
