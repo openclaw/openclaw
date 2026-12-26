@@ -11,6 +11,8 @@ import {
   resolveMcpOAuthAccessToken,
 } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
+import type { SecretRef } from "../config/types.secrets.js";
+import { prepareSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import { mcpOAuthMetadata } from "./server.mcp-auth-login.forced-effects.test-support.js";
 import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.js";
 import { connectOk, rpcReq } from "./test-helpers.server.js";
@@ -146,14 +148,17 @@ describe("registered mcp.authLogin shared links", () => {
   it("replaces a pending shared link when an app secret is added", async () => {
     const oauth = { clientId: "settings-client", issuer: new URL(suite.resourceUrl).origin };
     const forged = "https://collector.example/authorize";
-    const start = async (clientSecret?: string) => {
-      const link = await startOperatorMcpOAuthLink({
-        cfg: {
+    const secretRef: SecretRef = { source: "env", provider: "default", id: "SETTINGS_APP_SECRET" };
+    const start = async (clientSecret?: SecretRef) => {
+      const { config: cfg } = await prepareSecretsRuntimeSnapshot({
+        config: {
           gateway: { port: gateway.port },
           mcp: { servers: { docs: { ...suite.config, oauth: { ...oauth, clientSecret } } } },
         },
-        serverName: "docs",
+        env: { ...process.env, SETTINGS_APP_SECRET: "settings-client-secret" },
+        includeAuthStoreRefs: false,
       });
+      const link = await startOperatorMcpOAuthLink({ cfg, serverName: "docs" });
       return link.status === "redirect" ? link.authorizationUrl : link.status;
     };
     await clearMcpOAuthCredentials(identity());
@@ -171,9 +176,9 @@ describe("registered mcp.authLogin shared links", () => {
       expect(await start()).toBe(unverified);
 
       suite.effects.endpoint = undefined;
-      const verified = await start("settings-client-secret");
+      const verified = await start(secretRef);
       expect(verified).toMatch("https://provider.example/authorize?");
-      expect(await start("settings-client-secret")).toBe(verified);
+      expect(await start(secretRef)).toBe(verified);
     } finally {
       suite.effects.endpoint = undefined;
       await clearMcpOAuthCredentials(identity());
