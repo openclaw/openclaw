@@ -380,6 +380,18 @@ it("maps sent context consistently for plugin/internal hooks", () => {
     messageId: "out-1",
     ...group,
   });
+
+  for (const isFinalReply of [true, false] as const) {
+    const classified = buildCanonicalSentMessageHookContext({
+      ...delivery,
+      ...inputRouting,
+      isFinalReply,
+    });
+    expect(toPluginMessageSentEvent(classified).isFinalReply).toBe(isFinalReply);
+    expect(toInternalMessageSentContext(classified).isFinalReply).toBe(isFinalReply);
+  }
+  expect("isFinalReply" in toPluginMessageSentEvent(canonical)).toBe(false);
+  expect("isFinalReply" in toInternalMessageSentContext(canonical)).toBe(false);
 });
 
 it("projects normalized location and stable provider update identity", () => {

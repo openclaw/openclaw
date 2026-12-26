@@ -122,7 +122,7 @@ When `mediaStagingPending` is true, `media` is withheld and `originalMedia`
 describes the original attachments; do not treat remote paths as local files.
 
 `message:sent` contains `to`, `content`, `success`, `channelId`, and optional
-`error`, `accountId`, `conversationId`, `messageId`, `isGroup`, and `groupId`.
+`isFinalReply`, `error`, `accountId`, `conversationId`, `messageId`, `isGroup`, and `groupId`.
 A missing event proves neither success nor failure. Outbound delivery can report one
 outcome per message rather than per text chunk, and a partial failure can include a
 message ID for a part already sent. Do not blindly resend on failure: you can
