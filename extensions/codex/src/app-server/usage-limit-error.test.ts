@@ -32,11 +32,10 @@ function quotaFailure(reply: JsonValue) {
       ...runtime,
       error: Object.assign(new Error(source.message), { data: { ...source, rateLimits } }),
     });
-  const streamed = (rateLimits?: JsonValue, rateLimitsTrustedForProfile = true) =>
+  const streamed = (rateLimits?: JsonValue) =>
     refreshCodexUsageLimitPromptError({
       client,
       promptError: resolveCodexPromptError({ ...source, rateLimits }, runtime),
-      rateLimitsTrustedForProfile,
     });
   return { client, read, startup, streamed };
 }
@@ -248,11 +247,11 @@ it.each<{
   const { streamed, client, read } = quotaFailure(refreshed);
   rememberCodexRateLimitsRead(client, original);
   const revisionBefore = readCodexRateLimitsRevision(client);
-  const result = await streamed(original, true);
+  const result = await streamed(original);
   expect(read).toHaveBeenCalledOnce();
   expect(readCodexRateLimitsRevision(client)).toBe(revisionBefore);
   expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitsByLimitId.other");
-  expect(result?.rateLimitsForProfile).toEqual(original);
+  expect(result?.rateLimitsForProfile).toBeUndefined();
   expect(result?.promptError).toMatchObject({ code: undefined });
   expect(result?.message).toContain("Next reset in 5 hours");
   expect(result?.message).not.toContain("7 days");
@@ -290,12 +289,11 @@ it("keeps a known-reset streamed failure on the count-only path after a later sp
   const result = await refreshCodexUsageLimitPromptError({
     client,
     promptError,
-    rateLimitsTrustedForProfile: true,
   });
   expect(read).toHaveBeenCalledOnce();
   expect(readCodexRateLimitsRevision(client)).toBe(revisionBeforeFinalize);
   expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitsByLimitId.other");
-  expect(result?.rateLimitsForProfile).toEqual(original);
+  expect(result?.rateLimitsForProfile).toBeUndefined();
   expect(result?.message).toContain("Next reset in 5 hours");
   expect(result?.message).not.toContain("7 days");
   expect(result?.message).toContain("2 banked resets are available.");
@@ -353,7 +351,7 @@ it.each<{
   },
 );
 
-it("does not promote untrusted cached limits into a profile cooldown during a count-only refresh", async () => {
+it("leaves streamed cooldown selection to the finalizer during a count-only refresh", async () => {
   const original = { rateLimits: exhaustedLimit() };
   const { streamed, client, read } = quotaFailure({
     ordinaryUsageAllowed: false,
@@ -361,7 +359,7 @@ it("does not promote untrusted cached limits into a profile cooldown during a co
     rateLimitResetCredits: { availableCount: 2 },
   });
   rememberCodexRateLimitsRead(client, original);
-  const result = await streamed(original, false);
+  const result = await streamed(original);
   expect(read).toHaveBeenCalledOnce();
   expect(result?.rateLimitsForProfile).toBeUndefined();
   expect(result?.message).toContain("2 banked resets are available.");
@@ -384,9 +382,37 @@ it("preserves the native failover code when a count-only refresh sees a sibling 
     rateLimitResetCredits: { availableCount: 2 },
   });
   rememberCodexRateLimitsRead(client, original);
-  const result = await streamed(original, true);
+  const result = await streamed(original);
   expect(result?.promptError).toMatchObject({ code: undefined });
-  expect(result?.rateLimitsForProfile).toEqual(original);
+  expect(result?.rateLimitsForProfile).toBeUndefined();
+});
+
+it("honors a spend-cap notification received while a count-only inventory read is pending", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const original = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+  };
+  const { client } = createClientHarness();
+  onTestFinished(() => client.close());
+  rememberCodexRateLimitsRead(client, original);
+  vi.spyOn(client, "request").mockImplementation(async () => {
+    mergeCodexRateLimitsUpdate(client, {
+      rateLimits: { limitId: "codex", spendControlReached: true, primary: { usedPercent: 100 } },
+    });
+    return {
+      ordinaryUsageAllowed: false,
+      rateLimits: { limitId: "codex", spendControlReached: null },
+      rateLimitResetCredits: { availableCount: 2 },
+    };
+  });
+  const result = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError: resolveCodexPromptError({ ...source, rateLimits: original }, runtime),
+  });
+  expect(result?.message).toContain("Next reset in 5 hours");
+  expect(result?.message).not.toMatch(/banked reset|redeem/i);
+  expect(readRecentCodexRateLimits(client)).toHaveProperty("rateLimits.spendControlReached", true);
+  expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitResetCredits");
 });
 
 it("drops a pending count-only refresh reply when account/updated fires in flight", async () => {
@@ -408,7 +434,6 @@ it("drops a pending count-only refresh reply when account/updated fires in fligh
   const result = await refreshCodexUsageLimitPromptError({
     client,
     promptError: resolveCodexPromptError({ ...source, rateLimits: original }, runtime),
-    rateLimitsTrustedForProfile: true,
   });
   expect(result?.message).toContain("Next reset in 5 hours");
   expect(result?.message).not.toMatch(/banked reset|redeem/i);

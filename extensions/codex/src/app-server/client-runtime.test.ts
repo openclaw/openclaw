@@ -201,6 +201,12 @@ it("installs shared handlers once per physical client", async () => {
   });
   send({
     method: "account/updated",
+    params: { authMode: "chatgpt", planType: "pro", reason: "workspaceRoutingReady" },
+  });
+  await vi.waitFor(() => expect(mocks.mergeRateLimitUpdate).toHaveBeenCalledTimes(1));
+  expect(mocks.clearRateLimitsCache).not.toHaveBeenCalled();
+  send({
+    method: "account/updated",
     params: { authMode: "chatgpt", planType: "pro" },
   });
   send({
@@ -209,7 +215,6 @@ it("installs shared handlers once per physical client", async () => {
     params: { reason: "expired" },
   });
 
-  await vi.waitFor(() => expect(mocks.mergeRateLimitUpdate).toHaveBeenCalledTimes(1));
   await vi.waitFor(() => expect(mocks.clearRateLimitsCache).toHaveBeenCalledTimes(1));
   await vi.waitFor(() => expect(mocks.refreshAuth).toHaveBeenCalledTimes(1));
   expect(mocks.clearRateLimitsCache).toHaveBeenCalledWith(client);

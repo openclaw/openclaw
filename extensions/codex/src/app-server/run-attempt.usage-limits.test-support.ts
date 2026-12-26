@@ -420,5 +420,33 @@ export function registerCodexUsageLimitTests() {
         expectRateRead(harness, blocked);
       },
     );
+
+    it("uses the latest healthy in-turn quota for streamed cooldown persistence after a count-only refresh", async () => {
+      const resetsAt = Math.ceil(Date.now() / 1000) + 120;
+      const harness = createStartedThreadHarness(async (method) => {
+        if (method === "account/rateLimits/read") {
+          await harness.notify({
+            method: "account/rateLimits/updated",
+            params: { rateLimits: { limitId: "codex", primary: { usedPercent: 10 } } },
+          });
+          throw new Error("Account usage unavailable.");
+        }
+        return undefined;
+      });
+      const params = createUsageParams("recovered-streamed-usage-limit-agent");
+      saveAuthProfileStore(params.authProfileStore, params.agentDir);
+
+      const run = runCodexAppServerAttempt(params);
+      await waitForRequest(harness, run, "turn/start");
+      await harness.notify(rateLimitsUpdated(resetsAt));
+      await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error: usageError }));
+
+      const result = await run;
+
+      const promptError = expectUsageLimitPromptError(result);
+      expect(promptError.message).toContain("Next reset in");
+      expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
+      expectRateRead(harness, true);
+    });
   });
 }

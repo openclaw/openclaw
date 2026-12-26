@@ -208,7 +208,12 @@ export function ensureCodexAppServerClientRuntime(
       }
     }
     if (notification.method === "account/updated") {
-      clearCodexRateLimitsCache(client);
+      if (
+        !isJsonObject(notification.params) ||
+        notification.params.reason !== "workspaceRoutingReady"
+      ) {
+        clearCodexRateLimitsCache(client);
+      }
       return;
     }
     if (notification.method === "account/rateLimits/updated") {

@@ -217,29 +217,32 @@ export async function finalizeCodexAttempt(
         connection.authority,
       );
     }
-    const trustedInTurnLimits =
-      enrichedPromptError instanceof CodexUsageLimitPromptError &&
-      state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
-      readCodexRateLimitsRevision(resourceState.client) >
-        state.rateLimitsRevisionBeforeLastTurnStart;
     const refreshedUsageLimitPromptError = await refreshCodexUsageLimitPromptError({
       client: resourceState.client,
       promptError: enrichedPromptError,
-      rateLimitsTrustedForProfile: trustedInTurnLimits,
       timeoutMs: appServer.requestTimeoutMs,
       signal: runAbortController.signal,
     });
-    if (enrichedPromptError instanceof CodexUsageLimitPromptError) {
+    if (refreshedUsageLimitPromptError) {
+      enrichedPromptError = refreshedUsageLimitPromptError.promptError;
+    }
+    if (refreshedUsageLimitPromptError?.rateLimitsForProfile !== undefined) {
       await markCodexAuthProfileBlockedFromRateLimits({
         params,
         authProfileId: startupAuthProfileId,
-        rateLimits: refreshedUsageLimitPromptError
-          ? refreshedUsageLimitPromptError.rateLimitsForProfile
-          : trustedInTurnLimits
-            ? readRecentCodexRateLimits(resourceState.client)
-            : undefined,
+        rateLimits: refreshedUsageLimitPromptError.rateLimitsForProfile,
       });
-      enrichedPromptError = refreshedUsageLimitPromptError?.promptError ?? enrichedPromptError;
+    } else if (
+      enrichedPromptError instanceof CodexUsageLimitPromptError &&
+      state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
+      readCodexRateLimitsRevision(resourceState.client) >
+        state.rateLimitsRevisionBeforeLastTurnStart
+    ) {
+      await markCodexAuthProfileBlockedFromRateLimits({
+        params,
+        authProfileId: startupAuthProfileId,
+        rateLimits: readRecentCodexRateLimits(resourceState.client),
+      });
     }
     const projectTerminalOutcome = () => {
       const effectiveTimedOut = state.timeout !== undefined;

@@ -102,10 +102,15 @@ type CodexUsageLimitErrorParams = {
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
   resetCreditsRateLimits?: JsonValue;
+  spendControlReached?: boolean;
   rateLimitsAuthoritative?: boolean;
   priorRateLimitReachedType?: string;
   nowMs?: number;
 };
+
+export function hasCodexSpendControlReached(value: JsonValue | undefined): boolean {
+  return collectCodexRateLimitSnapshots(value).some((snapshot) => snapshot.spendControlReached);
+}
 
 export function resolveCodexRateLimitsReadParams(
   serverVersion: string | undefined,
@@ -206,6 +211,7 @@ export function describeCodexUsageLimitError(
     : undefined;
   const refreshOrdinaryUsageAllowed = readOrdinaryUsageAllowed(params.resetCreditsRateLimits);
   const canOfferResetCredits =
+    !params.spendControlReached &&
     !allSnapshots.some((snapshot) => snapshot.spendControlReached) &&
     !refreshSnapshots.some((snapshot) => snapshot.spendControlReached) &&
     !isNonRedeemableReachedType(blockingSnapshot?.rateLimitReachedType) &&
