@@ -37,23 +37,23 @@ openclaw migrate apply codex --yes --skill gog-vault77-google-workspace
 openclaw migrate apply codex --yes --plugin google-calendar
 ```
 
-| Flag                     | Description                                                                                                       |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| `--dry-run`              | Show the plan and change nothing. `apply` rejects it; use `plan`.                                                 |
-| `--from <path>`          | Folder to import from. See each provider below for its default.                                                   |
-| `--agent <id>`           | Agent to import into. Defaults to the default agent.                                                              |
-| `--include-secrets`      | Import credentials without asking. Required to import them with `--yes`. macOS can still ask for Keychain access. |
-| `--no-auth-credentials`  | Do not import credentials, and do not ask.                                                                        |
-| `--overwrite`            | Replace existing items that conflict.                                                                             |
-| `--yes`                  | Do not ask for confirmation. Required without a terminal.                                                         |
-| `--skill <name>`         | Import only this skill, by name or item ID. Repeatable.                                                           |
-| `--plugin <name>`        | Import only this Codex plugin, by name or item ID. Repeatable.                                                    |
-| `--item <id>`            | Import only this item from the plan, for example `auth:openai`. Repeatable.                                       |
-| `--verify-plugin-apps`   | Codex only. Check that the apps of each plugin are accessible before importing it. Slower.                        |
-| `--backup-output <path>` | File or folder for the backup. Omit the flag for the current directory; a blank value is rejected.                |
-| `--no-backup`            | Skip the backup. Needs `--force` when you already have OpenClaw data.                                             |
-| `--force`                | Confirm `--no-backup`.                                                                                            |
-| `--json`                 | Print JSON. Without `--yes`, `apply` prints the plan and changes nothing.                                         |
+| Flag                     | Description                                                                                                                                     |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--dry-run`              | Show the plan and change nothing. `apply` rejects it; use `plan`.                                                                               |
+| `--from <path>`          | Folder to import from. See each provider below for its default.                                                                                 |
+| `--agent <id>`           | Agent to import into. Defaults to the default agent.                                                                                            |
+| `--include-secrets`      | Import credentials without asking. Required to import them with `--yes`. macOS can still ask for Keychain access.                               |
+| `--no-auth-credentials`  | Do not import credentials, and do not ask.                                                                                                      |
+| `--overwrite`            | Replace existing items that conflict.                                                                                                           |
+| `--yes`                  | Do not ask for confirmation. Required without a terminal.                                                                                       |
+| `--skill <name>`         | Import only this skill, by name or item ID. Repeatable.                                                                                         |
+| `--plugin <name>`        | Import only this Codex plugin, by name or item ID. Repeatable.                                                                                  |
+| `--item <id>`            | Import only this item from the plan, for example `auth:openai`. Repeatable.                                                                     |
+| `--verify-plugin-apps`   | Codex only. Check that the apps of each plugin are accessible before importing it. Slower.                                                      |
+| `--backup-output <path>` | File or folder for the pre-migration backup. Omit the flag for the [backup default](/cli/backup); a blank value is rejected when a backup runs. |
+| `--no-backup`            | Skip the backup. Needs `--force` when you already have OpenClaw data.                                                                           |
+| `--force`                | Confirm `--no-backup`.                                                                                                                          |
+| `--json`                 | Print JSON. Without `--yes`, `apply` prints the plan and changes nothing.                                                                       |
 
 You can put flags before or after the subcommand. The one after it wins.
 
