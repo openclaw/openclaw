@@ -2581,6 +2581,47 @@ describe("idle summary held by keep-warm", () => {
     return { ...attempt, retry, compactHook };
   }
 
+  it("saves notes before it applies the summary after the cache expired", async () => {
+    let compactionsAtCheckpoint: number | undefined;
+    const checkpoint = vi.fn(async () => {
+      compactionsAtCheckpoint = compactionEntries(f.manager).length;
+      return "flushed";
+    });
+    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
+    await f.submit("back again");
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(compactionsAtCheckpoint).toBe(0);
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(ordinaryRequestMessages()).toContain(heldSummary);
+  });
+
+  it("keeps the held summary until its replacement is ready", async () => {
+    const f = await idleSession();
+    const { held } = promptCacheKeepWarmState;
+    const target = f.manager.getSessionTarget()!;
+    const first = expectDefined(heldFor(f.manager), "held summary");
+    const second = { ...first, result: { ...first.result, summary: "Newer summary." } };
+    {
+      using _failed = held.prepare(idleKey, target, first.source.storePath);
+      expect(heldFor(f.manager)).toBe(first);
+    }
+    expect(heldFor(f.manager)).toBe(first);
+    {
+      using replacement = held.prepare(idleKey, target, first.source.storePath);
+      replacement.hold(second);
+    }
+    expect(heldFor(f.manager)).toBe(second);
+    {
+      using replacement = held.prepare(idleKey, target, first.source.storePath);
+      held.discard(idleKey, second);
+      expect(heldFor(f.manager)).toBeUndefined();
+      replacement.hold(first);
+    }
+    expect(heldFor(f.manager)).toBe(first);
+    held.discard(idleKey, first);
+    expect(heldFor(f.manager)).toBeUndefined();
+  });
+
   it("settles the model-selected checkpoint when the bounded history header displaces it", async () => {
     const store = await storedManager();
     store.manager = await SessionManager.openAsync(store.scope, "/project/" + "p".repeat(512));

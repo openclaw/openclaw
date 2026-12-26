@@ -98,7 +98,7 @@ When a reply leaves a session within 60,000 tokens of its [compaction limit](/co
 
 ### When background summaries are off
 
-Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). Direct chats skip idle summaries while a memory plugin with its own provider, such as Knowledge, is active.
+Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). While a memory plugin with its own provider, such as Knowledge, is active, direct chats write no summary while idle. A summary written before the limit can still be used when you return, after the plugin saves its notes.
 
 <a id="worker-turns" />
 

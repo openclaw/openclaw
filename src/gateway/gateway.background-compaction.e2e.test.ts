@@ -28,6 +28,7 @@ const answers: string[] = [];
 const held: Array<() => void> = [];
 let measured = 1_000;
 let plugins: "memory" | undefined;
+let retention: "short" | "none" = "short";
 let summaries: "hold" | "write" | "fail" = "hold";
 
 const write = (response: ServerResponse, text: string, promptTokens: number) => {
@@ -65,7 +66,7 @@ const chat = createChatFixture("background-compaction", {
       ...config.agents,
       defaults: {
         ...config.agents?.defaults,
-        models: { [model.modelRef]: { params: { cacheRetention: "short", transport: "sse" } } },
+        models: { [model.modelRef]: { params: { cacheRetention: retention, transport: "sse" } } },
       },
     },
     ...(plugins === "memory"
@@ -160,6 +161,7 @@ beforeEach(async () => {
   promptCacheKeepWarmState.held.clear();
   summaries = "hold";
   plugins = undefined;
+  retention = "short";
   requests.length = 0;
   answers.length = 0;
   held.length = 0;
@@ -329,4 +331,15 @@ it("saves notes after the reply so the request at the trigger waits for nothing"
   expect(requests).toEqual(["answer"]);
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("keeps the normal notes timing when no early summary can be written", async () => {
+  retention = "none";
+  await start("memory");
+  const key = "agent:main:uncached";
+  await fill(key, ABOVE_EARLY_MARK);
+  await send(key, "Next question", ABOVE_EARLY_MARK);
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  expect(requests).toEqual(["answer", "answer"]);
+  expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
 }, 180_000);

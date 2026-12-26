@@ -27,8 +27,6 @@ type Sent = {
   startedAt: number;
   endedAt?: number;
   status?: number;
-  prefix: string;
-  carriesCheckpoint: boolean;
   usage?: { input: number; cached: number; output: number };
 };
 const sent: Sent[] = [];
@@ -129,8 +127,6 @@ const observe = () => {
               : "answer",
           model: parsed.model,
           startedAt: Date.now(),
-          prefix: JSON.stringify(parsed.input?.slice(0, 4) ?? ""),
-          carriesCheckpoint: body.includes("## Next") || body.includes("checkpoint of the earlier"),
         };
         sent.push(record);
         const response = await fetchModel(request);
@@ -297,17 +293,16 @@ describeLive("background compaction with a real model", () => {
         key,
         "What is the catalogue number of the blue map, who is the night guard, and where is the red ladder? Answer in one line.",
       );
-      report("swap", { ...swap, reply: await reply(key) });
+      report("swap", { ...swap, knows: (await reply(key)).includes(OLD_FACT) });
       const facts = await say(key, FACTS_QUESTION);
       const factsAnswer = await reply(key);
       report("facts", {
         ...facts,
         recalled: recalled(factsAnswer),
         of: BURIED.length,
-        reply: factsAnswer,
       });
       const after = await say(key, "Repeat the catalogue number only.");
-      report("after", { ...after, reply: await reply(key) });
+      report("after", { ...after, knows: (await reply(key)).includes(OLD_FACT) });
       expect(compactions(key)).toBe(1);
       const answer = await reply(key);
       expect(answer).toContain(OLD_FACT);
@@ -343,7 +338,7 @@ describeLive("background compaction with a real model", () => {
       "What is the catalogue number of the blue map and who is the night guard?",
     );
     const answer = await reply(key);
-    report("swap", { ...swap, reply: answer });
+    report("swap", { ...swap, knows: answer.includes(OLD_FACT) });
     expect(swap.requests.map(({ kind }) => kind)).toEqual(["answer"]);
     expect(compactions(key)).toBe(1);
     expect(answer).toContain(OLD_FACT);
@@ -371,7 +366,7 @@ describeLive("background compaction with a real model", () => {
         "Read part-1.txt, part-2.txt, part-3.txt and part-4.txt with the read tool, strictly one file per step and always the whole file in one call, because a code word can be on any line. Then list the four code words and the catalogue number of the blue map.",
       );
       const answer = await reply(key);
-      report("tools", { ...work, reply: answer });
+      report("tools", { ...work, knows: answer.includes(OLD_FACT) });
       expect(compactions(key)).toBeGreaterThanOrEqual(1);
       for (const word of [...words, OLD_FACT]) {
         expect(answer).toContain(word);
@@ -399,7 +394,7 @@ describeLive("background compaction with a real model", () => {
       "What is the catalogue number of the blue map, who is the night guard, and where is the red ladder? Answer in one line.",
     );
     const answer = await reply(key);
-    report("quick swap", { ...swap, reply: answer });
+    report("quick swap", { ...swap, knows: answer.includes(OLD_FACT) });
     expect(compactions(key)).toBe(1);
     expect(sent.filter(({ kind }) => kind === "summary")).toHaveLength(1);
     expect(answer).toContain(OLD_FACT);
@@ -418,11 +413,11 @@ describeLive("background compaction with a real model", () => {
       "What is the catalogue number of the blue map? Answer in one line.",
     );
     const answer = await reply(key);
-    report("switched", { ...switched, reply: answer });
+    report("switched", { ...switched, knows: answer.includes(OLD_FACT) });
     expect(answer).toContain(OLD_FACT);
     await chat.client.request("sessions.patch", { key, model: `openai/${MODEL}` });
     const back = await say(key, "Repeat the catalogue number only.");
-    report("back", { ...back, reply: await reply(key) });
+    report("back", { ...back, knows: (await reply(key)).includes(OLD_FACT) });
     expect(await reply(key)).toContain(OLD_FACT);
   }, 1_500_000);
 
@@ -450,18 +445,18 @@ describeLive("background compaction with a real model", () => {
           key,
           "What is the catalogue number of the blue map? Answer in one line.",
         );
-        return { ...swap, reply: await reply(key) };
+        return { ...swap, knows: (await reply(key)).includes(OLD_FACT) };
       }),
     );
     for (const swap of crossed) {
       report("side", swap);
-      expect(swap.reply).toContain(OLD_FACT);
+      expect(swap.knows).toBe(true);
     }
     const afterStop = await say(
       stopped,
       "What is the catalogue number of the blue map? Answer in one line.",
     );
-    report("after stop", { ...afterStop, reply: await reply(stopped) });
+    report("after stop", { ...afterStop, knows: (await reply(stopped)).includes(OLD_FACT) });
     expect(await reply(stopped)).toContain(OLD_FACT);
   }, 1_500_000);
 
@@ -495,7 +490,7 @@ describeLive("background compaction with a real model", () => {
         key,
         "What is the catalogue number of the blue map? Answer in one line.",
       );
-      report("cold return", { ...cold, reply: await reply(key) });
+      report("cold return", { ...cold, knows: (await reply(key)).includes(OLD_FACT) });
       expect(await reply(key)).toContain(OLD_FACT);
     },
     160 * 60_000,

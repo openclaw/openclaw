@@ -472,9 +472,7 @@ export function createRequestBoundaryCompaction(params: {
           log.debug(`Discarded the idle summary for ${sessionKey}: ${reason}`);
         }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
-        if (atTrigger) {
-          await runBoundaryMemoryCheckpoint();
-        }
+        await runBoundaryMemoryCheckpoint();
         idle.applicationAttempted = true;
         await compact(undefined, { precomputed: idle });
         await reconcile();

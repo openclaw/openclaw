@@ -255,10 +255,11 @@ export function scheduleSessionMaintenance(
           );
           return;
         }
+        let earlySummary = false;
         if (!request.compactionPending) {
           const { startEarlySummary } = await import("../prompt-cache-keep-warm.js");
-          runOutsideAsyncWorkScope(() => {
-            void startEarlySummary(
+          const planned = runOutsideAsyncWorkScope(() =>
+            startEarlySummary(
               {
                 agentId: sourceTarget.agentId ?? followupRun.run.agentId,
                 sessionKey,
@@ -267,8 +268,10 @@ export function scheduleSessionMaintenance(
               getGatewayRestartDrainSignal(),
             ).catch((error: unknown) => {
               log.warn(`Early compaction summary failed: ${formatErrorMessage(error)}`);
-            });
-          });
+              return false;
+            }),
+          );
+          earlySummary = await racePromiseWithAbortSignal(planned, owner.signal);
         }
         const currentRegistry = gatewayOwner ? gatewayOwner.current() : pluginRegistry;
         if (!currentRegistry) {
@@ -398,7 +401,7 @@ export function scheduleSessionMaintenance(
                                 followupRun,
                                 promptForEstimate: "",
                                 compactionPending: request.compactionPending,
-                                beforeEarlySummary: !request.compactionPending,
+                                beforeEarlySummary: earlySummary,
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,

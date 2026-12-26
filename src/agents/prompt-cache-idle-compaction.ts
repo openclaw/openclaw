@@ -21,7 +21,6 @@ export const IDLE_COMPACTION_MIN_PROMPT_TOKENS = 150_000;
 
 const EARLY_SUMMARY_LEAD_TOKENS = 60_000;
 
-/** Prompt size at which compaction runs before a request. */
 export function resolveCompactionTrigger(contextWindow: number, reserveTokens = 0): number {
   return Math.max(
     1,
@@ -32,12 +31,10 @@ export function resolveCompactionTrigger(contextWindow: number, reserveTokens = 
   );
 }
 
-/** How far below the compaction trigger a settled reply starts the summary in the background. */
 export function resolveEarlySummaryLead(contextWindow: number): number {
   return Math.min(EARLY_SUMMARY_LEAD_TOKENS, Math.floor(contextWindow * 0.15));
 }
 
-/** Whether applying this summary at the trigger leaves the chat well below it. */
 export function coversCompactionTrigger(idle: PromptCacheIdleCompaction, trigger: number): boolean {
   return idle.result.tokensBefore >= trigger / 2;
 }

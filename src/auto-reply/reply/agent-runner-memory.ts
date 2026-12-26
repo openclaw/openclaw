@@ -7,10 +7,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { combineMemoryCheckpointSignal } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
-import {
-  isIdleSummaryDisabled,
-  resolveEarlySummaryLead,
-} from "../../agents/prompt-cache-idle-compaction.js";
+import { resolveEarlySummaryLead } from "../../agents/prompt-cache-idle-compaction.js";
 import {
   resolveCompatibleAgentRuntimeForProvider,
   resolveSessionRuntimeOverrideForProvider,
@@ -147,9 +144,7 @@ export async function runMemoryFlushIfNeeded(
       Math.max(
         0,
         Math.floor(memoryFlushPlan.softThresholdTokens),
-        params.beforeEarlySummary && !isIdleSummaryDisabled(params.cfg)
-          ? resolveEarlySummaryLead(contextWindowTokens)
-          : 0,
+        params.beforeEarlySummary ? resolveEarlySummaryLead(contextWindowTokens) : 0,
       ),
   );
 

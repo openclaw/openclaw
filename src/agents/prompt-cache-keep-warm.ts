@@ -1140,9 +1140,6 @@ async function processCandidate(
   if (!source) {
     return undefined;
   }
-  if (summarize && held && heldOwn) {
-    state.held.discard(key, held);
-  }
   using preparation = summarize ? state.held.prepare(key, target, source.storePath) : undefined;
   const turn = await readSessionForkTurn(source, signal);
   const { model } = resolveSessionForkModel({
@@ -1231,9 +1228,7 @@ async function processCandidate(
       return undefined;
     }
     if (!outcome.cancelled) {
-      if (outcome.sent) {
-        state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
-      }
+      state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
       log.warn(
         `Prompt cache keep-warm failed for ${candidate.sessionKey}: ${formatErrorMessage(outcome.error)}`,
       );
@@ -1258,7 +1253,7 @@ async function processCandidate(
   if (
     preparation &&
     outcome.summary &&
-    !state.held.get(key, target) &&
+    state.held.get(key, target) === heldNow &&
     current &&
     !signal.aborted &&
     sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
@@ -1369,6 +1364,7 @@ async function writeEarlySummary(
   candidate: Candidate,
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
+  started: () => void,
 ): Promise<void> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1399,10 +1395,11 @@ async function writeEarlySummary(
     const own =
       held.route.provider === series.route.provider && held.route.model === series.route.model;
     if (own && observed.heldCurrent && held.result.tokensBefore >= trigger - 2 * lead) {
+      started();
       return;
     }
-    state.held.discard(key, held);
   }
+  started();
   using preparation = state.held.prepare(key, target, source.storePath);
   const turn = await readSessionForkTurn(source, signal);
   const { model } = resolveSessionForkModel({
@@ -1497,21 +1494,24 @@ async function writeEarlySummary(
 
 /**
  * Starts the summary in the background once a settled reply nears the compaction trigger, so the
- * request that reaches the trigger applies it instead of waiting for one.
+ * request that reaches the trigger applies it instead of waiting for one. Resolves once planned:
+ * true when a summary is being written or already held.
  */
 export async function startEarlySummary(
   candidate: Omit<Candidate, "dueAtMs">,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
+  if (state.early.has(key)) {
+    return true;
+  }
   if (
     isIdleSummaryDisabled(cfg) ||
-    state.early.has(key) ||
     state.early.size >= MAX_EARLY_SUMMARIES ||
     !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)
   ) {
-    return;
+    return false;
   }
   const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
   const promptTokens = resolveFreshSessionTotalTokens(session?.entry);
@@ -1525,7 +1525,7 @@ export async function startEarlySummary(
     state.early.has(key) ||
     state.early.size >= MAX_EARLY_SUMMARIES
   ) {
-    return;
+    return state.early.has(key);
   }
   const { model } = resolveSessionForkModel({
     cfg,
@@ -1533,10 +1533,14 @@ export async function startEarlySummary(
     entry: session.entry,
   });
   if (!model) {
-    return;
+    return false;
   }
+  const planned = Promise.withResolvers<boolean>();
   const done = runWithGatewayIndependentRootWorkAdmission(
-    () => writeEarlySummary(cfg, { ...candidate, dueAtMs: 0 }, session, signal),
+    () =>
+      writeEarlySummary(cfg, { ...candidate, dueAtMs: 0 }, session, signal, () =>
+        planned.resolve(true),
+      ),
     "early-compaction-summary",
     signal,
   )
@@ -1549,9 +1553,10 @@ export async function startEarlySummary(
     })
     .finally(() => {
       state.early.delete(key);
+      planned.resolve(false);
     });
   state.early.set(key, { sessionId: session.entry.sessionId, route: model, done });
-  await done;
+  return planned.promise;
 }
 
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {

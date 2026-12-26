@@ -34,7 +34,6 @@ export type PromptCacheIdleCompaction = {
   row?: { agentId: string; sessionKey: string; storePath: string };
 };
 
-/** A summary being written in the background while its chat continues. */
 export type EarlySummary = {
   sessionId: string;
   route: { provider: string; model: string };
@@ -45,6 +44,8 @@ type PreparedSlot = {
   target: SessionTranscriptTargetBinding;
   databasePath?: string;
   idle?: PromptCacheIdleCompaction;
+  /** A replacement is being written, so the slot outlives the summary it still holds. */
+  replacing?: boolean;
 };
 
 // A summary no longer held leaves its session row too.
@@ -90,9 +91,10 @@ class HeldIdleCompactions {
   }
 
   prepare(key: string, target: SessionTranscriptTargetBinding, databasePath?: string) {
-    const slot: PreparedSlot = { target, databasePath };
     const slots = this.#prepared.get(key) ?? new Set<PreparedSlot>();
     const previous = this.#slot(key, target, databasePath);
+    const replaced = previous?.idle;
+    const slot: PreparedSlot = { target, databasePath, idle: replaced, replacing: true };
     if (previous) {
       slots.delete(previous);
     }
@@ -100,11 +102,16 @@ class HeldIdleCompactions {
     this.#prepared.set(key, slots);
     return {
       hold: (idle: PromptCacheIdleCompaction) => {
-        if (this.#prepared.get(key)?.has(slot) && !this.get(key, target)) {
+        const current = this.get(key, target);
+        if (
+          this.#prepared.get(key)?.has(slot) &&
+          (!current || (current === replaced && !current.pendingAppend))
+        ) {
           slot.idle = idle;
         }
       },
       [Symbol.dispose]: () => {
+        slot.replacing = false;
         if (!slot.idle) {
           this.#remove(key, slot);
         }
@@ -115,7 +122,11 @@ class HeldIdleCompactions {
   discard(key: string, idle: PromptCacheIdleCompaction) {
     for (const slot of this.#prepared.get(key) ?? []) {
       if (slot.idle === idle) {
-        this.#remove(key, slot);
+        if (slot.replacing) {
+          slot.idle = undefined;
+        } else {
+          this.#remove(key, slot);
+        }
         release(idle);
         return;
       }
