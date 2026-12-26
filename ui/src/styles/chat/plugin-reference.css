@@ -1,0 +1,67 @@
+.markdown-plugin-reference {
+  display: inline;
+  margin: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0 0.2em;
+  background: var(--person-reference-bg);
+  color: var(--chat-text-link, var(--link));
+  font: inherit;
+  font-weight: 550;
+  line-height: inherit;
+  overflow-wrap: anywhere;
+  text-align: inherit;
+  cursor: default;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.markdown-plugin-reference:hover {
+  background: var(--person-reference-hover-bg);
+}
+
+/* Keep the original @ in native selections and copied text, hidden visually beside the icon. */
+.markdown-plugin-reference__prefix {
+  font-size: 0;
+}
+
+.markdown-plugin-reference__avatar {
+  display: inline-block;
+  width: 1.25em;
+  height: 1.25em;
+  margin-inline-end: 0.25em;
+  overflow: hidden;
+  border-radius: 4px;
+  vertical-align: calc((1cap - 1.25em) / 2);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.markdown-plugin-reference__icon,
+.markdown-plugin-reference__avatar > .plugins-tile {
+  display: block;
+  width: 100%;
+  height: 100%;
+  flex: none;
+  margin: 0;
+  border-radius: inherit;
+  object-fit: contain;
+}
+
+.markdown-plugin-reference__avatar > .plugins-tile--fallback {
+  display: grid;
+  place-items: center;
+  color: rgb(255 255 255 / 92%);
+  font-family: var(--mono);
+  font-size: 0.58em;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+}
+
+.markdown-plugin-reference__avatar > .plugins-tile--fallback svg {
+  width: 0.8em;
+  height: 0.8em;
+}
