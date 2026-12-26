@@ -140,9 +140,12 @@ allowlist (`agents.defaults.skills` or `agents.entries.*.skills`) includes it.
 
 ## Documentation
 
-The prompt points the agent to the local docs, or to
-[https://docs.openclaw.ai](https://docs.openclaw.ai) when there is no local copy. The agent
-is told to use these docs for questions about OpenClaw, and to check
+The prompt points the agent to the local docs, and to the docs on GitHub at the commit of the
+running build, so an agent on a release reads the docs of that release. For source, the prompt
+names the local Git checkout when one is available, and otherwise the GitHub source at that
+commit. If that commit was never published, or the build records no commit, the agent uses
+[https://docs.openclaw.ai](https://docs.openclaw.ai), which describes the development branch. The
+agent is told to use these docs for questions about OpenClaw, and to check
 [`session_status`](/concepts/session-tool#status-and-orchestration-helpers) with
 `capabilities: true` before it says that something is not possible.
 
