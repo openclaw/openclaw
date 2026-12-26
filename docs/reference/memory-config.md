@@ -408,7 +408,7 @@ OpenClaw syncs and watches memory files automatically. There are no timing setti
 The warning "Memory file watching is tracking ..." gives the number of watched paths. It does not mean that you reached a host limit.
 
 1. Remove `memory.search.extraPaths` entries you do not need, or narrow their directories. Global and per-agent entries are combined, so an empty per-agent list does not remove global ones.
-2. Limit depth with a simple `pattern`. `*/README.md` watches two levels. Patterns with `**`, braces, brackets, parentheses, or `.`/`..` segments do not reduce watching.
+2. Limit depth and scanning with a simple `pattern`. `*/README.md` watches two levels, and patterns without braces, brackets, parentheses, or `.`/`..` segments (including prefix-scoped `**` patterns such as `notes/**/*.md`) also prune non-matching directories during scans and ignore events that cannot affect an indexed file or directory. Patterns with braces, brackets, parentheses, or `.`/`..` segments filter indexed files conservatively without pruning directories.
 3. If that is not enough, review the file-watch and open-file limits on the Gateway host.
 4. Restart the Gateway, then run the `openclaw memory index --force` command that the warning prints. See [memory index](/cli/memory#memory-index).
 
