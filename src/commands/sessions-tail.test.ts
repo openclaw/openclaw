@@ -75,7 +75,7 @@ describe("sessionsTailCommand", () => {
 
   let tmpDir: string;
   let storePath: string;
-  const explicitTail = (options: Parameters<typeof sessionsTailCommand>[0] = {}) =>
+  const explicitTail = (options: Parameters<typeof sessionsTailCommand>[0]) =>
     tail({ agent: "main", store: storePath, sessionKey, ...options });
   const listeners = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
 

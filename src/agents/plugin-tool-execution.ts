@@ -21,7 +21,7 @@ import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result
 
 export type PluginToolExecutionCapabilities = Pick<
   OpenClawPluginToolContext<2>,
-  "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
+  "sessionExec" | "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
 >;
 
 export function preparePluginToolExecutionCapabilities(params: {

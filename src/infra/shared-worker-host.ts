@@ -146,6 +146,7 @@ class SharedWorkerHost {
   readonly worker: RetainedNativeWorker;
   readonly control: MessagePort;
   readonly endpoints = new Map<number, HostedWorkerEndpoint>();
+  private readonly referenced = new Set<number>();
   private readonly activeWork = new Int32Array(new SharedArrayBuffer(8));
   failure?: Error;
   failedBy?: HostedWorkerEndpoint;
@@ -236,6 +237,20 @@ class SharedWorkerHost {
     this.physicalStop = undefined;
     for (const endpoint of this.endpoints.values()) {
       endpoint.rejectStop(outcome.error);
+    }
+  }
+
+  setReferenced(id: number, referenced: boolean): void {
+    if (this.failure) {
+      return;
+    }
+    if (referenced) {
+      if (this.referenced.size === 0) {
+        this.worker.ref();
+      }
+      this.referenced.add(id);
+    } else if (this.referenced.delete(id) && this.referenced.size === 0) {
+      this.worker.unref();
     }
   }
 
@@ -390,6 +405,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
       { type: "attach", id: this.id, kind, port: port2, workerData: options.workerData, ready },
       [port2, ...(options.transferList ?? [])],
     );
+    this.ref();
   }
 
   get threadId(): number {
@@ -411,11 +427,15 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   }
 
   ref(): this {
-    this.port.ref();
+    if (!this.executionStopped) {
+      this.host.setReferenced(this.id, true);
+      this.port.ref();
+    }
     return this;
   }
 
   unref(): this {
+    this.host.setReferenced(this.id, false);
     this.port.unref();
     return this;
   }
@@ -559,6 +579,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     this.executionStopped = true;
     this.executionExitCode = code;
     this.terminalFailure = failure;
+    this.host.setReferenced(this.id, false);
     this.host.endpoints.delete(this.id);
     this.port.close();
     if (failure && this.listenerCount("error") > 0) {

@@ -142,6 +142,7 @@ it("L6/Y1/Y2: Gateway usage protects read skills, and post-turn cleanup is daily
         config: cfg,
         agentId: targetAgentId,
         runId: "maintenance-turn",
+        agentHarnessId: "openclaw",
         sessionKey: `agent:${targetAgentId}:main`,
         workspaceDir: state.workspaceDir,
         trigger: "user",
@@ -193,9 +194,12 @@ it("L6/Y1/Y2: Gateway usage protects read skills, and post-turn cleanup is daily
     });
     workshop = await startWorkshopService(config);
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(now);
+    vi.setSystemTime(birth);
     setRuntimeConfigSnapshot(config);
     timers = start();
+    await finishTurn();
+    await finishTurn(config, otherAgentId);
+    vi.setSystemTime(now);
     const snapshot = await buildSkillSnapshot(state.workspaceDir, { config, agentId });
     const read = wrapToolWithBeforeToolCallHook(createReadTool(state.workspaceDir), {
       agentId,
@@ -289,7 +293,7 @@ it.each([
         model: "anthropic/claude-test",
         models: {
           "anthropic/*": {
-            agentRuntime: { id: reason === "native-runtime" ? "codex" : "openclaw" },
+            agentRuntime: { id: reason === "native-runtime" ? "claude-cli" : "openclaw" },
           },
         },
         ...(reason === "sandboxed" ? { sandbox: { mode: "all" as const } } : {}),

@@ -1,5 +1,6 @@
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveScheduledRequester } from "../cron/execution-context.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -25,6 +26,20 @@ export async function captureCronJobTurnTarget(params: {
       ...(params.purpose === "notice" ? { assertCurrent: assertJobCurrent } : {}),
     });
     bindGatewayContextResolver(target, context.resolveGatewayContext ?? (() => context));
+    if (
+      params.purpose === "followup" &&
+      job.payload.kind === "script" &&
+      requester.kind !== "unknown" &&
+      !(
+        job.deleteAfterRun === true &&
+        (job.schedule.kind === "at" || job.schedule.kind === "on-exit")
+      )
+    ) {
+      target.retainedScriptWake = {
+        jobId: job.id,
+        jobRevision: resolveCronJobConfigRevision(job),
+      };
+    }
     return target;
   };
   const requester = resolveScheduledRequester(job);

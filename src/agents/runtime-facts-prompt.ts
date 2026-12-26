@@ -39,7 +39,10 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
     return undefined;
   }
   const { capabilityToolNames: tools, bashElevated: elevated } = params;
-  if (!tools.has("exec") || !tools.has("process") || isSecretEgressProxyActive()) {
+  const prefix = ["", "gateway_", "sandbox_"].find(
+    (p) => tools.has(`${p}exec`) && tools.has(`${p}process`),
+  );
+  if (prefix === undefined || isSecretEgressProxyActive()) {
     return undefined;
   }
   const { resolveExecElevatedMode } = await import("./bash-tools.exec-target.js");
@@ -53,7 +56,7 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
   }
   const { canStartDurableExecProcess } = await import("./bash-process-durable.js");
   return (await canStartDurableExecProcess(params))
-    ? "A Gateway update restart is pending. For this turn only: for unattended non-PTY `exec` work over 2 minutes that needs no input and may keep running if this request is stopped, use `background: true` with `timeoutSeconds` so it survives the restart."
+    ? `A Gateway update restart is pending. For this turn only: for unattended non-PTY \`${prefix}exec\` work over 2 minutes that needs no input and may keep running if this request is stopped, use \`background: true\` with \`timeoutSeconds\` so it survives the restart.`
     : undefined;
 }
 

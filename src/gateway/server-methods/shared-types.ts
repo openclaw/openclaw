@@ -187,6 +187,7 @@ type GatewayKernelContext = {
   cronStorePath: string;
   getRuntimeConfig: () => OpenClawConfig;
   isSessionOrchestrator?: (agentId: string) => boolean;
+  startupRequiredAgentId?: string;
   agentDatabaseStartup?: import("../../state/agent-database-preparation-context.js").AgentDatabasePreparation;
   restartResumeWindows?: import("../../infra/gateway-boot-lifecycle.js").GatewayRestartResumeWindows;
   restartLoopBreakerTripped?: boolean;
@@ -438,6 +439,7 @@ export type GatewayRequestContext = GatewayKernelContext &
   GatewayResidentBridgeContext & {
     trackExecution: typeof import("../../shared/async-work-scope.js").trackAsyncWork;
     localEmbedded?: true;
+    oneShotCliSessionKey?: string;
     loadReplyDispatchRuntime?: (params: {
       agentId: string;
       abortSignal?: AbortSignal;
@@ -468,6 +470,10 @@ export type GatewayRequestOptions = {
   methodRegistry?: GatewayMethodRegistryView;
   expectedProfileBinding?: import("../expected-profile.js").ExpectedProfileBinding;
   prepareDispatchCurrent?: () => Promise<void>;
+  onSessionQueueClearApplied?: () => void;
+  onSessionLabelCommitted?: () => void;
+  onSessionMessageSubscriptionApplied?: () => void;
+  takeSessionInterventionDecision?: () => (() => void) | undefined;
   /**
    * In-process Gateway lifetime guard composed into durable session mutations.
    * @deprecated For approval persistence use api.runtime.gateway.request with host-bound authority;

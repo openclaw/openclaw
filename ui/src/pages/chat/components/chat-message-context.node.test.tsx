@@ -49,7 +49,7 @@ it.each([
     contextUsage: { state: "available", promptTokens: 0, totalTokens: 0 },
     expected: null,
   },
-  { name: "legacy usage", contextUsage: undefined, expected: "88% ctx" },
+  { name: "usage without a context snapshot", contextUsage: undefined, expected: null },
 ])("renders sanitized $name independently from billing", ({ contextUsage, expected }) => {
   const container = renderHistory([
     historyMessage({
@@ -71,12 +71,28 @@ it.each([
 });
 
 it.each([
+  {
+    name: "rounded-down partial",
+    marker: { total: 0.00499432, status: "partial" },
+    expected: "≥ $0.0049",
+  },
+  { name: "partial", marker: { status: "partial" }, expected: "≥ $0.250" },
+  { name: "complete", marker: { status: "complete" }, expected: "$0.250" },
+  { name: "billed", marker: { totalOrigin: "provider-billed" }, expected: "$0.250" },
+])("renders a sanitized $name cost", ({ marker, expected }) => {
+  const container = renderHistory([
+    historyMessage({ input: 10, output: 1, cost: { total: 0.25, ...marker } }),
+  ]);
+  expect(container.querySelector(".msg-meta__cost")?.textContent).toBe(expected);
+});
+
+it.each([
   { reversed: false, unavailable: false },
   { reversed: true, unavailable: false },
   { reversed: false, unavailable: true },
   { reversed: true, unavailable: true },
 ])(
-  "prefers context snapshots over legacy billing (reversed: $reversed, unavailable: $unavailable)",
+  "never takes context from billing totals (reversed: $reversed, unavailable: $unavailable)",
   ({ reversed, unavailable }) => {
     const messages = [
       historyMessage({ input: 150_000, output: 10 }),

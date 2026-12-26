@@ -9,6 +9,7 @@ import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { messageRecoveryKey } from "../chat-message-recovery.ts";
 import { createInitialChatRealtimeState } from "../chat-realtime.ts";
 import * as chatThreadBuild from "../chat-thread-build.ts";
+import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { setExpansionState } from "../chat-thread.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
@@ -336,14 +337,7 @@ describe("transcript projection", () => {
     expect(voice("-stream")).toBeNull();
     expect(projectRows).not.toHaveBeenCalled();
 
-    setMessages([
-      prompt,
-      {
-        role: "assistant",
-        content: "Final answer.",
-        __openclaw: { id: "voice:answer" },
-      },
-    ]);
+    setMessages([prompt, untimedMessage("assistant", "Final answer.", { id: "voice:answer" })]);
     flush();
     expect(voice()).toBeNull();
     expect(

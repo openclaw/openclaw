@@ -646,7 +646,7 @@ async function waitForQueuedTalkSteer(client: GatewayClient, sessionKey: string)
   throw new Error(`timed out waiting for steerable Talk run: ${JSON.stringify(lastResult)}`);
 }
 
-export async function waitForTalkIdle(gateway: Pick<QaGatewayChild, "call">) {
+async function waitForTalkIdle(gateway: Pick<QaGatewayChild, "call">) {
   const deadline = Date.now() + 20_000;
   for (;;) {
     const { events } = (await gateway.call("diagnostics.stability", {

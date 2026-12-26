@@ -94,7 +94,9 @@ scenario:
         - only bundled plugins can register Codex app-server extension factories
         - compaction provider "kitchen-sink-compaction-provider" registration missing summarize
         - context engine registration missing id
+        - Gateway access policy requires an authorize handler
         - hosted media resolver registration missing resolver
+        - invalid versioned decision provider contract
         - "http route registration missing or invalid auth: /kitchen-sink/http-route"
         - "plugin must declare contracts.embeddingProviders for adapter: kitchen-sink-embedding-provider"
         - "trusted tool policy registration requires id, description, and evaluate()"
@@ -106,6 +108,7 @@ scenario:
         - session extension registration requires namespace and description
         - session scheduler job registration requires unique id, sessionKey, and kind
         - "plugin must declare contracts.tools for: kitchen-sink-tool"
+        - storage provider registration missing label
         - tool metadata registration missing toolName
         - invalid widget presenter registration
         - "worker provider registration missing method: resolveAllocation"
@@ -205,10 +208,6 @@ flow:
                   diagnostics: [...(pluginList.diagnostics ?? []), ...(inspect.diagnostics ?? [])]
                     .filter((entry) => entry?.level === "error")
                     .map((entry) => String(entry.message ?? "")),
-                  unexpectedDiagnostics: [...new Set([...(pluginList.diagnostics ?? []), ...(inspect.diagnostics ?? [])]
-                    .filter((entry) => entry?.level === "error")
-                    .map((entry) => String(entry.message ?? ""))
-                    .filter((message) => !config.allowedAdversarialDiagnostics.includes(message)))],
                 };
               })()
         - assert:
@@ -244,9 +243,9 @@ flow:
             message:
               expr: "`External Kitchen Sink plugin unexpectedly registered bundled-only agent harness: ${JSON.stringify(inspectFacts.agentHarnessIds)}`"
         - assert:
-            expr: "inspectFacts.unexpectedDiagnostics.length === 0"
+            expr: "inspectFacts.diagnostics.length === 0"
             message:
-              expr: "`Kitchen Sink conformance personality emitted unexpected diagnostics: ${JSON.stringify(inspectFacts.unexpectedDiagnostics)}`"
+              expr: "`Kitchen Sink conformance personality emitted unexpected diagnostics: ${JSON.stringify(inspectFacts.diagnostics)}`"
       detailsExpr: inspectFacts
 
     - name: restarts gateway with Kitchen Sink configured

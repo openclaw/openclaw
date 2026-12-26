@@ -153,6 +153,7 @@ suite.define(() => {
           if (!incognito) {
             await navigationDrawerToggle(page).click();
             await page.mouse.move(0, 0);
+            await expect.poll(() => page.locator("openclaw-tooltip[open]").count()).toBe(0);
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
               .toBe("true");

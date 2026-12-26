@@ -282,9 +282,6 @@ const ownerRows = rows.map((row) => ({ ...row, parsedKey: parseAgentSessionKey(r
 const requesterRoots = [
   ...new Set(Array.from(snapshot.values(), (entry) => entry.requesterSessionKey)),
 ];
-const lookup = memory.getSubagentSessionReadLookup(memory.subagentRuns);
-let previousTopology = lookup.captureTopology();
-let topologyChanges = 0;
 let checksum = 0;
 let sequence = 0;
 let ownerCpuMicros = 0;
@@ -382,11 +379,6 @@ async function resolveList() {
   const clock = now + Math.floor((sequence * 1000) / 48);
   assert.ok(resident);
   const index = resident.read(clock);
-  const topology = lookup.captureTopology();
-  if (topology !== previousTopology) {
-    topologyChanges++;
-  }
-  previousTopology = topology;
   if (sampleOwnerRegions) {
     const readDescendants = () => readActiveDescendants(index);
     const readOwners = () => {
@@ -481,7 +473,6 @@ try {
   await nextTurn();
   await nextTurn();
   gcEntries.length = 0;
-  topologyChanges = 0;
   checksum = 0;
   ownerCpuMicros = 0;
   ownerReads = 0;
@@ -616,7 +607,6 @@ try {
     allocatedBytesPerUpdate:
       allocatedBytes === undefined ? undefined : allocatedBytes / work.updates,
     gc,
-    topologyChanges,
     checksum,
     heapBefore,
     heapAfter,

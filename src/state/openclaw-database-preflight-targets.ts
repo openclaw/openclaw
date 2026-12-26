@@ -120,6 +120,7 @@ export function collectAgentDatabasePreflightTargets(options: {
     | readonly AgentTarget[]
     | ((registered: readonly AgentTarget[]) => readonly AgentTarget[]);
   configuredAgentDatabaseCandidatePaths?: readonly string[];
+  nativeAgentDatabaseOwners?: ReadonlyMap<string, string | undefined>;
   inspectHeldAgentDatabaseTargets?: readonly AgentTarget[];
   requireStartupMigrationReadiness?: boolean;
   agentAdmissionConfig?: OpenClawDatabasePreflightOptions["agentAdmissionConfig"];
@@ -185,7 +186,10 @@ export function collectAgentDatabasePreflightTargets(options: {
     ...(options.configuredAgentDatabaseCandidatePaths ?? []).map((candidatePath) => ({
       agentId:
         options.requireStartupMigrationReadiness || options.agentAdmissionConfig
-          ? resolveUnsuffixedSqliteTargetFromSessionStorePath(candidatePath).agentId
+          ? ((purpose === "runtime"
+              ? options.nativeAgentDatabaseOwners?.get(candidatePath)
+              : undefined) ??
+            resolveUnsuffixedSqliteTargetFromSessionStorePath(candidatePath).agentId)
           : undefined,
       path: candidatePath,
     })),

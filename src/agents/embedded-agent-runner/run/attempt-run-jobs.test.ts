@@ -17,6 +17,7 @@ import {
 } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
+import { createProcessTool } from "../../bash-tools.process.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
 import { runWithInFlightExecWork, trackInFlightExecWork } from "../../tool-search-scheduling.js";
 import { estimateToolResultTextChars } from "../tool-result-text-budget.js";
@@ -125,6 +126,84 @@ it("waits for an accepted exec that is still starting before deciding there is n
     expect(sent[0]).toContain("LATE_BUILD");
     expect(sent[0]).toContain("Process exited with code 2.");
   });
+});
+
+it(
+  "ends input for a run job that registers while collection waits for exec startup",
+  { timeout: 10_000 },
+  async () => {
+    const started = createDeferredCore();
+    await runWithInFlightExecWork(new AsyncWorkScope(), async () => {
+      const accepted = trackInFlightExecWork(async () => {
+        await started.promise;
+        const job = createProcessSessionFixture({
+          id: "reader",
+          backgrounded: true,
+          cleanupMs: 60_000,
+          maxOutputChars: 80_000,
+          pendingMaxOutputChars: 80_000,
+        });
+        Object.assign(job, {
+          scopeKey,
+          agentId: "main",
+          sessionKey: scopeKey,
+          runWaitsForExit: true,
+        });
+        job.stdin = {
+          write: () => {},
+          end: () => {
+            if (job.exited) {
+              return;
+            }
+            appendOutput(job, "stdout", "STDIN_CLOSED");
+            markExited(job, 0, null, "completed");
+          },
+        };
+        addSession(job);
+      });
+      const delivery = deliver();
+      started.resolve();
+      await accepted;
+      const { sent } = await delivery;
+      expect(sent[0]).toContain("STDIN_CLOSED");
+    });
+  },
+);
+
+it("returns a finished job and keeps a live sibling's input writable", async () => {
+  finishedJob("build", "BUILD_DONE", 0);
+  const prompt = createProcessSessionFixture({
+    id: "prompt",
+    backgrounded: true,
+    cleanupMs: 60_000,
+    maxOutputChars: 80_000,
+    pendingMaxOutputChars: 80_000,
+  });
+  Object.assign(prompt, { scopeKey, agentId: "main", sessionKey: scopeKey, runWaitsForExit: true });
+  const written: string[] = [];
+  const stdin = {
+    writableEnded: false,
+    write: (data: string | Buffer, done?: (error?: Error | null) => void) => {
+      written.push(String(data));
+      done?.();
+    },
+    end: () => {
+      stdin.writableEnded = true;
+    },
+  };
+  prompt.stdin = stdin;
+  addSession(prompt);
+
+  const { sent } = await deliver();
+  const write = await createProcessTool({
+    scopeKey,
+    agentId: "main",
+    sessionKey: scopeKey,
+  }).execute("write", { action: "write", sessionId: "prompt", data: "hi\n" });
+
+  expect(sent[0]).toContain("BUILD_DONE");
+  expect(JSON.stringify(write.content)).not.toContain("not writable");
+  expect(written).toEqual(["hi\n"]);
 });
 
 function installHook(

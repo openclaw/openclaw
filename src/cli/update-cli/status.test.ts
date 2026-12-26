@@ -69,11 +69,8 @@ vi.mock("../../gateway/call.js", async (importOriginal) => ({
 vi.mock("../../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: service.readCommand }),
 }));
-// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
 vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
-  reportableDefinitionError: (
-    await importOriginal<typeof import("../../daemon/service-audit.js")>()
-  ).reportableDefinitionError,
+  ...(await importOriginal<typeof import("../../daemon/service-audit.js")>()),
   auditGatewayServiceConfig: service.audit,
 }));
 vi.mock("../../daemon/runtime-paths.js", () => ({
@@ -140,6 +137,15 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
 });
 
+it("keeps the selected profile in the config repair command in text and JSON", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({ gateway: { port: 0 } });
+
+  const hint = "Run openclaw --profile work doctor --fix to repair the configuration.";
+  expect(await textStatus()).toContain(hint);
+  expect((await jsonStatus()).configWarnings).toContain(hint);
+});
+
 it("names the service-account write refusal and the selected root update command", async () => {
   vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
     update: { channel: "beta", auto: { enabled: true } },
@@ -161,6 +167,9 @@ it.each([
   { name: "unknown build", selected: VERSION, build: undefined },
   { name: "pending", selected: VERSION, build: "cli-build", phase: "pending" },
   { name: "remote", selected: "0.0.1", build: "resident-build", remote: true },
+  { name: "app-owned", selected: "0.0.1", build: "resident-build" },
+  { name: "app-owned same build", selected: VERSION, build: "cli-build" },
+  { name: "app-owned pending", selected: "0.0.1", build: "resident-build", phase: "pending" },
 ] as const)("separates CLI, selected release and observed Gateway: $name", async (variant) => {
   const fixture = { phase: undefined, remote: false, ...variant };
   const state = process.env.OPENCLAW_STATE_DIR!;
@@ -179,6 +188,17 @@ it.each([
     await fs.writeFile(path.join(root, "dist", "build-info.json"), JSON.stringify({ buildId }));
   }
   await fs.symlink(selected, path.join(prefix, "openclaw"), "dir");
+  if (fixture.name.startsWith("app-owned")) {
+    await fs.writeFile(
+      path.join(selected, "openclaw-install-owner.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        owner: "macos-app",
+        displayName: "OpenClaw.app",
+        updateHint: "Update OpenClaw.app to update this Gateway.",
+      }),
+    );
+  }
   const trial = fixture.phase
     ? {
         v: 2,
@@ -211,6 +231,9 @@ it.each([
     });
   }
   vi.stubEnv("OPENCLAW_PROFILE", "work");
+  if (fixture.name === "app-owned" || fixture.name === "app-owned pending") {
+    vi.mocked(packageWriteAccess.canWriteUpdatePackage).mockResolvedValue(false);
+  }
 
   const result = await jsonStatus();
   expect(result.releaseStatus).toMatchObject({
@@ -232,6 +255,18 @@ it.each([
       `openclaw --profile work update --tag ${VERSION}`,
     );
     expectOutput("not downgraded");
+  } else if (fixture.name === "app-owned pending") {
+    expect(result.releaseStatus.notice).toBe(
+      `${VERSION} is installed but is not selected by the resident launcher.`,
+    );
+    expect(result.releaseStatus.releaseOwner).toMatchObject({ owner: "macos-app" });
+    expect(outputText()).not.toContain("sudo openclaw update");
+    expect(outputText()).not.toContain("Run: openclaw --profile work update");
+  } else if (fixture.name.startsWith("app-owned")) {
+    expect(result.releaseStatus.notice).toBe(
+      "OpenClaw.app selected the active release, so this CLI cannot update it. To hand Gateway updates to this installation, follow https://docs.openclaw.ai/platforms/mac/switch-to-npm",
+    );
+    expect(outputText()).not.toContain("sudo openclaw update");
   } else if (fixture.name === "newer npm" || fixture.name === "unknown build") {
     expect(result.releaseStatus.notice).toContain("openclaw --profile work update");
   }
@@ -416,6 +451,36 @@ it.each([
     expectOutput(drift[0]!.message);
   }
 });
+
+it.each([false, true])(
+  "reports the host shutdown limit without service drift (JSON: %s)",
+  async (json) => {
+    const message = "Host shutdown or reboot limits the Gateway drain to 5s.";
+    const unrelated = "Agent exec isolation is unavailable.";
+    service.readCommand.mockResolvedValue({ programArguments: ["/fixture/gateway"] });
+    service.audit.mockResolvedValue({
+      ok: false,
+      issues: [
+        { code: "systemd-exec-delegation", repair: "host", message: unrelated },
+        {
+          code: "systemd-user-manager-stop-timeout",
+          repair: "host",
+          message: `\x1b[31m${message}\x1b[0m`,
+        },
+      ],
+    });
+
+    await updateStatus({ json });
+
+    expect(service.audit).toHaveBeenCalledOnce();
+    if (json) {
+      expect(jsonResult().serviceDefinition).toEqual({ drift: [], warnings: [message] });
+    } else {
+      expect(outputText().split(`Warning: ${message}`)).toHaveLength(2);
+      expect(outputText()).not.toContain(unrelated);
+    }
+  },
+);
 
 it.each(["late failure", "already reported", "not applicable"] as const)(
   "reports refused restart recovery inspection once (%s)",
@@ -667,16 +732,15 @@ it.each([
   });
   if (state === "unsupported") {
     await updateStatus({ json: true });
-    expect(jsonResult()).toMatchObject({
-      runtimeFindings: [
-        {
-          source: "gateway-service",
-          message: expect.stringContaining(version),
-          requirement: expect.stringContaining(">=24.16.0 <25, or >=26.1.0"),
-          fixHint: expect.stringContaining("https://openclaw.ai/install.sh"),
-        },
-      ],
-    });
+    // The CLI's own Node can add a finding of its own, depending on the machine.
+    expect(jsonResult()?.runtimeFindings).toContainEqual(
+      expect.objectContaining({
+        source: "gateway-service",
+        message: expect.stringContaining(version),
+        requirement: expect.stringContaining(">=24.16.0 <25, or >=26.1.0"),
+        fixHint: expect.stringContaining("https://openclaw.ai/install.sh"),
+      }),
+    );
   }
   await updateStatus({});
   if (state === "admitted") {

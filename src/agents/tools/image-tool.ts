@@ -26,6 +26,7 @@ import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
+import { retryMissingFileAfterEarlierCalls } from "../retry-missing-file.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { optionalFiniteNumberSchema, optionalPositiveIntegerSchema } from "../schema/typebox.js";
@@ -482,7 +483,10 @@ export function createImageTool(options?: {
                   }),
             };
             try {
-              media = await imageWebMedia.loadWebMedia(resolvedImage, loadOptions);
+              media = await retryMissingFileAfterEarlierCalls(
+                () => imageWebMedia.loadWebMedia(resolvedImage, loadOptions),
+                signal,
+              );
             } catch (error) {
               if (
                 sandboxConfig ||

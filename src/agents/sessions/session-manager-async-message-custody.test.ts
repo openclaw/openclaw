@@ -12,6 +12,7 @@ import {
   withSessionPendingInputPersistence,
 } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { readTranscriptStorageRows } from "../../config/sessions/session-accessor.sqlite-read.js";
+import { getWorkerMessageMetrics } from "../../infra/worker-message-metrics.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { appendSessionManagerActor } from "./session-manager-actor-append.js";
 import { assistantText, withSessionState } from "./session-manager-fixtures.test-support.js";
@@ -193,6 +194,7 @@ it("avoids duplicate outer actor checks and refuses authority revoked by a fresh
           controller.signal.throwIfAborted();
         };
         const grantChecks: number[] = [];
+        const stages: string[] = [];
         const append = actor.appendToolResult.bind(actor);
         const observed = vi
           .spyOn(actor, "appendToolResult")
@@ -202,6 +204,7 @@ it("avoids duplicate outer actor checks and refuses authority revoked by a fresh
               {
                 ...authority,
                 authorize(...args) {
+                  stages.push(args[0]);
                   const before = checks;
                   authority.authorize(...args);
                   grantChecks.push(checks - before);
@@ -248,13 +251,99 @@ it("avoids duplicate outer actor checks and refuses authority revoked by a fresh
           expect(grantChecks).toEqual([1, 3]);
           const before = await loadTranscriptEvents(target);
           expect(before.at(-1)).toMatchObject({ message });
+          stages.length = 0;
           await expect(
             persist(() => controller.abort(new Error("Writer revoked"))),
           ).rejects.toThrow("Writer revoked");
+          expect(stages.at(-1)).toBe("commit");
           expect(await loadTranscriptEvents(target)).toEqual(before);
         } finally {
           observed.mockRestore();
         }
+      },
+      true,
+    );
+  }));
+
+it("refuses pending-input custody revoked during the write at commit without a partial row", () =>
+  withSessionState("pending-custody-commit", async ({ scope: target, state }) => {
+    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    await manager.appendMessageAsync(user("seed"));
+    const receipt = expectDefined(
+      await stageSessionPendingInput(target, {
+        runId: "revoked",
+        message: user("revoked"),
+        assertCurrent: () => {},
+      }),
+      "Expected pending input custody",
+    );
+    const before = await loadTranscriptEvents(target);
+    const stages: string[] = [];
+    let failure: unknown;
+    try {
+      await withSelectedTranscriptReader(
+        target,
+        async (selected) => {
+          const actor = expectDefined(selected, "Expected durable actor");
+          const append = actor.appendTranscriptEvent.bind(actor);
+          const observed = vi
+            .spyOn(actor, "appendTranscriptEvent")
+            .mockImplementation((command, authority, observer) =>
+              append(
+                command,
+                {
+                  ...authority,
+                  authorize(stage, ...rest) {
+                    stages.push(stage);
+                    if (stages.length === 1) {
+                      receipt.finish("cancelled", "failed");
+                    }
+                    authority.authorize(stage, ...rest);
+                  },
+                },
+                observer,
+              ),
+            );
+          try {
+            failure = await receipt
+              .run(() => manager.appendMessageWithTranscriptAnchorAsync(receipt.message))
+              .then(
+                () => undefined,
+                (error: unknown) => error,
+              );
+          } finally {
+            observed.mockRestore();
+          }
+        },
+        true,
+      );
+    } finally {
+      receipt.finish("interrupted", "failed");
+    }
+    expect(failure).toBeInstanceOf(Error);
+    expect(stages.at(-1)).toBe("commit");
+    expect(await loadTranscriptEvents(target)).toEqual(before);
+  }));
+
+it("admits an actor append with one grant before the transaction and one at commit", () =>
+  withSessionState("actor-append-grants", async ({ scope: target, state }) => {
+    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    await manager.appendMessageAsync(user("seed"));
+    const authorityMessages = () =>
+      getWorkerMessageMetrics()
+        .filter((metric) => metric.kind === "authority" && metric.direction === "from_worker")
+        .reduce((total, metric) => total + metric.messages, 0);
+    await withSelectedTranscriptReader(
+      target,
+      async () => {
+        await manager.appendMessageWithTranscriptAnchorAsync(assistantText("Warm"));
+        const deltas: number[] = [];
+        for (const text of ["First", "Second", "Third"]) {
+          const before = authorityMessages();
+          await manager.appendMessageWithTranscriptAnchorAsync(assistantText(text));
+          deltas.push(authorityMessages() - before);
+        }
+        expect(deltas).toEqual([4, 4, 4]);
       },
       true,
     );

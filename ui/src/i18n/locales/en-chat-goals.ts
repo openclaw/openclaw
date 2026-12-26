@@ -13,11 +13,9 @@ const enChatGoals = {
       busy: "Wait for this reply to finish. Your draft is unchanged.",
       annotationUnsupported: "Send or remove annotations first. Your draft is unchanged.",
       actionPending: "Wait for the pending goal action.",
-      invalidRequest: "Couldn’t update the goal. Check the objective and try again.",
       outcomeUnknown: "Couldn’t confirm the goal update. Try again; repeating it is safe.",
       admissionImmutable: "Retry or remove this request. To edit it, start a new goal.",
       replace: "Replace objective",
-      resuming: "Resuming goal…",
     },
   },
 } satisfies TranslationMap;

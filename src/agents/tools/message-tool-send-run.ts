@@ -7,10 +7,10 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   resolveMessageActionOutcome,
+  type MessageActionInput,
   type MessageActionResult,
 } from "../../infra/outbound/message-action-contracts.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
-import type { OutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
 import {
   buildAgentMainSessionKey,
   buildAgentPeerSessionKey,
@@ -18,6 +18,7 @@ import {
 } from "../../routing/session-key.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { ToolInputError } from "./common.js";
+import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
@@ -37,7 +38,7 @@ export type MessageSendRun = {
   sessionKey?: string;
   options: SessionsSendToolOptions;
   /** Runs on the route the send resolved, before anything is posted; throws to refuse. */
-  checkRoute: (route: OutboundSessionRoute | null) => Promise<void>;
+  checkRoute: NonNullable<MessageActionInput["checkSessionRoute"]>;
 };
 
 export type MessageSendRunOutcome =
@@ -53,7 +54,6 @@ export function prepareMessageSendRun(params: {
   args: Record<string, unknown>;
   cfg: OpenClawConfig;
   channel?: string;
-  accountId?: string;
   agentId?: string;
   ownSessionKeys: ReadonlyArray<string | undefined>;
   sessionsSend?: SessionsSendToolOptions;
@@ -73,6 +73,11 @@ export function prepareMessageSendRun(params: {
   if (!channel || !target || !message || !params.agentId) {
     refuse("channel, target and message are required.");
   }
+  if (getInProcessGatewayToolContext()?.startupRequiredAgentId === params.agentId) {
+    refuse(
+      "this agent can start turns only in its independent worker chats. Omit run to post without starting a turn.",
+    );
+  }
   if (channel !== normalizeAnyChannelId(params.channel)) {
     refuse(`the send would not use the requested ${channel} channel.`);
   }
@@ -85,7 +90,7 @@ export function prepareMessageSendRun(params: {
   const agentId = params.agentId;
   const run: MessageSendRun = {
     options: params.sessionsSend,
-    checkRoute: async (route) => {
+    checkRoute: async (route, accountId) => {
       if (
         !route ||
         route.recipientSessionExact !== true ||
@@ -105,7 +110,7 @@ export function prepareMessageSendRun(params: {
               buildAgentPeerSessionKey({
                 agentId,
                 channel,
-                accountId: params.accountId,
+                accountId,
                 peerKind: "direct",
                 peerId: route.peer.id,
                 dmScope: "per-account-channel-peer",

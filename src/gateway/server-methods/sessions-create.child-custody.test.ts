@@ -2,9 +2,10 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { resolveGitCoauthorAttribution } from "../../agents/git-coauthor-attribution.js";
 import { SANDBOX_DEFAULT_TOOL_ALLOW } from "../../agents/sandbox/types.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
@@ -453,19 +454,14 @@ describe("hosted creation transfers accepted child input", () => {
       await using fixture = await createHostedChildFixture({ system: true });
       fixture.enablePublicIngress();
       setRuntimeConfigSnapshot({ ...getRuntimeConfig(), gateway });
-      const reportEntered = createDeferred();
-      const releaseReport = createDeferred();
-      const report = vi.fn(async () => {
-        reportEntered.resolve();
-        await releaseReport.promise;
-      });
+      const reportEnteredGate = createEnteredGate();
+      const report = vi.fn(reportEnteredGate.wait);
       await withVisibleWorkSessionReporter(
         { requesterSessionKey: fixture.parentScope.sessionKey, report },
         async () => {
           const creating = fixture.send();
           try {
-            await awaitGateBeforeSettlement(
-              reportEntered.promise,
+            await reportEnteredGate.waitForEntry(
               fixture.dispatchEntered,
               "Child dispatched before visible-session initialization",
             );
@@ -482,7 +478,7 @@ describe("hosted creation transfers accepted child input", () => {
               { createdSessionKey: childKey },
             );
           } finally {
-            releaseReport.resolve();
+            reportEnteredGate.release();
           }
           const child = await creating;
           await fixture.dispatchEntered;

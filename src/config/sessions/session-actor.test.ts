@@ -299,7 +299,7 @@ it.each([false, true])(
         const after = oversized ? await actor.read(authority) : actor.snapshot(authority);
         expect(after?.entry).toMatchObject({ label: "published patch", updatedAt: 543 });
         expect(after?.transcript).toEqual(before.transcript);
-        expect(after?.pendingInputs).toEqual(before.pendingInputs);
+        expect(after?.hasUnconsumedInputs).toBe(before.hasUnconsumedInputs);
         expect(after?.version).toEqual({
           ...before.version,
           sequence: before.version.sequence + 1,
@@ -692,7 +692,14 @@ it("admits tool appends once per transaction boundary without transferring repli
       {
         assertCurrent() {},
         authorize(stage, _facts, publication) {
-          if (isRecord(publication) && publication.check === "fresh") {
+          if (
+            isRecord(publication) &&
+            (publication.check === "fresh" ||
+              (Array.isArray(publication.deferredChecks) &&
+                publication.deferredChecks.some(
+                  (deferred) => isRecord(deferred) && deferred.check === "fresh",
+                )))
+          ) {
             throw new Error("Fresh-message authority revoked");
           }
           if (stage === "commit") {

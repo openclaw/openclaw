@@ -63,10 +63,12 @@ suite.define(() => {
               status: { state: "on" },
               owner: true,
               channel: "local_operator",
-              link: { linked: true, clawId: "synthetic-claw" },
+              link: { linked: true, clawId: "synthetic-claw", rootPub: "ed25519:root" },
               services: { issuerUrl: null, discoveryUrl: null, loaderDomain: null },
             },
-            "openclawId.people": { link: { linked: true, clawId: "synthetic-claw" } },
+            "openclawId.people": {
+              link: { linked: true, clawId: "synthetic-claw", rootPub: "ed25519:root" },
+            },
           },
         };
         const gateway = await installMockGateway(page, scenario);

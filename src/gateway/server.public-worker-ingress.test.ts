@@ -368,6 +368,7 @@ it("rejects an admitted worker before hello when the receiver payload limit is u
 
 it("forces connection kind from the route in both directions", () =>
   withHarness({}, async (harness) => {
+    await import("./server/ws-connection/message-handler.js");
     await expectInvalidRoute(harness.url(), {
       minProtocol: PROTOCOL_VERSION,
       maxProtocol: PROTOCOL_VERSION,

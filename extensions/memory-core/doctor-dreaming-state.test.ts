@@ -5,7 +5,7 @@ import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/runtime-doctor-m
 import { beforeEach, expect, it } from "vitest";
 import { planRetiredMemoryState, stateMigrations } from "./doctor-contract-api.js";
 import { useDoctorWorkspace } from "./doctor-contract-api.test-support.js";
-import * as state from "./src/dreaming-state.js";
+import * as state from "./src/memory-core-state.js";
 import { scrubMemoryContent } from "./src/memory-forget-content.js";
 import { memoryHostWorkspacePrefix } from "./src/migration/doctor-host-event-sources.js";
 import {

@@ -1,5 +1,6 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { createMemo, createSignal, Show } from "solid-js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { ChannelPickerOption } from "../../components/solid/channel-picker.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
@@ -84,7 +85,6 @@ function DeliveryRows(
           {...props}
           field="payloadIncludeReasoning"
           label={t("cron.form.includeReasoning")}
-          help={t("cron.form.includeReasoningHelp")}
         />
       ) : undefined}
       {props.selectedDeliveryMode !== "none" ? (
@@ -156,7 +156,13 @@ export function Advanced(
               {...props}
               field="ownerProfileId"
               label={t("cron.form.humanOwner")}
-              help={t("cron.form.humanOwnerHelp")}
+              help={t(
+                props.editingJob.enabled &&
+                  props.form.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
+                  props.editingJob.ownerProfileId !== GATEWAY_OWNER_PROFILE_ID
+                  ? "cron.form.sharedTransferHelp"
+                  : "cron.form.humanOwnerHelp",
+              )}
               disabled={!props.canManage}
               options={
                 props.ownerOptions ?? [
@@ -169,12 +175,7 @@ export function Advanced(
             />
           ) : undefined}
           {props.mode === "create" && props.form.payloadKind !== "script" ? (
-            <ToggleRow
-              {...props}
-              field="enabled"
-              label={t("cron.form.startEnabled")}
-              help={t("cron.form.startEnabledHelp")}
-            />
+            <ToggleRow {...props} field="enabled" label={t("cron.form.startEnabled")} />
           ) : undefined}
           {props.form.scheduleKind === "at" || props.form.scheduleKind === "on-exit" ? (
             <ToggleRow
@@ -366,7 +367,6 @@ function FailureAlertRows(
         {...props}
         field="failureAlertMode"
         label={t("cron.form.failureAlertSend")}
-        help={t("cron.form.failureAlertsHelp")}
         options={[
           { value: "inherit", label: t("cron.form.failureAlertInherit") },
           { value: "disabled", label: t("cron.form.failureAlertDisabled") },

@@ -21,6 +21,7 @@ import { handleGatewayRequest } from "../server-methods.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import * as sessionUtils from "../session-utils.js";
 import { createActiveRun } from "./chat.abort.test-helpers.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { sessionAbortHandlers } from "./sessions-abort.js";
 
 useChatAbortRegistryFixture();
@@ -211,13 +212,9 @@ it.each([
       expect(respond).not.toHaveBeenCalled();
     } else if (changedSession || change === "pending run" || change === "pending member") {
       expect(error).toBeUndefined();
-      expect(respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          details: expect.objectContaining({ code: "SESSION_MUTATION_AUTHORIZATION_CHANGED" }),
-        }),
-      );
+      expectRpcError(respond, {
+        details: expect.objectContaining({ code: "SESSION_MUTATION_AUTHORIZATION_CHANGED" }),
+      });
     } else {
       expect(error).toBeUndefined();
       expect(respond.mock.calls[0]?.slice(0, 2), JSON.stringify(respond.mock.calls[0])).toEqual([

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { OpenClawIdService } from "../openclaw-id/service.js";
 import { handleOpenClawIdMachineAction } from "./openclaw-id-machine.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 function setup() {
@@ -22,11 +23,7 @@ it.each(["unlink_preview", "unlink", "rebind_prepare"])(
   async (action) => {
     const { respond, service, opts, typed } = setup();
     await handleOpenClawIdMachineAction(opts, typed, "tunnel", { action });
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ details: { code: "not_local_operator" } }),
-    );
+    expectRpcError(respond, { details: { code: "not_local_operator" } });
     expect(service.unlink.run).not.toHaveBeenCalled();
     expect(service.unlink.preview).not.toHaveBeenCalled();
     expect(service.rebind).not.toHaveBeenCalled();

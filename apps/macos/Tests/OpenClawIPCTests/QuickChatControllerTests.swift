@@ -275,12 +275,20 @@ struct QuickChatControllerTests {
         controller.stop()
     }
 
-    @Test func `quick chat setting defaults true and hydrates false`() async {
-        await TestIsolation.withUserDefaultsValues([quickChatEnabledKey: nil]) {
-            #expect(AppState(preview: true).quickChatEnabled)
-        }
-        await TestIsolation.withUserDefaultsValues([quickChatEnabledKey: false]) {
+    @Test func `quick chat stays off after first launch and preserves existing installations`() async {
+        let shortcut = "KeyboardShortcuts_toggleQuickChat"
+        await TestIsolation.withUserDefaultsValues([
+            quickChatEnabledKey: nil, lastLaunchedAppVersionKey: nil, onboardingSeenKey: nil, shortcut: nil,
+        ]) {
             #expect(!AppState(preview: true).quickChatEnabled)
+            AppDefaults.standard.set("1.0", forKey: lastLaunchedAppVersionKey)
+            #expect(!AppState(preview: true).quickChatEnabled)
+            AppDefaults.standard.removeObject(forKey: quickChatEnabledKey)
+            #expect(AppState(preview: true).quickChatEnabled)
+            AppDefaults.standard.removeObject(forKey: lastLaunchedAppVersionKey)
+            AppDefaults.standard.removeObject(forKey: quickChatEnabledKey)
+            AppDefaults.standard.set(false, forKey: shortcut)
+            #expect(AppState(preview: true).quickChatEnabled)
         }
     }
 

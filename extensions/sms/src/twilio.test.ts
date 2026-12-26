@@ -424,7 +424,6 @@ describe("Twilio SMS helpers", () => {
     await sendSmsViaTwilio({ ...createTwilioSendInput(), onPlatformSendDispatch });
 
     expect(events).toEqual(["dispatch", "post"]);
-    expect(onPlatformSendDispatch).toHaveBeenCalledOnce();
   });
 
   it("does not mark dispatch for an invalid Twilio send", async () => {

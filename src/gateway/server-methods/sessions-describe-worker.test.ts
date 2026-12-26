@@ -47,7 +47,7 @@ const expectSession = (response: unknown, session: unknown) =>
   expect(response).toMatchObject({ session });
 const putSession = (key: string, entry: Parameters<typeof upsertSessionEntryCore>[1]) =>
   upsertSessionEntryCore({ agentId: "main", sessionKey: key }, entry);
-const seedSession = (key: string, entry: Parameters<typeof putSession>[1] = {}) =>
+const seedSession = (key: string, entry: Parameters<typeof putSession>[1]) =>
   putSession(key, { sessionId: key, updatedAt: Date.now(), ...entry });
 const deleteSession = (key: string) =>
   deleteSessionEntryLifecycle({
