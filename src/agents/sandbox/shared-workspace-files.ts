@@ -683,12 +683,11 @@ export async function migrateSharedWorkspaceFiles(params: {
         protectedPaths.some((protectedPath) =>
           isPathInside(protectedPath, path.resolve(source.rootReal, relative)),
         );
-      const managedName = (relative: string, file = false) =>
+      const managedName = (relative: string, file: boolean) =>
         relative
           .split("/")
           .slice(0, file ? -1 : undefined)
           .some((part) => managedLeaf.test(part));
-      const excluded = (relative: string) => protectedEntry(relative) || managedName(relative);
       const skipped: string[] = [];
       const blocked: string[] = [];
       const links: Array<{ relative: string; target: string; relativeTarget: string }> = [];
@@ -927,7 +926,11 @@ export async function migrateSharedWorkspaceFiles(params: {
             } else {
               const target = await fs.readlink(path.join(source.rootReal, relative));
               const relativeTarget = sharedWorkspaceLinkTarget(relative, target);
-              if (!relativeTarget || excluded(relativeTarget)) {
+              if (
+                !relativeTarget ||
+                protectedEntry(relativeTarget) ||
+                managedName(relativeTarget, true)
+              ) {
                 skipped.push(relative);
                 continue;
               }
