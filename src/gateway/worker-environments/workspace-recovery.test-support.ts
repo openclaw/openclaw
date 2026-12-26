@@ -6,7 +6,7 @@ import type { PlacementStore } from "./placement-dispatch-test-fixtures.js";
 import type { WorkerPlacementReclaimBarriers } from "./placement-reclaim-contract.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
-import type { UnsavedWorkerWorkspace } from "./unsaved-workspace-retention.js";
+import type { UnsavedWorkerWorkspace } from "./unsaved-device-workspace.js";
 import type {
   WorkerWorkspaceConflictReport,
   WorkspaceResultConflictLookup,

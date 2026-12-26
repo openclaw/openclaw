@@ -25,7 +25,6 @@ import {
   createWorkerPlacementDispatchStartup,
   type WorkerDevicePlacementRequirementResolver,
 } from "./placement-dispatch-startup.js";
-import { findUnfinishedSave } from "./placement-keep-unsaved.js";
 import { createWorkerPlacementMoveAbandonment } from "./placement-move-abandon.js";
 import {
   createWorkerPlacementMoveService,
@@ -48,6 +47,7 @@ import {
   matchesWorkerPlacementTarget,
   type WorkerPlacementCancellationTarget,
 } from "./placement-target.js";
+import { findUnfinishedSave } from "./placement-unsaved-stop.js";
 import type {
   WorkerPlacementDispatchRequest,
   WorkerPlacementAuthorization,
@@ -65,7 +65,7 @@ import type { WorkerEnvironmentService } from "./service.js";
 import {
   hasAppliedWorkspaceSave,
   holdsUnsavedDeviceWorkspace,
-} from "./unsaved-workspace-retention.js";
+} from "./unsaved-device-workspace.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 
 type WorkerLocalDispatchBarrier = (params: {

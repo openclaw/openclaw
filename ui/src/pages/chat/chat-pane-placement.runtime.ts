@@ -35,9 +35,14 @@ export async function reclaimChatPanePlacement(params: {
   const action = resolveCloudWorkerStopAction(params.row.placement);
   const reclaiming = params.reclaimingKey === params.row.key;
   const placement = params.row.placement;
+  const deviceOffline =
+    placement?.state === "active" &&
+    placement.runner?.kind === "device" &&
+    placement.runner.status === "offline";
   if (
     !client ||
     reclaiming ||
+    deviceOffline ||
     (action?.blocksActiveRun && params.row.hasActiveRun === true) ||
     !action
   ) {

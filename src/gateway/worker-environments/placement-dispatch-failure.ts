@@ -28,7 +28,7 @@ import { isTerminalWorkerEnvironmentState } from "./state.js";
 import {
   hasAppliedWorkspaceSave,
   holdsUnsavedDeviceWorkspace,
-} from "./unsaved-workspace-retention.js";
+} from "./unsaved-device-workspace.js";
 import { boundedWorkerError as boundedError } from "./worker-error.js";
 
 export type WorkerDispatchPlacement = WorkerSessionPlacementRecord;
@@ -101,7 +101,6 @@ export type WorkerDispatchEnvironmentService = Pick<
   | "createWithRequest"
   | "destroy"
   | "reclaim"
-  | "keepUnsavedWorkspace"
   | "recoverDisconnectedNode"
   | "get"
   | "fenceWorkerTurnForRecovery"

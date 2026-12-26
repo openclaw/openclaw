@@ -9,7 +9,6 @@ import {
   workerEnvironmentServiceError as serviceError,
 } from "./environment-errors.js";
 import { FORCED_WORKER_ABANDONMENT_ERROR } from "./placement-record.js";
-import { isWorkerEnvironmentAttachedTo } from "./placement-target.js";
 import { removePreparedRepositoryArtifacts } from "./prepared-repository-checkpoint.js";
 import type {
   WorkerEnvironmentAbandonment,
@@ -30,10 +29,6 @@ import {
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTunnelStopReason,
 } from "./tunnel-contract.js";
-import {
-  describeKeptUnsavedWorkspace,
-  isPairedDeviceEnvironment,
-} from "./unsaved-workspace-retention.js";
 import { boundedWorkerError } from "./worker-error.js";
 
 export function createWorkerProviderOwnerLifecycle(
@@ -578,60 +573,6 @@ export function createWorkerProviderOwnerLifecycle(
     });
   };
 
-  const stoppedUnsavedOwners = new Map<string, boolean>();
-  const stopUnsavedOwner = async (record: WorkerEnvironmentRecord): Promise<void> => {
-    if (stoppedUnsavedOwners.get(record.environmentId)) {
-      return;
-    }
-    try {
-      await stopOwner(record);
-      stoppedUnsavedOwners.set(record.environmentId, true);
-    } catch (error) {
-      if (!stoppedUnsavedOwners.has(record.environmentId)) {
-        options.warn(
-          `Stopped device worker cleanup will retry (${record.environmentId}): ${boundedWorkerError(error)}`,
-        );
-      }
-      stoppedUnsavedOwners.set(record.environmentId, false);
-    }
-  };
-  const forgetUnsavedOwner = (environmentId: string): void => {
-    stoppedUnsavedOwners.delete(environmentId);
-  };
-
-  const keepUnsavedWorkspace = async (
-    environmentId: string,
-    owner: { sessionId: string; ownerEpoch: number; directory: string; authorize: () => void },
-    release: () => Promise<void>,
-  ): Promise<void> =>
-    withLock(environmentId, async () => {
-      const record = store.get(environmentId);
-      if (
-        !isPairedDeviceEnvironment(record) ||
-        record.destroyRequestedAtMs !== null ||
-        !isWorkerEnvironmentAttachedTo(record, {
-          sessionId: owner.sessionId,
-          activeOwnerEpoch: owner.ownerEpoch,
-        })
-      ) {
-        throw serviceError(
-          "invalid_state",
-          "Device worker is not attached, so its files cannot be kept",
-        );
-      }
-      const kept = await store.requestDestroy({
-        environmentId,
-        state: record.state,
-        lastError: describeKeptUnsavedWorkspace(owner.directory),
-        assertCurrent: () => {
-          owner.authorize();
-          requireCurrentOwner(record);
-        },
-      });
-      await release();
-      await stopUnsavedOwner(kept);
-    });
-
   const retireMismatchedLease = async (
     record: WorkerEnvironmentRecord,
     provider: WorkerProvider,
@@ -685,9 +626,6 @@ export function createWorkerProviderOwnerLifecycle(
     finishConfirmedProvisionCleanup,
     preserveIndeterminateProvisionCleanup,
     destroy,
-    keepUnsavedWorkspace,
-    stopUnsavedOwner,
-    forgetUnsavedOwner,
     reclaim,
     retireMismatchedLease,
   };

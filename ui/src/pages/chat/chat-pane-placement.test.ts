@@ -513,7 +513,7 @@ describe("cloud placement stop confirmation authority", () => {
     expect(pane.context.gateway.snapshot.client).toBe(client);
     answerConfirmDialog(actions, "confirm");
     await stopping;
-    if (change === "unchanged" || change === "offline-device") {
+    if (change === "unchanged") {
       expect(pane.context.placementStartup.pause).toHaveBeenCalledOnce();
       expect(request).toHaveBeenCalledWith(
         "sessions.reclaim",

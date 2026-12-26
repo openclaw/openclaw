@@ -281,6 +281,7 @@ export function resolveChatPanePlacement(params: {
   const dispatchRequired = repositorySessionNeedsWorker(params.row);
   const recoveryAction =
     placementState === "failed" ? params.row?.placement?.recoveryAction : undefined;
+  const deviceOffline = hasOfflineChatDevice(params.row);
   const moveDisabledReason = moving
     ? t("common.loading")
     : reclaiming || !params.row
@@ -302,13 +303,15 @@ export function resolveChatPanePlacement(params: {
     ? t("common.loading")
     : restarting
       ? t("sessionsView.actionUnavailable")
-      : action?.blocksActiveRun && params.row?.hasActiveRun === true
-        ? t("sessionsView.activeRun")
-        : !action
-          ? t("sessionsView.actionUnavailable")
-          : reclaimAccess.allowed
-            ? undefined
-            : reclaimAccess.reason;
+      : deviceOffline
+        ? t("sessionsView.offlineDeviceStopUnavailable")
+        : action?.blocksActiveRun && params.row?.hasActiveRun === true
+          ? t("sessionsView.activeRun")
+          : !action
+            ? t("sessionsView.actionUnavailable")
+            : reclaimAccess.allowed
+              ? undefined
+              : reclaimAccess.reason;
   return {
     moving,
     restarting,

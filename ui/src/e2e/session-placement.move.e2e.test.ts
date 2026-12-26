@@ -11,6 +11,7 @@ import {
   installMockGateway,
   requireString,
 } from "./chat-flow.test-support.ts";
+import { tooltipTitleText } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 
@@ -186,9 +187,9 @@ suite.define(() => {
 
   it("waits for an offline device or explicitly continues from Gateway-synced state", () =>
     suite.withPage(contextOptions, async ({ page }) => {
-      const session = { ...runnerSession("offline"), hasActiveRun: false };
+      const session = runnerSession("offline");
       const gateway = await installPlacementGateway(page, {
-        featureMethods: ["chat.startup", "sessions.move", "sessions.reclaim"],
+        featureMethods: ["chat.startup", "sessions.move"],
         operatorScopes: ["operator.read", "operator.write"],
         historyMessages: [{ role: "assistant", content: "Offline device recovery proof." }],
         methodResponses: {
@@ -223,7 +224,8 @@ suite.define(() => {
       const moveItem = page.locator(".chat-pane__placement-move");
       const reclaimItem = page.locator(".chat-pane__placement-reclaim");
       expect(await moveItem.isDisabled()).toBe(false);
-      expect(await reclaimItem.isDisabled()).toBe(false);
+      expect(await reclaimItem.isDisabled()).toBe(true);
+      await expect.poll(() => tooltipTitleText(reclaimItem)).toContain("Reconnect the device");
 
       await gateway.deferNext("sessions.move");
       await continueAction.click();

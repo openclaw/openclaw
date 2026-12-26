@@ -24,7 +24,6 @@ export type PlacementRecoveryDeps = {
     | "get"
     | "destroy"
     | "reclaim"
-    | "keepUnsavedWorkspace"
     | "recoverDisconnectedNode"
     | "fenceWorkerTurnForRecovery"
     | "ensureRetainedRunning"

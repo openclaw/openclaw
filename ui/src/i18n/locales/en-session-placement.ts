@@ -32,6 +32,8 @@ const enSessionPlacement = {
     workspaceRecoveryBatchHint:
       "Recover each offline session separately before retrying this selection. Reconnect the device to keep unsynced files, or continue on the Gateway without them.",
     stopDeviceWorker: "Stop session on device…",
+    offlineDeviceStopUnavailable:
+      "Reconnect the device to stop and sync its workspace, or continue on the Gateway.",
     stopDeviceWorkerConfirm: "Stop “{session}” on its device?",
     stopDeviceWorkerConfirmAction: "Stop",
     restartSession: "Restart session…",

@@ -250,7 +250,6 @@ export function useRepositoryWorkspaceResultFixture() {
       attachSession: vi.fn(async () => credential()),
       destroy: vi.fn(async () => attachedEnvironment()),
       reclaim: vi.fn(async () => attachedEnvironment()),
-      keepUnsavedWorkspace: vi.fn(async () => {}),
       startTunnel: vi.fn(async () => tunnel),
       stopTunnel: vi.fn(async () => {}),
       reconcileEnvironment: vi.fn(async () => {}),

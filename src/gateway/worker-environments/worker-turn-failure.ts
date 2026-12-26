@@ -17,7 +17,7 @@ import {
   hasAppliedWorkspaceSave,
   holdsUnsavedDeviceWorkspace,
   isPairedDeviceEnvironment,
-} from "./unsaved-workspace-retention.js";
+} from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { releaseClaimIfOwned, type WorkerTurnAdmissionOptions } from "./worker-turn-admission.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";

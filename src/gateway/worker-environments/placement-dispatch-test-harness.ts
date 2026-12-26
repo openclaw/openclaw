@@ -438,7 +438,6 @@ export async function createHarness(
       },
     ),
     requestDestroy: (requestedEnvironmentId) => environments.destroy(requestedEnvironmentId),
-    keepUnsavedWorkspace: vi.fn(async (_environmentId, _owner, release) => await release()),
     reclaim: async (requestedEnvironmentId) => {
       const ownerEpoch = environments.get(requestedEnvironmentId)?.ownerEpoch;
       await environments.stopTunnel(requestedEnvironmentId, ownerEpoch);

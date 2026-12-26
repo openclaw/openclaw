@@ -2,11 +2,6 @@ import { randomUUID } from "node:crypto";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { WorkerDispatchPlacement } from "./placement-dispatch-failure.js";
 import { settleRepositoryDiskGatewayMove } from "./placement-dispatch-pending-move.js";
-import {
-  explainUnfinishedSave,
-  keepUnsavedDeviceWorkspace,
-  undoUnfinishedSave,
-} from "./placement-keep-unsaved.js";
 import type { WorkerPlacementMoveIntent } from "./placement-move-intent.types.js";
 import type {
   WorkerPlacementReclaimBarriers,
@@ -16,6 +11,11 @@ import { placementTurnOwner, reportPlacementTransition } from "./placement-recor
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
 import { isExactAttachedEnvironment } from "./placement-target.js";
 import { completeWorkerWorkspaceTeardown } from "./placement-teardown.js";
+import {
+  explainUnfinishedSave,
+  discardUnsavedDeviceWorkspace,
+  undoUnfinishedSave,
+} from "./placement-unsaved-stop.js";
 import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
 import type {
   WorkerPlacementAuthorization,
@@ -27,7 +27,7 @@ import {
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
-import { isPairedDeviceEnvironment } from "./unsaved-workspace-retention.js";
+import { isPairedDeviceEnvironment } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
@@ -480,7 +480,7 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                 !options.isShuttingDown?.() &&
                 !wasAccepted()
               ) {
-                const kept = await keepUnsavedDeviceWorkspace(options, {
+                const released = await discardUnsavedDeviceWorkspace(options, {
                   placement: current,
                   recovery,
                   error,
@@ -488,15 +488,15 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                     recovery.assertCurrent();
                     reauthorize?.();
                   },
-                }).catch((keepError: unknown) => {
+                }).catch((releaseError: unknown) => {
                   log.warn(
-                    `Unsaved device files stay with their chat: ${boundedWorkerError(keepError)}`,
+                    `Stop with unsaved device files failed: ${boundedWorkerError(releaseError)}`,
                   );
                   return undefined;
                 });
-                if (kept) {
-                  reportPlacementTransition(onTransition, kept);
-                  return kept;
+                if (released) {
+                  reportPlacementTransition(onTransition, released);
+                  return released;
                 }
                 if (isPairedDeviceEnvironment(environments.get(current.environmentId))) {
                   error = await explainUnfinishedSave(options, current, error);

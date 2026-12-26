@@ -61,9 +61,9 @@ The reply appears first; files finish saving in the background, and the next tur
 
 <a id="quiescence-and-platform-compatibility" />
 
-If saving fails on a paired device, the files stay there and the session keeps running. A notice in the chat gives the folder and the reason. Fix the cause, such as an unreadable file or a full disk. The next message saves what is missing.
+If saving fails on a paired device, the session keeps running there. A notice in the chat gives the reason and the folder on the device. Fix the cause, such as an unreadable file or a full disk. The next message saves what is missing.
 
-If the Gateway restarts during a save, the chat waits until the save works. OpenClaw keeps trying. To stop waiting, choose **Stop session on device**. The files then stay on the device for 7 days, and you can use the chat again once the device is connected.
+If the Gateway restarts during a save, the chat waits until the save works. OpenClaw keeps trying. To stop waiting, choose **Stop session on device**. The unsaved files are then discarded.
 
 If saving fails with a timeout, check the worker's load, then retry. If it reports `workspace quiescence refuses root-owned worker sessions`, update the node host as well as the Gateway.
 
@@ -117,7 +117,7 @@ Stop a running turn first with **Stop** or `/stop`. Then choose **Stop cloud dev
 | Environment `draining` or `destroying` | The machine may still exist. Errors stay visible; you can retry Stop. |
 | Placement `reclaimed`                  | Your next message starts a replacement, if the profile still exists.  |
 
-If a paired device can't save its files during Stop, or is offline, the session still stops. Your next message continues from the last saved workspace once the device is connected. The unsaved files stay on the device for 7 days, in the folder the chat names, even if you delete the session. A session that works directly in an existing folder on the device keeps its files there. If that device is offline, reconnect it before you stop the session.
+If a paired device can't save its files during Stop, the session still stops and the unsaved files are discarded. Your next message continues from the last saved workspace.
 
 If a cloud machine disconnects during Stop, OpenClaw waits up to 45 seconds, then releases it. Your next message continues from the last saved workspace.
 

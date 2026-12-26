@@ -207,7 +207,7 @@ describe("chat pane worker stop", () => {
     stop?.click();
     const actions = await waitForConfirmDialogActions();
     expect(document.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-      "This session stops working on this device. If its latest files can’t be saved first, they stay on the device for 7 days.",
+      "This session stops working on this device. If its latest files can’t be saved first, they’re discarded.",
     );
     expect(actions.querySelector(".btn.danger [aria-hidden=false]")?.textContent?.trim()).toBe(
       "Stop",
@@ -222,20 +222,13 @@ describe("chat pane worker stop", () => {
     expect(pane.context.placementStartup.pause).toHaveBeenCalledBefore(request);
   });
 
-  it("stops a session while its device is offline", async () => {
+  it("does not issue reclaim for an offline device placement", async () => {
     const { pane, request } = reclaimFixture(undefined, ["operator.read", "operator.write"]);
 
-    const reclaim = dialogs.track(
-      startReclaim(pane, { ...offlineDeviceSession(), hasActiveRun: false }),
-    );
-    const actions = await waitForConfirmDialogActions();
-    expect(document.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-      "If its latest files can’t be saved first, they stay on the device for 7 days.",
-    );
-    answerConfirmDialog(actions, "confirm");
-    await reclaim;
+    await startReclaim(pane, { ...offlineDeviceSession(), hasActiveRun: false });
 
-    expect(request).toHaveBeenCalledWith("sessions.reclaim", expect.anything(), expect.anything());
+    expect(request).not.toHaveBeenCalled();
+    expect(document.body.querySelector("dialog[open]")).toBeNull();
   });
 
   it.each([false, true])(

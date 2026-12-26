@@ -164,7 +164,6 @@ async function createBuildRecoveryHarness(
     prepareProjectIntent: unexpected("prepared intent"),
     ensureRetainedRunning: unexpected("retained wake"),
     recoverDisconnectedNode: unexpected("disconnected node recovery"),
-    keepUnsavedWorkspace: unexpected("unsaved workspace keep"),
     assertPreparedIntentCurrent: vi.fn(),
     getPreparedCandidates: () => [],
     refreshPreparedEnvironment: unexpected("prepared refresh"),

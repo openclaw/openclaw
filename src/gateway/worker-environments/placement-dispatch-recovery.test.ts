@@ -213,13 +213,12 @@ describe("worker placement restart recovery", () => {
       turnClaim: { claimId: expect.stringMatching(/^reclaim-/) },
     });
     expect(await placements.listPendingWorkspaceResultsAsync()).toHaveLength(1);
-    expect(restarted.environments.keepUnsavedWorkspace).not.toHaveBeenCalled();
+    expect(restarted.environments.destroy).not.toHaveBeenCalled();
 
     await restarted.service.reconcileActive(active.environmentId);
 
     expectPlacement(placements, "reclaimed", { turnClaim: null });
     expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-    expect(restarted.environments.keepUnsavedWorkspace).not.toHaveBeenCalled();
   });
 
   it.each([

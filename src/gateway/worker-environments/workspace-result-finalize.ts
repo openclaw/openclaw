@@ -48,7 +48,7 @@ import {
 import {
   hasAppliedWorkspaceSave,
   holdsUnsavedDeviceWorkspace,
-} from "./unsaved-workspace-retention.js";
+} from "./unsaved-device-workspace.js";
 import type { placeChildOnParentProfile } from "./worker-session-tool-executor.js";
 import { latestDurableWorkspaceConflict, waitForTurnOperation } from "./worker-turn-admission.js";
 import { prepareWorkerTurnAttachments } from "./worker-turn-attachments.js";

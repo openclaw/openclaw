@@ -20,8 +20,6 @@ import { workspaceJournal } from "./workspace-manifest-fixtures.test-support.js"
 import type { WorkerWorkspaceReconciliationJournal as SavedJournal } from "./workspace-manifest.js";
 import { applyWorkspace, gitInit, manifestFor } from "./workspace-recovery.test-support.js";
 
-const DAY_MS = 24 * 60 * 60 * 1_000;
-
 support.setupWorkerEnvironmentServiceSuite();
 
 async function pairedDevice(
@@ -101,7 +99,7 @@ async function pairedDevice(
   const { environments } = harness;
   vi.mocked(environments.get).mockImplementation(service.get);
   vi.mocked(environments.destroy).mockImplementation(service.destroy);
-  environments.keepUnsavedWorkspace = service.keepUnsavedWorkspace;
+  environments.reclaim = service.reclaim;
   vi.mocked(environments.startTunnel).mockImplementation(async ({ ownerEpoch }) => {
     if (options.offline) {
       throw new WorkerTunnelOwnerDisconnectedError();
@@ -111,22 +109,24 @@ async function pairedDevice(
   return { placements, harness, service, active, attached, stop, warn, environmentId };
 }
 
-function expectFilesKept({ service, attached, active, environmentId }: PairedDevice) {
+function expectFilesDiscarded({ service, environmentId }: PairedDevice) {
+  expect(["destroying", "destroyed"]).toContain(service.get(environmentId)?.state);
+}
+
+function expectFilesStay({ service, environmentId }: PairedDevice) {
   expect(service.get(environmentId)).toMatchObject({
     state: "attached",
-    ownerEpoch: attached.ownerEpoch,
-    attachedSessionIds: [REQUEST.sessionId],
-    error: expect.stringContaining(active.remoteWorkspaceDir),
+    destroyRequestedAtMs: null,
   });
 }
 
 type PairedDevice = Awaited<ReturnType<typeof pairedDevice>>;
 
 it.each([{ offline: false }, { offline: true }])(
-  "stops a chat whose device files cannot be saved and keeps them for a week (offline: $offline)",
+  "stops a chat whose device files cannot be saved and discards them (offline: $offline)",
   async ({ offline }) => {
     const device = await pairedDevice({ offline });
-    const { harness, placements, service, stop, warn, environmentId, active } = device;
+    const { harness, placements, active } = device;
     await placements.beginWorkspaceReconciliation(
       journalOwner(active),
       workspaceJournal(active.workspaceBaseManifestRef, `sha256:${"d".repeat(64)}`),
@@ -144,19 +144,7 @@ it.each([{ offline: false }, { offline: true }])(
         unsaved: { directory: active.remoteWorkspaceDir, chat: "stopped" },
       }),
     );
-    expect(support.testState.store.getCredential(environmentId)).toBeUndefined();
-    expect(stop).toHaveBeenCalled();
-    expectFilesKept(device);
-
-    support.testState.nowMs += 6 * DAY_MS;
-    await service.reconcileEnvironment(environmentId);
-    expectFilesKept(device);
-    expect(warn).toHaveBeenCalledTimes(offline ? 1 : 0);
-
-    support.testState.nowMs += DAY_MS;
-    stop.mockResolvedValue(undefined);
-    await service.reconcileEnvironment(environmentId);
-    expect(service.get(environmentId)?.state).toBe("destroyed");
+    expectFilesDiscarded(device);
   },
 );
 
@@ -164,7 +152,7 @@ it.each(["before Stop", "during Stop"])(
   "refuses Stop while an unfinished Gateway save cannot be undone, then stops (%s)",
   async (phase) => {
     const device = await pairedDevice();
-    const { harness, placements, active, environmentId } = device;
+    const { harness, placements, active } = device;
     const { root } = support.testState;
     const staged = path.join(root, ".git", "staged");
     await fs.mkdir(staged);
@@ -224,48 +212,16 @@ it.each(["before Stop", "during Stop"])(
       turnClaim: null,
     });
     expect(await placements.listWorkspaceReconciliationOwners()).toHaveLength(1);
-    expect(harness.environments.destroy).not.toHaveBeenCalled();
-    expect(device.service.get(environmentId)?.state).toBe("attached");
+    expectFilesStay(device);
 
     await fs.rm(path.join(root, "b.txt"));
     await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
 
     expect(await files()).toEqual(["old a", "old b"]);
     expect(await placements.listWorkspaceReconciliationOwners()).toEqual([]);
-    expectFilesKept(device);
+    expectFilesDiscarded(device);
   },
 );
-
-it("finishes an interrupted stop after restart without deleting the kept files", async () => {
-  const device = await pairedDevice();
-  const { harness, placements, service, active, attached, environmentId } = device;
-  await placements.startDrain({
-    sessionId: active.sessionId,
-    environmentId,
-    ownerEpoch: active.activeOwnerEpoch,
-    expectedGeneration: active.generation,
-  });
-  await expect(
-    service.keepUnsavedWorkspace(
-      environmentId,
-      {
-        sessionId: active.sessionId,
-        ownerEpoch: attached.ownerEpoch,
-        directory: active.remoteWorkspaceDir,
-        authorize() {},
-      },
-      async () => {
-        throw new Error("Gateway stopped");
-      },
-    ),
-  ).rejects.toThrow("Gateway stopped");
-
-  await harness.service.reconcile();
-
-  expect(placements.get(active.sessionId)).toMatchObject({ state: "reclaimed" });
-  expect(harness.environments.destroy).not.toHaveBeenCalled();
-  expectFilesKept(device);
-});
 
 it.each([
   { executionMode: "remote-exec", restarted: true },
@@ -285,7 +241,7 @@ it.each([
     await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
 
     expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-    expectFilesKept(device);
+    expectFilesDiscarded(device);
   },
 );
 
@@ -309,12 +265,12 @@ it("keeps retrying an interrupted stop until another Stop frees the chat", async
   await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
 
   expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-  expectFilesKept(device);
+  expectFilesDiscarded(device);
 });
 
-it("does not start the deletion period when an idle chat cannot be saved", async () => {
+it("keeps the files of an idle chat that cannot be saved until someone stops it", async () => {
   const device = await pairedDevice();
-  const { harness, placements, service, active, environmentId } = device;
+  const { harness, placements, active } = device;
   const idleSweep = createWorkerPlacementIdleSweep({
     placements,
     environments: harness.environments,
@@ -332,13 +288,8 @@ it("does not start the deletion period when an idle chat cannot be saved", async
 
   expect(harness.log).toContain("workspace:reconcile");
   expect(placements.get(active.sessionId)?.state).toBe("draining");
-  support.testState.nowMs += 8 * DAY_MS;
-  await service.reconcileEnvironment(environmentId);
-  expect(service.get(environmentId)).toMatchObject({
-    state: "attached",
-    destroyRequestedAtMs: null,
-  });
+  expectFilesStay(device);
 
   await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
-  expectFilesKept(device);
+  expectFilesDiscarded(device);
 });

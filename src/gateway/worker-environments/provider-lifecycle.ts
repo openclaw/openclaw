@@ -43,7 +43,6 @@ import {
 } from "./provision-source-authority.js";
 import * as check from "./service-validation.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
-import { isUnsavedWorkspaceRetentionOpen } from "./unsaved-workspace-retention.js";
 import { boundedWorkerError as boundedError } from "./worker-error.js";
 
 export function createWorkerProviderLifecycle(
@@ -80,9 +79,6 @@ export function createWorkerProviderLifecycle(
     finishConfirmedProvisionCleanup,
     preserveIndeterminateProvisionCleanup,
     destroy,
-    keepUnsavedWorkspace,
-    stopUnsavedOwner,
-    forgetUnsavedOwner,
     reclaim,
     retireMismatchedLease,
   } = createWorkerProviderOwnerLifecycle({
@@ -759,11 +755,6 @@ export function createWorkerProviderLifecycle(
   };
 
   const reconcileRecord: typeof reconcileRecordOwned = async (record, signal, retain, before) => {
-    if (isUnsavedWorkspaceRetentionOpen(record, now())) {
-      await stopUnsavedOwner(record);
-      return;
-    }
-    forgetUnsavedOwner(record.environmentId);
     if (
       record.state !== "bootstrapping" ||
       record.ownerEpoch !== 0 ||
@@ -852,7 +843,6 @@ export function createWorkerProviderLifecycle(
       reconcileRecord,
     }),
     destroy,
-    keepUnsavedWorkspace,
     reclaim,
     recoverDisconnectedNode,
     identityResolverFor,

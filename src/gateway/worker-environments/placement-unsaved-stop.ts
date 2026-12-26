@@ -6,27 +6,27 @@ import {
 } from "./placement-record.js";
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
 import { sessionWorkspaceRoot } from "./session-workspace.js";
-import { holdsUnsavedDeviceWorkspace } from "./unsaved-workspace-retention.js";
+import { holdsUnsavedDeviceWorkspace } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 
 type DrainingPlacement = Extract<WorkerSessionPlacementRecord, { state: "draining" }>;
 type AttachedPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" }>;
 type ReclaimedPlacement = Extract<WorkerSessionPlacementRecord, { state: "reclaimed" }>;
-type KeepUnsavedDeps = Pick<
+type UnsavedStopDeps = Pick<
   PlacementRecoveryDeps,
   "placements" | "environments" | "workspaceOperations"
 >;
 
 const log = createSubsystemLogger("gateway/worker-placement");
 
-async function findPendingResult(deps: Pick<KeepUnsavedDeps, "placements">, sessionId: string) {
+async function findPendingResult(deps: Pick<UnsavedStopDeps, "placements">, sessionId: string) {
   const [pending] = await deps.placements.listPendingWorkspaceResultsAsync(sessionId);
   return pending;
 }
 
 export async function findUnfinishedSave(
-  { placements }: Pick<KeepUnsavedDeps, "placements">,
+  { placements }: Pick<UnsavedStopDeps, "placements">,
   { environmentId }: Pick<AttachedPlacement, "environmentId">,
 ) {
   return (await placements.listWorkspaceReconciliationOwners()).find(
@@ -35,7 +35,7 @@ export async function findUnfinishedSave(
 }
 
 export async function explainUnfinishedSave(
-  deps: Pick<KeepUnsavedDeps, "placements">,
+  deps: Pick<UnsavedStopDeps, "placements">,
   placement: AttachedPlacement,
   error: unknown,
 ): Promise<unknown> {
@@ -50,7 +50,7 @@ export async function explainUnfinishedSave(
 }
 
 export async function undoUnfinishedSave(
-  deps: Pick<KeepUnsavedDeps, "placements" | "workspaceOperations"> &
+  deps: Pick<UnsavedStopDeps, "placements" | "workspaceOperations"> &
     Pick<PlacementRecoveryDeps, "withPreparedRecovery">,
   placement: Extract<AttachedPlacement, { state: "active" }>,
   assertCurrent: () => void,
@@ -83,8 +83,8 @@ export async function undoUnfinishedSave(
   }
 }
 
-export async function releaseKeptWorkspacePlacement(
-  deps: Pick<KeepUnsavedDeps, "placements">,
+async function releaseUnsavedPlacement(
+  deps: Pick<UnsavedStopDeps, "placements">,
   sessionId: string,
 ): Promise<ReclaimedPlacement> {
   const { placements } = deps;
@@ -117,13 +117,13 @@ export async function releaseKeptWorkspacePlacement(
     });
   }
   if (current?.state !== "reclaimed") {
-    throw new Error(`Session ${sessionId} did not finish stopping with its files kept`);
+    throw new Error(`Session ${sessionId} did not finish stopping`);
   }
   return current;
 }
 
-export async function keepUnsavedDeviceWorkspace(
-  deps: KeepUnsavedDeps,
+export async function discardUnsavedDeviceWorkspace(
+  deps: UnsavedStopDeps,
   params: {
     placement: DrainingPlacement;
     recovery: Pick<PreparedWorkerWorkspaceRecovery, "reportFailure">;
@@ -142,6 +142,8 @@ export async function keepUnsavedDeviceWorkspace(
     ) {
       return undefined;
     }
+    await environments.reclaim(placement.environmentId);
+    const reclaimed = await releaseUnsavedPlacement(deps, placement.sessionId);
     await recovery
       .reportFailure(boundedWorkerError(params.error), {
         directory: placement.remoteWorkspaceDir,
@@ -150,19 +152,6 @@ export async function keepUnsavedDeviceWorkspace(
       .catch((error: unknown) => {
         log.warn(`Unsaved workspace notice failed: ${boundedWorkerError(error)}`);
       });
-    let reclaimed: ReclaimedPlacement | undefined;
-    await environments.keepUnsavedWorkspace(
-      placement.environmentId,
-      {
-        sessionId: placement.sessionId,
-        ownerEpoch: placement.activeOwnerEpoch,
-        directory: placement.remoteWorkspaceDir,
-        authorize: params.assertCurrent,
-      },
-      async () => {
-        reclaimed = await releaseKeptWorkspacePlacement(deps, placement.sessionId);
-      },
-    );
     return reclaimed;
   });
 }

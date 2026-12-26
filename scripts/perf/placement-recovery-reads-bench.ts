@@ -169,7 +169,6 @@ try {
       startTunnel: unexpected,
       stopTunnel: unexpected,
       destroy: unexpected,
-      keepUnsavedWorkspace: unexpected,
       reclaim: unexpected,
     },
     failure: {

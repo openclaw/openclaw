@@ -11,7 +11,7 @@ import { redactSensitiveText } from "../logging/redact.js";
 import {
   formatUnsavedWorkerWorkspace,
   type UnsavedWorkerWorkspace,
-} from "./worker-environments/unsaved-workspace-retention.js";
+} from "./worker-environments/unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-environments/worker-error.js";
 import {
   formatWorkspaceConflictSummary,

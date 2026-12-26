@@ -282,11 +282,11 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
     },
     {
       content:
-        "This chat is waiting until its latest files are saved. Reason: OpenClaw can’t read notes/it's private.txt on the device. OpenClaw will try again. To stop waiting, choose “Stop session on device”. The files then stay on the device for 7 days, and you can use the chat again once the device is connected. Folder on the device: /device/workspace",
+        "This chat is waiting until its latest files are saved. Reason: OpenClaw can’t read notes/it's private.txt on the device. OpenClaw will try again. To stop waiting, choose “Stop session on device”. The unsaved files are then discarded. Folder on the device: /device/workspace",
     },
     {
       content:
-        "OpenClaw couldn’t save this chat’s latest files. Reason: The device was offline. They stay on the device for 7 days. Copy the files you need from there. Folder on the device: /device/workspace",
+        "OpenClaw couldn’t save this chat’s latest files, so they were discarded when the chat stopped. Reason: The device was offline.",
     },
   ]);
 });

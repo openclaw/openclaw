@@ -103,7 +103,7 @@ suite.define(() => {
           .textContent(),
       ).toBe("Stop this session on the device?");
       expect(await dialog.textContent()).toContain(
-        "This session stops working on this device. If its latest files can’t be saved first, they stay on the device for 7 days.",
+        "This session stops working on this device. If its latest files can’t be saved first, they’re discarded.",
       );
       expect(await dialog.textContent()).toContain("Other sessions on the device keep running.");
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
