@@ -171,6 +171,13 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         _ = try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
     }
 
+    func gatewayChecksExpectedLeaf() async -> Bool? {
+        guard let outboxGatewayID,
+              let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID)
+        else { return nil }
+        return await self.gateway.supportsServerCapability(.chatInputCustody, ifCurrentRoute: route)
+    }
+
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         guard let outboxGatewayID,
               let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID)
@@ -222,6 +229,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     idempotencyKey: id,
                     attachments: attachments,
                     replyToId: target.replyToId,
+                    expectedLeafEntryID: target.expectedLeafEntryID,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },

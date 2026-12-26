@@ -677,7 +677,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                       let row = try Row.fetchOne(
                           db,
                           sql: """
-                          SELECT c.*, s.branch_epoch AS scope_branch_epoch
+                          SELECT c.*, s.branch_epoch AS scope_branch_epoch, s.last_active_leaf_id
                           FROM outbox_commands c
                           LEFT JOIN outbox_branch_scopes s
                             ON s.gateway_id = c.gateway_id AND s.session_key = c.session_key
@@ -702,6 +702,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                 guard db.changesCount > 0 else { return (nil, expiredScopes) }
                 var command = try Self.command(from: row, in: db, gatewayID: gatewayID)
                 command.status = .sending
+                command.expectedLeafEntryID = row["last_active_leaf_id"]
                 return (command, expiredScopes)
             }
             for scope in result.1 {
@@ -993,7 +994,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             return try await self.databases.stateQueue.write { db in
                 try Self.ensureBranchScope(db, gatewayID: gatewayID, scope: scope)
                 let state = try Self.readBranchState(db, gatewayID: gatewayID, scope: scope)
-                return try OpenClawChatOutboxBranchState(
+                var current = try OpenClawChatOutboxBranchState(
                     epoch: state.epoch,
                     lastActiveLeafEntryID: state.lastActiveLeafEntryID,
                     hadPendingCommands: Self.unconfirmedCommandCount(
@@ -1001,6 +1002,18 @@ extension OpenClawChatSQLiteTranscriptCache {
                     switchPendingSince: state.switchPendingSince,
                     needsReconciliation: state.needsReconciliation,
                     revision: state.revision)
+                current.hasPendingSteer = try Bool.fetchOne(
+                    db,
+                    sql: """
+                    SELECT EXISTS(
+                        SELECT 1 FROM outbox_commands
+                        WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
+                          AND status <> 'failed' AND queue_mode = ?)
+                    """,
+                    arguments: [
+                        gatewayID, scope.sessionKey, scope.agentID ?? "", OpenClawChatQueueMode.steer.rawValue,
+                    ]) ?? false
+                return current
             }
         } catch { return nil }
     }
@@ -1124,6 +1137,25 @@ extension OpenClawChatSQLiteTranscriptCache {
         activeTranscriptEntryIDs: Set<String> = [],
         lastError: String) async -> [OpenClawChatOutboxCommand]?
     {
+        await self.reconcileBranchScope(
+            scope,
+            previousState: previousState,
+            activeLeafEntryID: activeLeafEntryID,
+            branchLeafEntryIDs: branchLeafEntryIDs,
+            activeTranscriptEntryIDs: activeTranscriptEntryIDs,
+            gatewayChecksLeaf: false,
+            lastError: lastError)
+    }
+
+    public func reconcileBranchScope(
+        _ scope: OpenClawChatOutboxScope,
+        previousState: OpenClawChatOutboxBranchState,
+        activeLeafEntryID: String?,
+        branchLeafEntryIDs: Set<String>,
+        activeTranscriptEntryIDs: Set<String>,
+        gatewayChecksLeaf: Bool,
+        lastError: String) async -> [OpenClawChatOutboxCommand]?
+    {
         let leaf = activeLeafEntryID?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !self.isRetired, activeLeafEntryID == nil || leaf?.isEmpty == false else { return nil }
         let gatewayID = self.gatewayID
@@ -1138,9 +1170,6 @@ extension OpenClawChatSQLiteTranscriptCache {
                 let pending = try Self.unconfirmedCommandCount(
                     db, gatewayID: gatewayID, scope: scope, includingFailed: true)
                 var invalidated = false
-                // A cross-client switch can win after this reconciliation but before send reaches the gateway.
-                // Sends, like the web client, carry no branch precondition and land on the active branch at arrival.
-                // Close this only with a protocol-level expectedActiveLeaf precondition.
                 if let leaf,
                    let lastLeaf = previousState.lastActiveLeafEntryID,
                    lastLeaf != leaf,
@@ -1155,14 +1184,12 @@ extension OpenClawChatSQLiteTranscriptCache {
                         lastError: lastError)
                     invalidated = true
                 } else {
-                    let isOnlyPath = leaf != nil && branchLeafEntryIDs.count == 1
-                    let advancedOnActivePath = isOnlyPath || previousState.lastActiveLeafEntryID.map {
+                    let advancedOnActivePath = leaf != nil && previousState.lastActiveLeafEntryID.map {
                         activeTranscriptEntryIDs.contains($0)
                     } ?? false
-                    if previousState.lastActiveLeafEntryID != leaf,
-                       !advancedOnActivePath,
-                       pending > 0 || leaf == nil
-                    {
+                    let hasMoved = previousState.lastActiveLeafEntryID != leaf
+                    let defersToGateway = hasMoved && leaf != nil && pending > 0 && gatewayChecksLeaf
+                    if hasMoved, !defersToGateway, !advancedOnActivePath, pending > 0 || leaf == nil {
                         try Self.parkPendingCommands(db, gatewayID: gatewayID, scope: scope, lastError: lastError)
                         invalidated = true
                     }
@@ -1171,7 +1198,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                         gatewayID: gatewayID,
                         scope: scope,
                         epoch: state.epoch,
-                        lastActiveLeafEntryID: leaf,
+                        lastActiveLeafEntryID: defersToGateway ? previousState.lastActiveLeafEntryID : leaf,
                         expectedRevision: previousState.revision)
                 }
                 return try (Self.readCommands(db, gatewayID: gatewayID), invalidated)
