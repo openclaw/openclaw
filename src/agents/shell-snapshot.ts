@@ -46,6 +46,13 @@ const SECRET_SHELL_STATE_PATTERNS = [
   /\b(ghp_|github_pat_|sk-[A-Za-z0-9]|xox[baprs]-|ya29\.|AIza[0-9A-Za-z_-]|AKIA[0-9A-Z]{16})/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ] as const;
+// Generated completion specs such as `--password=` read as literal secrets, so skip those
+// functions by name (cached scripts too), using syntax that user functions cannot replace.
+const ZSH_FUNCTION_CAPTURE = [
+  "( options[extendedglob]=on options[ksharrays]=off options[shwordsplit]=off options[globsubst]=off options[shglob]=off",
+  "_openclaw_snapshot_names=(${(ko)functions:#_openclaw_(root_completion|register_completion|command(_(0|[1-9][0-9]#))##)})",
+  "(( ${#_openclaw_snapshot_names} )) && typeset -f -- $_openclaw_snapshot_names ) 2>/dev/null || true",
+].join("\n");
 
 type ShellSnapshotWrapOptions = {
   enabled?: boolean;
@@ -236,7 +243,9 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
         : ":",
       `printf '\\n%s\\n' ${shQuote(CAPTURE_MARKER)}`,
       shellName === "zsh" ? "alias -L 2>/dev/null || true" : "alias 2>/dev/null || true",
-      "(typeset -f 2>/dev/null || declare -f 2>/dev/null || true)",
+      shellName === "zsh"
+        ? ZSH_FUNCTION_CAPTURE
+        : "(typeset -f 2>/dev/null || declare -f 2>/dev/null || true)",
       `printf '\\n%s\\n' ${shQuote(ENV_MARKER)}`,
       environmentArgv.map(shQuote).join(" "),
       `} > ${shQuote(captureOutputPath)}`,

@@ -4,8 +4,10 @@ import fsAsync from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { getCompletionScript } from "../cli/completion-cli.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
@@ -573,5 +575,75 @@ describe("exec shell snapshots", () => {
       ".zshrc",
     );
     expect(await run("oc_snap_zdot_alias", { ZDOTDIR: zdotdir })).toBe("zdotdir-ok");
+  });
+
+  it("keeps zsh shell state when generated OpenClaw completion is loaded", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    const program = new Command("openclaw").option(
+      "--password <password>",
+      "Gateway password\n}\nend",
+    );
+    program.command("gateway").command("call").option("--api-key <key>", "Key");
+    fs.writeFileSync(path.join(home, "completion.zsh"), getCompletionScript("zsh", program));
+    writeRc(
+      home,
+      [
+        'source "$HOME/completion.zsh"',
+        "alias oc_snap_keep_alias='printf alias-ok'",
+        "oc_snap_keep_fn() { printf fn-ok; }",
+        "_openclaw_command() { printf user-ok; }",
+        "_openclaw_command_1_mine() { printf near-ok; }",
+        "_openclaw_command_01() { printf zero-ok; }",
+        "_openclaw_command_0_001() { printf zeros-ok; }",
+        "builtin() { return 1; }",
+        "command() { return 1; }",
+        "printdoc() {",
+        "  cat <<'END'",
+        "before",
+        "_openclaw_command_0 () {",
+        "content",
+        "}",
+        "after",
+        "END",
+        "}",
+        "setopt ksh_arrays sh_word_split no_bare_glob_qual err_exit posix_identifiers sh_glob",
+        "alias emulate=false setopt=false unfunction=false",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    const calls = [
+      "oc_snap_keep_alias",
+      "oc_snap_keep_fn",
+      "_openclaw_command",
+      "_openclaw_command_1_mine",
+      "_openclaw_command_01",
+      "_openclaw_command_0_001",
+      "printdoc",
+    ].join("; ");
+    expect(await run(calls)).toBe(
+      "alias-okfn-okuser-oknear-okzero-okzeros-okbefore\n_openclaw_command_0 () {\ncontent\n}\nafter\n",
+    );
+    expect(readSnapshot()).not.toMatch(/--password|--api-key/);
+  });
+
+  it("still refuses a literal secret in a zsh function next to completion names", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, wrap } = setup(zsh);
+    writeRc(home, "_openclaw_command_mine() { API_KEY=sk-test-123456; }\n", ".zshrc");
+
+    const { wrapped } = await wrap("true");
+
+    expect(wrapped).toBe("true");
   });
 });
