@@ -20,6 +20,7 @@ const env = {
   ...process.env,
   GIT_NO_REPLACE_OBJECTS: "1",
   GIT_ATTR_NOSYSTEM: "1",
+  GIT_LITERAL_PATHSPECS: "0",
   GIT_CONFIG_GLOBAL: gitNullPath,
   GIT_CONFIG_SYSTEM: gitNullPath,
   GIT_CONFIG_KEY_0: "maintenance.auto",
@@ -137,23 +138,12 @@ try {
   fs.utimesSync(env.GIT_INDEX_FILE, indexTimestamp, indexTimestamp);
   // Unresolved merge stages cannot define an accepted tree.
   git(["write-tree"]);
-  const excludesFile = text([
-    "config",
-    "--path",
-    "--default=" + (env.XDG_CONFIG_HOME || "~/.config") + "/git/ignore",
-    "--get",
-    "core.excludesFile",
-  ]);
-  let inherited = Buffer.alloc(0);
-  try {
-    if (excludesFile) inherited = fs.readFileSync(path.resolve(cwd, excludesFile));
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  const excludes = path.join(temporary, "excludes");
-  fs.writeFileSync(excludes, Buffer.concat([inherited, Buffer.from("\n/.openclaw/tmp/\n")]));
   // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
-  git(["-c", "core.excludesFile=" + excludes, "add", "-A"]);
+  git(["add", "-u"]);
+  const untracked = ["--", ...[":/", ":(top,exclude,glob)[.]openclaw/tmp/**"]];
+  if (git(["ls-files", "--others", "--exclude-standard", ...untracked]).length) {
+    git(["add", "-A", ...untracked]);
+  }
   const workspaceTree = text(["write-tree"]);
   const baseTree = text(["rev-parse", baseCommit + "^{tree}"]);
   const attributes = git(["ls-tree", "-r", "-z", "--full-tree", workspaceTree]);

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareAgentExecScratch } from "../agents/exec-scratch.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
@@ -22,7 +22,6 @@ import {
 import { captureWorkspaceManifest } from "./worker-environments/workspace-manifest-worker.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.unstubAllEnvs());
 const baseEnv = {
   ...process.env,
   GIT_AUTHOR_NAME: "Snapshot Fixture",
@@ -165,30 +164,25 @@ it("captures same-size unstaged edits with matching cached timestamps in a linke
   expect(f.git("write-tree")).toBe(stagedTree);
 });
 
-it.each(["default", "configured"])(
-  "leaves out untracked agent temporary files and keeps the %s ignore file",
-  async (source) => {
+it.each(["", "/.openclaw/tmp/", "!/.openclaw/tmp/"])(
+  "leaves out only untracked agent temporary files (ignore rule %j)",
+  async (rule) => {
     const f = await fixture();
     const { TMPDIR } = await prepareAgentExecScratch(f.cwd);
     const scratch = (name: string) => path.join(TMPDIR, name);
     await fs.writeFile(scratch("tracked.txt"), "committed\n");
     f.git("add", "-A");
-    f.git("commit", "--quiet", "-m", "tracked temporary file");
+    await f.write(".gitignore", rule);
+    f.git("commit", "--quiet", "-am", "tracked temporary file");
     const base = f.git("rev-parse", "HEAD");
     await fs.writeFile(scratch("tracked.txt"), "edited\n");
     await fs.writeFile(scratch("intent.txt"), "intended\n");
-    f.git("add", "-N", ".openclaw/tmp/intent.txt");
+    f.git("add", "-f", "-N", ".openclaw/tmp/intent.txt");
     await fs.writeFile(scratch("compile-cache"), "temporary\n");
-    const config = temporary.make("publication-config-");
-    const ignore = path.join(config, "git", "ignore");
-    await fs.mkdir(path.dirname(ignore));
-    await fs.writeFile(ignore, "private.txt", { mode: 0o444 });
-    if (source === "default") {
-      f.env.XDG_CONFIG_HOME = config;
-      vi.stubEnv("XDG_CONFIG_HOME", config);
-    } else {
-      f.git("config", "core.excludesFile", ignore);
-    }
+    f.git("init", "--quiet", scratch("empty-repository"));
+    const ignore = path.join(f.root, "ignore rules ");
+    await fs.writeFile(ignore, "private.txt");
+    f.git("config", "core.excludesFile", ignore);
     await f.write("private.txt", "ignored by the user\n");
     await f.write(".openclaw/notes.txt", "published\n");
     const captured = await local(f);

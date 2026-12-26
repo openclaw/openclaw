@@ -14,7 +14,7 @@ import { runCommandBuffered } from "../process/exec.js";
 import { withGitProcessOperation, type GitProcessOperation } from "../process/spawn-diagnostics.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
-  GITHUB_PUBLICATION_SCRATCH_IGNORE,
+  GITHUB_PUBLICATION_UNTRACKED_PATHSPECS,
   githubPublicationUnsafeConfigArgs,
   parseGitHubPublicationBaseRef,
 } from "./github-publication-base.js";
@@ -483,6 +483,7 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
       GIT_CONFIG_GLOBAL: gitNullConfigPath(),
       GIT_CONFIG_SYSTEM: gitNullConfigPath(),
       GIT_INDEX_FILE: path.join(tempDir, "index"),
+      GIT_LITERAL_PATHSPECS: "0",
     };
     const indexStat = await step(() => fs.stat(index, { bigint: true }));
     await step(() => fs.copyFile(index, env.GIT_INDEX_FILE));
@@ -493,53 +494,31 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
     }
     try {
       params.markPhase?.("operation.snapshotStage");
-      const excludesFile = await git(
-        [
-          "config",
-          "--path",
-          `--default=${process.env.XDG_CONFIG_HOME || "~/.config"}/git/ignore`,
-          "--get",
-          "core.excludesFile",
-        ],
-        env,
-      );
-      const inherited = excludesFile
-        ? await step(() => readOptionalAttributeFile(path.resolve(params.cwd, excludesFile)))
-        : undefined;
-      const excludes = path.join(tempDir, "excludes");
-      await step(() =>
-        fs.writeFile(
-          excludes,
-          Buffer.concat([
-            inherited ?? Buffer.alloc(0),
-            Buffer.from(GITHUB_PUBLICATION_SCRATCH_IGNORE),
-          ]),
-        ),
-      );
-      const args = [
-        "-c",
-        `core.attributesFile=${os.devNull}`,
-        "-c",
-        `core.excludesFile=${excludes}`,
-        "add",
-        "-A",
-        "--verbose",
-      ];
-      const options = {
-        cwd: params.cwd,
-        env,
-        timeoutMs: 600_000,
-        noOutputTimeoutMs: 180_000,
-        discardOutput: { stdout: true },
-        beforeRun: params.assertCurrent,
+      const run = async (subcommand: "add" | "ls-files", ...rest: string[]) => {
+        const args = ["-c", `core.attributesFile=${os.devNull}`, subcommand, ...rest];
+        const options = {
+          cwd: params.cwd,
+          env,
+          timeoutMs: 600_000,
+          noOutputTimeoutMs: 180_000,
+          discardOutput: { stdout: subcommand === "add" },
+          maxOutputBytes: TREE_LISTING_MAX_OUTPUT_BYTES,
+          beforeRun: params.assertCurrent,
+        };
+        const result = await step(() =>
+          policy
+            ? policy.worker.buffered(params.cwd, args, options)
+            : runPublicationCommand(["git", "-c", "core.fsmonitor=false", ...args], options),
+        );
+        if (result.code !== 0 || result.error) {
+          throw createCommandError(`git ${subcommand}`, result, options);
+        }
+        return result.stdout;
       };
-      const result = await step(() =>
-        policy
-          ? policy.worker.buffered(params.cwd, args, options)
-          : runPublicationCommand(["git", "-c", "core.fsmonitor=false", ...args], options),
-      );
-      if (result.code !== 0 || result.error) {
-        throw createCommandError("git add", result, options);
+      const untracked = ["--", ...GITHUB_PUBLICATION_UNTRACKED_PATHSPECS];
+      await run("add", "-u", "--verbose");
+      if ((await run("ls-files", "--others", "--exclude-standard", ...untracked)).length) {
+        await run("add", "-A", "--verbose", ...untracked);
       }
     } catch (cause) {
       throw new Error(
