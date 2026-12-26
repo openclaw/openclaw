@@ -218,6 +218,20 @@ vLLM rejects nonzero priorities without priority scheduling. Before you switch t
 server back to its default scheduler, turn off `priorityScheduling` and remove any
 nonzero priority overrides.
 
+### Report prompt-cache hits
+
+vLLM reuses cached prompt prefixes by default, but its usage payload reports
+cached prompt tokens only when the server runs with:
+
+```bash
+vllm serve <model-id> --enable-prompt-tokens-details
+```
+
+OpenClaw then maps `usage.prompt_tokens_details.cached_tokens` to `cacheRead`
+and reports the uncached remainder as input. Without the flag, `cacheRead`
+stays `0` even when vLLM's own prefix-cache metrics show hits. See
+[Prompt caching](/reference/prompt-caching).
+
 <AccordionGroup>
 
   <Accordion title="Qwen thinking controls">

@@ -245,6 +245,18 @@ For `gemini-2.5*` and `gemini-3*`, set `cacheRetention` to make OpenClaw create 
 
 The CLI manages its own cache. `cacheRetention` has no effect; OpenClaw only reports the cached tokens. The first compaction after a Gateway restart can miss the cache once.
 
+### vLLM and SGLang
+
+Both servers cache repeated prompt prefixes on their own. They report cached
+prompt tokens only when started with `--enable-prompt-tokens-details` (vLLM)
+or `--enable-cache-report` (SGLang); OpenClaw then maps
+`prompt_tokens_details.cached_tokens` to `cacheRead`. Without the flag the
+usage payload has no cache counters, so OpenClaw marks cache telemetry
+unavailable and `cacheRead` stays `0` even when the prefix cache hits. See
+[vLLM](/providers/vllm#report-prompt-cache-hits) and [SGLang](/providers/sglang).
+
+Source: `packages/ai/src/transports/openai-transport-shared.ts` (`parseOpenAICompletionsUsage`).
+
 ### Other providers
 
 If a provider supports none of these modes, `cacheRetention` has no effect.
