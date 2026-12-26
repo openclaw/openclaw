@@ -1313,6 +1313,55 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
+  it("propagates a media proxy failure without retrying the image directly", async () => {
+    const remoteProxyUrl = "http://proxy.example.org:3128";
+    const url = "https://example.org/reference.png";
+    vi.stubEnv("MINIMAX_API_KEY", "minimax-test");
+    await withTempAgentDir(async (agentDir) => {
+      const tool = createRequiredImageTool({
+        agentDir,
+        config: { ...createMinimaxImageConfig(), tools: { media: { remoteProxyUrl } } },
+      });
+      const media = await import("../../media/web-media.js");
+      const load = vi
+        .spyOn(media, "loadWebMedia")
+        .mockRejectedValue(new Error("proxy unavailable"));
+      try {
+        await expect(tool.execute("t1", { path: url })).rejects.toThrow("proxy unavailable");
+        expect(load).toHaveBeenCalledExactlyOnceWith(
+          url,
+          expect.objectContaining({ proxyUrl: remoteProxyUrl }),
+        );
+      } finally {
+        load.mockRestore();
+      }
+    });
+  });
+
+  it("rejects a dedicated image proxy when managed routing is inherited", async () => {
+    vi.stubEnv("MINIMAX_API_KEY", "minimax-test");
+    vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "1");
+    await withTempAgentDir(async (agentDir) => {
+      const tool = createRequiredImageTool({
+        agentDir,
+        config: {
+          ...createMinimaxImageConfig(),
+          tools: { media: { remoteProxyUrl: "http://proxy.example.org:3128" } },
+        },
+      });
+      const media = await import("../../media/web-media.js");
+      const load = vi.spyOn(media, "loadWebMedia").mockRejectedValue(new Error("unexpected load"));
+      try {
+        await expect(tool.execute("t1", { path: "https://example.org/image.png" })).rejects.toThrow(
+          "Unset tools.media.remoteProxyUrl",
+        );
+        expect(load).not.toHaveBeenCalled();
+      } finally {
+        load.mockRestore();
+      }
+    });
+  });
+
   it("passes web_fetch SSRF policy to remote image references", async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
