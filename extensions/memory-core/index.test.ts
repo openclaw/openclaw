@@ -378,6 +378,12 @@ describe("memory-core plugin runtime registration", () => {
       limits: { tools: { fs: { workspaceOnly: true } } },
     },
     {
+      access: "workspace-only file access and a relative folder outside its workspace",
+      switched: false,
+      folder: "../notes",
+      limits: { tools: { fs: { workspaceOnly: true } } },
+    },
+    {
       access: "its own full file access over a workspace-only default",
       switched: true,
       limits: {
@@ -388,6 +394,12 @@ describe("memory-core plugin runtime registration", () => {
     {
       access: "a sandbox",
       switched: false,
+      limits: { agents: { defaults: { sandbox: { mode: "all" } } } },
+    },
+    {
+      access: "a sandbox and the folder inside its workspace",
+      switched: true,
+      folder: "notes",
       limits: { agents: { defaults: { sandbox: { mode: "all" } } } },
     },
   ])(
