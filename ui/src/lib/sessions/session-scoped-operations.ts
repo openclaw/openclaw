@@ -213,7 +213,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       options: GatewaySessionMessageSubscriptionOptions = {},
       startup?: {
         beforeHello?: true;
-        remainingMs?: number;
+        deadline?: number;
         adoptHistory?: (sentAt: number) => number;
       },
     ): Promise<SessionMessageSubscription> {
@@ -239,7 +239,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
         ...options,
         agentId,
         opening: options.initialHistory
-          ? { timeoutMs: Math.min(CONTROL_UI_HISTORY_TIMEOUT_MS, startup?.remainingMs ?? Infinity) }
+          ? { timeoutMs: CONTROL_UI_HISTORY_TIMEOUT_MS, deadline: startup?.deadline }
           : undefined,
         retainFailedCleanup,
       };

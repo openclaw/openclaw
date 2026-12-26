@@ -46,10 +46,14 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Silent connection, nothing pending                           | Checked after about 60 seconds                        |
 | Silent connection, request pending                           | Checked after about 5 seconds                         |
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
-| Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
+| Ordinary request with no reply or acceptance                 | Connection treated as failed after 60 seconds         |
 
-A missing reply to a presence or viewer update does not disconnect an otherwise
-responsive tab. The browser still checks for a silent connection.
+Missing replies while opening a chat or updating presence or viewers do not
+disconnect an otherwise responsive tab. The browser still checks for silence.
+
+After sign-in, the dashboard waits up to 45 seconds for the first history reply.
+Automatic retries and loading inline command output share the same 60-second
+window from the first request. If the chat still hasn't loaded, choose **Retry**.
 
 Hidden tabs do not check the connection. They recover when you return to them or
 when the network comes back.

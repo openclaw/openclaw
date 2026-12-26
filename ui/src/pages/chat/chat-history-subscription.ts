@@ -276,7 +276,6 @@ async function synchronizeSelectedSessionMessageSubscription(
   let initialHistoryReceipt: InitialChatHistoryReceipt | undefined;
   const subscribe = async () => {
     let attempt = 0;
-    let initialHistoryTimeoutMs: number | undefined;
     while (isCurrent()) {
       try {
         let run: ReturnType<typeof captureChatHistoryRun>;
@@ -315,7 +314,7 @@ async function synchronizeSelectedSessionMessageSubscription(
           opts?.beforeHello || history || includeLiveToolOutput
             ? {
                 beforeHello: opts?.beforeHello || undefined,
-                remainingMs: initialHistoryTimeoutMs,
+                deadline: state.connected ? retryDeadline : undefined,
                 adoptHistory: (sentAt) => {
                   retryDeadline = sentAt + CHAT_HISTORY_RETRY_WINDOW_MS;
                   return retryDeadline;
@@ -351,8 +350,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         if (!isCurrent()) {
           return null;
         }
-        initialHistoryTimeoutMs = remainingMonotonicMs(retryDeadline);
-        if (initialHistoryTimeoutMs <= 0) {
+        if (remainingMonotonicMs(retryDeadline) <= 0) {
           throw error;
         }
       }

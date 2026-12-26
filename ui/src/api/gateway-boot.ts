@@ -2,7 +2,7 @@ import type {
   GatewaySessionMessageSubscription,
   GatewaySessionMessageSubscriptionOptions,
 } from "@openclaw/gateway-client/browser";
-import { monotonicNow, remainingMonotonicMs } from "../../../src/shared/monotonic-time.ts";
+import { monotonicNow } from "../../../src/shared/monotonic-time.ts";
 import { canSubscribeSessionApprovals } from "../app/session-approval-access.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import {
@@ -250,8 +250,7 @@ export class EarlyGateway {
           const upgraded = await coordinator.acquire(this.sessionKey, {
             includeApprovals: subscription.includeApprovals,
             includeLiveToolOutput: true,
-            opening:
-              deadline === undefined ? undefined : { timeoutMs: remainingMonotonicMs(deadline) },
+            opening: { deadline },
             signal: options.signal,
           });
           if (

@@ -145,6 +145,46 @@ it.each([false, true])(
   },
 );
 
+it.each(["narration", "approval narration", "full peer", "full approvals", "live peer"])(
+  "restores %s after two applied opening upgrades lose their replies",
+  async (peer) => {
+    let observer: Record<string, unknown> | undefined;
+    const { coordinator, client } = createClient(async (method, params) => {
+      observer = method === "sessions.messages.subscribe" ? params : undefined;
+      if (params.initialHistory) {
+        throw new GatewayProtocolRequestTimeoutError({
+          method,
+          timeoutMs: 45_000,
+          requestSent: true,
+        });
+      }
+      return { key: params.key };
+    });
+    const wire = vi.spyOn(client, "request");
+    const survivor = await coordinator.acquire("main", {
+      mode: peer.endsWith("narration") ? "narration" : undefined,
+      includeApprovals: peer.includes("approval"),
+      includeLiveToolOutput: peer === "live peer",
+    });
+    const original = observer;
+    for (const timeoutMs of [45_000, 14_500]) {
+      await expect(
+        coordinator.acquire("main", {
+          initialHistory: { limit: 8 },
+          includeApprovals: true,
+          includeLiveToolOutput: true,
+          opening: { timeoutMs },
+        }),
+      ).rejects.toMatchObject({ requestSent: true });
+      expect.soft(observer).toEqual(original);
+      expect.soft(wire.mock.lastCall?.[2]).toMatchObject({ background: true, timeoutMs: 30_000 });
+    }
+    await coordinator.release(survivor);
+    expect(observer).toBeUndefined();
+    expect(wire.mock.lastCall?.[2]).toEqual({ timeoutMs: 30_000 });
+  },
+);
+
 it("unsubscribes when the only provisional owner leaves before admission", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const view = new AbortController();
