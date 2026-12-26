@@ -1,5 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { requesterMcpOAuthStoreKeyPrefix } from "../agents/mcp-oauth-identity.js";
+import { McpOAuthTransportError } from "../agents/mcp-http-fetch.js";
+import {
+  operatorMcpOAuthIdentity,
+  requesterMcpOAuthStoreKeyPrefix,
+} from "../agents/mcp-oauth-identity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 const mocks = vi.hoisted(() => ({
@@ -25,6 +29,7 @@ import { createRequest, createResponse } from "./server-http.test-harness.js";
 
 const SERVER_URL = "https://calendar.example.com/mcp";
 const STORE_KEY = `${requesterMcpOAuthStoreKeyPrefix("calendar", SERVER_URL)}fedcba9876543210`;
+const SHARED_STORE_KEY = operatorMcpOAuthIdentity("calendar", SERVER_URL).storeKey;
 const AUTHORIZATION_URL =
   "https://accounts.example.com/authorize?state=state-1234567890&client_id=openclaw";
 const server = {
@@ -36,6 +41,21 @@ const server = {
 
 function callbackConfig(serverName = "calendar"): OpenClawConfig {
   return { mcp: { servers: { [serverName]: server } } };
+}
+
+function sharedCallbackConfig(): OpenClawConfig {
+  return {
+    mcp: {
+      servers: {
+        calendar: {
+          url: SERVER_URL,
+          transport: "streamable-http",
+          auth: "oauth",
+          oauth: { clientId: "synthetic-client", issuer: "https://accounts.example.com" },
+        },
+      },
+    },
+  };
 }
 
 async function dispatch(
@@ -145,6 +165,44 @@ it.each(["provider", "exchange"])("does not expose %s failures", async (source) 
     expect(result.response.getBody()).not.toMatch(/invalid_grant|wrong-code/);
     expect(result.warn).toHaveBeenCalledOnce();
   }
+});
+
+it("shows fixed certificate recovery for a validated shared callback token exchange", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue({
+    lastAuthorizationUrl: AUTHORIZATION_URL,
+    redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
+  });
+  mocks.complete.mockRejectedValue(
+    new McpOAuthTransportError(
+      "certificate failure at https://private.example/token (SYNTHETIC_CERT_CODE)",
+      false,
+      { reason: "tls-certificate", requestMethod: "POST" },
+    ),
+  );
+
+  const result = await dispatch(undefined, { config: sharedCallbackConfig() });
+
+  expectPage(result, 400, "couldn’t verify the sign-in provider’s security certificate");
+  expect(result.response.getBody()).toContain("NODE_EXTRA_CA_CERTS");
+  expect(result.response.getBody()).not.toMatch(
+    /private\.example|SYNTHETIC_CERT_CODE|authorization-code|calendar|synthetic-client/,
+  );
+  expect(result.warn).toHaveBeenCalledOnce();
+});
+
+it("keeps certificate failures generic for requester callbacks", async () => {
+  mocks.complete.mockRejectedValue(
+    new McpOAuthTransportError("sensitive certificate details", false, {
+      reason: "tls-certificate",
+      requestMethod: "POST",
+    }),
+  );
+
+  const result = await dispatch();
+
+  expectPage(result, 400, "Ask the bot to connect again.");
+  expect(result.response.getBody()).not.toMatch(/certificate|sensitive/i);
 });
 
 it("leaves other methods and paths unclaimed", async () => {

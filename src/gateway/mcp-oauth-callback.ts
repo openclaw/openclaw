@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { findMcpOAuthTransportError } from "../agents/mcp-http-fetch.js";
 import { resolveSessionMcpOAuthTransport } from "../agents/mcp-oauth-client-secret.js";
 import {
   operatorMcpOAuthIdentity,
@@ -36,6 +37,13 @@ const EXPIRED_HTML = renderOAuthPage({
   heading: "This sign-in link expired or was already used",
   state: "error",
   message: "Ask the bot to connect again.",
+});
+const CERTIFICATE_RECOVERY_HTML = renderOAuthPage({
+  title: "Sign-in needs a certificate fix",
+  heading: "OpenClaw couldn’t verify the sign-in provider’s security certificate",
+  state: "error",
+  message:
+    "Fix the certificate. If a private CA issued it, set NODE_EXTRA_CA_CERTS to that CA’s PEM file before OpenClaw starts, then ask the bot to connect again.",
 });
 
 type CallbackLog = Pick<Console, "warn">;
@@ -171,7 +179,14 @@ export async function handleMcpOAuthCallback(
     params.log.warn(
       `MCP OAuth callback failed for server "${configuredServer.serverName}": ${formatErrorMessage(error)}`,
     );
-    respondHtml(res, 400, RETRY_HTML);
+    const transportError = findMcpOAuthTransportError(error);
+    const tokenCertificateRefusal =
+      transportError?.reason === "tls-certificate" && transportError.requestMethod === "POST";
+    respondHtml(
+      res,
+      400,
+      sharedServer && tokenCertificateRefusal ? CERTIFICATE_RECOVERY_HTML : RETRY_HTML,
+    );
   }
   return true;
 }
