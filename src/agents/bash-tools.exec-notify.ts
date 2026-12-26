@@ -9,7 +9,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
-  readSessionEventTargetRuntimePolicySessionKey,
+  renewSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -39,7 +39,6 @@ import {
 import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
-  getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
@@ -422,22 +421,6 @@ export async function captureOwedRequesterTarget(
   return { target, release: authorized.release };
 }
 
-/** The requester's new permission, with every limit of the run that started the command. */
-async function keepProducerLimits(
-  admitted: SessionEventTarget,
-  producer: SessionEventTarget,
-  to: ChatRef,
-): Promise<SessionEventTarget> {
-  const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
-    operatorAuthority: readSessionEventTargetOperatorAuthority(admitted),
-    runtimePolicySessionKey: readSessionEventTargetRuntimePolicySessionKey(producer),
-    producerPolicy: producer,
-    assertCurrent: admitted.assertCurrent,
-  });
-  bindGatewayContextResolver(target, getGatewayContextResolver(admitted));
-  return target;
-}
-
 const CRON_RETRY_MS = 1_000;
 
 /**
@@ -633,7 +616,7 @@ async function notifyOnExit(
                   const requester = await share(authority, () =>
                     captureOwedRequesterTarget(owed.to, operatorSource, context, () => {}),
                   );
-                  return { target: await keepProducerLimits(requester.target, target, owed.to) };
+                  return { target: renewSessionEventTargetForHost(target, requester.target) };
                 },
             options: eventOptions,
           };

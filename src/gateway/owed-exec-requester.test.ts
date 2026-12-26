@@ -9,11 +9,13 @@ import { createProcessSessionFixture } from "../agents/bash-process-registry.tes
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import type { ParticipationCeiling } from "../agents/participation-ceiling.js";
 import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
 import * as handoff from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetProducingRunModel,
   readSessionEventTargetRuntimePolicySessionKey,
 } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -264,7 +266,7 @@ describe("restored process exit after a restart", () => {
       expect(turns).toHaveBeenCalledTimes(1);
       const saved = turns.mock.calls[0]![0];
       expect(saved.owed.originFacts).toHaveProperty("sourceRunId", "launch-A");
-      const childAdmission = await saved.admit();
+      const childAdmission = await saved.admit((_requester, check) => check());
       const childAuthority = readSessionEventTargetOperatorAuthority(childAdmission.target);
       expect(childAuthority?.participationCeiling).toEqual(ceiling);
       const admittedCompletion = await admitReplyTurn({
@@ -891,6 +893,8 @@ describe("a running command's result", () => {
     gateway: gatewayWithRole("member", { scopes, agents: "*", sessions: { others: "none" } }),
   });
 
+  const runModel = { provider: "test-provider", model: "run-override" };
+
   async function runningExec(stateDir: string, options: { requester: boolean }) {
     const config = role(["operator.write"]);
     setRuntimeConfigSnapshot(config);
@@ -910,11 +914,15 @@ describe("a running command's result", () => {
       notifyOnExitEmptySuccess: true,
       exited: true,
       exitCode: 0,
-      notifySessionTarget: await handoff.captureSessionEventTargetForHost(agentId, sessionKey, {
-        operatorAuthority: options.requester ? exec.sourceAuthority : undefined,
-        runtimePolicySessionKey: "agent:main:sandboxed-policy",
-        producerPolicy: { toolsAllow: exactToolGrant(["read"]), deliver: false },
-      }),
+      notifySessionTarget: await withGatewayToolCallerIdentity(
+        { agentId, sessionKey, sessionEventDelivery: false, sessionEventModel: runModel },
+        () =>
+          handoff.captureSessionEventTargetForHost(agentId, sessionKey, {
+            operatorAuthority: options.requester ? exec.sourceAuthority : undefined,
+            runtimePolicySessionKey: "agent:main:sandboxed-policy",
+            producerPolicy: { toolsAllow: exactToolGrant(["read"]) },
+          }),
+      ),
     });
     addSession(process);
     await patchSessionEntryCore(exec.target, () => ({ lifecycleRevision: "automatic-reset" }), {
@@ -960,6 +968,7 @@ describe("a running command's result", () => {
       expect(readSessionEventTargetRuntimePolicySessionKey(target)).toBe(
         "agent:main:sandboxed-policy",
       );
+      expect(readSessionEventTargetProducingRunModel(target)).toEqual(runModel);
     }),
   );
 });

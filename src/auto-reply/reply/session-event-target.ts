@@ -195,7 +195,7 @@ export async function captureSessionEventTargetForHost(
     assertCurrent?: () => void;
     assertCaptureCurrent?: () => void;
     requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
-    producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings" | "deliver">>;
+    producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
     operatorAuthority?: AdmittedRunOperatorAuthority;
     operatorSource?: RestartRecoveryOperatorSource;
     /** Mode of the narrower session whose request this event resumes. */
@@ -254,7 +254,6 @@ export async function captureSessionEventTargetForHost(
     resolveSessionEventKey(agentId, caller.sessionKey);
   }
   const deliver =
-    options.producerPolicy?.deliver === false ||
     (interaction && !interaction.context.To) ||
     (callerAgentMatches &&
       (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false))
@@ -963,6 +962,30 @@ function commandOwnerRequesterKey(target: SessionEventTarget): string | undefine
         requester.senderE164 ?? null,
       ])
     : undefined;
+}
+
+/** The original target with the conversation and permission of a new check. All its limits stay. */
+export function renewSessionEventTargetForHost(
+  original: SessionEventTarget,
+  admitted: SessionEventTarget,
+): SessionEventTarget {
+  const renewed: SessionEventTarget = {
+    ...original,
+    sessionId: admitted.sessionId,
+    lifecycleRevision: admitted.lifecycleRevision,
+    generation: admitted.generation,
+    assertCurrent: admitted.assertCurrent,
+    settings: narrowSessionEventSettings(original.settings, admitted.settings),
+    toolsAllow: intersectSessionEventToolsAllow(original.toolsAllow, admitted.toolsAllow),
+    deliver: admitted.deliver === false ? false : original.deliver,
+  };
+  targetScopes.set(renewed, {
+    ...targetScopes.get(original),
+    operatorAuthority: targetScopes.get(admitted)?.operatorAuthority,
+    queuedRequester: undefined,
+  });
+  bindGatewayContextResolver(renewed, getGatewayContextResolver(admitted));
+  return renewed;
 }
 
 export function combineSessionEventTargetsForHost(
