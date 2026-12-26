@@ -12,7 +12,14 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 // A managed release serving from <state>/git-install, with frontends that forward to its launcher.
 async function resolveWithForwardingFrontends(
   managers: Array<"npm" | "bun" | "pnpm">,
-  options: { pnpmLayout?: "isolated" | "direct"; pnpmForwards?: boolean } = {},
+  options: {
+    pnpmLayout?: "isolated" | "direct";
+    pnpmForwards?: boolean;
+    otherNpmPrefix?: boolean;
+    unreadableBunSibling?: boolean;
+    npmCommand?: boolean;
+    npmSbin?: boolean;
+  } = {},
 ) {
   const base = dirs.make("openclaw-package-frontend-");
   const stateDir = path.join(base, "state");
@@ -59,12 +66,42 @@ async function resolveWithForwardingFrontends(
     const target = manager === "pnpm" && options.pnpmForwards === false ? otherLauncher : launcher;
     await fs.writeFile(path.join(roots[manager], ".openclaw-launcher"), `${target}\n`);
   }
+  const otherNpmPrefix = path.join(base, "other-npm");
+  const searched = [otherNpmPrefix, options.unreadableBunSibling ? bunInstall : npmPrefix].map(
+    resolveNpmGlobalPrefixLayoutFromPrefix,
+  );
+  await fs.mkdir(path.join(searched[0]!.globalRoot, "openclaw"), { recursive: true });
+  if (options.unreadableBunSibling) {
+    const { globalRoot } = searched[1]!;
+    await fs.mkdir(path.dirname(globalRoot), { recursive: true });
+    await fs.writeFile(globalRoot, "");
+  }
+  if (options.npmCommand) {
+    const { binDir } = searched[1]!;
+    const entry = path.join(roots.npm, "openclaw.mjs");
+    await fs.writeFile(entry, "");
+    await fs.mkdir(binDir, { recursive: true });
+    if (process.platform === "win32") {
+      const script = `"%~dp0\\node_modules\\openclaw\\openclaw.mjs" %*\r\n`;
+      await fs.writeFile(path.join(binDir, "openclaw.cmd"), script);
+    } else {
+      await fs.symlink(entry, path.join(binDir, "openclaw"));
+    }
+  }
+  const reportedNpmPrefix = options.otherNpmPrefix ? otherNpmPrefix : npmPrefix;
   const result = await withEnvAsync(
-    { OPENCLAW_STATE_DIR: stateDir, BUN_INSTALL: bunInstall, BUN_INSTALL_GLOBAL_DIR: undefined },
+    {
+      OPENCLAW_STATE_DIR: stateDir,
+      BUN_INSTALL: bunInstall,
+      BUN_INSTALL_GLOBAL_DIR: undefined,
+      PATH: searched
+        .map(({ prefix, binDir }) => (options.npmSbin ? path.join(prefix, "sbin") : binDir))
+        .join(path.delimiter),
+    },
     () =>
       resolveServingPackageFrontend(releaseRoot, 1000, async (argv) => ({
         code: 0,
-        stdout: `${argv[0] === "pnpm" ? pnpmGlobalRoot : npmPrefix}\n`,
+        stdout: `${argv[0] === "pnpm" ? pnpmGlobalRoot : reportedNpmPrefix}\n`,
         stderr: "",
       })),
   );
@@ -80,6 +117,37 @@ describe("resolveServingPackageFrontend", () => {
   it("keeps the npm global package when it forwards to the serving release", async () => {
     const { result, roots } = await resolveWithForwardingFrontends(["npm", "bun", "pnpm"]);
     expect(result).toEqual({ manager: "npm", frontend: roots.npm });
+  });
+
+  it("finds the npm package on PATH when npm reports another prefix", async () => {
+    const { result, roots } = await resolveWithForwardingFrontends(["npm"], {
+      otherNpmPrefix: true,
+      npmCommand: true,
+    });
+    expect(result).toEqual({ manager: "npm", frontend: roots.npm });
+  });
+
+  it("ignores a leftover npm package on PATH that has no command", async () => {
+    const { result, roots } = await resolveWithForwardingFrontends(["npm", "bun"], {
+      otherNpmPrefix: true,
+    });
+    expect(result).toEqual({ manager: "bun", frontend: roots.bun });
+  });
+
+  it("ignores an npm package whose command is not on PATH", async () => {
+    const { result, roots } = await resolveWithForwardingFrontends(["npm", "bun"], {
+      otherNpmPrefix: true,
+      npmCommand: true,
+      npmSbin: true,
+    });
+    expect(result).toEqual({ manager: "bun", frontend: roots.bun });
+  });
+
+  it("finds the Bun package when an npm folder on PATH cannot be read", async () => {
+    const { result, roots } = await resolveWithForwardingFrontends(["bun"], {
+      unreadableBunSibling: true,
+    });
+    expect(result).toEqual({ manager: "bun", frontend: roots.bun });
   });
 
   it("finds a pnpm isolated global package that forwards to the serving release", async () => {
