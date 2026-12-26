@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { on } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -40,6 +39,7 @@ import {
   MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES,
   publishEncodedSessionTranscriptArchive,
   resolveSqliteTranscriptArchivePath,
+  sqliteArchiveTemporaryPath,
 } from "./session-accessor.sqlite-archive-artifact.js";
 import type {
   SessionColdBatchInput,
@@ -206,7 +206,7 @@ async function encodeStagedTranscriptArchive(params: {
     sessionId: params.sessionId,
     nowMs: createdAt,
   })}${compressed ? ".zst" : ""}`;
-  const encodedPath = `${archivePath}.${randomUUID()}.stage`;
+  const encodedPath = sqliteArchiveTemporaryPath(archivePath, "stage");
   trackSqliteArchiveTemporaryFile(encodedPath, true);
   try {
     await pipeline([
@@ -240,13 +240,16 @@ export async function materializeTranscriptArchiveInWorker(
     }
   };
   assertSource();
-  const stagedPath = `${resolveSqliteTranscriptArchivePath({
-    archiveDirectory: input.archiveDirectory,
-    generation: "snapshot" in input ? (input.snapshot.generation ?? undefined) : undefined,
-    identityOwner: "registry",
-    reason: input.reason,
-    sessionId: input.sessionId,
-  })}.${randomUUID()}.jsonl-stage`;
+  const stagedPath = sqliteArchiveTemporaryPath(
+    resolveSqliteTranscriptArchivePath({
+      archiveDirectory: input.archiveDirectory,
+      generation: "snapshot" in input ? (input.snapshot.generation ?? undefined) : undefined,
+      identityOwner: "registry",
+      reason: input.reason,
+      sessionId: input.sessionId,
+    }),
+    "jsonl-stage",
+  );
   trackSqliteArchiveTemporaryFile(stagedPath, true);
   try {
     const opened = withFreshOpenClawAgentDatabaseReadOnly(
