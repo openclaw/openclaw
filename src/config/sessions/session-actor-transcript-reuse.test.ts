@@ -10,6 +10,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureRuntimeConfigAsyncReader } from "../io.runtime.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
+import { patchSessionEntryCore } from "./session-accessor.sqlite-entry.js";
 import { applySessionEntryLifecycleMutation } from "./session-accessor.sqlite-projection.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
@@ -104,6 +105,8 @@ it("carries the first exact history read across ordinary appends in a cold long 
       await actor.read(authority);
       expect(await account()).toEqual({ eventCount: events.length, byteSize });
       expect(reads).toHaveBeenCalledTimes(1);
+      await patchSessionEntryCore(scope, () => ({ label: "Renamed" }));
+      expect(actor.snapshot(authority)?.entry?.label).toBe("Renamed");
       for (const id of ["next", "last"]) {
         const outcome = await appendMessage(actor, scope, id, { role: "user", content: id }, 10);
         assert(outcome.kind === "committed");

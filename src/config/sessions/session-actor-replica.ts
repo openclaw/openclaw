@@ -119,6 +119,7 @@ export function ensureReplicaSubscription(): void {
       const unchangedEntry =
         unchangedMarker && cell.entry ? { ...cell.entry, projection: undefined } : undefined;
       const previousTranscript = cell.transcript;
+      const accountingSeed = cell.accountingSeed;
       const participantPostimage = readSessionActorParticipantPostimage(
         { database, sessionKey },
         cell.snapshot,
@@ -130,7 +131,7 @@ export function ensureReplicaSubscription(): void {
         : cell.entry?.projection;
       discard(cell);
       if (participantPostimage) {
-        retainSnapshot(cell, participantPostimage, cell.generation);
+        retainSnapshot(cell, participantPostimage, cell.generation, accountingSeed);
         if (previousTranscript) {
           retainTranscript(cell, previousTranscript);
         }
@@ -179,7 +180,12 @@ export function ensureReplicaSubscription(): void {
               )))
       ) {
         if (prepared.actorPostimage) {
-          retainSnapshot(cell, prepared.actorPostimage, prepared.source.incarnation);
+          retainSnapshot(
+            cell,
+            prepared.actorPostimage,
+            prepared.source.incarnation,
+            accountingSeed,
+          );
           if (
             previousTranscript &&
             previousTranscript.sessionId === prepared.actorPostimage.entry?.sessionId &&
@@ -238,14 +244,29 @@ function retainEntry(cell: ReplicaCell, entry: SessionActorEntryFacts): void {
 
 function retainSnapshot(
   cell: ReplicaCell,
-  state: SessionActorHotState,
+  incoming: SessionActorHotState,
   generation: string | undefined,
+  seed = cell.accountingSeed,
 ): void {
+  const { transcript } = incoming;
+  const matchingSeed =
+    seed &&
+    generation === cell.generation &&
+    seed.sessionId === incoming.entry?.sessionId &&
+    sameSessionTranscriptContextVersion(seed.version, transcript.version) &&
+    (!transcript.contextStats || transcript.contextStats === seed.stats)
+      ? seed
+      : undefined;
+  const state =
+    matchingSeed && !transcript.contextStats
+      ? { ...incoming, transcript: { ...transcript, contextStats: matchingSeed.stats } }
+      : incoming;
   if (cell.snapshot === state && cell.generation === generation) {
     return touch(cell);
   }
   const previousTranscript = cell.transcript;
   discard(cell);
+  cell.accountingSeed = matchingSeed;
   freezeTrustedJsonSnapshot(state.target);
   state.entry = shareSessionActorEntryFields(state.entry);
   freezeTrustedJsonSnapshot(state.entry);
@@ -469,20 +490,11 @@ export function retainSessionActorAccounting(
     !snapshot ||
     snapshot.transcript.contextStats ||
     snapshot.entry?.sessionId !== target.sessionId ||
-    seed.sessionId !== target.sessionId ||
-    !sameSessionTranscriptContextVersion(snapshot.transcript.version, seed.version)
+    seed.sessionId !== target.sessionId
   ) {
     return;
   }
-  retainSnapshot(
-    cell,
-    {
-      ...snapshot,
-      transcript: { ...snapshot.transcript, contextStats: seed.stats },
-    },
-    cell.generation,
-  );
-  cell.accountingSeed = seed;
+  retainSnapshot(cell, snapshot, cell.generation, seed);
 }
 
 export function readSessionActorCompleteTranscriptFromReplica(params: {
