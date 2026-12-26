@@ -506,6 +506,42 @@ describe("Gateway computer service", () => {
     }
   });
 
+  it("bounds consent and queued input by the default invocation timeout", async () => {
+    selectInteractive();
+    const read = vi.fn(async () => true);
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+    await f.service.status();
+    const gate = createDeferredCore<boolean>();
+    read.mockClear().mockReturnValueOnce(gate.promise);
+    using child = vi.spyOn(f.children[0]!, "invoke");
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    try {
+      const expired = Promise.allSettled([f.invoke(), f.service.invoke(f.click("queued"))]);
+      const observed = observeSettlement(expired);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(observed.settled).not.toHaveBeenCalled();
+      const live = f.invoke({ idempotencyKey: "live" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const settledAtDeadline = observed.settled.mock.calls.length;
+      gate.resolve(true);
+      await live;
+      expect(child.mock.calls.map(([request]) => [request.command, request.timeoutMs])).toEqual([
+        ["screen.snapshot", 59_000],
+      ]);
+      expect(settledAtDeadline).toBe(1);
+      expect(capture).toHaveBeenCalledOnce();
+      expect(read).toHaveBeenCalledTimes(2);
+      const timeout = {
+        status: "rejected",
+        reason: expect.objectContaining({ message: "Gateway computer invocation timed out" }),
+      };
+      expect(await expired).toMatchObject([timeout, timeout]);
+    } finally {
+      gate.resolve(true);
+      vi.useRealTimers();
+    }
+  });
+
   it("cancels queued input without bypassing consent or blocking the worker after handoff", async () => {
     selectInteractive();
     const read = vi.fn(async () => true);

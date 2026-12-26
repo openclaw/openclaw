@@ -20,6 +20,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { parseNodeWorkerComputerInput } from "../../worker/node-computer-protocol.js";
 import { computerRunOwner } from "./computer-owner.js";
+import { DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS } from "./computer-process-timeout.js";
 import { startComputerHostProcess, type ComputerHostProcess } from "./computer-process.js";
 import {
   ComputerHostFinalizationError,
@@ -565,9 +566,9 @@ export function createGatewayComputerService(options: {
           assertCurrent,
         });
       };
+      const timeoutMs = request.timeoutMs ?? DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS;
       const admit = (timeoutSignal?: AbortSignal) => {
-        const deadline =
-          request.timeoutMs === undefined ? undefined : monotonicDeadlineAfter(request.timeoutMs);
+        const deadline = monotonicDeadlineAfter(timeoutMs);
         return enqueueKeyedTask({
           tails: admissions,
           key: execution.physicalId,
@@ -578,9 +579,8 @@ export function createGatewayComputerService(options: {
             await checkRuntimeConsent(runtime);
             assertCurrent();
             timeoutSignal?.throwIfAborted();
-            const remaining =
-              deadline === undefined ? undefined : Math.ceil(remainingMonotonicMs(deadline));
-            if (remaining !== undefined && remaining <= 0) {
+            const remaining = Math.ceil(remainingMonotonicMs(deadline));
+            if (remaining <= 0) {
               throw new Error("Gateway computer invocation timed out");
             }
             return { response: dispatch(remaining) };
@@ -588,7 +588,7 @@ export function createGatewayComputerService(options: {
         });
       };
       const result = runtime.consentCurrent
-        ? runAbortableTimeout(admit, request.timeoutMs, "Gateway computer invocation").then(
+        ? runAbortableTimeout(admit, timeoutMs, "Gateway computer invocation").then(
             ({ response }) => response,
           )
         : dispatch(request.timeoutMs);

@@ -12,6 +12,7 @@ import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { ManagedRun, RunExit } from "../../process/supervisor/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createPendingRequestRegistry } from "../../shared/pending-request-registry.js";
+import { DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS } from "./computer-process-timeout.js";
 import {
   ComputerHostFinalizationError,
   parseComputerHostOutput,
@@ -300,7 +301,7 @@ export function startComputerHostProcess(params: {
       };
       const entry = pending.add(id, {
         value: undefined,
-        timeoutMs: request.timeoutMs ?? 60_000,
+        timeoutMs: request.timeoutMs ?? DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS,
         timeoutError: () => new Error("Gateway computer invocation timed out"),
         onTimeout: () => {
           timedOut = true;
