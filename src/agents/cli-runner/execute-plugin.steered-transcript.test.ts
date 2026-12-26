@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { bindMessageInjectionAdmission } from "../../auto-reply/reply/message-injection-authority.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
 
 it.each([true, false])("keeps private steering context on admission (hook=%s)", async (hook) => {
@@ -120,4 +121,51 @@ it("records messages read together in the order they were sent, even when one be
   await Promise.all([first, third]);
 
   expect(records).toEqual(["first", "first-id", "third", "third-id"]);
+});
+
+it("accepts an input while the transcript of an earlier one is still being written", async () => {
+  const written = createDeferredCore();
+  const injection = createSteeredCliMessageInjection({
+    signal: new AbortController().signal,
+    getInjection: () => ({
+      isAvailable: () => true,
+      queueMessage: async (_text, admitInput) => {
+        await admitInput(() => {});
+      },
+    }),
+    context: {
+      params: { runId: "run", workspaceDir: "/tmp" },
+      backendResolved: { id: "claude-cli" },
+    },
+  });
+  const accepted: string[] = [];
+  const records: string[] = [];
+  const steer = (text: string, persisted?: Promise<void>) =>
+    injection.queueMessage(
+      text,
+      {
+        onQueueAccepted: () => accepted.push(text),
+        userTurnTranscriptRecorder: {
+          resolveMessage: async () => ({ role: "user", content: text }),
+          hasPersisted: () => false,
+          isBlocked: () => false,
+          persistApproved: async () => {
+            await persisted;
+            records.push(text);
+            return {};
+          },
+        } as unknown as UserTurnTranscriptRecorder,
+      },
+      () => {},
+      "run",
+    );
+  const first = steer("first", written.promise);
+  await expect.poll(() => accepted).toEqual(["first"]);
+  const second = steer("second");
+  await expect.poll(() => accepted).toEqual(["first", "second"]);
+  expect(records).toEqual([]);
+
+  written.resolve();
+  await Promise.all([first, second]);
+  expect(records).toEqual(["first", "second"]);
 });

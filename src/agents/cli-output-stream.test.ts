@@ -743,6 +743,24 @@ it.each(["Checking.\n\n", "MEDIA:/tmp/chart.png\n\n"])(
   },
 );
 
+it.each([
+  { held: "Yes.", streamed: false, expected: ["Yes."] },
+  { held: "Yes.", streamed: true, expected: [] },
+  { held: "No.", streamed: false, expected: [] },
+  { held: undefined, streamed: false, expected: [] },
+])("reports an unstreamed final result that repeats an earlier one (%j)", (testCase) => {
+  const final: string[] = [];
+  const parser = createClaudeParser({ onRepeatedFinalReply: (text) => final.push(text) });
+  finishFrames(
+    parser,
+    init("final-result"),
+    ...(testCase.held ? [result(testCase.held, { openclaw_interim_result: true })] : []),
+    ...(testCase.streamed ? [...message("Yes."), messageStop] : []),
+    result("Yes."),
+  );
+  expect(final).toEqual(testCase.expected);
+});
+
 it("does not redeliver repeated or empty held result acknowledgments", () => {
   const completed: string[] = [];
   const parser = createClaudeParser({ onCompletedReply: (text) => completed.push(text) });

@@ -266,7 +266,8 @@ export class SteeredReplyFollower implements SteeredReplies {
     this.restoreWithdrawn();
     const text = rawText.trim();
     const isLater = this.unanswered.length === 0;
-    const isUnwanted = isLater && (text === this.lastReply || this.openInChat);
+    const isRepeated = `\n\n${this.lastReply ?? ""}`.endsWith(`\n\n${text}`);
+    const isUnwanted = isLater && (isRepeated || this.openInChat);
     if (!text || isUnwanted || isSilentReplyText(text)) {
       return;
     }

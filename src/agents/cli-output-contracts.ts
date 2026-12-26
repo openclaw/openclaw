@@ -165,6 +165,8 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;
   /** `streamedText` is all text streamed up to the end of this reply, if the reply was streamed. */
   onCompletedReply?: (text: string, assistantMessageIndex: number, streamedText?: string) => void;
+  /** A last result, not streamed, in the words of an earlier one; the output may not show it again. */
+  onRepeatedFinalReply?: (text: string) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
   onThinkingProgress?: (progress: CliThinkingProgress) => void;
   onCompaction?: (delta: CliCompactionDelta) => void;

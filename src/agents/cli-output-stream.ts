@@ -587,7 +587,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           settled.terminalFailure = { reason: "synthetic_no_response" };
         }
       }
+      const finalReply = result.text.trim();
+      const repeatsEarlierReply = output?.text.trimEnd().endsWith(finalReply) ?? false;
       output = withCliRawFinalText(settled, finalMessageText);
+      if (!interim && !result.errorText && !streamedText && finalReply && repeatsEarlierReply) {
+        params.onRepeatedFinalReply?.(finalReply);
+      }
       if (completedInterim) {
         params.onCompletedReply?.(
           completedInterim,

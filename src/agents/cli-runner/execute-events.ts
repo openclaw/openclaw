@@ -602,7 +602,7 @@ export function createCliEventHandlers(params: {
   };
   const emitCliCompletedReply = (
     text: string,
-    assistantMessageIndex: number,
+    assistantMessageIndex?: number,
     streamedText?: string,
   ) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {

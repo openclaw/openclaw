@@ -358,6 +358,7 @@ describe("steered realtime relay consults", () => {
     const parser = createClaudeParser({
       onAssistantDelta: events.emitCliAssistantDelta,
       onCompletedReply: events.emitCliCompletedReply,
+      onRepeatedFinalReply: (text) => events.emitCliCompletedReply(text),
       ...(commentary ? { onCommentaryText: events.emitCliCommentaryText } : {}),
     });
     return (...frames: unknown[]) => parser.push(joinJsonlFrames(...frames, ""));
@@ -465,6 +466,36 @@ describe("steered realtime relay consults", () => {
       expect(results().slice(1)).toEqual([
         ["third", { result: answer ? last : "OpenClaw finished with no text." }],
       ]);
+    },
+  );
+
+  it.each([
+    { asked: true, first: "Blue Pelican" },
+    { asked: true, first: "The network is\n\nBlue Pelican" },
+    { asked: false, first: "Blue Pelican" },
+    { asked: false, first: "The network is\n\nBlue Pelican" },
+  ])(
+    "gives a last CLI result to the question it answers, even with the same words (%j)",
+    async ({ asked, first }) => {
+      voiceBound(false);
+      speaksEveryResult();
+      const push = streamCli();
+      steer("second");
+      push(claudeMessageStart("first"), claudeTextDelta(first), claudeMessageStop());
+      push(interimResult(first));
+      await playResponse();
+      if (asked) {
+        steer("third");
+      }
+      push({ type: "result", result: "Blue Pelican" });
+      emit("assistant", { text: "Blue Pelican", itemId: cliAssistantItemId(runId) });
+      await end();
+      await playResponse();
+      expect(results()).toEqual([
+        ["second", { result: first }],
+        ...(asked ? [["third", { result: "Blue Pelican" }]] : []),
+      ]);
+      expect(laterTexts()).toEqual([]);
     },
   );
 
