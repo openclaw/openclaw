@@ -4,7 +4,9 @@ import {
   isCodeModeDiagnosticEnabled,
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
+import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -14,10 +16,12 @@ import {
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
 import { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from "../../code-mode.js";
+import { filterParticipationTools } from "../../participation-ceiling.js";
 import {
   logAgentRuntimeToolDiagnostics,
   normalizeAgentRuntimeTools,
 } from "../../runtime-plan/tools.js";
+import { isKnownCoreToolId } from "../../tool-catalog.js";
 import { restrictToolOperations } from "../../tool-operation-policy.js";
 import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import {
@@ -35,6 +39,7 @@ import {
 } from "../../tool-search-catalog.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { createToolSearchSelectionMatcher } from "../../tool-search-selection.js";
+import type { ToolSearchCatalogEntry } from "../../tool-search-types.js";
 import {
   collectUniqueCatalogToolNames,
   TOOL_CALL_RAW_TOOL_NAME,
@@ -428,6 +433,65 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     };
   };
   const current = await withRuntimeToolSchemaQuarantine(buildCatalog);
+  const deferAutomaticTools = async (
+    entries: ToolSearchCatalogEntry[],
+    initial: ReadonlySet<string> | undefined,
+  ) => {
+    const runner = getGlobalHookRunner();
+    const ctx = {
+      agentId: input.setup.sessionAgentId,
+      workspaceDir: input.setup.effectiveWorkspace,
+      sessionKey: input.attempt.sessionKey,
+      sessionId: input.attempt.sessionId,
+      runId: input.attempt.runId,
+    };
+    if (
+      !runner?.hasHooks("before_tool_search", ctx) ||
+      ![...TOOL_SEARCH_CONTROL_TOOL_NAMES].every((name) =>
+        current.effectiveTools.some(
+          (tool) => tool.name === name && isAgentToolExecutionAvailable(tool),
+        ),
+      )
+    ) {
+      return initial;
+    }
+    const automatic =
+      initial ??
+      new Set(
+        entries
+          .filter(
+            (entry) =>
+              entry.directVisible && getPluginToolMeta(entry.tool)?.alwaysLoadedRank !== undefined,
+          )
+          .map((entry) => entry.name),
+      );
+    const unique = collectUniqueCatalogToolNames(input.bundleTools.uncompactedEffectiveTools);
+    const candidates = entries.filter(
+      (entry) =>
+        automatic.has(entry.name) &&
+        unique.has(entry.name) &&
+        !isKnownCoreToolId(entry.name) &&
+        !entry.requiresExactId &&
+        !legacyRefusalAliases?.has(entry.name) &&
+        !entry.onDemand &&
+        entry.source !== "client" &&
+        isAgentToolExecutionAvailable(entry.tool),
+    );
+    const toolNames = filterParticipationTools(
+      candidates.map((entry) => entry.tool),
+      readRunOperatorAuthority(input.attempt)?.participationCeiling,
+      getPluginToolMeta,
+    ).map((tool) => tool.name);
+    if (!toolNames.length) {
+      return initial;
+    }
+    const result = await runner.runBeforeToolSearch({ toolNames }, ctx);
+    if (!result?.defer?.length) {
+      return initial;
+    }
+    const deferred = new Set(result.defer);
+    return new Set([...automatic].filter((name) => !deferred.has(name)));
+  };
   const promptPlanKeys = [
     "visibleAllowedToolNames",
     "liveAllowedToolNames",
@@ -485,24 +549,31 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           !next &&
           !codeModeControlsEnabledForRun &&
           !toolSearchConfig.include &&
-          !toolSearchConfig.exclude &&
-          entries.some((entry) => entry.source === "mcp")
+          !toolSearchConfig.exclude
         ) {
-          const admitted = entries.map((entry) => entry.tool);
-          const first =
+          if (entries.some((entry) => entry.source === "mcp")) {
+            const admitted = entries.map((entry) => entry.tool);
+            const first =
+              toolSearchConfig.mode === "tools"
+                ? selectDirectMcpToolNames(admitted, undefined)
+                : new Set<string>();
+            for (const name of legacyRefusalAliases ?? []) {
+              first.delete(name);
+            }
+            const eligible = legacyRefusalAliases?.size
+              ? admitted.filter((tool) => !legacyRefusalAliases?.has(tool.name))
+              : admitted;
+            for (const name of selectAlwaysLoadedPluginToolNames(eligible, first)) {
+              first.add(name);
+            }
+            next = first;
+          }
+          if (
+            input.preparedToolBase.toolSearchControlsEnabledForRun &&
             toolSearchConfig.mode === "tools"
-              ? selectDirectMcpToolNames(admitted, undefined)
-              : new Set<string>();
-          for (const name of legacyRefusalAliases ?? []) {
-            first.delete(name);
+          ) {
+            next = await deferAutomaticTools(entries, next);
           }
-          const eligible = legacyRefusalAliases?.size
-            ? admitted.filter((tool) => !legacyRefusalAliases?.has(tool.name))
-            : admitted;
-          for (const name of selectAlwaysLoadedPluginToolNames(eligible, first)) {
-            first.add(name);
-          }
-          next = first;
         }
         catalogRef.sessionPinnedToolNames = next;
         if (!catalogChanged) {

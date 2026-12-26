@@ -41,7 +41,7 @@ of the [Plugin SDK overview](/plugins/sdk-overview).
   installed ones in plugin-load order.
 - Reserved command names are bundled only. Use your own names or aliases.
 - `allowPromptModification=false` disables prompt-mutating hooks, including
-  `agent_turn_prepare`, `before_prompt_build`, `heartbeat_prompt_contribution`,
+  `agent_turn_prepare`, `before_prompt_build`, `before_tool_search`, `heartbeat_prompt_contribution`,
   and `enqueueNextTurnInjection`.
 
 ### Runtime cleanup

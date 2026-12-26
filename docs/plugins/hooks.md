@@ -133,7 +133,7 @@ restart.
   it; see the [session lifecycle contract](/plugins/hooks/reference#hook-catalog).
 - `allowPromptModification: false` blocks `agent_turn_prepare`,
   `before_prompt_build`, `before_model_request`, `heartbeat_prompt_contribution`,
-  and durable next-turn injections. It defaults to allowed, but does not grant
+  `before_tool_search`, and durable next-turn injections. It defaults to allowed, but does not grant
   conversation access. The first three hooks therefore need both permissions.
 - `before_model_request` is off by default for every plugin, bundled ones
   included. It also needs `plugins.entries.<id>.hooks.allowModelRequest: true`;
@@ -157,18 +157,19 @@ not receive `event.context.pluginConfig`. In hybrid reload mode, editing
 
 ### Choose a hook
 
-| Task                                               | Hook                                                                        |
-| -------------------------------------------------- | --------------------------------------------------------------------------- |
-| Reply without a model call                         | `before_agent_reply` → `{ handled: true, reply }`; omit `reply` for silence |
-| Sanitize a channel event before durable ingress    | `before_channel_ingress` → `{ event }`                                      |
-| Add context or narrow tools for a turn             | `before_prompt_build`                                                       |
-| Gate model input on a supported runner             | `before_agent_run` → `{ outcome: "block", reason, message? }`               |
-| Rewrite or withhold the final provider request     | `before_model_request` → `{ payload }`                                      |
-| Block a tool or request approval                   | `before_tool_call`                                                          |
-| Rewrite the full outgoing reply, including media   | `reply_payload_sending`                                                     |
-| Rewrite outgoing text or cancel a send             | `message_sending`                                                           |
-| Collect model timing without raw conversation text | `model_call_started` / `model_call_ended`                                   |
-| Flush state after a turn or at shutdown            | `agent_end` / `gateway_stop`                                                |
+| Task                                                                         | Hook                                                                        |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Reply without a model call                                                   | `before_agent_reply` → `{ handled: true, reply }`; omit `reply` for silence |
+| Sanitize a channel event before durable ingress                              | `before_channel_ingress` → `{ event }`                                      |
+| Add context or narrow tools for a turn                                       | `before_prompt_build`                                                       |
+| Gate model input on a supported runner                                       | `before_agent_run` → `{ outcome: "block", reason, message? }`               |
+| Rewrite or withhold the final provider request                               | `before_model_request` → `{ payload }`                                      |
+| [Defer an optional schema](/plugins/hooks/tool-policy#tool-search-placement) | `before_tool_search`                                                        |
+| Block a tool or request approval                                             | `before_tool_call`                                                          |
+| Rewrite the full outgoing reply, including media                             | `reply_payload_sending`                                                     |
+| Rewrite outgoing text or cancel a send                                       | `message_sending`                                                           |
+| Collect model timing without raw conversation text                           | `model_call_started` / `model_call_ended`                                   |
+| Flush state after a turn or at shutdown                                      | `agent_end` / `gateway_stop`                                                |
 
 Not every runtime emits every hook. `before_agent_run` runs in the embedded and CLI
 runners and for OpenClaw worker turns.

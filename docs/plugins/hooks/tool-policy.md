@@ -13,12 +13,66 @@ sidebarTitle: "Tool policy"
 Tool-side hooks: parameter rewrites, blocks, approvals, exec environment
 contributions, and transcript persistence. Part of the [Plugin hooks](/plugins/hooks) guide.
 
+## Tool Search placement
+
+The embedded runner calls `before_tool_search` when choosing automatic direct
+schemas for a fresh [Tool Search](/tools/tool-search) listing. Return a subset
+of the offered names to keep those tools searchable and callable on demand.
+
+```typescript
+api.on("before_tool_search", ({ toolNames }, ctx) => {
+  if (ctx.agentId === "research" && toolNames.includes("maps__directions")) {
+    return { defer: ["maps__directions"] };
+  }
+});
+```
+
+Use `ctx.agentId` to select a policy. For example, a second plugin can return
+`{ protect: ["maps__directions"] }` for a route planner. Protection takes
+precedence over deferral by any handler, regardless of registration order.
+Both lists accept only exact names from the offered set. Protection cannot
+promote a search-only tool or grant access.
+
+Return nothing for agents you only observe. Plugins can use `after_tool_call`
+for tool outcomes, `llm_output` for reported token usage and `agent_end` for
+run duration when available. Those hooks use their own access requirements.
+On a fresh embedded listing in `tools` mode, this hook can defer tools marked
+`loading: "always"` in the manifest. Operator `include` and `exclude` selectors
+take precedence. Existing session listings and tool permissions stay unchanged. The placement hook requires prompt modification permission and
+receives no conversation text.
+
 ## Tool call policy
 
 `before_tool_call` receives:
 
 - `event.toolName`
 - `event.params`
+- optional `event.toolDescriptionLookup` for the built-in `tool_describe`.
+  The host checks a full MCP ID or a short name such as `maps__directions`
+  against the visible catalog. The `status` is `found`, `ambiguous`, or
+  `unknown`. Exact matches take precedence. Only an unknown reference can
+  include a unique, available `candidateId` on the same server. Suggestions
+  are limited to 256 characters per candidate ID and 65,536 per request.
+  Before using one, check that `id` still matches `event.params.id` and that
+  you can safely discard any extra text.
+  - A full ID can have extra text after a hyphen or whitespace. For a single
+    request up to 512 characters, short names also accept whitespace, and
+    both forms accept an underscore or period.
+  - For two comma-separated full IDs, the host includes `references` in
+    request order only when both resolve to the same candidate and at least
+    one matches exactly. The pair may end with a period or a period followed
+    by plain text.
+- optional `event.toolInputContract` for `dispatch_action` with one visible,
+  available MCP tool. An exact ID takes precedence. For a unique spelling
+  such as `mcp:maps:directions` or `mcp:maps__directions`, the contract
+  also includes the original `requestedId` alongside the full `id`.
+  Check the request and your own policy before proposing an edit.
+  The host does not retarget a call automatically. It includes `id`, a `required` list of
+  field names, and a `fields` map of top-level names to types such as
+  `integer`, `string[]`, or `unknown`. The host omits the contract for
+  unsupported schemas, including conditional schemas and objects with more
+  than 64 fields. Use it to check arguments before dispatch. OpenClaw still
+  validates the final arguments against the tool's full schema.
 - optional `event.toolKind` and `event.toolInputKind`, which tell apart tools that share
   a name. For example, Code Mode `exec` calls use `toolKind: "code_mode_exec"` and
   `toolInputKind: "javascript"`

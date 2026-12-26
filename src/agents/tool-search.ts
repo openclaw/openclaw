@@ -14,6 +14,7 @@ import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-t
 import type { AgentToolResult, AgentToolUpdateCallback } from "./runtime/index.js";
 import { resolveToolResultFailureKind } from "./tool-result-error.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
+import { lookupToolDescription } from "./tool-search-catalog-lookup.js";
 import {
   INCOMPLETE_INSTRUCTIONS_HINT,
   TOOL_DESCRIBE_OUTPUT_SCHEMA_OPTION,
@@ -26,6 +27,7 @@ import {
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { renderToolSearchControlText } from "./tool-search-control-result.js";
 import { applyToolSchemaDirectoryCatalog } from "./tool-search-directory.js";
+import { lookupToolInputContract } from "./tool-search-input-contract.js";
 import {
   MAX_TOOL_SEARCH_BATCH_QUERIES,
   MAX_TOOL_SEARCH_BATCH_QUERY_BYTES,
@@ -431,8 +433,15 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
         }
       },
     },
-  ].map((tool) => {
-    bindGatewayToolPolicyControl(tool);
-    return tool;
-  });
+  ].map((tool) =>
+    bindGatewayToolPolicyControl(
+      tool,
+      tool.name === TOOL_DESCRIBE_RAW_TOOL_NAME
+        ? (id) => lookupToolDescription(ctx, id)
+        : undefined,
+      config.enabled && tool.name === TOOL_CALL_RAW_TOOL_NAME
+        ? (id) => lookupToolInputContract(ctx, id)
+        : undefined,
+    ),
+  );
 }
