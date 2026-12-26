@@ -237,6 +237,7 @@ if (!gatewayRun) {
     const expireBudget = () => { budgetExpired = true; stopChild(15000); };
     child = fork(path.join(slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
+      windowsHide: true,
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
       detached: process.platform !== "win32",
     });
