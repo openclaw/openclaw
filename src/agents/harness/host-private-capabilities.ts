@@ -213,7 +213,8 @@ export type ReplyToolAuthorityCallerBinding = {
     | "verified-profile"
     | "shared-owner"
     | "owner-guidance"
-    | "completion-requester";
+    | "completion-requester"
+    | "image-requester";
   allowPendingUserInputAnswer?: false;
   joinObservation?: ReplyMessageJoinObservation;
   prepare(): Promise<PreparedQuestionCallerRead | undefined>;

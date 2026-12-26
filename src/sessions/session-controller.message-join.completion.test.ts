@@ -73,6 +73,11 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
     { settleCwd: "other" },
   ],
   ["requester guides an image completion", "accepted", { sourceTool: "image_generate" }],
+  [
+    "another sender cannot guide the image",
+    "deferred",
+    { sourceTool: "image_generate", sender: "bob", collaborative: true },
+  ],
   ["requester guides a public announce", "accepted", { sourceTool: "subagent_announce" }],
   ["requester guides a CLI settle continuation", "accepted", { backend: "cli" }],
   [
@@ -339,7 +344,11 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
           expect(delivered).not.toHaveBeenCalled();
           return;
         }
-        const expectedKind = c.ordinary ? undefined : "completion-requester";
+        const expectedKind = c.ordinary
+          ? undefined
+          : image
+            ? "image-requester"
+            : "completion-requester";
         expect(joined).toMatchObject({
           kind: "prepared",
           continuationKind: expectedKind,

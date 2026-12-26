@@ -275,16 +275,13 @@ export async function runActiveReplySteer(
       return await fallback("injection_unavailable");
     }
     assertReadCurrent();
-    if (
+    const independentRequest =
       isInboundUserMessage &&
       inputChannel === "discord" &&
       params.sessionCtx.ChatType === "channel" &&
       resolveCommandTurnContext(params.sessionCtx).kind === "normal" &&
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering !== false &&
-      hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation)
-    ) {
-      return await fallback("independent-request", injectionTarget.runId);
-    }
+      hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation);
     delivery = prepareSteeringDelivery({
       agentId: followupRun.run.agentId,
       sessionKey,
@@ -308,6 +305,7 @@ export async function runActiveReplySteer(
         })
       : undefined;
     const collaborativeCaller =
+      !independentRequest &&
       inboundCaller &&
       readReplyInputChannel(inboundCaller) &&
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering === true &&
@@ -343,6 +341,16 @@ export async function runActiveReplySteer(
             }
           : undefined,
     });
+    if (
+      independentRequest &&
+      (steeringAuthority.kind === "deferred" ||
+        steeringAuthority.continuationKind !== "image-requester")
+    ) {
+      if (steeringAuthority.kind === "prepared") {
+        steeringAuthority.toolAuthority.release();
+      }
+      return await fallback("independent-request", injectionTarget.runId);
+    }
     if (steeringAuthority.kind === "deferred") {
       if (
         steeringAuthority.reason === "requester-mismatch" &&
