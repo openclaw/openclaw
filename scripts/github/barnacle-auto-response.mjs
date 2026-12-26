@@ -1025,6 +1025,13 @@ async function removeLabels(github, context, issueNumber, labels, labelSet) {
   }
 }
 
+class BarnacleAdmissionError extends Error {
+  constructor(reason, retryable = false) {
+    super(reason);
+    this.retryable = retryable;
+  }
+}
+
 export async function runBarnacleAutoResponse({ github, context, core = console, expectedAppId }) {
   const target = context.payload.issue ?? context.payload.pull_request;
   if (!target) {
@@ -1034,21 +1041,35 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
     throw new Error("A selected Barnacle app identity is required");
   }
   const io = reader(github, github, context, 4500);
-  let expectedTarget;
-  const admit = async () => {
+  const readTarget = async () => {
     const live = await freshTarget(github, context, target.number);
     const reason = cheapProtection(live) || (await ownershipProtection(io, live));
     if (reason) {
-      throw Object.assign(new Error(reason), { code: "BARNACLE_PROTECTED" });
-    }
-    if (expectedTarget && admissionKey(live) !== admissionKey(expectedTarget)) {
-      throw new Error("Barnacle target changed during response admission");
+      throw new BarnacleAdmissionError(reason);
     }
     return live;
   };
-  try {
-    const live = await admit();
-    expectedTarget = structuredClone(live);
+  let managedLabelsSynced = false;
+  const respond = async () => {
+    const live = await readTarget();
+    const expectedTarget = structuredClone(live);
+    let itemWriteStarted = false;
+    const admit = async (method) => {
+      const current = await readTarget();
+      if (admissionKey(current) !== admissionKey(expectedTarget)) {
+        if (
+          !itemWriteStarted &&
+          context.payload.pull_request &&
+          (method === "addLabels" || method === "removeLabel")
+        ) {
+          throw new BarnacleAdmissionError(`target changed before ${method}`, true);
+        }
+        throw new Error("Barnacle target changed during response admission");
+      }
+      if (method !== "createLabel" && method !== "updateLabel") {
+        itemWriteStarted = true;
+      }
+    };
     const guarded = { ...github, rest: { ...github.rest, issues: { ...github.rest.issues } } };
     for (const method of [
       "addLabels",
@@ -1060,7 +1081,7 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
     ]) {
       guarded.rest.issues[method] = async (params) => {
         if (method !== "createComment") {
-          await admit();
+          await admit(method);
           const response = await github.rest.issues[method](params);
           if (method === "addLabels") {
             const labels = new Set(expectedTarget.labels.map((label) => label.name ?? label));
@@ -1091,7 +1112,7 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
             comment.body === body &&
             comment.created_at === comment.updated_at,
         );
-        await admit();
+        await admit(method);
         const response = previous
           ? { data: previous }
           : await github.rest.issues.createComment({ ...params, body });
@@ -1118,12 +1139,28 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
       github: guarded,
       context: Object.assign(Object.create(context), { payload, barnacleAppId: expectedAppId }),
       core,
+      syncLabels: async () => {
+        if (!managedLabelsSynced) {
+          await syncManagedLabels(guarded, context);
+          managedLabelsSynced = true;
+        }
+      },
     });
-  } catch (error) {
-    if (error.code !== "BARNACLE_PROTECTED") {
-      throw error;
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await respond();
+    } catch (error) {
+      if (!(error instanceof BarnacleAdmissionError)) {
+        throw error;
+      }
+      if (attempt === 0 && error.retryable) {
+        core.info(`Reassessing Barnacle #${target.number}: ${error.message}`);
+        continue;
+      }
+      core.info(`Skipping Barnacle #${target.number}: ${error.message}`);
+      return;
     }
-    core.info(`Skipping Barnacle #${target.number}: ${error.message}`);
   }
 }
 
@@ -1132,9 +1169,10 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
  *   github: Record<string, unknown>;
  *   context: Record<string, unknown>;
  *   core?: Pick<Console, "info">;
+ *   syncLabels: () => Promise<void>;
  * }} params
  */
-async function runAdmittedAutoResponse({ github, context, core = console }) {
+async function runAdmittedAutoResponse({ github, context, core = console, syncLabels }) {
   const target = context.payload.issue ?? context.payload.pull_request;
   if (!target) {
     return;
@@ -1278,7 +1316,7 @@ async function runAdmittedAutoResponse({ github, context, core = console }) {
     }
   }
 
-  await syncManagedLabels(github, context);
+  await syncLabels();
 
   if (pullRequest) {
     if (labelSet.has(badBarnacleLabel)) {
