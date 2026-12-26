@@ -23,7 +23,7 @@ import {
   reconcileSidebarAttentionDismissals,
 } from "./sidebar-attention-dismissals.ts";
 import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
-import { cronPage } from "./sidebar-attention-store.test-support.ts";
+import { cronPage, eventJob } from "./sidebar-attention-store.test-support.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { resolveSidebarUpdateAttention } from "./sidebar-attention-update.ts";
 import { inboxMention } from "./sidebar-inbox.test-support.ts";
@@ -625,12 +625,33 @@ describe("sidebar attention refresh ownership", () => {
     await waitForFast(() =>
       expect(request.mock.calls.some(([method]) => method === "models.authStatus")).toBe(true),
     );
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    const show = (next: DocumentVisibilityState) => {
+      visibility.mockReturnValue(next);
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    const finish = (lastRunStatus: "ok" | "error", updatedAtMs: number) => {
+      const job = eventJob({ id: "failed", updatedAtMs, state: { lastRunStatus } });
+      harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
+    };
+    expect(reads()).toBe(0);
+    show("hidden");
+    finish("ok", 1);
+    show("visible");
+    await Promise.resolve();
     expect(reads()).toBe(0);
     await openPanel(element, trigger);
     await waitForFast(() => expect(store.hasFailedAutomation).toBe(true));
     expect(reads()).toBe(1);
     element.dismissPanel();
     flush();
+    show("hidden");
+    finish("ok", 2);
+    expect(store.hasFailedAutomation).toBe(true);
+    show("visible");
+    await waitForFast(() => expect(store.hasFailedAutomation).toBe(false));
+    finish("error", 3);
+    expect(store.hasFailedAutomation).toBe(true);
     harness.update({ client: mockClient(request) });
     expect(reads()).toBe(1);
     await openPanel(element, trigger);

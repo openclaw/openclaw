@@ -154,6 +154,9 @@ it.each([
     toggle.click();
     flush();
   }
+  expect(replacement).toHaveBeenLastCalledWith(true);
+  setPresented(false);
+  flush();
   expect(replacement).toHaveBeenLastCalledWith(false);
 });
 

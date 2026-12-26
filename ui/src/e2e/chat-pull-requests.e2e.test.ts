@@ -280,32 +280,96 @@ suite.define(() => {
     await pollCount(pills).toBe(0);
   });
 
-  it("reveals Details from an agent workspace PR below docking width without sidebar focus", async () => {
-    const context = await newBrowserContext();
+  it.each(["direct", "delegated"] as const)(
+    "reveals Details for a %s workspace PR below docking width without sidebar focus",
+    async (source) => {
+      const context = await newBrowserContext();
+      const page = await context.newPage();
+      const sessionKey = "agent:main:checkout";
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        workspace: "/example/project",
+        workspaceGit: true,
+        featureMethods: subscriptionMethods,
+        methodResponses: subscriptionResponses,
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const watched = await waitForWatchedSessionKey(gateway);
+      expect(watched).toBe(sessionKey);
+      const trigger = page.locator(".chat-details-toggle");
+      await trigger.waitFor({ state: "attached" });
+      expect(await trigger.isVisible()).toBe(false);
+      const pr = pullRequest(17, { state: "open" });
+      await emitPullRequests(gateway, watched, {
+        pullRequests: source === "direct" ? [pr] : [],
+        taskPullRequests:
+          source === "delegated"
+            ? [{ ...pr, sourceSessionKey: "agent:main:child", sourceAgentId: "main" }]
+            : [],
+        rateLimited: false,
+        status: "ready",
+      });
+      await trigger.waitFor({ state: "visible" });
+      expect(await trigger.getAttribute("aria-expanded")).toBe("false");
+      await openDetailsPullRequests(page);
+      await pollCount(page.locator(".chat-pr")).toBe(1);
+      await page.locator(`a.chat-pr__link[href="${pr.url}"]`).waitFor();
+      await closeChatDetails(page);
+      await trigger.waitFor({ state: "visible" });
+      expect(
+        (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+          (item) => item.params,
+        ),
+      ).toEqual([{ sessionKeys: [sessionKey] }]);
+    },
+  );
+
+  it("loads only the selected prepared conversation's PR pill for a mobile guest", async () => {
+    const context = await newBrowserContext({ viewport: { width: 393, height: 852 } });
     const page = await context.newPage();
-    const sessionKey = "agent:main:checkout";
+    const sessionKey = "agent:main:prepared";
+    const prepared = (key: string) =>
+      createControlUiSessionRow(key, "Prepared task", 1, {
+        createdActor: reviewHome.createdActor,
+        worktree: { id: key, branch: "review", repoRoot: "/example/project" },
+      });
     const gateway = await installMockGateway(page, {
       sessionKey,
-      workspace: "/example/project",
-      workspaceGit: true,
+      sessions: [prepared(sessionKey), prepared("agent:main:other")],
+      presenceUsers: [
+        {
+          self: true,
+          id: "reviewer",
+          name: "Reviewer",
+          identity: { type: "profile", id: "reviewer" },
+        },
+      ],
+      operatorScopes: ["operator.sessions.read", "operator.sessions.write"],
       featureMethods: subscriptionMethods,
       methodResponses: subscriptionResponses,
     });
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-    const watched = await waitForWatchedSessionKey(gateway);
-    expect(watched).toBe(sessionKey);
-    const trigger = page.locator(".chat-details-toggle");
-    await trigger.waitFor({ state: "attached" });
-    expect(await trigger.isVisible()).toBe(false);
+    const watched = await waitForWatchedSessionKey(gateway, sessionKey);
     await emitPullRequests(gateway, watched, {
       pullRequests: [pullRequest(17, { state: "open" })],
       rateLimited: false,
       status: "ready",
     });
-    await trigger.waitFor({ state: "visible" });
-    expect(await trigger.getAttribute("aria-expanded")).toBe("false");
-    await openDetailsPullRequests(page);
-    await pollCount(page.locator(".chat-pr")).toBe(1);
+    const pill = page.locator('.activity-pill[data-family="pull-request"]');
+    await pollText(pill).toContain("#17");
+    expect(
+      (await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD)).map(
+        (item) => item.params,
+      ),
+    ).toEqual([{ sessionKeys: [sessionKey] }]);
+    await emitPullRequests(gateway, watched, {
+      pullRequests: [],
+      rateLimited: false,
+      status: "unavailable",
+      discardPrevious: true,
+    });
+    await pollCount(pill).toBe(0);
+    await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
   });
 
   it("shows detected PRs in Details with rate-limit staleness", async () => {

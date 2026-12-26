@@ -274,7 +274,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
             props.hasPullRequestActivity ||
             props.chat?.githubPublication?.result ||
             (desktop() &&
-              (props.chat?.pullRequests?.length ||
+              ((props.chat?.displayPullRequests ?? props.chat?.pullRequests)?.length ||
                 (props.chat?.pullRequestsBranch && !props.chat?.pullRequestsBranchDismissed))),
           )),
       props.onPresentPullRequests,

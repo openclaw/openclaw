@@ -265,10 +265,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.#load(false);
     }
     return () => {
-      if (--this.#automationObservers === 0) {
+      this.#automationObservers -= 1;
+      if (!this.#needsAutomationInventory()) {
         this.#cronRetryAt = undefined;
       }
     };
+  }
+
+  #needsAutomationInventory(): boolean {
+    return this.#automationObservers > 0 || this.hasFailedAutomation;
   }
 
   get hasFailedAutomation(): boolean {
@@ -590,7 +595,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.sources.gateway.snapshot.client === client &&
       this.#ownerEquals(owner, this.#owner()) &&
       this.sources.agentSelection.state.scopeId === agentScope.scopeId;
-    const refreshCron = requestCron && this.#automationObservers > 0;
+    const refreshCron = requestCron && this.#needsAutomationInventory();
     if (refreshCron && this.#cronRefresh?.generation === generation) {
       this.#cronRefresh.requested = true;
     }
@@ -602,7 +607,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       const refresh = { generation, requested: true };
       this.#cronRefresh = refresh;
       const canRefreshCron = () =>
-        this.#automationObservers > 0 && current() && document.visibilityState !== "hidden";
+        this.#needsAutomationInventory() && current() && document.visibilityState !== "hidden";
       const run = async () => {
         try {
           while (refresh.requested && current()) {
@@ -619,7 +624,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             if (current()) {
               this.#cronRefreshNeeded = !inventory || !canRefreshCron();
               this.#cronRetryAt =
-                inventory || !this.#automationObservers ? undefined : Date.now() + 60_000;
+                inventory || !this.#needsAutomationInventory() ? undefined : Date.now() + 60_000;
               if (inventory && !this.#cronRefreshNeeded) {
                 this.#clearCronJobs();
                 if (inventory.jobs.some((job) => !job.enabled)) {
