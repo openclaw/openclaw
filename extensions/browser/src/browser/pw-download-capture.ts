@@ -1,11 +1,17 @@
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
-import { sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
+import { fileExists, sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { Download } from "playwright-core";
+import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import type { CDPSession, Download, Page } from "playwright-core";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import { writeExternalFileWithinOutputRoot } from "./output-files.js";
 import { DEFAULT_DOWNLOAD_DIR } from "./paths.js";
+import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
+
+const BROWSER_FILE_CHUNK_BYTES = 1024 * 1024;
+const BROWSER_FILE_OPEN_TIMEOUT_MS = 5_000;
 
 type BrowserDownloadCaptureState = {
   downloadWaiterDepth: number;
@@ -41,11 +47,101 @@ function buildManagedDownloadPath(rootDir: string, fileName: string): string {
   return path.join(rootDir, `${id}-${safeName}`);
 }
 
+async function openBrowserFile(send: CDPSession["send"], browserPath: string): Promise<string> {
+  const { frameTree } = await send("Page.getFrameTree");
+  const { executionContextId } = await send("Page.createIsolatedWorld", {
+    frameId: frameTree.frame.id,
+  });
+  const { result: input } = await send("Runtime.evaluate", {
+    contextId: executionContextId,
+    expression:
+      'Object.assign(document.createElementNS("http://www.w3.org/1999/xhtml", "input"), { type: "file" })',
+  });
+  await send("DOM.setFileInputFiles", { objectId: input.objectId, files: [browserPath] });
+  const { result: file } = await send("Runtime.callFunctionOn", {
+    objectId: input.objectId,
+    functionDeclaration: "function() { return this.files[0]; }",
+  });
+  const { uuid } = await send("IO.resolveBlob", { objectId: file.objectId ?? "" });
+  return `blob:${uuid}`;
+}
+
+async function copyFileFromBrowser(
+  page: Page,
+  browserPath: string,
+  outputPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    await withPageScopedCdpClient({
+      page,
+      signal,
+      fn: async (send) => {
+        const handle = await withTimeout(
+          openBrowserFile(send, browserPath),
+          BROWSER_FILE_OPEN_TIMEOUT_MS,
+          "Opening the finished download",
+        );
+        signal?.throwIfAborted();
+        const output = await fs.open(outputPath, "w");
+        try {
+          for (let eof = false; !eof;) {
+            const chunk = await send("IO.read", { handle, size: BROWSER_FILE_CHUNK_BYTES });
+            signal?.throwIfAborted();
+            await output.writeFile(
+              Buffer.from(chunk.data, chunk.base64Encoded ? "base64" : "utf8"),
+            );
+            eof = chunk.eof;
+          }
+        } finally {
+          await output.close();
+          await send("IO.close", { handle }).catch(() => {});
+        }
+      },
+    });
+  } catch (cause) {
+    signal?.throwIfAborted();
+    if ((cause as NodeJS.ErrnoException).syscall) {
+      throw cause;
+    }
+    throw new Error(
+      "Could not read the finished download from the browser. Close any open dialog, keep the page open and download it again.",
+      { cause },
+    );
+  }
+}
+
+async function writeDownload(
+  download: Download,
+  readBrowserPath: Download["path"],
+  tempPath: string,
+  opts: BrowserDownloadCaptureOptions,
+): Promise<void> {
+  try {
+    await download.saveAs(tempPath);
+  } catch (error) {
+    opts.signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+    if (opts.pendingDownload) {
+      await fs.copyFile((await opts.pendingDownload.saved).path, tempPath);
+      return;
+    }
+    const browserPath = await readBrowserPath.call(download);
+    if (fileExists(browserPath)) {
+      throw error;
+    }
+    await copyFileFromBrowser(download.page(), browserPath, tempPath, opts.signal);
+  }
+}
+
 export async function saveBrowserDownload(
   download: Download,
   opts: BrowserDownloadCaptureOptions = {},
   onReadyToPublish?: () => void,
 ): Promise<BrowserDownloadResult> {
+  const { path: readBrowserPath } = download;
   const suggestedFilename = download.suggestedFilename() || "download.bin";
   const candidate: BrowserDownloadCandidate = {
     url: download.url() || "",
@@ -81,7 +177,7 @@ export async function saveBrowserDownload(
     rootDir: requestedPath ? opts.outputRoot : implicitRoot,
     path: managedPath,
     write: async (tempPath) => {
-      await download.saveAs(tempPath);
+      await writeDownload(download, readBrowserPath, tempPath, opts);
       opts.signal?.throwIfAborted();
       onReadyToPublish?.();
     },

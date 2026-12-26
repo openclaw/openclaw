@@ -19,7 +19,6 @@ type BrowserBridgeFacadeModule = {
     authToken?: string;
     authPassword?: string;
     onEnsureAttachTarget?: (profile: unknown) => Promise<void>;
-    takeDownload?: (browserPath: string) => Promise<Uint8Array | undefined>;
     resolveSandboxNoVncToken?: (token: string) => { noVncPort: number; password?: string } | null;
   }): Promise<BrowserBridge>;
   stopBrowserBridgeServer(server: Server): Promise<void>;

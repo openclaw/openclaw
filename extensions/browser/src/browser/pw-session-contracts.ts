@@ -1,5 +1,4 @@
 import type { Browser, BrowserContext, CDPSession, Dialog, Frame, Page } from "playwright-core";
-import type { BridgeDownloadReader } from "./bridge-download-registry.js";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import type { BrowserEngineId } from "./engines/types.js";
 import type { PendingBrowserDownload } from "./pw-download-capture.js";
@@ -105,7 +104,6 @@ export type PageState = {
   armIdUpload: number;
   armIdDownload: number;
   downloadWaiterDepth: number;
-  takeDownload?: BridgeDownloadReader;
   unreportedDownloads?: PendingBrowserDownload[];
   actionDownloadCapture?: ActionDownloadCapture;
   nextObservedDialogId: number;

@@ -11,6 +11,7 @@ import {
   createDownloadCaptureForPage,
   type BrowserDownloadCaptureOptions,
 } from "./pw-download-capture.js";
+import { ensurePageState } from "./pw-session-state.js";
 
 const pendingOr = <T>(outcome: Promise<T>) => Promise.race([outcome, Promise.resolve("pending")]);
 
@@ -200,4 +201,102 @@ describe("Playwright download capture cancellation", () => {
       }
     },
   );
+});
+
+describe("downloads that finish on the browser's own filesystem", () => {
+  const browserPath = "/browser-only/playwright-artifacts/finished-download";
+  const contents = Buffer.from([0, 255, 10, 13, 200, 0, 7]);
+
+  async function openRemotePage(beforeRead: () => Promise<void> = async () => {}) {
+    const outputRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-remote-download-"));
+    onTestFinished(async () => await fs.rm(outputRoot, { recursive: true, force: true }));
+    const detach = vi.fn(async () => {});
+    const page = Object.assign(new EventEmitter(), {
+      context: () => ({
+        newCDPSession: async () => {
+          let selected: unknown;
+          let offset = 0;
+          return {
+            send: async (method: string, params: Record<string, unknown>) => {
+              if (method === "DOM.setFileInputFiles") {
+                selected = params.files;
+              }
+              if (method === "IO.read") {
+                await beforeRead();
+                expect(selected).toEqual([browserPath]);
+                const data = contents.subarray(offset, (offset += 4)).toString("base64");
+                return { data, base64Encoded: true, eof: offset >= contents.length };
+              }
+              return {
+                frameTree: { frame: { id: "main" } },
+                executionContextId: 1,
+                result: { objectId: "object" },
+                uuid: "blob-id",
+              };
+            },
+            detach,
+          };
+        },
+      }),
+    });
+    const emit = () =>
+      page.emit("download", {
+        url: () => "https://example.com/report.bin",
+        suggestedFilename: () => "report.bin",
+        page: () => page,
+        path: async () => browserPath,
+        saveAs: async (outputPath: string) => await fs.copyFile(browserPath, outputPath),
+        cancel: async () => {},
+      });
+    const outputPath = path.join(outputRoot, "report.bin");
+    const capture = (
+      options: BrowserDownloadCaptureOptions = {},
+      state = { downloadWaiterDepth: 0 },
+    ) =>
+      createDownloadCaptureForPage(page, state, 5_000, {
+        mode: "explicit",
+        outputPath,
+        outputRoot,
+        ...options,
+      }).promise;
+    return { page, emit, detach, capture, outputRoot, outputPath };
+  }
+
+  it("saves the browser's bytes now and for a path requested afterwards", async () => {
+    const f = await openRemotePage();
+    const saved = f.capture();
+    f.emit();
+    await saved;
+    await expect(fs.readFile(f.outputPath)).resolves.toEqual(contents);
+
+    const state = ensurePageState(f.page as never);
+    f.emit();
+    const pendingDownload = state.unreportedDownloads![0]!;
+    const managed = (await pendingDownload.saved).path;
+    onTestFinished(async () => await fs.rm(managed, { force: true }));
+    const laterPath = path.join(f.outputRoot, "later.bin");
+    await f.capture({ pendingDownload, outputPath: laterPath }, state);
+    await expect(fs.readFile(laterPath)).resolves.toEqual(contents);
+  });
+
+  it("stops reading and publishes nothing when the request is cancelled", async () => {
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const f = await openRemotePage(async () => {
+      reading.resolve();
+      await release.promise;
+    });
+    const { write, writeSettled } = observeOutputWriteSettlement(outputFiles);
+    onTestFinished(() => write.mockRestore());
+    const controller = new AbortController();
+    const outcome = expect(f.capture({ signal: controller.signal })).rejects.toThrow("cancelled");
+    f.emit();
+    await reading.promise;
+    controller.abort(new Error("request cancelled"));
+    await outcome;
+    expect(f.detach).toHaveBeenCalledOnce();
+    release.resolve();
+    await writeSettled.promise;
+    await expect(fs.readdir(f.outputRoot)).resolves.toEqual([]);
+  });
 });

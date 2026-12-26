@@ -5,10 +5,6 @@ import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import {
-  resolveBridgeDownloadReader,
-  type BridgeDownloadReader,
-} from "./bridge-download-registry.js";
 import { cdpNetworkLogs } from "./cdp-network-log.js";
 import { withManagedProxyForCdpUrl, withNoProxyForCdpUrl } from "./cdp-proxy-bypass.js";
 import {
@@ -313,20 +309,17 @@ function hasBlockedTargetsForCdpUrl(cdpUrl: string): boolean {
   return false;
 }
 
-function observeContext(context: BrowserContext, takeDownload?: BridgeDownloadReader) {
+function observeContext(context: BrowserContext) {
   if (observedContexts.has(context)) {
     return;
   }
   observedContexts.add(context);
   ensureContextState(context);
 
-  const observePage = (page: Page) => {
-    ensurePageState(page).takeDownload = takeDownload;
-  };
   for (const page of context.pages()) {
-    observePage(page);
+    ensurePageState(page);
   }
-  context.on("page", observePage);
+  context.on("page", (page) => ensurePageState(page));
 }
 
 export function ensureContextState(context: BrowserContext): ContextState {
@@ -339,9 +332,9 @@ export function ensureContextState(context: BrowserContext): ContextState {
   return state;
 }
 
-function observeBrowser(browser: Browser, takeDownload?: BridgeDownloadReader) {
+function observeBrowser(browser: Browser) {
   for (const context of browser.contexts()) {
-    observeContext(context, takeDownload);
+    observeContext(context);
   }
 }
 
@@ -463,7 +456,7 @@ export async function connectBrowser(
           !relay && engineAdapter.descriptor.id === "chromium"
             ? await isHeadlessChromium(browser)
             : false;
-        observeBrowser(browser, resolveBridgeDownloadReader(normalized));
+        observeBrowser(browser);
         if (headless) {
           await guardHeadlessContexts(browser.contexts());
         }

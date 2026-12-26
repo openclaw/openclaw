@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
@@ -228,21 +227,6 @@ export function ensurePageState(page: Page): PageState {
     abortActionsBlockedByDialog(state);
   });
   page.on("download", (download) => {
-    const { takeDownload } = state;
-    if (takeDownload) {
-      const browserPath = download.path.bind(download);
-      let read: Promise<Uint8Array> | undefined;
-      const readOnce = async () => {
-        const bytes = await takeDownload(await browserPath());
-        if (!bytes) {
-          throw new Error("No active turn can read the download from the sandbox browser.");
-        }
-        return bytes;
-      };
-      download.saveAs = async (outputPath) => {
-        await fs.writeFile(outputPath, await (read ??= readOnce()));
-      };
-    }
     if (state.downloadWaiterDepth > 0) {
       return;
     }
