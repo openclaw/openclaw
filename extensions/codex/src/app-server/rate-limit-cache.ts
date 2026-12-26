@@ -8,8 +8,10 @@ const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] 
 type CodexRateLimitCacheState = {
   value: JsonValue | undefined;
   updatedAtMs: number;
-  accountReadUpdatedAtMs?: number;
+  resetCredits?: JsonValue;
+  resetCreditsUpdatedAtMs?: number;
   revision: number;
+  accountGeneration: number;
 };
 
 const rateLimitsByClient = defineCodexBuildState(
@@ -17,25 +19,64 @@ const rateLimitsByClient = defineCodexBuildState(
   () => new WeakMap<CodexAppServerClient, CodexRateLimitCacheState>(),
 )();
 
+export function readCodexRateLimitsAccountGeneration(client: CodexAppServerClient): number {
+  return rateLimitsByClient.get(client)?.accountGeneration ?? 0;
+}
+
 export function rememberCodexRateLimitsRead(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
   source?: JsonValue,
+  expectedAccountGeneration?: number,
 ): JsonValue | undefined {
   if (value === undefined) {
     return undefined;
   }
   const current = rateLimitsByClient.get(client);
+  const currentGeneration = current?.accountGeneration ?? 0;
+  if (expectedAccountGeneration !== undefined && currentGeneration !== expectedAccountGeneration) {
+    return undefined;
+  }
   const now = Date.now();
   const incoming = rateLimitBuckets(value);
   const limits = preserveSpendControl(value, incoming, source, current?.value);
+  const hasResetCredits = isJsonObject(limits) && Object.hasOwn(limits, "rateLimitResetCredits");
+  const resetCredits = hasResetCredits ? limits.rateLimitResetCredits : undefined;
+  const storedValue = hasResetCredits
+    ? (({ rateLimitResetCredits: _rc, ...rest }) => rest)(limits)
+    : limits;
   rateLimitsByClient.set(client, {
-    value: limits,
+    value: storedValue,
     updatedAtMs: now,
-    accountReadUpdatedAtMs: now,
+    ...(hasResetCredits ? { resetCredits, resetCreditsUpdatedAtMs: now } : {}),
     revision: (current?.revision ?? 0) + Number(incoming.some(([id]) => id === "codex")),
+    accountGeneration: currentGeneration,
   });
   return limits;
+}
+
+export function rememberCodexResetCreditsRead(
+  client: CodexAppServerClient,
+  value: JsonValue | undefined,
+  expectedAccountGeneration?: number,
+): boolean {
+  const current = rateLimitsByClient.get(client);
+  const currentGeneration = current?.accountGeneration ?? 0;
+  if (expectedAccountGeneration !== undefined && currentGeneration !== expectedAccountGeneration) {
+    return false;
+  }
+  if (!isJsonObject(value) || !Object.hasOwn(value, "rateLimitResetCredits")) {
+    return true;
+  }
+  rateLimitsByClient.set(client, {
+    value: current?.value,
+    updatedAtMs: current?.updatedAtMs ?? 0,
+    resetCredits: value.rateLimitResetCredits,
+    resetCreditsUpdatedAtMs: Date.now(),
+    revision: current?.revision ?? 0,
+    accountGeneration: currentGeneration,
+  });
+  return true;
 }
 
 export function mergeCodexRateLimitsUpdate(
@@ -53,20 +94,24 @@ export function mergeCodexRateLimitsUpdate(
   rateLimitsByClient.set(client, {
     value: mergeRateLimitUpdate(current, update),
     updatedAtMs: Date.now(),
-    accountReadUpdatedAtMs: currentState?.accountReadUpdatedAtMs,
+    ...(currentState?.resetCreditsUpdatedAtMs !== undefined
+      ? {
+          resetCredits: currentState.resetCredits,
+          resetCreditsUpdatedAtMs: currentState.resetCreditsUpdatedAtMs,
+        }
+      : {}),
     revision: (currentState?.revision ?? 0) + Number(limitId === "codex"),
+    accountGeneration: currentState?.accountGeneration ?? 0,
   });
 }
 
 export function clearCodexRateLimitsCache(client: CodexAppServerClient): void {
   const current = rateLimitsByClient.get(client);
-  if (!current) {
-    return;
-  }
   rateLimitsByClient.set(client, {
     value: undefined,
     updatedAtMs: 0,
-    revision: current.revision,
+    revision: current?.revision ?? 0,
+    accountGeneration: (current?.accountGeneration ?? 0) + 1,
   });
 }
 
@@ -87,13 +132,11 @@ export function readRecentCodexRateLimits(
     return undefined;
   }
   if (
-    state.accountReadUpdatedAtMs !== undefined &&
-    now - state.accountReadUpdatedAtMs >= maxAgeMs &&
-    isJsonObject(state.value) &&
-    Object.hasOwn(state.value, "rateLimitResetCredits")
+    state.resetCreditsUpdatedAtMs !== undefined &&
+    now - state.resetCreditsUpdatedAtMs < maxAgeMs &&
+    isJsonObject(state.value)
   ) {
-    const { rateLimitResetCredits: _expired, ...fresh } = state.value;
-    return fresh;
+    return { ...state.value, rateLimitResetCredits: state.resetCredits ?? null };
   }
   return state.value;
 }

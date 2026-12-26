@@ -1,7 +1,9 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { JsonObject, JsonValue } from "./protocol.js";
 import {
+  clearCodexRateLimitsCache,
   mergeCodexRateLimitsUpdate,
+  readCodexRateLimitsRevision,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
@@ -245,9 +247,13 @@ it.each<{
   };
   const { streamed, client, read } = quotaFailure(refreshed);
   rememberCodexRateLimitsRead(client, original);
+  const revisionBefore = readCodexRateLimitsRevision(client);
   const result = await streamed(original, true);
   expect(read).toHaveBeenCalledOnce();
+  expect(readCodexRateLimitsRevision(client)).toBe(revisionBefore);
+  expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitsByLimitId.other");
   expect(result?.rateLimitsForProfile).toEqual(original);
+  expect(result?.promptError).toMatchObject({ code: undefined });
   expect(result?.message).toContain("Next reset in 5 hours");
   expect(result?.message).not.toContain("7 days");
   if (offersBankedResets) {
@@ -269,4 +275,55 @@ it("does not promote untrusted cached limits into a profile cooldown during a co
   expect(read).toHaveBeenCalledOnce();
   expect(result?.rateLimitsForProfile).toBeUndefined();
   expect(result?.message).toContain("2 banked resets are available.");
+});
+
+it("preserves the native failover code when a count-only refresh sees a sibling billing depletion", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const original = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+  };
+  const { streamed, client } = quotaFailure({
+    ordinaryUsageAllowed: false,
+    rateLimitsByLimitId: {
+      codex: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+      sibling: {
+        limitId: "sibling",
+        rateLimitReachedType: "workspace_owner_credits_depleted",
+      },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  });
+  rememberCodexRateLimitsRead(client, original);
+  const result = await streamed(original, true);
+  expect(result?.promptError).toMatchObject({ code: undefined });
+  expect(result?.rateLimitsForProfile).toEqual(original);
+});
+
+it("drops a pending count-only refresh reply when account/updated fires in flight", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const original = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+  };
+  const { client } = createClientHarness();
+  onTestFinished(() => client.close());
+  rememberCodexRateLimitsRead(client, original);
+  vi.spyOn(client, "request").mockImplementation(async () => {
+    clearCodexRateLimitsCache(client);
+    return {
+      ordinaryUsageAllowed: false,
+      rateLimits: original.rateLimits,
+      rateLimitResetCredits: { availableCount: 2 },
+    };
+  });
+  const result = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError: resolveCodexPromptError({ ...source, rateLimits: original }, runtime),
+    rateLimitsTrustedForProfile: true,
+  });
+  expect(result?.message).toContain("Next reset in 5 hours");
+  expect(result?.message).not.toMatch(/banked reset|redeem/i);
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 10, resetsAt: nowSec + 3600 } },
+  });
+  expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitResetCredits");
 });

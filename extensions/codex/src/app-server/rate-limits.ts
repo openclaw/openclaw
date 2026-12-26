@@ -203,10 +203,8 @@ export function describeCodexUsageLimitError(
     : undefined;
   const refreshOrdinaryUsageAllowed = readOrdinaryUsageAllowed(params.resetCreditsRateLimits);
   const canOfferResetCredits =
-    !blockingSnapshot?.spendControlReached &&
-    !accountBlock?.spendControlReached &&
-    !refreshAccountBlock?.spendControlReached &&
-    !refreshForBlockingLimit?.spendControlReached &&
+    !allSnapshots.some((snapshot) => snapshot.spendControlReached) &&
+    !refreshSnapshots.some((snapshot) => snapshot.spendControlReached) &&
     !isNonRedeemableReachedType(blockingSnapshot?.rateLimitReachedType) &&
     !isNonRedeemableReachedType(accountBlock?.rateLimitReachedType) &&
     !isNonRedeemableReachedType(refreshAccountBlock?.rateLimitReachedType) &&
@@ -368,33 +366,7 @@ export function buildCodexAppServerUsageSnapshot(
   options: { accountDetails?: boolean } = {},
 ): ProviderUsageSnapshot {
   const snapshots = collectCodexRateLimitSnapshots(value);
-  const nonReserveSnapshots = snapshots.filter((entry) => !isReserveSnapshot(entry));
-  const displayableNonReserve = nonReserveSnapshots.filter(snapshotHasDisplayableData);
-  const accountSnapshot =
-    snapshots.find(
-      (entry) =>
-        isCodexLimitSnapshot(entry) &&
-        (snapshotHasDisplayableData(entry) ||
-          Boolean(entry.planType) ||
-          entry.credits !== undefined),
-    ) ??
-    snapshots.find(isCodexLimitSnapshot) ??
-    snapshots[0];
-  const snapshot = options.accountDetails
-    ? accountSnapshot
-    : (displayableNonReserve.find(isCodexLimitSnapshot) ??
-      displayableNonReserve[0] ??
-      nonReserveSnapshots.find(isCodexLimitSnapshot) ??
-      snapshots.find(isCodexLimitSnapshot) ??
-      nonReserveSnapshots[0] ??
-      snapshots[0]);
-  const planSnapshot =
-    !options.accountDetails &&
-    accountSnapshot &&
-    isCodexLimitSnapshot(accountSnapshot) &&
-    (Boolean(accountSnapshot.planType) || accountSnapshot.credits !== undefined)
-      ? accountSnapshot
-      : snapshot;
+  const snapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
   const entries = snapshot ? readWindowEntries(snapshot) : [];
   const windows = entries
     .map((entry) => readProviderUsageWindow(entry, entries))
@@ -405,7 +377,7 @@ export function buildCodexAppServerUsageSnapshot(
     provider: "openai",
     displayName: PROVIDER_LABELS.openai,
     windows,
-    ...(planSnapshot ? { plan: resolveCodexProviderUsagePlan(planSnapshot) } : {}),
+    ...(snapshot ? { plan: resolveCodexProviderUsagePlan(snapshot) } : {}),
   };
   if (options.accountDetails && snapshot) {
     result.plan = snapshot.planType;
@@ -446,8 +418,8 @@ function earliestKnownResetExpiry(value: JsonValue | undefined, nowMs: number): 
     if (
       !isJsonObject(credit) ||
       !normalizeOptionalString(credit.id) ||
-      (credit.status !== undefined && credit.status !== "available") ||
-      (credit.resetType !== undefined && credit.resetType !== "codexRateLimits") ||
+      credit.status !== "available" ||
+      credit.resetType !== "codexRateLimits" ||
       typeof credit.expiresAt !== "number"
     ) {
       continue;

@@ -154,6 +154,20 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     expect(message).toContain("Next reset in");
     expect(message).not.toMatch(/banked reset|redeem/i);
   });
+  it("honors a windowless spend cap on another bucket when ordinary usage is blocked", () => {
+    const message = usageError({
+      rateLimits: {
+        ordinaryUsageAllowed: false,
+        ...byLimitId(bucket({ primary: window(100, nowSeconds + 3600) }), {
+          model: bucket({ limitId: "model", spendControlReached: true }),
+        }),
+        rateLimitResetCredits: { availableCount: 2 },
+      },
+      nowMs,
+    });
+    expect(message).toContain("Next reset in");
+    expect(message).not.toMatch(/banked reset|redeem/i);
+  });
 });
 
 describe("buildCodexAppServerUsageSnapshot", () => {
@@ -215,56 +229,6 @@ describe("buildCodexAppServerUsageSnapshot", () => {
     });
 
     expect(result.plan).toBe("plus (Unlimited credits)");
-  });
-
-  it("skips a windowless spend-control placeholder when another bucket has measured windows", () => {
-    const result = buildCodexAppServerUsageSnapshot(
-      byLimitId(bucket({ spendControlReached: true }), {
-        other: bucket({ limitId: "other", primary: window(35, 1_900_000_000) }),
-      }),
-    );
-    expect(result.windows).toEqual([{ label: "5h", usedPercent: 35, resetAt: 1_900_000_000_000 }]);
-  });
-
-  it("keeps saved-account billing and extra quota groups tied to a windowless codex bucket", () => {
-    const payload = byLimitId(
-      bucket({ planType: "pro", credits: { hasCredits: true, balance: "12.5" } }),
-      {
-        model: bucket({
-          limitId: "model",
-          limitName: "Model quota",
-          primary: window(35, 1_900_000_000),
-        }),
-        base_model_inference: bucket({
-          limitId: "base_model_inference",
-          limitName: "gpt-reserve",
-          secondary: window(0, 1_900_000_000, 10_080),
-        }),
-      },
-    );
-    const result = buildCodexAppServerUsageSnapshot(payload, { accountDetails: true });
-    expect(result).toMatchObject({
-      plan: "pro",
-      billing: [{ type: "balance", amount: 12.5, unit: "credits" }],
-      windows: [
-        {
-          label: "Week",
-          groupLabel: "Luna Reserve (separate route)",
-          usedPercent: 0,
-          resetAt: 1_900_000_000_000,
-        },
-        {
-          label: "5h",
-          groupLabel: "Model quota",
-          usedPercent: 35,
-          resetAt: 1_900_000_000_000,
-        },
-      ],
-    });
-    expect(buildCodexAppServerUsageSnapshot(payload)).toMatchObject({
-      plan: "pro (13 credits)",
-      windows: [{ label: "5h", usedPercent: 35, resetAt: 1_900_000_000_000 }],
-    });
   });
 });
 
@@ -342,12 +306,40 @@ describe("summarizeCodexRateLimits", () => {
       rateLimitResetCredits: {
         availableCount: 3,
         credits: [
-          { id: "expired", expiresAt: nowSeconds },
-          { id: "spent", status: "redeemed", expiresAt: nowSeconds + 100 },
-          { id: "other", resetType: "unknown", expiresAt: nowSeconds + 200 },
-          { id: "", expiresAt: nowSeconds + 300 },
-          { id: "invalid", expiresAt: "invalid" },
-          { id: "later", expiresAt: nowSeconds + 8600 },
+          { id: "missing-discriminants", expiresAt: nowSeconds + 60 },
+          { id: "missing-type", status: "available", expiresAt: nowSeconds + 70 },
+          { id: "missing-status", resetType: "codexRateLimits", expiresAt: nowSeconds + 80 },
+          {
+            id: "expired",
+            status: "available",
+            resetType: "codexRateLimits",
+            expiresAt: nowSeconds,
+          },
+          {
+            id: "spent",
+            status: "redeemed",
+            resetType: "codexRateLimits",
+            expiresAt: nowSeconds + 100,
+          },
+          { id: "other", status: "available", resetType: "unknown", expiresAt: nowSeconds + 200 },
+          {
+            id: "",
+            status: "available",
+            resetType: "codexRateLimits",
+            expiresAt: nowSeconds + 300,
+          },
+          {
+            id: "invalid",
+            status: "available",
+            resetType: "codexRateLimits",
+            expiresAt: "invalid",
+          },
+          {
+            id: "later",
+            status: "available",
+            resetType: "codexRateLimits",
+            expiresAt: nowSeconds + 8600,
+          },
           {
             id: "next",
             status: "available",

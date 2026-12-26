@@ -3,9 +3,11 @@ import type { CodexAppServerClient } from "./client.js";
 import {
   clearCodexRateLimitsCache,
   mergeCodexRateLimitsUpdate,
+  readCodexRateLimitsAccountGeneration,
   readCodexRateLimitsRevision,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
+  rememberCodexResetCreditsRead,
 } from "./rate-limit-cache.js";
 
 function clientIdentity(): CodexAppServerClient {
@@ -178,4 +180,40 @@ it("clears cached account inventory on native account transitions while keeping 
   expect(next).toEqual({ rateLimits: snapshot("codex", 15) });
   expect(next).not.toHaveProperty("rateLimitResetCredits");
   expect(next).not.toHaveProperty("ordinaryUsageAllowed");
+});
+
+it("stores display-only reset inventory without mutating quota or surviving an account switch", () => {
+  const client = clientIdentity();
+  mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("codex", 40) });
+  const revisionBefore = readCodexRateLimitsRevision(client);
+  const generationBefore = readCodexRateLimitsAccountGeneration(client);
+
+  expect(
+    rememberCodexResetCreditsRead(
+      client,
+      {
+        rateLimitsByLimitId: {
+          other: snapshot("other", 100),
+        },
+        rateLimitResetCredits: { availableCount: 2 },
+      },
+      generationBefore,
+    ),
+  ).toBe(true);
+  expect(readCodexRateLimitsRevision(client)).toBe(revisionBefore);
+  expect(readRecentCodexRateLimits(client)).toEqual({
+    rateLimits: snapshot("codex", 40),
+    rateLimitResetCredits: { availableCount: 2 },
+  });
+
+  clearCodexRateLimitsCache(client);
+  expect(
+    rememberCodexResetCreditsRead(
+      client,
+      { rateLimitResetCredits: { availableCount: 3 } },
+      generationBefore,
+    ),
+  ).toBe(false);
+  mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("codex", 10) });
+  expect(readRecentCodexRateLimits(client)).toEqual({ rateLimits: snapshot("codex", 10) });
 });

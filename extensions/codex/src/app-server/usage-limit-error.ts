@@ -12,9 +12,11 @@ import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
+  readCodexRateLimitsAccountGeneration,
   readCodexRateLimitsRevision,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
+  rememberCodexResetCreditsRead,
 } from "./rate-limit-cache.js";
 import {
   describeCodexUsageLimitError,
@@ -318,13 +320,16 @@ async function refreshCodexUsageLimitError(params: {
   if (!initial) {
     return undefined;
   }
+  const isCountOnlyRefresh = initial.refreshMode === "count-only";
   const rateLimits = initial.refreshMode
-    ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
+    ? await readCodexRateLimitsFromAppServerForUsageLimitError({
+        ...params,
+        countOnly: isCountOnlyRefresh,
+      })
     : undefined;
   const priorRateLimitReachedType =
     params.source.priorRateLimitReachedType ??
     readCodexRateLimitReachedType(params.source.rateLimits);
-  const isCountOnlyRefresh = initial.refreshMode === "count-only";
   const message =
     rateLimits !== undefined
       ? (formatCodexUsageLimitErrorMessage({
@@ -342,7 +347,9 @@ async function refreshCodexUsageLimitError(params: {
     promptError: new CodexUsageLimitPromptError(
       message,
       params.source.message,
-      priorRateLimitReachedType ?? readCodexRateLimitReachedType(rateLimits),
+      isCountOnlyRefresh
+        ? priorRateLimitReachedType
+        : (priorRateLimitReachedType ?? readCodexRateLimitReachedType(rateLimits)),
     ),
     rateLimitsForProfile: isCountOnlyRefresh
       ? trustedRateLimits
@@ -353,12 +360,14 @@ async function refreshCodexUsageLimitError(params: {
 async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
   client: CodexAppServerClient;
   source: CodexUsageLimitErrorSource;
+  countOnly: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<JsonValue | undefined> {
   if (params.signal?.aborted) {
     return undefined;
   }
+  const accountGeneration = readCodexRateLimitsAccountGeneration(params.client);
   try {
     const rateLimits = await params.client.request(
       CODEX_CONTROL_METHODS.rateLimits,
@@ -368,7 +377,20 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
         signal: params.signal,
       },
     );
-    return rememberCodexRateLimitsRead(params.client, rateLimits, params.source.rateLimits);
+    if (readCodexRateLimitsAccountGeneration(params.client) !== accountGeneration) {
+      return undefined;
+    }
+    if (params.countOnly) {
+      return rememberCodexResetCreditsRead(params.client, rateLimits, accountGeneration)
+        ? rateLimits
+        : undefined;
+    }
+    return rememberCodexRateLimitsRead(
+      params.client,
+      rateLimits,
+      params.source.rateLimits,
+      accountGeneration,
+    );
   } catch (error) {
     embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {
       error: formatErrorMessage(error),
