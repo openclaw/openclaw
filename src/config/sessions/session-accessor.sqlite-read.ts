@@ -496,10 +496,11 @@ export function findTranscriptEventInDatabase(
       query = query.where("seq", ">", afterSeq);
     }
     if (eventType) {
-      query = query.where(
-        transcriptPredicateSql(database.db, "navigation_last_type"),
-        "=",
-        eventType,
+      query = query.where((eb) =>
+        eb.or([
+          eb(transcriptPredicateSql(database.db, "navigation_last_type"), "=", eventType),
+          eb(transcriptPredicateSql(database.db, "navigation_valid"), "=", 0),
+        ]),
       );
     }
     for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", "desc"))) {

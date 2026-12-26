@@ -220,7 +220,7 @@ describe("persisted assistant transcript matching", () => {
       identityRows: 0,
       coldRows: 0,
     };
-    expect(
+    const findCheckpoint = () =>
       findTranscriptEventMatchingInDatabase(
         { db, path: ":memory:" },
         {
@@ -228,9 +228,20 @@ describe("persisted assistant transcript matching", () => {
           match: { kind: "custom-entry", customType: "openclaw.system-prompt" },
           diagnostics,
         },
-      ),
-    ).toEqual({ event: checkpoint });
+      );
+    expect(findCheckpoint()).toEqual({ event: checkpoint });
     expect(diagnostics.rowsVisited).toBe(2);
+
+    const deep = {
+      ...checkpoint,
+      id: "deep",
+      data: JSON.parse(`${"[".repeat(1001)}0${"]".repeat(1001)}`),
+    };
+    expect(insert(43, JSON.stringify(deep)).navigation_valid).toBe(0);
+    expect(findCheckpoint()).toMatchObject({ event: { id: "deep" } });
+    db.exec(`UPDATE transcript_events SET navigation_type = NULL, navigation_last_type = NULL,
+      navigation_valid = 1 WHERE session_id = '${sessionId}' AND seq = 43`);
+    expect(findCheckpoint()).toMatchObject({ event: { id: "deep" } });
   });
 
   it("skips malformed and non-object rows while retaining SQLite-overdepth JSON", () => {
