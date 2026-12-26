@@ -388,6 +388,22 @@ describe("connect cli", () => {
     expect(mocks.loadResumableNodeHostGateway).not.toHaveBeenCalled();
   });
 
+  it("reads and consumes a relative whitespace-only --target-file without trimming its name", async () => {
+    const root = tempDirs.make("openclaw-connect-space-only-file-");
+    const targetFile = path.join(root, "   ");
+    await fs.writeFile(targetFile, setupCode(), { mode: 0o600 });
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(root);
+    try {
+      await runConnect(["--target-file", "   ", "--ephemeral"]);
+    } finally {
+      cwdSpy.mockRestore();
+    }
+    expect(mocks.runNodeHost).toHaveBeenCalledWith(
+      expect.objectContaining({ forceWorkerRuns: true, targetConsumed: true }),
+    );
+    await expect(fs.stat(targetFile)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it.each(["--service", "--session-host"])("rejects --ephemeral with %s", async (flag) => {
     await runConnect([setupCode(), "--ephemeral", flag]);
     expectFailure(`--ephemeral cannot be combined with ${flag}.`);

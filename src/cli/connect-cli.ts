@@ -197,10 +197,10 @@ async function resolveConnectTarget(
   if (target) {
     return target;
   }
-  const filePath = readNonBlankString(targetFile);
-  if (!filePath) {
+  if (targetFile === undefined) {
     return undefined;
   }
+  const filePath = targetFile;
   let buffer: Buffer;
   try {
     const resolvedFilePath = await fs.realpath(filePath);
