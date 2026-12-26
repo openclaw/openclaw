@@ -177,7 +177,7 @@ it("reads stored fast-mode answers through the live registration for a model lis
     requestCapabilities: { endpointClass: "anthropic-public", allowsAnthropicServiceTier: true },
   } as const;
 
-  live.provider.resolveFastModeSupport!(context);
+  expect(live.provider.resolveFastModeSupport!(context)).toBeUndefined();
   await vi.waitFor(() => expect(live.provider.resolveFastModeSupport!(context)).toBe(false));
   expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
 });

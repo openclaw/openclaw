@@ -11,6 +11,7 @@ export type AnthropicServiceTier = "auto" | "standard_only";
 
 type LearnedFastModeUnsupported = {
   ready(): Promise<boolean>;
+  settled(): boolean;
   has(modelId: string): boolean;
   record(modelId: string): void;
 };
@@ -92,5 +93,10 @@ export function resolveFastModeSupport(
   context: ProviderFastModePolicyContext,
 ): boolean | undefined {
   const plan = resolveAnthropicFastModePlan(context);
-  return plan === undefined ? undefined : plan !== false;
+  // A stored refusal that is still being read can turn native support off.
+  const reading =
+    plan === "native" &&
+    context.runtimeId !== CLAUDE_CLI_BACKEND_ID &&
+    learnedUnsupported?.settled() === false;
+  return plan === undefined || reading ? undefined : plan !== false;
 }

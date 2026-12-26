@@ -42,6 +42,7 @@ export function createFastModeUnsupportedModels(params: {
     }
   };
   let loaded: Promise<boolean> | undefined;
+  let settled = false;
   const load = () =>
     (loaded ??= Promise.resolve()
       .then(() => open().entries())
@@ -51,9 +52,11 @@ export function createFastModeUnsupportedModels(params: {
             known.add(row.key);
             unsaved.delete(row.key);
           }
+          settled = true;
           return true;
         },
         (error: unknown) => {
+          settled = true;
           warn(error);
           return false;
         },
@@ -70,6 +73,7 @@ export function createFastModeUnsupportedModels(params: {
       }
       return readable && live();
     },
+    settled: () => settled,
     has: (modelId: string) => {
       void load();
       return known.has(modelId);
