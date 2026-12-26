@@ -135,6 +135,18 @@ describe("browser client", () => {
     expect(JSON.parse(deviceBody)).toEqual({ targetId: "t1", name: "iPhone 15" });
   });
 
+  it("passes the text extraction grace to proxy transports", async () => {
+    const requests: Array<{ path: string; timeoutMs?: number }> = [];
+    const target = async (request: { path: string; timeoutMs?: number }) => {
+      requests.push(request);
+      return { ok: true, targetId: "t1", text: "hello", truncated: false };
+    };
+    await expect(
+      browserPageText(target, { targetId: "t1", selector: "#absent", maxChars: 100 }),
+    ).resolves.toMatchObject({ text: "hello" });
+    expect(requests).toEqual([expect.objectContaining({ path: "/text", timeoutMs: 25000 })]);
+  });
+
   it("uses the expected endpoints + methods for common calls", async () => {
     const download = {
       url: "https://y/report.csv",

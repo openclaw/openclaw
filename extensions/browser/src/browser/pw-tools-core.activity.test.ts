@@ -82,6 +82,27 @@ it.each([
   expect(await readText({ ...target, selector, maxChars })).toEqual({ text, truncated });
 });
 
+it("reports a missing selector locator timeout as an extraction failure", async () => {
+  const timeoutError = new Error("locator.innerText: Timeout 20000ms exceeded.");
+  timeoutError.name = "TimeoutError";
+  installTextPage(
+    {},
+    {
+      innerText: async () => {
+        throw timeoutError;
+      },
+    },
+  );
+  const error = await readText({ ...target, selector: "#absent" }).catch(
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(BrowserActionError);
+  expect(error).toMatchObject({
+    code: "ACT_OPERATION_FAILED",
+    message: expect.stringContaining('waiting for selector "#absent"'),
+  });
+});
+
 it("rejects text the locator read from a document that replaced the page", async () => {
   const mainFrame = {};
   const listeners: Array<(frame: object) => void> = [];

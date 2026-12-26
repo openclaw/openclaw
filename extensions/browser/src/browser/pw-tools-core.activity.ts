@@ -37,6 +37,12 @@ export async function getPageTextViaPlaywright(
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, controller.signal])
     : controller.signal;
+  const extractionTimeoutError = () =>
+    new BrowserActionError(
+      `Page text extraction timed out after ${timeout}ms${
+        opts.selector ? ` waiting for selector ${JSON.stringify(opts.selector)}` : ""
+      }`,
+    );
   const read = async () => {
     signal.throwIfAborted();
     const page = await getPageForTargetId(opts);
@@ -61,11 +67,22 @@ export async function getPageTextViaPlaywright(
                 }
               }
             }
-            // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
-            const text = await locator.innerText({
-              timeout: Math.max(1, deadline - performance.now()),
-              signal,
-            });
+            let text: string;
+            try {
+              // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
+              text = await locator.innerText({
+                timeout: Math.max(1, deadline - performance.now()),
+                signal,
+              });
+            } catch (error) {
+              const timedOut =
+                error instanceof Error &&
+                (error.name === "TimeoutError" || /timeout/i.test(error.message));
+              if (timedOut && !opts.signal?.aborted) {
+                throw extractionTimeoutError();
+              }
+              throw error;
+            }
             assertCurrent();
             return text;
           },
@@ -74,11 +91,7 @@ export async function getPageTextViaPlaywright(
   };
   const text = await withTimeout(awaitActionWithAbort(read(), signal), timeout, {
     createError: () => {
-      const error = new BrowserActionError(
-        `Page text extraction timed out after ${timeout}ms${
-          opts.selector ? ` waiting for selector ${JSON.stringify(opts.selector)}` : ""
-        }`,
-      );
+      const error = extractionTimeoutError();
       controller.abort(error);
       return error;
     },
