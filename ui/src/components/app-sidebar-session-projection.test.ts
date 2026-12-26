@@ -395,6 +395,22 @@ it("keeps explicit disclosure through the live handoff without restoring ambiguo
   expect(projection.children.capture("collapsed")).toBeUndefined();
 });
 
+it("keeps a group closed when the user dismisses its reveal before the live handoff", () => {
+  const rows = [sessionRow("parent", { category: "Alpha", children: [sessionRow("child")] })];
+  const saved = new Set(["category:Alpha"]);
+  const { children } = projection;
+  project([], { connectionIdentity: null });
+  children.restore(rows);
+  children.select("child");
+  expect(children.revealSection(saved, "category:Alpha")).toBe(true);
+  children.dismissSection("category:Alpha");
+
+  const route = markSidebarRoute("child", "child");
+  project(rows, { route, collapsedSections: saved });
+  expect(children.revealSection(saved, "category:Alpha")).toBe(false);
+  expect(children.collapsedSections(saved)).toEqual(saved);
+});
+
 it("forgets expansion when a session disappears before returning", () => {
   const parent = sessionRow("parent");
   project([parent]);

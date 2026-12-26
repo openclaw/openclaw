@@ -370,7 +370,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   get collapsedSessionSections(): ReadonlySet<string> {
-    return this.sessionOrganizer.collapsedSessionSections;
+    return this.sessionProjection.children.collapsedSections(
+      this.sessionOrganizer.collapsedSessionSections,
+    );
   }
 
   dismissTransientMenus(): boolean {
@@ -551,6 +553,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections {
     if (this.sidebarSnapshot) {
+      this.sessionProjection.children.select(this.sidebarRouteSelection().highlightedKey);
       return this.readSnapshotNavigation(this.sidebarSnapshot);
     }
     return memoizedSidebarSections(

@@ -157,7 +157,7 @@ export function captureSidebarSnapshotModel(
       );
     }),
     issuesCount: snapshotIssuesCount(context.sidebarAttention.entries),
-    ...snapshotSections(sections, host.collapsedSessionSections, presentation),
+    ...snapshotSections(sections, host.sessionOrganizer.collapsedSessionSections, presentation),
     cards: roster?.cards ?? [],
     collapsedAgentIds:
       loadSettings(context.gateway.connection.gatewayUrl).sidebarCollapsedAgentIds ?? [],

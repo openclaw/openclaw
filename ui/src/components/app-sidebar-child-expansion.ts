@@ -1,5 +1,6 @@
 import type { SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 type SidebarExpansionMode = "collapsed-by-user" | "expanded-by-user" | "expanded-fully";
 
@@ -10,6 +11,8 @@ export class SidebarChildExpansion {
   #restoredPending = false;
   #activeSessionKey: string | null = null;
   readonly #revealedPaths = new Set<string>();
+  readonly #revealedSections = new Map<string, string[]>();
+  readonly #collapsedSections = new SidebarProjectionMemo<ReadonlySet<string>>();
   selectedRootKey: string | null = null;
 
   constructor(private readonly onChange: () => void) {}
@@ -27,13 +30,9 @@ export class SidebarChildExpansion {
       (previous.agentId !== input.agentId ||
         previous.connectionIdentity !== input.connectionIdentity);
     const { highlightedKey } = input.route;
-    if (scopeChanged) {
-      this.#activeSessionKey = highlightedKey;
-      this.#revealedPaths.clear();
-    } else {
-      this.#select(highlightedKey);
-    }
-    if (scopeChanged && !this.#restoredPending) {
+    const reset = scopeChanged && !this.#restoredPending;
+    this.select(highlightedKey, reset);
+    if (reset) {
       this.#modes.clear();
     }
     this.#restoredPending = false;
@@ -59,15 +58,50 @@ export class SidebarChildExpansion {
    * pass: nothing to reveal, and the row is its own selected root.
    */
   selectRoot(key: string | null): void {
-    this.#select(key);
+    this.select(key);
     this.selectedRootKey = key;
   }
 
-  #select(key: string | null): void {
-    if (this.#activeSessionKey !== key) {
+  select(key: string | null, scopeChanged = false): void {
+    if (scopeChanged || this.#activeSessionKey !== key) {
       this.#activeSessionKey = key;
       this.#revealedPaths.clear();
+      this.#revealedSections.clear();
     }
+  }
+
+  revealSection(saved: ReadonlySet<string>, id: string, legacyId?: string): boolean {
+    if (!this.revealOnce("section:" + id)) {
+      return false;
+    }
+    const keys = legacyId ? [id, legacyId] : [id];
+    if (!keys.some((key) => saved.has(key))) {
+      return false;
+    }
+    this.#revealedSections.set(id, keys);
+    return true;
+  }
+
+  dismissSection(id: string): boolean {
+    return this.#revealedSections.delete(id);
+  }
+
+  collapsedSections(saved: ReadonlySet<string>): ReadonlySet<string> {
+    if (!this.#revealedSections.size) {
+      return saved;
+    }
+    return this.#collapsedSections.read(
+      () => [saved, ...this.#revealedSections.values()],
+      () => {
+        const closed = new Set(saved);
+        for (const keys of this.#revealedSections.values()) {
+          for (const key of keys) {
+            closed.delete(key);
+          }
+        }
+        return closed;
+      },
+    );
   }
 
   revealOnce(key: string): boolean {
@@ -103,14 +137,14 @@ export class SidebarChildExpansion {
   restore(
     rows: readonly { key: string; childrenDisplayMode?: SidebarExpansionMode | "expanded" }[],
   ): void {
-    this.#revealedPaths.clear();
+    this.select(null, true);
     this.#modes.clear();
     for (const { key, childrenDisplayMode: mode } of rows) {
       if (mode !== undefined && mode !== "expanded") {
         this.#modes.set(key, mode);
       }
     }
-    this.#restoredPending = this.#modes.size > 0;
+    this.#restoredPending = rows.length > 0;
     this.onChange();
   }
 
