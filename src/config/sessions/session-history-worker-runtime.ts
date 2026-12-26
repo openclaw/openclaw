@@ -2,6 +2,7 @@ import path from "node:path";
 import {
   applyArtifactSummaryWorkerSync,
   isCacheableArtifactSummaryListQuery,
+  lookupCachedArtifactDownloadHint,
   prepareArtifactSummaryWorkerSeed,
 } from "../../gateway/session-artifact-read.js";
 import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
@@ -357,6 +358,21 @@ export async function readSessionHistoryPageInWorker(
       if (preparedArtifactSeed.derivedFromFiles) {
         capturedRequest.params.assistantFallback = true;
       }
+    } else if (
+      capturedRequest.kind === "artifacts" &&
+      !admission &&
+      (capturedRequest.params.query.kind === "download-grant" ||
+        capturedRequest.params.query.kind === "download-response") &&
+      !capturedRequest.params.query.hint
+    ) {
+      capturedRequest.params.query.hint = lookupCachedArtifactDownloadHint(
+        {
+          databasePath: currentSource.path,
+          agentId: preparedTarget.agentId,
+          sessionId: preparedTarget.sessionId,
+        },
+        capturedRequest.params.query,
+      );
     }
     const acquired = await withSessionHistoryWorkerDatabase(databaseOptions, async (owner) => {
       const sourceReads =

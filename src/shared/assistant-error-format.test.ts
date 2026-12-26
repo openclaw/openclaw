@@ -178,10 +178,10 @@ it("keeps the last rejection with its own message even when the SDK displays the
   }
 });
 
-it("takes only the final proxy field from the envelope and SDK inner body", () => {
+it("takes only the final proxy field from the envelope and SDK inner body", async () => {
   const message = "Reasoning is required.";
   const field = fc.constantFrom("reasoning.effort", "reasoning.summary", "service_tier", undefined);
-  fc.assert(
+  await fc.assert(
     fc.property(
       field,
       fc.array(fc.tuple(field, fc.boolean()), { minLength: 1, maxLength: 4 }),

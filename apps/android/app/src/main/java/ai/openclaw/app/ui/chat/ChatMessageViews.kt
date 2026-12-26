@@ -20,6 +20,8 @@ import ai.openclaw.app.ui.image.safeRemoteImageStore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +68,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -761,7 +764,7 @@ fun ChatCodeBlock(
         )
       }
       if (ranges.size == 1) {
-        SelectionContainer {
+        SelectableCode {
           ChatCodeText(highlighted, rememberChatReaderAnchor())
         }
       } else {
@@ -831,7 +834,7 @@ fun ChatCodeBlock(
             // A separator-only range before an over-budget grapheme is already
             // represented by its neighbors; an empty Text would add a blank line.
             if (visibleStart <= visibleEnd) {
-              SelectionContainer {
+              SelectableCode {
                 ChatCodeText(highlighted.subSequence(visibleStart, visibleEnd))
               }
             }
@@ -842,6 +845,14 @@ fun ChatCodeBlock(
       }
     }
   }
+}
+
+@Composable
+private fun SelectableCode(content: @Composable () -> Unit) {
+  SelectionContainer(
+    modifier = Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false).consume() } },
+    content = content,
+  )
 }
 
 @Composable

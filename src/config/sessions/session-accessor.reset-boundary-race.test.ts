@@ -14,10 +14,11 @@ import {
   readRecentSessionTranscriptActiveEvents,
   waitForSessionTranscriptProjection,
 } from "./session-accessor.sqlite-active-events.js";
-import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
+import * as transcriptReads from "./session-accessor.sqlite-read.js";
 import { appendSessionResetBoundary } from "./session-accessor.sqlite-reset-boundary.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
+import { buildSessionResetBoundaryEvent } from "./session-reset-boundary-event.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import {
   reconcileSessionTranscriptIndexInTransaction,
@@ -182,6 +183,16 @@ it.each([
     " last ",
     500,
   ],
+  [
+    "under the end of the conversation when that was stored earlier",
+    [
+      { type: "custom", id: "end", parentId: "late", appendMode: "side", customType: "note" },
+      { type: "leaf", id: "select", parentId: "m399", targetId: "end" },
+      { type: "custom", id: "late", parentId: "m399", appendMode: "side", customType: "note" },
+    ],
+    "end",
+    500,
+  ],
 ])("writes the /reset marker for a long chat %s", async (_name, last, parentId, maxRowsRead) => {
   const sessionId = "long-chat";
   const sessionKey = "agent:main:long-chat";
@@ -241,6 +252,160 @@ it.each([
   expect(sessionTranscriptIndexNeedsReconcile(database.db, sessionId)).toBe(false);
 });
 
+const tailMessage = (id: string, parentId: string, role: "user" | "assistant", extra = {}) => ({
+  type: "message",
+  id,
+  parentId,
+  message: { role, content: id, ...extra },
+});
+const waitingResult = tailMessage("result", "m399", "assistant", {
+  provider: "openclaw",
+  model: "automation-result",
+  excludeFromContext: true,
+  openclawModelPlacement: "pending",
+});
+
+it.each([
+  ["ordinary replies", "daily", [], true],
+  ["a waiting background result", "idle", [waitingResult], false],
+  [
+    "an earlier reset",
+    "daily",
+    [
+      { type: "reset", id: "earlier", parentId: "m399", reason: "daily" },
+      tailMessage("after", "earlier", "user"),
+    ],
+    true,
+  ],
+  [
+    "an earlier reset that a stale automation looks past",
+    "cron-stale",
+    [
+      { type: "reset", id: "earlier", parentId: "m399", reason: "daily", firstKeptEntryId: "m396" },
+      tailMessage("after", "earlier", "user"),
+    ],
+    false,
+  ],
+  [
+    "a rewind",
+    "daily",
+    [
+      { type: "leaf", id: "rewind", parentId: "m399", targetId: "m396" },
+      tailMessage("after", "m396", "assistant"),
+    ],
+    false,
+  ],
+  [
+    "a branch that stored a reply before its question",
+    "daily",
+    [
+      { type: "leaf", id: "pick", parentId: "m399", targetId: "m399" },
+      { ...tailMessage("a1", "u1", "assistant"), appendMode: "side" },
+      { ...tailMessage("u1", "m399", "user"), appendMode: "side" },
+      tailMessage("u2", "a1", "user"),
+      tailMessage("a2", "u2", "assistant"),
+      tailMessage("u3", "a2", "user"),
+      tailMessage("a3", "u3", "assistant"),
+    ],
+    false,
+  ],
+  [
+    "a compaction",
+    "daily",
+    [
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "m399",
+        summary: "s",
+        tokensBefore: 1,
+        firstKeptEntryId: "m398",
+      },
+    ],
+    false,
+  ],
+  [
+    "messages stored after the end of the conversation",
+    "daily",
+    [
+      { ...tailMessage("end", "u4", "assistant"), appendMode: "side" },
+      { type: "leaf", id: "pick", parentId: "m399", targetId: "end" },
+      ...["u1", "a1", "u2", "a2", "u3", "u4"].map((id, index, ids) =>
+        Object.assign(
+          tailMessage(id, ids[index - 1] ?? "m399", id.startsWith("a") ? "assistant" : "user"),
+          { appendMode: "side" },
+        ),
+      ),
+    ],
+    false,
+  ],
+  [
+    "a background result placed six messages later",
+    "daily",
+    [
+      waitingResult,
+      ...["u1", "a1", "u2", "a2", "u3", "a3"].map((id, index, ids) =>
+        tailMessage(id, ids[index - 1] ?? "result", id.startsWith("a") ? "assistant" : "user"),
+      ),
+      {
+        type: "custom",
+        id: "placement",
+        parentId: "a3",
+        customType: "openclaw.background-result-placement",
+        data: { afterEntryId: "a3", resultEntryIds: ["result"] },
+      },
+    ],
+    false,
+  ],
+] as const)(
+  "keeps the same messages as a full read when a long chat ends in %s",
+  async (_name, reason, last, fromTail) => {
+    const sessionId = "long-tail";
+    const sessionKey = "agent:main:long-tail";
+    const entry = { sessionId, updatedAt: 10 };
+    await upsertSessionEntryCore({ sessionKey, storePath }, entry);
+    const options = {
+      agentId: "main",
+      path: resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path,
+    };
+    const scope = { ...options, sessionId, sessionKey };
+    const events = [
+      { type: "message", id: "m0", parentId: null, message: { role: "user", content: "m0" } },
+      ...Array.from({ length: 399 }, (_, index) =>
+        tailMessage(`m${index + 1}`, `m${index}`, index % 2 === 0 ? "assistant" : "user"),
+      ),
+      ...last,
+    ].map((event) => Object.assign({ timestamp: "2026-12-01T00:00:00.000Z" }, event));
+    const boundary = { context: "preserve-tail", reason, boundaryId: "boundary" } as const;
+    let expected: unknown;
+    const reads = vi.spyOn(transcriptReads, "loadTranscriptEventsFromDatabase");
+    let fullReads: number;
+    try {
+      agentDatabase.runOpenClawAgentWriteTransaction((writer) => {
+        appendTranscriptEventsInTransaction(writer, scope, events);
+        reconcileSessionTranscriptIndexInTransaction(writer.db, sessionId);
+        expected = buildSessionResetBoundaryEvent({
+          events: transcriptReads.loadTranscriptEventsFromDatabase(writer, sessionId, {
+            projection: "reset-boundary",
+          }),
+          ...boundary,
+        });
+        reads.mockClear();
+        appendSessionResetBoundary(writer, scope, entry, { ...boundary, cwd: "/tmp/workspace" });
+      }, options);
+      fullReads = reads.mock.calls.filter(
+        (call) => call[2]?.projection === "reset-boundary",
+      ).length;
+    } finally {
+      reads.mockRestore();
+    }
+
+    const stored = (await loadTranscriptEvents({ sessionId, sessionKey, storePath })).at(-1);
+    expect(stored).toEqual({ ...Object(expected), timestamp: expect.any(String) });
+    expect(fullReads).toBe(fromTail ? 0 : 1);
+  },
+);
+
 it("preserves navigation nulls and raw parser semantics in reset reads", async () => {
   const sessionId = "reset-projection";
   await upsertSessionEntryCore(
@@ -274,8 +439,8 @@ it("preserves navigation nulls and raw parser semantics in reset reads", async (
   const insert = createTranscriptEventInserter(database.db, sessionId);
   events.forEach((event, seq) => insert({ seq, eventJson: JSON.stringify(event), createdAt: seq }));
 
-  const read = (options?: Parameters<typeof loadTranscriptEventsFromDatabase>[2]) =>
-    loadTranscriptEventsFromDatabase(database, sessionId, options);
+  const read = (options?: Parameters<typeof transcriptReads.loadTranscriptEventsFromDatabase>[2]) =>
+    transcriptReads.loadTranscriptEventsFromDatabase(database, sessionId, options);
   const projected = read({
     projection: "reset-boundary",
   });
