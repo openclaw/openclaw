@@ -514,6 +514,58 @@ it("serves only in-scope notes while a changed folder scope rebuilds", async () 
   }
 });
 
+it.each([false, true])(
+  "hides out-of-scope notes when folders change with an older index format (rebuildFails=%s)",
+  async (rebuildFails) => {
+    const folder = (name: string) => path.join(fixture.paths.workspace, "notes", name);
+    for (const name of ["kept", "removed", "excluded"]) {
+      await fs.mkdir(folder(name), { recursive: true });
+      await fs.writeFile(path.join(folder(name), "entry.md"), `Alpha ${name} note.`);
+    }
+    const settings = { multimodal: stableMultimodal, vectorEnabled: false };
+    await publishIndex(
+      fixture.createConfig({
+        ...settings,
+        extraPaths: [folder("kept"), folder("removed"), folder("excluded")],
+      }),
+      "chunkingVersion",
+    );
+    await fs.writeFile(path.join(folder("kept"), "entry.md"), "Alpha kept note, revised.");
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    provider.beforeEmbedBatch = () => {
+      started.resolve();
+      return release.promise;
+    };
+    provider.embedBatchPermanentFailure = rebuildFails ? new Error("rebuild unavailable") : null;
+    try {
+      const manager = await fixture.getFreshManager(
+        fixture.createConfig({
+          ...settings,
+          extraPaths: [folder("kept"), folder("excluded")],
+          excludePaths: ["notes/excluded/**"],
+        }),
+        "default",
+      );
+      let settled = false;
+      const search = manager.search("alpha").finally(() => {
+        settled = true;
+      });
+      await Promise.race([started.promise, search]);
+      expect(settled).toBe(false);
+      release.resolve();
+      expect((await search).map((result) => result.path).toSorted()).toEqual(
+        rebuildFails ? [] : ["memory/2026-01-12.md", "notes/kept/entry.md"],
+      );
+      await closeManager(manager);
+    } finally {
+      release.resolve();
+      provider.beforeEmbedBatch = null;
+      provider.embedBatchPermanentFailure = null;
+    }
+  },
+);
+
 it.each(
   versionKeys.flatMap((versionKey) =>
     (["default", "cli"] as const).map((purpose) => ({ versionKey, purpose })),
