@@ -49,6 +49,26 @@ export function resolveSilentReplyPromptMode(params: {
     : (params.silentReplyPromptMode ?? "generic");
 }
 
+/** The Messaging lines that depend on the silence mode; the caller chooses their placement. */
+export function buildSilenceDependentMessagingLines(params: {
+  availableTools: Set<string>;
+  sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  silentReplyPromptMode?: SilentReplyPromptMode;
+}): { completionEvent: string; afterVisibleSend: string } {
+  const suppressSilentTokenGuidance =
+    params.sourceReplyDeliveryMode === "message_tool_only" ||
+    params.silentReplyPromptMode === "none";
+  return {
+    completionEvent: suppressSilentTokenGuidance
+      ? "- When a completion event asks for an update, rewrite it in your normal voice and send it, never raw metadata or a silent placeholder."
+      : `- When a completion event asks for an update, rewrite it in your normal voice and send it, never raw metadata or a default ${SILENT_REPLY_TOKEN}.`,
+    afterVisibleSend:
+      suppressSilentTokenGuidance || !params.availableTools.has("message")
+        ? ""
+        : `- After a visible \`message(send)\`, reply with ${SILENT_REPLY_TOKEN} alone (see Silent Replies).`,
+  };
+}
+
 export function buildMessagingSection(params: {
   isMinimal: boolean;
   availableTools: Set<string>;
@@ -61,6 +81,7 @@ export function buildMessagingSection(params: {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   silentReplyPromptMode?: SilentReplyPromptMode;
+  silenceLinesWithTurn?: boolean;
 }) {
   const messageToolOnly = params.sourceReplyDeliveryMode === "message_tool_only";
   const messageToolAvailable = params.availableTools.has("message");
@@ -101,17 +122,16 @@ export function buildMessagingSection(params: {
   const showGenericInlineButtonHint = !params.customInlineButtonHint;
   const groupMessageToolOnly =
     messageToolOnly && (params.runtimeChatType === "group" || params.runtimeChatType === "channel");
-  const suppressSilentTokenGuidance = messageToolOnly || params.silentReplyPromptMode === "none";
-  const completionEventGuidance = suppressSilentTokenGuidance
-    ? "- When a completion event asks for an update, rewrite it in your normal voice and send it, never raw metadata or a silent placeholder."
-    : `- When a completion event asks for an update, rewrite it in your normal voice and send it, never raw metadata or a default ${SILENT_REPLY_TOKEN}.`;
+  const silenceLines = params.silenceLinesWithTurn
+    ? undefined
+    : buildSilenceDependentMessagingLines(params);
   return [
     "## Messaging",
     visibleReplyInstruction,
     ...(params.availableTools.has("sessions_send")
       ? ["- Message another session with `sessions_send(sessionKey, message)`."]
       : []),
-    completionEventGuidance,
+    ...(silenceLines ? [silenceLines.completionEvent] : []),
     routingGuidance,
     messageToolAvailable
       ? [
@@ -125,9 +145,7 @@ export function buildMessagingSection(params: {
           params.messageChannelOptions
             ? `- A proactive send needs \`channel\` (${params.messageChannelOptions}).`
             : "- Set `channel` only when sending outside the current source.",
-          suppressSilentTokenGuidance
-            ? ""
-            : `- After a visible \`message(send)\`, reply with ${SILENT_REPLY_TOKEN} alone (see Silent Replies).`,
+          silenceLines?.afterVisibleSend ?? "",
           "- A confirmed final message or final reaction to the current source completes the reply. Never repeat it in text.",
           showGenericInlineButtonHint && params.inlineButtonsEnabled
             ? '- Inline buttons: `presentation={"blocks":[{"type":"buttons","buttons":[{"label":"Yes","action":{"type":"callback","value":"yes"},"style":"primary"}]}]}`.'

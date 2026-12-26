@@ -107,6 +107,7 @@ export async function buildCliAgentSystemPrompt(params: {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   silentReplyPromptMode?: SilentReplyPromptMode;
+  silentRepliesInRuntimeFacts?: boolean;
   runtimeChannel?: string;
   runtimeChatType?: ChatType;
   runtimeCapabilities?: string[];
@@ -179,6 +180,7 @@ export async function buildCliAgentSystemPrompt(params: {
     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
     silentReplyPromptMode: params.silentReplyPromptMode,
+    silentRepliesInRuntimeFacts: params.silentRepliesInRuntimeFacts,
     ownerNumbers: params.ownerNumbers,
     reasoningTagHint: false,
     docsPath: params.docsPath,

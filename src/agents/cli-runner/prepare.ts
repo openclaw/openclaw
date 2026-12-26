@@ -171,6 +171,7 @@ import {
 import {
   buildCliVisibleReplyGuidance,
   finalizeCliSystemPrompt,
+  movesClaudeRuntimeFactsToTurn,
   composeCliPromptContext,
   buildCliCurrentPrompt,
   prepareCliPromptSources,
@@ -522,9 +523,11 @@ async function prepareCliRunContextWithinReadFence(
     )?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
   const baseExtraSystemPromptHash = hashCliSessionText(
-    bindingFacts?.extraSystemPromptStatic ??
-      params.extraSystemPromptStatic ??
-      persistentExtraSystemPrompt,
+    extraPrompt.turn && canTransportSystemPrompt(backendResolved.config)
+      ? persistentExtraSystemPrompt
+      : (bindingFacts?.extraSystemPromptStatic ??
+          params.extraSystemPromptStatic ??
+          persistentExtraSystemPrompt),
   );
   const subagent = isSubagentSessionKey(params.sessionKey);
   const requireExplicitMessageTarget = params.requireExplicitMessageTarget ?? subagent;
@@ -1373,6 +1376,7 @@ async function prepareCliRunContextWithinReadFence(
       backendId: backendResolved.id,
       execute,
     });
+    const privateContext = executionTarget.kind === "plugin";
     const promptToolNamesHash = bundleMcpEnabled
       ? hashCliSessionText(
           JSON.stringify(
@@ -1530,6 +1534,11 @@ async function prepareCliRunContextWithinReadFence(
             sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
             requireExplicitMessageTarget: bindingRequireExplicitMessageTarget,
             silentReplyPromptMode: params.silentReplyPromptMode,
+            silentRepliesInRuntimeFacts: movesClaudeRuntimeFactsToTurn({
+              backendId: backendResolved.id,
+              privateContext,
+              hookResult: promptBuildHookResult,
+            }),
             runtimeChannel,
             runtimeChatType: promptRoute.chatType,
             runtimeCapabilities,
@@ -1583,7 +1592,6 @@ async function prepareCliRunContextWithinReadFence(
       : reusableCliSessionId
         ? "session-expired"
         : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
-    const privateContext = executionTarget.kind === "plugin";
     const sessionPromptContext = includeTurnContext
       ? await loadCliSessionPromptContext({
           ...params,

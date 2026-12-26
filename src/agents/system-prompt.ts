@@ -62,6 +62,7 @@ import {
 import {
   buildAssistantOutputDirectivesSection,
   buildMessagingSection,
+  buildSilenceDependentMessagingLines,
   resolveSilentReplyPromptMode,
 } from "./system-prompt-messaging.js";
 import { buildModelIdentityPromptLine } from "./system-prompt-model-identity.js";
@@ -189,6 +190,7 @@ export type AgentSystemPromptParams = {
   ttsHint?: string;
   promptMode?: PromptMode;
   silentReplyPromptMode?: SilentReplyPromptMode;
+  silentRepliesInRuntimeFacts?: boolean;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   subagentDelegationMode?: SubagentDelegationMode;
@@ -349,6 +351,15 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     ? buildMessageChannelOptions(runtimeChannel)
     : undefined;
   const silentReplyPromptMode = resolveSilentReplyPromptMode(params);
+  const silentRepliesInRuntimeFacts = params.silentRepliesInRuntimeFacts === true;
+  const silentReplyLines =
+    !isMinimal && silentReplyPromptMode !== "none"
+      ? [
+          "## Silent Replies",
+          `With nothing to say, reply with exactly ${SILENT_REPLY_TOKEN}: uppercase, no Markdown, punctuation, quotes, or other text.`,
+          `Only a reply that is entirely ${SILENT_REPLY_TOKEN} is silent: text after a leading ${SILENT_REPLY_TOKEN} line is still sent. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations first.`,
+        ]
+      : [];
   const sandboxContainerWorkspace = params.sandboxInfo?.containerWorkspaceDir?.trim();
   const sanitizedWorkspaceDir = sanitizeForPromptLiteral(params.workspaceDir);
   const runtimeCwd = params.runtimeCwd ?? params.workspaceDir;
@@ -469,6 +480,28 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         'Discord ACP default: persistent thread (`thread:true`, `mode:"session"`) unless user says otherwise.',
       'ACP thread: only `sessions_spawn(runtime:"acp", thread:true)`; never create a messaging thread for it.',
     ];
+  const messagingSection = buildMessagingSection({
+    isMinimal,
+    availableTools,
+    inlineButtonsEnabled,
+    customInlineButtonHint: params.runtimeInfo?.customInlineButtonHint,
+    runtimeChannel,
+    runtimeChatType,
+    messageChannelOptions,
+    messageToolHints: params.messageToolHints,
+    sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+    requireExplicitMessageTarget: params.requireExplicitMessageTarget,
+    silentReplyPromptMode,
+    silenceLinesWithTurn: silentRepliesInRuntimeFacts,
+  });
+  const silenceLinesForTurn =
+    silentRepliesInRuntimeFacts && !isMinimal && messagingSection.length > 0
+      ? buildSilenceDependentMessagingLines({
+          availableTools,
+          sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+          silentReplyPromptMode,
+        })
+      : undefined;
   const sectionRenderers: Record<SystemPromptSectionId, () => PromptLine> = {
     identity: () => "You are a personal assistant running inside OpenClaw.",
     communication_guidance: () => !isMinimal && COMMUNICATION_GUIDANCE,
@@ -604,13 +637,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         messageToolAvailable,
         runtimeChannel,
       }),
-    silent_replies: () =>
-      !isMinimal &&
-      silentReplyPromptMode !== "none" && [
-        "## Silent Replies",
-        `With nothing to say, reply with exactly ${SILENT_REPLY_TOKEN}: uppercase, no Markdown, punctuation, quotes, or other text.`,
-        `Only a reply that is entirely ${SILENT_REPLY_TOKEN} is silent: text after a leading ${SILENT_REPLY_TOKEN} line is still sent. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations first.`,
-      ],
+    silent_replies: () => !silentRepliesInRuntimeFacts && silentReplyLines,
     exec_approval: () =>
       showExecApproval && [
         "## Exec Approvals",
@@ -644,20 +671,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         "## Control UI Side Chat",
         "Side chat opens a separate fork with normal session permissions. It does not interrupt the original conversation or automatically send replies back.",
       ],
-    messaging: () =>
-      buildMessagingSection({
-        isMinimal,
-        availableTools,
-        inlineButtonsEnabled,
-        customInlineButtonHint: params.runtimeInfo?.customInlineButtonHint,
-        runtimeChannel,
-        runtimeChatType,
-        messageChannelOptions,
-        messageToolHints: params.messageToolHints,
-        sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
-        requireExplicitMessageTarget: params.requireExplicitMessageTarget,
-        silentReplyPromptMode,
-      }),
+    messaging: () => messagingSection,
     collapsible_details: () =>
       !isMinimal &&
       collapsibleDetailsSupported && [
@@ -689,11 +703,14 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       modelIdentityLine,
       !separateTurn && reasoningLine,
       SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
-      `${
+      `${joinPromptLines([
         separateTurn
           ? buildSessionRuntimeLine(blindRuntime(runtimeInfo))
-          : buildRuntimeLine(blindRuntime(runtimeInfo), runtimeChannel, runtimeCapabilities)
-      }${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`,
+          : buildRuntimeLine(blindRuntime(runtimeInfo), runtimeChannel, runtimeCapabilities),
+        silenceLinesForTurn?.completionEvent,
+        silenceLinesForTurn?.afterVisibleSend,
+        silentRepliesInRuntimeFacts && silentReplyLines,
+      ])}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`,
     ],
   };
   const turnEnvironment = (): PromptLine => [

@@ -11,6 +11,7 @@ import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import type { CliBackendExecuteContextV2 } from "../../plugins/cli-backend.types.js";
 import * as globalHooks from "../../plugins/hook-runner-global.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { saveAuthProfileStore } from "../auth-profiles/store-runtime.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import {
@@ -283,6 +284,95 @@ describe("CLI durable session context", () => {
         expect(first.systemPrompt).toContain("session=agent:main:first");
         expect(second.systemPrompt).toContain("session=agent:main:second");
         expect(second.systemPrompt).not.toBe(first.systemPrompt);
+      }
+    },
+  );
+
+  it.each([
+    { backendId: "claude-cli", transport: "plugin", movesToTurn: true },
+    { backendId: "claude-cli", transport: "process", movesToTurn: false },
+    { backendId: "test-cli", transport: "plugin", movesToTurn: false },
+  ])(
+    "places silence guidance for $backendId $transport turns (moves to turn: $movesToTurn)",
+    async ({ backendId, transport, movesToTurn }) => {
+      const backend = {
+        ...buildDefaultTestCliBackend(),
+        id: backendId,
+        modelProvider: "test-cli",
+        config: { ...buildDefaultTestCliBackend().config, systemPromptWhen: "always" as const },
+        ...(transport === "plugin"
+          ? {
+              prepareExecution: () => ({
+                async *executeV2() {
+                  yield { type: "result", subtype: "success", result: "complete" };
+                },
+              }),
+            }
+          : {}),
+      };
+      cliBackendsTesting.setDepsForTest({
+        resolvePluginSetupCliBackend: () => undefined,
+        resolveRuntimeCliBackends: () => [backend],
+      });
+      const prepareTurn = async (overrides: Parameters<typeof fixture.prepare>[0]) => {
+        const context = await fixture.prepare({
+          provider: backendId,
+          sessionKey: "agent:main:telegram:direct:1222",
+          sessionEntry: {
+            sessionId: "session-test",
+            updatedAt: 1,
+            chatType: "direct",
+            delivery: normalizeSessionDeliveryState({
+              context: { channel: "telegram", to: "1222", accountId: "default" },
+              origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
+            }),
+          },
+          messageChannel: "telegram",
+          skillsSnapshot: { prompt: "", skills: [] },
+          ...overrides,
+        });
+        cleanups.push(() => context.preparedBackend.cleanup?.());
+        return context;
+      };
+      const turnContext = (text: string) => ({
+        extraSystemPrompt: text,
+        extraSystemPromptTurnContext: { start: 0, text },
+      });
+      const user = await prepareTurn({
+        ...turnContext("Direct conversation facts."),
+        cliSessionBindingFacts: { extraSystemPromptStatic: "Direct conversation facts." },
+        silentReplyPromptMode: "none",
+      });
+      const peer = await prepareTurn({
+        ...turnContext("Peer conversation facts."),
+        inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+        silentReplyPromptMode: "none",
+      });
+      const scheduled = await prepareTurn({
+        ...turnContext("Scheduled delivery facts."),
+        trigger: "cron",
+        silentReplyPromptMode: "none",
+      });
+      const delivered = await prepareTurn({ silentReplyPromptMode: "generic" });
+      const quietTurns = [user, peer, scheduled];
+
+      for (const turn of quietTurns) {
+        expect(turn.systemPrompt).toBe(user.systemPrompt);
+        expect(turn.systemPrompt).not.toContain("## Silent Replies");
+        expect(turn.promptContext?.appendContext ?? "").not.toContain("## Silent Replies");
+      }
+      const bindingHashes = [...quietTurns, delivered].map((turn) => turn.extraSystemPromptHash);
+      expect(new Set(bindingHashes).size).toBe(1);
+      if (movesToTurn) {
+        expect(delivered.systemPrompt).toBe(user.systemPrompt);
+        expect(delivered.promptContext?.appendContext).toContain("## Silent Replies");
+        expect(delivered.promptContext?.appendContext).toContain("or a default NO_REPLY.");
+        for (const turn of quietTurns) {
+          expect(turn.promptContext?.appendContext).toContain("or a silent placeholder.");
+        }
+      } else {
+        expect(delivered.systemPrompt).toContain("## Silent Replies");
+        expect(delivered.promptContext?.appendContext ?? "").not.toContain("## Silent Replies");
       }
     },
   );
