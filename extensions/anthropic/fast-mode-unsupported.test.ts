@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   recordFastModeUnsupported,
   resolveAnthropicFastModePlan,
+  resolveFastModeSupport,
   setLearnedFastModeUnsupported,
 } from "./fast-mode-policy.js";
 import {
@@ -73,4 +74,19 @@ it("keeps the static answer when plugin state is unavailable", async () => {
   expect(plan("claude-opus-5-5")).toBe("native");
   learned.record("claude-opus-5-5");
   expect(plan("claude-opus-5-5")).not.toBe("native");
+});
+
+it("keeps priority-tier support known while stored refusals load", () => {
+  setLearnedFastModeUnsupported(models(new Map()));
+  const support = (modelId: string) =>
+    resolveFastModeSupport({
+      provider: "anthropic",
+      modelId,
+      api: "anthropic-messages",
+      authMode: "api_key",
+      requestCapabilities: { endpointClass: "anthropic-public", allowsAnthropicServiceTier: true },
+    });
+
+  expect(support("claude-opus-4-8")).toBe(true);
+  expect(support("claude-opus-5-5")).toBeUndefined();
 });

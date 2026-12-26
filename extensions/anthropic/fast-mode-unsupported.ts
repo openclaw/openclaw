@@ -7,10 +7,11 @@ export type FastModeUnsupportedAnswers = {
   known: Set<string>;
   unsaved: Set<string>;
   saving: Set<string>;
+  read: boolean;
 };
 
 export function createFastModeUnsupportedAnswers(): FastModeUnsupportedAnswers {
-  return { known: new Set(), unsaved: new Set(), saving: new Set() };
+  return { known: new Set(), unsaved: new Set(), saving: new Set(), read: false };
 }
 
 export function createFastModeUnsupportedModels(params: {
@@ -42,7 +43,7 @@ export function createFastModeUnsupportedModels(params: {
     }
   };
   let loaded: Promise<boolean> | undefined;
-  let settled = false;
+  let failed = false;
   const load = () =>
     (loaded ??= Promise.resolve()
       .then(() => open().entries())
@@ -52,11 +53,11 @@ export function createFastModeUnsupportedModels(params: {
             known.add(row.key);
             unsaved.delete(row.key);
           }
-          settled = true;
+          params.answers.read = true;
           return true;
         },
         (error: unknown) => {
-          settled = true;
+          failed = true;
           warn(error);
           return false;
         },
@@ -73,7 +74,7 @@ export function createFastModeUnsupportedModels(params: {
       }
       return readable && live();
     },
-    settled: () => settled,
+    settled: () => failed || params.answers.read,
     has: (modelId: string) => {
       void load();
       return known.has(modelId);

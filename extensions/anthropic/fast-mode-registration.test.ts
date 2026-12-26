@@ -22,7 +22,11 @@ afterAll(() => configureAiTransportHost(initialTransportHost));
 
 function register(
   storedUnsupported: string[],
-  options: { failWrites?: boolean; retireOnRead?: boolean } = {},
+  options: {
+    failWrites?: boolean;
+    retireOnRead?: boolean;
+    registerPlugin?: typeof registerAnthropicPlugin;
+  } = {},
 ) {
   let retired = false;
   let failWrites = options.failWrites ?? false;
@@ -51,7 +55,7 @@ function register(
       },
     };
   };
-  registerAnthropicPlugin(
+  (options.registerPlugin ?? registerAnthropicPlugin)(
     createTestPluginApi({
       id: "anthropic",
       runtime: { state: { openKeyedStoreV2 } } as unknown as OpenClawPluginApi["runtime"],
@@ -166,8 +170,11 @@ it("does not let a warmed registration that retired take over from a live one", 
 });
 
 it("reads stored fast-mode answers through the live registration for a model list", async () => {
-  const live = register(["claude-opus-5-2"]);
-  const prepared = register([]);
+  // A fresh module has not read any stored refusal, as after a Gateway start.
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const live = register(["claude-opus-5-2"], { registerPlugin });
+  const prepared = register([], { registerPlugin });
   prepared.retire();
   const context = {
     provider: "anthropic",
@@ -179,5 +186,7 @@ it("reads stored fast-mode answers through the live registration for a model lis
 
   expect(live.provider.resolveFastModeSupport!(context)).toBeUndefined();
   await vi.waitFor(() => expect(live.provider.resolveFastModeSupport!(context)).toBe(false));
+  const later = register(["claude-opus-5-2"], { registerPlugin });
+  expect(later.provider.resolveFastModeSupport!(context)).toBe(false);
   expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
 });

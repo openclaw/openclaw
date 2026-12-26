@@ -93,10 +93,16 @@ export function resolveFastModeSupport(
   context: ProviderFastModePolicyContext,
 ): boolean | undefined {
   const plan = resolveAnthropicFastModePlan(context);
-  // A stored refusal that is still being read can turn native support off.
-  const reading =
+  if (plan === undefined) {
+    return undefined;
+  }
+  const pendingRefusalCouldDisable =
     plan === "native" &&
     context.runtimeId !== CLAUDE_CLI_BACKEND_ID &&
-    learnedUnsupported?.settled() === false;
-  return plan === undefined || reading ? undefined : plan !== false;
+    learnedUnsupported?.settled() === false &&
+    !(
+      context.requestCapabilities.allowsAnthropicServiceTier &&
+      supportsAnthropicPriorityTier({ id: context.modelId, params: context.modelParams })
+    );
+  return pendingRefusalCouldDisable ? undefined : plan !== false;
 }
