@@ -1,8 +1,8 @@
+import type { GatewayClientOptions } from "../../packages/gateway-client/src/client.js";
 import {
   formatDiagnosticTraceparent,
   parseDiagnosticTraceparent,
 } from "../infra/diagnostic-trace-context.js";
-import type { GatewayClientOptions } from "./client.js";
 
 export function cliGatewayTraceOptions(
   env: NodeJS.ProcessEnv = process.env,

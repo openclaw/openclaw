@@ -5,7 +5,6 @@ import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runti
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { resolveRequestClientIp } from "openclaw/plugin-sdk/webhook-ingress";
 import {
-  markWebSocketUpgradeAccepted,
   rejectWebSocketUpgrade,
   WebSocketServer,
   type WebSocket,
@@ -121,6 +120,7 @@ export async function handleGatewayExtensionUpgrade(
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer,
+  onAccepted?: () => void,
 ): Promise<boolean> {
   const resource = parseExtensionRelayResource(req.url ?? "/", GATEWAY_EXTENSION_RELAY_PATH);
   if (!resource) {
@@ -169,7 +169,7 @@ export async function handleGatewayExtensionUpgrade(
         socket,
         head,
         onUpgrade: (ws, removePreAuthGuard) => {
-          markWebSocketUpgradeAccepted(socket);
+          onAccepted?.();
           authenticateExtensionWebSocket({
             ws,
             authority,
@@ -220,7 +220,7 @@ export async function handleGatewayExtensionUpgrade(
   }
   const authority = getBrowserRelayAuthAuthority(token);
   getWss().handleUpgrade(req, socket, head, (ws) => {
-    markWebSocketUpgradeAccepted(socket);
+    onAccepted?.();
     ws.pause();
     ws.on("error", (err) => log.warn(`relay socket error: ${String(err)}`));
     if (!trackAuthenticatedRelaySocket(authority, ws)) {
