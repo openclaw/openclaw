@@ -45,6 +45,13 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
       runtime.exit(1);
       return;
     }
+    if (!process.stdin.isTTY) {
+      runtime.error(
+        `Reset needs a terminal to choose a scope. To preview just the config file, run ${formatCliCommand("openclaw reset --scope config --dry-run")}.`,
+      );
+      runtime.exit(1);
+      return;
+    }
     const selection = await selectStyled<ResetScope>({
       message: "Reset scope",
       options: [
@@ -123,6 +130,13 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   }
 
   if (confirmPartial || (interactive && !opts.yes && !dryRun)) {
+    if (!process.stdin.isTTY) {
+      runtime.error(
+        `Reset needs a terminal to confirm removal. Preview with ${formatCliCommand(`openclaw reset --scope ${scope} --dry-run`)}.`,
+      );
+      runtime.exit(1);
+      return;
+    }
     const ok = await confirm(
       confirmPartial
         ? {
