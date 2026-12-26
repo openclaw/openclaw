@@ -722,6 +722,10 @@ it.skipIf(process.platform === "win32")(
           expect(result.exitCode).toBe(2);
           expect(result.aggregated).toContain("gh api repos/<owner>/<repo>/commits/<sha>");
           expect(result.aggregated).toContain("compare/<base>...<head>");
+          expect(result.aggregated).not.toContain("openclaw doctor --fix");
+          expect(result.aggregated).toContain(
+            'verify the expected common ancestor locally with "git merge-base <base> <head>"',
+          );
         }
       }
       for (const args of [

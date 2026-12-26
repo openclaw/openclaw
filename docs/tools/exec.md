@@ -153,8 +153,9 @@ What you may notice:
   revision range for `blame`.
 - **A command waits.** Heavy commands in the same clone wait up to 30 seconds for each other.
 - **An option is refused.** In clones with linked worktrees that share `.git/shallow`, `git fetch` and `git pull` refuse `--depth`, `--deepen`,
-  `--shallow-since`, `--shallow-exclude`, `--unshallow`, and `--update-shallow`. Fetch without them. For older history, run
-  `openclaw doctor --fix`. Shared partial clones also refuse `--no-filter`.
+  `--shallow-since`, `--shallow-exclude`, `--unshallow`, and `--update-shallow`. Fetch without them. For older history, use the GitHub
+  commit/compare API, or ask the operator to repair Git history for the affected refs in the managed checkout and verify the expected common
+  ancestor locally with `git merge-base <base> <head>` before resuming integration. Shared partial clones also refuse `--no-filter`.
 
 ### Secrets and identity
 
