@@ -317,10 +317,11 @@ export function acquireGatewayOwnerLease(params: {
   const databasePath = resolveOpenClawStateSqlitePath(env);
   const custody = captureGatewayStateOwner(databasePath);
   const identity = { ...gatewayOwnerKey, owner: params.owner ?? randomUUID() };
+  const processNamespace = readGatewayLockProcessNamespace();
   const processOwner = {
     pid: process.pid,
-    host: hostname(),
-    processNamespace: readGatewayLockProcessNamespace(),
+    host: processNamespace?.host ?? hostname(),
+    processNamespace,
     machineIdentity: process.platform === "darwin" ? readProcessMachineIdentity() : undefined,
     startedAt:
       getFileLockProcessStartTime(process.pid, env) ??
