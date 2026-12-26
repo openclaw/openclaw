@@ -86,7 +86,7 @@ openclaw gateway call node.list --params "{}"
 **Settings → Gateway** lists every paired Gateway. The checkmark marks the focused Gateway; the bolt control on another row keeps its operator session connected too. Only the focused Gateway gets the node session and device commands.
 
 - Credentials, TLS trust, cached chats, and queued messages are stored per Gateway. Swipe a Gateway to **Forget** it and remove all of these.
-- The sidebar footer's Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
+- The sidebar's top-right Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
 - Demo and screenshot mode hide saved Gateways. Scan a QR code or paste a setup code to connect a real Gateway.
 
 ## Discovery paths
@@ -131,7 +131,7 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
-- **Side Chat**: on a Gateway that supports session-backed Side Chat, in a saved conversation, tap **… → Side Chat** to ask a separate question with the earlier conversation as context. Tap **Show context** to read it. If the agent is busy, Side chat starts at the last completed reply. Drag the sheet up to expand it or swipe down to return to the original chat. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
+- **Side Chat**: on a Gateway that supports session-backed Side Chat, in a saved conversation, tap **… → Side Chat** to ask a separate question with the agent's current context. Tap **Show context** to read it: after a compaction or reset, usually only messages it kept and later ones. If the agent is busy, it ends at the last completed reply. Drag the sheet up to expand it or swipe down to return to the original chat. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
 - **Offline outbox**: text sent while disconnected is queued per Gateway (up to 50 messages), sent in order on reconnect, and expires after 48 hours. **Forget** and **Reset Onboarding** clear the outbox and offline cache.
 - **Not sent**: tap or hold a failed message for **Try Again**, **Edit**, or **Discard**. If a message expires or all attempts fail, its text can return to the empty field. Tap **Not sent** above the draft to resume typing at the end. Editing or sending clears the notice. **May not have sent** means retrying could send a duplicate.
 - **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.

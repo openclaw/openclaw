@@ -17,6 +17,7 @@ import {
   resolveTelegramMessageThreadSpec,
   shouldUseTelegramDmThreadSession,
 } from "./bot/helpers.js";
+import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import { getPreparedTelegramPollAnswer } from "./poll-answer-context.js";
 import { hasTelegramQuestionCallbackPrefix } from "./question-callback-data.js";
 import { getPreparedTelegramWidgetQuery } from "./widgets/widget-query-context.js";
@@ -154,6 +155,10 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
   const msg = getTelegramSequentialMessage(ctx) ?? ctx.update?.callback_query?.message;
   const chatId = msg?.chat?.id ?? ctx.chat?.id ?? ctx.update?.widget_query?.chat?.id;
   const chatLane = typeof chatId === "number" ? `telegram:${chatId}` : "telegram";
+  const callbackData = ctx.update?.callback_query?.data;
+  if (callbackData === TELEGRAM_STOP_CALLBACK_DATA) {
+    return `${chatLane}:control`;
+  }
   const rawText = msg?.forward_origin ? undefined : (msg?.text ?? msg?.caption);
   const botUsername = ctx.me?.username;
   if (isTelegramControlLaneText({ rawText, botUsername })) {
@@ -165,7 +170,6 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
       ? `${chatLane}:btw:${messageId}`
       : `${chatLane}:btw`;
   }
-  const callbackData = ctx.update?.callback_query?.data;
   if (hasTelegramQuestionCallbackPrefix(callbackData)) {
     return `${chatLane}:question`;
   }

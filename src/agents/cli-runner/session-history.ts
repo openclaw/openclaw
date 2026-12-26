@@ -720,6 +720,7 @@ function renderCliPreservedTurns(
           eligible,
           isRequesterInput,
           modelRow,
+          params.userTurnTranscriptRecorder ? { entryId: currentUserEntryId } : undefined,
         );
   const candidates =
     freshOpening && !selected.length && params.forkRequesterUserEntryId

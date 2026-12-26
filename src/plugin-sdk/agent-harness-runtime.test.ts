@@ -39,6 +39,7 @@ import {
   clearActiveEmbeddedRun as clear,
   compactCatalogForSkillRead,
   deliverAgentHarnessUserInputPrompt as deliverPrompt,
+  emitAgentEventWithAssistantSourceIfCurrent,
   formatAgentHarnessUserInputPrompt as formatPrompt,
   queueAgentHarnessMessage as queue,
   setActiveEmbeddedRun as register,
@@ -242,6 +243,12 @@ describe("agent harness runtime SDK facade", () => {
   it("keeps the published attempt runtime update error identical to the host error", () => {
     const error = new attemptRuntime.AgentHarnessRuntimeUpdateRequiredError("Update required");
     expect(error.constructor).toBe(AgentHarnessRuntimeUpdateRequiredError);
+  });
+
+  it("keeps the published attempt runtime source-aware emitter identical to the host emitter", () => {
+    expect(attemptRuntime.emitAgentEventWithAssistantSourceIfCurrent).toBe(
+      emitAgentEventWithAssistantSourceIfCurrent,
+    );
   });
 
   it("preserves the published failure-retention opt-in on attempt operations", () => {

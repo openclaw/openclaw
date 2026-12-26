@@ -180,7 +180,8 @@ In every mode, including `full`, `exec` rejects commands that it cannot check:
 
 - Start long-running work once. When a background command ends, the agent gets a new turn with the exit code, the duration, and the last 2,000
   characters of output. If there is more, the message includes `Full output: <path>`.
-- Output files on the Gateway host are limited to 64 MiB and are deleted with the conversation. Sandboxes and nodes have no output file.
+- Output files in the Gateway host's temporary directory are limited to 64 MiB. They are deleted with the conversation, or after
+  [30 days without activity](/tools#large-tool-results) in it. Files of running commands stay. Sandboxes and nodes have no output file.
 - To turn these turns off, set `tools.exec.notifyOnExit=false`. The agent must then collect the result with `process poll`. To skip only
   successful commands without output, set `tools.exec.notifyOnExitEmptySuccess=false`.
 - Hidden sub-agents and isolated cron runs must call `sessions_yield` to wait for a background command. Cron jobs with delivery `none` do not
@@ -312,10 +313,12 @@ A Gateway running as a macOS LaunchAgent can fail to reach LAN devices even when
 
 ### Python environments (`uv`)
 
-In a [uv-managed project](https://docs.astral.sh/uv/guides/projects/), a bare `python` uses the interpreter on the exec host's `PATH` and can fail with `ModuleNotFoundError`. Set `workdir` to the project directory and run `uv run python3 script.py`. Record the convention in the workspace `AGENTS.md`:
+Set `PYTHONPLATLIBDIR` in Gateway `env.vars` or the shared store, the node service environment for direct execution, or the macOS app environment for companion execution. Workspace `.env` files and host exec overrides cannot set it. Alternatively, select a Python interpreter packaged for your layout.
+
+In [uv projects](https://docs.astral.sh/uv/guides/projects/), set `workdir` to the project directory. To avoid `ModuleNotFoundError` from the host's Python, add this to `AGENTS.md`:
 
 ```md
-- Run Python scripts from this project with `uv run python3 script.py` so they use its dependencies.
+- Run Python scripts with `uv run python3 script.py`.
 ```
 
 ## Session overrides (`/exec`)

@@ -39,6 +39,9 @@ export function projectChatStatusEvent(
   event: Pick<AgentEventPayload, "seq" | "data">,
   identity: { runId: string; sessionKey: string; agentId?: string; spawnedBy?: string | null },
 ): ChatStatusEvent | undefined {
+  if (event.data.phase === "retrying" && event.data.reason === "offline") {
+    return undefined;
+  }
   const payload = {
     runId: identity.runId,
     sessionKey: identity.sessionKey,
@@ -145,23 +148,17 @@ export function projectChatTerminalMessage(params: {
   idempotencyKey?: string;
 }) {
   const { text, displayText, timestamp, canvasBlocks, runId, idempotencyKey } = params;
-  return appendChatCanvasBlocksToMessage(
-    {
-      role: "assistant",
-      content: text ? [{ type: "text", text }] : [],
-      timestamp,
-      ...(displayText === undefined
-        ? {}
-        : {
-            [ASSISTANT_DISPLAY_CONTENT_FIELD]: appendChatCanvasBlocks(
-              displayText ? [{ type: "text", text: displayText }] : [],
-              canvasBlocks,
-            ),
-          }),
-      ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
-    },
-    canvasBlocks,
-  );
+  const content = (value: string) =>
+    appendChatCanvasBlocks(value ? [{ type: "text" as const, text: value }] : [], canvasBlocks);
+  return {
+    role: "assistant" as const,
+    content: content(text),
+    timestamp,
+    ...(displayText === undefined
+      ? {}
+      : { [ASSISTANT_DISPLAY_CONTENT_FIELD]: content(displayText) }),
+    ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
+  };
 }
 
 export function assistantWireProjection(
