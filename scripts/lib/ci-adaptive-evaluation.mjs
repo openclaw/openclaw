@@ -203,8 +203,8 @@ export function evaluateAdaptiveCapture(capture, baselineCapture) {
   const selected = new Set(graph?.candidateFiles.map(observationFileId));
   const scores = new Map(ranking?.rows.map((row) => [observationFileId(row), row.score]));
   const outcomes = { passed: 0, failed: 0, unknown: 0 };
-  /** @type {{recorded: number, unavailable: number, reasons: Record<string, number>}} */
-  const dependencyCoverage = { recorded: 0, unavailable: 0, reasons: {} };
+  /** @type {{recorded: number, unavailable: number, sources: Record<string, number>, reasons: Record<string, number>}} */
+  const dependencyCoverage = { recorded: 0, unavailable: 0, sources: {}, reasons: {} };
   const selection = graph
     ? { selected: 0, omitted: 0, failedSelected: 0, failedOmitted: 0, unknown: 0 }
     : null;
@@ -214,6 +214,12 @@ export function evaluateAdaptiveCapture(capture, baselineCapture) {
   for (const file of files) {
     if (Array.isArray(file.dependencies) && file.dependencies.every(isObservationDependencyPath)) {
       dependencyCoverage.recorded += 1;
+      const source = ["vitest-module-graph", "vitest-with-compiler-build-inputs"].includes(
+        file.dependencySource,
+      )
+        ? file.dependencySource
+        : "unattributed";
+      dependencyCoverage.sources[source] = (dependencyCoverage.sources[source] ?? 0) + 1;
     } else {
       dependencyCoverage.unavailable += 1;
       const reason =
@@ -273,6 +279,7 @@ export function evaluateAdaptiveCapture(capture, baselineCapture) {
     limitations: [
       "Source, prior and artifact provenance require independent verification.",
       "Raw failures are not causal regression labels.",
+      "Module graphs and compiler build inputs do not establish runtime filesystem coverage.",
       "Summed file durations are not wall time, CPU time or counterfactual savings.",
       "This report performs no inference and changes no test execution.",
       ...(baselineCapture === undefined

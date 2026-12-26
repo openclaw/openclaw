@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { UpdateCheckLifecycle } from "./update-check-lifecycle.js";
@@ -191,7 +191,14 @@ describe("interactive Dev update discovery", () => {
     vi.useRealTimers();
   });
 
-  it("keeps interactive Git discovery outside a configured campaign window", async () => {
+  it("keeps a scheduled campaign on its commit when upstream advances during the idle wait", async () => {
+    const { createGatewayActiveWorkSnapshot } = await import("./gateway-active-work.js");
+    const busy = vi
+      .mocked(createGatewayActiveWorkSnapshot)
+      .mockReturnValue({ idle: false } as ReturnType<typeof createGatewayActiveWorkSnapshot>);
+    onTestFinished(() => {
+      busy.mockReturnValue({ idle: true } as ReturnType<typeof createGatewayActiveWorkSnapshot>);
+    });
     const cfg: OpenClawConfig = {
       update: { channel: "dev", auto: { enabled: true, schedule: "30 10 * * *" } },
     };
@@ -203,12 +210,21 @@ describe("interactive Dev update discovery", () => {
     expect(campaign.getState()).toBeUndefined();
     vi.setSystemTime(new Date(2026, 0, 17, 10, 30));
     await runGatewayUpdateCheck({ cfg });
-    expect(campaign.getState()?.state).toBe("countdown");
+    const opened = campaign.getState();
+    expect(opened?.state).toBe("waiting-for-idle");
+
     vi.setSystemTime(new Date(2026, 0, 17, 10, 32));
     mockDevGitStatus({ behind: 3, upstreamSha: "replacement" });
     await refreshGatewayUpdateStatus(() => cfg);
-    expectGitTarget("replacement", 3);
-    expect(campaign.getState()).toBeUndefined();
+    await runGatewayUpdateCheck({ cfg });
+    expectGitTarget("upstream-sha", 2);
+    expect(getUpdateSchedule()?.install?.git).toMatchObject({ upstreamSha: "replacement" });
+    expect(campaign.getState()).toEqual(opened);
+
+    await vi.advanceTimersByTimeAsync(opened!.forceAtMs - Date.now());
+    expect(runCampaignUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ forced: true, version: "upstream-sha" }),
+    );
   });
 
   it("publishes a configless Git refresh and projects the current automatic-update policy", async () => {
@@ -657,10 +673,10 @@ describe("interactive Dev update discovery", () => {
       expect(campaign.getState()?.state).toBe("countdown");
       metadata.resolve([]);
       expect(await manual).toEqual({ status: "fulfilled" });
-      expectGitTarget("older-manual", 2, "https://github.com/example/openclaw");
+      expectGitTarget("newer-background", 4);
       expect(campaign.getState()?.state).toBe("countdown");
       expect(runCampaignUpdate).not.toHaveBeenCalled();
-      await expectCampaignApplies("older-manual");
+      await expectCampaignApplies("newer-background");
     } finally {
       remote.resolve(createDevGitStatus());
       metadata.resolve([]);

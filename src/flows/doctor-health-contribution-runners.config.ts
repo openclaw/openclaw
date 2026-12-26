@@ -223,7 +223,6 @@ export async function runWriteConfigHealth(
           }
         }
         const message = "Saved a config migration stage; remaining repairs are still pending.";
-        recordUpdateDoctorConfigMigration(message);
         ctx.runtime.log(message);
         const savedStage = await readConfigFileSnapshot({
           observe: false,

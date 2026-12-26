@@ -12,6 +12,7 @@ import {
   isWorkspaceAccessUnavailableError,
 } from "../../agents/workspace-access.js";
 import { listReservedChatSlashCommandNames } from "../../auto-reply/commands-registry.data.js";
+import { mergeSkillFilters } from "../../auto-reply/reply/skill-filter.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
@@ -57,14 +58,16 @@ type WorkspaceSkillCommandParams = {
   executionWorkspaceFileHost?: "gateway";
 };
 
-function resolveWorkspaceSkillCommandOptions(
-  params: WorkspaceSkillCommandParams,
+function resolveSkillCommandEligibility(
   nodeSkills: ReturnType<typeof resolveNodeExecEligibilityLegacy>,
 ) {
-  const eligibility = {
+  return {
     nodeSkills,
     remote: getRemoteSkillEligibility({ advertiseExecNode: nodeSkills.canExec }),
   };
+}
+
+function resolveWorkspaceSkillCommandOptions(params: WorkspaceSkillCommandParams) {
   const execution =
     params.executionWorkspaceDir !== undefined
       ? {
@@ -80,7 +83,6 @@ function resolveWorkspaceSkillCommandOptions(
     skillFilter: params.skillFilter,
     skillOverrides: params.sessionEntry?.toolOverrides?.skills,
     includeAllowlistHidden: params.includeAllowlistHidden,
-    eligibility,
     pluginMetadataSnapshot: params.pluginMetadataSnapshot,
     librarySelections: params.sessionEntry?.skillLibrarySelections,
     executionWorkspaceDir: execution.executionWorkspaceDir,
@@ -109,7 +111,8 @@ export function listSkillCommandsForWorkspace(
     replacement: "prepareSkillCommandsForWorkspace",
   });
   return buildWorkspaceSkillCommandSpecs(params.workspaceDir, {
-    ...resolveWorkspaceSkillCommandOptions(params, resolveNodeExecEligibilityLegacy(params)),
+    ...resolveWorkspaceSkillCommandOptions(params),
+    eligibility: resolveSkillCommandEligibility(resolveNodeExecEligibilityLegacy(params)),
     reservedNames: listReservedChatSlashCommandNames(),
     gatewayOnly: hasRemoteWorkspace(params.workspaceDir),
   });
@@ -127,7 +130,8 @@ export async function prepareSkillCommandsForWorkspace(
   const commands = await prepareWorkspaceSkillCommandSpecs(
     params.workspaceDir,
     {
-      ...resolveWorkspaceSkillCommandOptions(params, nodeSkills),
+      ...resolveWorkspaceSkillCommandOptions(params),
+      eligibility: resolveSkillCommandEligibility(nodeSkills),
       reservedNames: listReservedChatSlashCommandNames(),
     },
     assertCurrent,
@@ -142,7 +146,8 @@ export async function prepareBundledSkillCommandForWorkspace(
   await prepareRemoteSkillConnections();
   const nodeSkills = await resolveNodeExecEligibilityAsync(params);
   const commands = await prepareWorkspaceSkillCommandSpecs(params.workspaceDir, {
-    ...resolveWorkspaceSkillCommandOptions(params, nodeSkills),
+    ...resolveWorkspaceSkillCommandOptions(params),
+    eligibility: resolveSkillCommandEligibility(nodeSkills),
     reservedNames: listReservedChatSlashCommandNames(),
     bundledSkillName: params.skillName,
   });
@@ -185,6 +190,7 @@ type AgentSkillCommandParams = {
   cfg: OpenClawConfig;
   agentIds?: string[];
   collectReservedNames?: Set<string>;
+  skillFilter?: string[];
   sessionEntry?: WorkspaceSkillCommandParams["sessionEntry"];
   sessionKey?: string;
   execOverrides?: ExecPolicyOverrides;
@@ -196,57 +202,57 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
   const agentIds = params.agentIds ?? listAgentIds(params.cfg);
   const hasSingleAgentContext = agentIds.length === 1;
   const workspaceAgents: Array<{
-    agentId: string;
     workspaceDir: string;
-    skillFilter?: string[];
+    params: WorkspaceSkillCommandParams;
+    options: ReturnType<typeof resolveWorkspaceSkillCommandOptions>;
+    libraryOnly: boolean;
     gatewayOnly: boolean;
   }> = [];
   for (const agentId of agentIds) {
     const workspaceDir = resolveAgentWorkspaceDir(params.cfg, agentId);
+    const workspaceParams = {
+      cfg: params.cfg,
+      agentId,
+      workspaceDir,
+      skillFilter: mergeSkillFilters(
+        params.skillFilter,
+        resolveEffectiveAgentSkillFilter(params.cfg, agentId),
+      ),
+      ...(hasSingleAgentContext
+        ? {
+            sessionEntry: params.sessionEntry,
+            sessionKey: params.sessionKey,
+            execOverrides: params.execOverrides,
+            executionWorkspaceDir: params.executionWorkspaceDir,
+            executionWorkspaceFileHost: params.executionWorkspaceFileHost,
+          }
+        : {}),
+    };
+    const options = resolveWorkspaceSkillCommandOptions(workspaceParams);
     const remote = allowRemote
       ? Boolean(getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills)
       : hasRemoteWorkspace(workspaceDir);
-    if (!remote) {
-      if (!fs.existsSync(workspaceDir)) {
-        logVerbose(`Skipping agent "${agentId}": workspace does not exist: ${workspaceDir}`);
-        continue;
-      }
+    let libraryOnly = false;
+    if (!remote && !options.executionWorkspaceDir) {
       try {
         fs.realpathSync(workspaceDir);
       } catch {
-        logVerbose(`Skipping agent "${agentId}": cannot resolve workspace: ${workspaceDir}`);
-        continue;
+        if (!options.librarySelections?.length) {
+          logVerbose(`Skipping agent "${agentId}": cannot resolve workspace: ${workspaceDir}`);
+          continue;
+        }
+        libraryOnly = true;
       }
     }
     workspaceAgents.push({
-      agentId,
       workspaceDir,
+      params: workspaceParams,
+      options,
+      libraryOnly,
       gatewayOnly: remote && !allowRemote,
-      skillFilter: resolveEffectiveAgentSkillFilter(params.cfg, agentId),
     });
   }
-
-  for (const { agentId, workspaceDir, skillFilter, gatewayOnly } of workspaceAgents) {
-    yield {
-      workspaceDir,
-      params: {
-        cfg: params.cfg,
-        agentId,
-        workspaceDir,
-        skillFilter,
-        ...(hasSingleAgentContext
-          ? {
-              sessionEntry: params.sessionEntry,
-              sessionKey: params.sessionKey,
-              execOverrides: params.execOverrides,
-              executionWorkspaceDir: params.executionWorkspaceDir,
-              executionWorkspaceFileHost: params.executionWorkspaceFileHost,
-            }
-          : {}),
-      },
-      gatewayOnly,
-    };
-  }
+  yield* workspaceAgents;
 }
 
 /** @deprecated Await prepareSkillCommandsForAgents; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
@@ -261,14 +267,17 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
   for (const {
     workspaceDir,
     params: workspaceParams,
+    options,
+    libraryOnly,
     gatewayOnly,
   } of resolveAgentSkillCommandWorkspaces(params)) {
     entries.push(
       buildWorkspaceSkillCommandSpecs(workspaceDir, {
-        ...resolveWorkspaceSkillCommandOptions(
-          workspaceParams,
-          resolveNodeExecEligibilityLegacy(workspaceParams),
+        ...options,
+        eligibility: resolveSkillCommandEligibility(
+          libraryOnly ? { canExec: false } : resolveNodeExecEligibilityLegacy(workspaceParams),
         ),
+        libraryOnly,
         gatewayOnly,
         reservedNames,
       }),
@@ -288,13 +297,19 @@ export async function prepareSkillCommandsForAgents(
   for (const {
     workspaceDir,
     params: workspaceParams,
+    options,
+    libraryOnly,
     gatewayOnly,
   } of resolveAgentSkillCommandWorkspaces(params, true)) {
-    const nodeSkills = await resolveNodeExecEligibilityAsync(workspaceParams);
+    const nodeSkills = libraryOnly
+      ? { canExec: false }
+      : await resolveNodeExecEligibilityAsync(workspaceParams);
     params.signal?.throwIfAborted();
     const commands = await racePromiseWithAbortSignal(
       prepareWorkspaceSkillCommandSpecs(workspaceDir, {
-        ...resolveWorkspaceSkillCommandOptions(workspaceParams, nodeSkills),
+        ...options,
+        eligibility: resolveSkillCommandEligibility(nodeSkills),
+        libraryOnly,
         gatewayOnly,
         reservedNames,
       }),

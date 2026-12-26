@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isPathInside, safeRealpathSync } from "@openclaw/fs-safe/path";
+import { isPathInside, safeRealpathSync, safeStatSync } from "@openclaw/fs-safe/path";
 import { findMarkdownFileReferences } from "../../../packages/markdown-core/src/file-references.js";
 import { describeRootFileOpenFailure, openRootFileSync } from "../../infra/boundary-file-read.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
@@ -57,10 +57,7 @@ function isMissingReference(
       }
     } else if (!name.startsWith("./")) {
       const resourceDir = path.join(dir, name.slice(0, name.indexOf("/")));
-      if (
-        !isInScope(resourceDir, [dir]) ||
-        !fs.statSync(resourceDir, { throwIfNoEntry: false })?.isDirectory()
-      ) {
+      if (!isInScope(resourceDir, [dir]) || !safeStatSync(resourceDir)?.isDirectory()) {
         return false;
       }
     }
@@ -68,9 +65,7 @@ function isMissingReference(
 
   const checkType = ref.kind === "link" && name.endsWith("/") ? "isDirectory" : "isFile";
   return [...candidates].every(
-    (candidate) =>
-      isInScope(candidate, boundaries) &&
-      !fs.statSync(candidate, { throwIfNoEntry: false })?.[checkType](),
+    (candidate) => isInScope(candidate, boundaries) && !safeStatSync(candidate)?.[checkType](),
   );
 }
 

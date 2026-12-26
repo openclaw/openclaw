@@ -2,29 +2,9 @@ import Foundation
 import Testing
 @testable import OpenClawChatUI
 
-final class ContextUsageTestTransport: @unchecked Sendable, OpenClawChatTransport {
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
-    }
-
+final class ContextUsageTestTransport: @unchecked Sendable, CancellingChatTransportStub {
     func requestHealth(timeoutMs _: Int) async throws -> Bool {
         false
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { continuation in
-            continuation.finish()
-        }
     }
 }
 

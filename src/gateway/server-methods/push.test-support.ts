@@ -36,7 +36,6 @@ export const mockPushApns = () => ({
 
 export const mockPushWeb = () => ({
   WebPushSubscriptionBindingError: class extends Error {},
-  broadcastWebPush: vi.fn(),
   clearBoundWebPushSubscription: vi.fn(),
   withBoundWebPushSubscriptionByEndpoint: vi.fn(),
   registerWebPushSubscription: vi.fn(),

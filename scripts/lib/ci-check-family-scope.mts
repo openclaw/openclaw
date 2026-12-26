@@ -24,7 +24,7 @@ type CiCheckFamilyScope = {
   checkTasks: string[];
   fastTasks: string[];
   additionalGroups: string[];
-  repositoryChecks: boolean;
+  baselineRatchets: boolean;
   madgeImportCycles: boolean;
   kyselyGuardrails: boolean;
   lint: boolean;
@@ -51,7 +51,10 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
       file === "cli-invocation.mjs" ||
       file === "test/openclaw-launcher.e2e.test.ts" ||
       /^src\/plugins\/plugin-module-generation(?:\.|-)/u.test(file) ||
-      file.startsWith("src/infra/sqlite-existing-database."),
+      file.startsWith("src/infra/sqlite-existing-database.") ||
+      file.startsWith("src/infra/process-clock.") ||
+      file === "src/infra/update-managed-service-handoff.ts" ||
+      file === "src/infra/update-managed-service-handoff-engine.test.ts",
   );
   const full =
     facts.length === 0 ||
@@ -72,7 +75,7 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
       checkTasks: [...CHECK_TASKS],
       fastTasks: ["bundled-protocol", ...(bunLauncher ? ["bun-launcher"] : [])],
       additionalGroups: [...ADDITIONAL_GROUPS],
-      repositoryChecks: true,
+      baselineRatchets: true,
       madgeImportCycles: true,
       kyselyGuardrails: true,
       lint: true,
@@ -125,7 +128,7 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
         (group === "extension-package-boundary" && runtimeSource) ||
         (group === "runtime-topology-architecture" && (source || code || nativeStorage)),
     ),
-    repositoryChecks: code || runtimeSource || inventoryDocs,
+    baselineRatchets: code || runtimeSource || inventoryDocs,
     madgeImportCycles: matches(/\.(?:[cm]?ts|tsx)$/u),
     kyselyGuardrails: paths.some(
       (path) => SOURCE_PATH_RE.test(path) && /\.(?:[cm]?ts|tsx)$/u.test(path),

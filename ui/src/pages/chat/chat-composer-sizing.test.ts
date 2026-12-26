@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
@@ -11,17 +11,9 @@ import {
   stubAnimationFrames,
 } from "./chat-view.test-helpers.ts";
 import { subscribeTranscriptScroll } from "./components/chat-transcript-scroll-events.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 describe("chat composer sizing", () => {
   beforeEach(() => vi.spyOn(CSS, "supports").mockReturnValue(false));

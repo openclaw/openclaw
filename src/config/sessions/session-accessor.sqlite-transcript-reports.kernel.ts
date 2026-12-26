@@ -25,9 +25,11 @@ import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { projectSessionUsageSnapshot } from "./session-entry-usage.js";
 import {
   hasSettledTranscriptAssistant,
+  readCustomReportRunId,
   selectTranscriptReport,
 } from "./session-transcript-report-policy.js";
 import {
+  readIndexedTranscriptReport,
   readTranscriptReportNavigation,
   readTranscriptReportEvent,
 } from "./session-transcript-report-read.js";
@@ -49,22 +51,28 @@ export function prepareTranscriptReportSelection(
 ): PreparedTranscriptReport {
   const runId = selection.kind === "custom" ? selection.customRunId : undefined;
   const ids = generation && runId ? reportRunIds(database.db) : undefined;
-  return selectTranscriptReport(
-    readTranscriptReportNavigation(database, resolved.sessionId).facts(),
-    (seq) => {
-      const key = ids && JSON.stringify([resolved.sessionId, generation, seq]);
-      const known = key ? ids?.get(key) : undefined;
-      if (known !== undefined && known !== runId) {
-        return undefined;
-      }
-      const event = readTranscriptReportEvent(database, resolved.sessionId, seq);
-      const stored = asOptionalRecord(event?.details)?.runId;
-      if (key && key.length <= 1024 && typeof stored === "string" && stored.length <= 256) {
-        ids?.set(key, stored);
-      }
-      return event;
-    },
-    selection,
+  const readEvent = (seq: number) => {
+    const key = ids && JSON.stringify([resolved.sessionId, generation, seq]);
+    const known = key ? ids?.get(key) : undefined;
+    if (known !== undefined && known !== runId) {
+      return undefined;
+    }
+    const event = readTranscriptReportEvent(database, resolved.sessionId, seq);
+    const stored = readCustomReportRunId(event);
+    if (key && key.length <= 1024 && stored !== undefined && stored.length <= 256) {
+      ids?.set(key, stored);
+    }
+    return event;
+  };
+  return (
+    (selection.kind === "custom"
+      ? readIndexedTranscriptReport(database, resolved.sessionId, selection, readEvent)
+      : undefined) ??
+    selectTranscriptReport(
+      readTranscriptReportNavigation(database, resolved.sessionId).facts(),
+      readEvent,
+      selection,
+    )
   );
 }
 

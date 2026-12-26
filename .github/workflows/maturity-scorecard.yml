@@ -660,13 +660,10 @@ jobs:
           node --import tsx --input-type=module <<'NODE'
           import { readValidatedQaMaturityScoreSources } from "./extensions/qa-lab/src/scorecard-taxonomy.ts";
 
-          const { warnings } = readValidatedQaMaturityScoreSources({
+          readValidatedQaMaturityScoreSources({
             scoresPath: "qa/maturity-scores.yaml",
             taxonomyPath: "taxonomy.yaml",
           });
-          for (const warning of warnings) {
-            console.error(`warning: ${warning}`);
-          }
           NODE
 
       - name: Render artifact docs

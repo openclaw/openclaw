@@ -3,247 +3,164 @@ summary: "Voice selection from chat, realtime delegation, steering, transcripts,
 read_when:
   - Wiring a realtime Talk client or a Gateway-controlled call
   - Changing voice selection, steering, or transcript handling
+  - Giving one relay call its own background text
   - Debugging browser Talk microphone or transcription errors
 title: "Talk realtime sessions and delegation"
 sidebarTitle: "Realtime sessions"
 ---
 
 In the browser Control UI, select **Tap to talk** in the empty **New Session**
-composer to create a Gateway session with the selected settings and start Talk
-without sending a first message. If you select a cloud or device placement,
-start the session with a message or attachment and use Talk from the chat.
+composer to start Talk with the selected settings. If you select a cloud or
+device placement, start the session with a message or attachment first.
 
 ## Split speech in the browser
 
-With `talk.realtime.mode: "stt-tts"`, browser Talk uses separate transcription,
-agent, and speech steps instead of a realtime speech-to-speech provider. Every
-utterance goes through the current chat session, so its configured model and
-tool permissions apply. Set `talk.provider` and `talk.providers.<provider>` for
-Talk output, or leave the provider unset to use the global `tts` configuration.
+With `talk.realtime.mode: "stt-tts"`, browser Talk uses separate transcription, agent,
+and speech steps. Each utterance goes through the current chat session, with its
+model and tool permissions. Set `talk.provider` and
+`talk.providers.<provider>` for the voice, or leave the provider unset to use
+the global `tts` configuration.
 
-For local transcription, configure an audio entry in `tools.media.models` as
-described in [Audio and voice notes](/nodes/audio). The browser uses the existing
-Gateway transcription session; the Gateway passes the completed recording to
-file transcription, with the same provider selection, input limits, timeout, and
-fallback policy. Explicit streaming-provider selections and a matching
-`agents.defaults.voiceModel` take precedence. File transcription produces a
-final transcript after the utterance ends. The catalog marks it ready only when
-a provider named by your media models, or a CLI command, is available.
+For local transcription, configure an audio entry in `tools.media.models` as described
+in [Audio and voice notes](/nodes/audio). An explicit streaming provider or a matching
+`agents.defaults.voiceModel` takes precedence. File transcription returns text only
+after you finish speaking.
 
-Capture pauses during the agent response and speech playback, then resumes for
-the next utterance. Stop cancels the call's own chat run and playback. A Talk
-failure, including the two-minute answer timeout, ends capture and playback but
-leaves the accepted chat run to finish in the conversation. Leaving the chat,
-disconnecting, or switching away from Talk also detaches without cancelling
-accepted work. Split Talk
-does not offer realtime voice switching or camera input. Leaving the mode unset
-preserves realtime Talk.
+The microphone pauses while the agent answers and speaks. Stop cancels the reply and
+its playback. A Talk failure, a two-minute answer timeout, leaving the chat, or
+disconnecting ends Talk, but the reply finishes in the conversation. This mode does
+not offer voice switching or camera input.
 
 ## Choose a Talk voice from chat
 
-During an active browser, iOS, or Android realtime Talk call, ask the assistant
-to list the available voices or switch to one. The browser composer keeps only
-call controls; choose the default voice in **Settings → Talk**. The `talk_voice`
-tool lists the current provider, model, voice, and supported voice IDs for the
-call. Setting a voice reconnects the call and keeps its chat, captions, and
-running agent work. The assistant reports success only after the new
-connection is ready; unsupported changes or connection failures return an
-error. In a Discord realtime voice channel, the same tool changes the voice for
-that connected room without changing its saved Discord voice configuration.
+During a realtime Talk call in a browser, iOS, or Android, ask the assistant to list
+the available voices or switch to one. Switching reconnects the call and keeps the chat
+and running agent work. In a Discord realtime voice channel, it changes the voice for
+that room without changing the saved configuration. Set the default voice in
+**Settings → Talk**.
 
-iOS supports switching in WebRTC and Gateway-relay calls. Android supports it
-in Gateway-relay calls with its supported realtime models. Native speech and
-TTS fallback calls keep their voice settings. Ending the call or changing
-Gateways cancels a pending switch. Mobile apps need an updated Gateway for
-switching.
+iOS can switch in WebRTC and Gateway-relay calls; Android in Gateway-relay calls.
+Native speech calls keep their voice.
 
-For Talk TTS playback, after setting `talk.provider` and the matching `talk.providers.<provider>` configuration, use `/voice status` to inspect the active provider and voice, `/voice list [limit]` to list its available voices, and `/voice set <voiceId|name>` to save a provider-scoped selection. Discord exposes the same command natively as `/talkvoice`.
+For Talk TTS playback, set `talk.provider` and the matching `talk.providers.<provider>`, then use:
 
-Status and list are read-only. Setting a voice requires the message-channel owner or a Gateway client with `operator.admin`. Configuration, provider lookup, unknown-voice, and permission failures are returned visibly in chat. A masked API-key value in `/voice status` does not verify that the credential works.
+| Command                        | Action                                |
+| ------------------------------ | ------------------------------------- |
+| `/voice status`                | Show the active provider and voice    |
+| `/voice list [limit]`          | List available voices                 |
+| `/voice set <voiceId or name>` | Save a voice for the current provider |
 
-Client-owned realtime Talk normally forwards provider tool calls through `talk.client.toolCall` instead of calling `chat.send` directly. GPT-Live WebRTC sessions delegate on a Gateway-owned sideband, and the Gateway binds each delegation to the browser or Gateway-relay Talk session that owns it. Backend WebSocket bridges use the normal relay consult path. While a realtime consult is active, clients can call `talk.client.steer` or `talk.session.steer` to classify spoken input as `status`, `steer`, `cancel`, or `followup`; this includes GPT-Live delegations. Accepted steering enters the active session turn; rejected steering returns a reason such as `no_active_run` or `injection_unavailable`. A newer GPT-Live spoken task also supersedes the running delegation.
+On Discord, use `/talkvoice`. Setting a voice requires the message-channel owner or a Gateway client with `operator.admin`. The masked API key in `/voice status` does not prove that the key works.
+
+## Tool calls and steering
+
+Client-owned realtime Talk forwards provider tool calls through `talk.client.toolCall`. In GPT-Live WebRTC sessions, the Gateway handles them. While the agent works, clients can call `talk.client.steer` or `talk.session.steer` to classify spoken input as `status`, `steer`, `cancel`, or `followup`. Rejected steering returns a reason such as `no_active_run` or `injection_unavailable`. A newer GPT-Live spoken task replaces the running one.
+
+## Gateway-controlled calls
 
 Thin audio clients can request `gateway-control-v1` in
-`talk.client.create.capabilities`. OpenAI GA Realtime requires a Platform API
-key for this mode. The released GPT-Live route keeps its existing ChatGPT OAuth
-or Platform authentication; unlisted routes require Platform authentication.
-Requesting Gateway control does not switch the selected model.
+`talk.client.create.capabilities`. The Gateway then handles tools, transcripts,
+steering, and cancellation, while audio flows directly between the client and OpenAI.
+OpenAI GA Realtime and unlisted routes need a Platform API key. The released GPT-Live
+route also accepts ChatGPT OAuth.
 
-Success returns `clientControl: { owner: "gateway" }`, a 60-second single-use
-`clientSecret`, and the relative offer URL `/plugins/openai/realtime/calls`.
-The client posts an audio-only SDP offer and opens no provider data channel.
-The Gateway attaches the provider's server sideband and owns tools or native
-agent delegation, transcripts, steering, cancellation, and call cleanup while
-media continues directly between the client and OpenAI. Negotiated sessions
-share a two-session limit per client connection, including pending offers.
-Unsupported combinations, including GA with OAuth only, fail visibly instead
-of falling back to client-owned control. Clients that omit this capability keep
-their data channel and client transcript reporting.
+A successful response contains:
 
-A ready Gateway-controlled client can call `talk.client.say` with its
-`sessionKey`, `voiceSessionId`, and nonblank `text` of at most 1,024 UTF-8 bytes.
-This requires `operator.talk` and the connection that owns that exact call.
-It submits the text for playback through the current voice provider without
-starting an agent task. `{ accepted: true }` confirms submission, not audible
-playback. Closed, replaced, or not-yet-ready calls reject the request; the
-Gateway does not retain speech for a later connection.
+- `clientControl: { owner: "gateway" }`
+- `clientSecret`, single-use and valid for 60 seconds
+- the relative offer URL `/plugins/openai/realtime/calls`
 
-In Gateway-controlled native calls and native Gateway relays, the provider's
-delegation starts each host action; final speech transcripts are saved but do
-not trigger actions. Spoken status keeps the current task running,
-cancellation stops it, and redirects or follow-ups target that call's active
-work. With no active task, status and cancellation get a spoken no-active-run
-response. The voice model gives one brief provisional acknowledgment when a
-task starts. A full control queue produces a spoken refusal; retry after the
-pending controls finish. Ending the audio connection does not cancel accepted
-agent work.
+Post an audio-only SDP offer there, and open no provider data channel. Each client
+connection can have two sessions, including pending offers. Unsupported combinations
+fail instead of falling back to client control.
 
-Finalized realtime user and assistant utterances are appended live to the
-active agent session, so chat and voice turns share one history. Client-owned
-transports report finalized transcripts with stable entry ids; Gateway relay and
-Gateway-controlled WebRTC sessions append them server-side.
+To speak text in a ready call, use `talk.client.say` with its `sessionKey`,
+`voiceSessionId`, and `text` of at most 1,024 UTF-8 bytes. It requires `operator.talk`
+and the connection that owns the call. `{ accepted: true }` means the text was
+submitted, not that it was heard. Calls that are closed, replaced, or not ready
+reject the request.
 
-New Gateway-relay calls, including Android Talk, and voice replacements load the
-session's recent history. Gateway-relay and Gateway-controlled native WebRTC
-calls receive it as quoted background in their instructions. It keeps
-the newest 16 entries, up to 800 characters per entry and 8,000 UTF-8 bytes in
-total. Saved transcripts and chat display do not change.
+In these calls, you can ask for status, cancel, redirect, or add a follow-up by voice.
+If too many requests are pending, the call says so; retry once they finish. Ending the
+call does not cancel agent work already accepted.
+
+## Transcripts and history
+
+Voice and chat turns share one history. Client-owned transports report final
+transcripts with stable entry IDs; for other sessions, the Gateway saves them.
+
+New Gateway-relay and Gateway-controlled calls start with recent session history: the
+newest 16 entries, up to 800 characters each and 8,000 UTF-8 bytes in total.
+
+Chat shows the spoken answer once. In native provider-owned calls, assistant speech
+appears in an expandable **Voice transcript** next to the agent's answer. Internal
+consult prompts are hidden from chat but included in
+[session exports](/tools/slash-commands).
+
+## Session context
 
 A client that starts a Gateway-relay call can pass `sessionContext` to
-`talk.session.create` to give the realtime model background for that one call,
-such as who a phone bridge is calling and why. The Gateway appends up to 4,000
-UTF-8 bytes of plain text after `talk.realtime.instructions` and the profile
-context, inside a `<session_context>` block. The configured instructions and
-consult routing stay in force, and the next session starts without that context
-unless its client sends it again, including a session that replaces this one
-for a voice change.
+`talk.session.create`: background for the realtime model in that one call, such as
+who a phone bridge is calling and why. It takes up to 4,000 UTF-8 bytes of plain text;
+control characters other than tabs and line breaks are rejected.
 
-Session context is trusted caller input. The realtime model reads it alongside
-the configured instructions, so a client should write it itself and not pass
-through text it has not vetted, such as a caller-supplied name. It can change
-how the model speaks and, with the default `provider-direct` routing, when the
-model chooses to consult the agent. It cannot widen what a consult may do: tool
-access and approvals are enforced by the Gateway outside the prompt. The
-backing agent does not receive session context in consult runs. Realtime models
-that take no assistant instructions, such as live translation, reject it.
+- The Gateway adds the text after `talk.realtime.instructions` and the profile context.
+  Those instructions, the call's tools, and consult routing stay in force.
+- The text is not saved to config or passed to the agent in consult runs. Send it again
+  for each new session, including one that replaces this call for a voice change.
+- Realtime models that take no instructions, such as live translation, reject it.
+
+<Warning>
+The realtime model reads this text alongside your configured instructions. Do not pass
+through text you have not vetted, such as a caller-supplied name. It can change how the
+model speaks and when it consults the agent, but not tool access or approvals.
+</Warning>
 
 ### Session context grant
 
-Because session context becomes system text for the realtime model, Talk access
-alone does not admit it. The caller needs `operator.talk.context` in addition
-to `operator.talk`. `operator.write` does not include it, and the CLI defaults,
-setup codes, mobile handoffs, and built-in role presets do not carry it; only
-`operator.admin` satisfies it implicitly. A request that sends `sessionContext`
-without the grant is refused before any provider session is opened:
+Sending `sessionContext` requires `operator.talk.context` in addition to
+`operator.talk`. `operator.write`, CLI defaults, setup codes, and mobile handoffs do not
+include it; `operator.admin` does. Without the grant, the Gateway refuses the request
+with `missing scope: operator.talk.context` before it contacts the provider. Calls
+without `sessionContext` are not affected.
 
-```json
-{
-  "code": "FORBIDDEN",
-  "message": "missing scope: operator.talk.context",
-  "details": {
-    "code": "MISSING_SCOPE",
-    "missingScope": "operator.talk.context",
-    "requiredScopes": ["operator.talk", "operator.talk.context"]
-  }
-}
-```
+Give the scope only to the integration that needs it:
 
-Requests without `sessionContext` are admitted exactly as before.
+- **Paired device (recommended for a bridge):** pair the integration as its own device
+  and connect with `scopes: ["operator.talk", "operator.talk.context"]`. If the request
+  is pending, [approve it](/cli/devices) with `operator.talk.context` or
+  `operator.admin`. A device already paired with only `operator.talk` cannot add the
+  scope with its device token; it must request the upgrade with a Gateway credential.
+  To take the grant away, remove the device and pair it again without the scope.
+- **Verified identity:** add both scopes to that identity in
+  [`gateway.auth.identityScopes`](/gateway/operator-scopes#identity-scope-grants).
+- **Named role:** a role limits its members to its scopes. Add `operator.talk.context`
+  to the role, or enable **Talk call context** in **Settings → Team → Roles**.
 
-Grant the scope per integration, to the one credential that needs it:
+Let a bridge use its own device token. The Gateway's shared token or password is full
+operator access and can approve its own pairing.
 
-- **Paired device (recommended for a bridge):** pair the integration as its own
-  device and have it connect with
-  `scopes: ["operator.talk", "operator.talk.context"]`. Pairing follows the
-  usual [approval rules](/gateway/pairing). A remote device, or any device when
-  `gateway.nodes.pairing.autoApproveLocal` is `false`, waits as a pending
-  request until an administrator approves it:
+## Permissions during a call
 
-  ```bash
-  openclaw devices list
-  openclaw devices approve <requestId>
-  ```
+Talk has the same tool permissions as text chat. Actions that need approval still
+need it through the normal approval flow; saying "yes" does not grant permission.
+Closing a call can send a compact **Voice call changes** summary of changes made by
+tools to the last non-WebChat delivery target.
 
-  The approver must hold `operator.talk.context` or `operator.admin`. A device
-  that is already paired with `operator.talk` cannot add the scope with its
-  device token: that connect is refused with a scope mismatch and its approved
-  scopes stay as they were. It has to ask again with a Gateway credential,
-  which files a scope upgrade that goes through the same approval. To take the
-  grant away, remove the device and pair it again without the scope:
+## Transcription-only sessions
 
-  ```bash
-  openclaw devices remove <deviceId>
-  ```
+Transcription-only Talk sends the same `talk.event` envelope as other sessions, with `mode: "transcription"` and `brain: "none"`. Subscribe to `talk.event` for `transcript.delta` and `transcript.done`.
 
-- **Verified identity:** add the scope to that identity's entry in
-  `gateway.auth.identityScopes` for trusted-proxy or Tailscale logins:
+Providers can list their models in `talk.catalog.transcription.providers[].models`. Pass `model` to `talk.session.create` to override the model for one session. Otherwise Talk uses the provider configuration, then the matching `agents.defaults.voiceModel`, then the provider's default.
 
-  ```json5
-  {
-    gateway: {
-      auth: {
-        identityScopes: {
-          "phone-bridge@example.com": ["operator.talk", "operator.talk.context"],
-        },
-      },
-    },
-  }
-  ```
+## Video in the browser
 
-- **Named role:** a role caps its members at the scopes it lists. Members of a
-  named role who should send session context also need `operator.talk.context`
-  in `gateway.roles.definitions.<name>.scopes`, or **Talk call context** enabled
-  for that role in **Settings → Team → Roles**.
+Browser Video Talk works with OpenAI Realtime WebRTC and Google Live WebSocket
+sessions. OpenAI gets one JPEG when the assistant asks to look (`describe_view`).
+Google Live gets up to one JPEG per second. Frames go directly from the browser to
+the provider. Stopping Talk releases the camera and microphone.
 
-The Gateway's shared token or password is trusted operator access: whoever
-holds it can approve pairings, including its own, and a local connection that
-presents it is approved silently unless
-`gateway.nodes.pairing.autoApproveLocal` is `false`. It does not separate a
-bridge from an administrator, so let the integration run on its own device
-token. See [Operator scopes](/gateway/operator-scopes) for how connection
-scopes are resolved.
-
-Generated agent-consult prompts are hidden from chat but kept in model history,
-raw archives, and [session exports](/tools/slash-commands). Chat-backed Talk
-shows the spoken answer once; the internal consult answer stays in the raw
-transcript. For native provider-owned calls, assistant speech appears in an
-expandable **Voice transcript** next to the backing agent's answer, and chat
-search expands matching transcripts. Missing or failed audio never hides the
-backing answer.
-
-Talk uses the same effective tool permissions as text for the same authenticated
-caller, agent, session, target, operation, and final arguments. An action already
-permitted without approval does not gain an extra spoken-confirmation prompt.
-Actions requiring ordinary approval still require that approval through the
-host-authenticated approval flow; saying “yes” or supplying confirmation text to
-the model does not grant permission. Denied actions remain denied.
-Revocation, cancellation, sandbox restrictions, node routing, and executable
-checks still apply. Closing a call can send a compact **Voice call changes**
-digest for mutating tools to its last non-WebChat delivery target.
-
-Transcription-only Talk emits the same Talk event envelope as realtime and STT/TTS sessions, but uses `mode: "transcription"` and `brain: "none"`. All Talk sessions broadcast events on the `talk.event` channel; clients subscribe to it for partial/final transcript updates (`transcript.delta`/`transcript.done`) and other session telemetry.
-
-Transcription providers can advertise their model choices in `talk.catalog.transcription.providers[].models`. Pass `model` to `talk.session.create` to override the configured transcription model for that session. Omitting it keeps the provider configuration, then the matching `agents.defaults.voiceModel`, then the provider's own default.
-
-Browser Video Talk is available for OpenAI Realtime WebRTC and Google Live
-provider-WebSocket sessions. OpenAI gets a single bounded JPEG when
-`describe_view` asks for visual context; it does not receive a continuous
-camera track. Google Live receives bounded JPEG frames directly from the
-browser at up to one frame per second, while `describe_view` reports the
-camera-stream state. In both cases, camera frames bypass the Gateway, and
-stopping Talk releases the camera and microphone tracks.
-
-While the browser's microphone request is pending, Talk and dictation show
-guidance: bring the tab to the foreground and allow access if prompted. In
-Talk, **Stop voice input** cancels startup.
-
-Composer dictation allows two recordings per connection that are still
-transcribing. A third shows "Dictation is busy" without opening the microphone;
-try again once the earlier text appears.
-
-If OpenAI cannot transcribe an utterance, browser Talk shows the provider's error
-without ending the call or inventing a transcript. You can speak again; audio
-responses continue independently of input transcription.
+## Input transcription model
 
 Set `talk.realtime.providers.openai.inputTranscriptionModel` in `openclaw.json`
 to choose the input-transcription model separately from the Realtime
@@ -266,22 +183,23 @@ conversation model. For Azure, use the Azure deployment name for this setting:
 }
 ```
 
-This value configures transcription only; it does not change the Realtime
-conversation model. Azure input transcription uses the
-`inputTranscriptionModel` deployment when set, or `whisper-1` when unset; the
-deployment must exist on the Azure resource. Azure uses the resource key in the
-`api-key` header, not an OpenAI Platform key. Set `azureApiVersion` to use the
-preview protocol; omit it to use GA, where the endpoint may be the resource root
-or end in `/openai` or `/openai/v1`. The setting is also available under the
-Voice Call plugin provider config at
+For Azure, the transcription deployment must exist on the same resource and defaults to
+`whisper-1`. Use the Azure resource key, not an OpenAI Platform key. Set
+`azureApiVersion` for the preview protocol, or omit it for GA, where the endpoint may
+be the resource root or end in `/openai` or `/openai/v1`. Voice Call has the same
+setting at
 `plugins.entries.voice-call.config.realtime.providers.openai.inputTranscriptionModel`.
 
-Browser, iOS, and macOS Gateway-relay Talk keep at most three seconds of
-microphone audio in flight. Excess frames are dropped with a notice asking you
-to repeat the last part. If pending audio gets no acknowledgment for 30
-seconds, Talk ends with a connection error; restart it.
+## Troubleshoot browser Talk
 
-If the microphone disconnects or its permission is revoked, browser Talk ends
-the call and shows an error. Choose an available **Microphone input**, restore
-permission if needed, and start Talk again. An unexpected GPT-Live connection
-loss also ends the call with an error; automatic reconnection is not supported.
+- **Microphone request pending:** bring the tab to the foreground and allow access if
+  prompted. **Stop voice input** cancels startup.
+- **"Dictation is busy":** two recordings are still being transcribed. Try again when
+  the earlier text appears.
+- **Transcription error:** the call continues. Speak again.
+- **Notice asking you to repeat the last part:** the connection fell more than three
+  seconds behind and dropped audio. After 30 seconds without a response, Talk ends with
+  a connection error; restart it. This applies to browser, iOS, and macOS relay calls.
+- **Microphone disconnected or permission revoked:** the call ends. Choose an available
+  **Microphone input**, restore permission if needed, and start Talk again.
+- **GPT-Live connection lost:** the call ends. Start it again; it does not reconnect.

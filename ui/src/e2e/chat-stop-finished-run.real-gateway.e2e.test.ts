@@ -177,7 +177,7 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("restores the composer after Stop targets a run the Gateway already finished", async (context) => {
+  it("restores the composer when Stop identifies no cancelled run", async (context) => {
     await suite.runScenario(context, {
       retainedState: () => instance.stateDir,
       run: async () => {
@@ -505,16 +505,21 @@ suite.define(() => {
               .poll(() => received.find((frame) => frame.id === abort.id), { timeout: 10_000 })
               .toMatchObject({
                 ok: true,
-                payload: { ok: true, status: "no-active-run", abortedRunId: null },
+                payload: {
+                  ok: true,
+                  status: expect.stringMatching(/^(?:aborted|no-active-run)$/),
+                  abortedRunId: null,
+                },
               });
             expect(sockets, "UNQUALIFIED: browser reconnected during Stop").toBe(logins.length);
             await expect
               .poll(async () => (await browserState()).runId, {
                 timeout: 10_000,
                 message:
-                  "STALE_STOP: explicit no-active-run response did not reconcile completed local ownership",
+                  "STALE_STOP: Stop without a cancelled run ID did not reconcile completed local ownership",
               })
               .toBeNull();
+            await page.screenshot({ path: path.join(artifactDir, "02-stop-response.png") });
             await stop.waitFor({ state: "detached" });
             const abortIndex = sent.indexOf(abort);
             expect(
@@ -545,6 +550,11 @@ suite.define(() => {
             await page
               .getByRole("button", { name: "Send message", exact: true })
               .waitFor({ state: "visible" });
+            await expect
+              .poll(() =>
+                page.getByRole("button", { name: "Send message", exact: true }).isEnabled(),
+              )
+              .toBe(true);
             expect(
               await page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase),
             ).toBe("connected");

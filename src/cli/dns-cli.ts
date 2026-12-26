@@ -172,7 +172,7 @@ export function registerDnsCli(program: Command) {
       defaultRuntime.log(theme.heading("Tailscale admin (DNS → Nameservers):"));
       defaultRuntime.log(
         theme.muted(
-          terminalText`- Add nameserver: ${tailnetIPv4 ?? "<this machine's tailnet IPv4>"}`,
+          terminalText`- Add nameserver: ${tailnetIPv4 ?? tailnetIPv6 ?? "<this machine's tailnet IP>"}`,
         ),
       );
       defaultRuntime.log(

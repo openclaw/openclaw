@@ -5,11 +5,12 @@ import {
 } from "../../agents/subagents/registry/subagent-control.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   emptySqliteCounts,
   observeParentSqlite,
 } from "../../../test/helpers/sqlite-parent-observer.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { createRequesterYieldCallback } from "../../agents/openclaw-tools.requester-yield.js";
 import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { setSubagentAnnounceDeliveryDepsForTest } from "../../agents/subagents/announce/subagent-announce-overrides.test-support.js";
@@ -185,7 +186,7 @@ it("continues a yielded child and wakes its original parent once per result of t
     }),
     onYield,
   });
-  const acknowledgedIntent = createDeferred();
+  const acknowledgedIntent = createTestCheckpoint();
   const releaseIntent = createDeferred();
   let registryWrites = 0;
   const worker = interceptRegistryWrites(async () => {
@@ -198,8 +199,7 @@ it("continues a yielded child and wakes its original parent once per result of t
   try {
     await withRequesterTestAuthority(requesterTurnRunId, requesterSessionKey, async () => {
       const yielding = yieldTool.execute("yield-parent", {});
-      await awaitGateBeforeSettlement(
-        acknowledgedIntent.promise,
+      await acknowledgedIntent.waitBefore(
         yielding,
         "Yield completed before the native acknowledgement handoff",
       );
@@ -321,7 +321,7 @@ it.each(["runtime owner", "state source"] as const)(
     const { requesterSessionKey, requesterTurnRunId, runId, entry, onYield, tool } =
       await createInitialYieldFixture("initial-retirement");
     let retireRequester = () => {};
-    const acknowledged = createDeferred();
+    const acknowledged = createTestCheckpoint();
     const releaseAcknowledgement = createDeferred();
     let committed = false;
     let writes = 0;
@@ -351,8 +351,7 @@ it.each(["runtime owner", "state source"] as const)(
       (error: unknown) => ({ error }),
     );
     try {
-      await awaitGateBeforeSettlement(
-        acknowledged.promise,
+      await acknowledged.waitBefore(
         first,
         "Initial write did not reach its held native acknowledgement",
       );

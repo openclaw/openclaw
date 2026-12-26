@@ -3,6 +3,8 @@
   "categories": ["models"],
   "name": "Anthropic Vertex",
   "description": "OpenClaw Anthropic Vertex provider plugin for Claude models on Google Vertex AI.",
+  "homepage": "https://docs.cloud.google.com/gemini/platform/models/partner-models/claude",
+  "termsOfServiceUrl": "https://www.anthropic.com/legal/vertex-terms",
   "activation": {
     "onStartup": false
   },

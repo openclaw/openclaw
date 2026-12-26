@@ -357,6 +357,58 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
   },
 );
 
+it("resolves SSH through the node catalog, scopes it to the agent and asks before connecting", async () => {
+  const list = () => ({
+    nodes: ["lab", "office"].map((name) => ({
+      nodeId: "ssh:" + name,
+      displayName: name,
+      connected: false,
+      commands: ["system.run"],
+    })),
+  });
+  const host = { host: "lab.example", user: "operator", port: 22 };
+  const tool = createExecTool({
+    mode: "auto",
+    config: {
+      gateway: { nodes: { ssh: { lab: host, office: host } } },
+      agents: { entries: { research: { tools: { exec: { allowMachines: ["lab"] } } } } },
+    },
+    sessionKey: "agent:research:main",
+    agentId: "research",
+  });
+  rpc
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list());
+  await expect(tool.execute("stale", { node: "ssh:la", command: request.command })).rejects.toThrow(
+    "unknown node",
+  );
+  await expect(tool.execute("unbound", { host: "node", command: request.command })).rejects.toThrow(
+    /explicit node.*ssh:lab\.$/,
+  );
+  await expect(
+    tool.execute("excluded", { node: "office", command: request.command }),
+  ).rejects.toThrow("unknown node");
+  resolveDecision({ decision: "deny" });
+  await expect(
+    tool.execute("remote", { node: "lab", command: request.command, yieldMs: 1000 }),
+  ).rejects.toThrow("exec denied: user-denied");
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+    "node.list",
+    "node.list",
+    "node.list",
+    "node.list",
+    "exec.approval.request",
+    "exec.approval.waitDecision",
+  ]);
+  expect(rpc.mock.calls[4]?.[2]).toMatchObject({
+    nodeId: "ssh:lab",
+    systemRunPlan: { commandText: request.command },
+    unavailableDecisions: ["allow-always"],
+  });
+});
+
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
@@ -796,6 +848,55 @@ it("keeps ordinary node timeouts when background is requested", async () => {
   );
   expect(run?.[2].params.timeoutMs).toBe(1_800_000);
   expect(run?.[2].timeoutMs).toBe(1_805_000);
+});
+
+it("refuses standalone assignments before node dispatch", async () => {
+  const run = (command: string) => execute({ command, security: "allowlist" });
+  for (const command of [
+    "HOME=other\ntrue",
+    "ZDOTDIR=profile\nzsh -c true",
+    "localValue=$HOME\ntrue",
+  ]) {
+    await expect(run(command)).rejects.toThrow("cannot safely bind this interpreter");
+  }
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(0);
+  expect((await run("true")).details.status).toBe("completed");
+  expect(invokeCount).toBe(1);
+});
+
+it.each([
+  "PATH=bin\nsh task.sh",
+  "PATH=bin\nHOME=profile\nsh task.sh",
+  "bash -c 'PATH=bin\nsh task.sh'",
+  "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",
+])(
+  "refuses uncertain executable lookup before requesting node approval for %j",
+  async (command) => {
+    resolveDecision({ decision: "deny" });
+    await expect(executeWithApproval({ command })).rejects.toThrow("absolute paths");
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(0);
+  },
+);
+
+it.each(["value=$(PATH=bin)\nsh task.sh", "value=$(PATH=bin)\nsh -c true"])(
+  "rejects an unbound shell after a substitution before asking for approval for %j",
+  async (command) => {
+    await expect(executeWithApproval({ command })).rejects.toThrow(
+      "cannot safely bind this interpreter",
+    );
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(0);
+  },
+);
+
+it("keeps lookup changes inside the substitution while requiring approval", async () => {
+  resolveDecision({ decision: "deny" });
+  const command = "value=$(PATH=bin) true";
+  await expect(executeWithApproval({ command })).rejects.toThrow("user-denied");
+  expect(calledRpc("exec.approval.request")).toBe(true);
+  expect(invokeCount).toBe(0);
 });
 
 it("denies caller allowlist/off misses before dispatch to a permissive node", async () => {

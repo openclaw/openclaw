@@ -185,11 +185,7 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
           ),
       );
     },
-    async reportRotationOutcome(
-      device: { id: string; name: string },
-      role: string,
-      scopes?: string[],
-    ) {
+    async reportRotationOutcome(device: { id: string; name: string }, role: string) {
       if (!host.canManagePairing()) {
         return;
       }
@@ -197,7 +193,6 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
         deviceId: device.id,
         gatewayUrl: host.gatewayUrl(),
         role,
-        scopes,
       });
       if (outcome) {
         await (outcome.delivery === "in-band"

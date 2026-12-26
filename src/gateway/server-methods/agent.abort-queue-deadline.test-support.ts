@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import {
@@ -33,13 +34,11 @@ export function registerAgentAbortQueueDeadlineTest({
     const monotonicNow = vi.spyOn(performance, "now").mockReturnValue(0);
     const agentResult = createDeferred<HeldAgentResult>();
     let settlement: Promise<void> | undefined;
-    let onExecutionStarted: (() => void | Promise<void>) | undefined;
-    mocks.agentCommand.mockImplementation(
-      (opts: { onExecutionStarted?: () => void | Promise<void> }) => {
-        onExecutionStarted = opts.onExecutionStarted;
-        return agentResult.promise;
-      },
-    );
+    let onExecutionStarted: AgentCommandGatewayIngressOpts["onExecutionStarted"];
+    mocks.agentCommand.mockImplementation((opts) => {
+      onExecutionStarted = opts.onExecutionStarted;
+      return agentResult.promise;
+    });
     const context = makeContext();
 
     try {

@@ -53,6 +53,13 @@ export function registerUpdateStatusWarningTests(readConsoleOutput: () => string
       const run = createUpdateRun({ trigger: "cli" });
       const snapshotDirectory = `/fixture/${"long-installation-prefix/".repeat(16)}.openclaw.package-backup-test.databases`;
       const diagnostic = "Databases snapshotted; retain recovery artifacts.";
+      const migration =
+        "Moved gateway.controlUi.experimental.claws to gateway.controlUi.experimental.templates.";
+      recordUpdateRunStep(run.runId, {
+        step: "doctor-config:openclaw doctor:0",
+        status: "completed",
+        configChange: { kind: "migration", message: migration },
+      });
       recordUpdateRunStep(run.runId, {
         step: "diagnostic:database snapshot",
         status: "completed",
@@ -92,6 +99,7 @@ export function registerUpdateStatusWarningTests(readConsoleOutput: () => string
         );
       }
       expect(readConsoleOutput()).toContain("OpenClaw updated");
+      expect(readConsoleOutput()).toContain(`Settings changed:\n- ${migration}`);
       expect(readConsoleOutput()).toContain("Shell completion refresh is owed");
       expect(readConsoleOutput()).toContain("openclaw update repair");
       const recorded = getUpdateRun(run.runId);

@@ -510,7 +510,7 @@ it("opens an unconfigured external store without reconstructing unknown deletion
   expect(await generation.run(generation.source, async () => "opened")).toBe("opened");
   await generation.close();
   expect(fs.readFileSync(pathname)).toEqual(bytes);
-  expect(fs.readdirSync(external).toSorted()).toEqual(["retained.sqlite", "retained.sqlite.seal"]);
+  expect(fs.readdirSync(external).toSorted()).toEqual(["retained.sqlite"]);
   using shared = openNodeSqliteDatabase(resolveOpenClawStateSqlitePath(env), { readOnly: true });
   expect(
     shared.prepare("SELECT name FROM sqlite_schema WHERE name = 'agent_deletion_journal'").get(),
@@ -523,6 +523,35 @@ function malformDatabase(pathname: string) {
   fs.writeSync(fd, Buffer.alloc(400, 0xff), 0, 400, 100);
   fs.closeSync(fd);
 }
+
+it.each(["main", "archive"])(
+  "checks a nested native database owned by %s against the configured agent at startup",
+  async (owner) => {
+    const env = makeEnv();
+    const agentDir = path.join(env.OPENCLAW_STATE_DIR, "agents", "archive", "agent");
+    const config = { agents: { entries: { main: { agentDir } } } };
+    const { path: pathname } = openAgentDb({
+      agentId: owner,
+      env,
+      path: path.join(agentDir, "openclaw-agent.sqlite"),
+    });
+    closeDatabases();
+    revokeSqliteDatabaseAdmissionsForPath(pathname);
+    const before = fs.readFileSync(pathname);
+    const startup = assertDatabasesReady({ env, config, operation: "gateway-startup" });
+    if (owner === "main") {
+      await expect(startup).resolves.toBeUndefined();
+      const { runSessionStartupMigration } =
+        await import("../config/sessions/startup-migration-runtime.js");
+      const warn = vi.fn();
+      await runSessionStartupMigration({ cfg: config, env, log: { info() {}, warn } });
+      expect(warn).not.toHaveBeenCalled();
+    } else {
+      await expect(startup).rejects.toThrow("belongs to agent archive; requested agent main");
+    }
+    deepStrictEqual(fs.readFileSync(pathname), before);
+  },
+);
 
 it("names the configured owner of a corrupt restart candidate", async () => {
   const env = makeEnv();

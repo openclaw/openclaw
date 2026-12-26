@@ -7,7 +7,11 @@ import {
 import { closedObject } from "./closed-object.js";
 import { ErrorShapeSchema } from "./error-shape.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
-import { ChatAttachmentsSchema, ChatHistoryParamsSchema } from "./logs-chat.js";
+import {
+  ChatAttachmentSchema,
+  ChatAttachmentsSchema,
+  ChatHistoryParamsSchema,
+} from "./logs-chat.js";
 import { PluginJsonValueSchema } from "./plugin-json-value.js";
 import { NonEmptyString, SessionLabelString } from "./primitives.js";
 import { SessionOwnerSchema } from "./sessions-row.js";
@@ -483,6 +487,9 @@ export const SessionsRewindParamsSchema = closedObject({
 export const SessionsForkParamsSchema = closedObject(SessionsRewindParamsSchema.properties);
 
 const SessionEditorAttachmentSchema = closedObject({
+  origin: Type.Optional(stringLiteralUnion(["paste", "file"])),
+  type: Type.Optional(Type.Literal("native-audio")),
+  recordingRevision: ChatAttachmentSchema.properties.recordingRevision,
   mimeType: Type.String(),
   data: Type.String(),
   fileName: Type.Optional(Type.String()),

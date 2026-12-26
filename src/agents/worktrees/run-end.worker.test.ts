@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { MessageChannel } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
@@ -10,6 +11,7 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { SQLITE_WORKER_MAX_MESSAGE_BYTES } from "../../infra/sqlite-worker-contract.js";
 import * as admissions from "../../infra/sqlite-worker-operation-admission.js";
+import { currentSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { holdForeignWriter } from "../../infra/sqlite-worker-shared-state-admission.test-support.js";
 import { getWorkerMessageMetrics } from "../../infra/worker-message-metrics.js";
 import { removeSessionWorktree } from "../../sessions/session-worktree-lifecycle.js";
@@ -17,6 +19,7 @@ import { withExistingOpenClawStateSchema } from "../../state/openclaw-state-db-s
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
+  runWithOpenClawStateBusyTimeout,
 } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import {
@@ -25,6 +28,7 @@ import {
 } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { renderAssistantRequestFailureCopy } from "../failover/assistant-request-failure-copy.js";
 import { captureWorkspaceFilesystemEvidence } from "../workspace-state-guard.js";
+import { worktreeOperations } from "./dispatch.worker.js";
 import {
   SessionWorktreeLifecycleError,
   SessionWorktreeSourceChangedError,
@@ -130,7 +134,7 @@ it("joins schema-wrapped work and keeps sibling and successor Gateway lifetimes 
   await expect(clear()).rejects.toThrow("run-end admission is closed");
 });
 
-async function fixture() {
+async function fixture({ missingCheckout = false } = {}) {
   const root = dirs.make("worktree-run-end-worker-");
   const env = { ...process.env, OPENCLAW_STATE_DIR: root };
   const database = openOpenClawStateDatabase({ env });
@@ -138,6 +142,7 @@ async function fixture() {
     env,
     makeWorktreeRecord(root, "synthetic", {
       ownerId: "agent:main:synthetic",
+      ...(missingCheckout ? { path: path.join(root, "missing-checkout") } : {}),
     }),
   );
   const claim = {
@@ -174,6 +179,53 @@ async function fixture() {
     rows: (query: string) => database.db.prepare(query).all(),
   };
 }
+
+it.each([false, true])(
+  "rechecks snapshot custody without replaying a refused reset (busy BEGIN: %s)",
+  async (busy) => {
+    const { env, context, database, chunk, row } = await fixture();
+    await chunk();
+    const blocker = busy ? holdForeignWriter(context) : undefined;
+    const { port1, port2 } = new MessageChannel();
+    const revoked = Object.assign(new Error("Snapshot custody revoked"), { errcode: 5 });
+    const check = vi.fn(() => {
+      throw revoked;
+    });
+    const scope = {
+      active: true,
+      port: port1,
+      owner: { port: port1, assertPhysicalSourceCurrent: check },
+    };
+    let attempts = 0;
+    const reset = () =>
+      currentSqliteWorkerOperationAdmission.run(scope, () =>
+        worktreeOperations["worktrees.writeProvisionedSnapshot"](
+          { value: { kind: "reset", worktreeId: "synthetic" }, receipt: "snapshot-reset" },
+          {
+            open: () => database,
+            stateOptions: () => {
+              if (++attempts === 2) {
+                blocker?.release();
+              }
+              return { path: database.path, env };
+            },
+          },
+        ),
+      );
+    try {
+      expect(() => runWithOpenClawStateBusyTimeout(reset, { database, env }, 0)).toThrow(revoked);
+      expect(attempts).toBe(busy ? 2 : 1);
+      expect(check).toHaveBeenCalledTimes(1);
+    } finally {
+      blocker?.close();
+      port1.close();
+      port2.close();
+    }
+    expect(row("SELECT hex(data) AS content FROM worktree_provisioned_file_chunks")).toEqual({
+      content: "090807",
+    });
+  },
+);
 
 it("rechecks admission before retrying a busy run lease and commits once", async () => {
   const { context, lease, rows } = await fixture();
@@ -577,7 +629,7 @@ it("preserves committed bytes after reply loss, rolls back refused commits, and 
 });
 
 it("preserves retirement commits when combined facts or the recovery result exceed the receipt budget", async () => {
-  const { env, database } = await fixture();
+  const { env, database } = await fixture({ missingCheckout: true });
   const observed = getRegistryWorktree(env, "synthetic")!;
   const publications: string[] = [];
   const unsubscribe = worktreeRegistryPublication.subscribeFacts((change) => {

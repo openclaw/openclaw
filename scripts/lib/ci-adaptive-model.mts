@@ -143,6 +143,7 @@ export function captureAdaptiveModelRanking(options: {
   const started = performance.now();
   const { current, baseline, changedFiles, prior } = options;
   const history = new Map<string, (string[] | null)[]>();
+  const validPaths = new Set<string>();
   for (const invocation of baseline.invocations) {
     for (const file of invocation.files) {
       const id = observationFileId(file);
@@ -150,7 +151,18 @@ export function captureAdaptiveModelRanking(options: {
       entries.push(
         file.complete === true &&
           Array.isArray(file.dependencies) &&
-          file.dependencies.every(isObservationDependencyPath)
+          file.dependencies.every((dependency: unknown) => {
+            if (typeof dependency !== "string") {
+              return false;
+            }
+            if (!validPaths.has(dependency)) {
+              if (!isObservationDependencyPath(dependency)) {
+                return false;
+              }
+              validPaths.add(dependency);
+            }
+            return true;
+          })
           ? file.dependencies
           : null,
       );

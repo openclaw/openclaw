@@ -10,6 +10,7 @@ import type { CrabboxCommandRunner } from "./crabbox-worker-command.js";
 
 export const CRABBOX_MIN_VERSION = "0.85.1";
 const RELEASE_URL = `https://github.com/openclaw/crabbox/releases/download/v${CRABBOX_MIN_VERSION}`;
+const RELEASE_HOSTS = ["github.com", "release-assets.githubusercontent.com"];
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const VERSION_TIMEOUT_MS = 30_000;
 const DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
@@ -118,6 +119,34 @@ export function resolveManagedCrabboxBinaryPath(env: NodeJS.ProcessEnv = process
   );
 }
 
+async function checksumHttpError(response: Response, finalUrl: string): Promise<Error> {
+  const { sanitizeCrabboxNotice } = await import("./crabbox-worker-command.js");
+  const fields = [`HTTP ${response.status}`];
+  const host = URL.parse(finalUrl)?.hostname;
+  if (host && RELEASE_HOSTS.includes(host)) {
+    fields.push(`host=${host}`);
+  }
+  const requestId = response.headers.get("x-github-request-id");
+  if (requestId && /^(?:[A-Fa-f0-9]{1,8}:){4}[A-Fa-f0-9]{8}$/u.test(requestId)) {
+    fields.push(`requestId=${requestId}`);
+  }
+  for (const [header, label] of [
+    ["retry-after", "retryAfter"],
+    ["x-ratelimit-remaining", "remaining"],
+    ["x-ratelimit-reset", "reset"],
+  ] as const) {
+    const value = response.headers.get(header);
+    if (value && /^\d{1,10}$/u.test(value)) {
+      fields.push(`${label}=${value}`);
+    }
+  }
+  return new Error(
+    sanitizeCrabboxNotice(
+      `Crabbox release download failed for checksums.txt (${fields.join(" ")})`,
+    ),
+  );
+}
+
 async function downloadReleaseFile(
   destination: Awaited<ReturnType<typeof root>>,
   name: string,
@@ -134,12 +163,12 @@ async function downloadReleaseFile(
     signal,
     operation: "crabbox-release-download",
   });
-  const { response, release, refreshTimeout } = await fetchWithSsrFGuard({
+  const { response, finalUrl, release, refreshTimeout } = await fetchWithSsrFGuard({
     url: `${RELEASE_URL}/${name}`,
     requireHttps: true,
     timeoutMs: DOWNLOAD_IDLE_TIMEOUT_MS,
     signal: deadline.signal,
-    policy: { hostnameAllowlist: ["github.com", "release-assets.githubusercontent.com"] },
+    policy: { hostnameAllowlist: RELEASE_HOSTS },
     auditContext: "crabbox-managed-release",
   }).catch((error: unknown) => {
     deadline.cleanup();
@@ -147,6 +176,9 @@ async function downloadReleaseFile(
   });
   try {
     if (!response.ok) {
+      if (name === "checksums.txt") {
+        throw await checksumHttpError(response, finalUrl);
+      }
       throw new Error(`Crabbox release download failed for ${name} (HTTP ${response.status})`);
     }
     if (Number(response.headers.get("content-length")) > maxBytes) {

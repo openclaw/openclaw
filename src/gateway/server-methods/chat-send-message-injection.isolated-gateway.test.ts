@@ -32,6 +32,7 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { getGatewayLifecycleRuntime } from "../server-lifecycle-runtime-context.js";
 import {
   dispatchInboundMessageMock,
@@ -44,6 +45,7 @@ import {
   writeSessionStore,
 } from "../test-helpers.js";
 import { installConnectedControlUiServerSuite } from "../test-with-server.js";
+import * as chatSendDiagnostics from "./chat-send-diagnostics.js";
 
 installGatewayTestHooks({ scope: "suite" });
 installQueueRuntimeErrorSilencer();
@@ -160,11 +162,15 @@ async function seedActiveTurn(params: { sourceTurnId?: string }) {
 
 afterAll(async () => {
   clearLiveOperation();
-  if (sessionStoreDir) {
-    await fs.rm(sessionStoreDir, { recursive: true, force: true }).catch(() => undefined);
-    sessionStoreDir = undefined;
+  try {
+    if (sessionStoreDir) {
+      await closeOpenClawAgentDatabasesAsync(sessionStoreDir);
+      await fs.rm(sessionStoreDir, { recursive: true, force: true }).catch(() => undefined);
+      sessionStoreDir = undefined;
+    }
+  } finally {
+    testState.sessionStorePath = undefined;
   }
-  testState.sessionStorePath = undefined;
 });
 
 describe("ordinary steering isolated-gateway proof", () => {
@@ -185,7 +191,7 @@ describe("ordinary steering isolated-gateway proof", () => {
     });
     expect(older.mailbox.owner.active).toBe(liveOperation);
     const commit = createDeferred();
-    const injected = createDeferred();
+    const commitsEntered = createDeferred();
     type PhaseEvent = Extract<DiagnosticEventPayload, { type: "diagnostic.phase.completed" }>;
     const reported = createDeferred<PhaseEvent>();
     const phases: PhaseEvent[] = [];
@@ -208,12 +214,34 @@ describe("ordinary steering isolated-gateway proof", () => {
     const now = vi.spyOn(performance, "now").mockImplementation(() => realNow() + clock);
     const runIds = ["ordered-steer-first", "ordered-steer-second"];
     const messages = ["First synthetic steering input.", "Second synthetic steering input."];
+    const startDiagnostics = chatSendDiagnostics.startChatSendDiagnostics;
+    let enteredCommits = 0;
+    const observeDiagnostics = vi
+      .spyOn(chatSendDiagnostics, "startChatSendDiagnostics")
+      .mockImplementation((log) => {
+        const diagnostics = startDiagnostics(log);
+        const startScope = diagnostics.scope;
+        diagnostics.scope = (phase) => {
+          const scope = startScope(phase);
+          if (scope && phase === "detail.run_admission.steer_settlement.active_run_accept") {
+            const mark = scope.mark.bind(scope);
+            scope.mark = (next) => {
+              mark(next);
+              if (
+                next === "detail.run_admission.steer_settlement.active_run_commit" &&
+                ++enteredCommits === runIds.length
+              ) {
+                commitsEntered.resolve();
+              }
+            };
+          }
+          return scope;
+        };
+        return diagnostics;
+      });
     queueMessage.mockImplementation(async (_text, options, assertCurrent) => {
       assertCurrent();
       options?.onQueueAccepted?.(true);
-      if (queueMessage.mock.calls.length === 2) {
-        injected.resolve();
-      }
       await commit.promise;
       assertCurrent();
       await options?.userTurnTranscriptRecorder?.persistApproved();
@@ -241,7 +269,7 @@ describe("ordinary steering isolated-gateway proof", () => {
         total: 2,
       });
       retireSessionControllerInput(older);
-      await withinTest(injected.promise, signal);
+      await withinTest(commitsEntered.promise, signal);
       expect(queueMessage.mock.calls.map(([text]) => text)).toEqual(messages);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
       clock = 120_001;
@@ -260,10 +288,20 @@ describe("ordinary steering isolated-gateway proof", () => {
           event.details?.runId === report.details?.runId,
       );
       expect(settlement).toMatchObject({ details: { stage: "steer" } });
+      const settlementChild = (name: string) =>
+        phases.find(
+          (event) =>
+            event.name === `chat.send.detail.run_admission.steer_settlement.${name}` &&
+            event.details?.runId === report.details?.runId,
+        );
+      expect(settlementChild("active_run_accept")).toMatchObject({ details: { stage: "steer" } });
+      expect(settlementChild("active_run_accept")?.durationMs).toBeLessThan(clock);
+      expect(settlementChild("active_run_commit")?.durationMs).toBeGreaterThanOrEqual(clock);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     } finally {
       retireSessionControllerInput(older);
       commit.resolve();
+      observeDiagnostics.mockRestore();
       now.mockRestore();
       stop();
       setDiagnosticsEnabledForProcess(previousDiagnostics);

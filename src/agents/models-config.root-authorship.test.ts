@@ -7,6 +7,7 @@ import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/ope
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
+import { validateConfigObjectRaw } from "../config/validation-core.js";
 import * as privateFileStoreRuntime from "../infra/private-file-store.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
@@ -828,4 +829,28 @@ it("keeps a recovered CLI backend catalog with its plugin when discovery skips i
   const generated = planned.pluginCatalogs.find(({ pluginId }) => pluginId === "catalog-owner");
   assert(generated, "The plan must keep the plugin catalog");
   expect(Object.keys(JSON.parse(generated.contents).providers)).toContain("fixture-cli");
+});
+
+it("publishes the same catalog bytes for an unset reasoning flag as for an explicit false", async () => {
+  const plan = async (reasoning?: false) => {
+    const row = {
+      id: "uncatalogued-thinker",
+      name: "Thinker",
+      ...(reasoning === false && { reasoning }),
+    };
+    const parsed = validateConfigObjectRaw({
+      models: {
+        providers: {
+          local: { baseUrl: "http://127.0.0.1:8000/v1", api: "openai-completions", models: [row] },
+        },
+      },
+    });
+    assert(parsed.ok);
+    return (await planSource(materializeRuntimeConfig(parsed.config), agentDir, context()))
+      .modelsJsonContents;
+  };
+
+  const unset = await plan();
+  expect(unset).not.toContain("reasoningSource");
+  expect(unset).toBe(await plan(false));
 });

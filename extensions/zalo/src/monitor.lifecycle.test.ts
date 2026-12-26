@@ -20,6 +20,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
+  closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
   closeOpenClawStateDatabaseAsync,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
@@ -117,18 +118,23 @@ describe("monitorZaloProvider lifecycle", () => {
   });
 
   afterEach(async () => {
-    vi.clearAllMocks();
-    getUpdatesMock.mockReset();
-    getUpdatesMock.mockImplementation(pendingPoll);
-    setActivePluginRegistry(createEmptyPluginRegistry());
-    closeOpenClawAgentDatabasesForTest();
-    closeOpenClawStateDatabaseForTest();
-    resetPluginStateStoreForTests({ closeDatabase: false });
-    if (testStateDir) {
-      await fs.rm(testStateDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
-      testStateDir = undefined;
+    try {
+      vi.clearAllMocks();
+      getUpdatesMock.mockReset();
+      getUpdatesMock.mockImplementation(pendingPoll);
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      await closeOpenClawAgentDatabasesAsync();
+      closeOpenClawAgentDatabasesForTest();
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+      resetPluginStateStoreForTests({ closeDatabase: false });
+      if (testStateDir) {
+        await fs.rm(testStateDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+        testStateDir = undefined;
+      }
+    } finally {
+      vi.unstubAllEnvs();
     }
-    vi.unstubAllEnvs();
   });
 
   it("cancels the pending polling request when the monitor stops", async () => {
@@ -191,7 +197,7 @@ describe("monitorZaloProvider lifecycle", () => {
     }
   });
 
-  it.each(["no webhook", "ready", "existing webhook", "404"])(
+  it.each(["no webhook", "existing webhook", "404"])(
     "starts polling after %s inspection",
     async (inspection) => {
       const { ZaloApiError } = await import("./api.js");

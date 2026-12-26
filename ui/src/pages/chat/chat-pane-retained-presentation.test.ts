@@ -616,8 +616,8 @@ describe("chat pane retained presentation lifecycle", () => {
         sessions: createSessionCapabilityFixture(),
       });
       const layout = promoteSidebarPanel(
-        openSlot(openSlot({ columns: [] }, "workspace"), "companion"),
-        "companion",
+        openSlot(openSlot({ columns: [] }, "workspace"), "terminal"),
+        "terminal",
       );
       patchSettings({ sidebarSessionLayouts: { [state.sessionKey]: layout } });
       const presentation = pane as TestChatPane & {
@@ -630,10 +630,10 @@ describe("chat pane retained presentation lifecycle", () => {
 
       expect(state.sidebarLayout.columns[0]?.panels).toEqual(layout.columns[0]?.panels);
       expect(sidebarMainPanel(state.sidebarLayout)?.slot).toBe(
-        compact ? "conversation" : "companion",
+        compact ? "conversation" : "terminal",
       );
       expect(state.sidebarLayout.open).toBe(!compact);
-      expect(isSidebarSlotVisible(state.sidebarLayout, "companion")).toBe(!compact);
+      expect(isSidebarSlotVisible(state.sidebarLayout, "terminal")).toBe(!compact);
       expect(isSidebarSlotVisible(state.sidebarLayout, "conversation")).toBe(true);
       expect(loadSettings().sidebarSessionLayouts?.[state.sessionKey]).toMatchObject(layout);
       expect(isSidebarSlotVisible(openSlot(state.sidebarLayout, "workspace"), "workspace")).toBe(
@@ -718,8 +718,9 @@ describe("chat pane retained presentation lifecycle", () => {
 
   it("restores the draft and fallback after eviction during prompt recall", async () => {
     vi.stubGlobal("sessionStorage", undefined);
+    const client = createGatewayBrowserClientFixture();
     const source = createTestChatPane({
-      client: {} as GatewayBrowserClient,
+      client,
       sessions: {} as SessionCapability,
     });
     source.pane.paneId = "p1";
@@ -753,7 +754,7 @@ describe("chat pane retained presentation lifecycle", () => {
     preparePaneStagedAttachments(source.pane.context, source.pane.paneId, source.state, owner, 0);
 
     const destination = createTestChatPane({
-      client: {} as GatewayBrowserClient,
+      client,
       sessions: {} as SessionCapability,
     });
     destination.pane.context = source.pane.context;
@@ -1025,7 +1026,7 @@ describe("chat pane retained presentation lifecycle", () => {
           flush();
         }
         const state = pane.state;
-        const stop = vi.fn();
+        const stop = vi.fn().mockResolvedValue(undefined);
         const release = vi.fn();
         state.realtimeTalk.update({
           realtimeTalkSession: {

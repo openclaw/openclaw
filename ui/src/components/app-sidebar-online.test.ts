@@ -98,10 +98,7 @@ function createWorkloadGateway(readSummary: () => Promise<SessionsListResult>, i
       if (!Value.Check(SessionsListParamsSchema, params)) {
         throw new Error("Invalid sessions.list request");
       }
-      if (params.includeOwnerSessionCounts && params.excludeSubagents) {
-        return summaryRequest();
-      }
-      return params.includeOwnerSessionCounts ? summary() : PAGE;
+      return params.includeOwnerSessionCounts ? summaryRequest() : PAGE;
     }
     throw new Error("Unexpected Gateway request: " + method);
   });
@@ -330,12 +327,21 @@ describe("sidebar people workload", () => {
 
   it("uses one complete cross-agent summary, including self, not the paginated or owner-filtered sidebar", async () => {
     const pending = createDeferred<SessionsListResult>();
-    const { sidebar, sessions, context, summaryRequest } = await mountWorkload(
+    const { sidebar, sessions, context, summaryRequest, request } = await mountWorkload(
       () => pending.promise,
     );
     expectCounts(sidebar, { ada: [], cy: [] });
     expect(personDescription(sidebar, "cy")).toContain("Session counts unavailable");
     expect(summaryRequest).toHaveBeenCalledOnce();
+    const queries = request.mock.calls.flatMap(([method, params]) =>
+      method === "sessions.list" &&
+      Value.Check(SessionsListParamsSchema, params) &&
+      params.includeOwnerSessionCounts
+        ? [params]
+        : [],
+    );
+    expect(queries).toMatchObject([{ source: "sidebar", excludeCron: true, excludeSystem: true }]);
+    expect(queries[0]?.excludeSubagents).not.toBe(true);
 
     sidebar.setSessionOwnerFilter("cy");
     context.agentSelection.state.selectedId = "research";

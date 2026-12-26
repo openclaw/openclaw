@@ -14,11 +14,7 @@ import { runInNewContext } from "node:vm";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, type TestContext } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { isProcessAlive } from "./live-process-fixture.test-support.js";
@@ -39,13 +35,7 @@ const BUN_GLOBAL_ASSERTIONS_PATH = "scripts/e2e/lib/bun-global-install/assertion
 const DOCKER_E2E_PACKAGE_HELPER_PATH = "scripts/lib/docker-e2e-package.sh";
 const LIVE_E2E_WORKFLOW_PATH = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
 const tempDirs = createTempDirTracker();
-let fixtureReceipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  fixtureReceipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await fixtureReceipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 const testNodeExecPath = resolveTestNodeExecPath();
 
 afterEach(() => {
@@ -465,7 +455,7 @@ function extractInstallSmokePackHelper(name: string, nextName: string) {
   return extractBetween(SCRIPT_PATH, `${name}() {`, `\n\n${nextName}() {`);
 }
 
-function runInstallSmokePackHelpers(packJson: unknown) {
+function runInstallSmokePackHelpers(packJson: unknown, budgetBytes?: number) {
   const root = tempDirs.make("openclaw-install-pack-helper-");
   const packJsonPath = join(root, "pack.json");
   writeFileSync(packJsonPath, JSON.stringify(packJson), "utf8");
@@ -475,11 +465,16 @@ function runInstallSmokePackHelpers(packJson: unknown) {
     HARNESS_ROOT: process.cwd(),
     GITHUB_ACTIONS: "false",
   };
+  delete env.OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES;
+  if (budgetBytes !== undefined) {
+    env.OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES = String(budgetBytes);
+  }
   const result = runBash(
     `set -euo pipefail
 ${extractInstallSmokePackHelper("normalize_npm_pack_json_file", "run_install_smoke_container")}
+${extractInstallSmokePackHelper("assert_pack_unpacked_size_budget", "print_pack_delta_audit")}
 normalize_npm_pack_json_file "$PACK_JSON_PATH"
-`,
+assert_pack_unpacked_size_budget "fixture" "$PACK_JSON_PATH"`,
     env,
   );
   return {
@@ -1079,11 +1074,20 @@ printf 'status=%s\\n' "$status"
     );
   });
 
-  it("normalizes npm 12 pack output without tsx", () => {
+  it("normalizes npm 12 pack output and enforces the budget without tsx", () => {
     const pack = { filename: "openclaw-2026.8.1.tgz", unpackedSize: 100, version: "2026.8.1" };
-    const packed = runInstallSmokePackHelpers({ openclaw: pack });
-    expect(packed.result).toMatchObject({ status: 0, stderr: "" });
-    expect(packed.normalized).toEqual([pack]);
+    const withinBudget = runInstallSmokePackHelpers({ openclaw: pack });
+    expect(withinBudget.result).toMatchObject({ status: 0, stderr: "" });
+    expect(withinBudget.normalized).toEqual([pack]);
+
+    const oversized = runInstallSmokePackHelpers(
+      [{ name: "ignored" }, { filename: "candidate.tgz", unpackedSize: 101 }],
+      100,
+    );
+    expect(oversized.result.status).not.toBe(0);
+    expect(oversized.result.stderr).toContain(
+      "candidate.tgz unpackedSize 101 bytes (0.0 MiB) exceeds budget 100 bytes",
+    );
   });
 
   it("rejects path-like npm pack tarball filenames in update smoke metadata", () => {
@@ -2242,7 +2246,7 @@ setInterval(() => {}, 1000);`;
       const descendantPidPath = path.join(tempDir, "descendant.pid");
       const descendantScript = [
         "import fs from 'node:fs';",
-        fixtureReceiptClientSource(fixtureReceipts.endpoint),
+        fixtureReceiptClientSource(getReceipts().endpoint),
         "process.on('SIGTERM', () => {});",
         `fs.writeFileSync(${JSON.stringify(descendantPidPath)}, String(process.pid));`,
         `sendReceipt(${JSON.stringify(descendantPidPath)}, "ready");`,
@@ -2251,7 +2255,7 @@ setInterval(() => {}, 1000);`;
       const parentScript = [
         "import childProcess from 'node:child_process';",
         "import fs from 'node:fs';",
-        fixtureReceiptClientSource(fixtureReceipts.endpoint),
+        fixtureReceiptClientSource(getReceipts().endpoint),
         `childProcess.spawn(process.execPath, ["--input-type=module", "--eval", ${JSON.stringify(descendantScript)}], { stdio: "ignore" });`,
         "process.on('SIGTERM', () => process.exit(0));",
         `fs.writeFileSync(${JSON.stringify(readyPath)}, "ready");`,
@@ -2280,8 +2284,8 @@ setInterval(() => {}, 1000);`;
       const { closed: runnerExit, output, cleanup } = fixtureDirs.own(runner, [descendantPidPath]);
       try {
         const ready = Promise.all([
-          fixtureReceipts.waitFor(readyPath, "ready"),
-          fixtureReceipts.waitFor(descendantPidPath, "ready"),
+          getReceipts().waitFor(readyPath, "ready"),
+          getReceipts().waitFor(descendantPidPath, "ready"),
         ]);
         const settled = runnerExit.then(() => {
           if (

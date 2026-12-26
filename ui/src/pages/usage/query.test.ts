@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { createEmptyCostUsageTotals } from "../../../../src/infra/session-cost-usage-totals.js";
 import { extractQueryTerms } from "../../../../src/shared/usage-query.js";
 import {
+  applySuggestionToQuery,
   buildDailyCsv,
   buildQuerySuggestions,
   buildSessionsCsv,
@@ -40,6 +41,18 @@ it("matches the full catalog before capping suggestions and preserves raw spelli
   }
   expect(suggest("constructor:")).toEqual([]);
   expect(suggest("has:err")).toEqual([{ label: "has:errors", value: "has:errors" }]);
+});
+
+it("omits the trailing space only for bare key-prefix suggestions", () => {
+  expect(applySuggestionToQuery("m", "model:")).toBe("model:");
+  expect(applySuggestionToQuery("", "minTokens:")).toBe("minTokens:");
+  expect(applySuggestionToQuery('"', "model:")).toBe("model:");
+  expect(applySuggestionToQuery("provider:openai m", "minTokens:")).toBe(
+    "provider:openai minTokens:",
+  );
+  expect(applySuggestionToQuery("model:", "model:gpt-5")).toBe("model:gpt-5 ");
+  expect(applySuggestionToQuery("h", "has:errors")).toBe("has:errors ");
+  expect(applySuggestionToQuery("model:", "model:foo:")).toBe("model:foo: ");
 });
 
 it("suggests values whose Greek sigma form differs from the query", () => {

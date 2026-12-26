@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
+import { expectDefined } from "@openclaw/normalization-core";
 import { createComponent, createMemo, merge } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.ts";
@@ -30,6 +31,7 @@ import {
   stagedPagesRequest,
 } from "./chat-pane-history.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatComposer, resetChatComposerState } from "./components/chat-composer.tsx";
 import { reduceChatSessionProjection } from "./history-merge.ts";
@@ -268,6 +270,280 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
   }
 });
 
+it.each([
+  "full",
+  "evicted",
+  "unanchored",
+  "commentary",
+  "retired",
+  "same note",
+  "prior user",
+  "queued",
+  "queued after input",
+  "queued after input with evicted start",
+  "split",
+  "tool result",
+])("shows each native progress note once across history pages (%s)", async (mode) => {
+  const split = mode === "split";
+  const commentary = mode === "commentary" || split;
+  const repeated = mode === "same note";
+  const retired = mode === "retired" || repeated;
+  const runId = "active-read";
+  const notes: [string, string, string] = [
+    "Checking amber.",
+    "Checking cobalt.",
+    "Checking indigo.",
+  ];
+  if (repeated) {
+    notes[1] = notes[0];
+  }
+  const imported = (id: string, content: unknown[]) => ({
+    role: "assistant",
+    provider: "claude-cli",
+    content,
+    __openclaw: {
+      id,
+      runId:
+        mode.startsWith("queued") ||
+        mode === "unanchored" ||
+        mode === "prior user" ||
+        mode === "tool result"
+          ? undefined
+          : runId,
+      importedFrom: "claude-cli",
+      cliSessionId: "colors",
+      externalId: id,
+    },
+  });
+  const rows: unknown[] = notes.flatMap((text, i) => [
+    imported(`note-${i}`, [{ type: "text", text }]),
+    imported(`call-${i}`, [{ type: "toolcall", id: `read-${i}`, name: "read" }]),
+  ]);
+  if (repeated) {
+    rows.splice(2, 1);
+  }
+  if (mode === "prior user") {
+    rows.unshift(message("user", "Check the colors.", { id: "prior" }));
+  }
+  if (split) {
+    rows.splice(1, 0, imported("other", [{ type: "text", text: "Inspect the label." }]));
+  }
+  if (mode === "tool result") {
+    rows.splice(2, 0, {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "read-0", content: "ok" }],
+      __openclaw: { id: "result", runId, importedFrom: "claude-cli" },
+    });
+    rows.unshift(message("user", "Check the colors.", { id: "input", runId }));
+  }
+  if (mode.startsWith("queued")) {
+    rows.splice(-2, 0, message("user", "Next request.", { id: "queued", runId: "next" }));
+  }
+  if (mode.startsWith("queued after input")) {
+    rows.unshift(message("user", "Check the colors.", { id: "input", runId }));
+    const queued = rows.splice(-3, 1);
+    rows.splice(3, 0, ...queued);
+  }
+  const request = vi.fn();
+  const { pane, state } = createNativeShowEarlierPane(request);
+  state.chatMessages = [];
+  const buffered = commentary || retired ? notes.slice(1) : notes;
+  const events = notes.map((_, i) =>
+    agentEvent(
+      runId,
+      i + 2,
+      "tool",
+      {
+        phase: "start",
+        name: "read",
+        toolCallId: `read-${i}`,
+        bufferEnd:
+          commentary && !i
+            ? undefined
+            : notes.slice(retired || commentary ? 1 : 0, i + 1).join("\n\n").length,
+      },
+      state.sessionKey,
+    ),
+  );
+  if (mode.includes("evicted") || retired) {
+    events.shift();
+  }
+  if (commentary) {
+    events.unshift({
+      ...agentEvent(
+        runId,
+        1,
+        "item",
+        {
+          kind: "preamble",
+          itemId: "note",
+          phase: "end",
+          progressText: split ? notes[0] + "\n\nInspect the label." : notes[0],
+        },
+        state.sessionKey,
+      ),
+      ts: expectDefined(events[0], "first buffered tool event").ts - 1,
+    });
+  }
+  request
+    .mockResolvedValueOnce({
+      messages: rows.slice(-2),
+      ...pagination(rows.length, 2),
+      sessionInfo: {
+        key: state.sessionKey,
+        status: "running",
+        hasActiveRun: true,
+        activeRunIds: [runId],
+      },
+      inFlightRun: {
+        runId,
+        text: [...buffered, notes[0]].join("\n\n"),
+        events,
+      },
+    })
+    .mockResolvedValueOnce({ messages: rows.slice(0, -2), ...pagination(rows.length) });
+  await loadChatHistory(state);
+  const visible = () => renderedText(state).filter(Boolean);
+  expect.soft(visible().filter((text) => text === notes[2])).toHaveLength(1);
+  await pane.loadOlderMessages(false);
+  expect(state.chatMessages).toEqual(rows);
+  const output = visible();
+  if (repeated) {
+    expect(output.filter((text) => text === notes[0])).toHaveLength(3);
+  } else {
+    const expected = [...notes, notes[0]];
+    if (mode.startsWith("queued")) {
+      expected.splice(mode.startsWith("queued after input") ? 1 : 2, 0, "Next request.");
+    }
+    if (split) {
+      expected.splice(1, 0, "Inspect the label.");
+    }
+    expect(output.filter((text) => text !== "Check the colors.")).toEqual(expected);
+  }
+});
+
+it("does not consume a second identical keyed note when prepending older history", async () => {
+  const request = vi.fn();
+  const { pane, state } = createNativeShowEarlierPane(request);
+  state.chatMessages = [];
+  const runId = "review";
+  const text = "Checking the workspace.";
+  const imported = (id: string, content: unknown[]) => ({
+    role: "assistant",
+    provider: "claude-cli",
+    content,
+    __openclaw: { id, runId, importedFrom: "claude-cli", externalId: id },
+  });
+  request
+    .mockResolvedValueOnce({
+      messages: [
+        imported("intro", [{ type: "text", text }]),
+        imported("call", [{ type: "toolcall", id: "read", name: "read" }]),
+      ],
+      ...pagination(3, 2),
+      sessionInfo: {
+        key: state.sessionKey,
+        status: "running",
+        hasActiveRun: true,
+        activeRunIds: [runId],
+      },
+      inFlightRun: {
+        runId,
+        text: "",
+        events: [
+          ...["first", "second"].map((itemId, index) =>
+            agentEvent(
+              runId,
+              index + 1,
+              "item",
+              { kind: "preamble", itemId, phase: "end", progressText: text },
+              state.sessionKey,
+            ),
+          ),
+          agentEvent(
+            runId,
+            3,
+            "tool",
+            { phase: "start", toolCallId: "read", name: "read" },
+            state.sessionKey,
+          ),
+        ],
+      },
+    })
+    .mockResolvedValueOnce({
+      messages: [message("user", "Check the workspace.", { id: "input", runId })],
+      ...pagination(3),
+    });
+  await loadChatHistory(state);
+  const visible = () => renderedText(state).filter((value) => value === text);
+  expect(visible()).toHaveLength(2);
+  await pane.loadOlderMessages(false);
+  expect(state.chatMessages).toHaveLength(3);
+  expect(visible()).toHaveLength(2);
+});
+
+it.each(["two notes", "no further note"])(
+  "keeps recorded tool boundaries across a queued prompt with %s",
+  async (mode) => {
+    const request = vi.fn();
+    const { pane, state } = createNativeShowEarlierPane(request);
+    state.chatMessages = [];
+    const runId = "review";
+    const notes = mode === "two notes" ? ["Checking.", "Reading."] : ["Checking."];
+    const imported = (id: string, content: unknown[]) => ({
+      role: "assistant",
+      provider: "claude-cli",
+      content,
+      __openclaw: { id, importedFrom: "claude-cli", externalId: id },
+    });
+    const call = (id: string) => imported(id, [{ type: "toolcall", id, name: "read" }]);
+    const start = (toolCallId: string, seq: number) =>
+      agentEvent(
+        runId,
+        seq,
+        "tool",
+        { phase: "start", toolCallId, name: "read" },
+        state.sessionKey,
+      );
+    const messages = [
+      message("user", "Start.", { id: "request", runId }),
+      ...notes.map((text, i) => imported(`note-${i}`, [{ type: "text", text }])),
+      call("first"),
+      message("user", "Next.", { id: "queued", runId: "next" }),
+      call("last"),
+    ];
+    const events = [
+      ...notes.map((progressText, i) =>
+        agentEvent(
+          runId,
+          i + 1,
+          "item",
+          { kind: "preamble", itemId: `item-${i}`, phase: "end", progressText },
+          state.sessionKey,
+        ),
+      ),
+      start("first", 3),
+      start("last", 4),
+    ];
+    request
+      .mockResolvedValueOnce({
+        messages: messages.slice(-1),
+        ...pagination(messages.length, 1),
+        sessionInfo: {
+          key: state.sessionKey,
+          status: "running",
+          hasActiveRun: true,
+          activeRunIds: [runId],
+        },
+        inFlightRun: { runId, text: "Done.", events },
+      })
+      .mockResolvedValueOnce({ messages: messages.slice(0, -1), ...pagination(messages.length) });
+    await loadChatHistory(state);
+    await pane.loadOlderMessages(false);
+    expect(renderedText(state).filter(Boolean)).toEqual(["Start.", ...notes, "Next.", "Done."]);
+  },
+);
+
 it("publishes older history with its own cursor after a sibling advances", async () => {
   const { pane, state } = historyPane(historyPage([1, 2], { sessionId: "session-id" }));
   state.chatMessagesBySession = new Map();
@@ -302,11 +578,7 @@ it("preserves terminal ownership when custody retires during an older-page load"
   reduceChatSessionProjection(state, {
     type: "sendPending",
     runId,
-    message: {
-      role: "user",
-      content: "Accepted input",
-      __openclaw: { idempotencyKey: `${runId}:user` },
-    },
+    message: untimedMessage("user", "Accepted input", { idempotencyKey: `${runId}:user` }),
   });
   const loading = pane.loadOlderMessages();
   handleChatGatewayEvent(state, {

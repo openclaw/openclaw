@@ -8,6 +8,7 @@ import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-ga
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { toRequestUrl } from "../../test-utils/provider-usage-fetch.js";
 import { boardStore } from "../board-store.js";
@@ -56,10 +57,7 @@ const projected = { workflow_runs: [{ id: 4242, conclusion: "success" }] };
 const queryUrl =
   "https://api.github.com/repos/owner/repo/actions/workflows/ci.yml/runs?per_page=1&exclude_pull_requests=true&branch=main";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 async function withReader(
   exercise: (fixture: Awaited<ReturnType<typeof prepareReader>>) => Promise<void>,

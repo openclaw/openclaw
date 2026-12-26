@@ -17,7 +17,7 @@ it("keeps queue labels closed across distinct sessions, jobs and custom lanes", 
   const body = metrics.render();
   const sizes = body.split("\n").filter((line) => line.startsWith("openclaw_queue_lane_size{"));
   expect(new Set(sizes.map((line) => line.match(/lane="([^"]+)"/)?.[1]))).toEqual(
-    new Set(["background", "cron", "dreaming-narrative", "session", "subagent", "unknown"]),
+    new Set(["active-memory", "background", "cron", "session", "subagent", "unknown"]),
   );
   expect(sizes.every((line) => line.endsWith(" 0"))).toBe(true);
   const waits = body

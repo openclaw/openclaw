@@ -117,6 +117,10 @@ final class ConnectionModeCoordinator {
         generation: UInt64) async
     {
         if GatewayAutostartPolicy.shouldStartGateway(mode: mode, paused: paused, hostsLocalGateway: hostsLocalGateway) {
+            if let update = GatewayProcessManager.shared.bundledUpdateTask {
+                _ = await update.result
+                guard self.transition.isCurrent(generation, mode: mode) else { return }
+            }
             GatewayProcessManager.shared.setActive(true)
             await GatewayProcessManager.shared.waitForStartupAttempt()
             guard self.transition.isCurrent(generation, mode: mode) else { return }

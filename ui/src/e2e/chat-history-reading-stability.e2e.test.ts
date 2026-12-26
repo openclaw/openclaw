@@ -213,7 +213,12 @@ suite.define(() => {
     try {
       const page = await context.newPage();
       await installMockGateway(page, {
-        historyMessages: [chatMessage("assistant", "- **First** item.\n- **Second** item.")],
+        historyMessages: [
+          chatMessage(
+            "assistant",
+            "Here are the two items for the checklist:\n\n- **First** item.\n- **Second** item.",
+          ),
+        ],
       });
       await page.goto(suite.server.baseUrl + "chat");
       const items = page.locator(".chat-text li");

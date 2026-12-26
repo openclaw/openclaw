@@ -235,6 +235,18 @@ describe("cron creator authority grants", () => {
 });
 
 describe("cron management authority grants", () => {
+  it("does not transfer a paired CLI watch's read origin to managed jobs", async () => {
+    const fixture = createManagementFixture(true, { kind: "unknown" });
+    recordCronDashboardReadOrigin(fixture.scope, "cli");
+    await fixture.run(
+      fixture.mint("cron.update"),
+      async () => {
+        expect(getCronManagementCallerOrigin(fixture.identity)).toBeUndefined();
+      },
+      "cron.update",
+    );
+  });
+
   it.each([
     { kind: "local" },
     { kind: "external", channel: "telegram" },

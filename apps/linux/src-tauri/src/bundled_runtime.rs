@@ -112,7 +112,7 @@ fn missing_runtime_message() -> &'static str {
     if cfg!(target_os = "windows") {
         "This app does not include a signed Windows Gateway runtime. Install an updated OpenClaw desktop app when a signed Windows runtime is available, or connect to a remote Gateway."
     } else {
-        "This build has no embedded runtime. Build with the Tauri CLI or run apps/linux/scripts/stage-runtime.mjs before rebuilding."
+        "This app cannot start a local Gateway. Install the latest OpenClaw desktop app or connect to a remote Gateway."
     }
 }
 

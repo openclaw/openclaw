@@ -127,7 +127,7 @@ jobs:
       matrix:
         stage: [guards, types, lint-core, lint-extensions, lintformat]
     # The 2026-09-01 probe delivered 4 CPUs/15 GiB for 16, versus 8 CPUs/31 GiB for 32.
-    # Request 32 to clear parallel-check thresholds; see docs/ci.md#blacksmith-runner-capacity.
+    # Request 32 to clear parallel-check thresholds; see contributing/ci.md#blacksmith-runner-capacity.
     runs-on: &linux_runner_xlarge >-
       ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' ||
@@ -215,6 +215,15 @@ jobs:
         timeout-minutes: 10
         uses: ./.release-harness/.github/actions/setup-ripgrep
 
+      - name: Prefetch historical sources for extended-stable guards
+        if: ${{ matrix.stage == 'guards' && inputs.npm_dist_tag == 'extended-stable' }}
+        run: |
+          [[ -f scripts/database-worker-inventory.mjs ]] || exit 0
+          timeout --kill-after=10s 120s git diff --no-ext-diff --no-textconv --no-renames --numstat refs/remotes/origin/main...HEAD -- \
+            {src,extensions,scripts,packages}/'*.'{ts,tsx,js,mjs,mts,cts,cjs} \
+            ':!*.test.*' ':!*.spec.*' ':!*/__tests__/*' ':!*/fixtures/*' ':!*/test/*' >/dev/null ||
+            echo '::warning::Historical source prefetch failed; continuing with normal Git reads.'
+
       - name: Check source, test types, and architecture
         env:
           SOURCE_STAGE: ${{ matrix.stage }}
@@ -253,7 +262,30 @@ jobs:
               # Keep preflight and policy in one invocation: policy reuses completed guards.
               guards) pnpm check --include-test-types --include-architecture --stage preflight --stage policy ;;
               types) pnpm check --include-test-types --include-architecture --stage typecheck ;;
-              lint-core) OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE=1 node --import tsx scripts/run-oxlint-shards.mts --only=core ;;
+              lint-core)
+                # Older sources understand --only but not the npm core resource hint.
+                # Match their own host classification; constrained workers keep their tighter policy.
+                core_args=()
+                policy=scripts/lib/local-check-runtime.mts
+                if [[ -f scripts/lib/process-memory.mts ]] &&
+                  grep -q 'export function isConstrainedCiCheckHost' "$policy" &&
+                  ! grep -q 'OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE' "$policy"; then
+                  constrained="$(node --input-type=module -e '
+                    import os from "node:os";
+                    import { isConstrainedCiCheckHost } from "./scripts/lib/local-check-runtime.mts";
+                    import { readProcessMemoryCapacity } from "./scripts/lib/process-memory.mts";
+                    console.log(isConstrainedCiCheckHost({
+                      logicalCpuCount: os.availableParallelism(), totalMemoryBytes: os.totalmem(),
+                      memoryCapacityBytes: readProcessMemoryCapacity({}).capacityBytes,
+                    }));
+                  ')"
+                  if [[ "$constrained" == false ]]; then
+                    export GOMAXPROCS="${GOMAXPROCS:-4}" GOMEMLIMIT="${GOMEMLIMIT:-8GiB}"
+                    core_args+=(--threads=2)
+                  fi
+                fi
+                OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE=1 node --import tsx scripts/run-oxlint-shards.mts --only=core "${core_args[@]}"
+                ;;
               lint-extensions) node --import tsx scripts/run-oxlint-shards.mts --only=extensions ;;
               lintformat)
                 # The canonical lint wrapper also owns controller, i18n, and style checks.
@@ -335,7 +367,7 @@ jobs:
     needs: validate_npm_request
     if: ${{ needs.validate_npm_request.result == 'success' && (inputs.preflight_phase == 'prepare' || inputs.preflight_phase == 'all' || inputs.preflight_phase == 'build-only') }}
     # The 2026-09-01 probe delivered 4 CPUs/15 GiB for 16, versus 8 CPUs/31 GiB for 32.
-    # Request 32 to clear parallel-check thresholds; see docs/ci.md#blacksmith-runner-capacity.
+    # Request 32 to clear parallel-check thresholds; see contributing/ci.md#blacksmith-runner-capacity.
     runs-on: *linux_runner_xlarge
     outputs:
       prepared_bundle_json: ${{ steps.describe.outputs.bundle_json }}
@@ -415,6 +447,7 @@ jobs:
         env:
           OPENCLAW_BUILD_TIMESTAMP: ${{ steps.preflight_cache_key.outputs.timestamp }}
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
+          OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1"
         run: pnpm build:package
 
       - name: Ensure Control UI release artifact

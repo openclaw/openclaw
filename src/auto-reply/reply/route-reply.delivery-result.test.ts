@@ -150,6 +150,8 @@ describe("routeReply delivery result", () => {
   });
 
   it.each([
+    ["cancelled_by_reply_payload_sending_hook", { suppressed: true }],
+    ["empty_after_reply_payload_sending_hook", { suppressed: true }],
     ["cancelled_by_message_sending_hook", { suppressed: true }],
     ["empty_after_message_sending_hook", { suppressed: true }],
     ["adapter_returned_no_send", { suppressed: true }],
@@ -164,6 +166,10 @@ describe("routeReply delivery result", () => {
       expect(await routeReply()).toEqual({ ok: true, delivered: false, ...outcome });
     },
   );
+
+  it("keeps an empty legacy result distinct from an intentional omission or an identityless send", async () => {
+    expect(await routeReply()).toEqual({ ok: true, delivered: false });
+  });
 
   it.each(["suppressed", "unknown", "ok", ""])(
     "preserves an earlier editable message id after %s",

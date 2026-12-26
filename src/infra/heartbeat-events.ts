@@ -7,7 +7,7 @@ type HeartbeatIndicatorType = "ok" | "alert" | "error";
 
 const TARGET_NONE_MESSAGE = "Heartbeat delivery is disabled by configuration (target: none).";
 const NO_ROUTE_MESSAGE =
-  "Heartbeat has no delivery route yet. Message your bot once, or set agents.defaults.heartbeat.target.";
+  "Heartbeat has no delivery route yet. Message your bot once, or edit the automation's delivery target.";
 
 export type HeartbeatEventPayload = {
   ts: number;

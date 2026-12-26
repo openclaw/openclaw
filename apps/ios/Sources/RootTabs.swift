@@ -15,14 +15,15 @@ private struct RootSidebarSettledReader<Content: View>: View {
 
 /// Applies the settled drawer coverage to the chat. Reading it here keeps a toggle from
 /// re-evaluating the destination views that RootTabs builds.
-private struct RootSidebarObscuredEnvironment: ViewModifier {
+struct RootSidebarObscuredEnvironment: ViewModifier {
     let presentation: RootSidebarPresentation
     let isDrawerLayout: Bool
+    let isRootCovered: Bool
 
     func body(content: Content) -> some View {
         content.environment(
             \.openClawChatIsObscured,
-            self.isDrawerLayout && self.presentation.isSettledPresented)
+            self.isRootCovered || (self.isDrawerLayout && self.presentation.isSettledPresented))
     }
 }
 
@@ -42,6 +43,7 @@ struct RootTabs: View {
         let sessionKey: String
         let routingContract: String?
         let isConnected: Bool
+        let isSceneActive: Bool
         let isRecording: Bool
         let isAttachmentOwnerPinned: Bool
         let newChatRequestID: Int
@@ -57,14 +59,15 @@ struct RootTabs: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @AppStorage("screen.preventSleep") private var preventSleep: Bool = true
-    @AppStorage("onboarding.requestID") private var onboardingRequestID: Int = 0
-    @AppStorage("gateway.onboardingComplete") private var onboardingComplete: Bool = false
-    @AppStorage("gateway.hasConnectedOnce") private var hasConnectedOnce: Bool = false
-    @AppStorage("gateway.preferredStableID") private var preferredGatewayStableID: String = ""
-    @AppStorage("gateway.manual.enabled") private var manualGatewayEnabled: Bool = false
-    @AppStorage("gateway.manual.host") private var manualGatewayHost: String = ""
-    @AppStorage("onboarding.quickSetupDismissed") private var quickSetupDismissed: Bool = false
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
+    @StoredPreference("screen.preventSleep") private var preventSleep: Bool = true
+    @StoredPreference("onboarding.requestID") private var onboardingRequestID: Int = 0
+    @StoredPreference("gateway.onboardingComplete") private var onboardingComplete: Bool = false
+    @StoredPreference("gateway.hasConnectedOnce") private var hasConnectedOnce: Bool = false
+    @StoredPreference("gateway.preferredStableID") private var preferredGatewayStableID: String = ""
+    @StoredPreference("gateway.manual.enabled") private var manualGatewayEnabled: Bool = false
+    @StoredPreference("gateway.manual.host") private var manualGatewayHost: String = ""
+    @StoredPreference("onboarding.quickSetupDismissed") private var quickSetupDismissed: Bool = false
     @State private var selectedSidebarDestination: SidebarDestination = Self.initialSidebarDestination
     @State private var endPullHandoff = ChatEndPullHandoff()
     @State private var sidebarModel = RootSidebarModel()
@@ -83,7 +86,7 @@ struct RootTabs: View {
     @State private var sidebarPresentation: RootSidebarPresentation
     @State private var initialSidebarVisibilityOverride: Bool?
     @State private var splitSidebarVisibility: Bool?
-    @State private var isSidebarDrawerLayout: Bool = false
+    @State private var isSidebarDrawerLayout = UIDevice.current.userInterfaceIdiom == .phone
     @State private var didResolveSidebarLayout: Bool = false
     @State private var presentedSheet: PresentedSheet?
     @State private var settingsSheetPath: [SettingsRoute] = []
@@ -200,6 +203,7 @@ struct RootTabs: View {
             sessionKey: self.appModel.chatSessionKey,
             routingContract: self.appModel.chatSessionRoutingContract,
             isConnected: self.appModel.isOperatorGatewayConnected,
+            isSceneActive: self.scenePhase == .active,
             isRecording: self.appModel.voiceNoteRecorder.ownsPendingChatAttachment,
             isAttachmentOwnerPinned: self.appModel.chatPresentation.viewModel?.isAttachmentOwnerPinned == true,
             newChatRequestID: self.appModel.newChatRequestID,
@@ -253,10 +257,16 @@ struct RootTabs: View {
                 onHide: self.hideSidebar,
                 sidebar: self.sidebarColumn(drawerSafeAreaInsets: isDrawerLayout ? proxy.safeAreaInsets : nil),
                 detail: self.sidebarDetailNavigationShell
+                    .padding(
+                        .trailing,
+                        isDrawerLayout && self.selectedSidebarDestination == .chat
+                            ? -proxy.safeAreaInsets.trailing : 0)
                     .environment(\.openClawChatStatusBarInset, isDrawerLayout ? proxy.safeAreaInsets.top : 0)
                     .modifier(RootSidebarObscuredEnvironment(
                         presentation: self.sidebarPresentation,
-                        isDrawerLayout: isDrawerLayout)),
+                        isDrawerLayout: isDrawerLayout,
+                        isRootCovered: self.presentedSheet != nil || self.showGatewayProblemDetails ||
+                            self.showOnboarding || self.isSearchPresented)),
                 contentSafeAreaInsets: proxy.safeAreaInsets)
                 .onChange(of: layoutMode, initial: true) { _, mode in
                     self.updateSidebarLayout(mode)
@@ -365,6 +375,8 @@ struct RootTabs: View {
             ChatProTab(
                 selectLinkedSession: self.selectSidebarSession,
                 openSessionDashboard: self.openSessionDashboard,
+                isCurrentRoute: self.subagentChat == nil,
+                hasVerticalToolbar: self.hasVerticalToolbar,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }
@@ -492,8 +504,9 @@ struct RootTabs: View {
                 ? Self.sidebarHideButtonAccessibilityIdentifier
                 : Self.sidebarShowButtonAccessibilityIdentifier,
             drawerPresentation: self.isSidebarDrawerLayout ? self.sidebarPresentation : nil,
+            staysShownBesideDrawer: self.hasVerticalToolbar,
             hasApprovalAttention: self.hasApprovalInAnotherSession,
-            action: hidesSidebar ? { self.hideSidebar() } : { self.showSidebar() })
+            action: { self.sidebarPresentation.isPresented ? self.hideSidebar() : self.showSidebar() })
     }
 
     static var sidebarHideLabel: OpenClawTextValue {

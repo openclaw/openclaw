@@ -198,17 +198,17 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
   try {
     assertCurrent();
     handle = await fs.open(temporaryPath, "wx", MEDIA_FILE_MODE);
-    const retained = handle;
+    let retained = handle;
     const expected = fsSync.fstatSync(retained.fd, { bigint: true });
-    const assertCreatedFile = (filePath: string) => {
-      const opened = fsSync.fstatSync(retained.fd, { bigint: true });
+    const assertCreatedFile = (filePath: string, links = 1n, openedHandle = retained) => {
+      const opened = fsSync.fstatSync(openedHandle.fd, { bigint: true });
       const current = fsSync.lstatSync(filePath, { bigint: true });
       if (
         !opened.isFile() ||
         !current.isFile() ||
         current.isSymbolicLink() ||
-        opened.nlink !== 1n ||
-        current.nlink !== 1n ||
+        opened.nlink !== links ||
+        current.nlink !== links ||
         opened.dev !== expected.dev ||
         opened.ino !== expected.ino ||
         current.dev !== expected.dev ||
@@ -259,10 +259,42 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
     }
     assertPublicationAllowed();
     finalId = result.id;
-    await mediaRoot.move(temporaryName, finalId, {
-      overwrite: false,
-      assertBeforeMutation: assertPublicationAllowed,
-    });
+    try {
+      await mediaRoot.move(temporaryName, finalId, {
+        overwrite: false,
+        assertBeforeMutation: assertPublicationAllowed,
+      });
+    } catch (error) {
+      if (
+        !(error instanceof FsSafeError) ||
+        error.details?.fallback !== "link-unlink" ||
+        error.details?.publication !== "published" ||
+        error.details?.sourceRemoval !== "removed"
+      ) {
+        throw error;
+      }
+      const publishedPath = path.join(mediaRoot.rootReal, finalId);
+      assertRequestedDirectory();
+      assertMediaDirectory();
+      assertCreatedFile(publishedPath, 2n);
+      if (fsSync.lstatSync(temporaryPath, { throwIfNoEntry: false })) {
+        throw error;
+      }
+      const published = await mediaRoot.open(finalId, { hardlinks: "allow" });
+      try {
+        assertRequestedDirectory();
+        assertMediaDirectory();
+        assertCreatedFile(publishedPath, 2n);
+        assertCreatedFile(publishedPath, 2n, published.handle);
+      } catch (verificationError) {
+        await published.handle.close();
+        throw verificationError;
+      }
+      const previous = retained;
+      retained = published.handle;
+      handle = retained;
+      await previous.close();
+    }
     resource.assertCurrent();
     if (params.durable) {
       assertCurrent();

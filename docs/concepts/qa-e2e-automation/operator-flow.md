@@ -1,6 +1,6 @@
 ---
 doc-schema-version: 1
-summary: "Bring up QA Lab and run the observability, Matrix, Discord Mantis, Slack desktop, and credential-pool lanes."
+summary: "Start QA Lab, and run the observability, Matrix, Discord Mantis, and Slack desktop tests"
 read_when:
   - You are running a QA lane end to end
   - You need the Matrix live lane or a Mantis runner
@@ -9,57 +9,19 @@ title: "Operator flow"
 
 ## Operator flow
 
-The current QA operator flow is a two-pane QA site:
-
-- Left: Gateway dashboard (Control UI) with the agent.
-- Right: QA Lab, showing the Slack-ish transcript and scenario plan.
-
-Run it with:
+QA Lab shows two panes: the Control UI with the agent, and the test chat with the scenario plan. Start it from a source checkout:
 
 ```bash
 pnpm qa:lab:up
 ```
 
-That builds the QA site, starts the Docker-backed gateway lane, and exposes
-the QA Lab page where an operator or automation loop can give the agent a QA
-mission, observe real channel behavior, and record what worked, failed, or
-stayed blocked.
+This builds the site, starts the Gateway in Docker, and prints the URL.
 
-Run QA Lab from a matching current source checkout. Once the lab loads, capture
-requests check for async proxy capture support and report an upgrade error if it
-is missing; unrelated lab operations do not require that capture capability.
-This operation check does not establish full compatibility with older hosts:
-current QA source also requires SDK imports such as `sqlite-runtime-testing`
-that the published 2026.9.6 package excludes, so its QA CLI can fail before the
-capture check runs.
+Choose what to run in the **Scenarios** panel. **Profile** runs a preset list, and checking scenarios replaces it. In **Config**, set the provider, models, channel, channel driver, evidence mode, and runtime pair. The **Run** panel shows what will run, and why anything is excluded.
 
-The Runner's Scenarios panel can launch flow, Playwright, Vitest, and script
-catalog entries together. **Profile** uses the taxonomy-owned membership plan;
-checking scenarios creates an explicit override, while **Profile** in the
-Scenarios panel returns to server-resolved profile membership.
+Only one run can be active. A second one gets HTTP 409, and HTTP 503 while QA Lab shuts down.
 
-Config also exposes **Provider lane**, primary and alternate models,
-**Execution channel**, **Channel driver**, **Evidence mode**, **Runtime pair**,
-and **Runtime-pair lane** (`core`, `extended`, or `soak`). Provider/model,
-runtime, and channel-driver choices remain independent: for example, Real
-frontier providers can use the Crabline channel driver, and Synthetic (mock) can
-use Real channels. The server resolves taxonomy membership, provider/model
-eligibility, declared `execution.channel`, runtime-pair-lane membership, and
-supported execution kinds before launch. The Run panel shows the selected
-execution kinds plus explicit exclusions or errors. Unknown, empty explicit,
-profile-incompatible, or lane-incompatible selections are rejected instead of
-being replaced by a default suite.
-
-QA Lab serializes suites and self-checks. While either is running, new suite,
-self-check, and reset requests return HTTP 409. Shutdown drains the accepted run
-before closing its bus and capture store, using its existing execution deadlines.
-It does not cancel that run. While the HTTP server remains reachable during the
-drain, new suite, self-check, and reset requests return HTTP 503. Unaccepted requests may disconnect
-at the existing HTTP shutdown deadline; a suite whose planning crosses shutdown
-cannot start.
-
-For faster QA Lab UI iteration without rebuilding the Docker image each time,
-start the stack with a bind-mounted QA Lab bundle:
+To work on the QA Lab UI without rebuilding the image each time:
 
 ```bash
 pnpm openclaw qa docker-build-image
@@ -68,87 +30,38 @@ pnpm qa:lab:up:fast
 pnpm qa:lab:watch
 ```
 
-`qa:lab:up:fast` keeps the Docker services on a prebuilt image and
-bind-mounts `extensions/qa-lab/web/dist` into the `qa-lab` container.
-`qa:lab:watch` rebuilds that bundle on change, and the browser auto-reloads
-when the QA Lab asset hash changes.
+The browser reloads when the UI changes.
 
 ### Observability smokes
 
-<Note>
-Observability QA stays source-checkout only. The npm tarball intentionally
-omits QA Lab (and `qa-channel`), so package Docker release lanes
-do not run `qa` commands. Run these from a built source checkout when
-changing diagnostics instrumentation.
-</Note>
+Run these from a built source checkout when you change diagnostics. The npm package does not include QA Lab.
 
-| Alias                                   | What it runs                                                                                                                            |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm qa:otel:smoke`                    | Local OpenTelemetry receiver plus the `otel-trace-smoke` scenario with `diagnostics-otel` enabled.                                      |
-| `pnpm qa:otel:collector-smoke`          | Same lane behind a real OpenTelemetry Collector Docker container. Use it when changing endpoint wiring or collector/OTLP compatibility. |
-| `pnpm qa:prometheus:smoke`              | The `docker-prometheus-smoke` scenario with `diagnostics-prometheus` enabled.                                                           |
-| `pnpm qa:observability:smoke`           | `qa:otel:smoke` followed by `qa:prometheus:smoke`.                                                                                      |
-| `pnpm qa:observability:collector-smoke` | `qa:otel:collector-smoke` followed by `qa:prometheus:smoke`.                                                                            |
+| Alias                                   | What it runs                                                                                     |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `pnpm qa:otel:smoke`                    | An agent turn that must export OpenTelemetry traces, metrics, and logs to a local receiver.      |
+| `pnpm qa:otel:collector-smoke`          | The same, through a real OpenTelemetry Collector container. Use it for endpoint or OTLP changes. |
+| `pnpm qa:prometheus:smoke`              | A check of the Prometheus metrics. Requests without authentication must be rejected.             |
+| `pnpm qa:observability:smoke`           | `qa:otel:smoke`, then `qa:prometheus:smoke`.                                                     |
+| `pnpm qa:observability:collector-smoke` | `qa:otel:collector-smoke`, then `qa:prometheus:smoke`.                                           |
 
-`qa:otel:smoke` starts a local OTLP/HTTP receiver, runs a minimal QA-channel
-agent turn, then asserts traces, metrics, and logs are exported. It decodes
-the exported protobuf trace spans and checks the release-critical shape:
-`openclaw.run`, `openclaw.harness.run`, a latest GenAI semantic-convention
-model-call span, `openclaw.context.assembled`, and `openclaw.message.delivery`
-must all be present. The smoke forces
-`OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental`, so the model-call
-span must use the `{gen_ai.operation.name} {gen_ai.request.model}` name; model
-calls must not export `StreamAbandoned` on successful turns; raw diagnostic
-IDs and `openclaw.content.*` attributes must stay out of the trace. The scenario
-prompt asks the model to reply with a fixed marker and to withhold a fixed
-secret string; the raw OTLP payloads must not contain either, or the QA
-session key derived from the scenario id. It writes `otel-smoke-summary.json`
-next to the QA suite artifacts.
-
-`qa:prometheus:smoke` verifies unauthenticated scrapes are rejected, then
-checks the authenticated scrape includes release-critical metric families
-without prompt content, response content, raw diagnostic identifiers, auth
-tokens, or local paths.
+These tests fail if exported data contains prompts, answers, secrets, or raw IDs. The OpenTelemetry tests write `otel-smoke-summary.json`.
 
 ### Matrix live lane
 
-For a transport-real Matrix lane that does not require model-provider
-credentials, use the fixed-response mock OpenAI provider:
+This runs the real Matrix plugin on a temporary Tuwunel server in Docker, so you need no Matrix account. With a mock model, you also need no provider key:
 
 ```bash
 pnpm openclaw qa matrix --provider-mode mock-openai
 ```
 
-For the live-frontier provider lane, supply OpenAI-compatible credentials
-explicitly:
+With a live model:
 
 ```bash
 OPENCLAW_LIVE_OPENAI_KEY="${OPENAI_API_KEY}" \
   pnpm openclaw qa matrix --provider-mode live-frontier
 ```
 
-Plain `pnpm openclaw qa matrix` runs every flow scenario that explicitly
-declares Matrix eligibility through `execution.channel` or
-`execution.channels`, and it continues after scenario failures. Use
-`--fail-fast` for a shorter feedback loop or repeat `--scenario <id>` for an
-explicit subset, including portable scenarios with no channel restriction.
-
-Matrix live implementations live under
-`extensions/qa-lab/src/live-transports/matrix/scenarios/`.
-
-The adapter provisions a disposable Tuwunel homeserver in Docker (default image
-`ghcr.io/matrix-construct/tuwunel:v1.9.3`, pinned to its multi-architecture OCI
-index digest; server name `matrix-qa.test`, Docker-assigned host port), registers
-temporary driver, SUT, and observer users, seeds the required rooms, and records the
-redacted request/response boundary. It then runs the real Matrix plugin inside
-a child QA gateway scoped to that transport (no `qa-channel`) and tears the
-environment down.
-
-The v1.9.3 GHCR index resolves to
-`sha256:678b7f5350e06a41614444497c587da9dddf66767e4068a27480402f3c1367d0`.
-`docker buildx imagetools inspect ghcr.io/matrix-construct/tuwunel:v1.9.3`
-reports manifests for `linux/arm64`, `linux/amd64`, `linux/amd64/v2`, and
-`linux/amd64/v3`.
+By default, this runs every Matrix scenario and continues after failures.
 
 Common options:
 
@@ -165,72 +78,29 @@ Common options:
 | `--repo-root <path>`     | current directory | Run from a neutral working directory.                                             |
 | `--sut-account <id>`     | `sut`             | Select the Matrix account id in the child gateway config.                         |
 
-Matrix QA does not lease shared Matrix credentials: the adapter creates
-disposable users locally, so it does not accept `--credential-source` or
-`--credential-role`. Override the homeserver image with
-`OPENCLAW_QA_MATRIX_TUWUNEL_IMAGE`; tune negative no-reply assertions with
-`OPENCLAW_QA_MATRIX_NO_REPLY_WINDOW_MS` (default `8000`, clamped to the active
-scenario timeout). The single-shot command exits normally after artifacts
-flush; errors are reported through the standard error path and set exit code 1.
+Matrix does not accept `--credential-source` or `--credential-role`. `--concurrency <count>` runs fewer scenarios at once.
 
-Each run writes the normal QA Lab artifacts under the selected output
-directory: `qa-suite-report.md`, `qa-suite-summary.json`, and
-`qa-evidence.json`. If cleanup fails, run the printed
-`docker compose ... down --remove-orphans` recovery command. On slow runners,
-increase the no-reply window; on fast CI, a smaller window can shorten negative
-assertions.
+| Variable                                | Default                                   | Meaning                                                                        |
+| --------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------ |
+| `OPENCLAW_QA_MATRIX_TUWUNEL_IMAGE`      | `ghcr.io/matrix-construct/tuwunel:v1.9.3` | Server image                                                                   |
+| `OPENCLAW_QA_MATRIX_NO_REPLY_WINDOW_MS` | `8000`                                    | How long to wait before deciding that no reply came. Raise it on slow machines |
 
-The catalog covers transport behavior that unit tests cannot prove end to
-end: mention gating, allow-bot policies, allowlists, top-level and threaded
-replies, DM routing, reaction handling, inbound edit suppression, restart
-replay dedupe, homeserver interruption recovery, approval metadata delivery,
-media handling, and Matrix E2EE bootstrap/recovery/verification flows. The
-E2EE CLI scenarios also drive `openclaw matrix encryption setup` and
-verification commands through the same disposable homeserver before checking
-gateway replies.
-
-CI uses the same command surface in
-`.github/workflows/qa-live-transports-convex.yml`. Scheduled, release, and
-manual runs execute the catalog-derived selection in one job with up to four
-isolated host workers. Each worker owns its disposable homeserver, Gateway,
-state, and artifacts. Scenario membership stays catalog-owned; `--fail-fast`
-keeps execution serial and stops after the first failure.
-Use `openclaw qa matrix --concurrency <count>` to request fewer workers;
-values above the transport limit stay capped.
+Each run writes `qa-suite-report.md`, `qa-suite-summary.json`, and `qa-evidence.json`. If cleanup fails, run the printed `docker compose ... down --remove-orphans` command.
 
 ### Discord Mantis scenarios
 
-Discord also has Mantis-only opt-in scenarios for bug reproduction. Use
-`--scenario discord-status-reactions-tool-only` for the explicit status
-reaction timeline, or `--scenario discord-thread-reply-filepath-attachment`
-to create a real Discord thread and verify that `message.thread-reply`
-preserves a `filePath` attachment. These scenarios stay out of the default
-live Discord lane because they are before/after repro checks rather than
-broad smoke coverage. The thread-attachment Mantis workflow can also add a
-logged-in Discord Web witness video when
-`MANTIS_DISCORD_VIEWER_CHROME_PROFILE_DIR` or
-`MANTIS_DISCORD_VIEWER_CHROME_PROFILE_TGZ_B64` is configured in the QA
-environment. That viewer profile is only for visual capture; the pass/fail
-decision still comes from the Discord REST oracle.
+These reproduce specific bugs and do not run by default:
 
-For the other transport-real smoke lanes:
+- `--scenario discord-status-reactions-tool-only` records the status reactions.
+- `--scenario discord-thread-reply-filepath-attachment` checks that a thread reply keeps its `filePath` attachment.
 
-```bash
-pnpm openclaw qa buzz
-pnpm openclaw qa discord
-pnpm openclaw qa slack
-pnpm openclaw qa telegram
-pnpm openclaw qa whatsapp
-```
+To also record a video of the thread in Discord Web, set `MANTIS_DISCORD_VIEWER_CHROME_PROFILE_DIR` or `MANTIS_DISCORD_VIEWER_CHROME_PROFILE_TGZ_B64`. The video does not affect the result.
 
-They target a pre-existing real channel with two bots or accounts (driver +
-SUT). Required env vars, scenario lists, output artifacts, and the Convex
-credential pool for those five transports are documented in
-[Buzz, Discord, Slack, Telegram, and WhatsApp QA reference](/concepts/qa-e2e-automation/channel-qa-reference#buzz-discord-slack-telegram-and-whatsapp-qa-reference).
+For the live tests on other channels, see the [channel QA reference](/concepts/qa-e2e-automation/channel-qa-reference#buzz-discord-slack-telegram-and-whatsapp-qa-reference).
 
 ### Mantis Slack desktop and visual-task runners
 
-For a full Slack desktop VM run with VNC rescue, run:
+To run the Slack tests on a desktop VM that you can open with VNC:
 
 ```bash
 pnpm openclaw qa mantis slack-desktop-smoke \
@@ -239,28 +109,16 @@ pnpm openclaw qa mantis slack-desktop-smoke \
   --keep-lease
 ```
 
-That command leases a Crabbox desktop/browser machine, runs the Slack live
-lane inside the VM, opens Slack Web in the VNC browser, captures the desktop,
-and copies `slack-qa/`, `slack-desktop-smoke.png`, and
-`slack-desktop-smoke.mp4` (when video capture is available) back to the
-Mantis artifact directory. Crabbox desktop/browser leases provide the capture
-tools and browser/native-build helper packages up front, so the scenario
-should only install fallbacks on older leases. Mantis reports total and
-per-phase timings in `mantis-slack-desktop-smoke-report.md` so slow runs show
-whether time went into lease warmup, credential acquisition, remote setup, or
-artifact copy. Reuse `--lease-id <cbx_...>` after logging in to Slack Web
-manually through VNC; reused leases also keep Crabbox's pnpm store cache
-warm. The default `--hydrate-mode source` verifies from a source checkout and
-runs install/build inside the VM. Use `--hydrate-mode prehydrated` only when
-the reused remote workspace already has `node_modules` and a built `dist/`;
-that mode skips the expensive install/build step and refuses to run when the
-workspace is not ready. With `--gateway-setup`, Mantis leaves a persistent
-OpenClaw Slack gateway running inside the VM on port `38973`; without it, the
-command runs the normal bot-to-bot Slack QA lane and exits after artifact
-capture.
+This opens Slack Web in the VM and saves `slack-qa/`, `slack-desktop-smoke.png`, and, when available, `slack-desktop-smoke.mp4`. `mantis-slack-desktop-smoke-report.md` shows how long each step took.
 
-To prove native Slack approval UI with desktop evidence, run the Mantis
-approval checkpoint mode:
+| Flag                         | Use                                                                                                        |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `--gateway-setup`            | Leaves a Slack Gateway running in the VM on port `38973`. Without it, the command runs the tests and exits |
+| `--lease-id <cbx_...>`       | Reuses a VM, for example after you sign in to Slack Web through VNC                                        |
+| `--hydrate-mode source`      | Installs and builds in the VM. This is the default                                                         |
+| `--hydrate-mode prehydrated` | Skips that. The reused VM must already have `node_modules` and a built `dist/`                             |
+
+To capture Slack approvals before and after a decision:
 
 ```bash
 pnpm openclaw qa mantis slack-desktop-smoke \
@@ -269,30 +127,11 @@ pnpm openclaw qa mantis slack-desktop-smoke \
   --credential-role maintainer
 ```
 
-This mode is mutually exclusive with `--gateway-setup`. It runs the Slack
-approval scenarios, rejects non-approval scenario ids, waits at each pending
-and resolved approval state, renders the observed Slack API message into
-`approval-checkpoints/<scenario>-pending.png` and
-`approval-checkpoints/<scenario>-resolved.png`, then fails if any checkpoint,
-message evidence, acknowledgement, or rendered screenshot is missing or
-empty. Cold CI leases may still show Slack sign-in in
-`slack-desktop-smoke.png`; the approval checkpoint images are the visual
-proof for this lane.
+This cannot be combined with `--gateway-setup`, and accepts only approval scenarios. It saves `approval-checkpoints/<scenario>-pending.png` and `approval-checkpoints/<scenario>-resolved.png`, and fails if one is missing. To test Codex approvals, add `--scenario slack-codex-approval-exec-native` or `--scenario slack-codex-approval-plugin-native`.
 
-The default checkpoint run keeps the two standard Slack approval scenarios.
-To capture either opt-in Codex approval route, select it explicitly with
-`--scenario slack-codex-approval-exec-native` or
-`--scenario slack-codex-approval-plugin-native`; Mantis accepts both and emits
-the same pending/resolved screenshot pair. The runner expands its checkpoint
-and remote-command deadlines for each selected Codex route so the full
-approval, agent completion, and resolved-update sequence can finish.
+For the checklist, GitHub workflow, and failure handling, see [Mantis Slack Desktop Runbook](/concepts/mantis-slack-desktop-runbook).
 
-The operator checklist, GitHub workflow dispatch command, evidence-comment
-contract, hydrate-mode decision table, timing interpretation, and failure
-handling steps live in
-[Mantis Slack Desktop Runbook](/concepts/mantis-slack-desktop-runbook).
-
-For an agent/CV style desktop task, run:
+To let a model check what a browser shows:
 
 ```bash
 pnpm openclaw qa mantis visual-task \
@@ -301,34 +140,14 @@ pnpm openclaw qa mantis visual-task \
   --vision-model openai/gpt-5.6-luna
 ```
 
-`visual-task` leases or reuses a Crabbox desktop/browser machine, starts
-`crabbox record --while`, drives the visible browser through a nested
-`visual-driver`, captures `visual-task.png`, runs `openclaw infer image
-describe` against the screenshot when `--vision-mode image-describe` is
-selected, and writes `visual-task.mp4`, `mantis-visual-task-summary.json`,
-`mantis-visual-task-driver-result.json`, and
-`mantis-visual-task-report.md`. When `--expect-text` is set, the vision
-prompt asks for a structured JSON verdict (`visible`, `evidence`, `reason`)
-and only passes when the model reports `visible: true` with evidence that
-cites the expected text; a `visible: false` response that merely quotes the
-target text still fails the assertion. Use `--vision-mode metadata` for a
-no-model smoke that proves the desktop, browser, screenshot, and video
-plumbing without calling an image-understanding provider. Recording is a
-required artifact for `visual-task`; if Crabbox records no non-empty
-`visual-task.mp4`, the task fails even when the visual driver passed. On
-failure, Mantis keeps the lease for VNC unless the task had already passed
-and `--keep-lease` was not set.
+This records the browser and saves `visual-task.png`, `visual-task.mp4`, and `mantis-visual-task-report.md`. With `--expect-text`, it passes only if the model confirms that the text is visible. `--vision-mode metadata` checks the desktop and recording without a model. The task fails if there is no video. After a failure, the VM stays available through VNC.
 
 ### Credential pool health check
 
-Before using pooled live credentials, run:
+Before you use pooled credentials, run:
 
 ```bash
 pnpm openclaw qa credentials doctor
 ```
 
-The doctor checks Convex broker env (`OPENCLAW_QA_CONVEX_SITE_URL`,
-`OPENCLAW_QA_CONVEX_ENDPOINT_PREFIX`), validates endpoint settings, reports
-only set/missing status for `OPENCLAW_QA_CONVEX_SECRET_CI` and
-`OPENCLAW_QA_CONVEX_SECRET_MAINTAINER`, and verifies admin/list reachability
-when the maintainer secret is present.
+This checks `OPENCLAW_QA_CONVEX_SITE_URL` and `OPENCLAW_QA_CONVEX_ENDPOINT_PREFIX`. It shows only whether `OPENCLAW_QA_CONVEX_SECRET_CI` and `OPENCLAW_QA_CONVEX_SECRET_MAINTAINER` are set. With the maintainer secret, it also checks that the pool can be reached.
