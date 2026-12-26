@@ -1,9 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import type { McpToolCatalogDiagnostic } from "../agents/agent-bundle-mcp-catalog.types.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
-import { resolveMcpOAuthClientSecret } from "../agents/mcp-oauth-client-secret.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
@@ -78,27 +76,10 @@ export async function probeMcpServers(
 ) {
   const { recoverMcpDockerServers } = await import("../agents/mcp-docker-recovery.js");
   await recoverMcpDockerServers(Object.values(servers));
-  const resolvedServers = { ...servers };
-  const secretDiagnostics: McpToolCatalogDiagnostic[] = [];
-  for (const [name, server] of Object.entries(servers)) {
-    if (server.enabled === false) {
-      continue;
-    }
-    try {
-      resolvedServers[name] = await resolveMcpOAuthClientSecret(config, name, server);
-    } catch (err) {
-      secretDiagnostics.push({
-        serverName: name,
-        safeServerName: name,
-        launchSummary: name,
-        message: formatErrorMessage(err),
-      });
-    }
-  }
   const runtime = await createSessionMcpRuntime({
     sessionId,
     workspaceDir: process.cwd(),
-    cfg: { ...config, mcp: { ...config.mcp, servers: resolvedServers } },
+    cfg: { ...config, mcp: { ...config.mcp, servers } },
     manifestRegistry: { plugins: [] },
   });
   let result: Awaited<ReturnType<typeof readMcpProbeResult>>;
@@ -113,14 +94,8 @@ export async function probeMcpServers(
       cleanupError = `${formatErrorMessage(err)}. Rerun this command; if local cleanup still fails, restart the process that owns the MCP connection.`;
     }
   }
-  const blockedBySecret = secretDiagnostics.filter(({ serverName }) => !result.servers[serverName]);
-  const blockedServers = new Set(blockedBySecret.map(({ serverName }) => serverName));
   return {
     ...result,
-    diagnostics: [
-      ...blockedBySecret,
-      ...result.diagnostics.filter(({ serverName }) => !blockedServers.has(serverName)),
-    ],
     ...(cleanupError ? { cleanupError } : {}),
   };
 }

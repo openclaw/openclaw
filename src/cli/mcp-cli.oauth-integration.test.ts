@@ -460,6 +460,7 @@ async function withSavedRegisteredSignIn(
     workspaceDir: string;
     save: (expiresInMs: number, accessToken?: string) => void;
     readGrant: () => ReturnType<typeof readMcpOAuthStore>;
+    stopServer: () => Promise<void>;
   }) => Promise<void>,
   enabled = false,
 ) {
@@ -492,6 +493,7 @@ async function withSavedRegisteredSignIn(
             tokenExpiresAt: Date.now() + expiresInMs,
           }),
         readGrant: () => readMcpOAuthStore(storeKey),
+        stopServer: fixture.close,
       });
     } finally {
       vi.unstubAllEnvs();
@@ -640,6 +642,74 @@ it.each([
     );
   }, true);
 });
+
+const validBearer = { expiresInMs: 3_600_000 };
+const rejectedBearer = { expiresInMs: 3_600_000, accessToken: "fixture-revoked-access-token" };
+const expiredBearer = { expiresInMs: -1_000, accessToken: "fixture-expired-access-token" };
+const refused = "ECONNREFUSED";
+
+it.each([
+  { signIn: "a valid bearer", saved: validBearer, server: "up", cause: undefined },
+  { signIn: "a valid bearer", saved: validBearer, server: "down", cause: refused },
+  { signIn: "a rejected bearer", saved: rejectedBearer, server: "up", cause: missingSecret },
+  { signIn: "an expired bearer", saved: expiredBearer, server: "up", cause: missingSecret },
+  { signIn: "an expired bearer", saved: expiredBearer, server: "down", cause: missingSecret },
+  { signIn: "no sign-in", saved: undefined, server: "up", cause: missingSecret },
+  { signIn: "no sign-in", saved: undefined, server: "down", cause: refused },
+])(
+  "names the cause of a failed probe without the app secret: $signIn, server $server",
+  async ({ saved, server, cause }) => {
+    await withSavedRegisteredSignIn(async ({ sessionParams, save, stopServer }) => {
+      const { run, set } = createCli();
+      await set(sessionParams.cfg.mcp?.servers?.fixture ?? expect.fail("Missing fixture server"));
+      const url = `http://127.0.0.1:${await getFreePort()}/mcp`;
+      await run("set", "other", JSON.stringify({ url, transport: "streamable-http" }));
+      if (saved) {
+        save(saved.expiresInMs, saved.accessToken);
+      }
+      if (server === "down") {
+        await stopServer();
+      }
+      const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      await run("probe", "--json");
+      const diagnostic = (serverName: string, message: string) => ({
+        serverName,
+        safeServerName: serverName,
+        launchSummary: expect.any(String),
+        message: expect.stringContaining(message),
+      });
+      const probed = writeJson.mock.lastCall?.[0];
+      expect(probed).toMatchObject({
+        diagnostics: [
+          ...(cause ? [diagnostic("fixture", cause)] : []),
+          diagnostic("other", refused),
+        ],
+      });
+
+      resetMcpStartupBackoff();
+      const doctor = run("doctor", "fixture", "--probe", "--json");
+      await (cause ? expect(doctor).rejects.toMatchObject({ code: 1 }) : doctor);
+      const checked = writeJson.mock.lastCall?.[0];
+      const error = {
+        level: "error",
+        message: expect.stringMatching(new RegExp(`^check failed: .*${cause}`)),
+      };
+      expect(checked).toMatchObject({
+        servers: [
+          {
+            name: "fixture",
+            ok: !cause,
+            ...(cause ? { issues: expect.arrayContaining([error]) } : {}),
+          },
+        ],
+      });
+      if (cause === refused) {
+        expect(JSON.stringify([probed, checked])).not.toContain(missingSecret);
+      }
+    }, true);
+  },
+);
 
 it.each([false, true])("logs in and probes (pre-registered client: %s)", async (registered) => {
   await withTempHome(`openclaw-mcp-login-${randomUUID()}-`, async () => {
