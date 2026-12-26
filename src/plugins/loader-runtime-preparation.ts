@@ -1,6 +1,10 @@
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import type { loadRuntimePluginCandidate } from "./loader-runtime-candidate.js";
-import { getPluginCache } from "./plugin-cache.js";
+import {
+  assertPluginCacheCurrent,
+  getPluginCache,
+  getPluginCacheRetirementSignal,
+} from "./plugin-cache.js";
 import {
   isPluginSourceAcquisitionError,
   PluginInventoryRetiredError,
@@ -22,11 +26,18 @@ export function* finishPluginCandidate(
   let step = initialStep;
   while (!step.done) {
     const prepare = step.value;
+    const retirement = getPluginCacheRetirementSignal(getPluginCache());
     try {
       yield prepare && (() => runCandidate(prepare));
+      // Retained recoveries see cancellation before cache disposal can begin.
+      assertPluginCacheCurrent(retirement);
       step = runCandidate(() => steps.next());
     } catch (error) {
       step = runCandidate(() => steps.throw(error));
+      // A non-strict candidate can record the failure. Retirement stops the entire load.
+      if (retirement.aborted) {
+        throw error;
+      }
     }
   }
 }

@@ -107,8 +107,10 @@ export class TalkRealtimeRelayOutputOwnership {
   outputGeneration = 0;
   turnId?: string;
   responseId?: string;
+  heardTurnId?: string;
   drain?: { promise: Promise<void>; resolve: () => void };
   private cancelledTerminal?: { responseId?: string };
+  onIdle?: () => void;
   private orderedSpeech = false;
   private speechPending = false;
   private outputInterrupted = false;
@@ -185,7 +187,14 @@ export class TalkRealtimeRelayOutputOwnership {
     this.speechLost = undefined;
     this.speechPending = false;
     this.outputInterrupted = false;
-    queueMicrotask(() => this.sendNextSpeech());
+    queueMicrotask(() => {
+      this.sendNextSpeech();
+      this.onIdle?.();
+    });
+  }
+
+  get idle(): boolean {
+    return this.phase === "unowned" && !this.speechPending;
   }
 
   get discarding(): boolean {
@@ -346,6 +355,8 @@ export type RelayAgentRunRegistration = {
   run: RelayAgentRun;
   onSessionIdChanged?: (sessionId: string) => void;
   isCurrent: (phase?: "active" | "completion") => boolean;
+  isRunning: () => boolean;
+  onEnded: (report: () => void) => void;
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
@@ -382,6 +393,16 @@ export type RelaySession = {
   pendingWorkingToolResults: Map<string, Promise<void>>;
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
   toolResultEpoch: number;
+  lateResults: {
+    follow: (runId: string) => void;
+    settle: (
+      registration: RelayAgentRunRegistration | undefined,
+      result: unknown,
+    ) => { result: unknown; onAccepted?: () => void };
+    discard: () => void;
+    resume: () => void;
+    close: () => void;
+  };
   steeredRun?: RelayAgentRun;
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
@@ -596,6 +617,7 @@ export function resetTalkRealtimeRelayContinuity(
   reason = "session.continuity.reset",
 ): TalkEvent | undefined {
   session.toolResultEpoch += 1;
+  session.lateResults.discard();
   const retiredCallIds = new Set<string>([
     ...session.activeAgentToolCalls.keys(),
     ...session.toolCalls.cancelledCallIds(),

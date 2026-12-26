@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+  buildRealtimeVoiceAgentConsultSpeechPrompt,
   buildRealtimeVoiceAgentConsultWorkingResponse,
 } from "../../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
@@ -37,15 +38,6 @@ const FORCED_CONSULT_CHECKING_PROMPT = [
   "Do not answer the request yet. Wait for the OpenClaw result before giving the actual answer.",
 ].join(" ");
 
-function buildForcedConsultSpeechPrompt(text: string): string {
-  return [
-    "OpenClaw finished checking. Speak this result naturally and concisely.",
-    "Do not mention tool calls, JSON, or internal routing.",
-    "",
-    text,
-  ].join("\n");
-}
-
 export function omitSpokenReplies(text: string, replies: readonly string[] = []): string {
   const remaining = replies
     .reduce((rest, reply) => rest.replace(`\n\n${reply}\n\n`, "\n\n"), `\n\n${text}\n\n`)
@@ -61,7 +53,7 @@ export function speakConsultReply(
 ): void {
   const reply =
     readSpeakableRealtimeVoiceToolResult(omitSpokenReplies(text, replies), { maxChars }) ?? text;
-  session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(reply));
+  session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(reply));
   if (replies) {
     replies.push(reply);
     session.outputOwnership.onSpeechLost(() => replies.splice(replies.lastIndexOf(reply), 1));
@@ -350,6 +342,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   params: {
     result: unknown;
     options?: RealtimeVoiceToolResultOptions;
+    onAccepted?: () => void;
   },
 ): void | Promise<void> {
   const callId = forcedConsult.id;
@@ -481,5 +474,6 @@ export function submitForcedTalkRealtimeRelayToolResult(
       forced: true,
       final: true,
     });
+    params.onAccepted?.();
   });
 }

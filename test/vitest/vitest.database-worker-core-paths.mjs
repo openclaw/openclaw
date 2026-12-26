@@ -425,7 +425,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/reply-run-registry.question-registration.test.ts",
   "src/auto-reply/reply/reply-tool-authority.worker.test.ts",
   "src/auto-reply/reply/session-event-automation-result.test.ts",
-  "src/auto-reply/reply/session-event-batch.test.ts",
+  "src/sessions/wake.test.ts",
   "src/auto-reply/reply/session-event-config-readmission.test.ts",
   "src/auto-reply/reply/session-event-context.test.ts",
   "src/auto-reply/reply/session-event-handoff.test.ts",
@@ -910,6 +910,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/hooks/hooks-install.test.ts",
   "src/infra/state-migrations.audit-logs.windows.test.ts",
   "src/infra/state-migrations.cold-navigation.test.ts",
+  "src/infra/state-migrations.media-persistence.compression.test.ts",
   "src/infra/state-migrations.workspace-setup.windows.test.ts",
   "src/skills/library/service.test.ts",
   "src/skills/library/selection-authority.test.ts",
@@ -1052,6 +1053,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/state/openclaw-agent-participants-migration.test.ts",
   "src/state/openclaw-agent-trajectory-storage-migration.test.ts",
   "src/state/openclaw-agent-memory-revision-migration.test.ts",
+  "src/state/openclaw-agent-cache-projection.test.ts",
   "src/state/openclaw-agent-cold-archive-chunks-migration.test.ts",
   "src/state/openclaw-agent-cold-navigation-migration.test.ts",
   "src/state/openclaw-agent-creation-operations-migration.test.ts",
@@ -1520,6 +1522,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/prepared-model-runtime.catalog-projection.test.ts",
   "src/agents/prepared-model-runtime.metadata-handoff.test.ts",
   "src/agents/prepared-model-runtime.descriptor-reuse.test.ts",
+  "src/agents/read-after-exec.agent-loop.test.ts",
 ];
 
 const databaseWorkerCoreTestFileSet = new Set(databaseWorkerCoreTestFiles);

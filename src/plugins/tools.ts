@@ -432,7 +432,7 @@ function resolvePluginToolsSynchronously(steps: ResolutionSteps) {
   return step.value;
 }
 
-export function* resolvePluginToolsSteps(
+function* resolvePluginToolsSteps(
   params: PluginToolResolutionParams,
   mode: "sync" | "async",
 ): ResolutionSteps {

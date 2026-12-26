@@ -2,6 +2,10 @@ import { expect, it, vi } from "vitest";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import {
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+  HISTORY_SUMMARY_FAILED_PRESENTATION,
+} from "../shared/run-failure-notice.js";
+import {
   SKILL_READ_CHANGED_MESSAGE,
   SKILL_READ_UNAVAILABLE_MESSAGE,
 } from "../skills/skill-read-error.js";
@@ -37,6 +41,18 @@ it.each([
     notice: selectedLoginSummary,
     summary: selectedLoginSummary,
     presentation: { title: selectedLoginTitle, description: selectedLoginDescription },
+  },
+  {
+    error: "Private device diagnostic",
+    notice:
+      "⚠️ The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
+    summary:
+      "⚠️ The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
+    presentation: {
+      title: "The device runner is offline.",
+      description: "Reconnect it, retry later, or bring the session back to this gateway.",
+      recoveries: ["retry"],
+    },
   },
   {
     error: selectedLoginSummary,
@@ -123,6 +139,36 @@ it.each([
     error,
   });
 });
+
+it.each([{}, { notice: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`, summaryAsTitle: true as const }])(
+  "shows why a missing history summary stopped a model's reply: %j",
+  async (finished) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      expect(report.selectReport(undefined)).toMatchObject({
+        content: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`,
+        details: { presentation: HISTORY_SUMMARY_FAILED_PRESENTATION },
+      });
+      return { ok: true, value: undefined };
+    });
+
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:history-summary",
+        sessionId: "history-summary",
+      },
+      runId: "failed-run",
+      error: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`,
+      errorObservation: { provider: "demo", model: "demo-model" },
+      ...finished,
+    });
+  },
+);
 
 it.each([
   ...[
