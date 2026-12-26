@@ -1,7 +1,7 @@
 import type { ErrorShape, SessionsMessagesSubscribeParams } from "@openclaw/gateway-protocol";
 import { normalizeAgentIdStrict } from "@openclaw/normalization-core/agent-id";
 import { generateUUID } from "@openclaw/normalization-core/uuid";
-import { raceWithTimeout } from "@openclaw/retry";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "@openclaw/retry";
 import {
   GatewayProtocolRequestTimeoutError,
   type GatewayProtocolRequestOptions,
@@ -170,13 +170,13 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const timeout = () => openingTimeout(opening ? 0 : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
     const bounded = <T>(work: Promise<T>) =>
       waiter.deadline === undefined
-        ? work
+        ? racePromiseWithAbortSignal(work, signal)
         : raceWithTimeout(work, waiter.deadline - performance.now(), timeout, { signal });
     const sharing = (entry: SessionMessageSubscriptionEntry) => {
       const owner = [...entry.pending].find((pending) => pending.opening);
       if (
         !opening &&
-        (owner?.initialHistory ||
+        ((owner && (owner.initialHistory || entry.admission === "pending")) ||
           (signal && entry.earlyApproval?.signal === signal) ||
           [...(entry.approvalRequest?.waiters ?? [])].some(
             (pending) => !pending.opening && pending.deadline !== undefined,
@@ -742,7 +742,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       void this.#retire(entry).catch(() => undefined);
     }
     const start = initialHistory && !owner?.sent ? opening?.onSent : undefined;
-    const timeoutMs = Math.min(opening?.timeoutMs ?? limit, start ? Infinity : remaining);
+    const budget = Math.min(opening?.timeoutMs ?? limit, start ? Infinity : remaining);
     const onSent = () => {
       if (owner && !owner.sent) {
         owner.sent = true;
@@ -767,8 +767,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         }
       }
     };
-    const bounded = opening && Number.isFinite(timeoutMs);
-    if (owner && bounded && initialHistory) {
+    const bounded = opening && Number.isFinite(budget);
+    const timeoutMs = bounded && initialHistory ? budget : Math.min(budget, limit);
+    if (owner && bounded) {
       owner.shareUntil = performance.now() + timeoutMs;
     }
     const initialHistoryResponseWindow = !bounded
@@ -795,7 +796,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         initialHistory: subscription?.initialHistory,
       },
       {
-        timeoutMs: bounded && initialHistory ? timeoutMs : Math.min(timeoutMs, limit),
+        timeoutMs,
         ...((bounded || background) && signal ? { signal, retainSentResultOnAbort: true } : {}),
         ...(bounded || background ? { background: true } : {}),
         ...(bounded && (start || signal) ? { onSent } : {}),
