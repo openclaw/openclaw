@@ -20,7 +20,7 @@ import {
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
   renderMessagePresentationFallbackText,
-  type MessagePresentation,
+  type MessagePresentationBlock,
 } from "../../interactive/payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
@@ -83,7 +83,7 @@ type SendActionParams = {
   to: string;
   message: string;
   payload?: ReplyPayload;
-  crossContextOriginBlocks?: MessagePresentation["blocks"];
+  crossContextOriginBlock?: MessagePresentationBlock;
   mediaUrl?: string;
   mediaUrls?: string[];
   buffer?: string;
@@ -199,9 +199,9 @@ export async function executeSendAction(params: SendActionParams): Promise<{
         ? defaultPayload
         : null);
   const corePayload = unmarkedCorePayload && markAgentControls(unmarkedCorePayload);
-  if (corePayload && params.crossContextOriginBlocks) {
+  if (corePayload && params.crossContextOriginBlock) {
     setReplyPayloadMetadata(corePayload, {
-      crossContextOriginBlocks: params.crossContextOriginBlocks,
+      crossContextOriginBlock: params.crossContextOriginBlock,
     });
   }
   const producerSession = buildOutboundSessionContext({

@@ -166,12 +166,100 @@ describe("message_sending presentation", () => {
     expect(entry.payload).toEqual({ text: "Rewritten" });
   });
 
+  describe("with text that is only the card's fallback", () => {
+    const fallback: ReplyPayload = {
+      text: "Build failed\nhttps://tracker.example/issue/42",
+      presentation: {
+        title: "Build failed",
+        titleUrl: "https://tracker.example/issue/42",
+        blocks: [{ type: "text", text: "Step 3" }],
+      },
+      presentationTextMode: "fallback",
+    };
+    const replaceWith = (result: object) => (() => result) as never;
+
+    it("sends nothing when a hook removes the card", async () => {
+      const entry = await prepareEntry(
+        "anyone",
+        replaceWith({ presentation: { blocks: [] } }),
+        structuredClone(fallback),
+      );
+      expect(entry).toMatchObject({
+        status: "suppressed",
+        reason: "empty_after_message_sending_hook",
+      });
+    });
+
+    it("still sends the media when a hook removes the card", async () => {
+      const mediaUrl = "https://example.test/log.png";
+      const entry = await prepareFor("anyone", replaceWith({ presentation: { blocks: [] } }), {
+        ...structuredClone(fallback),
+        mediaUrl,
+      });
+      expect(entry.payload.mediaUrl).toBe(mediaUrl);
+      expect(entry.payload).not.toHaveProperty("presentation");
+      expect(entry.payload).not.toHaveProperty("presentationTextMode");
+      expect(JSON.stringify(entry)).not.toContain("tracker.example");
+    });
+
+    it("rebuilds the text from a replaced card", async () => {
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => ({
+          presentation: JSON.parse(rewritten(JSON.stringify(event.presentation))),
+        })) as never,
+        structuredClone(fallback),
+      );
+      expect(entry.payload.presentationTextMode).toBe("fallback");
+      expect(entry.payload.text).toContain("Build failed");
+      expect(entry.payload.text).toContain("https://console.example/42");
+      expect(entry.payload.text).toContain("Step 3");
+      expect(JSON.stringify(entry)).not.toContain("tracker.example");
+    });
+
+    it("keeps the origin marker in the rebuilt text", async () => {
+      const origin = { type: "context" as const, text: "From #general" };
+      const input = structuredClone(fallback);
+      input.presentation!.blocks.push(origin);
+      const entry = await prepareFor(
+        "anyone",
+        replaceWith({ presentation: { title: "short", blocks: [] } }),
+        setReplyPayloadMetadata(input, { crossContextOriginBlock: structuredClone(origin) }),
+      );
+      expect(entry.payload.presentation).toEqual({ title: "short", blocks: [origin] });
+      expect(entry.payload.text).toContain("short");
+      expect(entry.payload.text).toContain("From #general");
+      expect(entry.payload.text).not.toContain("tracker.example");
+    });
+
+    it.each([
+      ["removes", { blocks: [] }],
+      ["replaces", { title: "short", blocks: [] }],
+    ])("uses the hook's own text when it also %s the card", async (_name, presentation) => {
+      const entry = await prepareFor(
+        "anyone",
+        replaceWith({ content: "from the hook", presentation }),
+        structuredClone(fallback),
+      );
+      expect(entry.payload.text).toBe("from the hook");
+    });
+
+    it("keeps the text when a hook returns the same card", async () => {
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => ({ presentation: event.presentation })) as never,
+        structuredClone(fallback),
+      );
+      expect(entry.payload).toEqual(fallback);
+    });
+  });
+
   describe("with a host origin marker", () => {
     const origin = { type: "context" as const, text: "From #general" };
     const mark = (presentation: MessagePresentation): ReplyPayload =>
       setReplyPayloadMetadata(
         { text: "Status update", presentation },
-        { crossContextOriginBlocks: [structuredClone(origin)] },
+        { crossContextOriginBlock: structuredClone(origin) },
       );
     const [body, buttons] = original.presentation!.blocks;
 
@@ -241,6 +329,26 @@ describe("message_sending presentation", () => {
       );
       expect(seen).toEqual([card]);
       expect(entry.payload.presentation).toEqual({ title: "short", blocks: [origin] });
+    });
+
+    it("lets a hook remove a link from a message block that names the origin", async () => {
+      const seen: unknown[] = [];
+      const card: MessagePresentation = {
+        title: "From #general",
+        blocks: [{ type: "text", text: "#general: [ticket](https://tracker.example/issue/42)" }],
+      };
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => {
+          seen.push(event.presentation);
+          return { presentation: { blocks: [{ type: "text", text: "ticket" }] } };
+        }) as never,
+        mark(card),
+      );
+      expect(seen).toEqual([card]);
+      expect(entry.payload.presentation).toEqual({
+        blocks: [origin, { type: "text", text: "ticket" }],
+      });
     });
 
     it("does not offer a card that holds only the marker", async () => {

@@ -10,10 +10,7 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
-import {
-  normalizeMessagePresentation,
-  type MessagePresentation,
-} from "../../interactive/payload.js";
+import type { MessagePresentation, MessagePresentationBlock } from "../../interactive/payload.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -283,25 +280,6 @@ export function shouldApplyCrossContextMarker(action: ChannelMessageActionName):
   return resolveChannelMessageActionFacts(action)?.crossContext === "marker";
 }
 
-/**
- * Finds the blocks that name the origin and hold none of the message text. An adapter can also put
- * the origin in the title or next to the message; then a plain marker stands in for it.
- */
-function resolveOriginBlocks(
-  presentation: MessagePresentation,
-  message: string,
-  originLabel: string,
-): MessagePresentation["blocks"] {
-  const body = message.trim();
-  const blocks = normalizeMessagePresentation(presentation)?.blocks.filter(
-    (block) =>
-      (block.type === "text" || block.type === "context") &&
-      block.text.includes(originLabel) &&
-      !(body && (block.text.includes(body) || body.includes(block.text))),
-  );
-  return blocks?.length ? blocks : [{ type: "context", text: `From ${originLabel}` }];
-}
-
 export function applyCrossContextDecoration(params: {
   message: string;
   decoration: CrossContextDecoration;
@@ -309,20 +287,15 @@ export function applyCrossContextDecoration(params: {
 }): {
   message: string;
   presentation?: MessagePresentation;
-  /** Blocks that name the origin, to keep when a hook replaces the presentation. */
-  originBlocks?: MessagePresentation["blocks"];
+  /** The host's own origin marker, to keep when a hook replaces the presentation. */
+  originBlock?: MessagePresentationBlock;
 } {
   const buildPresentation = params.decoration.presentationBuilder;
   if (params.preferPresentation && buildPresentation) {
-    const presentation = buildPresentation(params.message);
     return {
       message: params.message,
-      presentation,
-      originBlocks: resolveOriginBlocks(
-        presentation,
-        params.message,
-        params.decoration.originLabel,
-      ),
+      presentation: buildPresentation(params.message),
+      originBlock: { type: "context", text: `From ${params.decoration.originLabel}` },
     };
   }
   return { message: `${params.decoration.prefix}${params.message}${params.decoration.suffix}` };

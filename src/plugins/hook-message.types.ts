@@ -144,7 +144,7 @@ export type PluginHookMessageSendingEvent = {
   /**
    * This recipient's card (title, blocks, buttons), when it has one. Each handler gets its own copy.
    * Set only for delivery through shared outbound preparation; a channel that sends a reply itself
-   * can omit it even when the message has buttons. Host-added "From ..." origin blocks are left out.
+   * can omit it even when the message has buttons. The host's "From ..." origin block is left out.
    */
   presentation?: MessagePresentation;
   replyToId?: string | number;
@@ -157,6 +157,7 @@ type PluginHookMessageSendingResult = {
   /**
    * Replaces `event.presentation` for this recipient. Ignored when the event had none.
    * A card with no title and no blocks removes the card; omit the field to keep it.
+   * Text that is only the card's fallback changes with the card unless `content` is also returned.
    */
   presentation?: MessagePresentation;
   cancel?: boolean;

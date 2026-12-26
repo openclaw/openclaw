@@ -187,27 +187,24 @@ describe("outbound policy helpers", () => {
 
     expect(applied.presentation?.blocks.length).toBeGreaterThan(0);
     expect(applied.message).toBe("hello");
-    expect(applied.originBlocks).toEqual([{ type: "context", text: expect.any(String) }]);
+    expect(applied.originBlock).toEqual({
+      type: "context",
+      text: `From ${decoration.originLabel}`,
+    });
   });
 
-  const context = (text: string) => ({ type: "context" as const, text });
   const text = (value: string) => ({ type: "text" as const, text: value });
-  it.each<[string, string, MessagePresentation, MessagePresentation["blocks"]]>([
+  const marker = { type: "context" as const, text: "From #ops" };
+  it.each<[string, string, MessagePresentation]>([
+    ["the host marker", "hello", { blocks: [text("hello"), marker] }],
+    ["another wording", "hello", { blocks: [text("hello"), { ...marker, text: "Via #ops" }] }],
+    ["the title", "hello", { title: "Via #ops", blocks: [text("hello")] }],
     [
-      "its own block",
-      "hello",
-      { blocks: [text("hello"), context("Via #ops")] },
-      [context("Via #ops")],
+      "a formatted message block",
+      "[ticket](https://tracker.example/42)",
+      { title: "From #ops", blocks: [text("#ops: <https://tracker.example/42|ticket>")] },
     ],
-    [
-      "its own block when the message names the origin too",
-      "see #ops",
-      { blocks: [text("see #ops"), context("Via #ops")] },
-      [context("Via #ops")],
-    ],
-    ["the title", "hello", { title: "Via #ops", blocks: [text("hello")] }, [context("From #ops")]],
-    ["the message block", "hello", { blocks: [text("#ops: hello")] }, [context("From #ops")]],
-  ])("builds the card once and records an origin in %s", (_name, message, card, originBlocks) => {
+  ])("owns only its plain marker when the card has the origin in %s", (_name, message, card) => {
     const presentationBuilder = vi.fn(() => card);
     const applied = applyCrossContextDecoration({
       message,
@@ -216,6 +213,6 @@ describe("outbound policy helpers", () => {
     });
 
     expect(presentationBuilder.mock.calls).toEqual([[message]]);
-    expect(applied).toEqual({ message, presentation: card, originBlocks });
+    expect(applied).toEqual({ message, presentation: card, originBlock: marker });
   });
 });

@@ -1,6 +1,6 @@
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyMediaAttachment, ReplyPayload } from "../../auto-reply/reply-payload.js";
-import type { MessagePresentation } from "../../interactive/payload.js";
+import type { MessagePresentationBlock } from "../../interactive/payload.js";
 import type {
   MessageActionNormalization,
   MessageActionResult,
@@ -17,7 +17,7 @@ export type SendPayloadParts = {
   bestEffort?: boolean;
   silent?: boolean;
   normalization?: MessageActionNormalization;
-  crossContextOriginBlocks?: MessagePresentation["blocks"];
+  crossContextOriginBlock?: MessagePresentationBlock;
 };
 
 export function resolveReplyMediaAttachmentType(value: unknown): ReplyMediaAttachment["type"] {

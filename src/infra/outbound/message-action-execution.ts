@@ -25,7 +25,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   normalizeMessagePresentation,
-  type MessagePresentation,
+  type MessagePresentationBlock,
 } from "../../interactive/payload.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
@@ -133,7 +133,7 @@ export async function applyMessageCrossContextMarker(params: {
   args: Record<string, unknown>;
   message: string;
   preferPresentation: boolean;
-}): Promise<{ message: string; originBlocks?: MessagePresentation["blocks"] }> {
+}): Promise<{ message: string; originBlock?: MessagePresentationBlock }> {
   if (!shouldApplyCrossContextMarker(params.action) || !params.toolContext) {
     return { message: params.message };
   }
@@ -163,7 +163,7 @@ export async function applyMessageCrossContextMarker(params: {
         }
       : applied.presentation;
   }
-  return { message: applied.message, originBlocks: applied.originBlocks };
+  return { message: applied.message, originBlock: applied.originBlock };
 }
 
 export async function executeGatewayAction(

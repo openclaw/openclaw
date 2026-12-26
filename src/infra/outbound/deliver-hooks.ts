@@ -20,6 +20,8 @@ import {
 } from "../../hooks/message-hook-mappers.js";
 import {
   hasMessagePresentationBlocks,
+  normalizeMessagePresentation,
+  renderMessagePresentationFallbackText,
   type MessagePresentation,
 } from "../../interactive/payload.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
@@ -139,8 +141,8 @@ export function buildProjectedInboundMessageSendingBeforeDeliver(
 }
 
 /**
- * Splits off the host's "From ..." blocks so a hook sees and replaces only the rest of the card.
- * A block that is not in the card as such stays in `originBlocks`, so a replacement still gets it.
+ * Splits off the host's "From ..." block so a hook sees and replaces only the rest of the card.
+ * Only an exact copy of that block is split off; anything else in the card stays editable.
  */
 function splitCrossContextOrigin(payload: ReplyPayload): {
   editable?: MessagePresentation;
@@ -148,26 +150,17 @@ function splitCrossContextOrigin(payload: ReplyPayload): {
   originIndex: number;
 } {
   const { presentation } = payload;
-  const originBlocks: MessagePresentation["blocks"] = [];
-  const pending = [...(getReplyPayloadMetadata(payload)?.crossContextOriginBlocks ?? [])];
-  if (!presentation || pending.length === 0) {
+  const originBlock = getReplyPayloadMetadata(payload)?.crossContextOriginBlock;
+  const originBlocks = originBlock ? [originBlock] : [];
+  const originIndex =
+    presentation?.blocks.findIndex((block) => isDeepStrictEqual(block, originBlock)) ?? -1;
+  if (!presentation || originIndex === -1) {
     return { editable: presentation, originBlocks, originIndex: 0 };
   }
-  let originIndex = 0;
-  const blocks = presentation.blocks.filter((block, blockIndex) => {
-    const index = pending.findIndex((origin) => isDeepStrictEqual(origin, block));
-    if (index === -1) {
-      return true;
-    }
-    if (originBlocks.length === 0) {
-      originIndex = blockIndex;
-    }
-    originBlocks.push(...pending.splice(index, 1));
-    return false;
-  });
+  const blocks = presentation.blocks.toSpliced(originIndex, 1);
   return {
     editable: presentation.title || blocks.length > 0 ? { ...presentation, blocks } : undefined,
-    originBlocks: [...originBlocks, ...pending],
+    originBlocks,
     originIndex,
   };
 }
@@ -246,13 +239,28 @@ export async function applyMessageSendingHook(params: {
         ...replacement,
         blocks: replacement.blocks.toSpliced(originIndex, 0, ...originBlocks),
       };
+      // Fallback text repeats the old card, so it changes with it unless the hook set the text itself.
+      const staleFallback =
+        payload.presentationTextMode === "fallback" &&
+        sendingResult?.content == null &&
+        !isDeepStrictEqual(replacement, normalizeMessagePresentation(editable));
       delete payload.presentation;
+      delete payload.presentationTextMode;
+      if (staleFallback) {
+        delete payload.text;
+      }
       // The origin marker alone is not a message: add it only when something is left to send.
       if (
         hasMessagePresentationBlocks(replacement) ||
         (originBlocks.length > 0 && normalizeEmptyPayloadForDelivery(payload))
       ) {
         payload.presentation = presentation;
+        if (params.payload.presentationTextMode) {
+          payload.presentationTextMode = params.payload.presentationTextMode;
+        }
+        if (staleFallback) {
+          payload.text = renderMessagePresentationFallbackText({ presentation });
+        }
       }
     }
     return {

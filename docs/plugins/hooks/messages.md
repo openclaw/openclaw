@@ -169,9 +169,14 @@ broadcast differently for each target.
   `event.presentation` in place does nothing.
 - To remove the card, return one with no title and no blocks: `{ blocks: [] }`. The message
   text is still sent. To keep the card, leave `presentation` out of the result.
+- When the payload has `presentationTextMode: "fallback"`, its text only repeats the card, so it
+  changes with the card: a new card gets new fallback text, and removing the card removes the
+  text too. If nothing else is left, the message is not sent. Return `content` to set the text
+  yourself.
 - You cannot add a card: a returned `presentation` is ignored when the event had none.
 - If the host adds a "From ..." origin marker to a cross-context message, the event
-  leaves it out and the host keeps it on the new card.
+  leaves it out and the host keeps it on the new card. When a channel words the origin
+  differently, the event includes that wording, and the host adds its own marker to the new card.
 - A channel that sends its own replies can call `message_sending` with only `content`.
   Telegram bot replies do this, and their buttons are sent unchanged. A missing
   `event.presentation` does not prove that the message has no buttons or links.
