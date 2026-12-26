@@ -69,4 +69,19 @@ it("keeps indexed notes in scope when one configured folder cannot be listed", a
   listFiles.mockReset().mockRejectedValue(new Error("workspace listing timed out"));
   await expect(scope(["notes", "locked"])).rejects.toThrow("workspace listing timed out");
   expect(listFiles).toHaveBeenCalledTimes(1);
+
+  const search = new AbortController();
+  listFiles.mockReset().mockImplementation(async () => {
+    search.abort();
+    throw scanError("permission denied");
+  });
+  await expect(
+    createMemoryScopeMatcher({
+      workspaceDir,
+      settings: { extraPaths: ["notes", "locked"], multimodal: images },
+      files: { listFiles },
+      signal: search.signal,
+    }),
+  ).rejects.toThrow(/abort/i);
+  expect(listFiles).toHaveBeenCalledTimes(1);
 });

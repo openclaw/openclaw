@@ -3,12 +3,8 @@ import type { ResolvedMemorySearchConfig } from "openclaw/plugin-sdk/memory-core
 import { classifyMemoryMultimodalPath } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import {
   listMemoryFiles,
-  runWithConcurrency,
   type MemoryWorkspaceFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-
-const isSourceScanError = (error: unknown) =>
-  error instanceof Error && error.name === "MemorySourceScanError";
 
 export async function createMemoryScopeMatcher(params: {
   workspaceDir: string;
@@ -19,45 +15,13 @@ export async function createMemoryScopeMatcher(params: {
 }): Promise<(indexedPath: string, size?: number) => boolean> {
   const { workspaceDir, settings } = params;
   const key = (relPath: string) => (process.platform === "win32" ? relPath.toLowerCase() : relPath);
-  const list = (extraPaths: typeof settings.extraPaths) =>
-    (params.files?.listFiles ?? listMemoryFiles)(
-      workspaceDir,
-      extraPaths,
-      settings.multimodal,
-      undefined,
-      settings.excludePaths,
-    );
-  let listed: string[];
-  try {
-    listed = await list(settings.extraPaths);
-  } catch (error) {
-    if (!settings.extraPaths.length || !isSourceScanError(error)) {
-      throw error;
-    }
-    const folders = await runWithConcurrency(
-      settings.extraPaths.map((entry) => async () => {
-        try {
-          return await list([entry]);
-        } catch (folderError) {
-          if (isSourceScanError(folderError)) {
-            return null;
-          }
-          throw folderError;
-        }
-      }),
-      4,
-    );
-    const readable = folders.filter((folder) => folder !== null);
-    if (readable.length) {
-      listed = readable.flat();
-    } else {
-      try {
-        listed = await list([]);
-      } catch {
-        throw error;
-      }
-    }
-  }
+  const listed = await (params.files?.listFiles ?? listMemoryFiles)(
+    workspaceDir,
+    settings.extraPaths,
+    settings.multimodal,
+    undefined,
+    settings.excludePaths,
+  );
   const indexable = new Set(
     listed.map((file) => key(path.relative(workspaceDir, file).replace(/\\/g, "/"))),
   );
