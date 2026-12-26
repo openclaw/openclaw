@@ -62,7 +62,20 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
       return owner?.observeAutomations(source);
     },
     activate(Owner: SidebarAttentionStoreOwnerConstructor, observeAutomations = true) {
-      owner ??= new Owner(sources, listeners.publish, observeAutomations);
+      if (!owner) {
+        const current = new Owner(
+          sources,
+          () => {
+            if (owner) {
+              listeners.publish();
+            }
+          },
+          observeAutomations,
+        );
+        owner = current;
+        current.syncDismissals();
+        return current.mentions;
+      }
       return owner.mentions;
     },
     refreshOpenClawId() {

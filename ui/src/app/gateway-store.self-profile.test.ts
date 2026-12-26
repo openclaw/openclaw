@@ -232,6 +232,25 @@ describe("Gateway self-profile ownership", () => {
     expect(client.request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(2);
   });
 
+  it("marks a profileless identity pending while a replacement is resolved", async () => {
+    gateway.start();
+    const client = current();
+    client.request.mockRejectedValueOnce(gatewayRequestError("FORBIDDEN", "No profile"));
+    client.testOptions.onHello?.(hello(["operator.read"]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gateway.snapshot.selfUser).toBeNull();
+
+    const replacement = createDeferred<{ profile: UserProfile }>();
+    client.request.mockReturnValueOnce(replacement.promise);
+    client.testOptions.onEvent?.(
+      createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+    );
+    expect(gateway.snapshot.selfUser).toBeUndefined();
+    replacement.resolve({ profile });
+    await gateway.loadSelfProfile();
+    expect(gateway.snapshot.selfUser?.id).toBe(profile.id);
+  });
+
   it("retries a timed-out profile read in the same connection without a user action", async () => {
     gateway.start();
     current()

@@ -8,6 +8,10 @@ import type { ModelAuthStatusResult } from "../api/types.ts";
 import { createAgentSelectionCapability } from "../app/agent-selection.ts";
 import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import {
+  createGatewayStoreTestStore,
+  GATEWAY_STORE_TEST_HELLO,
+} from "../app/gateway-store.test-support.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import type { SidebarAttentionStore } from "../app/sidebar-attention-store.ts";
 import { listStoredChatOutboxes } from "../lib/chat/outbox-store-projection.ts";
@@ -1273,6 +1277,54 @@ describe("sidebar attention source publication", () => {
     await vi.advanceTimersByTimeAsync(0);
     expectCalls(request, 2, ["models.authStatus"]);
     expect(store.entries).toEqual([]);
+  });
+
+  it("observes a Gateway connection during attention owner activation", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    const profile = pending({ profile: { id: "alice", emails: [] } });
+    const harness = createGatewayStoreTestStore();
+    harness.gateway.start();
+    pendingCleanup.push(() => harness.gateway.stop());
+    const client = harness.current();
+    client.request.mockImplementation((method) => {
+      if (method === "users.self") {
+        return profile.promise;
+      }
+      return Promise.resolve(method === "cron.list" ? cronPage("connected") : emptyAuth());
+    });
+    store = createStore(harness.gateway);
+    let connected = false;
+    store.subscribe(() => {
+      if (!connected) {
+        connected = true;
+        client.testOptions.onHello?.({
+          ...GATEWAY_STORE_TEST_HELLO,
+          auth: { role: "operator", scopes: ["operator.read"] },
+        });
+      }
+    });
+
+    store.activate(SidebarAttentionStoreOwner);
+    await waitForFast(() => expect(store?.hasFailedAutomation).toBe(true));
+    expect(client.request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(1);
+  });
+
+  it("retires attention listeners when disposed during activation", () => {
+    const request = inventoryRequest(() => cronPage("connected"));
+    const harness = createGatewayHarness(null);
+    harness.setScopes(["operator.read"]);
+    store = createStore(harness.gateway);
+    store.subscribe(() => store?.dispose());
+
+    expect(() => store?.activate(SidebarAttentionStoreOwner)).not.toThrow();
+    harness.update({
+      phase: "connected",
+      client: mockClient(request),
+      selfUser: { id: "alice", name: "Alice" },
+    });
+    harness.emitEvent("cron.inventory.changed", {});
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("retires old-account health before the eager facade publishes a storage refresh", async () => {

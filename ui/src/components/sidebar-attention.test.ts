@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { GatewayErrorDetailCodes } from "@openclaw/gateway-protocol/gateway-error-details";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
@@ -17,6 +18,8 @@ import {
   createSidebarAttentionStore,
   type SidebarAttentionStore,
 } from "../app/sidebar-attention-store.ts";
+import { getCronInventory } from "../lib/cron/inventory-connection.ts";
+import { readCompactCronInventory } from "../lib/cron/inventory-source.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
 import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
@@ -686,6 +689,19 @@ describe("sidebar attention refresh ownership", () => {
     "restricted",
     "retired",
     "forbidden",
+    "token",
+    "password",
+    "profileless",
+    "token-held",
+    "token-after",
+    "token-denied",
+    "token-denied-held",
+    "token-untouched",
+    "token-session",
+    "token-reconnect",
+    "token-replacement",
+    "token-restricted",
+    "token-retired",
     "untouched",
   ] as const)(
     "scopes dismissed cold Inbox demand to its in-flight profile: %s",
@@ -699,7 +715,17 @@ describe("sidebar attention refresh ownership", () => {
           ...GATEWAY_STORE_TEST_HELLO,
           auth: {
             role: "operator",
-            scopes: [boundary === "restricted" ? "operator.sessions.read" : "operator.read"],
+            method:
+              boundary === "password"
+                ? "password"
+                : boundary.startsWith("token")
+                  ? "token"
+                  : "trusted-proxy",
+            scopes: [
+              boundary === "restricted" || boundary === "token-restricted"
+                ? "operator.sessions.read"
+                : "operator.read",
+            ],
           },
           features: { methods: ["users.self", "cron.list"] },
         };
@@ -711,41 +737,75 @@ describe("sidebar attention refresh ownership", () => {
         const { element, store, trigger } = await mountAttention({ gateway }, true);
         expect(calls("users.self")).toHaveLength(1);
         expect(gateway.snapshot.selfUser).toBeUndefined();
-        if (boundary !== "untouched") {
+        if (!["untouched", "token-untouched", "token-after"].includes(boundary)) {
           await openPanel(element, trigger);
-          issues(element, "panel")!.dispatchEvent(
-            new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-          );
-          flush();
-          expect(issues(element, "panel")).toBeNull();
+          if (boundary !== "token-held" && boundary !== "token-denied-held") {
+            issues(element, "panel")!.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+            );
+            flush();
+            expect(issues(element, "panel")).toBeNull();
+          }
         }
         expect(calls("cron.list")).toHaveLength(0);
-        if (boundary === "session") {
+        if (boundary === "session" || boundary === "token-session") {
           const session = gateway.snapshot.sessionKey;
           gateway.setSessionKey("agent:main:other");
           gateway.setSessionKey(session);
-        } else if (boundary === "reconnect") {
+        } else if (boundary === "reconnect" || boundary === "token-reconnect") {
           client.testOptions.onClose?.({ code: 1006, reason: "lost", willRetry: true });
           client.testOptions.onHello?.({ ...hello });
-        } else if (boundary === "replacement") {
+        } else if (boundary === "replacement" || boundary === "token-replacement") {
           client.testOptions.onEvent?.(
             createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
           );
         }
-        if (boundary === "retired") {
+        if (boundary === "retired" || boundary === "token-retired") {
           client.retireOfflineRecoveryScope();
         }
-        if (boundary === "forbidden") {
-          profile.reject(gatewayRequestError("FORBIDDEN", "Profile unavailable"));
+        if (
+          boundary === "forbidden" ||
+          boundary === "password" ||
+          boundary === "profileless" ||
+          boundary.startsWith("token")
+        ) {
+          const profileless =
+            boundary !== "forbidden" &&
+            boundary !== "token-denied" &&
+            boundary !== "token-denied-held";
+          profile.reject(
+            gatewayRequestError(
+              "FORBIDDEN",
+              "Profile unavailable",
+              profileless
+                ? { details: { code: GatewayErrorDetailCodes.NO_AUTHENTICATED_USER } }
+                : undefined,
+            ),
+          );
           await waitForFast(() => expect(gateway.snapshot.selfUser).toBeNull());
         } else {
           profile.resolve({ profile: { id: "reader", emails: [] } });
           await waitForFast(() => expect(gateway.snapshot.selfUser?.id).toBe("reader"));
         }
-        await waitForFast(() => expect(store.hasFailedAutomation).toBe(boundary === "same"));
-        expect(calls("cron.list")).toHaveLength(boundary === "same" ? 1 : 0);
+        if (boundary === "token-after") {
+          expect(calls("cron.list")).toHaveLength(0);
+          await openPanel(element, trigger);
+        }
+        const requested = [
+          "same",
+          "token",
+          "password",
+          "profileless",
+          "token-held",
+          "token-denied-held",
+          "token-after",
+        ].includes(boundary);
+        await waitForFast(() => expect(store.hasFailedAutomation).toBe(requested));
+        expect(calls("cron.list")).toHaveLength(requested ? 1 : 0);
         expect(calls("users.self")).toHaveLength(
-          boundary === "reconnect" || boundary === "replacement" ? 2 : 1,
+          ["reconnect", "replacement", "token-reconnect", "token-replacement"].includes(boundary)
+            ? 2
+            : 1,
         );
       } finally {
         gateway.stop();
@@ -753,7 +813,480 @@ describe("sidebar attention refresh ownership", () => {
     },
   );
 
-  it.each(["in flight", "backoff", "untouched", "session", "replacement", "retired"] as const)(
+  it.each([
+    "session",
+    "after-session",
+    "denied-after-session",
+    "shared",
+    "completed",
+    "replacement",
+    "reconnect",
+    "restricted",
+    "retired",
+    "agent",
+    "identity",
+  ] as const)("retires a profileless Inbox inventory after %s", async (boundary) => {
+    vi.stubGlobal("localStorage", createTestStorageMock());
+    const { gateway, current } = createGatewayStoreTestStore();
+    const profile = deferred<unknown>();
+    const nextProfile = deferred<unknown>();
+    const inventory = deferred<ReturnType<typeof cronResponse>>();
+    const selectionState = { selectedId: null as string | null, scopeId: null as string | null };
+    const selectionListeners = new Set<() => void>();
+    const agentSelection = {
+      state: selectionState,
+      subscribe: (listener: () => void) => {
+        selectionListeners.add(listener);
+        return () => selectionListeners.delete(listener);
+      },
+    } as unknown as ApplicationContext["agentSelection"];
+    try {
+      gateway.start();
+      const client = current();
+      let profiles = 0;
+      let inventories = 0;
+      let inventorySignal: AbortSignal | undefined;
+      client.request.mockImplementation((method, _params, options) => {
+        if (method === "users.self") {
+          return ++profiles === 1 ? profile.promise : nextProfile.promise;
+        }
+        if (method === "cron.list") {
+          inventories += 1;
+          if (inventories === 1) {
+            inventorySignal = options?.signal;
+            return inventory.promise;
+          }
+          return Promise.resolve(cronResponse());
+        }
+        return Promise.resolve({});
+      });
+      const hello = {
+        ...GATEWAY_STORE_TEST_HELLO,
+        auth: { role: "operator", method: "token" as const, scopes: ["operator.read"] },
+        features: { methods: ["users.self", "cron.list"] },
+      };
+      client.testOptions.onHello?.(hello);
+      const { element, store, trigger } = await mountAttention({ gateway, agentSelection }, true);
+      const openedAfter = boundary === "after-session" || boundary === "denied-after-session";
+      if (!openedAfter) {
+        await openPanel(element, trigger);
+        element.dismissPanel();
+        flush();
+      }
+      profile.reject(
+        gatewayRequestError(
+          "FORBIDDEN",
+          "Profile unavailable",
+          boundary === "denied-after-session"
+            ? undefined
+            : { details: { code: GatewayErrorDetailCodes.NO_AUTHENTICATED_USER } },
+        ),
+      );
+      if (openedAfter) {
+        await waitForFast(() => expect(gateway.snapshot.selfUser).toBeNull());
+        await openPanel(element, trigger);
+        element.dismissPanel();
+        flush();
+      }
+      await waitForFast(() => expect(inventories).toBe(1));
+      const sibling =
+        boundary === "shared"
+          ? readCompactCronInventory(client, { agentId: undefined }, { canRead: () => true })
+          : undefined;
+      if (boundary === "completed") {
+        inventory.resolve(cronResponse("stale"));
+        await waitForFast(() => expect(store.hasFailedAutomation).toBe(true));
+      }
+      if (
+        ["session", "after-session", "denied-after-session", "shared", "completed"].includes(
+          boundary,
+        )
+      ) {
+        const session = gateway.snapshot.sessionKey;
+        gateway.setSessionKey("agent:main:other");
+        expect(gateway.snapshot.sessionKey).not.toBe(session);
+        gateway.setSessionKey(session);
+      } else if (boundary === "replacement") {
+        client.testOptions.onEvent?.(
+          createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+        );
+      } else if (boundary === "reconnect" || boundary === "restricted") {
+        client.testOptions.onClose?.({ code: 1006, reason: "lost", willRetry: true });
+        client.testOptions.onHello?.({
+          ...hello,
+          auth: {
+            ...hello.auth,
+            scopes: [boundary === "restricted" ? "operator.sessions.read" : "operator.read"],
+          },
+        });
+      } else if (boundary === "retired") {
+        client.retireOfflineRecoveryScope();
+        gateway.setSessionKey("agent:main:other");
+      } else if (boundary === "agent") {
+        selectionState.scopeId = "other";
+        for (const listener of selectionListeners) {
+          listener();
+        }
+      } else {
+        client.testOptions.onEvent?.(
+          createGatewayEvent("presence", {
+            presence: [{ instanceId: client.instanceId, user: { id: "reader", name: "Reader" } }],
+            reset: true,
+            version: 1,
+            keys: ["self"],
+          }),
+        );
+      }
+      if (boundary === "shared" || boundary === "completed") {
+        expect(inventorySignal?.aborted).toBe(false);
+      } else {
+        await waitForFast(() => expect(inventorySignal?.aborted).toBe(true));
+      }
+      if (boundary !== "completed") {
+        inventory.resolve(cronResponse("stale"));
+      }
+      if (sibling) {
+        expect((await sibling).jobs).toHaveLength(1);
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(store.hasFailedAutomation).toBe(false);
+      expect(inventories).toBe(1);
+      if (boundary === "session") {
+        await openPanel(element, trigger);
+        await waitForFast(() => expect(inventories).toBe(2));
+        expect(store.hasFailedAutomation).toBe(false);
+      } else if (boundary === "completed") {
+        await openPanel(element, trigger);
+        await waitForFast(() => expect(store.hasFailedAutomation).toBe(true));
+        expect(inventories).toBe(1);
+      }
+    } finally {
+      gateway.stop();
+    }
+  });
+
+  it("does not carry a profileless Inbox request across replacement and a session switch", async () => {
+    vi.stubGlobal("localStorage", createTestStorageMock());
+    const { gateway, current } = createGatewayStoreTestStore();
+    const first = deferred<unknown>();
+    const replacement = deferred<unknown>();
+    const inventory = deferred<ReturnType<typeof cronResponse>>();
+    try {
+      gateway.start();
+      const client = current();
+      let profiles = 0;
+      let inventories = 0;
+      client.request.mockImplementation((method) => {
+        if (method === "users.self") {
+          return ++profiles === 1 ? first.promise : replacement.promise;
+        }
+        if (method === "cron.list") {
+          return ++inventories === 1 ? Promise.resolve(cronResponse("failed")) : inventory.promise;
+        }
+        return Promise.resolve({});
+      });
+      client.testOptions.onHello?.({
+        ...GATEWAY_STORE_TEST_HELLO,
+        auth: { role: "operator", method: "token", scopes: ["operator.read"] },
+        features: { methods: ["users.self", "cron.list"] },
+      });
+      const { element, store, trigger } = await mountAttention({ gateway }, true);
+      await openPanel(element, trigger);
+      first.reject(
+        gatewayRequestError("FORBIDDEN", "No authenticated user", {
+          details: { code: GatewayErrorDetailCodes.NO_AUTHENTICATED_USER },
+        }),
+      );
+      await waitForFast(() => expect(store.hasFailedAutomation).toBe(true));
+      expect(inventories).toBe(1);
+      vi.useFakeTimers();
+      client.testOptions.onEvent?.(
+        createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+      );
+      expect(profiles).toBe(2);
+      element.dismissPanel();
+      flush();
+      const original = gateway.snapshot.sessionKey;
+      gateway.setSessionKey("agent:main:replacement-switch");
+      expect(gateway.snapshot.sessionKey).not.toBe(original);
+      replacement.reject(
+        gatewayRequestError("FORBIDDEN", "No authenticated user", {
+          details: { code: GatewayErrorDetailCodes.NO_AUTHENTICATED_USER },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(inventories).toBe(1);
+      expect(store.hasFailedAutomation).toBe(false);
+    } finally {
+      gateway.stop();
+    }
+  });
+
+  it.each(["session", "agent", "shared", "replacement", "held-session", "held-shared"] as const)(
+    "retires a terminal-profile Inbox inventory after %s",
+    async (boundary) => {
+      vi.stubGlobal("localStorage", createTestStorageMock());
+      const { gateway, current } = createGatewayStoreTestStore();
+      const profile = deferred<unknown>();
+      const replacement = deferred<unknown>();
+      const inventory = deferred<ReturnType<typeof cronResponse>>();
+      const state = { selectedId: null as string | null, scopeId: null as string | null };
+      const listeners = new Set<() => void>();
+      const agentSelection = {
+        state,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      } as unknown as ApplicationContext["agentSelection"];
+      try {
+        gateway.start();
+        const client = current();
+        let profiles = 0;
+        let inventories = 0;
+        let inventorySignal: AbortSignal | undefined;
+        client.request.mockImplementation((method, _params, options) => {
+          if (method === "users.self") {
+            return ++profiles === 1 ? profile.promise : replacement.promise;
+          }
+          if (method === "cron.list") {
+            inventories += 1;
+            if (inventories === 1) {
+              inventorySignal = options?.signal;
+            }
+            return inventories === 1 ? inventory.promise : Promise.resolve(cronResponse());
+          }
+          return Promise.resolve({});
+        });
+        client.testOptions.onHello?.({
+          ...GATEWAY_STORE_TEST_HELLO,
+          auth: { role: "operator", scopes: ["operator.read"] },
+          features: { methods: ["users.self", "cron.list"] },
+        });
+        const { element, store, trigger } = await mountAttention({ gateway, agentSelection }, true);
+        await openPanel(element, trigger);
+        const held = boundary.startsWith("held-");
+        if (!held) {
+          element.dismissPanel();
+          flush();
+        }
+        profile.reject(gatewayRequestError("UNAVAILABLE", "Profile failed"));
+        await waitForFast(() => expect(inventories).toBe(1));
+        const pending = [...getCronInventory(client).compact.values()].find(
+          (entry) => entry.pending,
+        )?.pending;
+        const previousReaders = new Set(pending?.subscribers);
+        expect(previousReaders.size).toBe(1);
+        const sibling =
+          boundary === "shared" || boundary === "held-shared"
+            ? readCompactCronInventory(client, { agentId: undefined }, { canRead: () => true })
+            : undefined;
+        if (boundary === "agent") {
+          state.scopeId = "other";
+          for (const listener of listeners) {
+            listener();
+          }
+        } else if (boundary === "replacement") {
+          client.testOptions.onEvent?.(
+            createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+          );
+        } else {
+          const original = gateway.snapshot.sessionKey;
+          gateway.setSessionKey("agent:main:terminal-switch");
+          expect(gateway.snapshot.sessionKey).not.toBe(original);
+        }
+        if (sibling) {
+          expect(inventorySignal?.aborted).toBe(false);
+          expect([...previousReaders].some((reader) => pending?.subscribers.has(reader))).toBe(
+            false,
+          );
+        } else {
+          await waitForFast(() => expect(inventorySignal?.aborted).toBe(true));
+        }
+        if (held && !sibling) {
+          await waitForFast(() => expect(inventories).toBe(2));
+        }
+        inventory.resolve(cronResponse("stale"));
+        if (sibling) {
+          expect((await sibling).jobs).toHaveLength(1);
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+        await waitForFast(() => expect(store.hasFailedAutomation).toBe(boundary === "held-shared"));
+        expect(inventories).toBe(held && !sibling ? 2 : 1);
+        if (boundary === "session") {
+          await openPanel(element, trigger);
+          await waitForFast(() => expect(inventories).toBe(2));
+          expect(store.hasFailedAutomation).toBe(false);
+        }
+      } finally {
+        gateway.stop();
+      }
+    },
+  );
+
+  it.each(["authenticated", "profileless", "authenticated-held", "profileless-held"] as const)(
+    "keeps pending Inbox demand with its agent: %s",
+    async (scenario) => {
+      vi.stubGlobal("localStorage", createTestStorageMock());
+      const { gateway, current } = createGatewayStoreTestStore();
+      const profile = deferred<unknown>();
+      const state = { selectedId: null as string | null, scopeId: "main" as string | null };
+      const listeners = new Set<() => void>();
+      const agentSelection = {
+        state,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      } as unknown as ApplicationContext["agentSelection"];
+      try {
+        gateway.start();
+        const client = current();
+        client.request.mockImplementation((method) =>
+          method === "users.self" ? profile.promise : Promise.resolve(cronResponse("failed")),
+        );
+        client.testOptions.onHello?.({
+          ...GATEWAY_STORE_TEST_HELLO,
+          auth: { role: "operator", method: "token", scopes: ["operator.read"] },
+          features: { methods: ["users.self", "cron.list"] },
+        });
+        const { element, store, trigger } = await mountAttention({ gateway, agentSelection }, true);
+        const reads = () => client.request.mock.calls.filter(([name]) => name === "cron.list");
+        const held = scenario.endsWith("-held");
+        await openPanel(element, trigger);
+        if (!held) {
+          element.dismissPanel();
+          flush();
+        }
+        state.scopeId = "writer";
+        for (const listener of listeners) {
+          listener();
+        }
+        if (held) {
+          element.dismissPanel();
+          flush();
+        }
+        expect(reads()).toHaveLength(0);
+        if (scenario.startsWith("profileless")) {
+          profile.reject(
+            gatewayRequestError("FORBIDDEN", "No authenticated user", {
+              details: { code: GatewayErrorDetailCodes.NO_AUTHENTICATED_USER },
+            }),
+          );
+          await waitForFast(() => expect(gateway.snapshot.selfUser).toBeNull());
+        } else {
+          profile.resolve({ profile: { id: "reader", emails: [] } });
+          await waitForFast(() => expect(gateway.snapshot.selfUser?.id).toBe("reader"));
+        }
+        await waitForFast(() => expect(store.hasFailedAutomation).toBe(held));
+        expect(reads()).toHaveLength(held ? 1 : 0);
+      } finally {
+        gateway.stop();
+      }
+    },
+  );
+
+  it.each([
+    ["replacement", "unavailable"],
+    ["reconnect", "unavailable"],
+    ["replacement", "profileless"],
+    ["reconnect", "profileless"],
+    ["replacement", "unavailable", true],
+    ["replacement", "profileless", true],
+    ["replacement", "authenticated", true],
+    ["replacement", "denied", true],
+  ] as const)(
+    "retains an open Inbox through %s when dismissed before %s resolves (previously profileless: %s)",
+    async (change, outcome, previouslyProfileless = false) => {
+      vi.stubGlobal("localStorage", createTestStorageMock());
+      const { gateway, current } = createGatewayStoreTestStore();
+      const first = deferred<unknown>();
+      const second = deferred<unknown>();
+      try {
+        gateway.start();
+        const client = current();
+        let attempts = 0;
+        client.request.mockImplementation((method) => {
+          if (method === "users.self") {
+            return ++attempts === 1 ? first.promise : second.promise;
+          }
+          return Promise.resolve(cronResponse("failed"));
+        });
+        const hello = {
+          ...GATEWAY_STORE_TEST_HELLO,
+          auth: { role: "operator", method: "token" as const, scopes: ["operator.read"] },
+          features: { methods: ["users.self", "cron.list"] },
+        };
+        client.testOptions.onHello?.(hello);
+        const { element, store, trigger } = await mountAttention({ gateway }, true);
+        const reads = () => client.request.mock.calls.filter(([name]) => name === "cron.list");
+        await openPanel(element, trigger);
+        if (previouslyProfileless) {
+          first.reject(
+            gatewayRequestError("FORBIDDEN", "No authenticated user", {
+              details: { code: GatewayErrorDetailCodes.NO_AUTHENTICATED_USER },
+            }),
+          );
+          await waitForFast(() => expect(store.hasFailedAutomation).toBe(true));
+          vi.useFakeTimers();
+        }
+        const initialReads = previouslyProfileless ? 1 : 0;
+        if (change === "replacement") {
+          client.testOptions.onEvent?.(
+            createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
+          );
+        } else {
+          client.testOptions.onClose?.({ code: 1006, reason: "lost", willRetry: true });
+          client.testOptions.onHello?.({ ...hello });
+        }
+        expect(attempts).toBe(2);
+        element.dismissPanel();
+        flush();
+        expect(reads()).toHaveLength(initialReads);
+        if (outcome === "profileless") {
+          second.reject(
+            gatewayRequestError("FORBIDDEN", "No authenticated user", {
+              details: { code: GatewayErrorDetailCodes.NO_AUTHENTICATED_USER },
+            }),
+          );
+        } else if (outcome === "authenticated") {
+          second.resolve({ profile: { id: "reader", emails: [] } });
+        } else if (outcome === "denied") {
+          second.reject(gatewayRequestError("FORBIDDEN", "Profile denied"));
+        } else {
+          second.reject(gatewayRequestError("UNAVAILABLE", "Profile failed"));
+        }
+        if (previouslyProfileless) {
+          await vi.advanceTimersByTimeAsync(100);
+          vi.useRealTimers();
+        }
+        if (outcome === "profileless" || outcome === "denied") {
+          await waitForFast(() => expect(gateway.snapshot.selfUser).toBeNull());
+        } else if (outcome === "authenticated") {
+          await waitForFast(() => expect(gateway.snapshot.selfUser?.id).toBe("reader"));
+        } else {
+          await waitForFast(() => expect(gateway.snapshot.lastError).toContain("Profile failed"));
+        }
+        const requested = outcome !== "denied";
+        await waitForFast(() => expect(store.hasFailedAutomation).toBe(requested));
+        expect(reads()).toHaveLength(initialReads + Number(requested));
+      } finally {
+        gateway.stop();
+      }
+    },
+  );
+
+  it.each([
+    "in flight",
+    "backoff",
+    "untouched",
+    "session",
+    "same session",
+    "replacement",
+    "retired",
+  ] as const)(
     "scopes dismissed Inbox demand across a Gateway profile retry: %s",
     async (scenario) => {
       const { gateway, current } = createGatewayStoreTestStore();
@@ -802,7 +1335,12 @@ describe("sidebar attention refresh ownership", () => {
         expect(attempts).toBe(1);
         expect(reads()).toHaveLength(0);
         if (scenario === "session") {
-          gateway.setSessionKey("agent:main:other");
+          const original = gateway.snapshot.sessionKey;
+          const next = original === "agent:main:other" ? "agent:main:another" : "agent:main:other";
+          gateway.setSessionKey(next);
+          expect(gateway.snapshot.sessionKey).toBe(next);
+        } else if (scenario === "same session") {
+          gateway.setSessionKey(gateway.snapshot.sessionKey);
         } else if (scenario === "replacement") {
           client.testOptions.onEvent?.(
             createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
@@ -816,7 +1354,8 @@ describe("sidebar attention refresh ownership", () => {
         second.resolve({ profile: { id: "reader", emails: [] } });
         await vi.advanceTimersByTimeAsync(0);
         expect(gateway.snapshot.selfUser?.id).toBe("reader");
-        const requested = scenario === "in flight" || scenario === "backoff";
+        const requested =
+          scenario === "in flight" || scenario === "backoff" || scenario === "same session";
         expect(reads()).toHaveLength(requested ? 1 : 0);
         expect(store.hasFailedAutomation).toBe(requested);
         expect(attempts).toBe(2);
@@ -828,6 +1367,7 @@ describe("sidebar attention refresh ownership", () => {
 
   it.each([
     "held",
+    "held-replacement",
     "dismissed",
     "after",
     "reopen",
@@ -865,7 +1405,7 @@ describe("sidebar attention refresh ownership", () => {
       const reads = () => client.request.mock.calls.filter(([name]) => name === "cron.list");
       if (scenario !== "untouched" && scenario !== "after" && scenario !== "manual") {
         await openPanel(element, trigger);
-        if (scenario !== "held") {
+        if (scenario !== "held" && scenario !== "held-replacement") {
           issues(element, "panel")!.dispatchEvent(
             new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
           );
@@ -882,7 +1422,7 @@ describe("sidebar attention refresh ownership", () => {
       };
       if (scenario === "session") {
         switchSession();
-      } else if (scenario === "replacement") {
+      } else if (scenario === "replacement" || scenario === "held-replacement") {
         client.testOptions.onEvent?.(
           createGatewayEvent("sessions.changed", { reason: "profile-identity" }),
         );
@@ -920,13 +1460,21 @@ describe("sidebar attention refresh ownership", () => {
         }
         await openPanel(element, trigger);
       }
-      const requested = ["held", "dismissed", "after", "reopen", "manual", "retry"].includes(
-        scenario,
-      );
+      const requested = [
+        "held",
+        "held-replacement",
+        "dismissed",
+        "after",
+        "reopen",
+        "manual",
+        "retry",
+      ].includes(scenario);
       await waitForFast(() => expect(store.hasFailedAutomation).toBe(requested));
       expect(reads()).toHaveLength(requested ? 1 : 0);
       expect(attempts).toBe(
-        ["retry", "replacement", "restricted", "manual"].includes(scenario) ? 2 : 1,
+        ["retry", "replacement", "held-replacement", "restricted", "manual"].includes(scenario)
+          ? 2
+          : 1,
       );
       if (scenario === "dismissed") {
         switchSession();

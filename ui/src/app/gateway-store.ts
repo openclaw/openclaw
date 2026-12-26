@@ -278,6 +278,9 @@ export function createApplicationGateway(
       asOptionalRecord(event.payload)?.reason === "profile-identity"
     ) {
       selfProfile.invalidate();
+      if (snapshot.selfUser === null) {
+        setSnapshot({ selfUser: undefined });
+      }
       refreshSelfProfile();
     }
     if (!isCurrentClient(eventClient) || eventLogListeners.size === 0) {

@@ -1,3 +1,5 @@
+import { NO_AUTHENTICATED_USER_ERROR_CODE } from "@openclaw/gateway-protocol/gateway-error-details";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   UsersSelfProfile,
   UsersSelfResult,
@@ -32,10 +34,12 @@ export function createGatewaySelfProfile(options: {
   let fallbackAvatarUrl: string | undefined;
   let retry: ReturnType<typeof createGatewayRetryOwner> | null = null;
   let failed: object | null = null;
+  let noAuthenticatedUser: object | null = null;
   const cancelRetry = (failure: object | null = null) => {
     retry?.cancel();
     retry = null;
     failed = failure;
+    noAuthenticatedUser = null;
   };
   const readCachedSelfProfile = (): UsersSelfProfile | null => {
     const snapshot = options.getSnapshot();
@@ -150,7 +154,12 @@ export function createGatewaySelfProfile(options: {
         }
         cachedSelfProfile = null;
         if (error instanceof GatewayRequestError && error.code === "FORBIDDEN") {
+          noAuthenticatedUser =
+            asOptionalRecord(error.details)?.code === NO_AUTHENTICATED_USER_ERROR_CODE
+              ? (retry ?? selfProfileRequest)
+              : null;
           options.publish(null);
+          noAuthenticatedUser = null;
           return null;
         }
         throw error;
@@ -203,7 +212,9 @@ export function createGatewaySelfProfile(options: {
         retry ??
         (options.getSnapshot().selfUser === undefined ? failed : null) ??
         selfProfileRequest;
-      return owner ? { owner, failed: owner === failed } : null;
+      return owner
+        ? { owner, failed: owner === failed, noAuthenticatedUser: owner === noAuthenticatedUser }
+        : null;
     },
     read: readCachedSelfProfile,
     applyPresence: (payload: unknown) => {
