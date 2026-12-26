@@ -37,6 +37,7 @@ const JOINS_PRECEDING_PARAGRAPH_RE =
 export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
   const lines = new Map<number, ContainerLine>();
   const fencedCode = new WeakMap<MarkdownCode, boolean>();
+  const closedFenceStarts = new Set<number>();
   const scanIndent = createIndentScanner(markdown, lines);
   const tree = fromMarkdown(markdown.replace(BYTE_ORDER_MARK_RE, " "), {
     mdastExtensions: [
@@ -49,7 +50,12 @@ export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
           codeFencedFence() {
             const node = this.stack.findLast((entry) => entry.type === "code");
             if (node) {
-              fencedCode.set(node, fencedCode.has(node));
+              const hasCloser = fencedCode.has(node);
+              fencedCode.set(node, hasCloser);
+              const start = node.position?.start.offset;
+              if (hasCloser && start !== undefined) {
+                closedFenceStarts.add(start);
+              }
             }
           },
         },
@@ -67,7 +73,9 @@ export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
     if (node.type === "code") {
       const hasCloser = fencedCode.get(node);
       const fence =
-        hasCloser === undefined ? undefined : readNestedFence(markdown, node, lines, hasCloser);
+        hasCloser === undefined
+          ? undefined
+          : readNestedFence(markdown, node, lines, hasCloser, closedFenceStarts);
       if (fence) {
         nestedFences.push(fence);
       }
@@ -131,6 +139,7 @@ function readNestedFence(
   node: MarkdownCode,
   lines: Map<number, ContainerLine>,
   hasCloser: boolean,
+  closedFenceStarts: ReadonlySet<number>,
 ): MarkdownSplitFence | undefined {
   const { start, end } = node.position ?? {};
   const line = lines.get(start?.line ?? 0);
@@ -141,9 +150,16 @@ function readNestedFence(
   const contentEnd = findContentEnd(markdown, node);
   const endsWithContainer = !hasCloser;
   const isTopLevelIndent = TOP_LEVEL_INDENT_RE.test(markdown.slice(line.start, start?.offset));
-  const adjacentCloser =
-    endsWithContainer && ADJACENT_CLOSER_RE.exec(markdown.slice(contentEnd))?.[1];
-  if (isTopLevelIndent && adjacentCloser && adjacentCloser.startsWith(marker)) {
+  const adjacent =
+    endsWithContainer && isTopLevelIndent
+      ? ADJACENT_CLOSER_RE.exec(markdown.slice(contentEnd))
+      : null;
+  const adjacentMarker = adjacent?.[1];
+  if (
+    adjacent &&
+    adjacentMarker?.startsWith(marker) &&
+    !closedFenceStarts.has(contentEnd + adjacent[0].indexOf(adjacentMarker))
+  ) {
     return undefined;
   }
   const trailingCodeSpace = endsWithContainer

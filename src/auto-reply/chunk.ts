@@ -201,11 +201,11 @@ function packParagraphs(
           const itemStart = fence.containers?.find(
             (container) => container.itemStart !== undefined,
           )?.itemStart;
-          return itemStart === undefined ? [] : [{ start: itemStart, end: fence.end }];
+          return itemStart === undefined ? [] : [{ start: itemStart, end: fence.end, fence }];
         })
       : [];
 
-  const parts: string[] = [];
+  const parts: Array<{ text: string; end: number }> = [];
   const separators: string[] = [];
   const re = /\n[\t ]*\n+/g;
   let lastIndex = 0;
@@ -216,17 +216,24 @@ function packParagraphs(
       continue;
     }
 
-    parts.push(normalized.slice(lastIndex, idx));
+    parts.push({ text: normalized.slice(lastIndex, idx), end: idx });
     separators.push(match[0]);
     lastIndex = idx + match[0].length;
   }
-  parts.push(normalized.slice(lastIndex));
+  parts.push({ text: normalized.slice(lastIndex), end: normalized.length });
 
   const chunks: string[] = [];
   let currentChunk = "";
 
-  for (const [index, part] of parts.entries()) {
-    const paragraph = trimEndWhitespaceGraphemes(part);
+  for (const [index, { text: part, end }] of parts.entries()) {
+    const trimmed = trimEndWhitespaceGraphemes(part);
+    const partStart = end - part.length;
+    const trimmedEnd = partStart + trimmed.length;
+    const listFence = findFenceSpanAt(listFenceRegions, trimmedEnd)?.fence;
+    const paragraph =
+      listFence?.endsWithContainer && trimmedEnd >= listFence.start
+        ? part.slice(0, listFence.end - partStart)
+        : trimmed;
     if (!paragraph) {
       continue;
     }

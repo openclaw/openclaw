@@ -302,26 +302,30 @@ describe("chunkMarkdownText", () => {
   });
 
   it.each([
-    ["", 361, "\n11. Next step after the list item.\n"],
-    ["  ", 306, "\n11. Next step after the list item.\n"],
-    ["\u00a0", 330, ""],
-    ["", 361, ""],
-  ])("closes a detached list fence (%j suffix, %s lines)", (suffix, lineCount, nextStep) => {
-    const codeLine = `echo hello${suffix}`;
-    const code = Array<string>(lineCount).fill(codeLine);
-    const text =
-      "10. First run this:\n\n    ```sh\n" +
-      code.map((line) => `    ${line}`).join("\n") +
-      nextStep;
-    const chunks = chunkMarkdownText(text, 4_000);
+    ["", 361, "\n11. Next step after the list item.\n", "length"],
+    ["  ", 306, "\n11. Next step after the list item.\n", "length"],
+    ["\u00a0", 330, "", "length"],
+    ["", 361, "", "length"],
+    ["\u00a0", 330, "", "newline"],
+  ] as const)(
+    "closes a detached list fence (%j suffix, %s lines, %j, %s mode)",
+    (suffix, lineCount, nextStep, mode) => {
+      const codeLine = `echo hello${suffix}`;
+      const code = Array<string>(lineCount).fill(codeLine);
+      const text =
+        "10. First run this:\n\n    ```sh\n" +
+        code.map((line) => `    ${line}`).join("\n") +
+        nextStep;
+      const chunks = chunkMarkdownTextWithMode(text, 4_000, mode);
 
-    expect(chunks).toEqual([
-      "10. First run this:\n",
-      `\`\`\`sh\n${code.join("\n")}\n\`\`\``,
-      ...(nextStep ? [nextStep.slice(1)] : []),
-    ]);
-    expectFencesBalanced(chunks, 4_000);
-  });
+      expect(chunks).toEqual([
+        "10. First run this:\n",
+        `\`\`\`sh\n${code.join("\n")}\n\`\`\``,
+        ...(nextStep ? [nextStep.slice(1)] : []),
+      ]);
+      expectFencesBalanced(chunks, 4_000);
+    },
+  );
 
   it.each(["", "\n\n```\nfinal code"])(
     "keeps dedented prose and later fences outside a detached list fence (%j)",
@@ -334,6 +338,15 @@ describe("chunkMarkdownText", () => {
       expectFencesBalanced(chunks.slice(0, -1), 4_000);
     },
   );
+
+  it("keeps an adjacent complete standalone fence outside the list fence", () => {
+    const tail = "```\necho other\n```";
+    const text = `- Run:\n  \`\`\`sh\n  ${"x".repeat(4_100)}\n\n${tail}`;
+    const chunks = chunkMarkdownText(text, 4_000);
+
+    expect(chunks.at(-1)).toContain(`\n\`\`\`\n\n${tail}`);
+    expectFencesBalanced(chunks, 4_000);
+  });
 
   it("treats backticks followed by a nonbreaking space as code inside a list fence", () => {
     const text = `10. Run:\n    \`\`\`sh\n    ${"x".repeat(4_100)}\n    \`\`\`\u00a0\n11. Done`;
