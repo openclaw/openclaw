@@ -333,6 +333,18 @@ it.each([
   expect(broadcast).not.toHaveBeenCalled();
 });
 
+it("does not name a reply conversation for a run that keeps its replies private", async () => {
+  registerAgentRunContext(requestParams.runId, {
+    replyOrigin: { channel: "telegram", to: "telegram:42" },
+    sessionEventDelivery: false,
+  });
+  expect((await call("question.request", requestParams))[0]).toBe(true);
+  const [event, payload, options] = broadcast.mock.lastCall ?? [];
+  const notice = event ? resolveEventNotificationIntent(event, payload, options) : null;
+  expect(notice).toMatchObject({ category: "agent-question" });
+  expect(notice).not.toHaveProperty("replyOrigin");
+});
+
 it("rejects duplicate ids and admits a bounded rich single-option question at the request boundary", async () => {
   const duplicate = await call("question.request", {
     questions: [requestParams.questions[0], requestParams.questions[0]],

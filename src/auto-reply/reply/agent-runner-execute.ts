@@ -283,6 +283,10 @@ async function executePreparedReplyAgentRunWithCompletion(
           executeAgentTurn({
             ...context,
             opts: executionOpts,
+            replyDeliveryDenied:
+              sessionKey !== undefined &&
+              resolveSourceReplyPolicy({ ...context, sessionKey, sessionEntry: activeSessionEntry })
+                .sendPolicyDenied,
             resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
             replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
           }),

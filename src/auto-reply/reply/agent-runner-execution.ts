@@ -171,7 +171,7 @@ async function executeAgentTurnInternalLoop(
   if (params.sessionKey) {
     registerAgentRunContext(runId, {
       sessionKey: params.sessionKey,
-      ...readRunReplyOrigin(params.sessionCtx),
+      ...(params.replyDeliveryDenied ? {} : readRunReplyOrigin(params.sessionCtx)),
       ...(params.followupRun.run.sessionId ? { sessionId: params.followupRun.run.sessionId } : {}),
       agentId: params.followupRun.run.agentId,
       lifecycleGeneration,

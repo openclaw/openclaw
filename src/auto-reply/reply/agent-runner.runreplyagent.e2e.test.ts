@@ -101,6 +101,7 @@ import { buildChannelSourceTurnId, setChannelSourceTurnId } from "./source-turn-
 import { createMockTypingController } from "./test-helpers.js";
 
 type AgentRunParams = {
+  runId?: string;
   sessionId?: string;
   sessionFile?: string;
   provider?: string;
@@ -2065,6 +2066,40 @@ describe("runReplyAgent pending final delivery capture", () => {
 
     const stored = await readStoredMainSession(storePath);
     expect(stored.pendingFinalDelivery).toBeUndefined();
+  });
+
+  it.each([
+    { label: "sending is allowed", entry: {}, session: {}, shown: true },
+    {
+      label: "/send off denies it",
+      entry: { sendPolicy: "deny" as const },
+      session: {},
+      shown: false,
+    },
+    {
+      label: "session.sendPolicy denies it",
+      entry: {},
+      session: { sendPolicy: { default: "deny" as const } },
+      shown: false,
+    },
+  ])("records where a run replies only when it replies there: $label", async (testCase) => {
+    const fixture = await makeSessionFixture(testCase.entry);
+    let recorded: unknown;
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {
+      recorded = getAgentRunContext(params.runId ?? "")?.replyOrigin;
+      return { payloads: [{ text: "done" }], meta: {} };
+    });
+    const { run } = createMinimalRun({
+      ...fixture,
+      sessionCtx: { OriginatingChannel: "whatsapp", AccountId: "work", OriginatingTo: "+15550001" },
+      runOverrides: { config: { session: testCase.session } },
+    });
+
+    await run();
+
+    expect(recorded).toEqual(
+      testCase.shown ? { channel: "whatsapp", accountId: "work", to: "+15550001" } : undefined,
+    );
   });
 
   it.each([

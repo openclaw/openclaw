@@ -444,6 +444,7 @@ export async function executeFollowupTurn(params: {
           goalUsage,
           implicitChildSettlement: "turn-end",
           completionSource: gatewayOwnsCompletion ? "reply-dispatch" : undefined,
+          replyDeliveryDenied: !deliveryAllowed(),
           commandBody: turn.queued.prompt,
           transcriptCommandBody: turn.queued.transcriptPrompt,
           followupRun: turn.queued,

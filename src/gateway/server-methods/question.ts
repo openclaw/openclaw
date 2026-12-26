@@ -13,6 +13,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../../agents/embedded-agent-runner/run-state.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import {
   handleQuestionChannelRequested,
@@ -328,7 +329,9 @@ export function createQuestionHandlers(
             const questionRequesterSessionKey =
               expectedRecord && prepareQuestionRequester(context, observation, current);
             const notificationRun =
-              observation?.ordinary && expectedRecord?.runId
+              observation?.ordinary &&
+              expectedRecord?.runId &&
+              getAgentRunContext(expectedRecord.runId)?.sessionEventDelivery !== false
                 ? captureNotificationRunFacts(expectedRecord.runId)
                 : undefined;
             try {
