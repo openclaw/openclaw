@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { scanDoctorSessionEntriesTolerant } from "../config/sessions/session-accessor.js";
@@ -26,6 +27,7 @@ import {
   readDatabasePathIdentitySync,
 } from "../infra/sqlite-worker-identity.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
+import { formatAgentDatabaseRecoveryCommandHint } from "../infra/state-migrations.agent-owner-guidance.js";
 import { normalizeLegacySessionEntryDelivery } from "../infra/state-migrations.legacy-session-store.js";
 import {
   createLegacyStateMigrationStepReceipt,
@@ -101,6 +103,46 @@ type PreparedSessionEntryRepairParams =
       deferToMediaPreparation?: boolean;
     });
 
+type AgentDatabaseFailureContext = {
+  agentId: string;
+  sqlitePath: string;
+  env: NodeJS.ProcessEnv;
+};
+
+const agentDatabaseFailureContexts = new WeakMap<object, AgentDatabaseFailureContext>();
+
+function rememberAgentDatabaseFailure(error: unknown, context: AgentDatabaseFailureContext): void {
+  if (error !== null && (typeof error === "object" || typeof error === "function")) {
+    agentDatabaseFailureContexts.set(error, context);
+  }
+}
+
+function readAgentDatabaseFailureContext(error: unknown): AgentDatabaseFailureContext | undefined {
+  return error !== null && (typeof error === "object" || typeof error === "function")
+    ? agentDatabaseFailureContexts.get(error)
+    : undefined;
+}
+
+function isConfirmedEmptyFile(pathname: string): boolean {
+  try {
+    const stat = fs.lstatSync(pathname);
+    return stat.isFile() && stat.size === 0;
+  } catch {
+    return false;
+  }
+}
+
+function formatSessionEntryRecoveryNotice(error: unknown, message: string): string | undefined {
+  const context = readAgentDatabaseFailureContext(error);
+  if (!context || message.includes("--session-sqlite recover")) {
+    return undefined;
+  }
+  return formatAgentDatabaseRecoveryCommandHint(context.agentId, error, {
+    env: context.env,
+    confirmedEmpty: isConfirmedEmptyFile(context.sqlitePath),
+  });
+}
+
 async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairParams) {
   const signal = resolveSqliteInspectionSignal();
   const targets = (
@@ -128,6 +170,9 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
     const scope = { agentId: target.agentId, env: params.env, storePath: target.sqlitePath };
     const scan = async () => {
       const identity = readDatabasePathIdentitySync(target.sqlitePath);
+      if (isConfirmedEmptyFile(target.sqlitePath)) {
+        throw new Error("SQLite agent database is empty (0 bytes)");
+      }
       if (params.source === "raw") {
         await scanDoctorSessionEntryRecords(
           scope,
@@ -207,6 +252,11 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
         deferredWarnings.push(warning);
         continue;
       }
+      rememberAgentDatabaseFailure(error, {
+        agentId: target.agentId,
+        sqlitePath: target.sqlitePath,
+        env: params.env,
+      });
       throw error;
     }
   }
@@ -236,6 +286,13 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
             updateDeliveryProjection: params.updateDeliveryProjection,
             ...(assertCurrent ? { assertCurrent: () => assertCurrent(target) } : {}),
           });
+        } catch (error) {
+          rememberAgentDatabaseFailure(error, {
+            agentId: target.agentId,
+            sqlitePath: target.sqlitePath,
+            env: params.env,
+          });
+          throw error;
         } finally {
           if (!wasOpen) {
             await closeOpenClawAgentDatabaseByPathAsync(target.sqlitePath);
@@ -401,6 +458,10 @@ export async function repairLegacySessionEntryStates(params: {
     });
   } catch (error) {
     const endpoints = [{ kind: "owner" as const, id: "session-entry-state" }];
+    // Keep the raw diagnostic in the warning (bounded failure facts) and carry only the
+    // generated recovery guidance in a separate sanitized notice, as media migration does.
+    const warning = formatErrorMessage(error);
+    const notice = formatSessionEntryRecoveryNotice(error, warning);
     throw new DoctorStateMigrationRefusalError([
       createLegacyStateMigrationStepReceipt(
         {
@@ -411,7 +472,12 @@ export async function repairLegacySessionEntryStates(params: {
           requiredness: "required",
           reversibility: "checkpoint-required",
         },
-        { changes: [], warnings: [formatErrorMessage(error)] },
+        {
+          changes: [],
+          warnings: [warning],
+          // Recovery commands must survive the persisted failure facts' 200-character limit.
+          ...(notice ? { notices: [notice] } : {}),
+        },
       ),
     ]);
   }
