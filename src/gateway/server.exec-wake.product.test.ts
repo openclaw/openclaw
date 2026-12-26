@@ -465,9 +465,33 @@ it.skipIf(process.platform === "win32").each([
       await expect(chat.startOver()).rejects.toThrow();
       chat.provider("answer");
       await eventually(() => expect(chat.wakes()).toHaveLength(1));
-      expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
       await quiet(3_000);
-      expect(chat.wakes().every((body) => chat.seen(body)[0] === 1)).toBe(true);
+      expect(chat.wakes()).toHaveLength(1);
+      expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
+      expect(await chat.waiting()).toBe(0);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps a result when a reset is refused while the result is being handed over",
+  { timeout: 300_000 },
+  () =>
+    withBackgroundCommands("exec-wake-refused-handover", 1, async (chat) => {
+      const refused = Promise.withResolvers<unknown>();
+      beforeResetSaved.run = async () => {
+        throw new Error("the reset was refused");
+      };
+      beforeTurnStart.run = () =>
+        chat.startOver().then(
+          () => refused.resolve(undefined),
+          (error: unknown) => refused.resolve(error),
+        );
+      chat.finish(1);
+      expect(await refused.promise).toBeInstanceOf(Error);
+      await eventually(() => expect(chat.wakes()).toHaveLength(1));
+      await quiet(3_000);
+      expect(chat.wakes()).toHaveLength(1);
+      expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
       expect(await chat.waiting()).toBe(0);
     }),
 );

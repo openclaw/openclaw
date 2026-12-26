@@ -12,7 +12,10 @@ import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
 import { getFollowupQueueDepth } from "../auto-reply/reply/queue/enqueue.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import {
+  loadTranscriptEvents,
+  patchSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
@@ -1073,6 +1076,104 @@ it.skipIf(process.platform === "win32").for([
     );
   },
 );
+
+it.skipIf(process.platform === "win32").for([
+  {
+    name: "stops the turn reading a result when its requester loses access",
+    reset: false,
+    lost: true,
+  },
+  { name: "stops that turn after an automatic reset too", reset: true, lost: true },
+  { name: "lets that turn finish while its requester keeps access", reset: true, lost: false },
+])("$name", { timeout: 120_000 }, async ({ reset, lost }, { signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const reply = fixture.providerReplies.reply!;
+      fixture.providerReplies.reply = (body, response) => {
+        if (body.includes("Start the command") && !body.includes("function_call_output")) {
+          writeToolCall(response, "exec", {
+            command: "until [ -e finish ]; do sleep 0.05; done; echo Reply to hold-'result'",
+            background: true,
+          });
+        } else {
+          reply(body, response);
+        }
+      };
+      const { key: sessionKey } = await fixture.invited.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main" },
+        { signal },
+      );
+      const ask = async (who: "sender" | "invited", message: string) => {
+        const { runId } = await fixture[who].request<{ runId: string }>(
+          "chat.send",
+          { sessionKey, message, idempotencyKey: message },
+          { signal },
+        );
+        await vi.waitFor(
+          async () =>
+            expect(
+              await fixture[who].request("agent.wait", { runId, timeoutMs: 1_000 }),
+            ).toMatchObject({ status: "ok" }),
+          { timeout: 30_000 },
+        );
+      };
+      const history = async () =>
+        JSON.stringify(await fixture.sender.request("chat.history", { sessionKey }, { signal }));
+      await ask("invited", "Start the command.");
+      const [command] = listRunningSessions();
+      assert.isDefined(command?.cwd);
+      const finish = path.join(command.cwd, "finish");
+      try {
+        if (reset) {
+          const { storePath, entry } = await loadSessionEntryAsync(sessionKey);
+          const past = Date.now() - 48 * 60 * 60_000;
+          await patchSessionEntryCore(
+            { agentId: "main", sessionKey, storePath },
+            () => ({ sessionStartedAt: past, lastInteractionAt: past }),
+            { skipMaintenance: true },
+          );
+          await ask("sender", "Good morning.");
+          expect((await loadSessionEntryAsync(sessionKey)).entry?.lifecycleRevision).not.toBe(
+            entry?.lifecycleRevision,
+          );
+        }
+        writeFileSync(finish, "");
+        await vi.waitFor(() => expect(replies.held("hold-result")).toBe(true), {
+          timeout: 30_000,
+        });
+        if (lost) {
+          await fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role: "guest" },
+            { signal },
+          );
+          await until(() => !replies.held("hold-result"), "the turn to be stopped");
+        } else {
+          replies.release("hold-result");
+          await vi.waitFor(async () => expect(await history()).toContain("partial hold-result"), {
+            timeout: 10_000,
+          });
+        }
+      } finally {
+        rmSync(finish, { force: true });
+        replies.release("hold-result");
+      }
+    },
+    {
+      carolRole: "administrator",
+      invitedScopes: ["operator.admin"],
+      session: { reset: { mode: "idle", idleMinutes: 60 } },
+      tools: {
+        profile: "minimal",
+        alsoAllow: ["exec", "process"],
+        exec: { host: "gateway", security: "full", ask: "off" },
+      },
+    },
+  );
+});
 
 const assistantTexts = (events: unknown[]) =>
   events.flatMap((event) => {
