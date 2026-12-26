@@ -8,7 +8,6 @@ import type {
 import type {
   SessionEntryCommitContext,
   SessionEntryReplacement,
-  TranscriptEvent,
 } from "./session-accessor.types.js";
 import type { SessionCreationOperation } from "./session-creation-operation.js";
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
@@ -37,7 +36,7 @@ export type SessionEntryReplacementCommit = {
   preparedTranscript?: {
     sessionKey: string;
     sessionId: string;
-    events: readonly TranscriptEvent[];
+    encodedBlocks: readonly Uint8Array[];
   };
   validationKeys: string[];
   replacements: SqliteSessionEntryReplacement[];

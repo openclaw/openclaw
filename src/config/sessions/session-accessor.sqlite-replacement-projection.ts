@@ -24,13 +24,17 @@ import {
   runSqliteSessionDeletionTransaction as runOpenClawAgentWriteTransaction,
 } from "./session-accessor.sqlite-deletion.js";
 import { prepareSessionIdentityPublication } from "./session-accessor.sqlite-identity.js";
+import type { SessionLifecycleCreation } from "./session-accessor.sqlite-lifecycle-types.js";
 import { finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort } from "./session-accessor.sqlite-maintenance.js";
 import { runPreparedSqliteSessionWrite } from "./session-accessor.sqlite-prepared-write.js";
 import {
   readSessionEntryReplacementState,
   type SessionEntryReplacementState,
 } from "./session-accessor.sqlite-replacement-read.js";
-import { commitSessionEntryReplacementsInDatabase } from "./session-accessor.sqlite-replacement-state.js";
+import {
+  commitSessionEntryReplacementsInDatabase,
+  encodeTranscriptBlocks,
+} from "./session-accessor.sqlite-replacement-state.js";
 import type {
   SqliteSessionEntryReplacement,
   SessionEntryReplacementCommit,
@@ -83,7 +87,7 @@ type ReplacementProjectionOptions = {
   withCommit?: SessionEntryCreateWithTranscriptOptions["withCommit"];
   ownerAssignment?: SessionEntryReplacementCommit["ownerAssignment"];
   labelClaim?: SessionEntryReplacementCommit["labelClaim"];
-  preparedTranscript?: SessionEntryReplacementCommit["preparedTranscript"];
+  preparedTranscript?: SessionLifecycleCreation["preparedTranscript"];
   checkPendingArchiveRecovery?: boolean;
   onLifecycleCommitted?: (pendingArchiveRecovery: boolean) => void;
   env?: NodeJS.ProcessEnv;
@@ -531,7 +535,11 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
               consumePendingReset: params.consumePendingReset,
               ownerAssignment: params.ownerAssignment,
               labelClaim: params.labelClaim,
-              preparedTranscript: params.preparedTranscript,
+              preparedTranscript: params.preparedTranscript && {
+                sessionKey: params.preparedTranscript.sessionKey,
+                sessionId: params.preparedTranscript.sessionId,
+                encodedBlocks: encodeTranscriptBlocks(params.preparedTranscript.events),
+              },
               maintenance,
             };
             if (!useWorker) {
