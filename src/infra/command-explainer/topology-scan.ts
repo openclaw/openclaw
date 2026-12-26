@@ -832,7 +832,13 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
     }
     if (char === "<" || char === ">") {
       if (source[index + 1] === "(") {
-        return null;
+        const end = skipCommandSubstitution(source, index);
+        if (end === null) {
+          return null;
+        }
+        beginContent(index);
+        index = end;
+        continue;
       }
       beginContent(index);
       index += 1;
@@ -894,7 +900,7 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
         hasCommand = false;
         wordStarted = false;
         segmentHasNonAssignmentWord = false;
-        pending = null;
+        pending = caseDepth > 0 ? "sequence" : null;
         index += 2;
         if (char === ";" && source[index] === "&") {
           index += 1;

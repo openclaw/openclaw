@@ -6,6 +6,7 @@ export type CommandOperatorSource = {
   context: CommandContext;
   parentCommandId?: string;
   source: string;
+  sourceOffsets?: readonly number[];
 };
 
 type CommandTopologyBucket = [RecordedCommandStep, ...RecordedCommandStep[]];
@@ -36,8 +37,27 @@ type CommandSourceRange = {
 function commandSourceRanges(
   source: string,
   commands: readonly RecordedCommandStep[],
+  sourceOffsets?: readonly number[],
 ): Map<string, CommandSourceRange> | null {
   const ranges = new Map<string, CommandSourceRange>();
+  if (sourceOffsets) {
+    const decodedOffsetBySourceIndex = new Map<number, number>();
+    for (let offset = 0; offset < sourceOffsets.length; offset += 1) {
+      const sourceIndex = sourceOffsets[offset];
+      if (sourceIndex !== undefined && !decodedOffsetBySourceIndex.has(sourceIndex)) {
+        decodedOffsetBySourceIndex.set(sourceIndex, offset);
+      }
+    }
+    for (const command of commands) {
+      const startIndex = decodedOffsetBySourceIndex.get(command.span.startIndex);
+      const endIndex = decodedOffsetBySourceIndex.get(command.span.endIndex);
+      if (startIndex === undefined || endIndex === undefined || endIndex < startIndex) {
+        return null;
+      }
+      ranges.set(command.id, { startIndex, endIndex });
+    }
+    return ranges;
+  }
   let cursor = 0;
   for (const command of commands) {
     const startIndex = source.indexOf(command.text, cursor);
@@ -154,7 +174,11 @@ export function resolveCommandOperators(
       (entry) => entry.context === context && entry.parentCommandId === parentCommandId,
     );
     const bucketRanges = bucketCommandOperatorSource
-      ? commandSourceRanges(bucketCommandOperatorSource.source, bucket)
+      ? commandSourceRanges(
+          bucketCommandOperatorSource.source,
+          bucket,
+          bucketCommandOperatorSource.sourceOffsets,
+        )
       : null;
     for (const [index, fromCommand] of bucket.entries()) {
       const toCommand = bucket[index + 1];

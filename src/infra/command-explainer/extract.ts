@@ -945,19 +945,26 @@ function canParseShellWrapperPayload(transportArgv: string[], commandFlag: strin
   return lowerFlag === "-c" || lowerFlag === "--command" || /^-[^-]*c[^-]*$/i.test(lowerFlag);
 }
 
-function payloadBaseFromArgument(argument: CommandArgument, payload: string): SpanBase | null {
+function payloadBaseFromArgument(
+  argument: CommandArgument,
+  payload: string,
+): { spanBase: SpanBase; sourceOffsets: readonly number[] } | null {
   const payloadOffset = argument.value.indexOf(payload);
   if (payloadOffset < 0) {
     return null;
   }
-  const sourceOffsets = decodedSourceOffsetsForNode(argument.node, argument.value);
-  const rawPayloadOffset = sourceOffsets[payloadOffset];
+  const argumentOffsets = decodedSourceOffsetsForNode(argument.node, argument.value);
+  const rawPayloadOffset = argumentOffsets[payloadOffset];
   if (rawPayloadOffset === undefined) {
     return null;
   }
-  return {
+  const sourceOffsets = Array.from({ length: payload.length + 1 }, (_, offset) => {
+    const rawOffset = argumentOffsets[payloadOffset + offset] ?? rawPayloadOffset + offset;
+    return argument.span.startIndex + rawOffset;
+  });
+  const spanBase: SpanBase = {
     mapOffset(offset) {
-      const rawOffset = sourceOffsets[payloadOffset + offset];
+      const rawOffset = argumentOffsets[payloadOffset + offset];
       const mappedRawOffset = rawOffset ?? rawPayloadOffset + offset;
       return {
         index: argument.span.startIndex + mappedRawOffset,
@@ -968,12 +975,14 @@ function payloadBaseFromArgument(argument: CommandArgument, payload: string): Sp
       };
     },
   };
+  return { spanBase, sourceOffsets };
 }
 
 type WrapperPayload = {
   command: string;
   shellArgv: readonly string[];
   spanBase: SpanBase;
+  sourceOffsets: readonly number[];
   clearsEnvironment?: boolean;
 };
 
@@ -1033,13 +1042,14 @@ function recordCommandRisks(
       payloadArgument &&
       canParseShellWrapperPayload(transportArgv, commandFlag?.flag ?? null)
     ) {
-      const spanBase = payloadBaseFromArgument(payloadArgument, shellWrapperPayload);
-      if (spanBase) {
+      const payloadBase = payloadBaseFromArgument(payloadArgument, shellWrapperPayload);
+      if (payloadBase) {
         wrapperPayload = {
           command: shellWrapperPayload,
           shellArgv: transportArgv,
           clearsEnvironment: exec?.clearsEnvironment,
-          spanBase,
+          spanBase: payloadBase.spanBase,
+          sourceOffsets: payloadBase.sourceOffsets,
         };
       }
     }
@@ -1316,9 +1326,14 @@ function visitNode(
             handler !== "-" &&
             !/^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(handler)
           ) {
-            const spanBase = payloadBaseFromArgument(argument, handler);
-            if (spanBase) {
-              wrapperPayload = { command: handler, shellArgv: state.shellArgv, spanBase };
+            const payloadBase = payloadBaseFromArgument(argument, handler);
+            if (payloadBase) {
+              wrapperPayload = {
+                command: handler,
+                shellArgv: state.shellArgv,
+                spanBase: payloadBase.spanBase,
+                sourceOffsets: payloadBase.sourceOffsets,
+              };
               trapBody = [];
             }
           }
@@ -1350,6 +1365,7 @@ function visitNode(
               context: "wrapper-payload",
               parentCommandId: commandId,
               source: wrapperPayload.command,
+              sourceOffsets: wrapperPayload.sourceOffsets,
             });
             if (wrapperTree.rootNode.hasError) {
               output.hasParseError = true;

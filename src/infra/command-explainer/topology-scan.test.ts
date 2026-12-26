@@ -30,12 +30,14 @@ describe("scanShellOperatorKinds", () => {
     ["case x in x) true ;; esac", []],
     ["case x in x|y) true ;; esac", []],
     ["case x in x) true ;; esac; true", ["sequence"]],
+    ["case x in x) true ;; y) false ;; esac", ["sequence"]],
     ["true \\>| true", ["pipe"]],
     ["cat \\\nSKILL.md", []],
     ["echo a\\\nb", []],
     ["echo $(id)", []],
     ["echo `id`", []],
     ["echo $(a;b) && id", ["and"]],
+    ["echo <(id)", []],
     ["echo ${x:-a;b}; id", ["sequence"]],
     ["cmd 2>&1; id", ["sequence"]],
     ["cmd &>out; id", ["sequence"]],
@@ -44,7 +46,7 @@ describe("scanShellOperatorKinds", () => {
     expect(scanShellOperatorKinds(source)).toEqual(expected);
   });
 
-  it.each(["echo <(id)", "echo $[1]"])("declines unmodelled shell syntax %j", (source) => {
+  it.each(["echo $[1]"])("declines unmodelled shell syntax %j", (source) => {
     expect(scanShellOperatorKinds(source)).toBeNull();
   });
 });
