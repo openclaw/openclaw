@@ -71,8 +71,9 @@ export async function transcribeDeepgramAudio(
 
   const url = new URL(`${baseUrl}/listen`);
   url.searchParams.set("model", model);
-  if (params.language?.trim()) {
-    url.searchParams.set("language", params.language.trim());
+  const language = params.language?.trim();
+  if (language && language !== "auto") {
+    url.searchParams.set("language", language);
   }
   if (params.query) {
     for (const [key, value] of Object.entries(params.query)) {
@@ -81,6 +82,13 @@ export async function transcribeDeepgramAudio(
       }
       setDeepgramQueryParam(url.searchParams, key, value);
     }
+  }
+  if (
+    language === "auto" &&
+    !url.searchParams.has("language") &&
+    !url.searchParams.has("detect_language")
+  ) {
+    url.searchParams.set("detect_language", "true");
   }
 
   const body = new Uint8Array(params.buffer);

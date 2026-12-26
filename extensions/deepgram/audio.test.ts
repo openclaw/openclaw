@@ -73,6 +73,31 @@ it.each([undefined, "Token override"])(
   },
 );
 
+it.each([
+  ["requests detection for auto", " auto ", {}, "&detect_language=true"],
+  [
+    "keeps a configured detection list for auto",
+    " auto ",
+    { detect_language: ["en", "es"] },
+    "&detect_language=en&detect_language=es",
+  ],
+  [
+    "keeps detection disabled for auto",
+    " auto ",
+    { detect_language: false },
+    "&detect_language=false",
+  ],
+  ["keeps a configured language for auto", " auto ", { language: "fr" }, "&language=fr"],
+  ["leaves an unset language to the default", undefined, {}, ""],
+] satisfies [string, string | undefined, AudioTranscriptionRequest["query"], string][])(
+  "%s",
+  async (_name, language, query, expected) => {
+    const { run, getRequest } = capture();
+    await run({ baseUrl: "https://api.example.com/v1", language, query });
+    expect(getRequest().url).toBe(`https://api.example.com/v1/listen?model=nova-3${expected}`);
+  },
+);
+
 it.each([401, 200])("redacts proxy bearers from HTTP %s errors", async (status) => {
   const token = "fixture-proxy-bearer";
   const fetchFn = async () => new Response(token, { status });
