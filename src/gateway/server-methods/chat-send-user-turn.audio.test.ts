@@ -660,6 +660,31 @@ describe("prepareChatSendUserTurn audio", () => {
     expect(input?.media?.map((fact) => fact.transcribed === true)).toEqual([true, false]);
   });
 
+  it("retains a failed upload selection without inventing a transcript", async () => {
+    const refs = [Object.assign(voiceRef("first.ogg"), { sourceIndex: 0, mimeType: "audio/ogg" })];
+    const decision = { capability: "audio", outcome: "failed", attachments: [] };
+    transcribeAudioAttachments.mockImplementationOnce(async ({ ctx }) => {
+      ctx.MediaUnderstandingDecisions = [decision];
+      return undefined;
+    });
+    const prepared = prepareVoice({
+      text: "typed",
+      cfg: { tools: { media: { audio: { native: "all", echoTranscript: true } } } },
+      attachments: {
+        offloadedRefs: refs,
+        mediaPathOffloads: refs.map((ref) => ({
+          path: ref.path,
+          url: ref.mediaRef,
+          contentType: ref.mimeType,
+        })),
+      },
+    });
+    await prepared.readInput();
+    expect(prepared.ctx.MediaUnderstandingDecisions).toEqual([decision]);
+    expect(prepared.ctx.Transcript).toBeUndefined();
+    expect(prepared.ctx.media?.[0]?.transcribed).not.toBe(true);
+  });
+
   it("does not leave an app upload to be transcribed a second time", async () => {
     const refs = ["first.ogg", "second.ogg"].map((id, sourceIndex) =>
       Object.assign(voiceRef(id), { sourceIndex, mimeType: "audio/ogg" }),

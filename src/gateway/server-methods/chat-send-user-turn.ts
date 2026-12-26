@@ -174,6 +174,10 @@ async function prepareChatUiAudio(params: {
     })
     .catch(() => undefined);
   params.assertCurrent();
+  // Even an empty preflight can finish attachment selection. Do not retry it in the reply.
+  if (keepUploadTranscript && echoOrdinary && transcriptCtx.MediaUnderstandingDecisions) {
+    params.ctx.MediaUnderstandingDecisions = transcriptCtx.MediaUnderstandingDecisions;
+  }
   if (!echoOrdinary || !transcript) {
     return undefined;
   }
