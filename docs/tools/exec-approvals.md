@@ -284,9 +284,9 @@ A stricter approvals document on the host still wins, except in a full-permissio
 - Paths and globs include `/opt/homebrew/bin/rg`, `~/.local/bin/*`, and `~/path/to/**/bin/peekaboo`.
 - Bare `rg` matches `PATH` lookups, excluding `./rg` and `/tmp/rg`.
 
-For `host=node`, use absolute paths or **Always allow here**. The Gateway cannot check the node's `PATH`.
+For `host=node`, use absolute paths or **Always allow here**. The Gateway cannot see the node's `PATH`.
 
-Use `agents.main`. Writes with `agents.default` fail. Run `openclaw doctor --fix` to
+Use `agents.main`. `agents.default` writes fail. Run `openclaw doctor --fix` to
 [migrate older policies](/gateway/doctor/config-migrations#exec-approval-policy).
 
 Unanalyzable commands never match automatically. [Some always fail](/tools/exec#commands-exec-rejects).
@@ -306,28 +306,31 @@ Manual `argPattern` matches space-joined arguments without the executable. Ancho
 }
 ```
 
-Remove broader `python3` rules to restrict access to `safe.py`.
+Remove broader `python3` rules to allow only `python3 safe.py`.
 
 **Always allow here** binds arguments and directory. Script rules require verified interpreters.
 
-- Windows Bash and sh require Git for Windows installed in Program Files (`Git/bin` or `Git/usr/bin`).
-  If a wrapper or alias blocks approval, invoke `bash.exe` or `sh.exe` directly and set `workdir` on the request.
-  Use `./job.sh` or `C:/work/job.sh`. Git Bash and Windows can open different files for `/c/work/job.sh`.
-  To reuse a program rule inside `bash -c`, include the path, as in `bash -c './report.exe blue'`.
-- POSIX PowerShell needs `-NoProfile` without startup or directory switches.
+- Windows Bash and sh require Git for Windows in Program Files (`Git/bin` or `Git/usr/bin`).
+  If wrappers or aliases block approval, invoke `bash.exe` or `sh.exe` directly with `workdir`.
+  Use `./job.sh` or `C:/work/job.sh`. Git Bash and Windows can resolve `/c/work/job.sh` differently.
+  Reuse program rules with explicit paths, as in `bash -c './report.exe blue'`.
+- POSIX PowerShell requires `-NoProfile` without startup or directory switches.
 
-Upgrades retain rules. Unattended jobs can stop for PortableGit, portable PowerShell or omitted arguments
-(including empty, whitespace-only and trailing arguments). Custom POSIX shells require fresh approval
-when older rules cannot distinguish nested directories from literal backslashes.
+Upgrades retain rules. PortableGit, portable PowerShell or rules missing empty, whitespace-only
+or trailing arguments can interrupt automation. Older Windows rules can still match shorter commands.
+If safe, approve once or reapprove the exact executable, script, directory and all arguments.
 
-If safe, approve once, authorize the exact executable, directory, script or command and all arguments,
-or save a complete rule with a verified interpreter. Shorter commands can still match older Windows rules.
-Remove unwanted rules under the host and agent in Control UI and save.
+Older POSIX approvals for `team\app` may still match `team/app`.
+Custom shells require fresh approval for either spelling.
+
+Pause affected jobs. In [Devices](#control-ui-editing), remove the old generated rule
+for the enforcing host and agent, then save.
+Retries can fail without prompts. Rerun in the original directory in a session allowing
+`ask: "on-miss"` and `allowAlways: true`. Select **Always allow here** and verify before resuming.
 
 Generated absolute POSIX paths match `*` and `?` literally. Manual globs still work.
 
-`openclaw update` and `openclaw doctor --fix` remove inactive pre-2026.8.1 generated entries lacking directory
-scope. Reapprove affected commands.
+Reapprove inactive pre-2026.8.1 entries. `openclaw update` and `openclaw doctor --fix` remove them.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |

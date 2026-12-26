@@ -13,7 +13,7 @@ import {
 } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
-import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
+import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
@@ -55,7 +55,7 @@ await Promise.all([
 let state: OpenClawTestState;
 const receipts: SessionEventReceipt[] = [];
 const completions = new Map<string, SessionEventReceipt>();
-const enqueue = sessionEventBatch.enqueueBatchedSessionEventForHost;
+const enqueue = sessionEventHandoff.enqueueSessionEventForHost;
 let observe: MockInstance<typeof enqueue>;
 
 beforeAll(async () => {
@@ -81,7 +81,7 @@ beforeEach(() => {
     return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
   });
   observe = vi
-    .spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost")
+    .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
     .mockImplementation((text, options) => {
       const receipt = enqueue(text, options);
       receipts.push(receipt);
@@ -122,6 +122,8 @@ async function seedOrigin(sessionKey: string) {
 }
 
 async function completionPrompt(sessionKey: string, signal: AbortSignal) {
+  // Results that finish close together share a turn, so the wake starts a moment after the exit.
+  await vi.waitFor(() => expect(completions.has(sessionKey)).toBe(true), { timeout: 10_000 });
   const receipt = expectDefined(completions.get(sessionKey), "ordinary exec completion");
   expect(await withinTest(receipt.accepted, signal)).toEqual({ ok: true });
   expect(await withinTest(receipt.settled, signal)).toMatchObject({

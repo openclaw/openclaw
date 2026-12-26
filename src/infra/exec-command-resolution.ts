@@ -463,18 +463,31 @@ function renderGeneratedHashedArgPatternSubject(argv: string[]): string {
     .join("")}`;
 }
 
+function normalizeGrantCwd(
+  cwd: string,
+  scope: "command" | "shell",
+  platform?: string | null,
+): string {
+  const effectivePlatform = normalizeLowercaseStringOrEmpty(platform ?? process.platform);
+  if (effectivePlatform.startsWith("win")) {
+    return path.win32.normalize(cwd).replaceAll("\\", "/");
+  }
+  const directory = path.posix.normalize(cwd);
+  if (scope === "shell" && (directory.includes("\\") || directory.includes("/", 1))) {
+    return `shell\x00${directory}`;
+  }
+  // POSIX backslashes are literal. Older grants folded them to slashes, so the
+  // literal path may need reapproval and the slash spelling can still match.
+  return directory;
+}
+
 export function buildCwdBoundHashedArgPattern(
   argv: string[],
   cwd: string,
   platform?: string | null,
   scope: "command" | "shell" = "command",
 ): string {
-  const windows = normalizeLowercaseStringOrEmpty(platform ?? process.platform).startsWith("win");
-  const directory = (windows ? path.win32 : path.posix).normalize(cwd);
-  const normalizedCwd =
-    scope === "shell" && !windows && (directory.includes("\\") || directory.slice(1).includes("/"))
-      ? `shell\x00${directory}`
-      : directory.replaceAll("\\", "/");
+  const normalizedCwd = normalizeGrantCwd(cwd, scope, platform);
   const subject = `${Buffer.byteLength(normalizedCwd, "utf8")}\x00${normalizedCwd}\x00${renderGeneratedHashedArgPatternSubject(argv)}`;
   const digest = crypto.createHash("sha256").update(subject, "utf8").digest("hex");
   return `${CWD_BOUND_HASHED_ARG_PATTERN_PREFIX}${digest}`;

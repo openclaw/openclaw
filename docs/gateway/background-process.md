@@ -59,14 +59,14 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 ### Output retention
 
 - Each session keeps up to 200,000 characters of output. A [long-running MCP job](/cli/mcp/transports#long-running-jobs) keeps its result on top of that, up to 800,000 characters.
-- Finished sessions expire after `tools.exec.cleanupMs`. OpenClaw keeps at most 50 finished sessions and 2,000,000 characters in total, and drops the oldest first.
+- Finished sessions normally expire after `tools.exec.cleanupMs`. Retention targets are 50 finished sessions and 2,000,000 characters total. Results from jobs the turn is waiting for are kept until delivery; count and output pruning also keeps the newest result.
 
 ### Completion wakes
 
 When a background command exits, OpenClaw continues the conversation that started it. The agent receives the exit code, duration, and the last 2,000 characters of output. It may stay silent when the result needs no action.
 
 - New output does not start a turn; only the exit does.
-- Results that finish together share one turn.
+- Results that finish together share one turn. A result that OpenClaw could not save gets its own turn.
 - Failures and timeouts also wake the session. Commands you cancel do not.
 - Isolated cron runs are woken only while the run is active. Jobs with `delivery.mode: "none"` are never woken.
 - Subagents and isolated cron runs end with their final reply. They must call `sessions_yield` to wait for a command.

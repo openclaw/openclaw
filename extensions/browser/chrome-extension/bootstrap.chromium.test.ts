@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
+import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   clearRuntimeConfigSnapshot,
@@ -93,13 +94,14 @@ function createBrowserFixture(stateFolder: string) {
       onTestFinished(async () => {
         // The service and Chromium can still write through the profile. Retain
         // the fixture if either fails to stop before SQLite teardown.
-        await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, () => resources.disposeAsync());
+        await resources.disposeAsync();
         await removeRoots();
       }),
     "openclaw-extension-e2e-",
   );
   const root = dirs.make();
   const stateDir = path.join(root, stateFolder);
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   return { root, stateDir, resources };
 }
 
@@ -229,7 +231,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
     await writePrivateJson(configPath, config);
     await withEnvAsync(
       {
-        OPENCLAW_STATE_DIR: stateDir,
         OPENCLAW_CONFIG_PATH: configPath,
         OPENCLAW_GATEWAY_PORT: String(gatewayPort),
       },
@@ -906,121 +907,122 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
     };
     setRuntimeConfigSnapshot(config, config);
     resources.defer(clearRuntimeConfigSnapshot);
-    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
-      if (topology === "borrowed") {
-        const daemon = await runExtensionRelayDaemon({ port: relayPort });
-        resources.defer(async () => {
-          daemon.stop();
-          await daemon.done;
+    if (topology === "borrowed") {
+      const daemon = await runExtensionRelayDaemon({ port: relayPort });
+      resources.defer(async () => {
+        daemon.stop();
+        await daemon.done;
+      });
+    }
+    // Browser control detaches through the live extension. Dispose control
+    // first, then Chromium, then the borrowed daemon.
+    const chromiumResources = resources.use(new AsyncDisposableStack());
+    const state = required(
+      await startBrowserControlServiceFromConfig(),
+      "Browser control did not start",
+    );
+    resources.defer(stopBrowserControlService);
+    expect(state.extensionRelays?.get("e2e")?.ownership).toBe(topology);
+    state.resolved.ssrfPolicy = { dangerouslyAllowPrivateNetwork: true };
+    const cdpPort = await getFreePort();
+    const child = spawn(
+      chromium.executablePath(),
+      [
+        "--headless=new",
+        "--no-sandbox",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--password-store=basic",
+        "--use-mock-keychain",
+        "--force-dark-mode",
+        "--enable-unsafe-extension-debugging",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${path.join(root, "chromium")}`,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    child.stdout.resume();
+    chromiumResources.defer(async () => {
+      await stopChildProcess(child, 5_000, { force: true });
+      // Chromium's network service can write to the profile after the browser
+      // exits. All Chromium processes hold this pipe, so it ends with the last.
+      await finished(child.stdout, { signal: AbortSignal.timeout(5_000) });
+    });
+    let browser: Browser | undefined;
+    await vi.waitFor(
+      async () => {
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`, {
+          noDefaults: true,
         });
-      }
-      // Browser control detaches through the live extension. Dispose control
-      // first, then Chromium, then the borrowed daemon.
-      const chromiumResources = resources.use(new AsyncDisposableStack());
-      const state = required(
-        await startBrowserControlServiceFromConfig(),
-        "Browser control did not start",
-      );
-      resources.defer(stopBrowserControlService);
-      expect(state.extensionRelays?.get("e2e")?.ownership).toBe(topology);
-      state.resolved.ssrfPolicy = { dangerouslyAllowPrivateNetwork: true };
-      const cdpPort = await getFreePort();
-      const child = spawn(
-        chromium.executablePath(),
-        [
-          "--headless=new",
-          "--no-sandbox",
-          "--no-first-run",
-          "--no-default-browser-check",
-          "--password-store=basic",
-          "--use-mock-keychain",
-          "--force-dark-mode",
-          "--enable-unsafe-extension-debugging",
-          `--remote-debugging-port=${cdpPort}`,
-          `--user-data-dir=${path.join(root, "chromium")}`,
-        ],
-        { stdio: "ignore" },
-      );
-      chromiumResources.defer(() => stopChildProcess(child, 5_000, { force: true }));
-      let browser: Browser | undefined;
-      await vi.waitFor(
+      },
+      { timeout: 15_000 },
+    );
+    const observer = required(browser, "Chromium browser connection unavailable");
+    const context = required(observer.contexts()[0], "Chromium did not expose its default context");
+    const extensionDir = path.dirname(fileURLToPath(import.meta.url));
+    await loadUnpackedExtension(context, extensionDir);
+    const extensionPage = await context.newPage();
+    await extensionPage.goto(
+      `chrome-extension://${await waitForExtensionId(context, extensionDir)}/options.html`,
+    );
+    expect(
+      await sendExtensionMessage(extensionPage, {
+        type: "pair",
+        pairingString: `ws://127.0.0.1:${relayPort}/extension#${token}`,
+        accessMode: "all",
+      }),
+    ).toMatchObject({ ok: true });
+    const page = await context.newPage();
+    await page.goto(
+      `data:text/html,${encodeURIComponent('<title>Relay probe</title><input id="field">')}`,
+    );
+    await (await context.newPage()).bringToFront();
+    const probeUrl = page.url();
+    const targets = await fetchJson<Array<{ url: string; webSocketDebuggerUrl?: string }>>(
+      `http://127.0.0.1:${cdpPort}/json/list`,
+    );
+    const probeWsUrl = required(
+      targets.find((target) => target.url === probeUrl)?.webSocketDebuggerUrl,
+      "Chromium did not expose the probe target",
+    );
+    await observer.close();
+    const evaluate = (expression: string) =>
+      withCdpSocket(probeWsUrl, async (send) => {
+        const response = (await send("Runtime.evaluate", {
+          expression,
+          returnByValue: true,
+        })) as { result?: { value?: unknown } };
+        return response.result?.value;
+      });
+    expect(await evaluate("document.visibilityState")).toBe("hidden");
+    expect(await evaluate('matchMedia("(prefers-color-scheme: dark)").matches')).toBe(true);
+    const dispatcher = createBrowserRouteDispatcher(
+      createBrowserRouteContext({ getState: () => state, refreshConfigFromDisk: false }),
+    );
+    let targetId: string | undefined;
+    await expect
+      .poll(
         async () => {
-          browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`, {
-            noDefaults: true,
+          const tabs = await dispatcher.dispatch({
+            method: "GET",
+            path: "/tabs",
+            query: { profile: "e2e" },
           });
+          targetId = responseTabs(tabs)?.find((tab) => tab.url === probeUrl)?.targetId;
+          return targetId;
         },
         { timeout: 15_000 },
-      );
-      const observer = required(browser, "Chromium browser connection unavailable");
-      const context = required(
-        observer.contexts()[0],
-        "Chromium did not expose its default context",
-      );
-      const extensionDir = path.dirname(fileURLToPath(import.meta.url));
-      await loadUnpackedExtension(context, extensionDir);
-      const extensionPage = await context.newPage();
-      await extensionPage.goto(
-        `chrome-extension://${await waitForExtensionId(context, extensionDir)}/options.html`,
-      );
-      expect(
-        await sendExtensionMessage(extensionPage, {
-          type: "pair",
-          pairingString: `ws://127.0.0.1:${relayPort}/extension#${token}`,
-          accessMode: "all",
+      )
+      .toBeTruthy();
+    await use({
+      evaluate,
+      dispatch: (route, body) =>
+        dispatcher.dispatch({
+          method: body === undefined ? "GET" : "POST",
+          path: route,
+          body: body && { ...body, targetId },
+          query: { profile: "e2e", targetId },
         }),
-      ).toMatchObject({ ok: true });
-      const page = await context.newPage();
-      await page.goto(
-        `data:text/html,${encodeURIComponent('<title>Relay probe</title><input id="field">')}`,
-      );
-      await (await context.newPage()).bringToFront();
-      const probeUrl = page.url();
-      const targets = await fetchJson<Array<{ url: string; webSocketDebuggerUrl?: string }>>(
-        `http://127.0.0.1:${cdpPort}/json/list`,
-      );
-      const probeWsUrl = required(
-        targets.find((target) => target.url === probeUrl)?.webSocketDebuggerUrl,
-        "Chromium did not expose the probe target",
-      );
-      await observer.close();
-      const evaluate = (expression: string) =>
-        withCdpSocket(probeWsUrl, async (send) => {
-          const response = (await send("Runtime.evaluate", {
-            expression,
-            returnByValue: true,
-          })) as { result?: { value?: unknown } };
-          return response.result?.value;
-        });
-      expect(await evaluate("document.visibilityState")).toBe("hidden");
-      expect(await evaluate('matchMedia("(prefers-color-scheme: dark)").matches')).toBe(true);
-      const dispatcher = createBrowserRouteDispatcher(
-        createBrowserRouteContext({ getState: () => state, refreshConfigFromDisk: false }),
-      );
-      let targetId: string | undefined;
-      await expect
-        .poll(
-          async () => {
-            const tabs = await dispatcher.dispatch({
-              method: "GET",
-              path: "/tabs",
-              query: { profile: "e2e" },
-            });
-            targetId = responseTabs(tabs)?.find((tab) => tab.url === probeUrl)?.targetId;
-            return targetId;
-          },
-          { timeout: 15_000 },
-        )
-        .toBeTruthy();
-      await use({
-        evaluate,
-        dispatch: (route, body) =>
-          dispatcher.dispatch({
-            method: body === undefined ? "GET" : "POST",
-            path: route,
-            body: body && { ...body, targetId },
-            query: { profile: "e2e", targetId },
-          }),
-      });
     });
   }
 

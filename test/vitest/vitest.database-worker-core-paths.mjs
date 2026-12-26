@@ -425,7 +425,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/reply-run-registry.question-registration.test.ts",
   "src/auto-reply/reply/reply-tool-authority.worker.test.ts",
   "src/auto-reply/reply/session-event-automation-result.test.ts",
-  "src/auto-reply/reply/session-event-batch.test.ts",
+  "src/sessions/wake.test.ts",
   "src/auto-reply/reply/session-event-config-readmission.test.ts",
   "src/auto-reply/reply/session-event-context.test.ts",
   "src/auto-reply/reply/session-event-handoff.test.ts",
@@ -1522,6 +1522,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/prepared-model-runtime.catalog-projection.test.ts",
   "src/agents/prepared-model-runtime.metadata-handoff.test.ts",
   "src/agents/prepared-model-runtime.descriptor-reuse.test.ts",
+  "src/agents/read-after-exec.agent-loop.test.ts",
 ];
 
 const databaseWorkerCoreTestFileSet = new Set(databaseWorkerCoreTestFiles);
