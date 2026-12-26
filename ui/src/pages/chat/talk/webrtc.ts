@@ -41,7 +41,7 @@ const MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
 const MAX_TRACKED_REALTIME_TURNS = 1_024;
 const utf8Encoder = new TextEncoder();
 
-type SpeechBuffer = { streamed?: string; prefix?: string };
+type SpeechBuffer = { streamed?: string; prefix?: string; omitted?: number };
 
 function appendSpeech(buffer: SpeechBuffer, text: string): void {
   const next = (buffer.streamed ?? "") + text;
@@ -49,11 +49,16 @@ function appendSpeech(buffer: SpeechBuffer, text: string): void {
   // Save the original prefix once, before the displayed middle is
   // replaced by an ellipsis. Both buffers stay within the same limit.
   if (next.length > buffer.streamed.length) {
+    buffer.omitted = (buffer.omitted ?? 0) + next.length - buffer.streamed.length;
     buffer.prefix ??= truncateUtf16Safe(next, buffer.streamed.length);
   }
 }
 
-type RetiredAssistantTurn = { delegationItemId?: string; saved: boolean; unboundPrefix?: string };
+type RetiredAssistantTurn = {
+  delegationItemId?: string;
+  saved: boolean;
+  unboundPrefix?: { text: string; length: number };
+};
 type DelegationDelivery = {
   delivery?: RealtimeTalkConsultDelivery;
   retired?: RetiredAssistantTurn;
@@ -96,7 +101,12 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private interruptedTurn?: { id?: string; prefix?: string };
   private assistantTurn?: SpeechBuffer & { id?: string; delegationId?: string };
   // These words straddle two turns and must survive either turn ending first.
-  private deferredSpeech?: SpeechBuffer & { ackId?: string; cuts?: number[] };
+  private deferredSpeech?: SpeechBuffer & {
+    ackId?: string;
+    cuts?: number[];
+    readback?: string;
+    ackConfirmed?: boolean;
+  };
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
   );
@@ -464,25 +474,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             }
           }
           this.observeAssistantTurn(event.turn.id);
-          if (this.assistantTurn?.delegationId && this.deferredSpeech) {
-            const firstWords = this.takeDeferredSpeech(snapshot);
-            if (firstWords?.streamed) {
-              this.flushDeferredSpeech();
-              if (this.closed) {
-                return;
-              }
-              // Newer deltas can already be visible by the time the provider
-              // identifies the first words. Replace the same live caption.
-              const turn = this.assistantTurn;
-              const joined = firstWords.streamed + (turn.streamed ?? "");
-              turn.prefix =
-                firstWords.prefix ??
-                (turn.prefix &&
-                  truncateUtf16Safe(firstWords.streamed + turn.prefix, turn.prefix.length));
-              turn.streamed = undefined;
-              this.emitTranscript("assistant", joined, false, undefined, "snapshot");
-            }
-          }
+          this.applyReadbackSnapshot(snapshot);
         } else if (event.turn?.role === "user") {
           this.replacePendingDelegationDelivery();
         }
@@ -498,7 +490,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           const transcript = event.turn?.transcript;
           const raw = typeof transcript === "string" ? transcript : active ? "" : undefined;
           const text = role === "assistant" && raw ? boundRealtimeConversationText(raw) : raw;
-          if (role === "assistant" && turnId && this.finishRetiredAssistantTurn(turnId, text)) {
+          if (role === "assistant" && turnId && this.finishRetiredAssistantTurn(turnId, raw)) {
             if (turnId === interrupted?.id) {
               // The original prefix was saved at the turn boundary. Only
               // publish the confirmed continuation, without replaying it.
@@ -511,6 +503,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
                 this.publishUnboundSpeech(tail?.streamed);
               }
               this.interruptedTurn = undefined;
+            }
+            if (!this.closed) {
+              this.applyReadbackSnapshot(this.deferredSpeech?.readback);
             }
             return;
           }
@@ -800,6 +795,28 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     this.pendingDelegationDeliveryId = undefined;
   }
 
+  private applyReadbackSnapshot(snapshot?: string): void {
+    if (!this.assistantTurn?.delegationId || !this.deferredSpeech || !snapshot) {
+      return;
+    }
+    const firstWords = this.takeDeferredSpeech(snapshot);
+    if (firstWords?.streamed) {
+      this.flushDeferredSpeech();
+      if (this.closed) {
+        return;
+      }
+      // Newer deltas can already be visible by the time the provider
+      // identifies the first words. Replace the same live caption.
+      const turn = this.assistantTurn;
+      const joined = firstWords.streamed + (turn.streamed ?? "");
+      turn.prefix =
+        firstWords.prefix ??
+        (turn.prefix && truncateUtf16Safe(firstWords.streamed + turn.prefix, turn.prefix.length));
+      turn.streamed = undefined;
+      this.emitTranscript("assistant", joined, false, undefined, "snapshot");
+    }
+  }
+
   private takeDeferredSpeech(
     snapshot?: string,
     side: "ack" | "readback" = "readback",
@@ -807,6 +824,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     const words = this.deferredSpeech;
     const held = words?.streamed;
     const confirmed = snapshot?.trim();
+    if (words && side === "ack" && snapshot !== undefined && !confirmed) {
+      words.ackConfirmed = true;
+    }
     if (!words || !held?.trim() || !confirmed) {
       return undefined;
     }
@@ -828,21 +848,41 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     // A turn can be announced with a snapshot of just its first few
     // deltas. Both ends of that snapshot must fall on provider boundaries.
     const cuts = words.cuts;
-    const cut =
-      side === "ack"
-        ? cuts.find((i) => held.slice(0, i).trim() === confirmed)
-        : [0, ...cuts].find((i) => {
-            const tail = held.slice(i).trimStart();
-            if (matchesStart(tail)) {
-              return true;
-            }
-            if (!tail.startsWith(confirmed)) {
-              return false;
-            }
-            const end = held.length - tail.length + confirmed.length;
-            const boundary = cuts.find((offset) => offset >= end);
-            return boundary !== undefined && !held.slice(end, boundary).trim();
-          });
+    let cut: number | undefined;
+    if (side === "ack") {
+      cut = cuts.find((i) => held.slice(0, i).trim() === confirmed);
+    } else {
+      const matches = (i: number) => {
+        const tail = held.slice(i).trimStart();
+        if (matchesStart(tail)) {
+          return true;
+        }
+        if (!tail.startsWith(confirmed)) {
+          return false;
+        }
+        const end = held.length - tail.length + confirmed.length;
+        const boundary = cuts.find((offset) => offset >= end);
+        return boundary !== undefined && !held.slice(end, boundary).trim();
+      };
+      for (const i of [0, ...cuts]) {
+        if (!matches(i)) {
+          continue;
+        }
+        // Repeated words can occur on both sides. Keep the named hint
+        // until an acknowledgement final removes the ambiguous prefix.
+        if (cut !== undefined) {
+          if (held.slice(cut, i).trim()) {
+            words.readback = boundRealtimeConversationText(confirmed);
+            return undefined;
+          }
+          continue;
+        }
+        cut = i;
+        if (words.ackConfirmed) {
+          break;
+        }
+      }
+    }
     if (cut === undefined) {
       return undefined;
     }
@@ -851,6 +891,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     if (side === "ack") {
       this.deferredSpeech = {
         streamed: after,
+        ackConfirmed: true,
+        readback: words.readback,
         cuts: cuts.filter((i) => i > cut).map((i) => i - cut),
       };
       return { streamed: before };
@@ -867,11 +909,14 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   }
 
   private flushDeferredSpeech(): void {
-    const { ackId, streamed } = this.deferredSpeech ?? {};
+    const { ackId, streamed, prefix, omitted = 0 } = this.deferredSpeech ?? {};
     this.deferredSpeech = undefined;
     const ack = ackId ? this.retiredAssistantTurns.get(ackId) : undefined;
-    if (ack && !ack.saved) {
-      ack.unboundPrefix = streamed?.trim();
+    if (ack && !ack.saved && streamed?.trim()) {
+      ack.unboundPrefix = {
+        text: (prefix ?? streamed).trim(),
+        length: streamed.trim().length + omitted,
+      };
     }
     this.publishUnboundSpeech(streamed);
   }
@@ -936,8 +981,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       const prefix = turn.unboundPrefix;
       turn.unboundPrefix = undefined;
       const final = text.trim();
-      if (prefix && final.startsWith(prefix)) {
-        this.publishUnboundSpeech(final.slice(prefix.length).trimStart());
+      // Slice at the provider boundary before applying the display limit.
+      if (prefix?.text && final.length >= prefix.length && final.startsWith(prefix.text)) {
+        this.publishUnboundSpeech(
+          boundRealtimeConversationText(final.slice(prefix.length).trimStart()),
+        );
         return true;
       }
       if (this.deferredSpeech?.ackId === turnId) {
@@ -946,7 +994,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       const { delegationItemId } = turn;
       this.ctx.callbacks.onTranscript?.({
         role: "assistant",
-        text,
+        text: boundRealtimeConversationText(text),
         final: true,
         textMode: "standalone",
         delegationItemId,
