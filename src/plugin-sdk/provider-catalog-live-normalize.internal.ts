@@ -748,9 +748,7 @@ function buildOpenAICompatibleLiveModel(
       ? configured.maxTokensDefaulted === true
       : listedMaxTokens === undefined &&
         fallback.maxTokens === undefined &&
-        (template?.maxTokens === undefined ||
-          template.maxTokensDefaulted === true ||
-          hasDefaultedMaxTokens(template));
+        (exact?.maxTokens === undefined || exact.maxTokensDefaulted === true);
   const explicitReasoning = readLiveModelCatalogBooleanField(record, [
     "reasoning",
     "supports_reasoning",

@@ -181,6 +181,10 @@ describe("live discovery vendor token-limit fields", () => {
     ["account", "exact", undefined, undefined, 128_000, 32_768, 32_000, 32_768, undefined],
     ["account", "exact", undefined, 65_536, 128_000, 65_536, 65_536, 65_536, 65_536],
     [undefined, "template", undefined, undefined, 128_000, 32_768, 32_000, 32_768, undefined],
+    [undefined, "template", 32_768, undefined, 128_000, 32_768, 32_000, 32_768, undefined],
+    [undefined, "template", 65_536, undefined, 128_000, 65_536, 32_000, 48_384, undefined],
+    [undefined, "template", 32_768, 65_536, 128_000, 65_536, 65_536, 65_536, 65_536],
+    [undefined, "template", undefined, undefined, 128_000, 65_536, 65_536, 65_536, 65_536, 65_536],
     ["configured", "exact", undefined, undefined, 16_384, 8_192, 8_192, 8_192, undefined],
   ] as const)(
     "preserves materialized output origin through live discovery: policy %s, route %s, configured %s, listed %s, context %s",
@@ -194,6 +198,7 @@ describe("live discovery vendor token-limit fields", () => {
       off,
       thinking,
       writtenLimit,
+      providerLimit?: number,
     ) => {
       clearLiveCatalogCacheForTests();
       const provider = "compatible";
@@ -205,6 +210,7 @@ describe("live discovery vendor token-limit fields", () => {
             [provider]: {
               api: "anthropic-messages",
               baseUrl,
+              ...(providerLimit !== undefined ? { maxTokens: providerLimit } : {}),
               models: [
                 {
                   id,
@@ -226,7 +232,9 @@ describe("live discovery vendor token-limit fields", () => {
       assert(configured);
       const original = JSON.stringify(config);
       expect(configured.models[0]).not.toHaveProperty("maxTokensDefaulted");
-      expect(hasDefaultedMaxTokens(configured.models[0])).toBe(limit === undefined);
+      expect(hasDefaultedMaxTokens(configured.models[0])).toBe(
+        limit === undefined && providerLimit === undefined,
+      );
       const endpoint = `${baseUrl}/models`;
       const discovered = await buildLiveModelProviderConfig({
         providerId: provider,

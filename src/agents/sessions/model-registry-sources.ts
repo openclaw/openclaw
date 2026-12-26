@@ -353,11 +353,15 @@ export function readGeneratedPluginModelCatalogProviders(
       const describedProvider = { ...provider, models: describedModels };
       const authored = params.authoredProviders?.[providerKey];
       const requestProvider = authored
-        ? mergeProviderModels<ProviderModelCatalog>(describedProvider, authored, {
-            providerId,
-            modelIdMatching: "exact",
-            owners: params.pluginMetadataSnapshot?.owners,
-          })
+        ? mergeProviderModels<ProviderModelCatalog>(
+            captureProviderSource(describedProvider, "static"),
+            authored,
+            {
+              providerId,
+              modelIdMatching: "exact",
+              owners: params.pluginMetadataSnapshot?.owners,
+            },
+          )
         : describedProvider;
       const requestModels = new Map(requestProvider.models?.map((model) => [model.id, model]));
       describedModels.forEach((model, index) => {

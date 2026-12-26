@@ -546,6 +546,30 @@ describe("ModelRegistry generated catalog description", () => {
       65_536,
     ],
     [
+      "inherited Messages route",
+      "anthropic-messages",
+      false,
+      "openai-completions",
+      undefined,
+      undefined,
+      65_536,
+      65_536,
+      65_536,
+      true,
+    ],
+    [
+      "inherited OpenAI route",
+      "openai-completions",
+      false,
+      "anthropic-messages",
+      undefined,
+      undefined,
+      100_000,
+      undefined,
+      undefined,
+      true,
+    ],
+    [
       "other API",
       "anthropic-messages",
       false,
@@ -568,6 +592,7 @@ describe("ModelRegistry generated catalog description", () => {
       ceiling,
       off,
       thinking,
+      inheritedApi?: boolean,
     ) => {
       const id = "root-deployment";
       const config =
@@ -591,7 +616,7 @@ describe("ModelRegistry generated catalog description", () => {
               models: [
                 {
                   ...discovered(id),
-                  api,
+                  api: inheritedApi ? undefined : api,
                   maxTokens: 65_536,
                   maxTokensDefaulted,
                   ...(kind === "root compatible"
@@ -607,12 +632,12 @@ describe("ModelRegistry generated catalog description", () => {
           modelsJsonContents: JSON.stringify({
             providers: {
               [provider]: {
-                api,
+                api: inheritedApi ? rootApi : api,
                 baseUrl,
                 models: [
                   {
-                    id,
-                    api: rootApi,
+                    id: inheritedApi ? "other-deployment" : id,
+                    api: inheritedApi ? undefined : rootApi,
                     maxTokens: rootMaxTokens,
                     ...(canonicalModelId ? { params: { canonicalModelId } } : {}),
                   },
@@ -628,8 +653,8 @@ describe("ModelRegistry generated catalog description", () => {
       assert(selected);
       const resolved = applyBoundaryOverrides(selected, id, config, pluginMetadataSnapshot);
       assert(resolved);
-      expect(resolved.api).toBe(rootApi ?? api);
-      expect(resolved.maxTokens).toBe(ceiling);
+      expect(resolved.api).toBe(inheritedApi ? api : (rootApi ?? api));
+      expect.soft(resolved.maxTokens).toBe(ceiling);
       if (resolved.api !== "anthropic-messages") {
         return;
       }
@@ -638,7 +663,7 @@ describe("ModelRegistry generated catalog description", () => {
         ["max", thinking],
       ] as const) {
         const serializedMaxTokens = await requestMaxTokens(resolved, reasoning);
-        expect(serializedMaxTokens).toBe(expected);
+        expect.soft(serializedMaxTokens).toBe(expected);
       }
     },
   );
