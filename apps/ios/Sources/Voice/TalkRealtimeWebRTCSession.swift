@@ -224,20 +224,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
         let error: String?
         let stopReason: String?
         let providerStarted: Bool?
-        let reply: RealtimeTalkAgentWaitReply
-
-        init(from decoder: Decoder) throws {
-            enum CodingKeys: String, CodingKey {
-                case status, startedAt, error, stopReason, providerStarted
-            }
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            self.status = try container.decodeIfPresent(String.self, forKey: .status)
-            self.startedAt = try container.decodeIfPresent(Double.self, forKey: .startedAt)
-            self.error = try container.decodeIfPresent(String.self, forKey: .error)
-            self.stopReason = try container.decodeIfPresent(String.self, forKey: .stopReason)
-            self.providerStarted = try container.decodeIfPresent(Bool.self, forKey: .providerStarted)
-            self.reply = try RealtimeTalkAgentWaitReply(from: decoder)
-        }
+        let terminalReply: RealtimeTalkTerminalReply?
     }
 
     init(
@@ -998,7 +985,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             gateway: gateway,
             runId: runId,
             timeoutSeconds: Self.agentWaitSliceSeconds)
-        return wait?.reply.visibleText ?? "OpenClaw finished with no text."
+        return wait?.terminalReply?.visibleText ?? "OpenClaw finished with no text."
     }
 
     private static func agentWait(

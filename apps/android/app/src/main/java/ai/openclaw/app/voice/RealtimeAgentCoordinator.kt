@@ -482,7 +482,11 @@ internal class RealtimeAgentCoordinator(
       }
     val reply = parseJsonParamsObject(response)?.get("terminalReply").asObjectOrNull()
     if (reply?.get("disposition").asJsonStringOrNull() != "visible") return ""
-    return reply?.get("text").asJsonStringOrNull().orEmpty()
+    return reply
+      ?.get("text")
+      .asJsonStringOrNull()
+      ?.takeIf { it.isNotBlank() }
+      .orEmpty()
   }
 
   private suspend fun submitResult(

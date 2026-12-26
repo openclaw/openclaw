@@ -188,6 +188,8 @@ private actor RealtimeAudioSender {
 @MainActor
 public final class RealtimeTalkRelaySession {
     private static let agentControlToolName = "openclaw_agent_control"
+    private static let terminalReplyWaitMs = 10000
+    private static let terminalReplyRequestTimeoutMs: Double = 15000
 
     public struct Options: Sendable {
         public let sessionKey: String
@@ -1039,10 +1041,13 @@ extension RealtimeTalkRelaySession {
 
     private func terminalReplyText(runId: String, lifecycleGeneration: UInt64) async throws -> String? {
         try await self.ensureCurrentLifecycle(lifecycleGeneration)
-        let payload: [String: AnyCodable] = ["runId": AnyCodable(runId), "timeoutMs": AnyCodable(10000)]
-        let response = try? await self.transport.request("agent.wait", payload, 15000)
+        let payload: [String: AnyCodable] = [
+            "runId": AnyCodable(runId),
+            "timeoutMs": AnyCodable(Self.terminalReplyWaitMs),
+        ]
+        let response = try? await self.transport.request("agent.wait", payload, Self.terminalReplyRequestTimeoutMs)
         try await self.ensureCurrentLifecycle(lifecycleGeneration)
-        return response.flatMap(RealtimeTalkAgentWaitReply.visibleText(from:))
+        return response.flatMap(RealtimeTalkTerminalReply.visibleText(fromAgentWait:))
     }
 
     private func waitForChatCompletion(

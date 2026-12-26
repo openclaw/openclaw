@@ -208,6 +208,7 @@ class RealtimeAgentCoordinatorTest {
       listOf(
         """{"disposition":"visible","text":"$answer"}""" to answer,
         """{"disposition":"empty"}""" to "",
+        """{"disposition":"visible","text":"  "}""" to "",
       )
       ) {
         val coordinator =
