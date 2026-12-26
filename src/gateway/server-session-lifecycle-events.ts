@@ -137,7 +137,16 @@ export function createLifecycleEventBroadcastHandler(params: {
       !event.swarmGroupId && !event.catalogChanged && event.reason !== "run-capacity"
         ? `lifecycle:${event.reason}:${eventAgentId ?? ""}\0${routingAgentId}\0${event.sessionKey}`
         : undefined;
-    const onPreparationError = runStatusChange ? () => broadcastInvalidation(true) : undefined;
+    // A failed read may outlive its sender. Only its original session can receive
+    // the keyed fallback, just as for a prepared snapshot.
+    const onPreparationError = () => {
+      if (
+        !incognito ||
+        isCurrentIncognitoEvent(incognito, params.getSessionRowProjection?.(), "unprepared")
+      ) {
+        broadcastInvalidation(true);
+      }
+    };
     const publish = () =>
       withPreparedEventRow(
         projection,
@@ -200,7 +209,7 @@ export function createLifecycleEventBroadcastHandler(params: {
           );
         },
         coalesceKey,
-        onPreparationError,
+        runStatusChange ? onPreparationError : undefined,
         true,
       );
     try {

@@ -71,8 +71,6 @@ export function isCurrentIncognitoEvent(
     owner.projection === projection &&
     owner.record &&
     projection.isCurrent(owner.record) &&
-    (read === "unprepared"
-      ? projection.captureIncognitoEvent(owner.query, owner.record)
-      : read?.describe(owner.query, owner.record)),
+    (read === "unprepared" || read?.describe(owner.query, owner.record)),
   );
 }

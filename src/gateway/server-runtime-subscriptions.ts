@@ -92,7 +92,6 @@ import {
 import {
   captureIncognitoEventOwner,
   type IncognitoEventOwner,
-  isCurrentIncognitoEvent,
 } from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { captureRuntimeSessionTarget } from "./session-runtime-scope.js";
@@ -228,6 +227,15 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   } = createGatewayTerminalTracking({
     getScopedRpcSource,
   });
+  const getLifecycleEventRow = (event: AgentEventRuntimePayload) => {
+    const owner = eventRowOwners.get(event);
+    return owner?.record &&
+      owner.projection === params.getSessionRowProjection?.() &&
+      owner.projection.isCurrent(owner.record) &&
+      (!owner.incognito || matchesAgentSession(event, owner.record.entry?.sessionId))
+      ? owner.record
+      : undefined;
+  };
   const getSessionKeyModule = createLazyRuntimeModule(() => import("./server-session-key.js"));
   const agentEventHandlerLoader = createLazyPromiseLoader(
     () =>
@@ -250,17 +258,12 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             sessionEventSubscribers: params.sessionEventSubscribers,
             sessionMessageSubscribers: params.sessionMessageSubscribers,
             getSessionRowProjection: params.getSessionRowProjection,
+            getLifecycleEventRow,
             loadGatewaySessionLifecycleSnapshotForEvent: (key, options) => {
               const event = options?.ownerEvent;
-              const owner = event ? eventRowOwners.get(event) : undefined;
               const projection = params.getSessionRowProjection?.();
-              if (
-                event
-                  ? !owner?.record ||
-                    owner.projection !== projection ||
-                    !owner.projection.isCurrent(owner.record)
-                  : projection?.needsMaterialization
-              ) {
+              const captured = event ? getLifecycleEventRow(event) : undefined;
+              if (event ? !captured : projection?.needsMaterialization) {
                 return { row: null };
               }
               const scope = resolveSessionEventAgentScope(
@@ -277,8 +280,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
               if (row && !row.materialized && !row.privateSource) {
                 return { row: null };
               }
-              const prepared = read?.describe(query, owner?.record);
-              const record = read ? prepared : (owner?.record ?? row);
+              const prepared = read?.describe(query, captured);
+              const record = read ? prepared : (captured ?? row);
               const snapshot = read
                 ? prepared
                   ? { row: read.present(prepared), lifecycleRunId: prepared.entry.lifecycleRunId }
@@ -568,20 +571,18 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     const terminalDispatch: Pick<ChatAbortTerminalDispatch, "failure"> | undefined = terminalEntries
       ? {}
       : undefined;
-    // Model events read parent lineage before snapshot publication. Recheck after
-    // loading the handler, outside the completed input's storage binding.
-    const sender = lifecyclePhase === "model" ? eventRowOwners.get(evt)?.incognito : undefined;
+    // Lifecycle publication outlives input admission. A retired model event may
+    // be dropped, but a terminal event still has to settle its run.
+    const sender = eventRowOwners.get(evt)?.incognito;
     const deliver = () =>
       dispatchEventHandler<AgentEventRuntimePayload>({
         loadHandler: terminalPreparation
           ? () => terminalPreparation.then(agentEventHandlerLoader.load)
           : agentEventHandlerLoader.load,
-        isDeliveryCurrent: sender
-          ? () =>
-              isDeliveryCurrent() &&
-              matchesAgentSession(evt, sender.record?.entry?.sessionId) &&
-              isCurrentIncognitoEvent(sender, params.getSessionRowProjection?.(), "unprepared")
-          : isDeliveryCurrent,
+        isDeliveryCurrent:
+          lifecyclePhase === "model" && sender
+            ? () => isDeliveryCurrent() && Boolean(getLifecycleEventRow(evt))
+            : isDeliveryCurrent,
         event: evt,
         log: params.log,
         failureMessage: "Agent event dispatch failed",

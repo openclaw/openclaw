@@ -136,7 +136,7 @@ it.each([
           await write("updated");
         }
         if (kind === "failed-owner") {
-          const capture = vi.spyOn(rows, "captureIncognitoEvent").mockImplementationOnce(() => {
+          const capture = vi.spyOn(rows, "isCurrent").mockImplementationOnce(() => {
             throw new Error("synthetic owner check failure");
           });
           cleanup.defer(() => capture.mockRestore());

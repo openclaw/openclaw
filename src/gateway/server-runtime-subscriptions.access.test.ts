@@ -380,16 +380,34 @@ it("retires the identity listener with the Gateway lifecycle and installs one on
   });
 });
 
-it.each(["current", "closed", "replaced", "replaced-after-emit", "mismatched"])(
-  "keeps lazy session and model events with the %s incognito sender",
-  async (lifetime) => {
+const incognitoDispatchCases = [
+  ["model", "current"],
+  ["model", "closed"],
+  ["model", "replaced"],
+  ["model", "replaced-after-emit"],
+  ["model", "mismatched"],
+  ["model", "reset"],
+  ["model", "changed-parent"],
+  ["model", "cleared-parent"],
+  ["end", "current"],
+  ["end", "closed"],
+  ["end", "replaced-after-emit"],
+  ["end", "missing-at-emit"],
+  ["error", "current"],
+  ["error", "reset"],
+  ["error", "closed-after-dispatch"],
+] as const;
+
+it.each(incognitoDispatchCases)(
+  "keeps lazy %s events with the %s incognito sender",
+  async (phase, lifetime) => {
     await withAccessFixture(async ({ params, start }) => {
       const cfg = { agents: { entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg);
       const agentId = "main";
       const sessionKey = "agent:main:dashboard:incognito-publication";
       const sessionId = "private-session";
-      const runId = "private-model-change";
+      const runId = `private-${phase}-change`;
       const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId });
       const scope = { agentId, sessionKey, storePath };
       const write = (label: string) =>
@@ -398,7 +416,9 @@ it.each(["current", "closed", "replaced", "replaced-after-emit", "mismatched"])(
           updatedAt: 1,
           label,
           incognito: true,
-          spawnedBy: `agent:main:dashboard:incognito-parent-${label}`,
+          lifecycleRevision: label === "reset" ? "after" : "before",
+          spawnedBy:
+            label === "cleared" ? undefined : `agent:main:dashboard:incognito-parent-${label}`,
         });
       using cleanup = new DisposableStack();
       cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path: storePath }));
@@ -416,7 +436,10 @@ it.each(["current", "closed", "replaced", "replaced-after-emit", "mismatched"])(
       params.sessionEventSubscribers.subscribe("listener");
       const subscription = start();
       const resume = createDeferred();
-      if (lifetime === "replaced-after-emit") {
+      const delayed =
+        phase !== "model" ||
+        ["replaced-after-emit", "reset", "changed-parent", "cleared-parent"].includes(lifetime);
+      if (delayed) {
         // Keep the real handlers behind their lazy load until the new row exists.
         const dispatch = runtimeDispatch.dispatchEventHandler;
         const hold = vi
@@ -434,13 +457,30 @@ it.each(["current", "closed", "replaced", "replaced-after-emit", "mismatched"])(
         cleanup.defer(() => hold.mockRestore());
       }
       const input = await acquireIncognitoInput(agentId, sessionKey, storePath);
+      if (phase !== "model") {
+        params.chatRunState.getOrCreate(runId).buffer = "unsent text";
+      }
+      const capture = vi.spyOn(rows, "captureIncognitoEvent");
+      cleanup.defer(() => capture.mockRestore());
+      const markFinal = params.toolEventRecipients.markFinal.bind(params.toolEventRecipients);
+      const final = vi.spyOn(params.toolEventRecipients, "markFinal").mockImplementation((id) => {
+        markFinal(id);
+        // The definitive error waits for persistence after the handler returns.
+        if (lifetime === "closed-after-dispatch") {
+          input.closeSession();
+        }
+      });
+      cleanup.defer(() => final.mockRestore());
       try {
+        if (lifetime === "missing-at-emit") {
+          input.closeSession();
+        }
         if (lifetime === "replaced") {
           input.closeSession();
           await write("replacement");
         }
         input.run(() => {
-          if (lifetime !== "mismatched") {
+          if (phase === "model" && lifetime !== "mismatched") {
             emitSessionLifecycleEvent({ agentId, sessionKey, reason: "agent.input.settled" });
           }
           expect(
@@ -451,7 +491,12 @@ it.each(["current", "closed", "replaced", "replaced-after-emit", "mismatched"])(
                 sessionKey,
                 sessionId,
                 stream: "lifecycle",
-                data: { phase: "model", provider: "test", model: "selected" },
+                data:
+                  phase === "model"
+                    ? { phase, provider: "test", model: "selected" }
+                    : phase === "error"
+                      ? { phase, error: "synthetic failure", executionSettled: true }
+                      : { phase },
               },
               getAgentRunContext(runId)!,
             ),
@@ -463,7 +508,20 @@ it.each(["current", "closed", "replaced", "replaced-after-emit", "mismatched"])(
         }
         try {
           await input.release();
-          if (lifetime === "replaced-after-emit") {
+          if (
+            lifetime === "reset" ||
+            lifetime === "changed-parent" ||
+            lifetime === "cleared-parent"
+          ) {
+            await write(
+              lifetime === "reset"
+                ? "reset"
+                : lifetime === "changed-parent"
+                  ? "changed"
+                  : "cleared",
+            );
+          }
+          if (lifetime === "replaced-after-emit" || lifetime === "missing-at-emit") {
             expect(
               vi
                 .mocked(runtimeDispatch.dispatchEventHandler)
@@ -471,7 +529,7 @@ it.each(["current", "closed", "replaced", "replaced-after-emit", "mismatched"])(
             ).toEqual(
               expect.arrayContaining([
                 "Agent event dispatch failed",
-                "Lifecycle event dispatch failed",
+                ...(phase === "model" ? ["Lifecycle event dispatch failed"] : []),
               ]),
             );
             await write("replacement");
@@ -497,19 +555,65 @@ it.each(["current", "closed", "replaced", "replaced-after-emit", "mismatched"])(
         .mocked(params.broadcastToConnIds)
         .mock.calls.filter(([event]) => event === "sessions.changed")
         .map(([, payload]) => payload);
-      if (lifetime !== "current") {
+      if (phase !== "model") {
+        const chat = vi
+          .mocked(params.broadcast)
+          .mock.calls.filter(([event]) => event === "chat")
+          .map(([, payload]) => payload);
+        expect(final).toHaveBeenCalledExactlyOnceWith(runId);
+        expect(params.agentRunSeq.has(runId)).toBe(false);
+        expect(params.chatRunState.runs.has(runId)).toBe(false);
+        expect(getAgentRunContext(runId)).toBeUndefined();
+        expect(agentEvents).toHaveLength(1);
+        expect(chat).toEqual([
+          expect.objectContaining({ runId, sessionKey, state: "delta", deltaText: "unsent text" }),
+          expect.objectContaining({
+            runId,
+            sessionKey,
+            state: phase === "end" ? "final" : "error",
+          }),
+        ]);
+        for (const payload of [agentEvents[0], ...chat]) {
+          if (
+            lifetime === "current" ||
+            (lifetime === "closed-after-dispatch" && payload !== chat[1])
+          ) {
+            expect(payload).toHaveProperty(
+              "spawnedBy",
+              "agent:main:dashboard:incognito-parent-original",
+            );
+          } else {
+            expect(payload).not.toHaveProperty("spawnedBy");
+          }
+        }
+        if (lifetime !== "current") {
+          expect(changes).toEqual([]);
+        }
+        return;
+      }
+      if (!["current", "changed-parent", "cleared-parent"].includes(lifetime)) {
         expect(agentEvents).toHaveLength(0);
         expect(changes).toHaveLength(0);
         return;
       }
-      expect(agentEvents).toEqual([
-        expect.objectContaining({
-          runId,
-          sessionKey,
-          spawnedBy: "agent:main:dashboard:incognito-parent-original",
-        }),
-      ]);
-      const session = expect.objectContaining({ key: sessionKey, sessionId, label: "original" });
+      // One capture at emission for each event, no second row for a currency check.
+      expect(capture).toHaveBeenCalledTimes(2);
+      const label =
+        lifetime === "changed-parent"
+          ? "changed"
+          : lifetime === "cleared-parent"
+            ? "cleared"
+            : "original";
+      expect(agentEvents).toEqual([expect.objectContaining({ runId, sessionKey })]);
+      if (lifetime === "cleared-parent") {
+        expect(agentEvents[0]).not.toHaveProperty("spawnedBy");
+      } else {
+        expect(agentEvents[0]).toHaveProperty(
+          "spawnedBy",
+          `agent:main:dashboard:incognito-parent-${label}`,
+        );
+      }
+      const session = expect.objectContaining({ key: sessionKey, sessionId, label });
       expect(changes).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ reason: "agent.input.settled", session }),
