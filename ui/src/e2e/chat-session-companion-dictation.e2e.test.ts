@@ -1,14 +1,15 @@
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { installTalkBrowserFixtures } from "./browser-talk-start-stop.fixtures.ts";
+import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
+  installTalkBrowserFixtures,
+} from "./browser-talk-start-stop.fixtures.ts";
 import { chatInputs, openSideDraft, sideDraftPane } from "./chat-side-fork.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Side chat draft dictation",
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
 });
 
 suite.define(() => {

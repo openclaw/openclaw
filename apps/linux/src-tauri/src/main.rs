@@ -3120,7 +3120,8 @@ fn replace_main_webview_for_target(
         .map_err(|error| format!("Could not measure the window: {error}"))?;
     // Replace only the dashboard document, retaining the native window, tray and geometry.
     if let Some(previous) = previous {
-        native_browser_platform::detach_surface(&previous)?;
+        #[cfg(target_os = "linux")]
+        native_browser::hide_tabs_before_dashboard_replacement(&previous);
         previous
             .close()
             .map_err(|error| format!("Could not replace the page: {error}"))?;

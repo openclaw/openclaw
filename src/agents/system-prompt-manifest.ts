@@ -293,6 +293,13 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 4_096,
   },
   {
+    id: "automations",
+    owner: "automations-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt in a private chat whose user has active automations",
+    budgetBytes: 98_304,
+  },
+  {
     id: "runtime",
     owner: "system-prompt.ts, system-prompt-runtime.ts",
     region: "runtime",

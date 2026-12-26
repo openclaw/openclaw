@@ -50,6 +50,7 @@ import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { loadGlobalRuntimeDotEnvFiles } from "../../infra/dotenv-global.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
 import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
@@ -473,13 +474,15 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     warn,
     title: "Node daemon runtime",
   });
+  const shellCaEnv = omitProcessLocalServiceEnv(process.env);
+  const installedCaEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
-      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(
-        omitProcessLocalServiceEnv(process.env),
-        omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {}),
-      ),
+      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedCaEnv),
+      NODE_USE_SYSTEM_CA:
+        resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
+        resolveEnvironmentValue(installedCaEnv, "NODE_USE_SYSTEM_CA"),
       ...(wrapperPath?.trim() ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
@@ -528,8 +531,16 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       installed: existingManagedCommand,
     });
   }
-  const installedCaSource =
-    existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";
+  const installedCaSources = (["NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"] as const).flatMap(
+    (key) => {
+      const source = existingManagedCommand?.environmentValueSources?.[key] ?? "inline";
+      return source !== "inline" &&
+        environment[key]?.trim() &&
+        environment[key] === existingManagedCommand?.environment?.[key]
+        ? [[key, source] as const]
+        : [];
+    },
+  );
   const installedConfigSource =
     existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH ?? "inline";
   const updateSelectors =
@@ -590,11 +601,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             workingDirectory,
             environment,
             environmentValueSources: {
-              ...(installedCaSource !== "inline" &&
-              environment.NODE_EXTRA_CA_CERTS ===
-                existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
-                ? { NODE_EXTRA_CA_CERTS: installedCaSource }
-                : {}),
+              ...Object.fromEntries(installedCaSources),
               ...(installedConfigSource !== "inline" && environment.OPENCLAW_CONFIG_PATH
                 ? { OPENCLAW_CONFIG_PATH: installedConfigSource }
                 : {}),
