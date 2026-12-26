@@ -1374,9 +1374,10 @@ async function writeEarlySummary(
   const observed: Parameters<typeof readPlan>[5] = {};
   const plan = await readPlan(cfg, candidate, entry, held, signal, observed, true);
   if (typeof plan === "string" || !plan.source || !plan.series.compaction) {
-    log.debug(
-      `No early summary for ${candidate.sessionKey}: ${typeof plan === "string" ? plan : "no summary for this history"}`,
-    );
+    log.info("Early compaction summary not started", {
+      sessionKeyHash: redactIdentifier(candidate.sessionKey),
+      reason: typeof plan === "string" ? plan : "this history cannot be summarized ahead",
+    });
     return;
   }
   const { series, source, touchAt } = plan;
@@ -1500,7 +1501,6 @@ export async function startEarlySummary(
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
   if (
     isIdleSummaryDisabled(cfg) ||
-    isMemoryPressureHigh() ||
     state.early.has(key) ||
     state.early.size >= MAX_EARLY_SUMMARIES ||
     !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)
