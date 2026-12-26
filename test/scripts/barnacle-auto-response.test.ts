@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   candidateLabels,
   classifyPullRequestCandidateLabels,
@@ -235,7 +235,7 @@ function barnacleGithub(
           }),
     }),
   });
-  return { calls, github };
+  return { calls, github, state };
 }
 
 function expectedIssueUpdate(issue_number: number, state: string) {
@@ -440,6 +440,39 @@ describe("barnacle-auto-response", () => {
     }
   });
 
+  it.each([
+    {
+      change: "a concurrent size label",
+      updates: [{ labels: [{ name: "gateway" }, { name: "size: XS" }] }],
+      expected: [expectedAddLabels(123, [candidateLabels.needsPrContext])],
+    },
+    {
+      change: "the author filling in the PR body",
+      updates: [{ body: prContextBody("pnpm test passed.") }],
+      expected: [],
+    },
+    {
+      change: "a second change during reassessment",
+      updates: [{ title: "Fix gateway status" }, { title: "Fix gateway status again" }],
+      expected: [],
+    },
+  ])("recomputes candidate labels at most once after $change", async ({ updates, expected }) => {
+    const context = barnacleContext({ title: "Fix status", body: "Fixes #100" }, ["gateway"]);
+    const files = [file("src/gateway/server.ts")];
+    const { calls, github, state } = barnacleGithub(files, {}, context);
+    const getLabel = vi.spyOn(github.rest.issues, "getLabel");
+    let reads = 0;
+    github.paginate = async () => {
+      Object.assign(state, updates[reads++]);
+      return files;
+    };
+    await runBarnacleAutoResponse({ github, context, expectedAppId: 2729701, core: { info() {} } });
+    expect(reads).toBe(2);
+    expect(getLabel).toHaveBeenCalledTimes(Object.keys(managedLabelSpecs).length);
+    expect(calls.addLabels).toStrictEqual(expected);
+    expectNoActions(calls, ["removeLabel", "createComment", "update", "lock"]);
+  });
+
   it("preserves an app-authored PR on unconfirmed label removal and resumes from live state", async () => {
     const context = barnacleContext(
       {
@@ -457,11 +490,12 @@ describe("barnacle-auto-response", () => {
     );
     const run = () =>
       runBarnacleAutoResponse({ github, context, expectedAppId: 2729701, core: { info() {} } });
-    await expect(run()).rejects.toThrow("Barnacle target changed during response admission");
-    expectNoActions(calls, ["createComment", "update"]);
+    await run();
+    expectNoActions(calls, ["addLabels", "createComment", "update", "lock"]);
     await run();
     expect(calls.removeLabel).toStrictEqual([expectedRemoveLabel(123, "r: too-many-prs")]);
-    expectNoActions(calls, ["createComment", "update"]);
+    expect(calls.addLabels).toHaveLength(1);
+    expectNoActions(calls, ["createComment", "update", "lock"]);
   });
 
   it("adds candidate labels with a GitHub Actions context repo getter", async () => {
