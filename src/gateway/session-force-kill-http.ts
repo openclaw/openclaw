@@ -10,7 +10,7 @@ import {
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import {
   authorizeGatewayHttpRequestOrReply,
-  resolveTrustedHttpOperatorScopes,
+  resolveSharedSecretHttpOperatorScopes,
 } from "./http-utils.js";
 import { ADMIN_SCOPE, authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
 import { forceKillSession } from "./session-force-kill.js";
@@ -55,7 +55,7 @@ export async function handleSessionForceKillHttpRequest(
   }
   const scopeAuth = authorizeOperatorScopesForRequiredScope(
     ADMIN_SCOPE,
-    resolveTrustedHttpOperatorScopes(req, requestAuth),
+    resolveSharedSecretHttpOperatorScopes(req, requestAuth),
   );
   if (!scopeAuth.allowed) {
     sendMissingScopeForbidden(res, scopeAuth.missingScope);
