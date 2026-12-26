@@ -494,8 +494,10 @@ export function handleAgentEnd(
     }
   };
 
+  const presentationClosed = () =>
+    ctx.state.unsubscribed || ctx.state.approvalDeliveryClosed === "abort";
   const flushPendingMediaAndChannel = () => {
-    if (ctx.state.unsubscribed) {
+    if (presentationClosed()) {
       return undefined;
     }
     if (ctx.params.onBlockReply && !ctx.state.pendingToolMediaDeliveryFailed) {
@@ -506,7 +508,7 @@ export function handleAgentEnd(
     }
 
     const flushChannel = () => {
-      if (ctx.state.unsubscribed) {
+      if (presentationClosed()) {
         return undefined;
       }
       const result = ctx.params.onBlockReplyFlush?.({ reason: "terminal" });

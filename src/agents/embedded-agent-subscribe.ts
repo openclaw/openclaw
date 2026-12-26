@@ -394,7 +394,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     const pending = state.interruptApprovalDelivery(reason);
     if (state.unsubscribed || state.approvalDeliveryClosed === "abort") {
       clearAssistantStream();
-      if (state.unconfirmedApproval) {
+      if (state.unconfirmedApproval || state.approvalLifecycleWarningPending) {
         clearDeferredBlockReplies({ restoreToolMedia: true });
       }
     }

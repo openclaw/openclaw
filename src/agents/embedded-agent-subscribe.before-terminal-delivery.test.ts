@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import type { AssistantMessage } from "../llm/types.js";
+import { RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./embedded-agent-runner/run/abortable.js";
 import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
 import { recordEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
 import {
@@ -206,7 +207,7 @@ it.each(["suppress", "reject"] as const)(
     }
   },
 );
-it.each(["release", "abort", "unsubscribe"] as const)(
+it.each(["release", "abort", "unsubscribe", "abort after deadline", "abort after cutoff"] as const)(
   "keeps deferred media under the terminal decision after approval interruption (%s)",
   async (action) => {
     const notice = createEnteredGate();
@@ -224,8 +225,18 @@ it.each(["release", "abort", "unsubscribe"] as const)(
     expectMediaState(h, null, 0);
     h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
     await notice.entered;
-    h.end([reply]);
-    void h.subscription.interruptApprovalDelivery?.(action === "abort" ? "abort" : undefined);
+    if (action === "abort after deadline") {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        h.end([reply]);
+        await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+      } finally {
+        vi.useRealTimers();
+      }
+    } else {
+      h.end([reply]);
+      void h.subscription.interruptApprovalDelivery?.(action === "abort" ? "abort" : undefined);
+    }
     notice.release();
     const drain = h.drain();
     try {
@@ -233,6 +244,8 @@ it.each(["release", "abort", "unsubscribe"] as const)(
       expectNoReplies(h);
       if (action === "unsubscribe") {
         h.subscription.unsubscribe();
+      } else if (action === "abort after deadline" || action === "abort after cutoff") {
+        void h.subscription.interruptApprovalDelivery?.("abort");
       }
     } finally {
       decision.release();
@@ -295,21 +308,40 @@ it("settles persisted user input behind an approval without presenting after uns
   expect(h.lifecycleEnded()).toBe(false);
 });
 
-it("does not start a terminal channel flush after unsubscribing during media delivery", async () => {
-  const media = createEnteredGate();
-  const flush = vi.fn();
-  const h = setup({ internalEvents, onBlockReply: media.hold, onBlockReplyFlush: flush });
-  const drain = h.finish();
-  try {
-    await media.waitForEntry(drain, "Missing terminal media delivery");
-    h.subscription.unsubscribe();
-  } finally {
-    media.release();
-    await drain;
-  }
-  expect(flush).not.toHaveBeenCalled();
-  expect(h.lifecycleEnded()).toBe(false);
-});
+it.each(["unsubscribing", "aborting after cutoff"])(
+  "does not start a terminal channel flush after %s during media delivery",
+  async (action) => {
+    const media = createEnteredGate();
+    const notice = createEnteredGate();
+    const flush = vi.fn();
+    const h = setup({
+      internalEvents,
+      onBlockReply: media.hold,
+      onBlockReplyFlush: flush,
+      onToolResult: notice.hold,
+    });
+    if (action === "aborting after cutoff") {
+      h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+      await notice.entered;
+      void h.subscription.interruptApprovalDelivery?.();
+      notice.release();
+    }
+    const drain = h.finish();
+    try {
+      await media.waitForEntry(drain, "Missing terminal media delivery");
+      if (action === "unsubscribing") {
+        h.subscription.unsubscribe();
+      } else {
+        void h.subscription.interruptApprovalDelivery?.("abort");
+      }
+    } finally {
+      media.release();
+      await drain;
+    }
+    expect(flush).not.toHaveBeenCalledWith({ reason: "terminal" });
+    expect(h.lifecycleEnded()).toBe(action !== "unsubscribing");
+  },
+);
 
 it.each(["synchronous", "deferred"] as const)(
   "preserves media ownership after %s delivery failures",

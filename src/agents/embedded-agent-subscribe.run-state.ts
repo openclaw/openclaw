@@ -239,14 +239,16 @@ export class EmbeddedAgentSubscribeState {
 
   interruptApprovalDelivery(scope: "delivery" | "attempt" | "abort" = "attempt") {
     const delivery = this.approvalDelivery;
-    if (scope !== "delivery") {
-      this.approvalDeliveryClosed ??= delivery ? scope : "attempt";
-    }
     this.pendingApprovalAtCutoff ||=
       this.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0;
     if (delivery) {
       this.unconfirmedApproval = "current";
       this.approvalLifecycleWarningPending = true;
+    }
+    if (scope === "abort" && (this.unconfirmedApproval || this.approvalLifecycleWarningPending)) {
+      this.approvalDeliveryClosed = "abort";
+    } else if (scope !== "delivery") {
+      this.approvalDeliveryClosed ??= "attempt";
     }
     this.approvalDelivery = undefined;
     this.deterministicApprovalPromptPending = false;

@@ -174,7 +174,7 @@ async function runSettledPhase(
   const runSignal = input.runAbortController.signal;
   let releasedEvents: Promise<void> | undefined;
   const stopWaitingForApproval = (reason?: "abort") => {
-    releasedEvents ??= interruptApprovalDelivery?.(reason);
+    releasedEvents = interruptApprovalDelivery?.(reason) ?? releasedEvents;
   };
   const onAbort = () => {
     if (!isFailureFreeRunBudgetTimeout()) {
