@@ -991,11 +991,17 @@ describe("stale OAuth profile shadow doctor repair", () => {
   it("preserves unpinned expired local access when retiring would flip account selection, and retires terminal failed refresh markers", async () => {
     const workJwt = openaiJwt({
       sub: "user-work",
-      "https://api.openai.com/auth": { chatgpt_account_id: "acct-work" },
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "acct-work",
+        chatgpt_user_id: "user-work",
+      },
     });
     const personalJwt = openaiJwt({
       sub: "user-personal",
-      "https://api.openai.com/auth": { chatgpt_account_id: "acct-personal" },
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "acct-personal",
+        chatgpt_user_id: "user-personal",
+      },
     });
 
     // Two unpinned OpenAI accounts: local work has expired access + usable refresh grant,
@@ -1078,5 +1084,57 @@ describe("stale OAuth profile shadow doctor repair", () => {
     expect(Object.keys(loadPersistedAuthProfileStore(childAgentDir)?.profiles ?? {})).toEqual([
       "openai:work",
     ]);
+  });
+
+  it("preserves a local profile when retiring would flip model-scoped account selection for another model", async () => {
+    const sharedWork = oauthCredential({
+      provider: "google",
+      accountId: "acct-google-work",
+      email: "work@example.com",
+      access: "google-work-access",
+      refresh: "google-work-refresh",
+      expires: now + 3_600_000,
+    });
+    const sharedPersonal = oauthCredential({
+      provider: "google",
+      accountId: "acct-google-personal",
+      email: "personal@example.com",
+      access: "google-personal-access",
+      refresh: "google-personal-refresh",
+      expires: now + 3_600_000,
+    });
+
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    writePersistedAuthProfileStoreRaw({
+      version: 1,
+      profiles: {
+        "google:work": sharedWork,
+        "google:personal": sharedPersonal,
+      },
+      usageStats: {
+        "google:personal": { lastUsed: now - 30_000 },
+        "google:work": { lastUsed: now - 10_000 },
+      },
+    });
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          "google:work": sharedWork,
+        },
+        usageStats: {
+          "google:work": {
+            cooldownUntil: now + 600_000,
+            cooldownReason: "rate_limit",
+            cooldownModel: "gemini-2.5-pro",
+            lastUsed: now - 60_000,
+          },
+        },
+      },
+      childAgentDir,
+    );
+
+    const scan = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+    expect(scan.hits).toEqual([]);
   });
 });

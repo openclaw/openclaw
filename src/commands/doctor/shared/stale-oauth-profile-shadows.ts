@@ -301,6 +301,35 @@ function cloneAuthProfileStoreForRetirement(localStore: AuthProfileStore): AuthP
   };
 }
 
+const OTHER_MODEL_ORDER_SENTINEL = "__openclaw_other_model_order_check__";
+
+function collectScopedUsageModels(
+  statsList: ReadonlyArray<ProfileUsageStats | undefined>,
+): string[] {
+  const models = new Set<string>();
+  for (const stats of statsList) {
+    if (!stats) {
+      continue;
+    }
+    const blockedModel = normalizeOptionalString(stats.blockedModel);
+    if (blockedModel) {
+      models.add(blockedModel);
+    }
+    const cooldownModel = normalizeOptionalString(stats.cooldownModel);
+    if (cooldownModel) {
+      models.add(cooldownModel);
+    }
+    const resetModel = normalizeOptionalString(stats.rateLimitReset?.model);
+    if (resetModel) {
+      models.add(resetModel);
+    }
+  }
+  if (models.size > 0) {
+    models.add(OTHER_MODEL_ORDER_SENTINEL);
+  }
+  return [...models];
+}
+
 function wouldChangeEffectiveAccountOrder(params: {
   cfg: OpenClawConfig;
   localStore: AuthProfileStore;
@@ -311,22 +340,38 @@ function wouldChangeEffectiveAccountOrder(params: {
   const { cfg, localStore, mainStore, profileId, main } = params;
   const afterLocal = cloneAuthProfileStoreForRetirement(localStore);
   retireProfileFromStore(afterLocal, profileId);
-  const beforeOrder = resolveAuthProfileOrder({
-    cfg,
-    store: mergeAuthProfileStores(mainStore, localStore),
-    provider: main.provider,
-    readinessMode: "read-only",
-  });
-  const afterOrder = resolveAuthProfileOrder({
-    cfg,
-    store: mergeAuthProfileStores(mainStore, afterLocal),
-    provider: main.provider,
-    readinessMode: "read-only",
-  });
-  if (beforeOrder.length === 0) {
-    return false;
+  const beforeMerged = mergeAuthProfileStores(mainStore, localStore);
+  const afterMerged = mergeAuthProfileStores(mainStore, afterLocal);
+  const modelsToCheck: Array<string | undefined> = [
+    undefined,
+    ...collectScopedUsageModels([
+      localStore.usageStats?.[profileId],
+      mainStore.usageStats?.[profileId],
+    ]),
+  ];
+  for (const forModel of modelsToCheck) {
+    const beforeOrder = resolveAuthProfileOrder({
+      cfg,
+      store: beforeMerged,
+      provider: main.provider,
+      forModel,
+      readinessMode: "read-only",
+    });
+    const afterOrder = resolveAuthProfileOrder({
+      cfg,
+      store: afterMerged,
+      provider: main.provider,
+      forModel,
+      readinessMode: "read-only",
+    });
+    if (beforeOrder.length === 0) {
+      continue;
+    }
+    if (JSON.stringify(beforeOrder) !== JSON.stringify(afterOrder)) {
+      return true;
+    }
   }
-  return JSON.stringify(beforeOrder) !== JSON.stringify(afterOrder);
+  return false;
 }
 
 type StoredOAuthCredential = Extract<AuthProfileCredential, { type: "oauth" }>;
