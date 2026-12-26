@@ -123,6 +123,7 @@ async function sweepAndExpectSession(expected: ReturnType<typeof readSession>, r
 async function request(
   method: "sessions.reset" | "sessions.delete",
   params: Record<string, unknown> = { key },
+  sessionMutationCommitGuard?: () => void,
 ) {
   const handler = expectDefined(
     (method === "sessions.reset" ? sessionMutationHandlers : sessionDeleteHandlers)[method],
@@ -135,6 +136,7 @@ async function request(
     client: null,
     isWebchatConnect: () => false,
     context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+    ...(sessionMutationCommitGuard ? { sessionMutationCommitGuard } : {}),
     respond: (ok, payload, error) => {
       if (!ok) {
         throw new GatewayClientRequestError(error ?? { message: "request failed" });
@@ -320,6 +322,19 @@ async function waitForRegistryPublication(isPublished: () => boolean) {
     unsubscribe();
   }
 }
+
+test("a withdrawn commit guard stops a reset before teardown", async () => {
+  const before = readSession();
+  const teardown = vi.fn(async () => {});
+  installResetHarness(teardown);
+  await expect(
+    request("sessions.reset", { key }, () => {
+      throw new Error("superseded by newer input");
+    }),
+  ).rejects.toThrow("superseded by newer input");
+  expect(teardown).not.toHaveBeenCalled();
+  expect(readSession()).toEqual(before);
+});
 
 test("same-turn reset keeps its active continuation unsuppressed", async () => {
   const activeId = "active-continuation";

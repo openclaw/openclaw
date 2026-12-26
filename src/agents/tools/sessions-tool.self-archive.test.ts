@@ -284,6 +284,144 @@ describe("sessions tool self-snooze", () => {
   });
 });
 
+describe("sessions tool self-reset", () => {
+  async function scheduleReset(
+    session: Awaited<ReturnType<typeof createArchiveSession>>,
+    gateway: AgentToolGatewayRequestCaller,
+    duringTurn: (
+      operation: ReturnType<typeof createReplyOperation>,
+      tool: ReturnType<typeof createSessionsTool>,
+    ) => Promise<void> | void = () => {},
+  ) {
+    const { sessionKey, sessionId } = session;
+    using continuation = vi.spyOn(inProcessGateway, "runWithGatewayToolContinuationContext");
+    const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+    const tool = session.createTool(gateway);
+    try {
+      await withSessionControllerOwner(operation, async () => {
+        const result = await tool.execute("reset", { action: "reset", sessionKey });
+        expect(result.details).toMatchObject({ status: "scheduled", sessionKey });
+        await duringTurn(operation, tool);
+      });
+    } finally {
+      operation.complete();
+    }
+    await Promise.all(continuation.mock.results.map((result) => result.value));
+  }
+
+  async function sendUserInput(session: Awaited<ReturnType<typeof createArchiveSession>>) {
+    const { sessionKey, sessionId, storePath } = session;
+    const recorder = createUserTurnTranscriptRecorder({
+      target: { agentId: "main", sessionKey, sessionId, storePath, sessionEntry: undefined },
+      input: { text: "Wait, one more thing", idempotencyKey: "newer-human" },
+    });
+    expect(await recorder.persistApproved()).toBeDefined();
+  }
+
+  it.each([
+    ["quiet", 1],
+    ["repeated", 1],
+    ["archived later in the turn", 1],
+    ["newer user input", 0],
+    ["aborted", 0],
+    ["failed", 0],
+  ] as const)("resets once the turn settles: %s", async (scenario, resets) => {
+    const session = await createArchiveSession("self-reset");
+    const { sessionKey, sessionId } = session;
+    const requests: unknown[] = [];
+    await scheduleReset(
+      session,
+      async (request) => {
+        request.sessionMutationCommitGuard?.();
+        requests.push({ method: request.method, params: request.params });
+        return {} as never;
+      },
+      async (operation, tool) => {
+        expect(requests).toEqual([]);
+        if (scenario === "repeated") {
+          await tool.execute("again", { action: "reset", sessionKey });
+        } else if (scenario === "archived later in the turn") {
+          cancelSelfSnooze(
+            { agentId: "main", sessionKey, storePath: session.storePath },
+            { visibilityOnly: true },
+          );
+        } else if (scenario === "newer user input") {
+          await sendUserInput(session);
+        } else if (scenario === "aborted") {
+          operation.abortByUser();
+        } else if (scenario === "failed") {
+          operation.fail("run_stalled");
+        }
+      },
+    );
+    expect(requests).toEqual(
+      Array.from({ length: resets }, () => ({
+        method: "sessions.reset",
+        params: { key: sessionKey, reason: "reset", expectedSessionId: sessionId },
+      })),
+    );
+  });
+
+  it("waits for a competing turn", async () => {
+    const session = await createArchiveSession("reset-competing");
+    const competing = await session.beginAdmission();
+    const gateway = vi.fn(async () => ({}) as never);
+    const settled = scheduleReset(session, gateway);
+    try {
+      await nextTurn();
+      expect(gateway).not.toHaveBeenCalled();
+    } finally {
+      competing.release();
+    }
+    await settled;
+    expect(gateway).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["write failed", true],
+    ["reset committed before the acknowledgement was lost", false],
+    ["newer user input during the write", false],
+  ] as const)("reports only a reset that did not happen: %s", async (scenario, reported) => {
+    const session = await createArchiveSession("reset-outcome");
+    await scheduleReset(session, async () => {
+      if (scenario === "reset committed before the acknowledgement was lost") {
+        await session.update({
+          sessionId: session.sessionId,
+          lifecycleRevision: "after-reset",
+          updatedAt: Date.now(),
+        });
+      } else if (scenario === "newer user input during the write") {
+        await sendUserInput(session);
+      }
+      throw new Error("Transport failed: /private/session/path");
+    });
+    const recorded = await session.events();
+    const notices = recorded.filter((event) => asNullableRecord(event)?.type === "custom_message");
+    expect(notices).toEqual(
+      reported
+        ? [
+            expect.objectContaining({
+              customType: "session-reset-failed",
+              display: true,
+              excludeFromContext: true,
+              details: { operation: "reset", outcome: "unconfirmed" },
+            }),
+          ]
+        : [],
+    );
+    expect(JSON.stringify(recorded)).not.toContain("/private/session/path");
+  });
+
+  it("requires the active requesting turn", async () => {
+    const { sessionKey, createTool } = await createArchiveSession("reset-without-turn");
+    const gateway = vi.fn();
+    await expect(
+      createTool(gateway).execute("reset", { action: "reset", sessionKey }),
+    ).rejects.toThrow(/requesting turn/);
+    expect(gateway).not.toHaveBeenCalled();
+  });
+});
+
 describe("sessions tool self-archive", () => {
   it.each(["current", "replaced"])(
     "reports an unconfirmed deferred archive only to its authorized original generation (%s)",

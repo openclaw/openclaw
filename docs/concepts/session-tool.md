@@ -261,7 +261,7 @@ Who can use the `sessions` tool:
 Actions:
 
 - `patch`: change `label`, `icon`, `group`, pin or archive state, model, thinking level, or `snoozedUntil` of the current session or the one in `sessionKey`.
-- `reset`: reset another session.
+- `reset`: reset a session. Resetting the current session takes effect after the reply, once the run ends.
 - `stop`: stop another session without archiving it. Needs `expectedSessionId`. Pass `runId` to stop one run. Queued messages are canceled too, unless `clearQueued: false`. `status: "settling"` means that the stop is still in progress; check the status before you retry.
 - `delete`: archive and then delete another session. The transcript is kept as a deleted archive. With `deleteTranscript: false`, the transcript is left as it is.
 - `owner_profiles`: list people who can own a session, at most 32 per page (`nextOffset`). `githubAccountIds` finds profiles by GitHub account.
@@ -277,7 +277,10 @@ Details for `patch`:
 - To archive, restore, snooze, wake, or delete another session, pass its `sessionId` as `expectedSessionId`. With `targets`, every target needs it for these changes. Children that the caller spawned can be deleted by `sessionKey` alone.
 - If a model chosen by an agent fails with an authentication, billing, or model-not-found error before its first successful run, OpenClaw reverts it and adds a note.
 
-An agent cannot reset, delete, or stop its own session this way.
+An agent cannot delete or stop its own session this way.
+
+An agent can reset its own session, for example when you ask it to start fresh once it is
+done. The reply is delivered first. A new message from you before the reset cancels it, and so does a run that fails or is stopped. As with `/reset`, unfinished subagents are stopped.
 
 To patch several sessions, pass 1–100 `targets` instead of `sessionKey`:
 
