@@ -138,10 +138,13 @@ export function formatCodexUsageLimitErrorMessage(
   return describeCodexUsageLimitError(params)?.message;
 }
 
-export function describeCodexUsageLimitError(
-  params: CodexUsageLimitErrorParams,
-):
-  | { message: string; refreshMode?: "full" | "count-only"; canOfferResetCredits: boolean }
+export function describeCodexUsageLimitError(params: CodexUsageLimitErrorParams):
+  | {
+      message: string;
+      refreshMode?: "full" | "count-only";
+      canOfferResetCredits: boolean;
+      offersResetCredits: boolean;
+    }
   | undefined {
   const message = normalizeOptionalString(params.message);
   if (params.codexErrorInfo !== "usageLimitExceeded") {
@@ -169,6 +172,7 @@ export function describeCodexUsageLimitError(
         "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
       ].join(" "),
       canOfferResetCredits: false,
+      offersResetCredits: false,
     };
   }
   const blockingReset = blockingSnapshot
@@ -227,7 +231,8 @@ export function describeCodexUsageLimitError(
   const count = canOfferResetCredits
     ? readResetCount(params.resetCreditsRateLimits ?? params.rateLimits)
     : undefined;
-  if (count && count > 0) {
+  const offersResetCredits = Boolean(count && count > 0);
+  if (offersResetCredits) {
     parts.push(`${count} banked reset${count === 1 ? " is" : "s are"} available.`);
     recoveryAction += ", redeem a banked reset in Codex (/usage) or ChatGPT usage settings";
   }
@@ -238,6 +243,7 @@ export function describeCodexUsageLimitError(
   return {
     message: parts.join(" "),
     canOfferResetCredits,
+    offersResetCredits,
     ...(!params.rateLimitsAuthoritative
       ? !nextReset
         ? { refreshMode: "full" as const }

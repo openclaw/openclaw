@@ -442,3 +442,96 @@ it("drops a pending count-only refresh reply when account/updated fires in fligh
   });
   expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitResetCredits");
 });
+
+it("uses a newer typed workspace billing depletion on full refresh over an earlier generic rate_limit_reached", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const { client } = quotaFailure({
+    ordinaryUsageAllowed: false,
+    rateLimits: {
+      limitId: "codex",
+      rateLimitReachedType: "workspace_owner_credits_depleted",
+      primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 },
+    },
+    rateLimitResetCredits: { availableCount: 2 },
+  });
+  const projected = resolveCodexPromptError(
+    {
+      ...source,
+      rateLimits: {
+        rateLimits: {
+          limitId: "codex",
+          rateLimitReachedType: "rate_limit_reached",
+          primary: { usedPercent: 100 },
+        },
+      },
+    },
+    runtime,
+  );
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      limitId: "codex",
+      rateLimitReachedType: "workspace_owner_credits_depleted",
+      primary: { usedPercent: 100 },
+    },
+  });
+  const result = await refreshCodexUsageLimitPromptError({ client, promptError: projected });
+  expect(result?.promptError).toMatchObject({ code: "workspace_owner_credits_depleted" });
+  expect(result?.message).toContain("Next reset in 5 hours");
+  expect(result?.message).not.toMatch(/banked reset|redeem/i);
+});
+
+it("strips cached-count redemption advice without an RPC when a spend cap arrives before finalization", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const cached = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 } },
+    rateLimitResetCredits: { availableCount: 2 },
+  };
+  const { client, read } = quotaFailure(cached);
+  rememberCodexRateLimitsRead(client, cached);
+  const projected = resolveCodexPromptError({ ...source, rateLimits: cached }, runtime);
+  expect(projected).toBeInstanceOf(Error);
+  expect((projected as Error).message).toContain("2 banked resets are available.");
+
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", spendControlReached: true, primary: { usedPercent: 100 } },
+  });
+  const result = await refreshCodexUsageLimitPromptError({ client, promptError: projected });
+  expect(read).not.toHaveBeenCalled();
+  expect(result?.message).toContain("Next reset in 5 hours");
+  expect(result?.message).not.toMatch(/banked reset|redeem/i);
+});
+
+it("keeps an in-flight rolling spend cap over an older false source flag on a sparse full refresh", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const { client } = createClientHarness();
+  onTestFinished(() => client.close());
+  const olderSource = {
+    rateLimits: {
+      limitId: "codex",
+      spendControlReached: false,
+      primary: { usedPercent: 100 },
+    },
+  };
+  vi.spyOn(client, "request").mockImplementation(async () => {
+    mergeCodexRateLimitsUpdate(client, {
+      rateLimits: { limitId: "codex", spendControlReached: true, primary: { usedPercent: 100 } },
+    });
+    return {
+      ordinaryUsageAllowed: false,
+      rateLimits: {
+        limitId: "codex",
+        spendControlReached: null,
+        primary: { usedPercent: 100, resetsAt: nowSec + 5 * 3600 },
+      },
+      rateLimitResetCredits: { availableCount: 2 },
+    };
+  });
+  const result = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError: resolveCodexPromptError({ ...source, rateLimits: olderSource }, runtime),
+  });
+  expect(result?.message).toContain("Next reset in 5 hours");
+  expect(result?.message).not.toMatch(/banked reset|redeem/i);
+  expect(readRecentCodexRateLimits(client)).toHaveProperty("rateLimits.spendControlReached", true);
+  expect(readRecentCodexRateLimits(client)).not.toHaveProperty("rateLimitResetCredits");
+});

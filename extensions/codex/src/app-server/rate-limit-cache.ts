@@ -12,6 +12,7 @@ type CodexRateLimitCacheState = {
   resetCreditsUpdatedAtMs?: number;
   revision: number;
   accountGeneration: number;
+  writeVersion: number;
 };
 
 const rateLimitsByClient = defineCodexBuildState(
@@ -23,12 +24,19 @@ export function readCodexRateLimitsAccountGeneration(client: CodexAppServerClien
   return rateLimitsByClient.get(client)?.accountGeneration ?? 0;
 }
 
+export function readCodexRateLimitsWriteVersion(client: CodexAppServerClient): number {
+  return rateLimitsByClient.get(client)?.writeVersion ?? 0;
+}
+
 export function rememberCodexRateLimitsRead(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
   source?: JsonValue,
   expectedAccountGeneration?: number,
-  options?: { allowPositiveCount?: boolean },
+  options?: {
+    allowPositiveCount?: boolean | ((limits: JsonValue) => boolean);
+    sourceWriteVersion?: number;
+  },
 ): JsonValue | undefined {
   if (value === undefined) {
     return undefined;
@@ -40,12 +48,24 @@ export function rememberCodexRateLimitsRead(
   }
   const now = Date.now();
   const incoming = rateLimitBuckets(value);
-  const limits = preserveSpendControl(value, incoming, source, current?.value);
+  const cachedNewerThanSource =
+    options?.sourceWriteVersion !== undefined &&
+    (current?.writeVersion ?? 0) > options.sourceWriteVersion;
+  const limits = preserveSpendControl(
+    value,
+    incoming,
+    source,
+    current?.value,
+    cachedNewerThanSource,
+  );
   const hasResetCredits = isJsonObject(limits) && Object.hasOwn(limits, "rateLimitResetCredits");
   const resetCredits = hasResetCredits ? limits.rateLimitResetCredits : undefined;
+  const allowPositiveCount =
+    typeof options?.allowPositiveCount === "function"
+      ? options.allowPositiveCount(limits)
+      : options?.allowPositiveCount;
   const cacheResetCredits =
-    hasResetCredits &&
-    !(options?.allowPositiveCount === false && hasPositiveResetCount(resetCredits));
+    hasResetCredits && !(allowPositiveCount === false && hasPositiveResetCount(resetCredits));
   const storedValue = hasResetCredits
     ? (({ rateLimitResetCredits: _rc, ...rest }) => rest)(limits)
     : limits;
@@ -55,6 +75,7 @@ export function rememberCodexRateLimitsRead(
     ...(cacheResetCredits ? { resetCredits, resetCreditsUpdatedAtMs: now } : {}),
     revision: (current?.revision ?? 0) + Number(incoming.some(([id]) => id === "codex")),
     accountGeneration: currentGeneration,
+    writeVersion: (current?.writeVersion ?? 0) + 1,
   });
   return limits;
 }
@@ -81,6 +102,7 @@ export function rememberCodexResetCreditsRead(
         updatedAtMs: current.updatedAtMs,
         revision: current.revision,
         accountGeneration: currentGeneration,
+        writeVersion: current.writeVersion,
       });
     }
     return true;
@@ -92,6 +114,7 @@ export function rememberCodexResetCreditsRead(
     resetCreditsUpdatedAtMs: Date.now(),
     revision: current?.revision ?? 0,
     accountGeneration: currentGeneration,
+    writeVersion: current?.writeVersion ?? 0,
   });
   return true;
 }
@@ -128,6 +151,7 @@ export function mergeCodexRateLimitsUpdate(
       : {}),
     revision: (currentState?.revision ?? 0) + Number(limitId === "codex"),
     accountGeneration: currentState?.accountGeneration ?? 0,
+    writeVersion: (currentState?.writeVersion ?? 0) + 1,
   });
 }
 
@@ -138,6 +162,7 @@ export function clearCodexRateLimitsCache(client: CodexAppServerClient): void {
     updatedAtMs: 0,
     revision: current?.revision ?? 0,
     accountGeneration: (current?.accountGeneration ?? 0) + 1,
+    writeVersion: (current?.writeVersion ?? 0) + 1,
   });
 }
 
@@ -172,16 +197,16 @@ function preserveSpendControl(
   incoming: [string, JsonObject][],
   source: JsonValue | undefined,
   cached: JsonValue | undefined,
+  cachedNewerThanSource = false,
 ): JsonValue {
   if (!isJsonObject(value)) {
     return value;
   }
   const flags = new Map<string, boolean>();
-  for (const [id, bucket] of [
-    ...rateLimitBuckets(cached),
-    ...rateLimitBuckets(source),
-    ...incoming,
-  ]) {
+  const prior = cachedNewerThanSource
+    ? [...rateLimitBuckets(source), ...rateLimitBuckets(cached)]
+    : [...rateLimitBuckets(cached), ...rateLimitBuckets(source)];
+  for (const [id, bucket] of [...prior, ...incoming]) {
     if (typeof bucket.spendControlReached === "boolean") {
       flags.set(id, bucket.spendControlReached);
     }
