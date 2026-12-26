@@ -14,7 +14,7 @@ import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.j
 import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.types.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import {
-  hasAppliedWorkspaceSave,
+  hasUnfinishedWorkspaceSave,
   holdsUnsavedDeviceWorkspace,
 } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
@@ -70,7 +70,7 @@ async function releaseFailedWorkspaceSave(
       placement,
       pending,
     ) &&
-    !(await hasAppliedWorkspaceSave(options.placements, pending))
+    !(await hasUnfinishedWorkspaceSave(options.placements, pending))
   ) {
     await options.placements.cancelWorkspaceResultAndReleaseTurn(claim, { reason: "save-failed" });
   } else {

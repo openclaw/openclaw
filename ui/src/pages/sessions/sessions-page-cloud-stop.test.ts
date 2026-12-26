@@ -53,7 +53,7 @@ describe("sessions page cloud stop", () => {
           message:
             state === "active"
               ? "The session stops working on it and the cloud device is released. Your conversation and accepted changes stay."
-              : "This session stops working on its device. OpenClaw saves workspace changes first if it can. Your conversation and saved changes stay.",
+              : "This session stops working on its device. If its latest files can’t be saved first, they’re discarded. Your conversation and saved changes stay.",
           details: "Session: Cloud task",
           confirmLabel: "Stop",
         }),
