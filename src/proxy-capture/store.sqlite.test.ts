@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { constants } from "node:sqlite";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { gzipSync } from "node:zlib";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
+import { sha256Hex } from "../infra/crypto-digest.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
 import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
@@ -40,9 +43,15 @@ function makeStateEnv(): NodeJS.ProcessEnv {
   return { OPENCLAW_STATE_DIR: makeTempDir(cleanupDirs, "proxy-capture-") };
 }
 
+function storagePaths(env: NodeJS.ProcessEnv) {
+  return {
+    dbPath: path.join(env.OPENCLAW_STATE_DIR!, "capture.sqlite"),
+    blobDir: path.join(env.OPENCLAW_STATE_DIR!, "blobs"),
+  };
+}
+
 function makeLease(kind: "shared" | "path", env = makeStateEnv()) {
-  const dbPath = path.join(env.OPENCLAW_STATE_DIR!, "capture.sqlite");
-  const blobDir = path.join(env.OPENCLAW_STATE_DIR!, "blobs");
+  const { dbPath, blobDir } = storagePaths(env);
   const lease =
     kind === "path"
       ? acquireDebugProxyCaptureStore(dbPath, blobDir)
@@ -94,6 +103,56 @@ function recordPayload(store: DebugProxyCaptureStore, sessionId: string, data: s
   const blob = store.persistPayload(Buffer.from(data), "text/plain");
   recordEvent(store, { sessionId, dataBlobId: blob.blobId, dataSha256: blob.sha256 });
   return blob;
+}
+
+function createLegacyCapture(ids: (string | Buffer)[]) {
+  const paths = storagePaths(makeStateEnv());
+  using legacy = openNodeSqliteDatabase(paths.dbPath);
+  legacy.exec(`
+    CREATE TABLE capture_sessions (
+      id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, ended_at INTEGER,
+      mode TEXT NOT NULL, source_scope TEXT NOT NULL, source_process TEXT NOT NULL,
+      proxy_url TEXT, db_path TEXT NOT NULL, blob_dir TEXT NOT NULL
+    );
+    CREATE TABLE capture_events (
+      id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, ts INTEGER NOT NULL,
+      source_scope TEXT NOT NULL, source_process TEXT NOT NULL, protocol TEXT NOT NULL,
+      direction TEXT NOT NULL, kind TEXT NOT NULL, flow_id TEXT NOT NULL, method TEXT,
+      host TEXT, path TEXT, status INTEGER, close_code INTEGER, content_type TEXT,
+      headers_json TEXT, data_text TEXT, data_blob_id TEXT, data_sha256 TEXT,
+      error_text TEXT, meta_json TEXT
+    );
+  `);
+  const session = legacy.prepare(
+    "INSERT INTO capture_sessions VALUES (?, ?, NULL, 'sdk', 'openclaw', 'plugin', NULL, ?, ?)",
+  );
+  const event = legacy.prepare(`
+    INSERT INTO capture_events
+      (session_id, ts, source_scope, source_process, protocol, direction, kind, flow_id)
+    VALUES (?, 10, 'openclaw', 'plugin', 'https', 'outbound', 'request', ?)
+  `);
+  for (const [index, id] of ids.entries()) {
+    session.run(id, 7 + index, paths.dbPath, paths.blobDir);
+    event.run(id, `flow-${index}`);
+  }
+  return paths;
+}
+
+const payload = Buffer.from("shared legacy payload");
+const payloadId = sha256Hex(payload).slice(0, 24);
+const uppercaseId = payloadId.toUpperCase();
+
+function createLegacyPayloadPair(first: string | Buffer, second: string | Buffer) {
+  const paths = createLegacyCapture(["first", "second"]);
+  using legacy = openNodeSqliteDatabase(paths.dbPath);
+  const update = legacy.prepare("UPDATE capture_events SET data_blob_id = ? WHERE id = ?");
+  update.run(first, 1);
+  update.run(second, 2);
+  const file = path.join(paths.blobDir, `${payloadId}.bin.gz`);
+  fs.mkdirSync(paths.blobDir);
+  const bytes = gzipSync(payload);
+  fs.writeFileSync(file, bytes);
+  return { ...paths, bytes, file };
 }
 
 function observed(...entries: Array<[string, number]>) {
@@ -316,6 +375,300 @@ describe("DebugProxyCaptureStore", () => {
 
     release();
     expect(store.isClosed).toBe(true);
+  });
+
+  it("keeps listed legacy SDK session IDs usable after migration and reopen", () => {
+    const { dbPath, blobDir } = createLegacyCapture([
+      Buffer.from("legacy-sdk"),
+      Buffer.from("\uFFFD"),
+    ]);
+    const store = getDebugProxyCaptureStore(dbPath, blobDir);
+    const sessions = store.listSessions();
+    expect(sessions).toMatchObject([
+      { id: "\uFFFD", startedAt: 8, eventCount: 1 },
+      { id: "legacy-sdk", startedAt: 7, eventCount: 1 },
+    ]);
+    const [session] = sessions;
+    assert.isDefined(session);
+    expect(store.getSessionEvents(session.id)).toMatchObject([{ flowId: "flow-1" }]);
+    store.endSession(session.id, 42);
+    expect(store.db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+    closeDebugProxyCaptureStore();
+
+    const reopened = getDebugProxyCaptureStore(dbPath, blobDir);
+    expect(reopened.listSessions()).toMatchObject([
+      { id: "\uFFFD", startedAt: 8, endedAt: 42 },
+      { id: "legacy-sdk", startedAt: 7, endedAt: null },
+    ]);
+    expect(reopened.getSessionEvents("legacy-sdk")).toMatchObject([{ flowId: "flow-0" }]);
+    expect(
+      reopened.db
+        .prepare("SELECT strict FROM pragma_table_list WHERE name = 'capture_sessions'")
+        .get(),
+    ).toEqual({ strict: 1 });
+  });
+
+  it.each(["blob", "text"])(
+    "rejects a malformed %s SDK ID without aliasing a literal replacement character",
+    (storage) => {
+      const { dbPath, blobDir } = createLegacyCapture([Buffer.from([0x80]), "\uFFFD"]);
+      if (storage === "text") {
+        using legacy = openNodeSqliteDatabase(dbPath);
+        legacy.exec(`
+          UPDATE capture_sessions SET id =
+            CASE started_at WHEN 7 THEN CAST(id AS TEXT) ELSE CAST(id AS BLOB) END;
+          UPDATE capture_events SET session_id =
+            CASE flow_id WHEN 'flow-0' THEN CAST(session_id AS TEXT) ELSE CAST(session_id AS BLOB) END;
+        `);
+      }
+      expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+        /Check a copy.*invalid text/u,
+      );
+
+      using db = openNodeSqliteDatabase(dbPath);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(
+        db
+          .prepare(
+            "SELECT strict FROM pragma_table_list WHERE name IN ('capture_sessions', 'capture_events')",
+          )
+          .all(),
+      ).toEqual([{ strict: 0 }, { strict: 0 }]);
+      expect(
+        db
+          .prepare(`
+            SELECT typeof(s.id) AS type, hex(s.id) AS bytes, s.started_at, s.ended_at, e.flow_id
+            FROM capture_sessions AS s JOIN capture_events AS e ON e.session_id = s.id
+            ORDER BY s.started_at
+          `)
+          .all(),
+      ).toEqual([
+        { type: storage, bytes: "80", started_at: 7, ended_at: null, flow_id: "flow-0" },
+        {
+          type: storage === "text" ? "blob" : "text",
+          bytes: "EFBFBD",
+          started_at: 8,
+          ended_at: null,
+          flow_id: "flow-1",
+        },
+      ]);
+      expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+    },
+  );
+
+  it.each([7, 8, null])("keeps distinct event groups with retained session start %s", (kept) => {
+    const { dbPath, blobDir } = createLegacyCapture([Buffer.from("a"), "a"]);
+    {
+      using legacy = openNodeSqliteDatabase(dbPath);
+      legacy.prepare("DELETE FROM capture_sessions WHERE started_at IS NOT ?").run(kept);
+    }
+    expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+      /Check a copy.*conflicting session IDs/u,
+    );
+    using db = openNodeSqliteDatabase(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+    expect(
+      db
+        .prepare(`
+          SELECT typeof(e.session_id) AS storage, hex(e.session_id) AS bytes, e.flow_id, s.started_at
+          FROM capture_events AS e LEFT JOIN capture_sessions AS s ON e.session_id = s.id
+          ORDER BY e.id
+        `)
+        .all(),
+    ).toEqual([
+      { storage: "blob", bytes: "61", flow_id: "flow-0", started_at: kept === 7 ? 7 : null },
+      { storage: "text", bytes: "61", flow_id: "flow-1", started_at: kept === 8 ? 8 : null },
+    ]);
+  });
+
+  it.each(["session", "event"])(
+    "checks malformed native text on the %s side of a split ID",
+    (side) => {
+      const { dbPath, blobDir } = createLegacyCapture(["legacy"]);
+      const session = side === "session";
+      {
+        using legacy = openNodeSqliteDatabase(dbPath);
+        legacy.exec(`
+          UPDATE capture_sessions SET id = ${session ? "CAST(X'80' AS TEXT)" : "X'EFBFBD'"};
+          UPDATE capture_events SET session_id = ${session ? "X'EFBFBD'" : "CAST(X'80' AS TEXT)"};
+        `);
+      }
+      expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+        /Check a copy.*invalid text/u,
+      );
+      using db = openNodeSqliteDatabase(dbPath);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(
+        db
+          .prepare(`
+            SELECT hex(s.id) AS session, hex(e.session_id) AS event, s.id = e.session_id AS joined
+            FROM capture_sessions AS s CROSS JOIN capture_events AS e
+          `)
+          .get(),
+      ).toEqual({
+        session: session ? "80" : "EFBFBD",
+        event: session ? "EFBFBD" : "80",
+        joined: 0,
+      });
+    },
+  );
+
+  it.each([
+    [Buffer.from(" a "), "a"],
+    [Buffer.from("a"), "\u00a0a"],
+    [Buffer.from("\t"), "other"],
+  ] as const)(
+    "preserves both sessions when deletion would normalize a converted ID (%#)",
+    (first, second) => {
+      const { dbPath, blobDir } = createLegacyCapture([first, second]);
+      expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+        /Check a copy.*blank or padded session IDs/u,
+      );
+      using db = openNodeSqliteDatabase(dbPath);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(
+        db
+          .prepare(`
+            SELECT typeof(s.id) AS type, hex(s.id) AS bytes, s.started_at, e.flow_id
+            FROM capture_sessions AS s JOIN capture_events AS e ON e.session_id = s.id
+            ORDER BY s.started_at
+          `)
+          .all(),
+      ).toEqual([
+        {
+          type: "blob",
+          bytes: first.toString("hex").toUpperCase(),
+          started_at: 7,
+          flow_id: "flow-0",
+        },
+        {
+          type: "text",
+          bytes: Buffer.from(second).toString("hex").toUpperCase(),
+          started_at: 8,
+          flow_id: "flow-1",
+        },
+      ]);
+    },
+  );
+
+  it("rejects a converted payload reference that deletion would trim", () => {
+    const { dbPath, blobDir } = createLegacyCapture(["legacy"]);
+    {
+      using legacy = openNodeSqliteDatabase(dbPath);
+      legacy.exec("UPDATE capture_events SET data_blob_id = CAST(' payload ' AS BLOB)");
+    }
+    expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+      /Check a copy.*blank or padded blob IDs/u,
+    );
+    using db = openNodeSqliteDatabase(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+    expect(
+      db
+        .prepare(
+          "SELECT typeof(data_blob_id) AS type, hex(data_blob_id) AS bytes FROM capture_events",
+        )
+        .get(),
+    ).toEqual({
+      type: "blob",
+      bytes: "207061796C6F616420",
+    });
+  });
+
+  it.each([
+    [Buffer.from(uppercaseId), payloadId],
+    [Buffer.from(payloadId), uppercaseId],
+    [Buffer.from(payloadId), Buffer.from(uppercaseId)],
+    [Buffer.from("custom"), payloadId],
+  ] as const)(
+    "keeps the original capture when a payload filename is not canonical (%#)",
+    (first, second) => {
+      const { dbPath, blobDir, file, bytes } = createLegacyPayloadPair(first, second);
+      expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+        /Check a copy.*noncanonical blob IDs/u,
+      );
+      expect(fs.readFileSync(file)).toEqual(bytes);
+      using db = openNodeSqliteDatabase(dbPath);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(
+        db
+          .prepare(`
+            SELECT s.id, typeof(e.data_blob_id) AS storage, hex(e.data_blob_id) AS bytes
+            FROM capture_events AS e JOIN capture_sessions AS s ON e.session_id = s.id ORDER BY e.id
+          `)
+          .all(),
+      ).toEqual(
+        [first, second].map((id, i) => ({
+          id: i === 0 ? "first" : "second",
+          storage: typeof id === "string" ? "text" : "blob",
+          bytes: (typeof id === "string" ? Buffer.from(id) : id).toString("hex").toUpperCase(),
+        })),
+      );
+    },
+  );
+
+  it("keeps a converted shared payload until its last session is deleted", () => {
+    const id = Buffer.from(payloadId);
+    const { dbPath, blobDir, file } = createLegacyPayloadPair(id, id);
+    const store = getDebugProxyCaptureStore(dbPath, blobDir);
+    expect(store.getSessionEvents("first")).toMatchObject([{ dataBlobId: payloadId }]);
+    expect(store.deleteSessions(["first"])).toEqual({ sessions: 1, events: 1, blobs: 0 });
+    expect(store.getSessionEvents("second")).toMatchObject([{ dataBlobId: payloadId }]);
+    expect(store.readBlob(payloadId)).toBe(payload.toString());
+    expect(store.deleteSessions(["second"])).toEqual({ sessions: 1, events: 1, blobs: 1 });
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("refuses to attach an orphan to a session with the same bytes", () => {
+    const { dbPath, blobDir } = createLegacyCapture([Buffer.from("a")]);
+    {
+      using legacy = openNodeSqliteDatabase(dbPath);
+      legacy.exec("UPDATE capture_events SET session_id = 'a'");
+    }
+    expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(/conflicting session IDs/u);
+    using db = openNodeSqliteDatabase(dbPath);
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) AS joined FROM capture_events AS e JOIN capture_sessions AS s ON s.id = e.session_id",
+        )
+        .get(),
+    ).toEqual({ joined: 0 });
+  });
+
+  it.each(["flow", "blob"] as const)(
+    "rejects ambiguous %s references during capture migration",
+    (kind) => {
+      const { dbPath, blobDir } = createLegacyCapture(["first", "second"]);
+      const column = kind === "flow" ? "flow_id" : "data_blob_id";
+      {
+        using legacy = openNodeSqliteDatabase(dbPath);
+        legacy.exec(
+          `UPDATE capture_events SET ${column} = CASE id WHEN 1 THEN CAST('a' AS BLOB) ELSE 'a' END`,
+        );
+      }
+      expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(`conflicting ${kind} IDs`);
+      using db = openNodeSqliteDatabase(dbPath);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(
+        db.prepare(`SELECT typeof(${column}) AS storage FROM capture_events ORDER BY id`).all(),
+      ).toEqual([{ storage: "blob" }, { storage: "text" }]);
+    },
+  );
+
+  it("allows repeated keys and keeps unassociated events after migration", () => {
+    const { dbPath, blobDir } = createLegacyCapture([Buffer.from("a"), "other"]);
+    {
+      using legacy = openNodeSqliteDatabase(dbPath);
+      legacy.exec(`
+        DELETE FROM capture_sessions WHERE started_at = 8;
+        UPDATE capture_events SET flow_id = 'a', data_blob_id = 'a';
+      `);
+    }
+    const store = getDebugProxyCaptureStore(dbPath, blobDir);
+    expect(store.listSessions()).toMatchObject([{ id: "a", eventCount: 1 }]);
+    expect(store.getSessionEvents("other")).toMatchObject([{ flowId: "a", dataBlobId: "a" }]);
+    expect(store.deleteSessions(["a"])).toEqual({ sessions: 1, events: 1, blobs: 0 });
+    expect(store.getSessionEvents("other")).toHaveLength(1);
   });
 
   it.each([
@@ -581,7 +934,7 @@ describe("DebugProxyCaptureStore", () => {
 
   it.each(["shared", "path"] as const)("preserves %s blob custody and cleanup counts", (kind) => {
     const env = makeStateEnv();
-    const blobDir = path.join(env.OPENCLAW_STATE_DIR!, "blobs");
+    const { blobDir } = storagePaths(env);
     const store = makeStore(kind, env);
     const data = `${"x".repeat(8191)}étail`;
     const sharedPayload = persistEventPayload(store, { data, contentType: "text/plain" });

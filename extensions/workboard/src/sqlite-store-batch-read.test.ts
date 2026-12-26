@@ -709,6 +709,42 @@ describe("Workboard SQLite schema admission", () => {
     }
   });
 
+  test("keeps a byte-backed board reference outside the matching text board on upgrade", async () => {
+    const dbPath = databasePath();
+    {
+      using db = new DatabaseSync(dbPath);
+      db.exec(WORKBOARD_SCHEMA_V4.replaceAll(") STRICT;", ");"));
+      db.exec(`
+        PRAGMA user_version = 2;
+        INSERT INTO workboard_schema_migrations VALUES ('schema-2', 1);
+        INSERT INTO workboard_boards (id, name, created_at, updated_at) VALUES ('ops', 'Ops', 1, 1);
+        INSERT INTO workboard_cards (id, board_id, title, status, priority, position, created_at, updated_at)
+        VALUES ('a', 'ops', 'Assigned', 'done', 'normal', 1, 1, 1),
+               ('b', X'6F7073', 'Unassigned', 'done', 'normal', 2, 1, 1);
+      `);
+    }
+
+    await expect(reopen(dbPath)).rejects.toThrow(/Failed migrating SQLite table workboard_cards/u);
+    using original = new DatabaseSync(dbPath, { readOnly: true });
+    expect(original.prepare("PRAGMA user_version").get()?.user_version).toBe(2);
+    expect(original.prepare("SELECT id FROM workboard_schema_migrations").all()).toEqual([
+      { id: "schema-2" },
+    ]);
+    expect(
+      original.prepare("SELECT id FROM workboard_cards WHERE board_id = ?").all("ops"),
+    ).toEqual([{ id: "a" }]);
+    expect(
+      original
+        .prepare(
+          "SELECT id, typeof(board_id) AS storage, hex(board_id) AS bytes FROM workboard_cards ORDER BY id",
+        )
+        .all(),
+    ).toEqual([
+      { id: "a", storage: "text", bytes: "6F7073" },
+      { id: "b", storage: "blob", bytes: "6F7073" },
+    ]);
+  });
+
   test("migrates a version 2 workboard table to STRICT without losing rows", async () => {
     const dbPath = databasePath();
     await legacyDatabase(dbPath);

@@ -6,8 +6,10 @@ import { DEPLOYED_FTS_ROWS_SCHEMA } from "../state/openclaw-agent-transcript-fts
 import { requireNodeSqlite } from "./node-sqlite.js";
 import {
   migrateSqliteSchemaToStrict as migrate,
+  migrateSqliteSchemaToStrictInTransaction,
   withSqliteForeignKeysDisabled,
 } from "./sqlite-strict.js";
+import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
 const unchanged = { migratedTables: [] };
 
@@ -45,6 +47,23 @@ function catalogMigrationOptions(schemaSql: string, useCatalog: boolean) {
   }
   using database = createDatabase(schemaSql);
   return { expectedSchema: readSqliteSchemaCatalog(database) };
+}
+
+function migrateValidatedText(
+  db: DatabaseSync,
+  schema: string,
+  options: ReturnType<typeof catalogMigrationOptions> = {},
+) {
+  return withSqliteForeignKeysDisabled(db, () =>
+    runSqliteImmediateTransactionSync(db, () =>
+      migrateSqliteSchemaToStrictInTransaction(
+        db,
+        schema,
+        options,
+        () => new Set(["entries", "dedupe"]),
+      ),
+    ),
+  );
 }
 
 type RejectedSchema = Record<"table" | "before" | "after" | "error", string>;
@@ -339,5 +358,208 @@ describe("migrateSqliteSchemaToStrict", () => {
     });
     expect(strictFlags(database, "entries", "added")).toEqual([1, 1]);
     expect(rows(database, "SELECT * FROM entries")).toEqual([{ id: 7 }]);
+  });
+
+  it("refuses to cast references outside the tables validated by the schema owner", () => {
+    const schema = "CREATE TABLE entries (id TEXT); CREATE TABLE links (entry_id TEXT);";
+    using database = createDatabase(schema);
+    database.exec("INSERT INTO entries VALUES ('a'); INSERT INTO links VALUES (X'61')");
+    const target = strictSchema(schema);
+    for (const upgrade of [migrate, migrateValidatedText]) {
+      expect(() => upgrade(database, target)).toThrow(/Failed migrating SQLite table links/u);
+      expect(strictFlags(database, "entries", "links")).toEqual([0, 0]);
+      expect(rows(database, "SELECT * FROM links JOIN entries ON entry_id = id")).toEqual([]);
+      expect(
+        query(database, "SELECT typeof(entry_id) AS storage, hex(entry_id) AS bytes FROM links"),
+      ).toEqual({
+        storage: "blob",
+        bytes: "61",
+      });
+    }
+  });
+
+  it.each([false, true])(
+    "copies legacy bytes into quoted TEXT columns without changing binary values (catalog=%s)",
+    (useCatalog) => {
+      const schema = 'CREATE TABLE entries ("na""me" TEXT, data BLOB, raw ANY);';
+      using database = createDatabase(schema);
+      const bytes = Buffer.from("café");
+      database.prepare("INSERT INTO entries VALUES (?, ?, ?)").run(bytes, bytes, bytes);
+      database.exec(
+        "INSERT INTO entries VALUES (NULL, NULL, NULL), ('plain', X'00', 7), (X'EFBFBD', X'8081FEFF', X'FF')",
+      );
+      const target = strictSchema(schema);
+      migrateValidatedText(database, target, catalogMigrationOptions(target, useCatalog));
+      expect(strictFlags(database, "entries")).toEqual([1]);
+      expect(
+        rows(
+          database,
+          `SELECT rowid, typeof("na""me") AS storage, hex("na""me") AS value,
+          hex(data) AS bytes, typeof(raw) AS raw FROM entries ORDER BY rowid`,
+        ),
+      ).toEqual([
+        { rowid: 1, storage: "text", value: "636166C3A9", bytes: "636166C3A9", raw: "blob" },
+        { rowid: 2, storage: "null", value: "", bytes: "", raw: "null" },
+        { rowid: 3, storage: "text", value: "706C61696E", bytes: "00", raw: "integer" },
+        { rowid: 4, storage: "text", value: "EFBFBD", bytes: "8081FEFF", raw: "blob" },
+      ]);
+    },
+  );
+
+  it.each([
+    ["UTF-8", "C080"],
+    ["UTF-16le", "00D8"],
+    ["UTF-16be", "D800"],
+  ])("requires legacy bytes to round-trip as %s text", (encoding, malformed) => {
+    const schema = "CREATE TABLE entries (id TEXT, label TEXT);";
+    const target = strictSchema(schema);
+    const label = "\uFEFFname\0\uFFFD";
+    for (const useCatalog of [false, true]) {
+      using database = createDatabase(`PRAGMA encoding = '${encoding}'; ${schema}`);
+      const options = catalogMigrationOptions(target, useCatalog);
+      database
+        .prepare("INSERT INTO entries VALUES (CAST(? AS BLOB), CAST(? AS BLOB))")
+        .run("valid", label);
+      database
+        .prepare("INSERT INTO entries VALUES ('other', ?)")
+        .run(Buffer.from(malformed, "hex"));
+
+      expect(() => migrateValidatedText(database, target, options)).toThrow(
+        /preserve the original rows/u,
+      );
+      expect(strictFlags(database, "entries")).toEqual([0]);
+      expect(
+        rows(
+          database,
+          "SELECT typeof(id) AS id, typeof(label) AS label FROM entries ORDER BY rowid",
+        ),
+      ).toEqual([
+        { id: "blob", label: "blob" },
+        { id: "text", label: "blob" },
+      ]);
+      expect(query(database, "SELECT hex(label) AS bytes FROM entries WHERE id = 'other'")).toEqual(
+        {
+          bytes: malformed,
+        },
+      );
+
+      database.exec("DELETE FROM entries WHERE id = 'other'");
+      migrateValidatedText(database, target, options);
+      expect(rows(database, "SELECT * FROM entries")).toEqual([{ id: "valid", label }]);
+    }
+  });
+
+  it.each([
+    ["REPLACE", false],
+    ["REPLACE", true],
+    ["IGNORE", false],
+    ["IGNORE", true],
+  ] as const)(
+    "rolls back when a TEXT conversion collides under ON CONFLICT %s (catalog=%s)",
+    (policy, useCatalog) => {
+      const schema = `CREATE TABLE dedupe (id INTEGER PRIMARY KEY, key TEXT UNIQUE ON CONFLICT ${policy});`;
+      using database = createDatabase(schema);
+      database.exec("INSERT INTO dedupe VALUES (1, 'dup'), (2, CAST('dup' AS BLOB))");
+      const target = strictSchema(schema);
+      expect(() =>
+        migrateValidatedText(database, target, catalogMigrationOptions(target, useCatalog)),
+      ).toThrow(/Failed migrating SQLite table dedupe.*Check a copy.*conflicting keys/u);
+      expect(strictFlags(database, "dedupe")).toEqual([0]);
+      expect(
+        rows(
+          database,
+          "SELECT id, typeof(key) AS storage, hex(key) AS bytes FROM dedupe ORDER BY id",
+        ),
+      ).toEqual([
+        { id: 1, storage: "text", bytes: "647570" },
+        { id: 2, storage: "blob", bytes: "647570" },
+      ]);
+    },
+  );
+
+  it.each([false, true])(
+    "preserves legacy NULLs when a default would replace them (catalog=%s)",
+    (useCatalog) => {
+      using database = createDatabase("CREATE TABLE entries (label TEXT, value INTEGER);");
+      database.exec("INSERT INTO entries VALUES (NULL, 1), ('two', NULL)");
+      const target = strictSchema(
+        "CREATE TABLE entries (value INTEGER, label TEXT NOT NULL ON CONFLICT REPLACE DEFAULT 'changed');",
+      );
+      expect(() => migrate(database, target, catalogMigrationOptions(target, useCatalog))).toThrow(
+        expect.objectContaining({
+          message: expect.stringMatching(/Failed migrating SQLite table entries.*Check a copy/u),
+          cause: expect.objectContaining({
+            message: expect.stringContaining("replaced an existing value"),
+          }),
+        }),
+      );
+      expect(strictFlags(database, "entries")).toEqual([0]);
+      expect(rows(database, "SELECT label, value FROM entries ORDER BY rowid")).toEqual([
+        { label: null, value: 1 },
+        { label: "two", value: null },
+      ]);
+      database.exec("UPDATE entries SET label = 'one' WHERE value = 1");
+      migrate(database, target, catalogMigrationOptions(target, useCatalog));
+      expect(strictFlags(database, "entries")).toEqual([1]);
+      expect(rows(database, "SELECT label, value FROM entries ORDER BY rowid")).toEqual([
+        { label: "one", value: 1 },
+        { label: "two", value: null },
+      ]);
+    },
+  );
+
+  it("preserves native TEXT bytes outside the converted column", () => {
+    const schema = "CREATE TABLE entries (id TEXT, payload TEXT);";
+    using database = createDatabase(schema);
+    database.exec("INSERT INTO entries VALUES (CAST('key' AS BLOB), CAST(X'80' AS TEXT))");
+    migrateValidatedText(database, strictSchema(schema));
+    expect(
+      query(database, "SELECT id, typeof(payload) AS storage, hex(payload) AS bytes FROM entries"),
+    ).toEqual({
+      id: "key",
+      storage: "text",
+      bytes: "80",
+    });
+  });
+
+  it.each(["local", "canonical"])(
+    "restores both legacy rows if a %s index rejects the converted keys",
+    (owner) => {
+      const schema = "CREATE TABLE entries (key TEXT, active INTEGER);";
+      const index =
+        "CREATE UNIQUE INDEX IF NOT EXISTS live_key ON entries(key COLLATE NOCASE) WHERE active = 1;";
+      using database = createDatabase(schema + index);
+      database.exec("INSERT INTO entries VALUES ('KEY', 1), (CAST('key' AS BLOB), 1)");
+      const target = strictSchema(schema) + (owner === "canonical" ? index : "");
+      expect(() => migrateValidatedText(database, target)).toThrow(
+        expect.objectContaining({
+          message: expect.stringMatching(/Check a copy.*conflicting keys/u),
+          cause: expect.objectContaining({
+            message: expect.stringMatching(/UNIQUE constraint failed/iu),
+          }),
+        }),
+      );
+      expect(strictFlags(database, "entries")).toEqual([0]);
+      expect(rows(database, "SELECT typeof(key) AS storage FROM entries ORDER BY rowid")).toEqual([
+        { storage: "text" },
+        { storage: "blob" },
+      ]);
+      expect(
+        query(
+          database,
+          "SELECT tbl_name FROM sqlite_schema WHERE type = 'index' AND name = 'live_key'",
+        ),
+      ).toEqual({ tbl_name: "entries" });
+    },
+  );
+
+  it("leaves TEXT in a BLOB destination for SQLite to reject", () => {
+    const schema = "CREATE TABLE entries (data BLOB);";
+    using database = createDatabase(schema);
+    database.exec("INSERT INTO entries VALUES ('text')");
+    expect(() => migrate(database, strictSchema(schema))).toThrow(
+      "Failed migrating SQLite table entries",
+    );
+    expect(rows(database, "SELECT data FROM entries")).toEqual([{ data: "text" }]);
   });
 });

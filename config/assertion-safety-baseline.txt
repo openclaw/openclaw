@@ -2076,7 +2076,7 @@ src/process/terminal-pty.ts	1
 src/process/windows-command.ts	1
 src/provider-runtime/operation-retry.ts	1
 src/proxy-capture/env.ts	1
-src/proxy-capture/store.sqlite.ts	2
+src/proxy-capture/store.sqlite.ts	1
 src/realtime-transcription/websocket-session.ts	2
 src/routing/binding-scope.ts	1
 src/runtime.ts	4

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { isUint8Array } from "node:util/types";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import {
   readGeneratedSqliteCatalog,
@@ -22,6 +23,7 @@ type TableColumnRow = {
   hidden?: unknown;
   name?: unknown;
   pk?: unknown;
+  notnull?: unknown;
   type?: unknown;
 };
 
@@ -39,7 +41,7 @@ type PreservedSchemaObject = {
 };
 
 type CanonicalStrictTable = {
-  columns: string[];
+  columns: { name: string; type: string; notnull: number }[];
   createSql: string;
   name: string;
   rowidAlias: string | null;
@@ -91,14 +93,17 @@ function readTableColumns(db: DatabaseSync, tableName: string): TableColumnRow[]
     .all() as TableColumnRow[];
 }
 
-function readVisibleColumns(db: DatabaseSync, tableName: string): string[] {
+function readVisibleColumns(db: DatabaseSync, tableName: string): CanonicalStrictTable["columns"] {
   return readTableColumns(db, tableName)
     .filter((row) => Number(row.hidden ?? 0) === 0)
     .map((row) => {
       if (typeof row.name !== "string" || row.name.length === 0) {
         throw new Error(`SQLite table ${tableName} has an invalid column name`);
       }
-      return row.name;
+      if (typeof row.type !== "string") {
+        throw new Error(`SQLite table ${tableName} has an invalid column type`);
+      }
+      return { name: row.name, type: row.type, notnull: Number(row.notnull) };
     });
 }
 
@@ -161,7 +166,7 @@ function canonicalStrictTablesFromCatalog(catalog: SqliteSchemaCatalog): Canonic
               table.indexes.some((index) => index.origin === "pk"),
             );
       return {
-        columns: table.columns.filter((column) => column.hidden === 0).map((column) => column.name),
+        columns: table.columns.filter((column) => column.hidden === 0),
         createSql: table.sql,
         name: table.name,
         rowidAlias: rowidModel.alias,
@@ -333,6 +338,57 @@ export function withSqliteForeignKeysDisabled<T>(db: DatabaseSync, fn: () => T):
   }
 }
 
+export function createSqliteLosslessTextDecoder(db: DatabaseSync) {
+  const decode = db.prepare("SELECT CAST(? AS TEXT) AS value");
+  const matchesOriginalBytes = db.prepare("SELECT 1 WHERE CAST(? AS BLOB) = ?");
+  return (bytes: unknown) => {
+    if (!isUint8Array(bytes)) {
+      return undefined;
+    }
+    const text = decode.get(bytes)?.value;
+    return typeof text === "string" && matchesOriginalBytes.get(text, bytes) ? text : undefined;
+  };
+}
+
+function assertLosslessTextCopy(
+  db: DatabaseSync,
+  source: string,
+  casts: ReadonlyMap<string, string>,
+) {
+  if (casts.size === 0) {
+    return;
+  }
+  const flags = [...casts].map(
+    ([name, value], i) => `MAX(${name} IS DISTINCT FROM ${value}) AS c${i}`,
+  );
+  const changed = db.prepare(`SELECT ${flags.join(", ")} FROM ${source}`).get();
+  const columns = [...casts.keys()]
+    .filter((_, i) => Number(changed?.[`c${i}`]) === 1)
+    .map((name) => `CAST(${name} AS BLOB) AS ${name}`);
+  if (columns.length === 0) {
+    return;
+  }
+  const rows = db.prepare(`SELECT ${columns.join(", ")} FROM ${source}`);
+  const decode = createSqliteLosslessTextDecoder(db);
+  for (const row of rows.iterate()) {
+    for (const [name, bytes] of Object.entries(row)) {
+      if (bytes !== null && decode(bytes) === undefined) {
+        throw new Error(
+          `Column ${quoteSqliteIdentifier(name)} contains bytes that cannot round-trip as text`,
+        );
+      }
+    }
+  }
+}
+
+function strictMigrationFailure(operation: string, cause: unknown) {
+  return new Error(
+    `Failed ${operation}. Stopped to preserve the original rows. ` +
+      "Check a copy of the database for invalid text, type mismatches or conflicting keys before retrying.",
+    { cause },
+  );
+}
+
 export function migrateSqliteSchemaToStrictInTransaction(
   db: DatabaseSync,
   schemaSql: string,
@@ -340,6 +396,7 @@ export function migrateSqliteSchemaToStrictInTransaction(
     SqliteStrictMigrationOptions,
     "databaseLabel" | "expectedSchema" | "integrityCheck"
   > = {},
+  validateTextConversions?: (db: DatabaseSync) => ReadonlySet<string>,
 ): SqliteStrictMigrationResult {
   if (!db.isTransaction) {
     throw new Error("SQLite STRICT schema migration requires an active transaction");
@@ -395,6 +452,7 @@ export function migrateSqliteSchemaToStrictInTransaction(
     throw new Error("SQLite STRICT schema migration requires foreign_keys=OFF before BEGIN");
   }
 
+  const approvedTextTables = validateTextConversions?.(db);
   const names = new Set(tablesToMigrate.map((table) => table.name));
   const preservedObjects = readPreservedSchemaObjects(db, names);
   for (const type of ["trigger", "view"] as const) {
@@ -409,8 +467,12 @@ export function migrateSqliteSchemaToStrictInTransaction(
     if (currentTableRows.has(migrationTable)) {
       throw new Error(`SQLite STRICT migration table already exists: ${migrationTable}`);
     }
-    const currentColumns = readVisibleColumns(db, table.name);
-    assertMatchingColumns(table.name, currentColumns, table.columns);
+    const sourceColumns = readVisibleColumns(db, table.name);
+    assertMatchingColumns(
+      table.name,
+      sourceColumns.map((column) => column.name),
+      table.columns.map((column) => column.name),
+    );
     const currentTableRow = currentTableRows.get(table.name);
     if (!currentTableRow) {
       throw new Error(`SQLite table ${table.name} disappeared during STRICT migration`);
@@ -425,34 +487,59 @@ export function migrateSqliteSchemaToStrictInTransaction(
       ? readAutoincrementHighWater(db, table.name)
       : null;
     db.exec(rewriteCreateTableName(table.createSql, migrationTable));
-    const columns = table.columns.map(quoteSqliteIdentifier);
-    if (table.rowidAlias) {
-      columns.unshift(quoteSqliteIdentifier(table.rowidAlias));
+    const columns = table.rowidAlias
+      ? [{ name: table.rowidAlias, type: "INTEGER" }, ...table.columns]
+      : table.columns;
+    const targets: string[] = [];
+    const casts = new Map<string, string>();
+    for (const column of columns) {
+      const name = quoteSqliteIdentifier(column.name);
+      targets.push(name);
+      if (approvedTextTables?.has(table.name) && column.type.toUpperCase() === "TEXT") {
+        casts.set(name, `CAST(${name} AS TEXT)`);
+      }
     }
-    const copyColumns = columns.join(", ");
+    const values = targets.map((name) => casts.get(name) ?? name);
+    const source = quoteSqliteIdentifier(table.name);
+    const target = quoteSqliteIdentifier(migrationTable);
     try {
+      assertLosslessTextCopy(db, source, casts);
       db.exec(
-        `INSERT INTO ${quoteSqliteIdentifier(migrationTable)} (${copyColumns}) ` +
-          `SELECT ${copyColumns} FROM ${quoteSqliteIdentifier(table.name)};`,
+        `INSERT INTO ${target} (${targets.join(", ")}) SELECT ${values.join(", ")} FROM ${source};`,
       );
+      const nullable = new Set(
+        sourceColumns.filter((column) => column.notnull === 0).map((column) => column.name),
+      );
+      const newlyRequired = table.columns
+        .filter((column) => column.notnull === 1 && nullable.has(column.name))
+        .map((column) => `COUNT(${quoteSqliteIdentifier(column.name)})`);
+      const counts = ["COUNT(*)", ...newlyRequired].join(", ");
+      const lostData = db
+        .prepare(`SELECT ${counts} FROM ${source} EXCEPT SELECT ${counts} FROM ${target}`)
+        .get();
+      if (lostData) {
+        throw new Error("SQLite STRICT copy skipped a row or replaced an existing value");
+      }
     } catch (error) {
-      throw new Error(`Failed migrating SQLite table ${table.name} to STRICT`, { cause: error });
+      throw strictMigrationFailure(`migrating SQLite table ${table.name} to STRICT`, error);
     }
-    db.exec(`DROP TABLE ${quoteSqliteIdentifier(table.name)};`);
-    db.exec(
-      `ALTER TABLE ${quoteSqliteIdentifier(migrationTable)} RENAME TO ${quoteSqliteIdentifier(table.name)};`,
-    );
+    db.exec(`DROP TABLE ${source};`);
+    db.exec(`ALTER TABLE ${target} RENAME TO ${source};`);
     restoreAutoincrementHighWater(db, table.name, previousHighWater);
   }
 
-  db.exec(schemaSql);
-  const findObject = db.prepare(
-    "SELECT 1 AS found FROM sqlite_schema WHERE type = ? AND name = ? LIMIT 1",
-  );
-  for (const object of preservedObjects) {
-    if (!findObject.get(object.type, object.name)) {
-      db.exec(object.sql);
+  try {
+    db.exec(schemaSql);
+    const findObject = db.prepare(
+      "SELECT 1 AS found FROM sqlite_schema WHERE type = ? AND name = ? LIMIT 1",
+    );
+    for (const object of preservedObjects) {
+      if (!findObject.get(object.type, object.name)) {
+        db.exec(object.sql);
+      }
     }
+  } catch (error) {
+    throw strictMigrationFailure("restoring schema objects during SQLite STRICT migration", error);
   }
   if (options.integrityCheck) {
     assertSqliteIntegrity(db, options.databaseLabel ?? "SQLite STRICT schema migration", {

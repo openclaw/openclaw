@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { collectSynchronousErrors } from "../infra/error-graph-internal.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
@@ -11,7 +12,13 @@ import {
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
-import { migrateSqliteSchemaToStrict } from "../infra/sqlite-strict.js";
+import {
+  createSqliteLosslessTextDecoder,
+  migrateSqliteSchemaToStrictInTransaction,
+  withSqliteForeignKeysDisabled,
+} from "../infra/sqlite-strict.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { readSqliteUserVersion, writeSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import {
   configureSqliteConnectionPragmas,
   type SqliteWalMaintenance,
@@ -87,6 +94,45 @@ const DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS capture_events_flow_idx ON capture_events(flow_id, ts);
 `;
 
+const LEGACY_PAYLOAD_SHA256_PREFIX = /^[0-9a-f]{24}$/u;
+const LEGACY_CAPTURE_IDS_SQL = `
+  WITH ids(kind, original) AS (
+    SELECT 'session', id FROM capture_sessions
+    UNION ALL SELECT 'session', session_id FROM capture_events
+    UNION ALL SELECT 'flow', flow_id FROM capture_events
+    UNION ALL SELECT 'blob', data_blob_id FROM capture_events WHERE data_blob_id IS NOT NULL
+  ), converted AS (
+    SELECT DISTINCT kind FROM ids WHERE original IS DISTINCT FROM CAST(original AS TEXT)
+  )
+  SELECT kind, CAST(original AS BLOB) AS bytes, count(DISTINCT original COLLATE BINARY) AS variants
+  FROM ids WHERE kind IN (SELECT kind FROM converted)
+  GROUP BY kind, bytes
+`;
+
+function validateLegacyCaptureTextConversions(db: DatabaseSync) {
+  const decode = createSqliteLosslessTextDecoder(db);
+  for (const { kind, bytes, variants } of db.prepare(LEGACY_CAPTURE_IDS_SQL).iterate()) {
+    const id = decode(bytes);
+    let problem: string;
+    if (Number(variants) > 1) {
+      problem = "conflicting";
+    } else if (id === undefined) {
+      problem = "invalid text in";
+    } else if (kind !== "flow" && normalizeOptionalString(id) !== id) {
+      problem = "blank or padded";
+    } else if (kind === "blob" && !LEGACY_PAYLOAD_SHA256_PREFIX.test(id)) {
+      problem = "noncanonical";
+    } else {
+      continue;
+    }
+    throw new Error(
+      "Stopped the legacy capture migration to preserve event associations. " +
+        `Check a copy of the database for ${problem} ${String(kind)} IDs before retrying.`,
+    );
+  }
+  return new Set(["capture_sessions", "capture_events"]);
+}
+
 function isInMemoryDatabasePath(dbPath: string): boolean {
   if (dbPath === ":memory:") {
     return true;
@@ -117,6 +163,41 @@ function hardenLegacyDatabaseFiles(dbPath: string): void {
   }
 }
 
+function ensureLegacyCaptureSchema(db: DatabaseSync, databaseLabel: string) {
+  function isCurrent() {
+    const schemaVersion = readSqliteUserVersion(db);
+    if (schemaVersion > DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION) {
+      throw new Error(
+        `Legacy debug proxy capture database uses newer schema version ${schemaVersion}; this build supports ${DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION}`,
+      );
+    }
+    return schemaVersion === DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION;
+  }
+  if (isCurrent()) {
+    db.exec(DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL);
+    return;
+  }
+
+  withSqliteForeignKeysDisabled(db, () =>
+    runSqliteImmediateTransactionSync(
+      db,
+      () => {
+        if (isCurrent()) {
+          return;
+        }
+        migrateSqliteSchemaToStrictInTransaction(
+          db,
+          DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL,
+          { databaseLabel },
+          validateLegacyCaptureTextConversions,
+        );
+        writeSqliteUserVersion(db, DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION);
+      },
+      { databaseLabel, busyTimeoutMs: 5000, operationLabel: "sqlite.strict-schema-migration" },
+    ),
+  );
+}
+
 function openPathBasedDebugProxyCaptureStore(
   dbPath: string,
   blobDir: string,
@@ -144,22 +225,7 @@ function openPathBasedDebugProxyCaptureStore(
       foreignKeys: true,
     });
     if (!getSqliteDatabaseAdmission(db, legacySchemaAdmission)) {
-      const versionRow = db.prepare("PRAGMA user_version").get() as
-        | { user_version?: unknown }
-        | undefined;
-      const schemaVersion = Number(versionRow?.user_version ?? 0);
-      if (schemaVersion > DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION) {
-        throw new Error(
-          `Legacy debug proxy capture database uses newer schema version ${schemaVersion}; this build supports ${DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION}`,
-        );
-      }
-      db.exec(DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL);
-      if (schemaVersion < DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION) {
-        migrateSqliteSchemaToStrict(db, DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL, {
-          databaseLabel: fileBackedPath ?? dbPath,
-        });
-        db.exec(`PRAGMA user_version = ${DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION};`);
-      }
+      ensureLegacyCaptureSchema(db, fileBackedPath ?? dbPath);
       publishSqliteDatabaseAdmission(db, legacySchemaAdmission, true);
     }
     if (fileBackedPath) {
