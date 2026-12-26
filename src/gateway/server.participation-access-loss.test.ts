@@ -8,11 +8,20 @@ import { listRunningSessions } from "../agents/bash-process-registry.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import * as descendants from "../agents/subagents/cancel-descendants.js";
+import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
 import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
 import { getFollowupQueueDepth } from "../auto-reply/reply/queue/enqueue.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
+import {
+  createHostIngressFixture,
+  ingressInput,
+  ingressMessage,
+} from "../channels/message-access/host-ingress.test-support.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import {
+  loadTranscriptEvents,
+  patchSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
@@ -1077,6 +1086,209 @@ it.skipIf(process.platform === "win32").for([
   },
 );
 
+it.skipIf(process.platform === "win32").for([
+  {
+    name: "stops the turn reading a result when its requester loses access",
+    reset: false,
+    lost: true,
+  },
+  { name: "stops that turn after an automatic reset too", reset: true, lost: true },
+  { name: "lets that turn finish while its requester keeps access", reset: true, lost: false },
+])("$name", { timeout: 120_000 }, async ({ reset, lost }, { signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const reply = fixture.providerReplies.reply!;
+      fixture.providerReplies.reply = (body, response) => {
+        if (body.includes("Start the command") && !body.includes("function_call_output")) {
+          writeToolCall(response, "exec", {
+            command: "until [ -e finish ]; do sleep 0.05; done; echo Reply to hold-'result'",
+            background: true,
+          });
+        } else {
+          reply(body, response);
+        }
+      };
+      const { key: sessionKey } = await fixture.invited.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main" },
+        { signal },
+      );
+      const ask = async (who: "sender" | "invited", message: string) => {
+        const { runId } = await fixture[who].request<{ runId: string }>(
+          "chat.send",
+          { sessionKey, message, idempotencyKey: message },
+          { signal },
+        );
+        await vi.waitFor(
+          async () =>
+            expect(
+              await fixture[who].request("agent.wait", { runId, timeoutMs: 1_000 }),
+            ).toMatchObject({ status: "ok" }),
+          { timeout: 30_000 },
+        );
+      };
+      const history = async () =>
+        JSON.stringify(await fixture.sender.request("chat.history", { sessionKey }, { signal }));
+      await ask("invited", "Start the command.");
+      const [command] = listRunningSessions();
+      assert.isDefined(command?.cwd);
+      const finish = path.join(command.cwd, "finish");
+      try {
+        if (reset) {
+          const { storePath, entry } = await loadSessionEntryAsync(sessionKey);
+          const past = Date.now() - 48 * 60 * 60_000;
+          await patchSessionEntryCore(
+            { agentId: "main", sessionKey, storePath },
+            () => ({ sessionStartedAt: past, lastInteractionAt: past }),
+            { skipMaintenance: true },
+          );
+          await ask("sender", "Good morning.");
+          expect((await loadSessionEntryAsync(sessionKey)).entry?.lifecycleRevision).not.toBe(
+            entry?.lifecycleRevision,
+          );
+        }
+        writeFileSync(finish, "");
+        await vi.waitFor(() => expect(replies.held("hold-result")).toBe(true), {
+          timeout: 30_000,
+        });
+        if (lost) {
+          await fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role: "guest" },
+            { signal },
+          );
+          await until(() => !replies.held("hold-result"), "the turn to be stopped");
+        } else {
+          replies.release("hold-result");
+          await vi.waitFor(async () => expect(await history()).toContain("partial hold-result"), {
+            timeout: 10_000,
+          });
+        }
+      } finally {
+        rmSync(finish, { force: true });
+        replies.release("hold-result");
+      }
+    },
+    {
+      carolRole: "administrator",
+      invitedScopes: ["operator.admin"],
+      session: { reset: { mode: "idle", idleMinutes: 60 } },
+      tools: {
+        profile: "minimal",
+        alsoAllow: ["exec", "process"],
+        exec: { host: "gateway", security: "full", ask: "off" },
+      },
+    },
+  );
+});
+
+it.skipIf(process.platform === "win32")(
+  "withholds only the result of the person who lost access before an automatic reset was checked",
+  { timeout: 120_000 },
+  async ({ signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const bodies: string[] = [];
+        fixture.providerReplies.reply = (body, response) => {
+          bodies.push(body);
+          const { input } = JSON.parse(body) as { input: unknown[] };
+          const who = /Start the command of ([A-Z]+)/.exec(JSON.stringify(input.at(-1)))?.[1];
+          if (who && !body.includes("Generate a concise session title")) {
+            writeToolCall(response, "exec", {
+              command: `until [ -e finish ]; do sleep 0.05; done; echo OUTPUT_'OF'_${who}`,
+              background: true,
+            });
+          } else {
+            writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
+          }
+        };
+        const { key: sessionKey } = await fixture.sender.request<{ key: string }>(
+          "sessions.create",
+          { agentId: "main" },
+          { signal },
+        );
+        const ask = async (who: "sender" | "invited", message: string) => {
+          const { runId } = await fixture[who].request<{ runId: string }>(
+            "chat.send",
+            { sessionKey, message, idempotencyKey: message },
+            { signal },
+          );
+          await vi.waitFor(
+            async () =>
+              expect(
+                await fixture[who].request("agent.wait", { runId, timeoutMs: 1_000 }),
+              ).toMatchObject({ status: "ok" }),
+            { timeout: 30_000 },
+          );
+        };
+        await ask("invited", "Start the command of CAROL.");
+        await ask("sender", "Start the command of ALICE.");
+        const commands = listRunningSessions();
+        expect(commands).toHaveLength(2);
+        const [command] = commands;
+        assert.isDefined(command?.cwd);
+        const finish = path.join(command.cwd, "finish");
+        const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+        const past = Date.now() - 48 * 60 * 60_000;
+        await patchSessionEntryCore(
+          { agentId: "main", sessionKey, storePath },
+          () => ({ sessionStartedAt: past, lastInteractionAt: past }),
+          { skipMaintenance: true },
+        );
+        await ask("sender", "Good morning.");
+        const { entry } = await loadSessionEntryAsync(sessionKey);
+        assert.isDefined(entry);
+        const results = async () =>
+          (
+            await listSessionPendingInputs({
+              agentId: "main",
+              sessionKey,
+              sessionId: entry.sessionId,
+              storePath,
+            })
+          ).items.map(({ state, endCause }) => ({ state, endCause }));
+        try {
+          writeFileSync(finish, "");
+          await vi.waitFor(async () => expect(await results()).toHaveLength(2), {
+            timeout: 10_000,
+            interval: 10,
+          });
+          await fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role: "guest" },
+            { signal },
+          );
+          await vi.waitFor(() => expect(bodies.join("\n")).toContain("OUTPUT_OF_ALICE"), {
+            timeout: 30_000,
+          });
+          await vi.waitFor(
+            async () =>
+              expect(await results()).toEqual([{ state: "cancelled", endCause: "revoked" }]),
+            { timeout: 10_000 },
+          );
+          await ask("sender", "What happened?");
+          expect(bodies.join("\n")).not.toContain("OUTPUT_OF_CAROL");
+        } finally {
+          rmSync(finish, { force: true });
+        }
+      },
+      {
+        carolRole: "administrator",
+        invitedScopes: ["operator.admin"],
+        session: { reset: { mode: "idle", idleMinutes: 60 } },
+        tools: {
+          profile: "minimal",
+          alsoAllow: ["exec", "process"],
+          exec: { host: "gateway", security: "full", ask: "off" },
+        },
+      },
+    );
+  },
+);
+
 const assistantTexts = (events: unknown[]) =>
   events.flatMap((event) => {
     const message = (event as { message?: { role?: string; content?: unknown } }).message;
@@ -1255,5 +1467,126 @@ it("runs the next turn only after the stopped reply's partial is saved", async (
       }
     },
     { maxInvitedAccess: "send" },
+  );
+});
+
+it.skipIf(process.platform === "win32").for([
+  { name: "arrives once", role: undefined },
+  { name: "is held back at a lower role", role: "guest" },
+  { name: "is held back at another writer role", role: "creator" },
+])("a linked chat sender's result $name", { timeout: 120_000 }, async ({ role }, { signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const reply = fixture.providerReplies.reply!;
+      const bodies: string[] = [];
+      fixture.providerReplies.reply = (body, response) => {
+        bodies.push(body);
+        if (body.includes("Start the command") && !body.includes("function_call_output")) {
+          writeToolCall(response, "exec", {
+            command: "until [ -e finish ]; do sleep 0.05; done; echo OUTPUT_'OF'_CAROL",
+            background: true,
+          });
+        } else {
+          reply(body, response);
+        }
+      };
+      const { key: sessionKey, sessionId } = await fixture.invited.request<{
+        key: string;
+        sessionId: string;
+      }>("sessions.create", { agentId: "main" }, { signal });
+      const { key: other } = await fixture.sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main" },
+        { signal },
+      );
+      await startHeld(fixture, signal, "sender", other, "hold-other-chat");
+      await vi.waitFor(() => expect(replies.held("hold-other-chat")).toBe(true), {
+        timeout: 30_000,
+      });
+      const [source] = listRpcSourceEntries();
+      assert.isDefined(source);
+      const resolveGatewayContext = getGatewayContextResolver(source[1].input);
+      const gateway = resolveGatewayContext?.();
+      assert.isDefined(gateway);
+      replies.release("hold-other-chat");
+
+      const identity = { channelId: "discord", accountId: "default", senderId: "222" };
+      await fixture.sender.request(
+        "users.linkChannelIdentity",
+        { profileId: fixture.carol.id, identity },
+        { signal },
+      );
+      const host = createHostIngressFixture("discord");
+      host.replaceGatewayContext(gateway);
+      const message = ingressMessage("discord", sessionKey, "222", {
+        messageId: `start-as-${role ?? "administrator"}`,
+        message: { rawBody: "Start the command." },
+      });
+      const channelIngress = await host.ingress.resolveStable(
+        ingressInput(message, { identity: { authentication: "verified" } }),
+      );
+      const ctx = host.buildContext({ ...message, channelIngress });
+      await withPluginRuntimeGatewayRequestScope(
+        { resolveGatewayContext, isWebchatConnect: () => false },
+        () =>
+          dispatchInboundMessageWithDispatcher({
+            ctx,
+            cfg: gateway.getRuntimeConfig(),
+            dispatcherOptions: { deliver: async () => {} },
+          }),
+      );
+      const [command] = listRunningSessions();
+      assert.isDefined(command?.cwd);
+      const results = async () =>
+        (
+          await listSessionPendingInputs({
+            agentId: "main",
+            sessionKey,
+            sessionId,
+            storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+          })
+        ).items.map(({ state, endCause }) => ({ state, endCause }));
+      if (role) {
+        await fixture.sender.request(
+          "users.setRole",
+          { profileId: fixture.carol.id, role },
+          { signal },
+        );
+      }
+      writeFileSync(path.join(command.cwd, "finish"), "");
+      const seen = () => bodies.filter((body) => body.includes("OUTPUT_OF_CAROL")).length;
+      if (!role) {
+        await vi.waitFor(() => expect(seen()).toBe(1), { timeout: 20_000 });
+      }
+      await vi.waitFor(
+        async () => {
+          expect(listRunningSessions()).toEqual([]);
+          expect((await results()).filter(({ state }) => state !== "cancelled")).toEqual([]);
+        },
+        { timeout: 20_000 },
+      );
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-next-turn");
+      await vi.waitFor(() => expect(replies.held("hold-next-turn")).toBe(true), {
+        timeout: 20_000,
+      });
+      replies.release("hold-next-turn");
+      await expect(
+        fixture.sender.request("agent.wait", { runId: "hold-next-turn" }, { signal }),
+      ).resolves.toMatchObject({ status: "ok" });
+      if (role) {
+        expect(bodies.join("\n")).not.toContain("OUTPUT_OF_CAROL");
+      }
+    },
+    {
+      carolRole: "administrator",
+      invitedScopes: ["operator.admin"],
+      tools: {
+        profile: "minimal",
+        alsoAllow: ["exec", "process"],
+        exec: { host: "gateway", security: "full", ask: "off" },
+      },
+    },
   );
 });

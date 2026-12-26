@@ -84,10 +84,6 @@ export function chatGoalOperations(host: ChatHost): GoalOperationOwner {
   return owner;
 }
 
-export function formatGoalRunStateLabel(state: GatewaySessionRow["goalRunState"]) {
-  return t(`chat.goals.${state ?? "active"}`);
-}
-
 export function rejectGoalOperation(host: ChatHost, message: string): false {
   setChatError(host, message);
   return false;

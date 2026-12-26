@@ -224,9 +224,10 @@ export function enqueueSessionEventForHost(
   const leaveOwed = async (recorder: UserTurnTranscriptRecorder | undefined) => {
     staysOwed ||=
       options.execResultStored === true &&
-      !signal.aborted &&
       !recorder?.isPendingInputConsumed?.() &&
-      isQueueClearedWithoutStop((operation?.abortSignal ?? queuedInputSignal)?.reason);
+      isQueueClearedWithoutStop(
+        (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))?.reason,
+      );
     if (staysOwed) {
       recorder?.relinquishPendingInput?.();
       await recorder?.waitForPendingInputSettlement?.();
