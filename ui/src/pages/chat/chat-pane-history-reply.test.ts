@@ -75,10 +75,11 @@ it.each([true, false])(
     const messageId = found ? sourceId : "missing-message";
     vi.spyOn(pane, "updateComplete", "get").mockReturnValue(Promise.resolve(true));
     const revealMessage = vi.spyOn(pane.transcript, "revealMessage").mockReturnValue(true);
-    pane.openReplyMessage(messageId);
+    const navigation = Promise.resolve(pane.openReplyMessage(messageId));
+    expect(pane.currentReplyNavigationId(state.sessionKey)).toBe(messageId);
+    await navigation;
     if (found) {
-      expect(pane.currentReplyNavigationId(state.sessionKey)).toBe(sourceId);
-      await vi.waitFor(() => expect(revealMessage).toHaveBeenCalledWith(sourceId));
+      expect(revealMessage).toHaveBeenCalledWith(sourceId);
       for (const [index, offset] of [2, 4].entries()) {
         expect(request).toHaveBeenNthCalledWith(
           index + 1,
@@ -94,7 +95,7 @@ it.each([true, false])(
         );
       }
     } else {
-      await vi.waitFor(() => expect(state.lastError).toBe("The original message is unavailable."));
+      expect(state.lastError).toBe("The original message is unavailable.");
       expect(revealMessage).not.toHaveBeenCalled();
     }
     expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
