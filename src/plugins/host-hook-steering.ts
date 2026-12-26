@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import {
   resolveExplicitSessionStorePathForScope,
@@ -5,6 +6,8 @@ import {
 } from "../config/sessions/paths.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { resolveSessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.transcript-target.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
+import { captureOwnedTranscriptSenderAssertion } from "../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
@@ -78,21 +81,21 @@ export async function steerPluginActiveRun(params: {
     },
   };
   let sourceRefusal: unknown;
-  const assertDispatchCurrent = () => {
+  const assertDispatchCurrent = AsyncLocalStorage.bind(() => {
     try {
       params.assertCurrent();
     } catch (error) {
       sourceRefusal = error;
       throw error;
     }
-  };
+  });
   const recorder = createUserTurnTranscriptRecorder({
     assertOriginalInputCommit: assertDispatchCurrent,
     message,
     target,
   });
   params.assertCurrent();
-  const outcome = await steerSessionControllerOperation({
+  const dispatch = steerSessionControllerOperation.bind(null, {
     operation,
     text: params.input.text,
     options: {
@@ -104,7 +107,11 @@ export async function steerPluginActiveRun(params: {
       assertCurrent: assertDispatchCurrent,
       userTurnTranscriptRecorder: recorder,
     },
-  }).catch((error: unknown) => {
+  });
+  const steering = captureOwnedTranscriptSenderAssertion(sessionKey)
+    ? runWithoutOwnedSessionTranscriptWrites(dispatch)
+    : dispatch();
+  const outcome = await steering.catch((error: unknown) => {
     if (sourceRefusal !== undefined && error === sourceRefusal) {
       return { status: "rejected" as const, reason: "runtime_rejected" as const };
     }

@@ -16,26 +16,37 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { requireAcpRuntimeBackend } from "../../acp/runtime/registry.js";
+import {
+  getOwnedSessionTranscriptWriterFence,
+  withOwnedSessionTranscriptWrites,
+} from "../../config/sessions/transcript-write-context.js";
 import type { ModelCompatConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../../gateway/server-chat.agent-events.test-helpers.js";
+import { createChatSendWorkAdmission } from "../../gateway/server-methods/chat-send-work-admission.js";
+import { createRpcSourceForTest } from "../../gateway/test-helpers.rpc-source.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
   readVisibleSessionTranscriptMessageEntries,
 } from "../../plugin-sdk/session-transcript-runtime.js";
+import { steerPluginActiveRun } from "../../plugins/host-hook-steering.js";
+import { submitSessionControllerSteer } from "../../sessions/session-controller.steer.js";
 import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
 } from "../../sessions/transcript-events.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { readTranscriptMessages } from "../../sessions/user-turn-transcript.test-support.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import { getActiveNativeAttempt } from "../embedded-agent-runner/run-state.js";
 import {
   abortEmbeddedAgentRun,
   isEmbeddedAgentRunHandleActive,
@@ -262,6 +273,141 @@ it.each([
     );
   },
   60000,
+);
+
+const guidance = "Check the totals.";
+
+async function withSteerableAttempt(
+  signal: AbortSignal,
+  steer: Parameters<typeof withNativeAttempt>[0],
+) {
+  await withNativeAttempt(
+    async (active) => {
+      const { native, attempt } = active;
+      const run = runAgentHarnessAttempt(attempt.input);
+      try {
+        await fixtureEnteredBeforeSettlement(native.peerDirectory, "prompt-reply", run, signal);
+        await steer(active);
+      } finally {
+        await fs.writeFile(path.join(native.peerDirectory, "prompt-reply-release"), "release");
+        await run;
+      }
+      expect(await peerStates(native.peerDirectory)).toMatchObject([
+        { history: [expect.any(String), guidance] },
+      ]);
+    },
+    {},
+    {
+      holdPromptReply: true,
+      receiptEndpoint: receipts.endpoint,
+      agentArgs: { antigravity: ["--antigravity"] },
+    },
+    "antigravity",
+  );
+}
+
+it(
+  "saves an accepted ACP steer from another session's writer",
+  { timeout: 60000 },
+  async ({ signal }) => {
+    await withSteerableAttempt(signal, async ({ config, attempt }) => {
+      const sender = {
+        ...attempt.target,
+        sessionKey: "agent:main:sender",
+        sessionId: "sender",
+        expectedWriterRunId: "sender-run",
+      };
+      const result = await withOwnedSessionTranscriptWrites(
+        {
+          sessionTarget: sender,
+          assertCommitAllowed: () => {},
+          withTranscriptWrite: async (write) => write(),
+        },
+        () =>
+          steerPluginActiveRun({
+            cfg: config,
+            pluginId: "review",
+            input: {
+              sessionKey: attempt.target.sessionKey,
+              text: guidance,
+              idempotencyKey: "review-1",
+            },
+            assertCurrent: () => {
+              expect(getOwnedSessionTranscriptWriterFence()?.expectedWriterRunId).toBe(
+                "sender-run",
+              );
+            },
+          }),
+      );
+      expect(result).toEqual({ steered: true, runId: attempt.input.runId });
+      const messages = await readTranscriptMessages(attempt.target);
+      expect(messages.filter((message) => message.role === "user")).toMatchObject([
+        { content: attempt.input.prompt },
+        { content: guidance, display: false, idempotencyKey: "review-1" },
+      ]);
+    });
+  },
+);
+
+it(
+  "publishes a chat.send input commit once when steering ACP",
+  { timeout: 60000 },
+  async ({ signal }) => {
+    await withSteerableAttempt(signal, async ({ attempt }) => {
+      const { target } = attempt;
+      const { sessionKey, storePath } = target;
+      const sourceRef = createRpcSourceForTest(
+        { kind: "chat-send" },
+        { ...target, storeScope: storePath },
+      );
+      const admission = createChatSendWorkAdmission({
+        admission: { release: () => {} },
+        logGateway: { warn: vi.fn() },
+        terminal: {
+          target: {
+            ...target,
+            canonicalKey: sessionKey,
+            requestedKey: sessionKey,
+            storeKey: sessionKey,
+            keyFormat: "agent-qualified",
+            storeKeys: [sessionKey],
+          },
+          storePath,
+          sourceRef,
+          isActive: () => true,
+        },
+      });
+      const published = vi.fn();
+      try {
+        const result = await admission.withInputCommitPublication(
+          () =>
+            submitSessionControllerSteer({
+              input: sourceRef.input,
+              text: guidance,
+              options: {
+                isInboundUserMessage: true,
+                toolAuthorityFingerprint: getActiveNativeAttempt(target.sessionId)
+                  ?.toolAuthorityFingerprint,
+                waitForTranscriptCommit: true,
+                userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+                  input: { text: guidance, idempotencyKey: "chat-1" },
+                  target: {
+                    ...target,
+                    sessionEntry: undefined,
+                    expectedSessionId: target.sessionId,
+                  },
+                }),
+              },
+            }),
+          published,
+        );
+        expect(result).toEqual({ status: "accepted", targetRunId: attempt.input.runId });
+        expect(published).toHaveBeenCalledOnce();
+      } finally {
+        admission.release();
+      }
+    });
+  },
 );
 
 it("restores Antigravity's catalog effort after clearing an explicit level", async () => {

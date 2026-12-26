@@ -116,6 +116,7 @@ async function holdControl(name, value) {
 agent()
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
+    ...(antigravity ? { agentInfo: { name: "Antigravity", version: "1.5.0" } } : {}),
     agentCapabilities: {
       loadSession,
       sessionCapabilities: { close: {} },
