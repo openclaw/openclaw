@@ -7,6 +7,7 @@ import type { Model } from "../../llm/types.js";
 import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import { supportsModelTools } from "../model-tool-support.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
@@ -195,6 +196,7 @@ export type SessionForkPin = {
 };
 
 export type SessionForkRequest = {
+  modelRef?: ModelRef;
   cliHistorySource?: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary">;
   preparedRequest?: Record<string, unknown>;
   preparedModelToolsEnabled?: boolean;
