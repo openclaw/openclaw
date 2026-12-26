@@ -90,6 +90,16 @@ function isApprovalDecision(value: string): value is ExecApprovalDecision {
   return value === "allow-once" || value === "allow-always" || value === "deny";
 }
 
+export function unavailablePluginApprovalDecision(
+  decision: ExecApprovalDecision,
+  allowedDecisions: readonly ExecApprovalDecision[],
+) {
+  return {
+    message: `${decision} is unavailable for this plugin approval. Choose: ${allowedDecisions.join(", ")}.`,
+    details: { allowedDecisions },
+  };
+}
+
 export function bindApprovalRequesterMetadata<TPayload>(params: {
   record: ExecApprovalRecord<TPayload>;
   client?: GatewayClient | null;

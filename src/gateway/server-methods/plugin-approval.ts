@@ -47,6 +47,7 @@ import {
   handleApprovalResolve,
   createApprovalReadHandlers,
   resolveApprovalDecisionParams,
+  unavailablePluginApprovalDecision,
 } from "./approval-shared.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
@@ -292,17 +293,14 @@ export function createPluginApprovalHandlers(
         client,
         reviewer,
         exposeAmbiguousPrefixError: false,
-        validateDecision: (snapshot) =>
-          resolveCanonicalPluginApprovalRequestAllowedDecisions(snapshot.request).includes(decision)
+        validateDecision: (snapshot) => {
+          const allowedDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions(
+            snapshot.request,
+          );
+          return allowedDecisions.includes(decision)
             ? null
-            : {
-                message: `${decision} is unavailable for this plugin approval`,
-                details: {
-                  allowedDecisions: resolveCanonicalPluginApprovalRequestAllowedDecisions(
-                    snapshot.request,
-                  ),
-                },
-              },
+            : unavailablePluginApprovalDecision(decision, allowedDecisions);
+        },
         forwardResolved: (resolvedEvent) =>
           opts?.forwarder?.handlePluginApprovalResolved?.(resolvedEvent),
         forwardResolvedErrorLabel: "plugin approvals: forward resolve failed",

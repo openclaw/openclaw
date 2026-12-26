@@ -656,10 +656,14 @@ describe("createPluginApprovalHandlers", () => {
       const error = expectResponseRejected(respond);
       expect(error).toMatchObject({
         code: "INVALID_REQUEST",
-        message: "allow-always is unavailable for this plugin approval",
+        message: "allow-always is unavailable for this plugin approval. Choose: allow-once, deny.",
       });
       expect(error.details).toEqual({ allowedDecisions: ["allow-once", "deny"] });
       expect((await manager.getSnapshot(record.id))?.decision).toBeUndefined();
+
+      const retry = await call("resolve", { id: record.id, decision: "allow-once" });
+      expect(retry).toHaveBeenCalledWith(true, { ok: true }, undefined);
+      expect((await manager.getSnapshot(record.id))?.decision).toBe("allow-once");
     });
 
     it("does not leak candidate ids when prefixes are ambiguous", async () => {
