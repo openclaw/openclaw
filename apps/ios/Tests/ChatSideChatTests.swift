@@ -161,9 +161,9 @@ struct ChatSideChatTests {
             ChatSideChat.request(target: target, running: false, incognito: false, key: opening.key, turn: turn)
         }
         let created = Data(#"{"ok":true,"key":"agent:main:dashboard:side","runStarted":true,"runId":"r1"}"#.utf8)
+        // Before a replay the side chat's key is looked up; here it names no session yet.
         func noLookup(_: String) async throws -> Bool {
-            Issue.record("A create still inside its retry window is repeated, not looked up")
-            return false
+            false
         }
         var sent: [String] = []
         func record(_ request: OpenClawChatGatewayRequest) -> String {
@@ -247,31 +247,32 @@ struct ChatSideChatTests {
         #expect(Array(sent.suffix(4)) == Array(repeating: first2.idempotencyKey, count: 4))
     }
 
-    @Test @MainActor func `an unconfirmed create past its retry window is looked up, not repeated`() async throws {
+    @Test @MainActor func `an unconfirmed create is looked up before it is repeated`() async throws {
         let target = OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: "main")
         let created = Data(#"{"ok":true,"key":"agent:main:dashboard:side","runStarted":true,"runId":"r2"}"#.utf8)
-        let start = Date()
-        let later = start.addingTimeInterval(ChatSideChatOpening.retryWindow + 1)
         func turn(_ message: String) -> OpenClawChatOpeningTurn {
             OpenClawChatOpeningTurn(message: message, mentions: [], attachments: [], idempotencyKey: UUID().uuidString)
         }
+        let first = turn("What changed?")
         func timedOut(_ opening: ChatSideChatOpening) async {
-            let first = turn("What changed?")
             await #expect(throws: URLError.self) {
-                try await opening.open(first, now: start) {
+                try await opening.open(first) {
                     ChatSideChat.request(
                         target: target, running: false, incognito: false, key: opening.key, turn: first)
-                } exists: { _ in false } send: { _ in throw URLError(.timedOut) }
+                } exists: { _ in
+                    Issue.record("A first send has nothing to look up")
+                    return false
+                } send: { _ in throw URLError(.timedOut) }
             }
         }
+        let retry = turn("What changed?")
+        var creates = 0
 
-        // The side chat exists: it opens with the message back in the composer, and nothing is created.
+        // The side chat exists: it opens with the message back in the composer, and nothing is sent again.
         let landed = ChatSideChatOpening(key: "agent:main:dashboard:side")
         await timedOut(landed)
-        var creates = 0
-        let retry = turn("What changed?")
         await #expect(throws: OpenClawChatOpeningTurnRejected.self) {
-            try await landed.open(retry, now: later) {
+            try await landed.open(retry) {
                 ChatSideChat.request(target: target, running: false, incognito: false, key: landed.key, turn: retry)
             } exists: { _ in true } send: { _ in
                 creates += 1
@@ -284,7 +285,7 @@ struct ChatSideChatTests {
         let unknown = ChatSideChatOpening(key: "agent:main:dashboard:side")
         await timedOut(unknown)
         await #expect(throws: URLError.self) {
-            try await unknown.open(retry, now: later) {
+            try await unknown.open(retry) {
                 ChatSideChat.request(target: target, running: false, incognito: false, key: unknown.key, turn: retry)
             } exists: { _ in throw URLError(.networkConnectionLost) } send: { _ in
                 creates += 1
@@ -293,15 +294,15 @@ struct ChatSideChatTests {
         }
         #expect(creates == 0)
 
-        // No side chat under the key: the first create never landed, so a new one is safe.
+        // No side chat under the key yet: the original request is repeated, never a new one.
         var sentKeys: [String] = []
-        _ = try await unknown.open(retry, now: later) {
+        _ = try await unknown.open(retry) {
             ChatSideChat.request(target: target, running: false, incognito: false, key: unknown.key, turn: retry)
         } exists: { _ in false } send: { request in
             sentKeys.append(request.params["idempotencyKey"]?.value as? String ?? "")
             return created
         }
-        #expect(sentKeys == [retry.idempotencyKey])
+        #expect(sentKeys == [first.idempotencyKey])
     }
 
     @Test @MainActor func `an edited retry hands back the edit with the reply the earlier message started`() async {
@@ -322,14 +323,6 @@ struct ChatSideChatTests {
             try await opening.open(edit) { request(edit) } exists: { _ in false } send: { _ in created }
         }
         #expect(rejected?.runID == "r1")
-    }
-
-    @Test func `a closed side chat's voice note is discarded once it is no longer being sent`() {
-        let recording = OpenClawVoiceNoteRecording(fileURL: URL(fileURLWithPath: "/tmp/note.m4a"), durationSeconds: 2)
-        #expect(ChatSideChat.discardsClosedVoiceNote(.staging(recording: recording)) == nil)
-        #expect(ChatSideChat.discardsClosedVoiceNote(.finished(recording: recording)) == true)
-        #expect(ChatSideChat.discardsClosedVoiceNote(.recording(startedAt: Date(), fileURL: recording.fileURL)) == true)
-        #expect(ChatSideChat.discardsClosedVoiceNote(.idle) == false)
     }
 
     @Test func `a voice note started in Side chat stays Side chat's until the recorder is free`() {

@@ -56,8 +56,6 @@ struct ChatProTab: View {
     @State private var keepsSideChatDraft = false
     /// The shared voice-note recorder holds a note started in Side chat. The parent chat never shows or sends it.
     @State private var sideChatOwnsVoiceNote = false
-    /// Side chat closed while its note was being sent: a note the send gives back is discarded, not handed on.
-    @State private var discardsSettlingSideChatVoiceNote = false
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
@@ -93,18 +91,11 @@ struct ChatProTab: View {
         draft.visit.model.detachTransport()
     }
 
+    /// The recorder settles a note still being sent, so a refused one never reaches another composer.
     private func discardSideChatVoiceNote() {
         guard self.sideChatOwnsVoiceNote else { return }
-        let recorder = self.appModel.voiceNoteRecorder
-        switch ChatSideChat.discardsClosedVoiceNote(recorder.state) {
-        case nil:
-            self.discardsSettlingSideChatVoiceNote = true
-        case true?:
-            recorder.cancel()
-            self.sideChatOwnsVoiceNote = false
-        case false?:
-            self.sideChatOwnsVoiceNote = false
-        }
+        self.sideChatOwnsVoiceNote = false
+        self.appModel.voiceNoteRecorder.discardWhenSettled()
     }
 
     /// Side chat gets the recorder unless the parent chat holds a note in it.
@@ -696,13 +687,6 @@ struct ChatProTab: View {
                     voiceNoteControl: self.sideChatVoiceNoteControl,
                     onClose: { self.closeSideChat(visit) })
             }
-            .onChange(of: self.appModel.voiceNoteRecorder.state) { _, state in
-                guard self.discardsSettlingSideChatVoiceNote,
-                      let discards = ChatSideChat.discardsClosedVoiceNote(state) else { return }
-                self.discardsSettlingSideChatVoiceNote = false
-                if discards { self.appModel.voiceNoteRecorder.cancel() }
-                self.sideChatOwnsVoiceNote = false
-            }
             .onChange(of: self.appModel.voiceNoteRecorder.ownsPendingChatAttachment) { _, owns in
                 self.sideChatOwnsVoiceNote = ChatSideChat.ownsVoiceNote(
                     recorderBusy: owns, sheetOpen: self.sideChat != nil, ownedBefore: self.sideChatOwnsVoiceNote)
@@ -718,7 +702,12 @@ struct ChatProTab: View {
                 }
                 self.sideChat = nil
             }
-            .onDisappear { self.sideChatRequest = nil }
+            .onDisappear {
+                self.sideChatRequest = nil
+                // A kept draft and its voice note end with this presenter.
+                self.discardSideChatDraft()
+                self.discardSideChatVoiceNote()
+            }
             .task(id: self.sideChatGeneration) {
                 self.sideChatRequest = nil
                 self.sideChatRoute = nil

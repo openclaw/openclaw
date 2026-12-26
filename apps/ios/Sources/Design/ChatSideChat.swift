@@ -143,30 +143,17 @@ extension ChatSideChat {
     static func ownsVoiceNote(recorderBusy: Bool, sheetOpen: Bool, ownedBefore: Bool) -> Bool {
         recorderBusy && (sheetOpen || ownedBefore)
     }
-
-    /// What happens to a closed side chat's note: a note being sent stays Side chat's until the send settles
-    /// (nil), a note still held is discarded (true), and a settled one leaves nothing to discard (false).
-    static func discardsClosedVoiceNote(_ state: OpenClawVoiceNoteRecorder.State) -> Bool? {
-        switch state {
-        case .staging: nil
-        case .requestingPermission, .recording, .finished: true
-        case .idle, .failed: false
-        }
-    }
 }
 
-/// Sends the request that creates one side chat. When a create may have landed without a reply, later sends
-/// repeat that exact request while the Gateway can still answer it from its stored result, instead of forking
-/// again. After that window, the side chat's key is looked up instead: if the side chat exists it opens with the
-/// message back in the composer, and only a missing one is created anew. Closing the side chat abandons the request
-/// with its reserved key.
+/// Sends the request that creates one side chat. When a create may have landed without a reply, the side chat's
+/// key is looked up before anything else is sent. An existing side chat is never created again: it opens with the
+/// message back in the composer. While the key names no session, the exact request is repeated, so an original
+/// still in flight is joined by its idempotency key and one that never arrived is created now. Closing the side
+/// chat abandons the request with its reserved key.
 @MainActor
 final class ChatSideChatOpening {
-    /// packages/gateway-protocol/src/session-limits.ts: SESSION_CREATE_RETRY_WINDOW_MS.
-    static let retryWindow: TimeInterval = 4 * 60
-
     let key: String
-    private var unconfirmed: (request: OpenClawChatGatewayRequest, turn: OpenClawChatOpeningTurn, sentAt: Date)?
+    private var unconfirmed: (request: OpenClawChatGatewayRequest, turn: OpenClawChatOpeningTurn)?
 
     init(key: String) {
         self.key = key
@@ -175,17 +162,12 @@ final class ChatSideChatOpening {
     /// `exists` reads whether the side chat's key names a session (`sessions.describe`).
     func open(
         _ turn: OpenClawChatOpeningTurn,
-        now: Date = Date(),
         request makeRequest: () -> OpenClawChatGatewayRequest,
         exists: (String) async throws -> Bool,
         send: (OpenClawChatGatewayRequest) async throws -> Data) async throws -> OpenClawChatSendResponse
     {
-        if let stale = self.unconfirmed, now.timeIntervalSince(stale.sentAt) >= Self.retryWindow {
-            // Replaying now could fork again under the same key. A failed lookup keeps the request and the draft.
-            guard try await exists(self.key) else {
-                self.unconfirmed = nil
-                return try await self.open(turn, now: now, request: makeRequest, exists: exists, send: send)
-            }
+        // A failed lookup sends nothing and keeps the request and the draft.
+        if self.unconfirmed != nil, try await exists(self.key) {
             self.unconfirmed = nil
             throw OpenClawChatOpeningTurnRejected(message: String(
                 localized: "Side chat is ready. Check whether your message arrived before sending it again."))
@@ -203,8 +185,7 @@ final class ChatSideChatOpening {
         } catch {
             // Once a create may have reached the Gateway, only its answer settles it: a replay that fails, even
             // before dispatch or with a refusal, is repeated again rather than replaced by a new create.
-            self.unconfirmed = (replay != nil || Self.reachedGateway(error))
-                ? (request, sent, replay?.sentAt ?? now) : nil
+            self.unconfirmed = (replay != nil || Self.reachedGateway(error)) ? (request, sent) : nil
             throw error
         }
         self.unconfirmed = nil

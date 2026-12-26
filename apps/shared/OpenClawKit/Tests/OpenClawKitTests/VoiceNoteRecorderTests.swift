@@ -95,6 +95,31 @@ final class VoiceNoteRecorderTests: XCTestCase {
     }
 
     @MainActor
+    func testANoteDiscardedWhileSendingIsNotGivenBackWhenTheSendFails() async throws {
+        let recorder = OpenClawVoiceNoteRecorder(capture: FakeVoiceNoteAudioCapture())
+        let started = await recorder.start()
+        XCTAssertTrue(started)
+        let recording = try XCTUnwrap(recorder.finish())
+        XCTAssertEqual(recorder.claimCompletedRecording(), recording)
+
+        recorder.discardWhenSettled()
+        XCTAssertEqual(recorder.state, .staging(recording: recording))
+        recorder.restoreUnsentRecording(recording)
+
+        XCTAssertEqual(recorder.state, .idle)
+        XCTAssertFalse(recorder.ownsPendingChatAttachment)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: recording.fileURL.path))
+
+        let next = await recorder.start()
+        XCTAssertTrue(next)
+        let kept = try XCTUnwrap(recorder.finish())
+        XCTAssertEqual(recorder.claimCompletedRecording(), kept)
+        recorder.restoreUnsentRecording(kept)
+        XCTAssertEqual(recorder.state, .finished(recording: kept))
+        recorder.cancel()
+    }
+
+    @MainActor
     func testCancelReturnsToIdleAndDeletesTemporaryFile() async throws {
         let capture = FakeVoiceNoteAudioCapture()
         let recorder = OpenClawVoiceNoteRecorder(capture: capture)
