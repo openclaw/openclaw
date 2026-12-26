@@ -608,11 +608,12 @@ export function createCliEventHandlers(params: {
       runParams.diagnosticOwner?.watchdogAttempt?.progress("semantic", "cli:completed_reply");
       observedCliActivity = true;
     }
-    const wasStreamed =
-      Boolean(text) && assistantVisibleText.slice(replyStart).trimEnd().endsWith(text.trimEnd());
-    // Later deltas still carry this reply in their cumulative text.
-    replyStart = assistantVisibleText.length;
-    startsReply = true;
+    const reply = text.trimEnd();
+    const start = `${assistantVisibleText.trimEnd()}\n\n`.lastIndexOf(`${reply}\n\n`);
+    const wasStreamed = Boolean(reply) && start >= replyStart;
+    // Later deltas still carry this reply in their cumulative text, and may have come before it.
+    replyStart = wasStreamed ? start + reply.length : assistantVisibleText.length;
+    startsReply = !assistantVisibleText.slice(replyStart).trim();
     const prepared = prepareAgentRunTerminalReply({ rawText: text });
     const visibleText = applyPluginTextReplacements(
       prepared.text,

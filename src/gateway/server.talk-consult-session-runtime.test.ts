@@ -692,9 +692,10 @@ it.each([
       emitAgentEvent({ runId, stream: "tool", data: { phase: "start", name: "read" } });
       await vi.waitFor(() =>
         expect(submitToolResult.mock.calls.map(([callId, result]) => [callId, result])).toEqual([
-          [steered.callId, { result: text }],
+          [steered.callId, expect.objectContaining({ result: text })],
         ]),
       );
+      expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(text));
       if (!pendingQuestion) {
         await rpc("chat.send", { sessionKey, message: "Typed", idempotencyKey: randomUUID() });
         await vi.waitFor(() => expect(cli.writes()).toBe(2));
@@ -704,7 +705,7 @@ it.each([
         const typed = "TYPED_INTERIM_REPLY";
         emitAgentEvent({ runId, stream: "assistant", data: { text: typed, delta: typed } });
         emitAgentEvent({ runId, stream: "tool", data: { phase: "start", name: "read" } });
-        expect(sendUserMessage).not.toHaveBeenCalled();
+        expect(sendUserMessage).toHaveBeenCalledOnce();
       }
     } finally {
       transcript.resolve();

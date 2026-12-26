@@ -27,6 +27,7 @@ import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../../shared/run-failure-notice
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { useRelayFixtures } from "./fixture.test-support.js";
+import { buildAlreadyDeliveredToolResult } from "./forced-consults.js";
 import {
   createIdleRelayProvider,
   ensureActiveRelayTurnId,
@@ -53,6 +54,7 @@ const unspoken = ({ error }: { error: string }) => ({
   status: "failed",
   message: `${error} The caller is told once. Do not repeat it.`,
 });
+const ALREADY_DELIVERED = buildAlreadyDeliveredToolResult();
 const LOST_REPLY = "Realtime provider error. You can read the reply in the chat.";
 
 describe("steered realtime relay consults", () => {
@@ -91,6 +93,11 @@ describe("steered realtime relay consults", () => {
     vi.mocked(resolveClientVoiceRunBinding).mockReturnValue(
       bound ? ({ voiceSessionId: relay.id } as never) : undefined,
     );
+  }
+
+  /** Gemini speaks each result at once, also while other calls are open. */
+  function speaksEveryResult() {
+    Object.assign(bridge, { supportsToolResultSuppression: false });
   }
 
   function startConsult(callId: string) {
@@ -190,6 +197,7 @@ describe("steered realtime relay consults", () => {
   const silent = { suppressResponse: true };
 
   it("answers the consult, then speaks later replies and the closing message in turn", async () => {
+    speaksEveryResult();
     startConsult("first");
     steer("second");
     void submit("second", { result: "" });
@@ -307,6 +315,7 @@ describe("steered realtime relay consults", () => {
   });
 
   it("keeps a waiting answer with the consult it was written for", async () => {
+    speaksEveryResult();
     steer("second");
     keepSpeaking();
     reply("The answer");
@@ -318,14 +327,21 @@ describe("steered realtime relay consults", () => {
     expect(results().slice(1)).toEqual([["third", { result: "The other answer" }]]);
   });
 
-  it("speaks a completed CLI reply that was never streamed", async () => {
+  it.each([
+    { bound: true, streamed: true },
+    { bound: true, streamed: false },
+    { bound: false, streamed: true },
+  ])("speaks a completed CLI reply although nothing follows it (%j)", ({ bound, streamed }) => {
+    voiceBound(bound);
     steer("second");
-    emit("assistant", { completedText: "The answer" });
-    emit("tool", { phase: "start", name: "exec" });
+    if (streamed) {
+      emit("assistant", { text: "The answer", delta: "The answer" });
+    }
+    emit("assistant", { completedText: "The answer", ...(streamed ? { wasStreamed: true } : {}) });
     expect(results()).toEqual([["second", { result: "The answer" }]]);
   });
 
-  it("leaves the finished CLI reply out of the next one", () => {
+  function streamCli() {
     const events = createCliEventHandlers({
       context: buildContext(runId),
       toolTracking: buildToolTracking(),
@@ -335,12 +351,22 @@ describe("steered realtime relay consults", () => {
       onAssistantDelta: events.emitCliAssistantDelta,
       onCompletedReply: events.emitCliCompletedReply,
     });
-    const push = (...frames: unknown[]) => parser.push(joinJsonlFrames(...frames, ""));
-    push(claudeMessageStart("first"), claudeTextDelta("Disk one is fine"), claudeMessageStop(), {
-      type: "result",
-      result: "Disk one is fine",
-      openclaw_interim_result: true,
-    });
+    return (...frames: unknown[]) => parser.push(joinJsonlFrames(...frames, ""));
+  }
+  const interimResult = (result: string) => ({
+    type: "result",
+    result,
+    openclaw_interim_result: true,
+  });
+
+  it("leaves the finished CLI reply out of the next one", () => {
+    const push = streamCli();
+    push(
+      claudeMessageStart("first"),
+      claudeTextDelta("Disk one is fine"),
+      claudeMessageStop(),
+      interimResult("Disk one is fine"),
+    );
     steer("second");
     push(
       claudeMessageStart("next"),
@@ -350,6 +376,30 @@ describe("steered realtime relay consults", () => {
     emit("tool", { phase: "start", name: "Bash" });
     expect(results()).toEqual([["second", { result: "Blue Pelican" }]]);
   });
+
+  it.each([false, true])(
+    "keeps the next CLI reply open when the finished one is reported late (steered between: %s)",
+    async (between) => {
+      voiceBound(false);
+      const push = streamCli();
+      steer("second");
+      push(claudeMessageStart("first"), claudeTextDelta("Disk one is fine"), claudeMessageStop());
+      if (between) {
+        emit("tool", { phase: "start", name: "Bash" });
+        steer("third");
+      }
+      push(claudeMessageStart("next"), claudeTextDelta("Blue"), interimResult("Disk one is fine"));
+      expect(bridge.submitToolResult.mock.calls.length + laterTexts().length).toBe(1);
+      push(claudeTextDelta(" Pelican"));
+      await end();
+      await playResponse();
+      expect(results()).toEqual([
+        ["second", { result: "Disk one is fine" }],
+        ...(between ? [["third", { result: "Blue Pelican" }]] : []),
+      ]);
+      expect(laterTexts()).toEqual(between ? [] : ["Blue Pelican"]);
+    },
+  );
 
   it("speaks completed CLI replies and preambles once", async () => {
     steer("second");
@@ -460,14 +510,15 @@ describe("steered realtime relay consults", () => {
     Object.assign(bridge, { supportsToolResultSuppression: suppression });
     for (const callId of ["second", "third"]) {
       steer(callId);
-      bridge.submitToolResult.mockImplementationOnce(() => {
+      const isMessage = suppression && callId === "third";
+      bridge[isMessage ? "sendUserMessage" : "submitToolResult"].mockImplementationOnce(() => {
         throw new Error("provider rejected");
       });
       reply(`Answer to ${callId}`);
       await vi.advanceTimersByTimeAsync(0);
     }
     await end();
-    expect(results().slice(2)).toEqual([
+    expect(results().slice(suppression ? 1 : 2)).toEqual([
       ["second", unspoken(UNHEARD), ...(suppression ? [silent] : [])],
       ["third", UNHEARD],
     ]);
@@ -530,6 +581,7 @@ describe("steered realtime relay consults", () => {
   it.each([{ refused: false }, { refused: true }])(
     "keeps the closing message behind an answer the provider is slow to decide on (%j)",
     async ({ refused }) => {
+      speaksEveryResult();
       startConsult("first");
       steer("second");
       const answer = Promise.withResolvers<void>();
@@ -552,6 +604,61 @@ describe("steered realtime relay consults", () => {
       expect(results().slice(1)).toEqual([...notice, ["first", { result: "All done" }]]);
     },
   );
+
+  it.each<[string, () => unknown]>([
+    ["Stop", () => cancelTalkRealtimeRelayTurn({ relaySessionId: relay.id, connId: relay.connId })],
+    [
+      "a continuity reset",
+      () => request.onEvent?.({ direction: "client", type: "session.continuity.reset" }),
+    ],
+  ])("keeps a refusal that arrives after %s out of the next turn", async (_name, retire) => {
+    steer("second");
+    const answer = Promise.withResolvers<void>();
+    bridge.submitToolResult.mockReturnValueOnce(answer.promise);
+    reply("The answer");
+    void retire();
+    request.onResponseDone?.({ status: "cancelled" });
+    ensureActiveRelayTurnId(relay.id);
+    answer.reject(new Error("provider rejected"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(relayErrors()).toEqual([]);
+  });
+
+  describe("while another native consult is open", () => {
+    it("speaks an answer as a message, then closes its consult silently", async () => {
+      startConsult("first");
+      steer("second");
+      reply("The answer");
+      expect(laterTexts()).toEqual(["The answer"]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(results()).toEqual([
+        ["second", { ...ALREADY_DELIVERED, result: "The answer" }, silent],
+      ]);
+    });
+
+    it("submits the answer as a result if the provider cannot stay silent", () => {
+      speaksEveryResult();
+      startConsult("first");
+      steer("second");
+      reply("The answer");
+      expect(results()).toEqual([["second", { result: "The answer" }]]);
+      expect(laterTexts()).toEqual([]);
+    });
+
+    it("keeps the consult open when the message is refused", async () => {
+      startConsult("first");
+      steer("second");
+      bridge.sendUserMessage.mockImplementationOnce(() => {
+        throw new Error("provider rejected");
+      });
+      reply("The answer");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(relayErrors()).toEqual([LOST_REPLY]);
+      expect(results()).toEqual([]);
+      await end();
+      expect(results()).toEqual([["second", UNHEARD]]);
+    });
+  });
 
   it("speaks in the next turn although the provider never decided on an answer", async () => {
     steer("second");
@@ -799,7 +906,7 @@ describe("steered realtime relay consults", () => {
     steer("second");
     reply("The answer");
     await playResponse();
-    emit("assistant", { text: "Halfway", delta: "Halfway", itemId: "open" });
+    keepSpeaking();
     emit("assistant", { completedText: "Halfway done" });
     request.onEvent?.({ direction: "client", type: "session.continuity.reset" });
     emitSteeredUserInput(runId);
@@ -859,6 +966,7 @@ describe("steered realtime relay consults", () => {
   });
 
   it("stops waiting for a closing message the provider is slow to take", async () => {
+    speaksEveryResult();
     startConsult("first");
     steer("second");
     reply("The answer");

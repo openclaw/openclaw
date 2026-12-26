@@ -58,7 +58,6 @@ export class SteeredReplyFollower implements SteeredReplies {
   private itemId: string | undefined;
   private seenText: string | undefined;
   private segmentStart = 0;
-  private completedText: string | undefined;
   private startedBeforeSteer = false;
   private lastReply: string | undefined;
   private waitingTexts: string[] | undefined;
@@ -110,7 +109,6 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   /** Runs for every accepted user message; `add` takes it back when the message is a consult of this call. */
   private routeLaterTexts(inChat: boolean): void {
-    this.speakCompleted();
     this.nextInChat = inChat;
     this.openInChat = this.isMidReply() ? this.openInChat : inChat;
   }
@@ -173,16 +171,7 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   private observeText(data: AgentEventPayload["data"]): void {
     if (typeof data.completedText === "string") {
-      this.speakCompleted();
-      const isNew =
-        !this.startedBeforeSteer && (this.seenText !== undefined || data.wasStreamed !== true);
-      this.startedBeforeSteer = false;
-      this.segmentStart = this.seenText?.length ?? 0;
-      if (isNew) {
-        this.completedText = data.completedText;
-      } else {
-        this.admitJoined();
-      }
+      this.observeCompleted(data.completedText, data.wasStreamed === true);
       return;
     }
     const delta = typeof data.delta === "string" ? data.delta : "";
@@ -206,9 +195,24 @@ export class SteeredReplyFollower implements SteeredReplies {
     }
     this.itemId = itemId;
     this.seenText = text;
-    if (text.slice(this.segmentStart).trim()) {
-      this.speakCompleted();
+  }
+
+  /** Speaks a finished reply at once, as the agent may say nothing more until background work ends. */
+  private observeCompleted(rawText: string, wasStreamed: boolean): void {
+    const text = rawText.trimEnd();
+    const seen = this.seenText ?? "";
+    const start = `${seen.trimEnd()}\n\n`.lastIndexOf(`${text}\n\n`);
+    const end = start < 0 ? seen.length : start + text.length;
+    if (end <= this.segmentStart && (wasStreamed || this.openText().trim())) {
+      return;
     }
+    // The CLI may report a reply only after it has streamed the next one, which stays open.
+    this.segmentStart = Math.max(this.segmentStart, end);
+    if (!this.startedBeforeSteer) {
+      this.speak(text);
+    }
+    this.startedBeforeSteer = false;
+    this.admitJoined();
   }
 
   private openText(): string {
@@ -216,22 +220,12 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   private flush(): void {
-    this.speakCompleted();
     const text = this.startedBeforeSteer ? "" : this.openText();
     this.startedBeforeSteer = false;
     this.preambleOpen = false;
     this.segmentStart = this.seenText?.length ?? 0;
     this.speak(text);
     this.admitJoined();
-  }
-
-  private speakCompleted(): void {
-    const text = this.completedText;
-    if (text !== undefined) {
-      this.completedText = undefined;
-      this.speak(text);
-      this.admitJoined();
-    }
   }
 
   private admitJoined(): void {
@@ -314,8 +308,18 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   /** A refused answer isn't repeated; the caller hears at the end of the run that it is in the chat. */
   private async answer(callId: string, text: string, older: string[]): Promise<void> {
+    const { activeAgentToolCalls, bridge, speech } = this.session;
+    // Some providers speak no tool result while another call is open, but do speak a message.
+    const isHeldBack =
+      !this.isForced(callId) &&
+      suppressedToolResultOptions(this.session) !== undefined &&
+      [...activeAgentToolCalls.keys()].some((id) => id !== callId && !older.includes(id));
     try {
-      await this.session.speech.speak(() => this.settle(callId, { result: text }));
+      await speech.speak(() =>
+        isHeldBack
+          ? bridge.sendUserMessage(buildLaterReplySpeechPrompt(text))
+          : this.settle(callId, { result: text }),
+      );
     } catch (error) {
       for (const unheard of [...older, callId]) {
         this.unheardCallIds.add(unheard);
@@ -325,12 +329,16 @@ export class SteeredReplyFollower implements SteeredReplies {
     if (!this.isCurrent) {
       return;
     }
-    for (const answered of older) {
-      this.answeredCallIds.add(answered);
+    const answered = isHeldBack ? [...older, callId] : older;
+    for (const id of answered) {
+      this.answeredCallIds.add(id);
     }
     await Promise.all(
-      this.stillOpen(older).map((answered) =>
-        this.settleSilently(answered, buildAlreadyDeliveredToolResult()),
+      this.stillOpen(answered).map((id) =>
+        this.settleSilently(id, {
+          ...buildAlreadyDeliveredToolResult(),
+          ...(id === callId ? { result: text } : {}),
+        }),
       ),
     );
   }
@@ -412,11 +420,12 @@ export class SteeredReplyFollower implements SteeredReplies {
     );
   }
 
+  private isForced(callId: string): boolean {
+    return this.session.harness.forcedConsults.handles().some((handle) => handle.id === callId);
+  }
+
   private async settle(callId: string, result: unknown, silent = false): Promise<void> {
-    const isForced = this.session.harness.forcedConsults
-      .handles()
-      .some((handle) => handle.id === callId);
-    const options = isForced
+    const options = this.isForced(callId)
       ? { suppressResponse: true }
       : suppressedToolResultOptions(this.session);
     await this.submit({ callId, result, ...(silent && options ? { options } : {}) });

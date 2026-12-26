@@ -149,7 +149,8 @@ export class RelaySpeechQueue {
         entry.run().map((result) => Promise.resolve(result)),
       );
       const refused = results.find((result) => result.status === "rejected");
-      if (refused) {
+      // A refusal that arrives after its turn was retired concerns nothing the caller still expects.
+      if (refused && entry.epoch === this.host.epoch()) {
         this.host.onFailure(refused.reason);
       }
     } finally {
