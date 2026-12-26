@@ -170,6 +170,14 @@ it("prepares a bounded same-store V2 fork without inherited event bodies and pub
   expect(restricted.hits).toHaveLength(grouped.hits.length);
   expect(restricted.hits.every((hit) => hit.sessionId === child.sessionId)).toBe(true);
   expect(restricted.hits.some((hit) => hit.otherForks)).toBe(false);
+  const page = await withoutHostSql(() =>
+    searchSessionTranscripts(
+      { ...parent, sessionId: undefined, query: "unique", limit: 3 },
+      undefined,
+      async (keys) => keys.map(() => true),
+    ),
+  );
+  expect(page.hits).toEqual(grouped.hits.slice(0, 3));
   expect(await loadSessionTranscriptEvents(parent)).toEqual(events);
   expect((await loadSessionTranscriptEvents(child)).slice(1)).toEqual(events.slice(1));
   expect(loadSessionEntry(child)).toMatchObject({ sessionId: child.sessionId });
@@ -233,10 +241,14 @@ it("shares the completed prefix while the parent has an unfinished turn", async 
   expect(prepared.sharedFork).toMatchObject({ path: { lastSeq: events.length - 1 } });
 });
 
-async function prepareCreation(forkFrom?: "last-completed") {
+async function prepareCreation(forkFrom?: "last-completed", maxTokens?: number) {
   const { parent, child, request, events } = await fixture("v2", 1);
   const prepared = await withoutHostSql(() =>
-    prepareSessionForkTranscript({ ...request, forkFrom }),
+    prepareSessionForkTranscript({
+      ...request,
+      forkFrom,
+      ...(maxTokens ? { enforceTokenLimit: true, maxTokens } : {}),
+    }),
   );
   assert(prepared.status === "prepared" && prepared.sharedFork);
   const sharedFork = prepared.sharedFork;
@@ -251,6 +263,25 @@ async function prepareCreation(forkFrom?: "last-completed") {
     );
   return { parent, child, events, sharedFork, create };
 }
+
+it("refuses a fork whose parent outgrew the token limit before creation", async () => {
+  const { parent, child, create } = await prepareCreation(undefined, 5_000);
+  const reply = (totalTokens: number) =>
+    appendTranscriptMessage(parent, {
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "progress" }],
+        stopReason: "stop",
+        usage: { input: totalTokens - 10, output: 10, totalTokens },
+      },
+    });
+  await reply(9_000);
+  await expect(create()).rejects.toThrow("too large to fork (");
+  expect(loadSessionEntry(child)).toBeUndefined();
+  expect(await loadSessionTranscriptEvents(child)).toEqual([]);
+  await reply(4_000);
+  expect(await create()).toMatchObject({ ok: true });
+});
 
 it("selects the current parent at creation and ignores later appends", async () => {
   const { parent, child, create } = await prepareCreation();

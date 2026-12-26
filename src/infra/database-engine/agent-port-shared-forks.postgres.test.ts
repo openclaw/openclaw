@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import { mutateSqliteSessionAtMessageInTransaction } from "../../config/sessions/session-accessor.sqlite-message-cut.js";
 import { appendTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
@@ -52,14 +52,20 @@ async function snapshot(read: Read) {
 
 describe.skipIf(!connection)("agent database port with shared forks", () => {
   const client = new Client({ connectionString: connection });
-  const namespace = "agent_forks_" + randomUUID().replaceAll("-", "");
+  let namespace: string;
   beforeAll(() => client.connect());
-  afterAll(async () => {
-    await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
-    await client.end();
+  beforeEach(() => {
+    namespace = "agent_forks_" + randomUUID().replaceAll("-", "");
   });
+  afterEach(async () => {
+    await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
+  });
+  afterAll(() => client.end());
 
-  it("moves shared history to PostgreSQL and back without copying it", () =>
+  it.each([
+    ["shared history", false],
+    ["history shared with an original that is archived but not yet cleaned up", true],
+  ])("moves %s to PostgreSQL and back without copying it", (_name, archived) =>
     withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
       const write = <T>(run: () => T) => runSqliteImmediateTransactionSync(database.db, run);
       const message = (id: string, parentId: string | null, role: string) =>
@@ -122,6 +128,13 @@ describe.skipIf(!connection)("agent database port with shared forks", () => {
         ),
       );
       expect(cut.status).toBe("created");
+      if (archived) {
+        database.db
+          .prepare(
+            "INSERT INTO session_transcript_cold_archives (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes, archive_bytes, last_seq, archived_at, storage, archive_blob) VALUES ('parent', 'one', 'parent.jsonl', ?, 9, 1, 1, 8, 1, 'sqlite', x'00')",
+          )
+          .run("0".repeat(64));
+      }
       const { path } = database;
       await closeOpenClawAgentDatabasesAsync();
 
@@ -163,5 +176,6 @@ describe.skipIf(!connection)("agent database port with shared forks", () => {
       expect(await snapshot(readSqlite(returned))).toEqual(before);
       const restored = returned.prepare("SELECT * FROM schema_meta").get();
       expect(restored?.min_reader ?? restored?.schema_version).toBe(TRANSCRIPT_V2_MIN_READER);
-    }));
+    }),
+  );
 });

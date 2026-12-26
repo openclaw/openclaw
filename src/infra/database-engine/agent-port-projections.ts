@@ -49,35 +49,52 @@ export const AGENT_PORT_PROJECTION_TABLES = [
   ...SESSION_USAGE_TABLES,
 ] as const;
 
-async function readPortTextValues(
+async function readPortRows(
   target: PortEndpoint,
   query: string,
   values: readonly string[] = [],
-): Promise<string[]> {
-  const rows: PortRow[] =
-    target.engine === "postgres"
-      ? (await target.db.query<PortRow>(query, [...values])).rows
-      : /* sqlite-allow-raw: offline port reads; the caller supplies only fixed SQL. */ target.db
-          .prepare(query.replaceAll(/\$\d+/g, "?"))
-          .all(...values);
-  return rows.flatMap(({ value }) => (typeof value === "string" ? [value] : []));
+): Promise<PortRow[]> {
+  return target.engine === "postgres"
+    ? (await target.db.query<PortRow>(query, [...values])).rows
+    : /* sqlite-allow-raw: offline port reads; the caller supplies only fixed SQL. */ target.db
+        .prepare(query.replaceAll("$", "?"))
+        .all(...values);
 }
 
 async function readForkSessions(target: PortEndpoint): Promise<ReadonlySet<string> | undefined> {
-  const [present] = await readPortTextValues(
+  const present = await readPortRows(
     target,
     target.engine === "postgres"
-      ? "SELECT 'present' AS value WHERE to_regclass('transcript_v2_ranges') IS NOT NULL"
-      : "SELECT 'present' AS value FROM sqlite_schema WHERE name = 'transcript_v2_ranges'",
+      ? "SELECT 1 AS present WHERE to_regclass('transcript_v2_ranges') IS NOT NULL"
+      : "SELECT 1 AS present FROM sqlite_schema WHERE name = 'transcript_v2_ranges'",
   );
-  return present
-    ? new Set(
-        await readPortTextValues(
-          target,
-          "SELECT DISTINCT session_id AS value FROM transcript_v2_ranges",
-        ),
-      )
-    : undefined;
+  if (!present.length) {
+    return undefined;
+  }
+  const rows = await readPortRows(target, "SELECT DISTINCT session_id FROM transcript_v2_ranges");
+  return new Set(rows.flatMap(({ session_id: id }) => (typeof id === "string" ? [id] : [])));
+}
+
+/** Messages to index while visiting a fork: its own, and those of archived chats, which are not visited. */
+async function readForkIndexOwners(
+  target: PortEndpoint,
+  sessionId: string,
+): Promise<ReadonlyMap<string, string>> {
+  const rows = await readPortRows(
+    target,
+    "SELECT event_id, session_id FROM transcript_event_identities WHERE session_id = $1 " +
+      "UNION ALL SELECT identity.event_id, identity.session_id FROM transcript_v2_ranges AS shared " +
+      "JOIN transcript_event_identities AS identity ON identity.session_id = shared.owner_id " +
+      "AND identity.seq >= shared.first_seq AND identity.seq < shared.end_seq " +
+      "WHERE shared.session_id = $1 AND EXISTS (SELECT 1 FROM session_transcript_cold_archives AS archive " +
+      "WHERE archive.session_id = shared.owner_id)",
+    [sessionId],
+  );
+  return new Map(
+    rows.flatMap(({ event_id: message, session_id: owner }) =>
+      typeof message === "string" && typeof owner === "string" ? [[message, owner] as const] : [],
+    ),
+  );
 }
 
 export async function rebuildAgentPortProjections(target: PortEndpoint): Promise<void> {
@@ -103,6 +120,7 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
             WHERE NOT EXISTS (SELECT 1 FROM session_transcript_cold_archives AS archive
               WHERE archive.session_id = session.session_id) ORDER BY session.session_id`)
         ).rows;
+  const indexedForArchived = new Set<string>();
   for (const session of sessions) {
     const sessionId = String(session.session_id);
     let plan: ReturnType<typeof prepareProjectionSource>;
@@ -159,66 +177,53 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
     if (!plan) {
       continue;
     }
-    const stored = forks?.has(sessionId)
-      ? new Set(
-          await readPortTextValues(
-            target,
-            "SELECT event_id AS value FROM transcript_event_identities WHERE session_id = $1",
-            [sessionId],
-          ),
-        )
-      : undefined;
-    if (target.engine === "sqlite") {
-      const db = target.db;
-      const insertFts = createSessionTranscriptFtsInserter(db, sessionId);
-      const batch: TranscriptIndexEntry[] = [];
-      let bytes = 0;
-      const flush = () => {
-        if (!batch.length) {
-          return;
-        }
-        runSqliteImmediateTransactionSync(db, () => insertFts(batch), {
-          operationLabel: "agent-port.rebuild-transcript-fts",
-        });
-        batch.length = 0;
-        bytes = 0;
-      };
-      for (const row of plan.ftsRows) {
-        if (stored && !stored.has(row.messageId)) {
+    const owners = forks?.has(sessionId) ? await readForkIndexOwners(target, sessionId) : undefined;
+    let batch: TranscriptIndexEntry[] = [];
+    let batchOwner = sessionId;
+    let bytes = 0;
+    const flush = async () => {
+      const entries = batch;
+      batch = [];
+      bytes = 0;
+      if (!entries.length) {
+        return;
+      }
+      if (target.engine === "sqlite") {
+        const db = target.db;
+        runSqliteImmediateTransactionSync(
+          db,
+          () => createSessionTranscriptFtsInserter(db, batchOwner)(entries),
+          { operationLabel: "agent-port.rebuild-transcript-fts" },
+        );
+        return;
+      }
+      const write = compilePostgresSessionTranscriptFtsBatch(batchOwner, entries);
+      await target.db.query(write.sql, [...write.parameters]);
+    };
+    for (const row of plan.ftsRows) {
+      const owner = owners ? owners.get(row.messageId) : sessionId;
+      if (owner === undefined) {
+        continue;
+      }
+      if (owner !== sessionId) {
+        const key = JSON.stringify([owner, row.messageId]);
+        if (indexedForArchived.has(key)) {
           continue;
         }
-        const size = Buffer.byteLength(row.text);
-        if (bytes + size > PORT_FTS_BATCH_MAX_BYTES) {
-          flush();
-        }
-        batch.push(row);
-        bytes += size;
-        if (batch.length === TRANSCRIPT_INSERT_BATCH_SIZE || bytes >= PORT_FTS_BATCH_MAX_BYTES) {
-          flush();
-        }
+        indexedForArchived.add(key);
       }
-      flush();
-    } else {
-      let batch: TranscriptIndexEntry[] = [];
-      const flush = async () => {
-        if (batch.length === 0) {
-          return;
-        }
-        const write = compilePostgresSessionTranscriptFtsBatch(sessionId, batch);
-        batch = [];
-        await target.db.query(write.sql, [...write.parameters]);
-      };
-      for (const row of plan.ftsRows) {
-        if (stored && !stored.has(row.messageId)) {
-          continue;
-        }
-        batch.push(row);
-        if (batch.length === TRANSCRIPT_INSERT_BATCH_SIZE) {
-          await flush();
-        }
+      const size = Buffer.byteLength(row.text);
+      if (owner !== batchOwner || bytes + size > PORT_FTS_BATCH_MAX_BYTES) {
+        await flush();
+        batchOwner = owner;
       }
-      await flush();
+      batch.push(row);
+      bytes += size;
+      if (batch.length === TRANSCRIPT_INSERT_BATCH_SIZE || bytes >= PORT_FTS_BATCH_MAX_BYTES) {
+        await flush();
+      }
     }
+    await flush();
   }
   const seed =
     "INSERT INTO memory_index_state (id, revision) VALUES (1, 0) ON CONFLICT (id) DO NOTHING";

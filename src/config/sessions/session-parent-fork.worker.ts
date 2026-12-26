@@ -57,7 +57,11 @@ import type {
   SharedParentForkRequest,
   SessionForkOperations,
 } from "./session-parent-fork.types.js";
-import { commitSharedSessionFork, prepareSharedSessionFork } from "./session-shared-fork.js";
+import {
+  commitSharedSessionFork,
+  decideSharedForkLimit,
+  prepareSharedSessionFork,
+} from "./session-shared-fork.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import { newTranscriptStorage } from "./transcript-storage-policy.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
@@ -101,31 +105,11 @@ export function readSharedParentFork(
   return runSqliteReadSnapshotSync(database.db, () => {
     const shared = prepareSharedSessionFork(database, request);
     const decision = shared && limit ? decideSharedForkLimit(database, request, limit) : undefined;
-    return decision ? { decision } : shared;
+    if (decision) {
+      return { decision };
+    }
+    return shared && limit ? { ...shared, sharedFork: { ...shared.sharedFork, limit } } : shared;
   });
-}
-
-function decideSharedForkLimit(
-  database: OpenClawAgentDatabase,
-  { sessionId, forkFrom }: Omit<SharedParentForkRequest, "limit">,
-  limit: NonNullable<SharedParentForkRequest["limit"]>,
-) {
-  const tail = decideSqliteParentForkFromTail(database, limit.parentEntry, {
-    forkFrom,
-    maxTokens: limit.maxTokens,
-  });
-  if (tail) {
-    return tail.status === "skip" ? tail : undefined;
-  }
-  const source = planSqliteParentForkSource(database, sessionId, forkFrom);
-  return (
-    source &&
-    resolveParentForkLimitDecision(
-      { ...limit, enforceTokenLimit: true, forkFrom },
-      source,
-      (event) => hydrateSqliteParentForkEvent(database, sessionId, event),
-    )
-  );
 }
 
 export function commitParentFork(input: ParentForkCommit, context: AgentWorkerOperationContext) {

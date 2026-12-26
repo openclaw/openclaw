@@ -14,11 +14,17 @@ import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { decideSqliteParentForkFromTail } from "./session-accessor.sqlite-parent-fork-tail.worker.js";
 import {
   buildForkedChildTranscriptEvents,
   resolveParentForkSourceTranscript,
+  resolveParentForkLimitDecision,
   type ParentForkSourceTranscript,
 } from "./session-accessor.sqlite-parent-fork.js";
+import {
+  hydrateSqliteParentForkEvent,
+  planSqliteParentForkSource,
+} from "./session-accessor.sqlite-parent-plan.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
@@ -39,6 +45,7 @@ import {
   copySessionForkProjection,
 } from "./session-fork-projection-copy.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
+import type { SharedParentForkLimit } from "./session-parent-fork.types.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
@@ -58,6 +65,7 @@ export type SessionSharedForkIntent = {
   forkFrom?: "last-completed";
   sourceVersion: SessionTranscriptContextVersion;
   path: SharedForkPath;
+  limit?: SharedParentForkLimit;
 };
 
 function readSharedForkPreview(
@@ -396,6 +404,29 @@ function appendForkedTail(
   }
 }
 
+export function decideSharedForkLimit(
+  database: OpenClawAgentDatabase,
+  { sessionId, forkFrom }: Pick<SharedForkInput, "sessionId" | "forkFrom">,
+  limit: SharedParentForkLimit,
+) {
+  const tail = decideSqliteParentForkFromTail(database, limit.parentEntry, {
+    forkFrom,
+    maxTokens: limit.maxTokens,
+  });
+  if (tail) {
+    return tail.status === "skip" ? tail : undefined;
+  }
+  const source = planSqliteParentForkSource(database, sessionId, forkFrom);
+  return (
+    source &&
+    resolveParentForkLimitDecision(
+      { ...limit, enforceTokenLimit: true, forkFrom },
+      source,
+      (event) => hydrateSqliteParentForkEvent(database, sessionId, event),
+    )
+  );
+}
+
 export function commitSharedSessionFork(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
@@ -452,6 +483,16 @@ export function commitSharedSessionFork(
       targetSessionId: scope.sessionId,
       forkFrom: intent.forkFrom,
     };
+    const tooLarge = intent.limit && decideSharedForkLimit(database, input, intent.limit);
+    if (tooLarge) {
+      throw new Error(
+        "parent session is too large to fork (" +
+          tooLarge.parentTokens +
+          "/" +
+          tooLarge.maxTokens +
+          " tokens)",
+      );
+    }
     const selected = selectSharedSessionFork(database, input);
     if (!selected) {
       const source = resolveParentForkSourceTranscript(
