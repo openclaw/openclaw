@@ -2736,9 +2736,17 @@ it.skipIf(!connection)(
       expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(external));
       expect(preview.copies.find((copy) => copy.captureId === live.id)?.reason).toBe("live-store");
       expect(preview.copies.find((copy) => copy.captureId === old.id)?.status).toBe("candidate");
-      await expect(
-        backupPostgresCleanupCommand(runtime, { remove: [live.id], yes: true }, state.env),
-      ).rejects.toThrow("protected");
+      const blocked = await backupPostgresCleanupCommand(
+        runtime,
+        { remove: [live.id], yes: true },
+        state.env,
+      );
+      expect(blocked).toMatchObject({ complete: false, removedBytes: 0 });
+      expect(blocked.copies.find((copy) => copy.captureId === live.id)).toMatchObject({
+        status: "protected",
+        reason: "live-store",
+      });
+      expect(runtime.exit).toHaveBeenCalledWith(1);
       const result = await backupPostgresCleanupCommand(
         runtime,
         { remove: [old.id], yes: true, json: true },
@@ -2973,6 +2981,7 @@ it.skipIf(!connection).each(["staged", "marker-only"] as const)(
         },
       });
       const old = await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z");
+      const untouched = await legacyAgentCapture(seeded, "2000-02-01T00:00:00.000Z");
       const keep = await captureDoctorServer({ anchorPath: agentPath, namespaces });
       const staged = expectedRetirementPath(old.directory, old.schema);
       const sync = durability.syncDirectory;
@@ -3014,6 +3023,33 @@ it.skipIf(!connection).each(["staged", "marker-only"] as const)(
           /standby|replication|private filesystem detail/i,
         );
         expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
+      }
+      for (const options of [{ dryRun: true }, { yes: true, json: true }]) {
+        const blocked = createTestRuntime();
+        const report = await backupPostgresCleanupCommand(
+          blocked,
+          { ...options, remove: [untouched.id, old.id] },
+          state.env,
+        );
+        expect(report).toMatchObject({
+          complete: false,
+          removedBytes: 0,
+          error: expect.stringContaining("openclaw doctor --fix"),
+        });
+        expect(report.copies.find((copy) => copy.captureId === old.id)).toMatchObject({
+          status: "protected",
+          reason: "pending-retirement",
+          nextStep: report.error,
+        });
+        expect(report.copies.find((copy) => copy.captureId === untouched.id)?.status).toBe(
+          options.yes ? "not-attempted" : "candidate",
+        );
+        expect(blocked.log).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
+        expect(blocked.exit).toHaveBeenCalledWith(1);
+        expect(await present(staged)).toBe(phase === "staged");
+        expect(await schemaExists(client, old.schema)).toBe(true);
+        expect(await present(untouched.directory)).toBe(true);
+        expect(await schemaExists(client, untouched.schema)).toBe(true);
       }
       const retry = await captureDoctorServer({ anchorPath: agentPath, namespaces });
       expect(retry.cleanupWarnings).toEqual([]);
@@ -3147,6 +3183,48 @@ it.skipIf(!connection).each(["running", "failed", "rolled-back", "succeeded"] as
       expect(retry.complete).toBe(true);
       expect(retry.copies.filter((copy) => copy.status === "removed")).toHaveLength(2);
       expect(await schemaExists(client, keep.schema)).toBe(true);
+    }),
+);
+
+it.skipIf(!connection).each(["portable preview", "server removal"] as const)(
+  "reports an interrupted restore before reading an invalid replacement (%s)",
+  (mode) =>
+    withOpenClawTestState({ scenario: "minimal", prefix: "restore-refusal-" }, async (state) => {
+      const dryRun = mode === "portable preview";
+      await state.writeConfig({
+        database: {
+          families: { agent: { engine: "postgres" } },
+          postgres: { connection, recoveryCaptures: dryRun ? "portable" : "server" },
+        },
+      });
+      const file = state.statePath("state", "openclaw.sqlite");
+      const retained = path.join(path.dirname(file), ".openclaw-restore-interrupted");
+      await fs.mkdir(retained, { recursive: true });
+      const displaced = path.join(retained, "displaced");
+      await fs.writeFile(displaced, "retained original");
+      await fs.writeFile(file, "incomplete database");
+      const runtime = createTestRuntime();
+      const remove = ["first", "second"];
+      const report = await backupPostgresCleanupCommand(
+        runtime,
+        { dryRun, yes: !dryRun, remove, json: true },
+        state.env,
+      );
+      expect(report).toMatchObject({
+        dryRun,
+        complete: false,
+        removedBytes: 0,
+        error: expect.stringContaining("#interrupted-state-restore"),
+        copies: remove.map((captureId) => ({
+          captureId,
+          status: "not-attempted",
+          reason: "interrupted-state-restore",
+          nextStep: expect.stringContaining("Keep that directory"),
+        })),
+      });
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      expect(await fs.readFile(displaced, "utf8")).toBe("retained original");
+      expect(await fs.readFile(file, "utf8")).toBe("incomplete database");
     }),
 );
 
@@ -3333,10 +3411,25 @@ it.skipIf(!connection)(
       expect(await schemaExists(client, old.schema)).toBe(true);
       await expect(cleanup({ yes: true })).rejects.toThrow("--remove");
       await expect(cleanup({ remove: [old.id] })).rejects.toThrow("--yes");
-      await expect(cleanup({ yes: true, remove: [old.id, keep.id] })).rejects.toThrow("protected");
+      const mixed = await cleanup({ yes: true, remove: [old.id, keep.id] });
+      expect(mixed).toMatchObject({ complete: false, removedBytes: 0 });
+      expect(mixed.copies.find((copy) => copy.captureId === keep.id)).toMatchObject({
+        status: "protected",
+        reason: "newest-verified-copy",
+      });
+      expect(mixed.copies.find((copy) => copy.captureId === old.id)?.status).toBe("not-attempted");
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      runtime.exit.mockClear();
       const pending = path.join(old.directory, ".pending");
       await fs.writeFile(pending, "");
-      await expect(cleanup({ yes: true, remove: [old.id] })).rejects.toThrow("protected");
+      const incomplete = await cleanup({ yes: true, remove: [old.id] });
+      expect(incomplete).toMatchObject({ complete: false, removedBytes: 0 });
+      expect(incomplete.copies.find((copy) => copy.captureId === old.id)).toMatchObject({
+        status: "protected",
+        reason: "unverifiable",
+      });
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      runtime.exit.mockClear();
       expect(await schemaExists(client, old.schema)).toBe(true);
       await fs.unlink(pending);
       const batch = [

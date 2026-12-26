@@ -174,7 +174,7 @@ async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
 
 type StoreInventory = Awaited<ReturnType<typeof readStores>>;
 
-async function recoveryBlock(env: NodeJS.ProcessEnv): Promise<RecoveryBlock | undefined> {
+async function interruptedRestoreBlock(env: NodeJS.ProcessEnv): Promise<RecoveryBlock | undefined> {
   try {
     await assertUpdateRecoveryAdmission({ env });
   } catch (error) {
@@ -183,6 +183,9 @@ async function recoveryBlock(env: NodeJS.ProcessEnv): Promise<RecoveryBlock | un
     }
     return { reason: "interrupted-state-restore", nextStep: sanitizeTerminalText(error.message) };
   }
+}
+
+async function updateBlock(env: NodeJS.ProcessEnv): Promise<RecoveryBlock | undefined> {
   const facts = await readUpdateRecoveryAdmissionFactsAsync({ env });
   if (!facts) {
     return updateHistoryBlock("unreadable-update-history");
@@ -270,6 +273,8 @@ async function inventory(
             (await fs.lstat(directory + ".retiring-" + schema).catch(ignoreMissingPath))
           ) {
             copy.reason = "pending-retirement";
+            copy.nextStep =
+              "To finish this retirement, resolve the cause and run standalone openclaw doctor --fix with server captures enabled. Preview again with --dry-run.";
             continue;
           }
           try {
@@ -393,7 +398,7 @@ async function removeSelected(
       if (!targets.length) {
         continue;
       }
-      const block = await recoveryBlock(env);
+      const block = (await interruptedRestoreBlock(env)) ?? (await updateBlock(env));
       if (block) {
         for (const copy of selected) {
           if (copy.status === "not-attempted") {
@@ -549,7 +554,9 @@ export async function backupPostgresCleanupCommand(
   if (!selection.postgres) {
     throwExpectedCliError("No PostgreSQL stores are configured.");
   }
-  if (options.yes && !selection.postgres.serverRecoveryCaptures) {
+  const serverCaptures = selection.postgres.serverRecoveryCaptures;
+  const restore = await interruptedRestoreBlock(env);
+  if (!restore && options.yes && !serverCaptures) {
     throwExpectedCliError(
       "Enable server recovery captures so interrupted cleanup can be retried with Doctor.",
     );
@@ -557,14 +564,14 @@ export async function backupPostgresCleanupCommand(
   return withDatabaseEngineSelection(selection, async () => {
     const cleanup = async (authority?: { assertCurrent(): void }) => {
       authority?.assertCurrent();
-      const block = selection.postgres?.serverRecoveryCaptures
-        ? await recoveryBlock(env)
-        : undefined;
+      const block =
+        (authority ? await interruptedRestoreBlock(env) : restore) ??
+        (serverCaptures ? await updateBlock(env) : undefined);
       if (block && (authority || block.reason === "interrupted-state-restore")) {
         return {
           stateDir,
           excludedStores: [],
-          dryRun: !authority,
+          dryRun: !options.yes,
           complete: false,
           error: block.nextStep,
           reclaimableBytes: 0,
@@ -576,25 +583,23 @@ export async function backupPostgresCleanupCommand(
       const copies = await inventory(
         config,
         scope,
-        selection.postgres?.serverRecoveryCaptures ? block?.reason : "server-captures-disabled",
+        serverCaptures ? block?.reason : "server-captures-disabled",
         signal,
       );
       const selected = copies.filter((copy) => ids.has(copy.captureId));
       let refusal: string | undefined;
       for (const id of ids) {
         const matches = selected.filter((copy) => copy.captureId === id);
-        if (
-          matches.length === 1 &&
-          matches[0]?.reason === "external-dependency" &&
-          matches[0].nextStep
-        ) {
-          refusal = matches[0].nextStep;
+        const copy = matches[0];
+        if (!copy || matches.length !== 1) {
+          refusal ??= "Selection is ambiguous or missing. Preview with --dry-run before retrying.";
           continue;
         }
-        if (matches.length !== 1 || matches[0]?.status !== "candidate") {
-          throwExpectedCliError(
-            "Selection is protected, ambiguous or missing. Preview with --dry-run before retrying.",
-          );
+        if (copy.status !== "candidate") {
+          copy.nextStep ??=
+            block?.nextStep ??
+            "Keep this protected copy. Preview with --dry-run and select only eligible legacy copies.";
+          refusal ??= copy.nextStep;
         }
       }
       const reclaimableBytes = copies.reduce(
@@ -678,12 +683,12 @@ export async function backupPostgresCleanupCommand(
       }
       return report;
     };
-    if (!options.yes) {
-      const preview = await withArtifactPreservingStateReads(() => run());
-      if (!preview.complete) {
+    if (restore || !options.yes) {
+      const report = await withArtifactPreservingStateReads(() => run());
+      if (!report.complete) {
         runtime.exit(1);
       }
-      return preview;
+      return report;
     }
     await assertOpenClawStateWriteAllowedAtPath({
       databasePath: resolveOpenClawStateSqlitePath(env),
