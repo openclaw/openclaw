@@ -36,6 +36,7 @@ import {
 import { DEFAULT_ACCOUNT_ID } from "./accounts.js";
 import { A2A_CHANNEL_ID, a2aChannelSetupPlugin } from "./channel-base.js";
 import { dispatchA2aInbound } from "./inbound.js";
+import { a2aMessageActions } from "./message-actions.js";
 import { sendA2aChannelText } from "./outbound.js";
 import {
   A2aProtocolError,
@@ -47,6 +48,7 @@ import {
 } from "./protocol.js";
 import { filterA2aReplyPayload } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
+import { clearA2aTaskReadReceipts, taskReceiptSource } from "./task-receipts.js";
 import { A2aTaskStore, openTerminalStore } from "./task-store.js";
 import type { A2aChannelConfig, ResolvedA2aChannelAccount } from "./types.js";
 
@@ -61,10 +63,19 @@ type A2aRpcIdentifier = string | number | null;
 
 type A2aRpcResponse =
   | { jsonrpc: "2.0"; id: A2aRpcIdentifier; result: unknown }
-  | { jsonrpc: "2.0"; id: A2aRpcIdentifier; error: { code: number; message: string } };
+  | {
+      jsonrpc: "2.0";
+      id: A2aRpcIdentifier;
+      error: { code: number; message: string; data?: { reason: "rate_limited" } };
+    };
 
-function createRpcError(id: A2aRpcIdentifier, code: number, message: string): A2aRpcResponse {
-  return { jsonrpc: "2.0", id, error: { code, message } };
+function createRpcError(
+  id: A2aRpcIdentifier,
+  code: number,
+  message: string,
+  data?: { reason: "rate_limited" },
+): A2aRpcResponse {
+  return { jsonrpc: "2.0", id, error: { code, message, ...(data ? { data } : {}) } };
 }
 
 function writeRpcResponse(
@@ -142,10 +153,16 @@ const a2aChannelMessageAdapter = defineChannelMessageAdapter({
         accountId: ctx.accountId,
         to: ctx.to,
         text: ctx.text,
+        receiptSource: taskReceiptSource(ctx.messageActionSource),
         assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
       });
       return {
         messageId: result.messageId,
+        meta: {
+          taskId: result.taskId,
+          ...(result.contextId !== undefined ? { contextId: result.contextId } : {}),
+          readAvailable: result.readAvailable,
+        },
         receipt: createMessageReceiptFromOutboundResults({
           results: [{ channel: A2A_CHANNEL_ID, messageId: result.messageId }],
           kind: "text",
@@ -236,6 +253,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
         },
       }),
     }),
+    actions: a2aMessageActions,
     gateway: {
       startAccount: async (ctx) => {
         const { account } = ctx;
@@ -336,7 +354,9 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
             const notification = parsed.success && !Object.hasOwn(parsed.data, "id");
 
             if (isRateLimited(peerName)) {
-              return notification ? undefined : createRpcError(id, -32000, "Peer is rate limited");
+              return notification
+                ? undefined
+                : createRpcError(id, -32000, "Peer is rate limited", { reason: "rate_limited" });
             }
 
             if (!parsed.success) {
@@ -530,7 +550,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
               }
               if (payload.length > MAX_BATCH_REQUESTS) {
                 const error = isRateLimited(peerName)
-                  ? createRpcError(null, -32000, "Peer is rate limited")
+                  ? createRpcError(null, -32000, "Peer is rate limited", { reason: "rate_limited" })
                   : createRpcError(
                       null,
                       -32000,
@@ -573,6 +593,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
           ctx.setStatus(channelReadyPatch({ accountId: account.accountId }));
           await waitUntilAbort(ctx.abortSignal);
         } finally {
+          clearA2aTaskReadReceipts();
           for (const unregister of unregisterRoutes.toReversed()) {
             unregister();
           }

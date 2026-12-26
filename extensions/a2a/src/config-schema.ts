@@ -12,6 +12,7 @@ const a2aPeerConfigSchema = z
     token: z.string().min(1),
     url: a2aHttpUrlSchema.optional(),
     outboundToken: z.string().min(1).optional(),
+    outboundProtocolVersion: z.enum(["0.3", "1.0"]).optional(),
   })
   .strict();
 

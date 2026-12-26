@@ -141,23 +141,94 @@ Add a peer URL when OpenClaw should send messages to another A2A agent. Set `out
 }
 ```
 
-Address outbound messages to `a2a:hermes`. OpenClaw sends `SendMessage` directly to the configured URL and keeps one conversation context per peer. A peer without a configured `url` cannot receive outbound messages.
+Address outbound messages to `a2a:hermes`. OpenClaw uses the configured URL and keeps one conversation context per peer. A peer needs a `url` to receive messages.
+
+To skip discovery and use one version exclusively, set `channels.a2a.peers.hermes.outboundProtocolVersion` to `"0.3"` or `"1.0"`. This also disables protocol retries.
+
+By default, OpenClaw checks `/.well-known/agent-card.json` on the same origin without credentials or redirects. The card cannot change the configured destination. OpenClaw prefers 1.0 when the card advertises a matching 1.0 JSON-RPC interface at the exact configured URL. It uses 0.3 for an advertised legacy interface and retains the existing 1.0 first-send behavior when discovery is inconclusive, including HTTP 503, a timeout or an unreadable card. An advertised or pinned 0.3 peer receives `blocking: false`.
+
+Existing 1.0 peer URLs and tokens continue to work without a version pin. Pin `"0.3"` for a known legacy-only peer whose card is unavailable and whose rejection does not echo the request ID. A missing response ID never justifies repeating a send. Check the peer's task status before manually resending an unconfirmed message.
 
 Peers receive only the agent's final replies, not status notices or error details. A failed run marks its task `TASK_STATE_FAILED` with the reason `Agent run failed`.
 
+### Read an outbound answer with the message tool
+
+The shared message tool supports sending a task and reading its result:
+
+```json
+{
+  "action": "send",
+  "channel": "a2a",
+  "target": "hermes",
+  "message": "Summarize this synthetic example."
+}
+```
+
+When `readAvailable` is true, use the returned `taskId` as `messageId` to read
+the same task. Usually the send result's `messageId` is the same remote task ID.
+If the peer returns an empty or whitespace-only ID, or an ID equal to `unknown`,
+`skipped`, or `suppressed` (ignoring surrounding whitespace and case),
+`messageId` is the locally generated send ID instead. The exact peer value remains
+in `taskId`. An empty ID cannot authorize a read. A peer context must contain
+1 to 512 printable ASCII bytes. If it falls outside that range, the send
+remains accepted with its task ID, the result omits `contextId`, and
+`readAvailable` is false.
+
+```json
+{ "action": "read", "channel": "a2a", "target": "hermes", "messageId": "<remote-task-id>" }
+```
+
+A delegated read uses the version that accepted the task, even if the Agent Card
+goes offline. An explicit pin takes precedence. In automatic mode, OpenClaw can
+switch once from 1.0 (`SendMessage`, `GetTask`) to 0.3 (`message/send`,
+`tasks/get`) only when a JSON-RPC
+2.0 error echoes the request ID and reports method not found (`-32601`) or
+version not supported (`-32009`). An error without a matching ID cannot trigger
+a second send. Native A2A sends reject `bestEffort: false` before contacting
+the peer because direct delivery cannot guarantee durable queueing.
+
+A read returns `taskId`, `contextId`, normalized `state`, `terminal`,
+`inputRequired`, bounded artifact `text`, and optional `statusText`. It does not
+send another task, poll automatically, resume a task, or cancel work. A working
+task or read timeout means the caller can read the **same** task again later.
+Each call has a 30-second total transport budget, including up to one second
+for the Agent Card. Task reads are limited to 1 MiB of JSON. Artifact and
+status text are each limited to 64 KiB. Task history, arbitrary
+metadata, and nontext attachments are not returned.
+
+A task ID is not read authority. An agent must have a receipt from a prior
+message-tool send in the exact same agent, session key, and session incarnation,
+to the same configured peer/account/endpoint/credential. The Gateway owns both
+actions and rechecks the existing host read authority before each HTTP attempt
+and before exposing the response. Model-authored identity fields cannot supply
+that authority. Direct operator reads use the host's explicit operator authority.
+
+Receipts are in memory, retained for up to 24 hours with a maximum of 500 entries,
+and cleared when the channel stops. After restart, expiry, reset, eviction, or
+peer credential/endpoint changes, agent reads fail closed: an operator must
+reconcile the old task. A peer can also remove the task before your receipt expires.
+If the peer reports `-32001`, ask an operator to check the original task with the peer.
+For a temporary network failure, retry reading the same ID. If the read is rate limited, wait for the limit to clear before retrying the same ID. Do not resend the work.
+
+Sends without a remote task ID, correlated JSON-RPC response, or trusted source
+session return `readAvailable: false`. Raw transport, forced core-queue delivery,
+and one-shot CLI sends do not mint a message-tool read receipt. This is not durable
+execution or an exactly-once guarantee.
+
 ## Configuration reference
 
-| Key                          | Type     | Default  | Description                                                                    |
-| ---------------------------- | -------- | -------- | ------------------------------------------------------------------------------ |
-| `enabled`                    | boolean  | -        | Enables or disables the A2A channel.                                           |
-| `advertisedUrl`              | string   | request  | Public gateway origin used in the Agent Card.                                  |
-| `replyTimeoutMs`             | number   | `120000` | Maximum blocking reply wait; allowed range is `5000` to `600000` milliseconds. |
-| `rateLimitPerMinute`         | number   | `30`     | Sliding-window request limit per peer; `0` disables the limit.                 |
-| `exposeAgents`               | string[] | all      | Agent IDs advertised as Agent Card skills.                                     |
-| `peers`                      | object   | `{}`     | Trusted peers keyed by lowercase names up to 64 characters.                    |
-| `peers.<name>.token`         | string   | required | Bearer token required when this peer sends requests to OpenClaw.               |
-| `peers.<name>.url`           | string   | -        | Peer JSON-RPC endpoint for outbound messages.                                  |
-| `peers.<name>.outboundToken` | string   | -        | Bearer token OpenClaw sends to the configured peer URL.                        |
+| Key                                    | Type     | Default   | Description                                                                    |
+| -------------------------------------- | -------- | --------- | ------------------------------------------------------------------------------ |
+| `enabled`                              | boolean  | -         | Enables or disables the A2A channel.                                           |
+| `advertisedUrl`                        | string   | request   | Public gateway origin used in the Agent Card.                                  |
+| `replyTimeoutMs`                       | number   | `120000`  | Maximum blocking reply wait; allowed range is `5000` to `600000` milliseconds. |
+| `rateLimitPerMinute`                   | number   | `30`      | Sliding-window request limit per peer; `0` disables the limit.                 |
+| `exposeAgents`                         | string[] | all       | Agent IDs advertised as Agent Card skills.                                     |
+| `peers`                                | object   | `{}`      | Trusted peers keyed by lowercase names up to 64 characters.                    |
+| `peers.<name>.token`                   | string   | required  | Bearer token required when this peer sends requests to OpenClaw.               |
+| `peers.<name>.url`                     | string   | -         | Peer JSON-RPC endpoint for outbound messages.                                  |
+| `peers.<name>.outboundToken`           | string   | -         | Bearer token OpenClaw sends to the configured peer URL.                        |
+| `peers.<name>.outboundProtocolVersion` | string   | automatic | Set `"0.3"` or `"1.0"` to skip discovery and use that version exclusively.     |
 
 Peer names must begin with a lowercase letter or number and can also contain periods, underscores, and hyphens.
 
@@ -184,7 +255,7 @@ Tasks run with the tools and permissions of their routed agent. Work that needs 
 | Message text             | 64 KiB; longer text is shortened with a marker                            |
 | Request rate             | 30 per minute per peer (`rateLimitPerMinute`), including invalid requests |
 
-Set `rateLimitPerMinute` to `0` only on a separately protected network. Rate-limited requests return a JSON-RPC error with HTTP status 200.
+Set `rateLimitPerMinute` to `0` only on a separately protected network. Rate-limited requests return a JSON-RPC error with HTTP status 200 and `error.data.reason` set to `"rate_limited"`.
 
 Outbound messages go only to the peer URLs you configure. Inbound callers cannot redirect them.
 

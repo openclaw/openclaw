@@ -330,9 +330,16 @@ function prepareMessageActionReadContext(
         : "delegated"
       : normalizeConversationReadInvocationOrigin(ctx.conversationReadOrigin)
   ) as ServerOwnedConversationReadOrigin;
-  const { messageActionAuthorization: _authorization, ...pluginContext } = ctx;
+  const {
+    messageActionAuthorization: _authorization,
+    sessionLifecycleRevision,
+    ...pluginContext
+  } = ctx;
   const actionContext: ChannelMessageActionContext = {
     ...pluginContext,
+    ...(registration.plugin.actions?.forwardMessageActionSource && {
+      sessionLifecycleRevision,
+    }),
     action,
     conversationReadOrigin: origin,
   };

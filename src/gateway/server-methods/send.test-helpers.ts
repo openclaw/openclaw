@@ -16,6 +16,7 @@ import type { GatewayClient, GatewayRequestContext } from "./types.js";
 export function messageActionClientForTests(
   sessionKey: string,
   overrides: Partial<Pick<AgentRuntimeIdentity, "agentId" | "messageActionContext">> = {},
+  sessionLifecycleRevision?: string | null,
 ) {
   const identity = {
     kind: "agentRuntime" as const,
@@ -28,6 +29,7 @@ export function messageActionClientForTests(
   if (identity.messageActionContext && !identity.messageActionContext.turnCapability) {
     const turnCapability = mintMessageActionTurnCapability({
       ...identity.messageActionContext,
+      sessionLifecycleRevision,
       agentId: identity.agentId,
       runId: identity.operationalRunInstance.runId,
       sessionKey,

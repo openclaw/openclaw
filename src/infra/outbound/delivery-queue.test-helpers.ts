@@ -179,6 +179,7 @@ export function setQueuedEntryState(
     recoveryState?: "send_attempt_started" | "unknown_after_send";
     producerClaimId?: string;
     availableAt?: number;
+    session?: QueuedDelivery["session"];
   },
 ): void {
   const entry = readQueuedEntry(tmpDir, id);
@@ -191,6 +192,7 @@ export function setQueuedEntryState(
     "recoveryState",
     "producerClaimId",
     "availableAt",
+    "session",
   ] as const) {
     if (state[key] !== undefined) {
       entry[key] = state[key];

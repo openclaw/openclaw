@@ -55,6 +55,7 @@ export type MessageActionInput = Pick<
   | "runId"
   | "executionIdentityToken"
   | "gatewayClientScopes"
+  | "messageActionSource"
   | "mediaAccess"
   | "deps"
   | "preparedMessageId"
@@ -328,6 +329,9 @@ export function createChannelActionContext(params: {
     ),
     sessionKey: params.ctx.input.sessionKey,
     sessionId: params.ctx.input.sessionId,
+    ...(params.ctx.channelPlugin.actions?.forwardMessageActionSource && {
+      sessionLifecycleRevision: params.ctx.input.messageActionSource?.sessionLifecycleRevision,
+    }),
     inboundEventKind: params.ctx.input.inboundEventKind,
     agentId: params.ctx.agentId,
     gateway: params.ctx.gateway,

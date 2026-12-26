@@ -186,6 +186,7 @@ function createPluginHandler(
     cfg: params.cfg,
     to: params.to,
     sessionKey: params.sessionKey,
+    messageActionSource: params.messageActionSource,
     accountId: params.accountId,
     replyToId: params.replyToId,
     replyToIdSource: undefined,

@@ -69,6 +69,8 @@ export function restoreQueuedDeliveryCustody(
   return {
     ...params,
     ...custody,
+    // Reused durable custody has no live turn capable of granting a read receipt.
+    messageActionSource: undefined,
     payloads,
     sessionGeneration: entry.sessionGeneration,
     cronRunReceipt: entry.cronRunReceipt,

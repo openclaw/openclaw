@@ -139,6 +139,7 @@ export function resolveChannelHandlerParams(
     cfg: params.cfg,
     agentId: params.session?.agentId,
     sessionKey: params.session?.key,
+    messageActionSource: params.messageActionSource,
     channel: params.channel,
     to: params.to,
     deps: params.deps,
