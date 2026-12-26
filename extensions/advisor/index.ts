@@ -63,6 +63,194 @@ function endRun(session: Session | undefined, reason: string) {
   }
 }
 
+/**
+ * Why a review returned no answer. A review failure used to collapse into one `fork_failed` warning,
+ * so a provider outage, an empty side answer, a dead thread and a changed transcript all looked the
+ * same. The reason only decides what is logged: it never stops or admits a later review.
+ */
+export type ReviewFailureReason =
+  | "timeout"
+  | "provider_unavailable"
+  | "empty_answer"
+  | "no_context"
+  | "runtime_unsupported"
+  | "session_changed"
+  | "unavailable"
+  | "fork_failed";
+
+function reviewFailureText(error: unknown): { message: string; code: string } {
+  const message = error instanceof Error ? String(error.message || "") : "";
+  // SAFETY: provider and CLI errors attach a string `code` that the host type does not declare.
+  const code =
+    error instanceof Error ? String((error as { code?: unknown }).code || error.name || "") : "";
+  return { message, code };
+}
+
+/** The fork owner's own refusal reasons, so classification never depends on /btw display copy. */
+const STRUCTURED_REFUSAL_REASONS: Partial<Record<string, ReviewFailureReason>> = {
+  "no-context": "no_context",
+  "empty-answer": "empty_answer",
+  "runtime-unsupported": "runtime_unsupported",
+};
+
+function structuredRefusalReason(error: unknown): ReviewFailureReason | undefined {
+  if (!(error instanceof Error) || error.name !== "SideQuestionUnavailableError") {
+    return undefined;
+  }
+  const reason = (error as { reason?: unknown }).reason;
+  return typeof reason === "string" ? STRUCTURED_REFUSAL_REASONS[reason] : undefined;
+}
+
+const PROVIDER_RECOVERY = {
+  connection: "Check that the model provider endpoint is reachable, then retry.",
+  billing: "Check the provider account's credit balance and usage limits before retrying.",
+  auth: "Check the session model's auth profile, then retry.",
+  overloaded: "The model provider is busy. Retry shortly.",
+  rate_limit: "The model provider is limiting requests. Retry in a few minutes.",
+  unknown: "Retry shortly.",
+};
+
+function providerRecovery(errors: readonly Error[]): string | undefined {
+  let fallback: string | undefined;
+  for (const error of errors) {
+    const { message, code } = reviewFailureText(error);
+    if (
+      /^E(?:CONNREFUSED|CONNRESET|HOSTUNREACH|NETUNREACH|NOTFOUND|AI_AGAIN)$/iu.test(code) ||
+      /couldn't connect to the ai service|econnrefused/iu.test(message) ||
+      (code === "502" && message.endsWith("Secret egress proxy could not reach the upstream host."))
+    ) {
+      return PROVIDER_RECOVERY.connection;
+    }
+    if (error.name === "FailoverError") {
+      const { reason } = error as Error & { reason?: unknown };
+      switch (reason) {
+        case "auth":
+        case "auth_permanent":
+          return PROVIDER_RECOVERY.auth;
+        case "billing":
+        case "overloaded":
+        case "rate_limit":
+          return PROVIDER_RECOVERY[reason];
+        case "server_error":
+          fallback = PROVIDER_RECOVERY.unknown;
+          break;
+      }
+    }
+    if (
+      /billing (?:error|problem)|exceeds the available credit|check your account's balance|insufficient[_ -](?:credits|quota)|exceeded your current quota/iu.test(
+        message,
+      ) ||
+      /^(?:LLM request failed: )?402\b/iu.test(message)
+    ) {
+      return PROVIDER_RECOVERY.billing;
+    }
+    if (
+      /couldn't sign in|saved login looks expired|temporarily disabled after a provider auth|\b(?:invalid|expired) api key\b/iu.test(
+        message,
+      ) ||
+      /^(?:LLM request failed: )?401\b/iu.test(message)
+    ) {
+      return PROVIDER_RECOVERY.auth;
+    }
+    if (
+      /\boverload(?:ed)?\b|\bthe ai service is busy\b/iu.test(message) ||
+      /^(?:LLM request failed: )?529\b/iu.test(message)
+    ) {
+      return PROVIDER_RECOVERY.overloaded;
+    }
+    if (
+      /limiting requests|rate[_ -]?limit|cooldown|too many requests/iu.test(message) ||
+      /^(?:LLM request failed: )?429\b/iu.test(message)
+    ) {
+      return PROVIDER_RECOVERY.rate_limit;
+    }
+    if (/temporarily unavailable|quota|fetch failed/iu.test(message)) {
+      fallback = PROVIDER_RECOVERY.unknown;
+    }
+  }
+  return fallback;
+}
+
+type ReviewFailure = { reason: ReviewFailureReason; recovery?: string };
+
+function describeReviewFailure(error: unknown, timedOut: boolean): ReviewFailure {
+  if (timedOut) {
+    return { reason: "timeout" };
+  }
+  const refusal = structuredRefusalReason(error);
+  if (refusal) {
+    return { reason: refusal };
+  }
+  const errors: Error[] = [];
+  for (
+    let current = error;
+    current instanceof Error && errors.length < 8;
+    current = current.cause
+  ) {
+    errors.push(current);
+  }
+  if (errors.some((entry) => entry.name === "SessionTranscriptReadFenceError")) {
+    return { reason: "session_changed" };
+  }
+  for (const entry of errors) {
+    const code = "code" in entry ? entry.code : undefined;
+    switch (code) {
+      case "CODEX_SIDE_QUESTION_NO_CONTEXT":
+        return {
+          reason: "no_context",
+          recovery: "Send a normal message to restore the session context.",
+        };
+      case "CODEX_SIDE_QUESTION_SOURCE_CHANGED":
+        return {
+          reason: "session_changed",
+          recovery: "Retry once the current session is active.",
+        };
+      case "CODEX_SIDE_QUESTION_USAGE_LIMIT":
+        return {
+          reason: "provider_unavailable",
+          recovery:
+            "hasRetryTime" in entry && entry.hasRetryTime === true
+              ? "Wait until the provider's usage limit resets, or switch models."
+              : "Check the provider account's usage and billing details, or switch models.",
+        };
+    }
+  }
+  const { message, code } = reviewFailureText(error);
+  if (/no answer/iu.test(message) || message === "Codex /btw completed without an answer.") {
+    return { reason: "empty_answer" };
+  }
+  if (
+    /no active session|needs an active Codex thread|no longer active|not active|requires the parent's live Codex client/iu.test(
+      message,
+    )
+  ) {
+    return { reason: "no_context" };
+  }
+  if (
+    /declare support for forking|runtime-unsupported|Requested agent harness [^.]*does not support/iu.test(
+      message + code,
+    )
+  ) {
+    return { reason: "runtime_unsupported" };
+  }
+  const recovery = providerRecovery(errors);
+  if (recovery) {
+    return { reason: "provider_unavailable", recovery };
+  }
+  if (
+    /transcript changed|transcript anchor changed|placement changed|plugin generation has retired/iu.test(
+      message,
+    )
+  ) {
+    return { reason: "session_changed" };
+  }
+  return { reason: code === "SideQuestionUnavailableError" ? "unavailable" : "fork_failed" };
+}
+
+export function classifyReviewFailure(error: unknown, timedOut: boolean): ReviewFailureReason {
+  return describeReviewFailure(error, timedOut).reason;
+}
+
 function parseReview(text: string): string | null | undefined {
   const [decision = "", ...body] = text.trim().split(/\r?\n/u);
   if (decision.trim() === "NO_CHANGE") {
@@ -162,8 +350,12 @@ export default definePluginEntry({
           const timedOut =
             (error instanceof Error && error.name === "TimeoutError") ||
             (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError");
-          const reason = timedOut ? "timeout" : "fork_failed";
-          api.logger.warn(`advisor: review failed for session ${sessionKey}: ${reason}`);
+          const { reason, recovery } = describeReviewFailure(error, timedOut);
+          // Every failed fork warns, as it does on main: an operator monitoring warnings still sees
+          // each failure. Raw error messages and codes can contain credentials or account IDs.
+          api.logger.warn(
+            `advisor: review failed for session ${sessionKey}: ${reason}${recovery ? `; ${recovery}` : ""}`,
+          );
         }
         return;
       }

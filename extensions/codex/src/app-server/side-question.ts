@@ -82,12 +82,13 @@ import {
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import { resolveCodexProviderWebSearchSupportForClient } from "./provider-capabilities.js";
 import { readRecentCodexRateLimits } from "./rate-limit-cache.js";
-import { formatCodexUsageLimitErrorMessage } from "./rate-limits.js";
+import { describeCodexUsageLimitError } from "./rate-limits.js";
 import {
   readCodexSupportedReasoningEfforts,
   resolveCodexAppServerReasoningEffort,
 } from "./reasoning-effort.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
+import { isCodexThreadReadMissingError } from "./rpc-error.js";
 import { runCodexCleanupStep } from "./run-attempt-lifecycle.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 import {
@@ -115,6 +116,7 @@ import {
   acquireCodexSideQuestionClient,
   CODEX_SIDE_QUESTION_TOOL_POLICY_REFUSAL,
   CodexSideQuestionFork,
+  CodexSideQuestionSourceError,
   CodexSideQuestionUnavailableError,
   DENIED_DYNAMIC_TOOL_RESPONSE,
   forkCodexSideThread,
@@ -177,9 +179,7 @@ export async function runCodexAppServerSideQuestion(
   using _ = { [Symbol.dispose]: release };
   const assertCurrent = authority.assertCurrent;
   if (!binding?.threadId) {
-    throw new Error(
-      "Codex /btw needs an active Codex thread. Send a normal message first, then try /btw again.",
-    );
+    throw CodexSideQuestionSourceError.missing();
   }
   if (isCodexPairedNodeRemoteExecPlacementSandbox(params.sandbox)) {
     throw new Error(
@@ -721,7 +721,10 @@ export async function runCodexAppServerSideQuestion(
                   ? isSameCodexAppServerThreadOwner(current, binding)
                   : isDeepStrictEqual(current, binding))
               ) {
-                throw new Error("Codex side-question binding changed before fork");
+                throw new CodexSideQuestionSourceError(
+                  "CODEX_SIDE_QUESTION_SOURCE_CHANGED",
+                  "Codex side-question binding changed before fork",
+                );
               }
               const currentRequestOptions = (): ReturnType<typeof requestOptions> => ({
                 ...requestOptions(),
@@ -729,14 +732,18 @@ export async function runCodexAppServerSideQuestion(
                 assertCurrent: assertCurrentBinding,
               });
               if (binding.connectionScope === "supervision") {
-                const { thread } = await forkClient.request(
-                  "thread/read",
-                  {
-                    threadId: binding.threadId,
-                    includeTurns: false,
-                  },
-                  currentRequestOptions(),
-                );
+                const { thread } = await forkClient
+                  .request(
+                    "thread/read",
+                    { threadId: binding.threadId, includeTurns: false },
+                    currentRequestOptions(),
+                  )
+                  .catch((error: unknown) => {
+                    if (isCodexThreadReadMissingError(error, binding.threadId)) {
+                      throw CodexSideQuestionSourceError.missing(error);
+                    }
+                    throw error;
+                  });
                 assertCurrentBinding();
                 assertCodexSupervisionThreadLineage(binding, thread);
               }
@@ -1055,12 +1062,18 @@ export async function runCodexAppServerSideQuestion(
 
 function formatCodexErrorMessage(params: JsonObject, rateLimits: JsonValue | undefined): Error {
   const error = isJsonObject(params.error) ? params.error : undefined;
+  const usageLimit = describeCodexUsageLimitError({
+    message: error ? readString(error, "message") : undefined,
+    codexErrorInfo: error?.codexErrorInfo,
+    rateLimits,
+  });
+  if (usageLimit) {
+    return Object.assign(new Error(formatErrorMessage(usageLimit.message)), {
+      code: "CODEX_SIDE_QUESTION_USAGE_LIMIT",
+      hasRetryTime: usageLimit.hasRetryTime,
+    });
+  }
   const message =
-    formatCodexUsageLimitErrorMessage({
-      message: error ? readString(error, "message") : undefined,
-      codexErrorInfo: error?.codexErrorInfo,
-      rateLimits,
-    }) ??
     (error ? (readString(error, "message") ?? readString(error, "error")) : undefined) ??
     readString(params, "message") ??
     "Codex /btw side thread failed.";

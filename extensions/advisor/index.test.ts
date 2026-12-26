@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import plugin, { DEFAULT_REVIEW_INSTRUCTIONS } from "./index.js";
+import plugin, { classifyReviewFailure, DEFAULT_REVIEW_INSTRUCTIONS } from "./index.js";
 
 type AgentEventSubscription = Parameters<Api["registerAgentEventSubscription"]>[0];
 type EventContext = Parameters<AgentEventSubscription["handle"]>[1];
@@ -247,6 +247,21 @@ it.each([
   expect(run.steer).not.toHaveBeenCalled();
 });
 
+it.each([
+  "Fork failed for person@example.invalid while using token fixture-token-1234",
+  "Gateway proxy failed: api_key=fixture-key-1234 token=fixture-token-1234",
+  "Upstream rejected x-api-key:fixture-key-1234",
+  "Unexpected response with sk-proj-fixture-key-1234",
+])("keeps raw fork diagnostics out of the failure warning: %s", async (message) => {
+  const run = await startAdvisor();
+  run.forkSession.mockRejectedValueOnce(
+    Object.assign(new Error(message), { code: "fixture-private-code-1234" }),
+  );
+  await run.tool(1);
+  expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+    "advisor: review failed for session agent:main:main: fork_failed",
+  );
+});
 it("reports the review deadline when the fork wraps the timeout in another error", async () => {
   const run = await startAdvisor();
   const deadline = new AbortController();
@@ -261,6 +276,170 @@ it("reports the review deadline when the fork wraps the timeout in another error
     "advisor: review failed for session agent:main:main: timeout",
   );
   expect(run.steer).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    'Auth profile "openai:advisor-test@example.invalid" is temporarily unavailable for openai/test-model. The provider is limiting requests. Wait a moment and try again.',
+    "provider_unavailable",
+  ],
+  [
+    "Couldn't sign in to OpenRouter. Your saved login looks expired or no longer works.",
+    "provider_unavailable",
+  ],
+  ["429 Too Many Requests", "provider_unavailable"],
+  [
+    "You exceeded your current quota, please check your plan and billing details.",
+    "provider_unavailable",
+  ],
+  [
+    "insufficient_credits: this request requires more credits than you have.",
+    "provider_unavailable",
+  ],
+  [
+    "OpenRouter billing error: the request exceeds the available credit balance.",
+    "provider_unavailable",
+  ],
+  ["The side question produced no answer.", "empty_answer"],
+  ["Codex /btw completed without an answer.", "empty_answer"],
+  ["LLM request failed: 529 overloaded", "provider_unavailable"],
+  ["This session needs an active Codex thread before it can answer.", "no_context"],
+  ["The backend does not declare support for forking.", "runtime_unsupported"],
+  ["The transcript changed while the review was reading it.", "session_changed"],
+  [
+    "Cache-parity session fork requires the parent's live Codex client. Send a normal message first.",
+    "no_context",
+  ],
+  [
+    'Requested agent harness "codex" does not support openai/gpt-6.1-sol (Codex Platform auth requires a prepared API key).',
+    "runtime_unsupported",
+  ],
+  ["Compaction failed", "fork_failed"],
+])("classifies a review failure of %j as %s", (message, reason) => {
+  expect(classifyReviewFailure(new Error(message), false)).toBe(reason);
+});
+
+it("classifies a wrapped deadline as a timeout and reads a CLI error code", () => {
+  expect(classifyReviewFailure(new Error("Compaction failed"), true)).toBe("timeout");
+  const coded = Object.assign(new Error(""), { code: "SideQuestionUnavailableError" });
+  expect(classifyReviewFailure(coded, false)).toBe("unavailable");
+  expect(classifyReviewFailure(new Error("side question unavailable"), false)).toBe("fork_failed");
+});
+
+it("prefers a transcript read-fence failure over the inactive run wrapper", () => {
+  const cause = Object.assign(new Error("Session fork source is unavailable"), {
+    name: "SessionTranscriptReadFenceError",
+  });
+  const message = "This agent run is no longer active. Start a new turn to retry.";
+  expect(classifyReviewFailure(new Error(message, { cause }), false)).toBe("session_changed");
+  expect(classifyReviewFailure(new Error(message), false)).toBe("no_context");
+});
+
+it.each([
+  [
+    "CODEX_SIDE_QUESTION_USAGE_LIMIT",
+    true,
+    "provider_unavailable; Wait until the provider's usage limit resets, or switch models.",
+  ],
+  [
+    "CODEX_SIDE_QUESTION_USAGE_LIMIT",
+    false,
+    "provider_unavailable; Check the provider account's usage and billing details, or switch models.",
+  ],
+  [
+    "CODEX_SIDE_QUESTION_NO_CONTEXT",
+    undefined,
+    "no_context; Send a normal message to restore the session context.",
+  ],
+  [
+    "CODEX_SIDE_QUESTION_SOURCE_CHANGED",
+    undefined,
+    "session_changed; Retry once the current session is active.",
+  ],
+] as const)(
+  "logs safe guidance for native fork outcome %s (retry time: %s)",
+  async (code, hasRetryTime, warning) => {
+    const run = await startAdvisor();
+    run.forkSession.mockRejectedValueOnce(
+      new Error("Fork rejected", {
+        cause: Object.assign(new Error("synthetic-account@example.invalid"), {
+          code,
+          hasRetryTime,
+        }),
+      }),
+    );
+    await run.tool();
+    await run.flush();
+    expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+      `advisor: review failed for session agent:main:main: ${warning}`,
+    );
+  },
+);
+
+it.each([
+  [
+    new Error("fetch failed", {
+      cause: Object.assign(new Error("synthetic-route.invalid"), { code: "ECONNREFUSED" }),
+    }),
+    "Check that the model provider endpoint is reachable, then retry.",
+  ],
+  [
+    new Error("LLM request failed: 402 billing error: synthetic-account"),
+    "Check the provider account's credit balance and usage limits before retrying.",
+  ],
+  [
+    Object.assign(new Error("Synthetic diagnostic not identifying the cause"), {
+      name: "FailoverError",
+      reason: "billing",
+    }),
+    "Check the provider account's credit balance and usage limits before retrying.",
+  ],
+  [
+    new Error("LLM request failed: 529 overloaded: synthetic-message"),
+    "The model provider is busy. Retry shortly.",
+  ],
+  [
+    new Error("Couldn't sign in to the AI service: synthetic-key"),
+    "Check the session model's auth profile, then retry.",
+  ],
+  [new Error("Model temporarily unavailable: synthetic-route"), "Retry shortly."],
+])("logs only fixed, cause-specific provider guidance for %s", async (error, guidance) => {
+  const run = await startAdvisor();
+  run.forkSession.mockRejectedValueOnce(error);
+  await run.tool();
+  await run.flush();
+  expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+    `advisor: review failed for session agent:main:main: provider_unavailable; ${guidance}`,
+  );
+});
+
+it("warns for every provider outage without copying account identifiers into the log", async () => {
+  const run = await startAdvisor();
+  const outage =
+    'Auth profile "openai:advisor-test@example.invalid" is temporarily unavailable for openai/test-model. The provider is limiting requests.';
+  run.forkSession.mockRejectedValue(new Error(outage));
+  await run.tool();
+  await run.flush();
+  expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+    "advisor: review failed for session agent:main:main: provider_unavailable; The model provider is limiting requests. Retry in a few minutes.",
+  );
+  expect(run.info).not.toHaveBeenCalled();
+  const logged = [...run.warn.mock.calls, ...run.info.mock.calls]
+    .map(([line]) => String(line))
+    .join("\n");
+  expect(logged).not.toContain("advisor-test@example.invalid");
+  expect(logged).not.toContain("test-model");
+  await run.tool();
+  await run.flush();
+  expect(run.warn).toHaveBeenCalledTimes(2);
+});
+
+it("reads the fork owner's structured refusal reason instead of its display copy", () => {
+  const refusal = Object.assign(
+    new Error("/btw can't answer yet: nothing in this chat is saved."),
+    { name: "SideQuestionUnavailableError", reason: "no-context" },
+  );
+  expect(classifyReviewFailure(refusal, false)).toBe("no_context");
 });
 
 it.each(["compact", "rewind"] as const)(
