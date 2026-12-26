@@ -81,6 +81,7 @@ export class CodexNativeToolLifecycleProjector {
     Exclude<BeforeToolCallFailureDisposition, "blocked">
   >();
   private readonly preToolUseFailureByItem = new Map<string, CodexNativePreToolUseFailureRecord>();
+  private readonly commandOutputByItem = new Map<string, string>();
   private finalized = false;
   private turnCompleted = false;
   private pendingMcpNotifications = 0;
@@ -207,6 +208,19 @@ export class CodexNativeToolLifecycleProjector {
       }
       return;
     }
+    if (notification.method === "item/commandExecution/outputDelta") {
+      const itemId = readString(params, "itemId");
+      const delta = readString(params, "delta");
+      if (
+        itemId &&
+        !this.completedItemIds.has(itemId) &&
+        !this.commandOutputByItem.has(itemId) &&
+        delta?.trim()
+      ) {
+        this.commandOutputByItem.set(itemId, delta.trim().slice(0, 1));
+      }
+      return;
+    }
     if (notification.method !== "item/started" && notification.method !== "item/completed") {
       return;
     }
@@ -257,10 +271,15 @@ export class CodexNativeToolLifecycleProjector {
 
     const itemDurationMs =
       typeof params.item.durationMs === "number" ? params.item.durationMs : undefined;
-    this.recordTerminal(params.item.id, toolName, auditNativeToolTerminalStatus(params.item), {
-      itemDurationMs,
-      sourceTimestampMs: params.sourceTimestampMs,
-    });
+    this.recordTerminal(
+      params.item.id,
+      toolName,
+      auditNativeToolTerminalStatus(params.item, this.commandOutputByItem),
+      {
+        itemDurationMs,
+        sourceTimestampMs: params.sourceTimestampMs,
+      },
+    );
   }
 
   recordApprovalFailureDisposition(
@@ -340,6 +359,7 @@ export class CodexNativeToolLifecycleProjector {
     const startedAt = this.activeItems.get(toolCallId)?.startedAt;
     this.activeItems.delete(toolCallId);
     this.webSearchCompletionByItem.delete(toolCallId);
+    this.commandOutputByItem.delete(toolCallId);
     const endedAt = options.sourceTimestampMs ?? Date.now();
     const durationMs =
       options.itemDurationMs ?? (startedAt === undefined ? 0 : Math.max(0, endedAt - startedAt));
@@ -439,6 +459,7 @@ export class CodexNativeToolLifecycleProjector {
     this.webSearchCompletionByItem.clear();
     this.approvalFailureDispositionByItem.clear();
     this.preToolUseFailureByItem.clear();
+    this.commandOutputByItem.clear();
   }
 
   private emitPreToolUseFailure(
