@@ -50,7 +50,9 @@ extension GatewayProcessManager {
         var recoveryFailure: String?
         init(manager: GatewayProcessManager, service: ManagedNodeGatewayMigration.ServiceCustody) {
             self.previous = manager.gatewayHosting
-            self.previousCLI = GatewayLaunchAgentManager.installedServiceCLI() ?? manager.retainedServiceCLI
+            self.previousCLI = (GatewayLaunchAgentManager.installedServiceCLI() ?? manager.retainedServiceCLI).map {
+                GatewayHosting.seededPackageCLI($0, stateDirectory: AppProfile.current.stateDirectoryURL())
+            }
             self.port = GatewayEnvironment.gatewayPort()
             self.allowUnconfigured = manager.hostsLocalGatewayWithRemotePrimary
             self.generation = manager.gatewayStartGeneration
