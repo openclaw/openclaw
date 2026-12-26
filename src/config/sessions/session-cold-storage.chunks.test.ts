@@ -407,6 +407,35 @@ it("finishes an interrupted text backfill below the rows of newer chats", async 
   ).toEqual(Array.from({ length: 12 }, (_, index) => `event-${index}`));
 });
 
+it("counts a chat as left out after an interrupted restore cleared its text, and refills it", async () => {
+  await archive();
+  const find = () =>
+    searchSessionTranscriptsReadOnlySync(
+      { agentId: "main", query: "hello", sessionId: historicalId, limit: 25 },
+      fixture.options,
+    );
+  expect(find().hits).toHaveLength(12);
+  const interrupted = new Error("interrupted restore");
+  await expect(
+    restoreSessionColdTranscriptInWorker(
+      restorationPlan(readSessionColdTranscript(fixture.database(), historicalId)!),
+      async (run) => {
+        run();
+        throw interrupted;
+      },
+      () => {},
+    ),
+  ).rejects.toBe(interrupted);
+  expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+  expect(find()).toMatchObject({ hits: [], archivedTranscriptsExcluded: 1 });
+
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
+  expect(find().hits).toHaveLength(12);
+  expect(find()).not.toHaveProperty("archivedTranscriptsExcluded");
+});
+
 it("hides and then refills a chat whose text backfill stopped partway", async () => {
   await archive();
   const find = () =>

@@ -126,3 +126,15 @@ export function completeSessionTranscriptTextInTransaction(
     );
   });
 }
+
+export function forgetSessionTranscriptTextInTransaction(
+  db: EngineConnection,
+  sessionId: string,
+): void {
+  executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<Pick<DB, "session_transcript_cold_text">>(db)
+      .deleteFrom("session_transcript_cold_text")
+      .where("session_id", "=", sessionId),
+  );
+}

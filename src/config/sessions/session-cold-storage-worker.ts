@@ -72,6 +72,7 @@ import {
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
   completeSessionTranscriptTextInTransaction,
+  forgetSessionTranscriptTextInTransaction,
   insertOlderSessionTranscriptTextInTransaction,
 } from "./session-cold-storage-text.worker.js";
 import type { SessionColdMutationResult, SessionColdSource } from "./session-cold-storage.types.js";
@@ -711,6 +712,7 @@ export function mutateSessionColdTranscriptInWorker(
         const session_id = plan.sessionId;
         withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(session_id)], () => {
           if (restore.phase === "clear") {
+            forgetSessionTranscriptTextInTransaction(database.db, session_id);
             result.restoreCleanupRows = deleteSessionTranscriptFtsRowsInTransaction(
               database.db,
               session_id,
