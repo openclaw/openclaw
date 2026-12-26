@@ -44,6 +44,7 @@ The separate `emoji-list` action lists the emoji a channel accepts. See your
     - Adding reactions only: `emoji` is required and must be non-empty.
     - Removing reactions is not supported. `remove: true` returns an error.
     - Requires the Talk bot registered with the `reaction` feature (see [Nextcloud Talk channel docs](/channels/nextcloud-talk)).
+    - Inbound: `channels.nextcloud-talk.reactionNotifications: "all"` starts an agent turn for each reaction a user adds (default `"off"`). See [Reaction turns](/channels/nextcloud-talk#reaction-turns).
 
   </Accordion>
 

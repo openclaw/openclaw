@@ -404,6 +404,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
                 accountId: monitoredAccount.accountId,
                 runtime,
                 abortSignal: ctx.abortSignal,
+                reactionNotifications: monitoredAccount.config.reactionNotifications,
                 deliver: async (message, lifecycle) => {
                   core.channel.activity.record({
                     channel: "nextcloud-talk",

@@ -131,7 +131,8 @@ describe("nextcloud talk channel core", () => {
       mediaMaxMb: 20,
       accounts: { work: { mediaAllowFrom: ["*"], mediaMaxMb: 5 } },
     },
-  ])("accepts inbound media config %j", (input) => {
+    { reactionNotifications: "all", accounts: { work: { reactionNotifications: "off" } } },
+  ])("accepts inbound config %j", (input) => {
     const result = safeParseNextcloudTalkConfig(input);
     if (!result.success) {
       throw new Error(JSON.stringify(result.issues));
@@ -141,6 +142,13 @@ describe("nextcloud talk channel core", () => {
       expect(result.data).not.toHaveProperty("mediaAllowFrom");
       expect(result.data).not.toHaveProperty("mediaMaxMb");
     }
+  });
+
+  it("rejects an unsupported reaction notification mode", () => {
+    expect(safeParseNextcloudTalkConfig({ reactionNotifications: "own" })).toMatchObject({
+      success: false,
+      issues: [{ path: ["reactionNotifications"] }],
+    });
   });
 
   it.each(["root", "account"])("accepts SecretRef credentials at %s", (scope) => {

@@ -56,6 +56,12 @@ export type NextcloudTalkInboundQuote = {
   body: string;
 };
 
+export type NextcloudTalkInboundReaction = {
+  emoji: string;
+  messageId: string;
+  body?: string;
+};
+
 export type NextcloudTalkInboundMessage = {
   messageId: string;
   roomToken: string;
@@ -70,6 +76,7 @@ export type NextcloudTalkInboundMessage = {
   attachment?: NextcloudTalkInboundAttachment;
   attachmentIssue?: "media_missing_metadata";
   quote?: NextcloudTalkInboundQuote;
+  reaction?: NextcloudTalkInboundReaction;
 };
 
 export type NextcloudTalkWebhookHeaders = {

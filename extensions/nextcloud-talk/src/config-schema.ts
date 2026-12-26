@@ -5,6 +5,7 @@ import {
   ReplyRuntimeConfigSchemaShape,
   ReplyToModeSchema,
   buildChannelConfigSchema,
+  buildChannelReactionShape,
   buildGroupEntrySchema,
   buildMultiAccountChannelSchema,
   requireOpenAllowFrom,
@@ -56,6 +57,7 @@ export const NextcloudTalkAccountSchemaBase = z
     groupAllowFrom: z.array(z.string()).optional(),
     groupPolicy: GroupPolicySchema.optional().default("allowlist"),
     rooms: z.record(z.string(), NextcloudTalkRoomSchema.optional()).optional(),
+    ...buildChannelReactionShape({ notificationModes: ["off", "all"] }),
     network: NextcloudTalkNetworkSchema,
     ...ReplyRuntimeConfigSchemaShape,
   })

@@ -9,6 +9,7 @@ import { fetchWithSsrFGuard } from "../runtime-api.js";
 import { resolveNextcloudTalkAccount } from "./accounts.js";
 import { readNextcloudTalkErrorBody } from "./guarded-response.js";
 import { stripNextcloudTalkTargetPrefix } from "./normalize.js";
+import { resolveNextcloudTalkNativeMessageId } from "./reaction-event-id.js";
 import { getOptionalNextcloudTalkRuntime } from "./runtime.js";
 import { generateNextcloudTalkSignature } from "./signature.js";
 import type { CoreConfig, NextcloudTalkSendResult } from "./types.js";
@@ -107,6 +108,7 @@ export async function sendMessageNextcloudTalk(
   const context = resolveNextcloudTalkSendContext(opts);
   const { cfg, account } = context;
   const roomToken = normalizeRoomToken(to);
+  const replyTo = opts.replyTo ? resolveNextcloudTalkNativeMessageId(opts.replyTo) : undefined;
 
   if (!text?.trim()) {
     throw new Error("Message must be non-empty for Nextcloud Talk sends");
@@ -125,7 +127,7 @@ export async function sendMessageNextcloudTalk(
     path: `${roomToken}/message`,
     payload: {
       message,
-      replyTo: opts.replyTo || undefined,
+      replyTo,
       ...(opts.silent ? { silent: true } : {}),
     },
     signedValue: message,
@@ -196,7 +198,7 @@ export async function sendMessageNextcloudTalk(
               ]
             : [],
         kind: "text",
-        ...(opts.replyTo ? { replyToId: opts.replyTo } : {}),
+        ...(replyTo ? { replyToId: replyTo } : {}),
       }),
       timestamp,
     };
@@ -216,7 +218,7 @@ export async function sendReactionNextcloudTalk(
 
   const { response, release, signature } = await postNextcloudTalkBot({
     context,
-    path: `${normalizedToken}/reaction/${messageId}`,
+    path: `${normalizedToken}/reaction/${resolveNextcloudTalkNativeMessageId(messageId)}`,
     payload: { reaction },
     signedValue: reaction,
     auditContext: "nextcloud-talk-reaction",

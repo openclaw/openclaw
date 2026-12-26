@@ -86,6 +86,7 @@ function installRuntime() {
     },
   };
   setNextcloudTalkRuntime(runtime as unknown as PluginRuntime);
+  return runtime;
 }
 
 function installCommandRuntime(
@@ -110,6 +111,11 @@ function createAccount(config: ResolvedNextcloudTalkAccount["config"] = {}) {
 function installPairingController(readStoreForDmPolicy = vi.fn(), issueChallenge = vi.fn()) {
   mocks.pairing.mockReturnValue({ readStoreForDmPolicy, issueChallenge });
 }
+
+const reactionMessage = {
+  messageId: "4243:reaction:ab20ea7273275003362ba906291a4cf0",
+  text: "[reacted with 👍 to message 4243]",
+};
 
 const defaultConfig = { channels: { "nextcloud-talk": {} } } as CoreConfig;
 type InboundOptions = Parameters<typeof handleNextcloudTalkInbound>[0];
@@ -299,10 +305,14 @@ describe("nextcloud-talk inbound behavior", () => {
   });
 
   it.each([
-    { mode: "all" as const, visible: true },
-    { mode: "allowlist" as const, visible: false },
-    { mode: "allowlist_quote" as const, visible: true },
-  ])("honors $mode visibility for a quoted group sender", async ({ mode, visible }) => {
+    { source: "quoted", mode: "all" as const, visible: true },
+    { source: "quoted", mode: "allowlist" as const, visible: false },
+    { source: "quoted", mode: "allowlist_quote" as const, visible: true },
+    { source: "reacted", mode: "all" as const, visible: true },
+    { source: "reacted", mode: "allowlist" as const, visible: false },
+    { source: "reacted", mode: "allowlist_quote" as const, visible: true },
+  ])("honors $mode visibility for a $source group message", async ({ source, mode, visible }) => {
+    const quoted = source === "quoted";
     mocks.roomKind.mockResolvedValue("group");
     const account = createAccount({
       groupAllowFrom: ["user-1"],
@@ -310,7 +320,9 @@ describe("nextcloud-talk inbound behavior", () => {
     });
     const message = {
       ...createMessage({ isGroupChat: true, text: "Current message" }),
-      quote: { id: "parent", senderId: "users/other", senderName: "Other", body: "Quoted" },
+      ...(quoted
+        ? { quote: { id: "parent", senderId: "users/other", senderName: "Other", body: "Quoted" } }
+        : { reaction: { emoji: "👍", messageId: "4243", body: "Reacted" } }),
     };
     const request = await allowedInbound({
       message,
@@ -323,31 +335,84 @@ describe("nextcloud-talk inbound behavior", () => {
       },
     });
     expect(request.ctxPayload.ExternalReply).toEqual(
-      visible ? { channelLabel: "Nextcloud", messageId: "parent" } : undefined,
+      quoted && visible ? { channelLabel: "Nextcloud", messageId: "parent" } : undefined,
     );
-    expect(request.ctxPayload.ReplyChain?.[0]?.body).toBe(visible ? "Quoted" : undefined);
+    expect(request.ctxPayload.ReplyChain?.[0]?.body).toBe(
+      visible ? (quoted ? "Quoted" : "Reacted") : undefined,
+    );
     expect(request.ctxPayload.SenderId).toBe("user-1");
   });
 
-  it("does not count a quoted mention as addressing the current message", async () => {
+  it("dispatches a group reaction with the reacted message as quoted context only", async () => {
+    mocks.roomKind.mockResolvedValue("group");
+    const account = createAccount({
+      groupAllowFrom: ["user-1"],
+      rooms: { "room-1": { requireMention: false } },
+    });
+    const request = await allowedInbound({
+      message: createMessage({
+        ...reactionMessage,
+        isGroupChat: true,
+        reaction: { emoji: "👍", messageId: "4243", body: "Archive the receipts?" },
+      }),
+      account,
+      config: { channels: { "nextcloud-talk": account.config } },
+    });
+    expect(request.ctxPayload).toMatchObject({
+      MessageSid: "4243:reaction:ab20ea7273275003362ba906291a4cf0",
+      RawBody: "[reacted with 👍 to message 4243]",
+      BodyForAgent: "[reacted with 👍 to message 4243]",
+    });
+    expect(request.ctxPayload.ReplyChain).toEqual([
+      { messageId: "4243", body: "Archive the receipts?", isQuote: true },
+    ]);
+    expect(request.ctxPayload.ExternalReply).toBeUndefined();
+    expect(request.ctxPayload.ReplyToId).toBeUndefined();
+    expect(request.ctxPayload.ReplyToIdFull).toBeUndefined();
+  });
+
+  it.each([
+    {
+      source: "mention in a quoted message",
+      pattern: /@openclaw/i,
+      context: {
+        text: "Current message",
+        quote: { id: "parent", senderId: "user-1", senderName: "Alice", body: "@openclaw /status" },
+      },
+    },
+    {
+      source: "mention in a reacted message",
+      pattern: /@openclaw/i,
+      context: {
+        ...reactionMessage,
+        reaction: { emoji: "👍", messageId: "4243", body: "@openclaw /status" },
+      },
+    },
+    {
+      source: "reaction emoji that matches a mention pattern",
+      pattern: /👍/u,
+      context: { ...reactionMessage, reaction: { emoji: "👍", messageId: "4243" } },
+    },
+  ])("does not count a $source as addressing the bot", async ({ context, pattern }) => {
     mocks.roomKind.mockResolvedValue("group");
     const core = installCommandRuntime((body) => body?.startsWith("/") ?? false, {
-      matchesMentionPatterns: (body) => /@openclaw/i.test(body),
+      matchesMentionPatterns: (body) => pattern.test(body),
     });
     installPairingController(vi.fn(async () => []));
-    const message = {
-      ...createMessage({ isGroupChat: true, text: "Current message" }),
-      quote: { id: "parent", senderId: "user-1", senderName: "Alice", body: "@openclaw /status" },
-    };
+    const account = createAccount({
+      groupAllowFrom: ["user-1"],
+      rooms: { "room-1": { requireMention: true } },
+    });
+    const runtime = createRuntimeSpies();
     await inbound({
-      message,
-      account: createAccount({
-        groupAllowFrom: ["user-1"],
-        rooms: { "room-1": { requireMention: true } },
-      }),
+      message: createMessage({ isGroupChat: true, ...context }),
+      account,
+      config: { channels: { "nextcloud-talk": account.config } },
+      runtime,
     });
     expect(core.channel.inbound.dispatch).not.toHaveBeenCalled();
     expect(mocks.send).not.toHaveBeenCalled();
+    expect(runtime.log).toHaveBeenCalledWith("nextcloud-talk: drop room room-1 (no mention)");
   });
 
   it.each([
@@ -477,11 +542,37 @@ describe("nextcloud-talk inbound behavior", () => {
   });
 
   it.each([
-    { message: "its own file share", senderId: "users/openclaw-api", fileId: "81", own: true },
-    { message: "another API user file", senderId: "users/openclaw-api", fileId: "82", own: false },
-    { message: "API user text", senderId: "users/openclaw-api", fileId: undefined, own: false },
-    { message: "another sender's same file", senderId: "user-1", fileId: "81", own: false },
-  ])("pairing DM policy: $message", async ({ senderId, fileId, own }) => {
+    {
+      message: "its own file share",
+      senderId: "users/openclaw-api",
+      fileId: "81",
+      own: true,
+      challenges: 0,
+    },
+    {
+      message: "another API user file",
+      senderId: "users/openclaw-api",
+      fileId: "82",
+      own: false,
+      challenges: 1,
+    },
+    { message: "API user text", senderId: "users/openclaw-api", own: false, challenges: 1 },
+    {
+      message: "another sender's same file",
+      senderId: "user-1",
+      fileId: "81",
+      own: false,
+      challenges: 1,
+    },
+    {
+      message: "a reaction",
+      senderId: "user-1",
+      event: { ...reactionMessage, reaction: { emoji: "👍", messageId: "4243" } },
+      own: false,
+      challenges: 0,
+    },
+  ])("pairing DM policy: $message", async ({ senderId, fileId, event, own, challenges }) => {
+    const core = installRuntime();
     const issueChallenge = vi.fn();
     installPairingController(
       vi.fn(async () => []),
@@ -495,12 +586,15 @@ describe("nextcloud-talk inbound behavior", () => {
     });
     const runtime = createRuntimeSpies();
     await inbound({
-      message: createMessage(
-        fileId ? { senderId, text: "", attachment: createAttachment(fileId) } : { senderId },
-      ),
+      message: createMessage({
+        senderId,
+        ...(fileId ? { text: "", attachment: createAttachment(fileId) } : {}),
+        ...event,
+      }),
       runtime,
     });
-    expect(issueChallenge).toHaveBeenCalledTimes(own ? 0 : 1);
+    expect(issueChallenge).toHaveBeenCalledTimes(challenges);
+    expect(core.channel.inbound.dispatch).not.toHaveBeenCalled();
     expect(runtime.log).toHaveBeenCalledWith(
       own
         ? "nextcloud-talk: ignored own outbound file share"

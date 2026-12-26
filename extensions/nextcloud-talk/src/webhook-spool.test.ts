@@ -2,14 +2,30 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import {
+  createPluginRuntimeMock,
+  createStartAccountContext,
+} from "openclaw/plugin-sdk/channel-test-helpers";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { OpenAsyncKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useIngressFixtureCleanup } from "../../test-support/ingress-fixture-cleanup.test-support.js";
+import { resolveNextcloudTalkAccount } from "./accounts.js";
+import { nextcloudTalkPlugin } from "./channel.js";
 import { cleanupIngressFixture, throwFixtureErrors } from "./ingress.test-support.js";
 import {
   createFileSharedActivityBody,
+  createReactionAddedBody,
+  createReactionRemovedBody,
   createSignedCreateMessageRequest,
   createVoiceMessageActivityBody,
+  reactedNote,
+  signWebhookBody,
 } from "./monitor.test-fixtures.js";
+import { resolveWebhookUrl } from "./monitor.test-harness.js";
+import { setNextcloudTalkRuntime } from "./runtime.js";
+import type { CoreConfig } from "./types.js";
 import { createNextcloudTalkWebhookSpool } from "./webhook-spool.js";
 
 type SpoolOptions = Parameters<typeof createNextcloudTalkWebhookSpool>[0];
@@ -75,9 +91,11 @@ function startSpool(
   {
     log = vi.fn(),
     legacyReplayStore = null,
+    reactionNotifications,
   }: {
     log?: SpoolOptions["runtime"]["log"];
     legacyReplayStore?: SpoolOptions["legacyReplayStore"];
+    reactionNotifications?: SpoolOptions["reactionNotifications"];
   } = {},
 ) {
   const spool = createNextcloudTalkWebhookSpool({
@@ -88,6 +106,7 @@ function startSpool(
     pollIntervalMs: 60_000,
     adoptionStallTimeoutMs: 5_000,
     legacyReplayStore,
+    reactionNotifications,
   });
   spools.push(spool);
   return spool;
@@ -331,23 +350,149 @@ describe("Nextcloud Talk durable ingress", () => {
         },
       },
     },
+    {
+      kind: "reaction",
+      body: createReactionAddedBody(),
+      reactionNotifications: "all" as const,
+      lane: "room:redacted-room-token",
+      message: {
+        messageId: "4243:reaction:ab20ea7273275003362ba906291a4cf0",
+        roomToken: "redacted-room-token",
+        senderId: "users/alice",
+        senderName: "Alice",
+        roomName: "Receipts",
+        text: "[reacted with 👍 to message 4243]",
+        reaction: {
+          emoji: "👍",
+          messageId: "4243",
+          body: "Proposal: archive the three receipts and file the fourth for review.",
+        },
+      },
+    },
   ])(
     "durably admits and recovers $kind in its original lane exactly once",
-    async ({ body, lane, message }) => {
+    async ({ body, lane, message, reactionNotifications }) => {
       const deferred = deferredDelivery();
-      const interrupted = startSpool(queue, deferred);
+      const interrupted = startSpool(queue, deferred, { reactionNotifications });
       await receive(interrupted, body);
       await expectClaim(message.messageId, lane, body);
       expectDelivered(deferred, message);
       await interrupted.stop();
       const deliver = adoptedDelivery();
-      const recovered = startSpool(queue, deliver);
+      const recovered = startSpool(queue, deliver, { reactionNotifications });
       await recovered.waitForIdle();
       await receive(recovered, body);
       expect(deliver).toHaveBeenCalledTimes(1);
       expectDelivered(deliver, message);
     },
   );
+
+  it("starts one turn per signed reaction event and none for an exact replay", async () => {
+    const core = createPluginRuntimeMock({
+      state: {
+        openChannelIngressQueue: <T, M = unknown, C = unknown>() =>
+          createChannelIngressQueueForTests<T, M, C>({
+            channelId: "nextcloud-talk",
+            accountId: "default",
+            stateDir,
+          }),
+        openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) =>
+          createPluginStateKeyedStoreForTests<T>("nextcloud-talk", {
+            ...options,
+            env: { OPENCLAW_STATE_DIR: stateDir },
+          }),
+      },
+    });
+    setNextcloudTalkRuntime(core);
+    const webhookPath = "/nextcloud-reactions";
+    const cfg: CoreConfig = {
+      channels: {
+        "nextcloud-talk": {
+          baseUrl: "https://nextcloud.example",
+          botSecret: "nextcloud-secret",
+          webhookPath,
+          reactionNotifications: "all",
+          groupPolicy: "open",
+          rooms: { "redacted-room-token": { requireMention: false } },
+        },
+      },
+    };
+    const controller = new AbortController();
+    const ready = createDeferred<void>();
+    const task = nextcloudTalkPlugin.gateway!.startAccount!(
+      createStartAccountContext({
+        cfg,
+        account: resolveNextcloudTalkAccount({ cfg }),
+        abortSignal: controller.signal,
+        statusPatchSink: (patch) => {
+          if (patch.lifecycle === "ready") {
+            ready.resolve();
+          }
+        },
+      }),
+    );
+    try {
+      await Promise.race([ready.promise, task]);
+      const postAndSettle = async (body: string) => {
+        const response = await fetch(resolveWebhookUrl(webhookPath), {
+          method: "POST",
+          ...signWebhookBody(body),
+        });
+        expect(response.status).toBe(200);
+        expect(response.headers.get("x-openclaw-delivery-accepted")).toBe("durable");
+        await vi.waitFor(async () => {
+          expect(await queue.listPending({ limit: "all" })).toEqual([]);
+          expect(await queue.listClaims()).toEqual([]);
+        });
+      };
+      const first = createReactionAddedBody();
+      await postAndSettle(first);
+      await postAndSettle(createReactionAddedBody({ published: "2026-12-26T05:43:21+00:00" }));
+      await postAndSettle(
+        createReactionAddedBody({ actor: { type: "Person", id: "users/bob", name: "Bob" } }),
+      );
+      await postAndSettle(createReactionAddedBody({ content: "👎" }));
+      await postAndSettle(first);
+      expect(
+        vi
+          .mocked(core.channel.inbound.dispatch)
+          .mock.calls.map(([request]) => request.ctxPayload.MessageSid),
+      ).toEqual([
+        "4243:reaction:ab20ea7273275003362ba906291a4cf0",
+        "4243:reaction:d973c28fd3482ee0cdd93d719fed5739",
+        "4243:reaction:e9617107d6b25bd04e743c9de8a809c6",
+        "4243:reaction:4666910aaae2ac3d948039ec490bf6ea",
+      ]);
+    } finally {
+      controller.abort();
+      await task;
+    }
+  });
+
+  it("completes a pending reaction without delivery after notifications are turned off", async () => {
+    const eventId = "4243:reaction:ab20ea7273275003362ba906291a4cf0";
+    const body = createReactionAddedBody();
+    const interrupted = startSpool(queue, deferredDelivery(), { reactionNotifications: "all" });
+    await receive(interrupted, body);
+    await expectClaim(eventId, "room:redacted-room-token", body);
+    await interrupted.stop();
+
+    const deliver = adoptedDelivery();
+    const log = vi.fn();
+    const disabled = startSpool(queue, deliver, { log, reactionNotifications: "off" });
+    await disabled.waitForIdle();
+    expect(log).toHaveBeenCalledWith(
+      "nextcloud-talk: drop reaction on message 4243 (reactionNotifications=off)",
+    );
+    await disabled.stop();
+
+    const reenabled = startSpool(queue, deliver, { reactionNotifications: "all" });
+    await receive(reenabled, body);
+    expect(deliver).not.toHaveBeenCalled();
+    expect((await queue.enqueue(eventId, {} as NextcloudTalkIngressPayload)).kind).toBe(
+      "completed",
+    );
+  });
 
   it("bounds malformed file metadata as an unavailable attachment", async () => {
     const body = activityBody({
@@ -366,17 +511,50 @@ describe("Nextcloud Talk durable ingress", () => {
     expect(deliver.mock.calls[0]?.[0]).not.toHaveProperty("attachment");
   });
 
-  it.each([
+  it.each<[string, string, SpoolOptions["reactionNotifications"]?]>([
     ["malformed normal-message", activityBody({ id: "4246", content: "{not-json" })],
     ["participant_joined", activityBody({ id: "4243", name: "participant_joined", content: "{}" })],
     [
       "non-message document",
       JSON.stringify({ type: "Create", object: { type: "Document", id: "file-1" } }),
     ],
-  ])("ignores %s without consuming its message id", async (_name, body) => {
+    ["reaction by default", createReactionAddedBody()],
+    ["reaction with notifications off", createReactionAddedBody(), "off"],
+    [
+      "bot reaction",
+      createReactionAddedBody({
+        actor: {
+          type: "Person",
+          id: "bots/bot-0123456789abcdef0123456789abcdef01234567",
+          name: "OpenClaw",
+        },
+      }),
+      "all",
+    ],
+    ["reaction removal", createReactionRemovedBody(), "all"],
+    ["reaction without a timestamp", createReactionAddedBody({ published: undefined }), "all"],
+    ["reaction with an empty emoji", createReactionAddedBody({ content: "" }), "all"],
+    [
+      "reaction with an oversized emoji",
+      createReactionAddedBody({ content: "a".repeat(33) }),
+      "all",
+    ],
+    [
+      "reaction on a non-numeric message id",
+      createReactionAddedBody({ object: { ...reactedNote, id: "4243:reaction:1" } }),
+      "all",
+    ],
+    [
+      "reaction outside a conversation",
+      createReactionAddedBody({
+        target: { type: "Note", id: "redacted-room-token", name: "Receipts" },
+      }),
+      "all",
+    ],
+  ])("ignores %s without consuming its message id", async (_name, body, reactionNotifications) => {
     const deliver = vi.fn();
     const log = vi.fn();
-    await expectIgnored(startSpool(queue, deliver, { log }), body, deliver);
+    await expectIgnored(startSpool(queue, deliver, { log, reactionNotifications }), body, deliver);
     expect(log).toHaveBeenCalledOnce();
   });
 });

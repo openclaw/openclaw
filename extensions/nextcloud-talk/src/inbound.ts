@@ -275,7 +275,7 @@ export async function handleNextcloudTalkInbound(params: {
       return;
     }
   } else if (access.senderAccess.decision !== "allow") {
-    if (access.senderAccess.decision === "pairing") {
+    if (access.senderAccess.decision === "pairing" && !message.reaction) {
       if (await ignoreOwnOutboundFileShare()) {
         return;
       }
@@ -311,9 +311,10 @@ export async function handleNextcloudTalkInbound(params: {
   }
 
   const mentionRegexes = core.channel.mentions.buildMentionRegexes(config as OpenClawConfig);
-  const wasMentioned = mentionRegexes.length
-    ? core.channel.mentions.matchesMentionPatterns(message.mentionText ?? rawBody, mentionRegexes)
-    : false;
+  const wasMentioned =
+    !message.reaction && mentionRegexes.length
+      ? core.channel.mentions.matchesMentionPatterns(message.mentionText ?? rawBody, mentionRegexes)
+      : false;
   const route = resolveAgentRoute({
     cfg: config as OpenClawConfig,
     channel: CHANNEL_ID,
@@ -570,6 +571,26 @@ export async function handleNextcloudTalkInbound(params: {
           },
         )
       : undefined;
+    const reaction = message.reaction;
+    const visibleReaction = reaction?.body
+      ? filterChannelInboundQuoteContext(
+          resolveChannelContextVisibilityMode({
+            cfg: config,
+            channel: CHANNEL_ID,
+            accountId: account.accountId,
+          }),
+          {
+            id: reaction.messageId,
+            body: reaction.body,
+            senderAllowed: resolveInboundSupplementalSenderAllowed({
+              isGroup,
+              groupPolicy: senderGroupPolicy,
+              allowFrom: [],
+              isSenderAllowed: () => false,
+            }),
+          },
+        )
+      : undefined;
 
     const ctxPayload = core.channel.inbound.buildContext({
       channelIngress: access,
@@ -620,7 +641,9 @@ export async function handleNextcloudTalkInbound(params: {
                   isQuote: true,
                 },
               ]
-            : undefined,
+            : visibleReaction
+              ? [{ messageId: visibleReaction.id, body: visibleReaction.body, isQuote: true }]
+              : undefined,
       },
     });
 

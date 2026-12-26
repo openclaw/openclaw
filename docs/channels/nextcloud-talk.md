@@ -133,6 +133,28 @@ On Talk 21 and later, the agent sees the quoted message's text and author, subje
 
 For new incoming replies, the Control UI shows the visible parent’s Talk message ID above the reply. The label contains only the ID and channel name.
 
+## Reaction turns
+
+Set `reactionNotifications: "all"` to let an emoji reaction start an agent turn, for example a thumbs-up on a proposal as the go-ahead. The default `"off"` ignores reactions.
+
+```json5
+{
+  channels: {
+    "nextcloud-talk": {
+      reactionNotifications: "all",
+    },
+  },
+}
+```
+
+- Requires Talk 24 or later and a bot registered with `--feature reaction`. Older Talk versions send reactions without a timestamp, and some report the message author as the reactor, so their reactions are ignored.
+- Each reaction a person adds starts one turn with the text `[reacted with 👍 to message 123]`. The agent also sees the reacted message's text as quoted context, subject to the context-visibility policy. Talk does not name that message's author, so `contextVisibility: "allowlist"` hides the text in rooms with `groupPolicy: "allowlist"`.
+- A reaction to any message in the room counts, not only to the bot's own messages.
+- The reacting user passes the same DM, room, and sender checks as for a message. A reaction cannot mention the bot, so rooms with `requireMention: true` never start reaction turns.
+- Talk timestamps reactions to the second. Removing and re-adding the same emoji within one second counts as one reaction.
+- Removed reactions and the bot's own reactions are ignored. A reaction from an unpaired DM sender is dropped without a pairing challenge.
+- Replies to a reaction turn quote the reacted message, subject to `replyToMode`.
+
 ## Inbound file shares
 
 Share the file into the Talk conversation. Uploading it only to Nextcloud Files does not notify the bot.
@@ -187,6 +209,7 @@ Keys live under `channels.nextcloud-talk`. Full configuration: [Configuration](/
 | `groupPolicy`                            | `allowlist \| open \| disabled` (default: allowlist)                                                                                                     |
 | `groupAllowFrom`                         | Room sender allowlist (user IDs or `accessGroup:<name>`); falls back to `allowFrom` when unset                                                           |
 | `rooms`                                  | Per-room settings and allowlist ([Rooms](#rooms-groups))                                                                                                 |
+| `reactionNotifications`                  | `off \| all` (default: off). `all` starts an agent turn for each reaction a user adds ([Reaction turns](#reaction-turns))                                |
 | `historyLimit`, `dmHistoryLimit`         | Group and DM history limits (0 disables)                                                                                                                 |
 | `dms`                                    | Per-DM overrides keyed by user ID (`historyLimit`)                                                                                                       |
 | `textChunkLimit`                         | Outbound text chunk size in chars (default: 4000)                                                                                                        |

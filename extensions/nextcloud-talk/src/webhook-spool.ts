@@ -95,8 +95,14 @@ export function createNextcloudTalkWebhookSpool(options: {
   adoptionStallTimeoutMs?: number;
   abortSignal?: AbortSignal;
   legacyReplayStore?: NextcloudTalkLegacyReplayStore | null;
+  reactionNotifications?: "off" | "all";
 }) {
   let queue = options.queue;
+  const reactionsEnabled = options.reactionNotifications === "all";
+  const inspectEvent = (rawEvent: string, context: { phase: "admission" | "claim" }) =>
+    inspectNextcloudTalkWebhookEnvelope(rawEvent, {
+      reactions: reactionsEnabled || context.phase === "claim",
+    });
 
   const getQueue = (): ChannelIngressQueue<NextcloudTalkIngressPayload> => {
     queue ??= getNextcloudTalkRuntime().state.openChannelIngressQueue<NextcloudTalkIngressPayload>({
@@ -127,10 +133,10 @@ export function createNextcloudTalkWebhookSpool(options: {
     NextcloudTalkIngressPayload
   >({
     queue: getQueue,
-    inspect: inspectNextcloudTalkWebhookEnvelope,
-    inspectAsync: async (rawEvent) => {
+    inspect: inspectEvent,
+    inspectAsync: async (rawEvent, context) => {
       await startAfterMigration;
-      return inspectNextcloudTalkWebhookEnvelope(rawEvent);
+      return inspectEvent(rawEvent, context);
     },
     payload: {
       version: NEXTCLOUD_TALK_INGRESS_PAYLOAD_VERSION,
@@ -150,6 +156,12 @@ export function createNextcloudTalkWebhookSpool(options: {
     },
     deliver: async (_rawEvent, lifecycle, claim) => {
       const message = parseClaimedMessage(claim.payload, claim.id);
+      if (message.reaction && !reactionsEnabled) {
+        options.runtime.log?.(
+          `nextcloud-talk: drop reaction on message ${message.reaction.messageId} (reactionNotifications=off)`,
+        );
+        return;
+      }
       await options.deliver(message, lifecycle);
     },
     pollIntervalMs: options.pollIntervalMs ?? NEXTCLOUD_TALK_INGRESS_POLL_INTERVAL_MS,
