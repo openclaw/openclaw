@@ -299,8 +299,12 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
 ### Inbound attachments that fail to download
 
-By default, each Telegram `getFile` request has 30 seconds. Attachments in one message, album, or forwarded burst share two minutes for lookups and downloads. Replied-to media gets a separate two minutes.
+By default, each Telegram `getFile` lookup has 30 seconds. Attachments in one message, album, or forwarded burst share two minutes for lookups and downloads. Replied-to media gets a separate two minutes.
 
-If you set a loopback `apiRoot` and configure `trustedLocalFileRoots`, each `getFile` request has 150 seconds. Attachments and replied-to media each get a separate 630-second budget. A loopback URL alone keeps the defaults.
+With a loopback HTTP or HTTPS `apiRoot` and configured `trustedLocalFileRoots`, each lookup has 150 seconds. Attachments and replied-to media each get a separate 630-second budget. Public endpoints and loopback URLs without trusted roots keep the defaults. OpenClaw can retry early connection failures. Once a lookup uses the full 150 seconds, OpenClaw skips that file. Later messages in the same chat or topic may wait longer.
 
-If a download fails or times out, the agent still receives the text with `[media unavailable: download failed]`. The chat gets "⚠️ Failed to download media. Please try again." Other photos in the album and later messages can still arrive. Send the failed attachment again to retry. If the Gateway shuts down during processing, it replays the interrupted message after restart.
+- **Single attachment.** The agent receives the text with `[media unavailable: download failed]`. OpenClaw normally warns the chat that the download failed.
+- **Album.** The agent receives the available files. The chat warning reports how many arrived and how many OpenClaw skipped.
+- **Quoted media.** The agent still receives the quoted text without the missing file. If only the quoted file fails, OpenClaw adds no unavailable-media marker and sends no chat warning.
+
+Resend a missing attachment to retry. If the Gateway stops during media processing before it hands the message to the agent, the queued update can be retried after restart.

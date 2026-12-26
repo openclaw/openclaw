@@ -44,7 +44,10 @@ describe("getFile transport deadline", () => {
       new Promise((resolve, reject) => {
         const abort = () => {
           clearTimeout(response);
-          reject(init?.signal?.reason);
+          const reason: unknown = init?.signal?.reason;
+          reject(
+            reason instanceof Error ? reason : new Error("getFile aborted", { cause: reason }),
+          );
         };
         const response =
           replyAt === undefined

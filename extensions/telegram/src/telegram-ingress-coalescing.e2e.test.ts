@@ -235,11 +235,13 @@ describe("Telegram durable ingress coalescing", () => {
       toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
     });
     const requests: { id: string; origin: string; startedAt: number; abortedAt?: number }[] = [];
-    const warningSends: number[] = [];
+    const warnings: string[] = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.pathname.endsWith("/sendMessage")) {
-        warningSends.push(Date.now());
+        const payload =
+          typeof init?.body === "string" ? (JSON.parse(init.body) as { text: string }) : undefined;
+        warnings.push(payload?.text ?? "");
       }
       if (!url.pathname.endsWith("/getFile")) {
         return Response.json({ ok: true, result: true });
@@ -257,7 +259,10 @@ describe("Telegram durable ingress coalescing", () => {
         const abort = () => {
           clearTimeout(timer);
           request.abortedAt = Date.now();
-          reject(signal?.reason);
+          const reason: unknown = signal?.reason;
+          reject(
+            reason instanceof Error ? reason : new Error("getFile aborted", { cause: reason }),
+          );
         };
         const timer =
           responseDelayMs === undefined
@@ -293,7 +298,7 @@ describe("Telegram durable ingress coalescing", () => {
       pollIntervalMs: 60_000,
     });
     resources.monitor.start();
-    return { ...resources, requests, warningSends };
+    return { ...resources, requests, warnings };
   }
 
   const slowLocalGetFileMs = 129_000;
@@ -406,37 +411,8 @@ describe("Telegram durable ingress coalescing", () => {
   it.for(["video", "album", "quote"] as const)(
     "bounds stalled local %s hydration and releases the next update without a replay",
     async (mode, { signal }) => {
-      const { bot, monitor, requests, warningSends } = await createLocalMediaMonitor();
+      const { monitor, requests, warnings } = await createLocalMediaMonitor();
       const queue = openTelegramIngressQueue({ stateDir });
-      const realStart = vi.getRealSystemTime();
-      const clockStart = Date.now();
-      const timeline: object[] = [];
-      const trace = (event: string, facts?: object) => {
-        timeline.push({
-          event,
-          wallMs: vi.getRealSystemTime() - realStart,
-          clockMs: Date.now() - clockStart,
-          ...facts,
-        });
-      };
-      const traceQueue = async (event: string) => {
-        const pending = await queue.listPending({ limit: "all" });
-        const claims = await queue.listClaims();
-        trace(event, {
-          pending: pending.map(({ id, attempts }) => ({ id, attempts })),
-          claims: claims.map(({ id, attempts }) => ({ id, attempts })),
-          turns: downstreamTurns.mock.calls.map(([turn]) => turn.RawBody),
-        });
-      };
-      const followerEntered = createDeferred<void>();
-      const handleUpdate = bot.handleUpdate.bind(bot);
-      const middleware = vi.spyOn(bot, "handleUpdate").mockImplementation((update) => {
-        trace("middleware entered", { updateId: update.update_id });
-        if (update.update_id === 946) {
-          followerEntered.resolve();
-        }
-        return handleUpdate(update);
-      });
       const failedTurn = captureNextDownstreamTurn();
       const nextTurn = captureNextDownstreamTurn();
       const video = videoUpdate(941, "stalled video");
@@ -450,109 +426,98 @@ describe("Telegram durable ingress coalescing", () => {
       };
       const updates = mode === "album" ? album : [mode === "quote" ? quote : video];
       const sourceIds = new Set(updates.map(({ update_id }) => telegramQueueEventId(update_id)));
-      try {
-        for (const update of updates) {
-          await withinTest(monitor.admit(update), signal);
-          if (mode === "album") {
-            await withinTest(monitor.waitForIdle(), signal);
-          }
-        }
+      for (const update of updates) {
+        await withinTest(monitor.admit(update), signal);
         if (mode === "album") {
-          await vi.advanceTimersByTimeAsync(40);
-        }
-        const expectedIds =
-          mode === "album"
-            ? album.map(({ message }) => message.video.file_id)
-            : [mode === "quote" ? "video-940" : "video-941"];
-        await awaitLocalRequests(requests, expectedIds.slice(0, 1), signal);
-        await withinTest(
-          monitor.admit(textUpdate({ updateId: 946, messageId: 946, text: "following text" })),
-          signal,
-        );
-        trace("follower admitted");
-        for (const index of expectedIds.keys()) {
-          await awaitLocalRequests(requests, expectedIds.slice(0, index + 1), signal);
-          const request = requests[index]!;
-          const deadline = request.startedAt + 150_000;
-          await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
-          expect(request.abortedAt).toBeUndefined();
-          expect(downstreamTurns).not.toHaveBeenCalled();
-          await vi.advanceTimersByTimeAsync(1);
-          expect(request.abortedAt).toBe(deadline);
-          trace("getFile aborted", { fileId: request.id });
-        }
-        await withinTest(
-          vi.waitFor(() => expect(downstreamTurns.mock.calls.length).toBeGreaterThan(0), {
-            timeout: 45_000,
-            interval: 20,
-          }),
-          signal,
-        );
-        await withinTest(failedTurn, signal);
-        await withinTest(traceQueue("first turn dispatched"), signal);
-        for (;;) {
-          const [pending, claims] = await withinTest(
-            Promise.all([queue.listPending({ limit: "all" }), queue.listClaims()]),
-            signal,
-          );
-          if (![...pending, ...claims].some(({ id }) => sourceIds.has(id))) {
-            break;
-          }
-          await withinTest(
-            new Promise<void>((resolve) => {
-              scheduleStoragePoll(resolve, 25);
-            }),
-            signal,
-          );
-        }
-        await withinTest(traceQueue("source claims settled"), signal);
-        await withinTest(followerEntered.promise, signal);
-        await withinTest(
-          vi.waitFor(() => expect(downstreamTurns).toHaveBeenCalledTimes(2), {
-            timeout: 45_000,
-            interval: 20,
-          }),
-          signal,
-        );
-        await withinTest(nextTurn, signal);
-        await withinTest(traceQueue("follower dispatched"), signal);
-        await withinTest(monitor.waitForIdle(), signal);
-        await withinTest(monitor.waitForDeferredClaims(), signal);
-        expect(downstreamTurns.mock.calls.map(([turn]) => turn.RawBody)).toEqual([
-          "stalled video",
-          "following text",
-        ]);
-        const first = downstreamTurns.mock.calls[0]?.[0];
-        if (mode === "quote") {
-          expect(first?.ReplyChain?.[0]?.body).toBe("earlier video");
-          expect(first?.ReplyChain?.[0]?.mediaPath).toBeUndefined();
-        } else {
-          expect(first?.Body).toContain("[media unavailable");
-        }
-        expect(first?.media?.some((media) => media.path)).not.toBe(true);
-        expect(requests.every(({ abortedAt }) => abortedAt !== undefined)).toBe(true);
-        const requestsBeforeRedelivery = requests.length;
-        await tombstones(...updates.map(({ update_id }) => update_id), 946);
-        for (const update of updates) {
-          await withinTest(monitor.admit(update), signal);
-        }
-        await withinTest(monitor.waitForIdle(), signal);
-        expect(requests).toHaveLength(requestsBeforeRedelivery);
-        expect(downstreamTurns).toHaveBeenCalledTimes(2);
-      } catch (error) {
-        await traceQueue("failure").catch(() => {});
-        throw error;
-      } finally {
-        middleware.mockRestore();
-        if (process.env.OPENCLAW_TEST_TELEGRAM_INGRESS_TIMELINE === "1") {
-          console.info(
-            `[telegram ingress timeline] ${mode} ${JSON.stringify({
-              timeline,
-              warningSendsMs: warningSends.map((sentAt) => sentAt - clockStart),
-            })}`,
-          );
+          await withinTest(monitor.waitForIdle(), signal);
         }
       }
+      if (mode === "album") {
+        await vi.advanceTimersByTimeAsync(40);
+      }
+      const expectedIds =
+        mode === "album"
+          ? album.map(({ message }) => message.video.file_id)
+          : [mode === "quote" ? "video-940" : "video-941"];
+      await awaitLocalRequests(requests, expectedIds.slice(0, 1), signal);
+      await withinTest(
+        monitor.admit(textUpdate({ updateId: 946, messageId: 946, text: "following text" })),
+        signal,
+      );
+      for (const index of expectedIds.keys()) {
+        await awaitLocalRequests(requests, expectedIds.slice(0, index + 1), signal);
+        const request = requests[index]!;
+        const deadline = request.startedAt + 150_000;
+        await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
+        expect(request.abortedAt).toBeUndefined();
+        expect(downstreamTurns).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(request.abortedAt).toBe(deadline);
+      }
+      await withinTest(
+        vi.waitFor(() => expect(downstreamTurns.mock.calls.length).toBeGreaterThan(0), {
+          timeout: 45_000,
+          interval: 20,
+        }),
+        signal,
+      );
+      await withinTest(failedTurn, signal);
+      for (;;) {
+        const [pending, claims] = await withinTest(
+          Promise.all([queue.listPending({ limit: "all" }), queue.listClaims()]),
+          signal,
+        );
+        if (![...pending, ...claims].some(({ id }) => sourceIds.has(id))) {
+          break;
+        }
+        await withinTest(
+          new Promise<void>((resolve) => {
+            scheduleStoragePoll(resolve, 25);
+          }),
+          signal,
+        );
+      }
+      await withinTest(
+        vi.waitFor(() => expect(downstreamTurns).toHaveBeenCalledTimes(2), {
+          timeout: 45_000,
+          interval: 20,
+        }),
+        signal,
+      );
+      await withinTest(nextTurn, signal);
+      await withinTest(monitor.waitForIdle(), signal);
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      expect(downstreamTurns.mock.calls.map(([turn]) => turn.RawBody)).toEqual([
+        "stalled video",
+        "following text",
+      ]);
+      const first = downstreamTurns.mock.calls[0]?.[0];
+      if (mode === "quote") {
+        expect(first?.ReplyChain?.[0]?.body).toBe("earlier video");
+        expect(first?.ReplyChain?.[0]?.mediaPath).toBeUndefined();
+        expect(first?.Body).not.toContain("[media unavailable");
+        expect(warnings).toEqual([]);
+      } else {
+        expect(first?.Body).toContain(
+          mode === "album"
+            ? "[media unavailable: 4 of 4 attachments could not be downloaded]"
+            : "[media unavailable: download failed]",
+        );
+        expect(warnings).toEqual([
+          expect.stringContaining(
+            mode === "album" ? "Received 0 of 4 videos" : "Failed to download media",
+          ),
+        ]);
+      }
+      expect(first?.media?.some((media) => media.path)).not.toBe(true);
+      expect(requests.map(({ id }) => id)).toEqual(expectedIds);
+      await tombstones(...updates.map(({ update_id }) => update_id), 946);
+      for (const update of updates) {
+        await withinTest(monitor.admit(update), signal);
+      }
+      await withinTest(monitor.waitForIdle(), signal);
+      expect(requests.map(({ id }) => id)).toEqual(expectedIds);
+      expect(downstreamTurns).toHaveBeenCalledTimes(2);
     },
   );
 
