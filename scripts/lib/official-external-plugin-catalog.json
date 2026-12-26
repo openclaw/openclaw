@@ -860,6 +860,9 @@
           "label": "Tavily"
         },
         "contracts": {
+          "webFetchProviders": [
+            "tavily"
+          ],
           "webSearchProviders": [
             "tavily"
           ],

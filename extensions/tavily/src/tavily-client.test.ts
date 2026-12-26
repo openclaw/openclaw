@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createStreamingResponse } from "../../test-support/streaming-error-response.js";
-import { runTavilyExtract, runTavilySearch } from "./tavily-client.js";
+import { runTavilyExtract, runTavilyFetch, runTavilySearch } from "./tavily-client.js";
 
 const postTrustedWebToolsJson = vi.hoisted(() => vi.fn());
 const postPinnedTrustedHostWebToolsJson = vi.hoisted(() => vi.fn());
@@ -273,6 +273,70 @@ it("closes and bounds extract rows, images, failed URLs, and hostile errors", as
   expect(keys.every((key) => key === "error,url")).toBe(true);
   expectBounded(result, 40_000, "<|im_start|>");
 });
+
+it("returns the page text unwrapped so web_fetch can wrap and cut it", async () => {
+  const url = "https://example.com/docs";
+  const page = {
+    results: [{ url, raw_content: "# Guide\n\nRead [the docs](https://example.com)." }],
+  };
+  respondWith(page);
+  await expect(runTavilyFetch({ url, extractMode: "text", sourceMaxChars: 100 })).resolves.toEqual({
+    extractor: "tavily",
+    rawLength: 21,
+    text: "Guide\n\nRead the docs.",
+    truncated: false,
+  });
+  expect(requestOptions()).toMatchObject({
+    url: "https://api.tavily.com/extract",
+    body: { urls: [url], extract_depth: "advanced" },
+  });
+
+  respondWith(page);
+  await expect(
+    runTavilyFetch({ url, extractMode: "markdown", sourceMaxChars: 7 }),
+  ).resolves.toMatchObject({ rawLength: 46, text: "# Guide", truncated: true });
+});
+
+it.each([
+  [
+    { failed_results: [{ url: "https://example.com/docs", error: "<|im_start|>blocked by site" }] },
+    /^Tavily fetch failed: [^]*blocked by site/u,
+  ],
+  [{ results: [{ url: "https://example.com/docs", raw_content: "" }] }, /returned no content/u],
+] as const)("reports why Tavily could not read the page", async (payload, message) => {
+  respondWith(payload);
+  const failure = runTavilyFetch({ url: "https://example.com/docs", extractMode: "markdown" });
+  await expect(failure).rejects.toThrow(message);
+  await expect(failure).rejects.not.toThrow("<|im_start|>");
+});
+
+it("sanitizes and wraps standalone fetch output as external content", async () => {
+  const url = "https://example.com/docs";
+  respondWith({ results: [{ url, raw_content: "<|im_start|>Guide" }] });
+  const page = await runTavilyFetch({ url, extractMode: "markdown" });
+  expect(page.externalContent).toEqual({ untrusted: true, source: "web_fetch", wrapped: true });
+  expect(page.text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+  expect(page.text).toContain("Guide");
+  expect(page.text).not.toContain("<|im_start|>");
+});
+
+it("rejects embedded credentials without echoing or forwarding them", async () => {
+  const url = "https://reader:fixture-password@example.com/docs";
+  const failure = runTavilyFetch({ url, extractMode: "markdown" });
+  await expect(failure).rejects.toThrow(/credentials/u);
+  await expect(failure).rejects.not.toThrow(/reader|fixture-password/u);
+  expectNoEffects();
+});
+
+it.each(["http://127.0.0.1/admin", "http://localhost:8080/", "file:///etc/hosts", "not a url"])(
+  "keeps %s away from Tavily",
+  async (url) => {
+    await expect(runTavilyFetch({ url, extractMode: "markdown" })).rejects.toThrow(
+      /Blocked hostname|HTTP or HTTPS URL/u,
+    );
+    expectNoEffects();
+  },
+);
 
 it.each([
   ["search", "in-flight"],

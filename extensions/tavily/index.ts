@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/provider-web-search";
 import { Type } from "typebox";
 import { runTavilyExtract, runTavilySearch } from "./src/tavily-client.js";
+import { createTavilyWebFetchProvider } from "./src/tavily-fetch-provider.js";
 import { createTavilyWebSearchProvider } from "./src/tavily-search-provider.js";
 
 const TavilySearchToolSchema = Type.Object(
@@ -91,6 +92,7 @@ export default definePluginEntry({
       ctx?.getRuntimeConfig?.() ?? ctx?.runtimeConfig ?? ctx?.config ?? api.config;
 
     api.registerWebSearchProvider(createTavilyWebSearchProvider());
+    api.registerWebFetchProvider(createTavilyWebFetchProvider());
     api.registerTool(
       (ctx) => ({
         name: "tavily_search",

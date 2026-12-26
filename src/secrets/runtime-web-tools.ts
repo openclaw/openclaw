@@ -19,6 +19,7 @@ import {
 } from "../plugins/web-provider-public-artifacts.explicit.js";
 import { createLazyRuntimeSurface } from "../shared/lazy-runtime.js";
 import { normalizeSecretInput } from "../utils/normalize-secret-input.js";
+import { getPath } from "./path-utils.js";
 import { secretRefKey } from "./ref-contract.js";
 import {
   describeSecretResolutionError,
@@ -615,37 +616,58 @@ export async function resolveRuntimeWebTools(params: {
         let unresolvedRefReason: SecretResolutionResult<SecretResolutionSource>["unresolvedRefReason"];
 
         if (kind === "fetch" && ref.source === "env" && !envVars.includes(ref.id)) {
-          throw new Error(`${path} SecretRef is not allowed for this provider.`);
-        } else {
-          try {
-            const resolved = await resolveSecretRefValues([ref], {
-              config: sourceConfig,
-              env: context.env,
-              cache: context.cache,
-              manifestRegistry: context.manifestRegistry,
+          const provider = providers.find((entry) => entry.id === providerId);
+          const sharedRef =
+            provider &&
+            path === provider.credentialPath &&
+            path === `plugins.entries.${provider.pluginId}.config.webSearch.apiKey`
+              ? coerceSecretRef(
+                  getPath(sourceConfig, [
+                    "plugins",
+                    "entries",
+                    provider.pluginId,
+                    "config",
+                    "webSearch",
+                    "apiKey",
+                  ]),
+                  defaults,
+                )
+              : undefined;
+          if (!sharedRef || secretRefKey(sharedRef) !== secretRefKey(ref)) {
+            throw new Error(`${path} SecretRef is not allowed for this provider.`);
+          }
+          if (!rawProvider && webTools.search.selectedProvider !== providerId) {
+            return { source: "missing", secretRefConfigured: true };
+          }
+        }
+        try {
+          const resolved = await resolveSecretRefValues([ref], {
+            config: sourceConfig,
+            env: context.env,
+            cache: context.cache,
+            manifestRegistry: context.manifestRegistry,
+          });
+          const resolvedValue = resolved.get(secretRefKey(ref));
+          if (!isExpectedResolvedSecretValue(resolvedValue, "string")) {
+            const error = new Error(`${path} resolved to a non-string or empty value.`);
+            associateFailure(error, "resolved secret value was invalid");
+            throw error;
+          }
+          resolvedFromRef = normalizeSecretInput(resolvedValue);
+        } catch (error) {
+          const reason = describeSecretResolutionError(error);
+          if (!reason || !isRetryableSecretDegradationReason(reason)) {
+            if (reason) {
+              associateFailure(error, reason);
+            }
+            throw error;
+          }
+          unresolvedRefReason = reason;
+          if (isProviderScopedSecretResolutionError(error)) {
+            providerFailuresByRefKey.set(secretRefKey(ref), {
+              source: error.source,
+              provider: error.provider,
             });
-            const resolvedValue = resolved.get(secretRefKey(ref));
-            if (!isExpectedResolvedSecretValue(resolvedValue, "string")) {
-              const error = new Error(`${path} resolved to a non-string or empty value.`);
-              associateFailure(error, "resolved secret value was invalid");
-              throw error;
-            }
-            resolvedFromRef = normalizeSecretInput(resolvedValue);
-          } catch (error) {
-            const reason = describeSecretResolutionError(error);
-            if (!reason || !isRetryableSecretDegradationReason(reason)) {
-              if (reason) {
-                associateFailure(error, reason);
-              }
-              throw error;
-            }
-            unresolvedRefReason = reason;
-            if (isProviderScopedSecretResolutionError(error)) {
-              providerFailuresByRefKey.set(secretRefKey(ref), {
-                source: error.source,
-                provider: error.provider,
-              });
-            }
           }
         }
 
