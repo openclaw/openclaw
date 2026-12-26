@@ -289,10 +289,11 @@ These do not stop an interactive child chat. Stop that chat itself.
 - **Delete:** `archivedOnly: true` requires an archived session. A missing session
   succeeds with `deleted: false`. A failed `expectedSessionId`,
   `expectedLifecycleRevision`, or `expectedSessionUpdatedAt` check returns
-  `INVALID_REQUEST` with `session-changed`.
+  `INVALID_REQUEST` with `session-changed`. Deleted long transcripts
+  are removed after the reply. Their session IDs can't be reused until then.
 - **Purge:** administrators can add `purge: true` with an exact
   `expectedSessionId` and without `deleteTranscript`. It returns `purged` or
-  `already-absent`.
+  `already-absent` once the history is removed. On `UNAVAILABLE`, retry.
 
 <Warning>
 Purge removes the session, its transcript, and its search rows, and makes no backup
