@@ -2996,6 +2996,22 @@ describe("agent event handler", () => {
       expect(changes()[0]).toMatchObject({ session: { key: sessionKey, activeModel: "primary" } });
     });
 
+    it("withholds a rowless model change for an alias of a private session", () => {
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        session: { mainKey: "dashboard:incognito-model" },
+      });
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(0);
+      expect(logErrorMock).not.toHaveBeenCalled();
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(1);
+    });
+
     it("retries an unchanged model snapshot after publication fails", async () => {
       const { broadcastToConnIds, changes, observe, sessionEventSubscribers } =
         createModelHarness();

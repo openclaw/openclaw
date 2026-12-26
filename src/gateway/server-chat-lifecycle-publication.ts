@@ -1,10 +1,11 @@
-import { getRuntimeConfig } from "../config/io.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { projectedAgentRunInputKey } from "../infra/agent-run-projection.js";
 import type { AgentRunContext } from "../infra/agent-run-registry.types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logError } from "../logger.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
@@ -148,9 +149,14 @@ export function createSessionLifecyclePublisher(
         read,
       );
       if (!snapshot.session) {
-        const cfg = getRuntimeConfig();
-        const owner = resolveSessionEventAgentScope(cfg, sessionKey, agentId)?.[1];
-        if (owner && resolveIncognitoSessionStoreKey(cfg, owner, sessionKey)) {
+        // Durable sessions can publish without a prepared runtime. Private keys
+        // still need a row, including aliases resolved by the active config.
+        const cfg = getRuntimeConfigSnapshot();
+        const owner = cfg && resolveSessionEventAgentScope(cfg, sessionKey, agentId)?.[1];
+        if (
+          isIncognitoSessionKey(sessionKey) ||
+          (cfg && owner && resolveIncognitoSessionStoreKey(cfg, owner, sessionKey))
+        ) {
           return false;
         }
       }
