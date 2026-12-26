@@ -35,6 +35,7 @@ import { prepareSessionsSendFollowup } from "./sessions-send-followup-custody.js
 it.each([
   "unchanged",
   "revision",
+  "parent replaced",
   "policy",
   "revoked",
   "child writer handoff",
@@ -96,6 +97,7 @@ it.each([
               sessionKey: requesterSessionKey,
               operationalRunInstance,
               approvalAuthority,
+              operatorAuthority: source.authority,
               receiptAuthority: () => {
                 if (!runs.validateAgentRunDelegatedAuthority(approvalAuthority)) {
                   throw new Error("agent tool caller authority is no longer active");
@@ -120,10 +122,25 @@ it.each([
       const attempt = () => request!.requesterAuthority!.run("completion", async () => "accepted");
       await expect(attempt()).resolves.toBe("accepted");
       if (change === "revision" || change === "revision while blocked") {
-        await replaceSessionEntry(
+        const current = await replaceSessionEntry(
           { agentId: "main", sessionKey: requesterSessionKey },
-          { ...requester, updatedAt: 2, label: "Progress after retaining completion" },
+          {
+            ...requester,
+            lifecycleRevision: "after",
+            updatedAt: 2,
+            label: "Progress after retaining completion",
+          },
         );
+        expect(current?.sessionId).toBe(requester.sessionId);
+        expect(current?.lifecycleRevision).not.toBe(requester.lifecycleRevision);
+      } else if (change === "parent replaced") {
+        const replacement = await replaceSessionEntry(
+          { agentId: "main", sessionKey: requesterSessionKey },
+          { sessionId: "replacement", lifecycleRevision: "new", updatedAt: 2 },
+        );
+        expect(replacement?.sessionId).toBe("replacement");
+        expect(() => request!.custody.assertCurrent()).toThrow();
+        return;
       } else if (change === "child writer handoff") {
         const sharing = await prepareSessionMutationFacts({
           cfg,

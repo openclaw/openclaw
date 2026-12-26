@@ -196,6 +196,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     ];
   };
   const callerSource = {
+    requesterOrigin: attempt.requesterOrigin,
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
     userTurnEntryId: userTurnEntryId(),
