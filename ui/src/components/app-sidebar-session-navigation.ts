@@ -566,9 +566,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     ReturnType<typeof restoreSnapshotNavigation>
   >();
   private readonly snapshotPage = new SidebarProjectionMemo<
-    ReturnType<typeof restoreSnapshotNavigation> & { routeShapedWindow: boolean }
+    ReturnType<typeof restoreSnapshotNavigation> & { routeHidRow: boolean }
   >();
-  /** Redraws the cached page for a chat not on screen, or once after one that shaped the page. */
+  /** Redraws the cached page for a chat not on screen, or once after one that hid a row. */
   private snapshotRoute: SidebarRouteSelection | null = null;
 
   private restoredSnapshot(model: SidebarSnapshotModel) {
@@ -592,7 +592,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       row.key === route.activeKey || sidebarRouteBelow(row, route);
     if (
       !this.snapshotRoute?.activeKey ||
-      this.snapshotPage.current?.routeShapedWindow ||
+      this.snapshotPage.current?.routeHidRow ||
       !this.snapshotPage.current?.sections.some(({ rows }) => rows.some(isRouted))
     ) {
       this.snapshotRoute = route;
@@ -608,7 +608,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       ],
       () => {
         const regrouped = model.mode === "chip" && model.grouping !== grouping;
-        const { sections, routeShapedWindow } = this.sessionProjection.pageCachedSections(
+        const { sections, routeHidRow } = this.sessionProjection.pageCachedSections(
           regrouped
             ? saved.sections.map((it) => regroupCachedSection(it, grouping))
             : saved.sections,
@@ -629,7 +629,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
             ? []
             : visibleSectionRows(section, collapsedSections, nested),
         );
-        return { ...saved, sections, visibleRows, routeShapedWindow };
+        return { ...saved, sections, visibleRows, routeHidRow };
       },
     );
   }

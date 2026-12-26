@@ -1352,6 +1352,7 @@ describe("sidebar projection memo", () => {
     { opened: [19, null, 0], collapse: false },
     { opened: [19, 0, null], collapse: false },
     { opened: [0, 19, 0], collapse: true },
+    { opened: [19, 17, 5], collapse: false },
   ])(
     "keeps the off-page chat just left when live rows arrive (opened: $opened, Collapse: $collapse)",
     async ({ opened, collapse }) => {
@@ -1370,7 +1371,7 @@ describe("sidebar projection memo", () => {
             : { activeRouteId: "chat", sessionKey: keys[index]! },
         );
       }
-      const cached = [...keys.slice(0, 15), keys[19]];
+      const cached = keys.filter((_, index) => index < 15 || opened.includes(index));
       expect(shown()).toEqual(cached);
 
       owner.releaseSidebarSnapshot();

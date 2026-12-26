@@ -190,6 +190,7 @@ function limitSectionRows(
   let ordinaryRetainedSlots = visibleLimit;
   let hiddenIncognitoCount = 0;
   let routeShaped = false;
+  let routeHidRow = false;
   const visible = rows.filter((row) => {
     const shown =
       required(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0);
@@ -199,9 +200,10 @@ function limitSectionRows(
       hiddenIncognitoCount++;
     }
     routeShaped ||= shown !== ordinary;
+    routeHidRow ||= !shown && ordinary === true;
     return shown;
   });
-  return { rows: visible, hiddenIncognitoCount, routeShaped };
+  return { rows: visible, hiddenIncognitoCount, routeShaped, routeHidRow };
 }
 
 function requiredBy(route: SidebarRouteSelection) {
@@ -790,8 +792,8 @@ export class SidebarSessionProjection {
     route: SidebarRouteSelection,
     /** Null leaves a section as it was saved. */
     limitOf: (section: T) => number | null,
-  ): { sections: T[]; routeShapedWindow: boolean } {
-    let routeShapedWindow = false;
+  ): { sections: T[]; routeHidRow: boolean } {
+    let routeHidRow = false;
     const previousVisited = this.#visitedPages;
     const visitedPages = new Set<string>();
     this.#visitedPages = visitedPages;
@@ -805,15 +807,14 @@ export class SidebarSessionProjection {
       }
       const page = (window?: ReadonlySet<string>) =>
         limitSectionRows(section.rows, visibleLimit, window, requiredBy(route));
-      const { rows, routeShaped } = page(previousWindows.get(section.id));
+      const { rows, ...shape } = page(previousWindows.get(section.id));
+      routeHidRow ||= shape.routeHidRow;
       const visited =
         route.activeKey === null
           ? previousVisited?.has(section.id)
           : rows.length > page().rows.length;
       if (visited) {
         visitedPages.add(section.id);
-      } else {
-        routeShapedWindow ||= routeShaped;
       }
       // A draw before the route is known, at startup or in a chat switch, changes no window.
       const window =
@@ -825,7 +826,7 @@ export class SidebarSessionProjection {
       }
       return { ...section, rows, visibleRowCount: rows.length, visibleLimit };
     });
-    return { sections: pages, routeShapedWindow };
+    return { sections: pages, routeHidRow };
   }
 
   #enterWindowScope(scope: SidebarWindowScope): void {
