@@ -15,6 +15,16 @@ import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js"
 import { resolveMcpLoopbackScopedTools } from "./mcp-http.runtime.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
+const { warn } = vi.hoisted(() => ({ warn: vi.fn<(message: string) => void>() }));
+vi.mock("../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../logger.js")>()),
+  logWarn: warn,
+}));
+vi.mock("../globals.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../globals.js")>()),
+  logVerbose: warn,
+}));
+
 const dirs = useSessionStoreTempDirs(afterAll, "message-permission-capture-");
 afterEach(() => {
   vi.restoreAllMocks();
@@ -131,5 +141,55 @@ it.each([
     expect(inputs.mock.results.at(-1)?.value).toMatchObject({
       context: { sandboxed: true, sandboxWorkspaceWritable: writable },
     });
+  },
+);
+
+it.each([
+  ["http", "telegram:direct:1", true, undefined],
+  ["http", "cron:job:run:1", false, undefined],
+  ["http", "cron:job:run:1", false, "node"],
+  ["loopback", "telegram:direct:1", true, undefined],
+  ["loopback", "cron:job:run:1", false, undefined],
+  ["skill", "telegram:direct:1", true, undefined],
+  ["skill", "cron:job:run:1", false, undefined],
+] as const)(
+  "reports show_widget implied by canvas only when the provider excludes it on %s for %s, listed %s, provider %s",
+  async (surface, run, listed, messageProvider) => {
+    warn.mockClear();
+    const marker = `marker_${surface}_${listed}_${messageProvider}`;
+    const cfg: OpenClawConfig = {
+      session: { store: path.join(dirs.make(), "sessions.json") },
+      tools: { allow: ["canvas", marker] },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    setActivePluginRegistry(createTestRegistry());
+    const sessionKey = `agent:main:${run}`;
+    const tools =
+      surface === "skill"
+        ? await resolveSkillDispatchTools({
+            message: {},
+            cfg,
+            agentId: "main",
+            sessionKey,
+            workspaceDir: dirs.make(),
+            provider: "openai",
+            model: "synthetic",
+            senderIsOwner: true,
+          })
+        : (
+            await resolveGatewayScopedTools({
+              cfg,
+              sessionKey,
+              surface,
+              messageProvider,
+              senderIsOwner: true,
+            })
+          ).tools;
+    expect(tools.some((tool) => tool.name === "show_widget")).toBe(listed);
+    const warnings = warn.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.includes(marker));
+    const unknown = messageProvider ? "canvas, show_widget" : "canvas";
+    expect(warnings).toEqual([expect.stringContaining(`(${unknown}, ${marker})`)]);
   },
 );

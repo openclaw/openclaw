@@ -6,7 +6,10 @@ import {
   isToolWrappedWithBeforeToolCallHook,
   wrapToolWithBeforeToolCallHook,
 } from "./agent-tools.before-tool-call.js";
-import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
+import {
+  applyGatewayToolPolicy,
+  isGatewayToolAllowedWithoutAction,
+} from "./gateway-tool-policy.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
 import { guardScheduledOwnerOnlyTools } from "./scheduled-owner-tool-guard.js";
@@ -36,6 +39,11 @@ export function finalizeOpenClawTools(params: {
           listsFixedToolSet(sessionKey)
             ? undefined
             : (options?.listingClientCaps ?? options?.clientCaps ?? []),
+          (toolName) => {
+            if (isGatewayToolAllowedWithoutAction(toolName, config)) {
+              options?.clientCapsWithheldToolNames?.add(toolName);
+            }
+          },
         ),
         config,
       ),

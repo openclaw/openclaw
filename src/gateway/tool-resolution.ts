@@ -8,7 +8,10 @@ import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import { applyToolAvailabilityDescriptions } from "../agents/agent-tools.deferred-followup.js";
 import { projectAgentToolsExecPolicy } from "../agents/agent-tools.execution-policy.js";
-import { filterToolsByMessageProvider } from "../agents/agent-tools.message-provider-policy.js";
+import {
+  filterToolsByMessageProvider,
+  messageProviderExcludesTool,
+} from "../agents/agent-tools.message-provider-policy.js";
 import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
 import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
@@ -381,6 +384,7 @@ export async function resolveGatewayScopedTools(
     model: { provider: params.modelProvider, id: params.modelId },
   });
   let messageToolAvailable = true;
+  const clientCapsWithheldToolNames = new Set<string>();
   const openClawToolOptions: Parameters<typeof createOpenClawToolsAsync>[0] = {
     ...commonToolOptions(),
     fsPolicy: resolveCapturedOpenClawToolsFsPolicy(
@@ -402,6 +406,7 @@ export async function resolveGatewayScopedTools(
             assertCurrent: assertInvocationCurrent,
           })()
         : undefined,
+    clientCapsWithheldToolNames,
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;
@@ -722,11 +727,16 @@ export async function resolveGatewayScopedTools(
   );
   let nativeCreatorTools = (params.nativeCronCreatorToolAllowlist ?? []).map((name) => ({ name }));
   let nativeSpawnTools = (params.nativeSpawnToolAllowlist ?? []).map((name) => ({ name }));
-  const declaredToolAllowlist = buildDeclaredToolAllowlistContext({
-    config: params.cfg,
-    workspaceDir,
-    toolDenylist: catalogDenylist,
-  });
+  const declaredToolAllowlist = {
+    ...buildDeclaredToolAllowlistContext({
+      config: params.cfg,
+      workspaceDir,
+      toolDenylist: catalogDenylist,
+    }),
+    clientCapsWithheldToolNames: [...clientCapsWithheldToolNames].filter(
+      (name) => !messageProviderExcludesTool(params.messageProvider, name),
+    ),
+  };
   const toolLessTurn = Array.isArray(params.toolsAllow) && params.toolsAllow.length === 0;
   function filterGatewayToolPolicies(
     config: OpenClawConfig,
