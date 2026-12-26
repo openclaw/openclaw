@@ -33,6 +33,7 @@ export function prepareTurn({
   return {
     ...prepareChatSendUserTurn({
       request: {
+        p: {},
         inboundMessage: "hello",
         clientInfo: createClientInfo(),
         suppressCommandInterpretation: false,

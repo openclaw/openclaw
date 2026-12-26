@@ -167,11 +167,16 @@ function renderHistoryMessage(entry: CliSessionReseedMessage, fallback = ""): st
   return `${timestamp ? `[${timestamp}] ` : ""}${role}: ${text}`;
 }
 
+export function escapeCliFileReferences(text: string): string {
+  return text.replace(/(?<!\\)@(?=\\.|[^ \t\n\r,;!?()[\]{}.]|\.(?!$|[ \t\n\r]))/gu, "\\@");
+}
+
 export async function prepareCliSessionHistoryInput(
   params: CliForkImageInput & {
     messages: CliSessionReseedMessage[];
     prompt: string;
     maxHistoryChars?: number;
+    escapeFileReferences?: boolean;
     abortSignal?: AbortSignal;
   },
 ) {
@@ -182,16 +187,20 @@ export async function prepareCliSessionHistoryInput(
     return undefined;
   }
 
+  const render = (entry: CliSessionReseedMessage, fallback?: string) => {
+    const line = renderHistoryMessage(entry, fallback);
+    return line && params.escapeFileReferences ? escapeCliFileReferences(line) : line;
+  };
   const firstEntry = params.messages[0];
   const firstIsCompaction = firstEntry?.role === "compactionSummary";
-  const summaryRendered = firstIsCompaction ? renderHistoryMessage(firstEntry) : undefined;
+  const summaryRendered = firstIsCompaction ? render(firstEntry) : undefined;
   const tailMessages = firstIsCompaction ? params.messages.slice(1) : params.messages;
 
   let tailRaw = "";
   const noticeSpans: Array<[start: number, end: number]> = [];
   for (const entry of tailMessages) {
     const media = entry.role === "user" ? entry.images : undefined;
-    const line = renderHistoryMessage(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
+    const line = render(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
     if (line) {
       tailRaw += tailRaw ? "\n\n" : "";
       if (isSchedulerNoticeContextMessage(entry)) {
@@ -210,6 +219,7 @@ export async function prepareCliSessionHistoryInput(
     const split = noticeSpans.find(([start, end]) => cut > start && cut < end);
     const keep = split ? tailRaw.length - split[1] : budget;
     kept = keep > 0 ? sliceUtf16Safe(tailRaw, -keep).trimStart() : "";
+    kept = params.escapeFileReferences ? kept.replace(/^@/u, "") : kept;
     return kept;
   };
   const truncationMarker = "[OpenClaw reseed history truncated; older turns dropped]";

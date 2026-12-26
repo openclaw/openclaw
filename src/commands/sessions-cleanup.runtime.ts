@@ -71,7 +71,7 @@ function warnUnavailableCleanupOwners(
   preview: CleanupRunResult["previewResults"][number] | undefined,
   runtime: RuntimeEnv,
 ): void {
-  const summary = result.appliedSummaries[0];
+  const summary = result.appliedSummaries[0] ?? result.failure?.summary;
   if (
     !summary ||
     !preview ||
