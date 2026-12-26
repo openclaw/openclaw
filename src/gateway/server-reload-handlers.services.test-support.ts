@@ -230,9 +230,17 @@ export function registerGatewayTargetedServiceReloadTests({
         readers: [["reader", ["all"]]],
         restarted: ["memory-index"],
       },
+      {
+        change: "removes the reader while replacing the memory plugin",
+        before: [["reader", "all"]],
+        readers: [],
+        replaced: ["reader", "memory"],
+        restarted: ["memory-index"],
+      },
     ] as const)(
       "restarts transcript-reader services only when a plugin reload changes the readers ($change)",
-      async ({ before, readers, restarted }) => {
+      async ({ before, readers, restarted, ...rest }) => {
+        const replaced: readonly string[] = "replaced" in rest ? rest.replaced : ["reader"];
         const memoryIndex = createServiceRegistration(
           {
             id: "memory-index",
@@ -256,7 +264,7 @@ export function registerGatewayTargetedServiceReloadTests({
           getPluginRegistry: () => registry,
           reloadPluginServices,
           reloadPlugins: async ({ commitRuntime, prepareConfigEffects }) => {
-            prepareConfigEffects({ pluginIds: new Set(["reader"]), channels: new Set() }).retire();
+            prepareConfigEffects({ pluginIds: new Set(replaced), channels: new Set() }).retire();
             await commitRuntime();
             registry = next;
             return makePluginReloadResult();

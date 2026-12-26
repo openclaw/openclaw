@@ -178,12 +178,10 @@ export function createGatewayReloadHandlers(
       ]),
     );
     let remainingPlan = { ...plan, reloadPlugins: false };
-    let replacedPluginIds: ReadonlySet<string> = new Set();
     let transcriptReadersBefore: string | undefined;
     const prepareConfigEffects: Parameters<
       GatewayReloadHandlerParams["reloadPlugins"]
     >[0]["prepareConfigEffects"] = ({ pluginIds, channels }) => {
-      replacedPluginIds = pluginIds;
       transcriptReadersBefore = describeMemoryTranscriptReaders(params.getPluginRegistry());
       for (const channel of channels) {
         channelsToRestart.delete(channel);
@@ -455,10 +453,7 @@ export function createGatewayReloadHandlers(
         transcriptReadersBefore === undefined ? undefined : params.getPluginRegistry();
       if (registry && describeMemoryTranscriptReaders(registry) !== transcriptReadersBefore) {
         for (const entry of registry.services) {
-          if (
-            entry.service.reload?.memoryTranscriptReaders &&
-            !replacedPluginIds.has(entry.pluginId)
-          ) {
+          if (entry.service.reload?.memoryTranscriptReaders) {
             restartServices.add(entry.id);
           }
         }
