@@ -290,6 +290,50 @@ it("rechecks understated RSS even when every command changes during sustained pr
   expect(small.onLimit).not.toHaveBeenCalled();
 });
 
+it("keeps a slow tree's proportional check due while a durable unit samples", async () => {
+  const blocked = createDeferred<string[]>();
+  procfs.readdir.mockReturnValueOnce(blocked.promise);
+  mockFiles({
+    "/proc/100/status": "VmRSS: 63 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 65 kB\n",
+  });
+  const durableLimit = vi.fn();
+  stops.push(
+    watchHostExecMemory({
+      readUsage: async () => ({ memoryBytes: 64 * 1024, swapBytes: 0 }),
+      onLimit: durableLimit,
+      onDiagnostic: vi.fn(),
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(1000);
+  const tree = watch();
+  await vi.advanceTimersByTimeAsync(5200);
+  expect(procfs.readdir).toHaveBeenCalledOnce();
+  blocked.resolve([]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(tree.onLimit).toHaveBeenCalledOnce();
+  expect(durableLimit).not.toHaveBeenCalled();
+});
+
+it("walks shared trees only once per tick after a false RSS alarm", async () => {
+  const reads = mockFiles({
+    "/proc/100/status": "VmRSS: 80 kB\n",
+    "/proc/200/status": "VmRSS: 80 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 48 kB\n",
+    "/proc/200/smaps_rollup": "rollup\nPss: 48 kB\n",
+  });
+  const first = watch(100);
+  const second = watch(200);
+  await vi.advanceTimersByTimeAsync(1000);
+  reads.mockClear();
+  procfs.readdir.mockClear();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(procfs.readdir).toHaveBeenCalledTimes(8);
+  expect(reads.mock.calls.filter(([file]) => file.endsWith("/smaps_rollup"))).toHaveLength(8);
+  expect(first.onLimit).not.toHaveBeenCalled();
+  expect(second.onLimit).not.toHaveBeenCalled();
+});
+
 it("charges proportional shares of shared pages and still cancels proportional growth", async () => {
   const rollup = (pss: number, swapPss: number) =>
     `00400000-ffffffffff601000 ---p 00000000 00:00 0 [rollup]\nRss:\t256 kB\nPss:\t${pss} kB\nSwapPss:\t${swapPss} kB\n`;

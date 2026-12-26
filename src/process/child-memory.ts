@@ -83,6 +83,8 @@ type Snapshot = { pids: ReadonlyMap<number, SampledMemory>; extra: HostExecMemor
 const emptySnapshot: Snapshot = { pids: new Map(), extra: { memoryBytes: 0, swapBytes: 0 } };
 type Watch = {
   due: number;
+  recheck?: boolean;
+  preferExactUntil?: number;
   snapshot: Snapshot;
   usage: HostExecMemoryUsage;
   cancelling: boolean;
@@ -133,7 +135,7 @@ function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Prom
   };
 }
 
-function createCensus(forceExact = false): Census {
+function createCensus(): { regular: Census; exact: Census } {
   const readStatus = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
     const status = await readSmallKernelFile(`/proc/${pid}/status`);
     if (!status.includes(rssField)) {
@@ -168,7 +170,7 @@ function createCensus(forceExact = false): Census {
   });
   const memory = shareReads(async (pid: number): Promise<SampledMemory> => {
     const budget = owner.budget;
-    if (!forceExact && budget && !exceededDimension(owner.total, budget)) {
+    if (budget && !exceededDimension(owner.total, budget)) {
       try {
         const status = await readStatus(pid);
         if (status && !exceededDimension(status, budget)) {
@@ -185,7 +187,8 @@ function createCensus(forceExact = false): Census {
     }
     return await exactMemory(pid);
   });
-  return { memory, children: shareReads(readChildren) };
+  const children = shareReads(readChildren);
+  return { regular: { memory, children }, exact: { memory: exactMemory, children } };
 }
 
 export async function readCgroupMemoryUsage(directory: string): Promise<HostExecMemoryUsage> {
@@ -401,11 +404,12 @@ function assess() {
       if (targets.length === 0) {
         return;
       }
-      const exactCensus = createCensus(true);
+      const { exact } = createCensus();
       for (const watch of targets) {
         const previousDue = watch.due;
         watch.due = Infinity;
-        void watch.sample(exactCensus, previousDue).catch(() => {});
+        watch.preferExactUntil = performance.now() + quietIntervalMs;
+        void watch.sample(exact, previousDue).catch(() => {});
       }
     };
     let dimension = exceededDimension(total, budget);
@@ -556,19 +560,19 @@ function sample() {
   }
   const now = performance.now();
   const due = Array.from(owner.watches).filter((watch) => watch.due <= now + 999);
-  const recheck =
-    owner.recheckDue !== undefined &&
-    owner.recheckDue <= now &&
-    due.length > 0 &&
-    owner.budget &&
-    nearBudget(owner.total, owner.budget);
-  if (recheck) {
-    owner.recheckDue = undefined;
+  const pressure = owner.budget && nearBudget(owner.total, owner.budget);
+  if (pressure && owner.recheckDue !== undefined && owner.recheckDue <= now) {
+    owner.recheckDue = now + quietIntervalMs;
+    for (const watch of owner.watches) {
+      watch.recheck = true;
+    }
   }
-  const census = createCensus(recheck);
+  const { regular, exact } = createCensus();
   for (const watch of due) {
+    const proportional = watch.recheck || (pressure && (watch.preferExactUntil ?? 0) > now);
+    watch.recheck = false;
     watch.due = Infinity;
-    void watch.sample(census).catch(() => {});
+    void watch.sample(proportional ? exact : regular).catch(() => {});
   }
   owner.sampling = false;
   schedule();
