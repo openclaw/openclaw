@@ -140,9 +140,18 @@ function snippetOffsets(text: string, normalized: string) {
   let offset = 0;
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (const { index, segment } of segmenter.segment(text)) {
-    const next = offset + segment.toLowerCase().normalize("NFC").length;
-    starts.fill(index, offset, next);
-    ends.fill(index + segment.length, offset, next);
+    const lower = segment.toLowerCase();
+    const canonical = lower.normalize("NFC");
+    const next = offset + canonical.length;
+    if (lower.length === segment.length && canonical === lower) {
+      for (let i = 0; i < segment.length; i++) {
+        starts[offset + i] = index + i;
+        ends[offset + i] = index + i + 1;
+      }
+    } else {
+      starts.fill(index, offset, next);
+      ends.fill(index + segment.length, offset, next);
+    }
     offset = next;
   }
   return { starts, ends };
@@ -151,16 +160,17 @@ function snippetOffsets(text: string, normalized: string) {
 function findSnippetRange(text: string, phrase: string, tokens: string[], limit: number) {
   const lower = text.toLowerCase();
   const normalized = lower.normalize("NFC");
-  const offsets =
-    lower.length !== text.length || lower !== normalized
-      ? snippetOffsets(text, normalized)
-      : undefined;
+  const needsMapping = lower.length !== text.length || lower !== normalized;
+  let offsets: ReturnType<typeof snippetOffsets> | undefined;
   function findHit(term: string, from: number, minStart = 0) {
-    if (!term || (!offsets && term.length > limit)) {
+    if (!term || (!needsMapping && term.length > limit)) {
       return undefined;
     }
     let index = normalized.indexOf(term, from);
     while (index >= 0) {
+      if (needsMapping) {
+        offsets ??= snippetOffsets(text, normalized);
+      }
       const first = offsets?.starts[index] ?? index;
       const end = offsets?.ends[index + term.length - 1] ?? index + term.length;
       if (first >= minStart && end - first <= limit) {

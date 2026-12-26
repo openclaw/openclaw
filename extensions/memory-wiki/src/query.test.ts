@@ -394,6 +394,17 @@ describe("searchMemoryWiki", () => {
     expect((await search("Silverpine ready"))[0]?.snippet).toContain("ready for Silverpine");
   });
 
+  it.each(["cafe\u0301", "café"])("keeps the first complete pair before %s", async (accent) => {
+    const { search, writeNote } = await createQueryVault();
+    const prefix = `alpha ${"x".repeat(690)}beta`;
+    await writeNote(
+      "entities/status.md",
+      "Report",
+      `${prefix}\u0332 ${"x".repeat(800)} beta gamma ${accent}`,
+    );
+    expect((await search("alpha beta gamma"))[0]?.snippet).toBe(prefix);
+  });
+
   it("counts decomposed characters against the original preview length", async () => {
     const { search, writeNote } = await createQueryVault();
     const line = `alpha cafe\u0301 ${"x".repeat(684)} beta ${"x".repeat(710)} alpha and beta`;
@@ -447,6 +458,13 @@ describe("searchMemoryWiki", () => {
       source: "claim",
       text: `needle ${"x".repeat(810)} ready`,
       expected: `needle ${"x".repeat(693)}`,
+    },
+    {
+      name: "reordered combining marks at the cutoff",
+      query: "x\u0300",
+      source: "body",
+      text: `${"z".repeat(698)}x\u0315\u0300`,
+      expected: `${"z".repeat(697)}x\u0315\u0300`,
     },
     {
       name: "a canonically equivalent late claim match",
