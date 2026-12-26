@@ -69,6 +69,14 @@ describe("base config schema", () => {
     ).toEqual(BASE_CONFIG_SCHEMA);
   });
 
+  it("publishes the screen reader option for config clients", () => {
+    expect(BASE_SCHEMA.properties?.ui?.properties?.tui).toMatchObject({
+      additionalProperties: false,
+      properties: { screenReader: { type: "boolean", title: "Screen Reader Mode" } },
+    });
+    expect(BASE_CONFIG_SCHEMA.uiHints["ui.tui.screenReader"]?.label).toBe("Screen Reader Mode");
+  });
+
   it("does not publish metadata-only composition branches", () => {
     expect(collectMetadataOnlyCompositionBranches(BASE_SCHEMA)).toEqual([]);
   });

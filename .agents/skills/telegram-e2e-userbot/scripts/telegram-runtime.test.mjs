@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.ts";
 import { run, stopChildren } from "./node-test-children.mjs";
-import { telegramPythonArgs } from "./telegram-runtime.mjs";
+import { createTelegramRuntimeEnvironment, telegramPythonArgs } from "./telegram-runtime.mjs";
 
 const uv = spawnSync("which", ["uv"], { encoding: "utf8" }).stdout?.trim();
 const python = spawnSync(
@@ -128,5 +129,27 @@ process.stdout.write(JSON.stringify(createTelegramRuntimeEnvironment(${JSON.stri
         assert.equal(result, cachedTdlib ? cached : "python-3.12-ready");
       },
     );
+  }
+});
+
+test("the private HOME still finds the host's installed Playwright browsers", (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "telegram-browsers-"));
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const hostEnv = { HOME: path.join(root, "host"), PATH: root };
+  const browsers = path.join(
+    hostEnv.HOME,
+    process.platform === "darwin" ? "Library/Caches" : ".cache",
+    "ms-playwright",
+  );
+  const resolve = (env) => createTelegramRuntimeEnvironment(root, env).PLAYWRIGHT_BROWSERS_PATH;
+  assert.equal(resolve(hostEnv), undefined);
+  fs.mkdirSync(browsers, { recursive: true });
+  assert.equal(resolve(hostEnv), browsers);
+  for (const key of [
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "npm_config_playwright_browsers_path",
+    "npm_package_config_playwright_browsers_path",
+  ]) {
+    assert.equal(resolve({ ...hostEnv, [key]: "/opt/qa/chromium" }), undefined, key);
   }
 });

@@ -4,6 +4,7 @@ import type { MessageGroup, NormalizedMessage } from "../../../lib/chat/chat-typ
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { formatSenderLabel, type SenderIdentity } from "../../../lib/chat/sender-label.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { isDirectAnswer } from "../chat-turn-boundary.ts";
 import type { ReplyPreview, ReplyPreviewLookup } from "./chat-reply-preview.types.ts";
 
 export type ReplyLine = (
@@ -172,7 +173,10 @@ export function resolveGroupReplyLine(
       ? resolveSource(source.message, sender, lookup, group.replyPreviousMessageId)
       : NO_REPLY_LINE;
   }
-  return group.replyToSender
+  if (isDirectAnswer(group)) {
+    return NO_REPLY_LINE;
+  }
+  return group.replyToSender || group.replyToMessage
     ? resolveSource(
         group.replyToMessage?.message,
         group.replyToSender,
