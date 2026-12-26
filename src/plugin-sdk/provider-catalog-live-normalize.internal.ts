@@ -12,6 +12,7 @@ import {
   modelTransportRoutesMatch,
   modelTransportRoutesPhysicallyMatch,
 } from "../agents/model-compat-catalog.js";
+import { hasDefaultedMaxTokens } from "../config/model-provider-rows.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
@@ -643,7 +644,10 @@ function buildOpenAICompatibleLiveModel(
   const modelInfo = asOptionalRecord(record.model_info);
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(record, "parameterCount");
   const advertisedChatCapability = readLiveModelChatCapability(record);
-  const exact = fallback.models.find((model) => model.id === id);
+  let exact = fallback.models.find((model) => model.id === id);
+  if (exact && hasDefaultedMaxTokens(exact)) {
+    exact = { ...exact, maxTokensDefaulted: true };
+  }
   if (metadataPolicy === "configured" && exact && !modelTransportRoutesMatch(fallback, exact)) {
     return exact;
   }
@@ -744,7 +748,9 @@ function buildOpenAICompatibleLiveModel(
       ? configured.maxTokensDefaulted === true
       : listedMaxTokens === undefined &&
         fallback.maxTokens === undefined &&
-        (template?.maxTokens === undefined || template.maxTokensDefaulted === true);
+        (template?.maxTokens === undefined ||
+          template.maxTokensDefaulted === true ||
+          hasDefaultedMaxTokens(template));
   const explicitReasoning = readLiveModelCatalogBooleanField(record, [
     "reasoning",
     "supports_reasoning",
@@ -816,15 +822,10 @@ function buildOpenAICompatibleLiveModel(
     maxTokensDefaulted,
   };
   if (configured) {
-    const { maxTokensDefaulted: _defaultedMaxTokens, ...configuredMetadata } = configured;
-    return { ...configuredMetadata, ...discovered };
+    return { ...configured, ...discovered };
   }
 
-  const {
-    inference: _exactInference,
-    maxTokensDefaulted: _defaultedMaxTokens,
-    ...exactWithoutInference
-  } = exact ?? {};
+  const { inference: _exactInference, ...exactWithoutInference } = exact ?? {};
   return {
     ...exactWithoutInference,
     ...(reasoning && defaults

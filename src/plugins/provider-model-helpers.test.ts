@@ -1,7 +1,6 @@
 import type { ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
 import { expect, it } from "vitest";
 import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
-import { captureProviderSource } from "../agents/sessions/model-registry-sources.js";
 import {
   cloneFirstTemplateModel,
   matchesExactOrPrefix,
@@ -34,7 +33,7 @@ function input(models: ProviderRuntimeModel[]) {
 const transport = { api: "anthropic-messages", baseUrl: "https://models.example" } as const;
 
 it.each([undefined, 65_536])(
-  "preserves synthesized output limits through catalog capture (%s)",
+  "preserves omitted and declared output limits in synthesized models (%s)",
   (limit) => {
     const model = resolveFamilyForwardCompatModel({
       ...input([]),
@@ -45,30 +44,11 @@ it.each([undefined, 65_536])(
     if (!model) {
       throw new Error("Expected a synthesized model");
     }
-    const captured = captureProviderSource(
-      {
-        ...transport,
-        models: [
-          {
-            id: model.id,
-            maxTokens: model.maxTokens,
-            ...("maxTokensDefaulted" in model && model.maxTokensDefaulted === true
-              ? { maxTokensDefaulted: true }
-              : {}),
-          },
-        ],
-      },
-      "static",
-    );
-    const projected = {
-      ...model,
-      maxTokensDefaulted: captured.models?.[0]?.maxTokensDefaulted,
-      api: "anthropic-messages" as const,
-    };
-    expect(resolveAnthropicTransportOptions(projected, { reasoning: "off" }).maxTokens).toBe(
+    const anthropic = { ...model, api: transport.api };
+    expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }).maxTokens).toBe(
       limit ?? 32_000,
     );
-    expect(resolveAnthropicTransportOptions(projected, { reasoning: "max" }).maxTokens).toBe(
+    expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "max" }).maxTokens).toBe(
       limit ?? 48_384,
     );
   },

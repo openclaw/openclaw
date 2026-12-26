@@ -1,10 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
+import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import { model as makeCatalogModel } from "../agents/model-catalog-fixtures.test-support.js";
 import { parseModelCatalogJson, restorePluginModelSources } from "../agents/model-catalog-json.js";
 import { parseRegistryRuntimeModels } from "../agents/sessions/model-registry-runtime-model.js";
 import { validateModelsConfig } from "../agents/sessions/model-registry-schema.js";
+import { applyModelDefaults } from "../config/defaults.js";
+import { modelForConfigWrite } from "../config/model-input.js";
+import { hasDefaultedMaxTokens } from "../config/model-provider-rows.js";
+import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { buildOpenAICompatibleLiveModels } from "./provider-catalog-live-normalize.internal.js";
+import {
+  buildLiveModelProviderConfig,
+  clearLiveCatalogCacheForTests,
+} from "./provider-catalog-live-runtime.js";
 import type { ModelProviderConfig } from "./provider-model-shared.js";
 
 const fallback = {
@@ -159,6 +168,116 @@ describe("live discovery vendor token-limit fields", () => {
       expect(resolveAnthropicTransportOptions(anthropic, { reasoning: "max" }).maxTokens).toBe(
         limit ?? 32_768,
       );
+    },
+  );
+
+  it.each([
+    ["configured", "exact", undefined, undefined, 128_000, 32_768, 32_000, 32_768, undefined],
+    ["configured", "exact", 32_768, undefined, 128_000, 32_768, 32_768, 32_768, 32_768],
+    ["configured", "exact", 65_536, undefined, 128_000, 65_536, 65_536, 65_536, 65_536],
+    ["configured", "exact", undefined, 65_536, 128_000, 32_768, 32_000, 32_768, undefined],
+    [undefined, "exact", undefined, undefined, 128_000, 32_768, 32_000, 32_768, undefined],
+    ["configured", "mismatch", undefined, undefined, 128_000, 32_768, 32_000, 32_768, undefined],
+    ["account", "exact", undefined, undefined, 128_000, 32_768, 32_000, 32_768, undefined],
+    ["account", "exact", undefined, 65_536, 128_000, 65_536, 65_536, 65_536, 65_536],
+    [undefined, "template", undefined, undefined, 128_000, 32_768, 32_000, 32_768, undefined],
+    ["configured", "exact", undefined, undefined, 16_384, 8_192, 8_192, 8_192, undefined],
+  ] as const)(
+    "preserves materialized output origin through live discovery: policy %s, route %s, configured %s, listed %s, context %s",
+    async (
+      policy,
+      route,
+      limit,
+      listedLimit,
+      contextWindow,
+      ceiling,
+      off,
+      thinking,
+      writtenLimit,
+    ) => {
+      clearLiveCatalogCacheForTests();
+      const provider = "compatible";
+      const id = "seed-model";
+      const baseUrl = "https://catalog.example.test/v1";
+      const validated = validateConfigObjectRaw({
+        models: {
+          providers: {
+            [provider]: {
+              api: "anthropic-messages",
+              baseUrl,
+              models: [
+                {
+                  id,
+                  name: id,
+                  reasoning: true,
+                  input: ["text"],
+                  contextWindow,
+                  ...(limit !== undefined ? { maxTokens: limit } : {}),
+                  ...(route === "mismatch" ? { baseUrl: "https://other.example.test/v1" } : {}),
+                },
+              ],
+            },
+          },
+        },
+      });
+      assert(validated.ok);
+      const config = applyModelDefaults(validated.config, { manifestRegistry: { plugins: [] } });
+      const configured = config.models?.providers?.[provider];
+      assert(configured);
+      const original = JSON.stringify(config);
+      expect(configured.models[0]).not.toHaveProperty("maxTokensDefaulted");
+      expect(hasDefaultedMaxTokens(configured.models[0])).toBe(limit === undefined);
+      const endpoint = `${baseUrl}/models`;
+      const discovered = await buildLiveModelProviderConfig({
+        providerId: provider,
+        endpoint,
+        providerConfig: configured,
+        models: configured.models,
+        discoveryMode: "strict",
+        ttlMs: 0,
+        fetchGuard: async () => ({
+          response: Response.json({
+            data: [
+              {
+                id: route === "template" ? `${id}-next` : id,
+                object: "model",
+                parameterCount: 7_000_000_000,
+                ...(listedLimit !== undefined ? { max_tokens: listedLimit } : {}),
+              },
+            ],
+          }),
+          finalUrl: endpoint,
+          release: async () => {},
+        }),
+        projectRows: (rows, fallbackProvider) =>
+          buildOpenAICompatibleLiveModels(rows, fallbackProvider, undefined, undefined, policy),
+      });
+      const model = discovered.models[0];
+      assert(model);
+      expect(model.maxTokens).toBe(ceiling);
+      const written = modelForConfigWrite(provider, model);
+      expect.soft(written.maxTokens).toBe(writtenLimit);
+      expect(written).not.toHaveProperty("maxTokensDefaulted");
+      expect(JSON.stringify(config)).toBe(original);
+      const catalog = { providers: { [provider]: discovered } };
+      assert(validateModelsConfig.Check(catalog));
+      const [runtime] = parseRegistryRuntimeModels(catalog.providers, new Map());
+      assert(runtime);
+      const anthropic = { ...runtime, api: "anthropic-messages" as const };
+      for (const [reasoning, expected] of [
+        ["off", off],
+        ["max", thinking],
+      ] as const) {
+        const { params } = await buildAnthropicRequest(
+          anthropic,
+          { messages: [] },
+          resolveAnthropicTransportOptions(anthropic, { reasoning }),
+          "transport",
+          false,
+          false,
+        );
+        expect.soft(params.max_tokens).toBe(expected);
+      }
     },
   );
 

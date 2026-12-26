@@ -2,7 +2,7 @@ import { assert, describe, expect, it, vi } from "vitest";
 import { buildAnthropicRequest } from "../../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
-import { validateConfigObjectRaw } from "../../config/validation.js";
+import { validateConfigObjectRaw } from "../../config/validation-core.js";
 import { resolveRemoteCatalogUrl } from "../../model-catalog/remote-config.js";
 import { withRemoteModelCatalogSnapshot } from "../../model-catalog/remote-overlay.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -171,6 +171,73 @@ describe("ModelRegistry generated catalog description", () => {
     },
   );
 
+  function createBoundaryRegistry(
+    contents: string,
+    sources: Omit<Parameters<typeof ModelRegistry.fromCapturedSources>[2], "pluginCatalogs">,
+  ) {
+    return ModelRegistry.fromCapturedSources(
+      AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
+      "/unused/models.json",
+      { ...sources, pluginCatalogs: [{ pluginId, contents }] },
+    );
+  }
+
+  function createBoundaryMetadata(api: ModelDefinitionConfig["api"], id: string) {
+    return createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: pluginId,
+          providers: [provider],
+          modelCatalog: {
+            providers: {
+              [provider]: {
+                api,
+                baseUrl,
+                models: [{ ...hostedRow(id), maxTokens: 100_000, compat: undefined }],
+              },
+            },
+          },
+        },
+      ],
+    });
+  }
+
+  function applyBoundaryOverrides(
+    selected: NonNullable<ReturnType<ModelRegistry["find"]>>,
+    id: string,
+    config: Parameters<typeof applyConfiguredProviderOverrides>[0]["cfg"],
+    snapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>,
+  ) {
+    return applyConfiguredProviderOverrides({
+      provider,
+      modelId: id,
+      cfg: config,
+      providerConfig: config?.models?.providers?.[provider],
+      discoveredModel: selected,
+      manifestAlias: { provider },
+      providerMetadataOwners: snapshot.owners,
+      runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+    });
+  }
+
+  async function requestMaxTokens(
+    model: NonNullable<ReturnType<ModelRegistry["find"]>>,
+    reasoning: "off" | "max",
+  ) {
+    assert(model.api === "anthropic-messages");
+    const anthropic = { ...model, api: "anthropic-messages" as const };
+    const options = resolveAnthropicTransportOptions(anthropic, { reasoning });
+    const { params } = await buildAnthropicRequest(
+      anthropic,
+      { messages: [] },
+      options,
+      "transport",
+      false,
+      false,
+    );
+    return params.max_tokens;
+  }
+
   it.each([
     ["compatible", "anthropic-messages", undefined, undefined, 100_000, true, 32_000, 48_384],
     [
@@ -219,88 +286,47 @@ describe("ModelRegistry generated catalog description", () => {
       const config = configuredApi
         ? { models: { providers: { [provider]: { api: configuredApi, baseUrl, models: [] } } } }
         : undefined;
-      const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
-        plugins: [
-          {
-            id: pluginId,
-            providers: [provider],
-            modelCatalog: {
-              providers: {
-                [provider]: {
-                  api: "openai-completions",
-                  baseUrl,
-                  models: [{ ...hostedRow(id), maxTokens: 100_000, compat: undefined }],
+      const pluginMetadataSnapshot = createBoundaryMetadata("openai-completions", id);
+      const registry = createBoundaryRegistry(
+        JSON.stringify({
+          generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+          providers: {
+            [provider]: {
+              api: "openai-completions",
+              baseUrl,
+              models: [
+                {
+                  ...discovered(id),
+                  api,
+                  maxTokens: 65_536,
+                  ...(canonicalModelId ? { params: { canonicalModelId } } : {}),
                 },
-              },
+              ],
             },
           },
-        ],
-      });
-      const registry = ModelRegistry.fromCapturedSources(
-        AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
-        "/unused/models.json",
+        }),
         {
           modelsJsonContents: null,
           config,
           pluginMetadataSnapshot,
-          pluginCatalogs: [
-            {
-              pluginId,
-              contents: JSON.stringify({
-                generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-                providers: {
-                  [provider]: {
-                    api: "openai-completions",
-                    baseUrl,
-                    models: [
-                      {
-                        ...discovered(id),
-                        api,
-                        maxTokens: 65_536,
-                        ...(canonicalModelId ? { params: { canonicalModelId } } : {}),
-                      },
-                    ],
-                  },
-                },
-              }),
-            },
-          ],
         },
       );
       const selected = registry.find(provider, id);
       assert(selected);
       expect(selected).toMatchObject({ maxTokens: ceiling, maxTokensDefaulted: defaulted });
-      const resolved = applyConfiguredProviderOverrides({
-        provider,
-        modelId: id,
-        cfg: config,
-        providerConfig: config?.models.providers[provider],
-        discoveredModel: selected,
-        manifestAlias: { provider },
-        providerMetadataOwners: pluginMetadataSnapshot.owners,
-        runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
-      });
+      const resolved = applyBoundaryOverrides(selected, id, config, pluginMetadataSnapshot);
       assert(resolved);
       expect(resolved.api).toBe(configuredApi ?? api);
       expect(resolved.maxTokens).toBe(ceiling);
       if (resolved.api !== "anthropic-messages") {
         return;
       }
-      const anthropic = { ...resolved, api: "anthropic-messages" as const };
       for (const [reasoning, maxTokens] of [
         ["off", off],
         ["max", thinking],
       ] as const) {
-        const options = resolveAnthropicTransportOptions(anthropic, { reasoning });
-        const { params } = await buildAnthropicRequest(
-          anthropic,
-          { messages: [] },
-          options,
-          "transport",
-          false,
-          false,
-        );
-        expect(params.max_tokens).toBe(maxTokens);
+        const serializedMaxTokens = await requestMaxTokens(resolved, reasoning);
+        expect(serializedMaxTokens).toBe(maxTokens);
       }
     },
   );
@@ -336,18 +362,13 @@ describe("ModelRegistry generated catalog description", () => {
             }
           : {}),
       });
-      const registry = ModelRegistry.fromCapturedSources(
-        AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
-        "/unused/models.json",
-        {
-          modelsJsonContents: null,
-          config: withConfig ? {} : undefined,
-          pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
-            plugins: [{ id: pluginId, providers: [provider] }],
-          }),
-          pluginCatalogs: [{ pluginId, contents }],
-        },
-      );
+      const registry = createBoundaryRegistry(contents, {
+        modelsJsonContents: null,
+        config: withConfig ? {} : undefined,
+        pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+          plugins: [{ id: pluginId, providers: [provider] }],
+        }),
+      });
       expect.soft(registry.getAll().map((model) => model.id)).toEqual(ids);
       const selected = registry.find(provider, "saved");
       assert(selected);
@@ -355,21 +376,12 @@ describe("ModelRegistry generated catalog description", () => {
       if (selected.api !== "anthropic-messages") {
         return;
       }
-      const anthropic = { ...selected, api: "anthropic-messages" as const };
       for (const [reasoning, expected] of [
         ["off", ceiling === 8_192 ? 8_192 : 32_000],
         ["max", ceiling === 8_192 ? 8_192 : 48_384],
       ] as const) {
-        const options = resolveAnthropicTransportOptions(anthropic, { reasoning });
-        const { params } = await buildAnthropicRequest(
-          anthropic,
-          { messages: [] },
-          options,
-          "transport",
-          false,
-          false,
-        );
-        expect.soft(params.max_tokens).toBe(expected);
+        const serializedMaxTokens = await requestMaxTokens(selected, reasoning);
+        expect.soft(serializedMaxTokens).toBe(expected);
       }
     },
   );
@@ -417,81 +429,40 @@ describe("ModelRegistry generated catalog description", () => {
       });
       assert(validated.ok);
       const config = validated.config;
-      const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
-        plugins: [
-          {
-            id: pluginId,
-            providers: [provider],
-            modelCatalog: {
-              providers: {
-                [provider]: {
-                  api: "anthropic-messages",
-                  baseUrl,
-                  models: [{ ...hostedRow(id), maxTokens: 100_000, compat: undefined }],
+      const pluginMetadataSnapshot = createBoundaryMetadata("anthropic-messages", id);
+      const registry = createBoundaryRegistry(
+        JSON.stringify({
+          generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+          providers: {
+            [provider]: {
+              api: kind === "API override" ? "openai-completions" : "anthropic-messages",
+              baseUrl,
+              models: [
+                {
+                  ...discovered(id),
+                  api: kind === "API override" ? "openai-completions" : "anthropic-messages",
+                  maxTokens: 65_536,
+                  maxTokensDefaulted: false,
+                  params: canonicalParams(cachedCanonical),
                 },
-              },
+              ],
             },
           },
-        ],
-      });
-      const registry = ModelRegistry.fromCapturedSources(
-        AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
-        "/unused/models.json",
+        }),
         {
           modelsJsonContents: null,
           config,
           pluginMetadataSnapshot,
-          pluginCatalogs: [
-            {
-              pluginId,
-              contents: JSON.stringify({
-                generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-                providers: {
-                  [provider]: {
-                    api: kind === "API override" ? "openai-completions" : "anthropic-messages",
-                    baseUrl,
-                    models: [
-                      {
-                        ...discovered(id),
-                        api: kind === "API override" ? "openai-completions" : "anthropic-messages",
-                        maxTokens: 65_536,
-                        maxTokensDefaulted: false,
-                        params: canonicalParams(cachedCanonical),
-                      },
-                    ],
-                  },
-                },
-              }),
-            },
-          ],
         },
       );
       const selected = registry.find(provider, id);
       assert(selected);
-      const resolved = applyConfiguredProviderOverrides({
-        provider,
-        modelId: id,
-        cfg: config,
-        providerConfig: config.models?.providers?.[provider],
-        discoveredModel: selected,
-        manifestAlias: { provider },
-        providerMetadataOwners: pluginMetadataSnapshot.owners,
-        runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
-      });
+      const resolved = applyBoundaryOverrides(selected, id, config, pluginMetadataSnapshot);
       assert(resolved?.api === "anthropic-messages");
       expect(resolved.maxTokens).toBe(ceiling);
-      const anthropic = { ...resolved, api: "anthropic-messages" as const };
       for (const reasoning of ["off", "max"] as const) {
-        const options = resolveAnthropicTransportOptions(anthropic, { reasoning });
-        const { params } = await buildAnthropicRequest(
-          anthropic,
-          { messages: [] },
-          options,
-          "transport",
-          false,
-          false,
-        );
-        expect(params.max_tokens).toBe(ceiling);
+        const serializedMaxTokens = await requestMaxTokens(resolved, reasoning);
+        expect(serializedMaxTokens).toBe(ceiling);
       }
     },
   );
@@ -609,26 +580,28 @@ describe("ModelRegistry generated catalog description", () => {
               },
             }
           : {};
-      const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
-        plugins: [
-          {
-            id: pluginId,
-            providers: [provider],
-            modelCatalog: {
-              providers: {
-                [provider]: {
+      const pluginMetadataSnapshot = createBoundaryMetadata(api, id);
+      const registry = createBoundaryRegistry(
+        JSON.stringify({
+          generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+          providers: {
+            [provider]: {
+              api,
+              baseUrl,
+              models: [
+                {
+                  ...discovered(id),
                   api,
-                  baseUrl,
-                  models: [{ ...hostedRow(id), maxTokens: 100_000, compat: undefined }],
+                  maxTokens: 65_536,
+                  maxTokensDefaulted,
+                  ...(kind === "root compatible"
+                    ? { params: { canonicalModelId: "claude-sonnet-5" } }
+                    : {}),
                 },
-              },
+              ],
             },
           },
-        ],
-      });
-      const registry = ModelRegistry.fromCapturedSources(
-        AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
-        "/unused/models.json",
+        }),
         {
           config,
           modelsJsonContents: JSON.stringify({
@@ -648,66 +621,24 @@ describe("ModelRegistry generated catalog description", () => {
             },
           }),
           pluginMetadataSnapshot,
-          pluginCatalogs: [
-            {
-              pluginId,
-              contents: JSON.stringify({
-                generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-                providers: {
-                  [provider]: {
-                    api,
-                    baseUrl,
-                    models: [
-                      {
-                        ...discovered(id),
-                        api,
-                        maxTokens: 65_536,
-                        maxTokensDefaulted,
-                        ...(kind === "root compatible"
-                          ? { params: { canonicalModelId: "claude-sonnet-5" } }
-                          : {}),
-                      },
-                    ],
-                  },
-                },
-              }),
-            },
-          ],
         },
       );
       expect(registry.getError()).toBeUndefined();
       const selected = registry.find(provider, id);
       assert(selected);
-      const resolved = applyConfiguredProviderOverrides({
-        provider,
-        modelId: id,
-        cfg: config,
-        discoveredModel: selected,
-        manifestAlias: { provider },
-        providerMetadataOwners: pluginMetadataSnapshot.owners,
-        runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
-      });
+      const resolved = applyBoundaryOverrides(selected, id, config, pluginMetadataSnapshot);
       assert(resolved);
       expect(resolved.api).toBe(rootApi ?? api);
       expect(resolved.maxTokens).toBe(ceiling);
       if (resolved.api !== "anthropic-messages") {
         return;
       }
-      const anthropic = { ...resolved, api: "anthropic-messages" as const };
       for (const [reasoning, expected] of [
         ["off", off],
         ["max", thinking],
       ] as const) {
-        const options = resolveAnthropicTransportOptions(anthropic, { reasoning });
-        const { params } = await buildAnthropicRequest(
-          anthropic,
-          { messages: [] },
-          options,
-          "transport",
-          false,
-          false,
-        );
-        expect(params.max_tokens).toBe(expected);
+        const serializedMaxTokens = await requestMaxTokens(resolved, reasoning);
+        expect(serializedMaxTokens).toBe(expected);
       }
     },
   );
