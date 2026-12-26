@@ -22,6 +22,7 @@ import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.j
 import { createCronAgentWatchdog } from "./service/agent-watchdog.js";
 import { runCronSessionTurn } from "./session-run.js";
 import * as cronStore from "./store.js";
+import * as receipts from "./store/run-receipt-store.test-support.js";
 
 const fixture = vi.hoisted(() => ({
   config: {},
@@ -183,6 +184,9 @@ describe("scheduled session prompts", () => {
   const sameThread = { threadId };
   const baseRoute = { channel: "discord", accountId: "work", to: `channel:${threadId}` };
   it.each([
+    ["grant forwarded", sameThread, sameThread, true, "forward"],
+    ["grant source revoked", sameThread, sameThread, true, "source"],
+    ["grant delivery changed", sameThread, sameThread, true, "delivery"],
     ["retained thread", sameThread, sameThread, true],
     ["omitted redundant thread", sameThread, {}, true],
     ["added redundant thread", {}, sameThread, true],
@@ -206,7 +210,7 @@ describe("scheduled session prompts", () => {
     ["delivery disabled", sameThread, { requested: false }, false],
   ] as const)(
     "rechecks queued announcement delivery: %s",
-    async (_label, admitted, current, allowed) => {
+    async (_label, admitted, current, allowed, grantCheck?: string) => {
       const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
         pluginId: "discord",
         artifactBasename: "api.ts",
@@ -231,7 +235,17 @@ describe("scheduled session prompts", () => {
           .mockResolvedValueOnce(context(admitted))
           .mockResolvedValueOnce(context(current));
         const { terminal, enqueued } = captureSession();
-        const run = runCronSessionTurn(input());
+        const params = input();
+        const config = fixture.config;
+        const stop = new AbortController();
+        const claim = { ...params, storePath: "cron.json", startedAtMs: 1 };
+        const source = grantCheck
+          ? receipts.receiptFenceForTest(receipts.prepareCronRunReceiptClaim(claim).handle)
+          : null;
+        if (source) {
+          source.standingGrantAuthority.assertCurrent = () => stop.signal.throwIfAborted();
+        }
+        const run = runCronSessionTurn({ ...params, deliveryAttemptFence: source });
         try {
           const options = await awaitGateBeforeSettlement(
             enqueued.promise,
@@ -245,7 +259,21 @@ describe("scheduled session prompts", () => {
           } else {
             await expect(check()).rejects.toThrow("policy or route changed");
           }
+          if (source) {
+            const grant = options.scheduledAutomation?.deliveryAttemptFence?.standingGrantAuthority;
+            assert(grant);
+            expect(grant.handle).toBe(source.standingGrantAuthority.handle);
+            grant.assertCurrent();
+            if (grantCheck === "source") {
+              stop.abort(new Error("stale receipt"));
+              expect(grant.assertCurrent).toThrow("stale receipt");
+            } else if (grantCheck === "delivery") {
+              fixture.config = {};
+              expect(grant.assertCurrent).toThrow("delivery policy changed");
+            }
+          }
         } finally {
+          fixture.config = config;
           terminal.resolve({ status: "completed", executionStarted: true, delivered: false });
           await run;
         }

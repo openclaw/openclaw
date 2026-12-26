@@ -266,6 +266,7 @@ export async function runCronSessionTurn(
           })),
       );
     }
+    const standingGrant = params.deliveryAttemptFence?.standingGrantAuthority;
     const receipt = enqueueSessionEvent(params.text, {
       agentId: params.agentId,
       sessionKey: params.sessionKey,
@@ -334,6 +335,15 @@ export async function runCronSessionTurn(
         deliveryAttemptFence:
           requestedChat && (route || conversationDelivery)
             ? {
+                ...(standingGrant && {
+                  standingGrantAuthority: {
+                    ...standingGrant,
+                    assertCurrent: () => {
+                      standingGrant.assertCurrent();
+                      assertDeliveryCurrent();
+                    },
+                  },
+                }),
                 recordWithheld: params.deliveryAttemptFence?.recordWithheld,
                 prepare: async () => {
                   await checkDelivery();
