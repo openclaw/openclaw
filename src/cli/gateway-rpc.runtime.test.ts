@@ -3,7 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { addGatewayClientOptions } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 
-const callGatewayMock = vi.fn(async () => ({ ok: true }));
+const callGatewayMock = vi.fn(
+  async (_options: import("../gateway/call-options.js").CallGatewayOptions) => ({ ok: true }),
+);
 // mock-isolation: Exercise CLI request construction without a real Gateway connection.
 vi.mock("../gateway/call.js", () => ({
   callGateway: callGatewayMock,
@@ -17,6 +19,24 @@ const auth = { token: "test-gateway-token", password: "test-gateway-password" };
 const credentials = ["--token", auth.token, "--password", auth.password];
 const expectCall = (fields: Record<string, unknown>) =>
   expect(callGatewayMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(fields));
+
+it.each(["node.pair.list", "node.pair.approve"])(
+  "keeps CLI trace intent on backend-mode %s",
+  async (method) => {
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    vi.stubEnv("TRACEPARENT", traceparent);
+    await call(method, {}, {}, { mode: "backend", clientName: "gateway-client" });
+    expectCall({
+      method,
+      mode: "backend",
+      clientName: "gateway-client",
+      traceRequest: expect.any(Function),
+    });
+    const [opts] = callGatewayMock.mock.calls[0]!;
+    expect(opts.traceRequest?.("connect")).toBeUndefined();
+    expect(opts.traceRequest?.(method)?.traceparent).toBe(traceparent);
+  },
+);
 
 beforeEach(() => {
   callGatewayMock.mockClear().mockResolvedValue({ ok: true });

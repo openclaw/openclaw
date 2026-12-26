@@ -47,6 +47,7 @@ import {
 } from "./call-scopes.js";
 import { modelRunWaitOptions, resolveGatewayCallTimeout } from "./call-timeout.js";
 import { isReadOnlyGatewayCliCall } from "./cli-read-policy.js";
+import { cliGatewayTraceOptions } from "./cli-trace.js";
 import {
   ensureExplicitGatewayAuth,
   GatewayExplicitAuthRequiredError,
@@ -701,6 +702,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       assertConnectionCurrent: opts.assertConnectionCurrent,
       instanceId: opts.instanceId ?? randomUUID(),
       clientName: opts.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
+      traceRequest: opts.traceRequest,
       clientDisplayName: resolveGatewayClientDisplayName(opts),
       clientVersion: opts.clientVersion ?? VERSION,
       caps: [
@@ -931,7 +933,7 @@ export async function callGatewayCli<T = Record<string, unknown>>(
     isReadOnlyGatewayCliCall(input.method, input.params)
       ? getAsyncWorkSignal()
       : undefined;
-  const opts = signal ? { ...input, signal } : input;
+  const opts = { ...cliGatewayTraceOptions(), ...input, ...(signal ? { signal } : {}) };
   if (Array.isArray(input.scopes)) {
     return await callGatewayWithScopes(opts, input.scopes, { explicitScopes: true });
   }

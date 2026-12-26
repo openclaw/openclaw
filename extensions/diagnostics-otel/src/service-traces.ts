@@ -49,9 +49,11 @@ export function createDiagnosticsTraceRuntime(
     { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: string }
   >();
   const retainedTrustedSpanContexts = new Map<string, SpanContext>();
+  const retainedHttpContexts = new Map<string, SpanContext>();
   const stopActiveTrustedSpans = () => {
     const stopAt = Date.now();
     retainedTrustedSpanContexts.clear();
+    retainedHttpContexts.clear();
     for (const span of new Set([
       ...activeTrustedSpans.values(),
       ...activeGatewayHttpSpans.values(),
@@ -119,13 +121,15 @@ export function createDiagnosticsTraceRuntime(
     if (!traceContext?.traceId || !spanId) {
       return undefined;
     }
+    const key = retainedTrustedSpanContextKey(traceContext.traceId, spanId);
     return (
       (owner
         ? retainedTrustedSpanContexts.get(
             retainedTrustedSpanContextKey(traceContext.traceId, spanId, owner),
           )
         : undefined) ??
-      retainedTrustedSpanContexts.get(retainedTrustedSpanContextKey(traceContext.traceId, spanId))
+      retainedHttpContexts.get(key) ??
+      retainedTrustedSpanContexts.get(key)
     );
   };
   const activeTrustedSpanAlias = (spanId: string, owner: string | undefined) => {
@@ -188,7 +192,7 @@ export function createDiagnosticsTraceRuntime(
   ) => {
     const traceContext = internalOrTrustedTraceContext(evt, metadata);
     if (!traceContext) {
-      return undefined;
+      return parentless;
     }
     const owner = trustedSpanAliasOwner(evt);
     const activeSpan =
@@ -338,7 +342,14 @@ export function createDiagnosticsTraceRuntime(
         span.setAttribute("error.type", serverError ? String(statusCode) : "_OTHER");
         span.setStatus({ code: SpanStatusCode.ERROR });
       }
-      completeTrackedLifecycleSpan(request, span, Date.now());
+      span.end();
+      if (request.spanId) {
+        retainedHttpContexts.set(
+          retainedTrustedSpanContextKey(request.traceId, request.spanId),
+          span.spanContext(),
+        );
+        pruneMapToMaxSize(retainedHttpContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
+      }
     };
   };
 

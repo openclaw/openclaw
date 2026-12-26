@@ -290,6 +290,18 @@ it.each([true, false])(
     expect(end).toHaveBeenCalledTimes(3);
     expect(end).toHaveBeenCalledWith(202, false);
     expect(end).toHaveBeenLastCalledWith(undefined, true);
+    const refused = fixture.capture();
+    refused.socket.write(
+      `CONNECT example.test:443 HTTP/1.1\r\nHost: example.test\r\ntraceparent: ${traceparent}\r\n\r\n`,
+    );
+    expect(await refused.response).toBe("");
+    expect(startGatewayHttpSpan).toHaveBeenLastCalledWith(
+      expect.objectContaining({ traceId: trusted ? traceId : expect.not.stringMatching(traceId) }),
+      "CONNECT",
+      "http",
+    );
+    expect(end).toHaveBeenCalledTimes(4);
+    expect(end).toHaveBeenLastCalledWith(undefined, true);
     if (!trusted) {
       const forwarded = await fetch(url, {
         headers: { traceparent, "x-forwarded-for": "192.0.2.10" },
@@ -303,16 +315,6 @@ it.each([true, false])(
     }
   },
 );
-
-it("traces a refused CONNECT without accepting a tunnel", async () => {
-  await using fixture = await startServer({ handleHooksRequest: async () => false });
-  const { startGatewayHttpSpan, end } = observeHttpSpans(fixture);
-  const { socket, response } = fixture.capture();
-  socket.write("CONNECT example.test:443 HTTP/1.1\r\nHost: example.test\r\n\r\n");
-  expect(await response).toBe("");
-  expect(startGatewayHttpSpan).toHaveBeenCalledWith(expect.any(Object), "CONNECT", "http");
-  expect(end.mock.calls).toEqual([[undefined, true]]);
-});
 
 it("does not count a previous response as an upgrade handshake", async () => {
   await using fixture = await startServer({ handleHooksRequest: reply("first") });
