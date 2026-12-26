@@ -548,6 +548,177 @@ describe("sidebar attention source publication", () => {
     },
   );
 
+  it.each([
+    "reconnecting",
+    "profile pending",
+    "profile pending and suspended",
+    "initially suspended",
+  ] as const)("retains dismissed Inbox demand for the same profile while %s", async (phase) => {
+    const request = inventoryRequest(() => cronPage("incident"));
+    const harness = gateway(request, true);
+    const { hello, selfUser } = harness.gateway.snapshot;
+    if (phase === "initially suspended") {
+      harness.update({ suspensionPhase: "draining" });
+    }
+    store = createStore(harness.gateway);
+    store.activate(SidebarAttentionStoreOwner, false);
+    await settleRefresh();
+    harness.update({ phase: "reconnecting", hello: null, selfUser: undefined });
+    if (phase !== "reconnecting") {
+      harness.update({
+        phase: "connected",
+        hello,
+        suspensionPhase:
+          phase === "profile pending and suspended" || phase === "initially suspended"
+            ? "draining"
+            : undefined,
+      });
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const close = store.observeAutomations();
+      close?.();
+    }
+    expectCalls(request, 0);
+    harness.update({ phase: "connected", hello, suspensionPhase: "draining" });
+    harness.update({ suspensionPhase: "accepting" });
+    await settleRefresh();
+    expectCalls(request, 0);
+    harness.update({ selfUser });
+    await waitForFast(() => expect(store?.hasFailedAutomation).toBe(true));
+    expectCalls(request, 1);
+  });
+
+  it.each(
+    (["reconnecting", "profile pending"] as const).flatMap((stage) =>
+      (
+        ["user", "legacy profile", "client", "connection", "access", "retired recovery"] as const
+      ).map((boundary) => ({
+        stage,
+        boundary,
+      })),
+    ),
+  )("does not transfer Inbox demand across $boundary while $stage", async ({ stage, boundary }) => {
+    const request = inventoryRequest(() => cronPage("incident"));
+    const harness = gateway(request, true);
+    const { hello, selfUser } = harness.gateway.snapshot;
+    store = createStore(harness.gateway);
+    store.activate(SidebarAttentionStoreOwner, false);
+    await settleRefresh();
+    harness.update({ phase: "reconnecting", hello: null, selfUser: undefined });
+    if (stage === "profile pending") {
+      harness.update({ phase: "connected", hello });
+    }
+    const close = store.observeAutomations();
+    close?.();
+    expectCalls(request, 0);
+    if (boundary === "user") {
+      harness.update({ phase: "connected", hello, selfUser: { id: "bob", name: "Bob" } });
+    } else if (boundary === "legacy profile") {
+      harness.update({ phase: "connected", hello, selfUser: null });
+    } else if (boundary === "client") {
+      harness.update({ client: mockClient(request) });
+      harness.update({ phase: "connected", hello, selfUser });
+    } else if (boundary === "connection") {
+      harness.gateway.connectionRevision += 1;
+      harness.update({ phase: "connected", hello, selfUser });
+    } else if (boundary === "access") {
+      harness.update({
+        phase: "connected",
+        hello: { ...hello!, auth: { role: "operator", scopes: ["operator.pairing"] } },
+      });
+      harness.update({ hello, selfUser });
+    } else {
+      Object.defineProperty(harness.gateway.snapshot.client!, "offlineRecoveryRetired", {
+        value: true,
+      });
+      harness.update({ phase: "reconnecting", hello: null });
+      harness.update({ phase: "connected", hello, selfUser });
+    }
+    await settleRefresh();
+    expectCalls(request, 0);
+    expect(store.hasFailedAutomation).toBe(false);
+  });
+
+  it("does not read inventory on an untouched profile reconnect", async () => {
+    const request = inventoryRequest(() => cronPage("incident"));
+    const harness = gateway(request, true);
+    const { hello, selfUser } = harness.gateway.snapshot;
+    store = createStore(harness.gateway);
+    store.activate(SidebarAttentionStoreOwner, false);
+    await settleRefresh();
+    harness.update({ phase: "reconnecting", hello: null, selfUser: undefined });
+    harness.update({ phase: "connected", hello });
+    expectCalls(request, 0);
+    harness.update({ selfUser });
+    await settleRefresh();
+    expectCalls(request, 0);
+    expect(store.hasFailedAutomation).toBe(false);
+  });
+
+  it.each(["connecting", "profile pending"] as const)(
+    "does not retain Inbox demand from a profile-less connection while %s",
+    async (stage) => {
+      const request = inventoryRequest(() => cronPage("incident"));
+      const harness = gateway(request);
+      const { hello } = harness.gateway.snapshot;
+      if (stage === "connecting") {
+        harness.update({ phase: "connecting", hello: null, selfUser: undefined });
+      }
+      store = createStore(harness.gateway);
+      store.activate(SidebarAttentionStoreOwner, false);
+      const close = store.observeAutomations();
+      close?.();
+      expectCalls(request, 0);
+      harness.update({ phase: "connected", hello, selfUser: { id: "alice", name: "Alice" } });
+      await settleRefresh();
+      expectCalls(request, 0);
+      expect(store.hasFailedAutomation).toBe(false);
+    },
+  );
+
+  it("does not transfer a dismissed initial request to a legacy profile", async () => {
+    const request = inventoryRequest(() => cronPage("incident"));
+    const harness = gateway(request);
+    store = createStore(harness.gateway);
+    store.activate(SidebarAttentionStoreOwner, false);
+    const close = store.observeAutomations();
+    close?.();
+    expectCalls(request, 0);
+    harness.update({ selfUser: null });
+    await settleRefresh();
+    expectCalls(request, 0);
+    expect(store.hasFailedAutomation).toBe(false);
+  });
+
+  it("reads legacy inventory only after Inbox demand", async () => {
+    const request = inventoryRequest(() => cronPage("incident"));
+    const harness = gateway(request);
+    harness.update({ selfUser: null });
+    store = createStore(harness.gateway);
+    store.activate(SidebarAttentionStoreOwner, false);
+    expectCalls(request, 0);
+    const close = store.observeAutomations();
+    await waitForFast(() => expect(store?.hasFailedAutomation).toBe(true));
+    expectCalls(request, 1);
+    close?.();
+  });
+
+  it.each(["profile", "legacy"] as const)(
+    "fulfills an open Inbox after the initial %s identity resolves",
+    async (identity) => {
+      const request = inventoryRequest(() => cronPage("incident"));
+      const harness = gateway(request);
+      store = createStore(harness.gateway);
+      store.activate(SidebarAttentionStoreOwner, false);
+      const close = store.observeAutomations();
+      expectCalls(request, 0);
+      harness.update({ selfUser: identity === "profile" ? { id: "alice", name: "Alice" } : null });
+      await waitForFast(() => expect(store?.hasFailedAutomation).toBe(true));
+      expectCalls(request, 1);
+      close?.();
+    },
+  );
+
   it("retries a first automation read that fails after Inbox closes", async () => {
     vi.useFakeTimers();
     const first = pending(cronPage());
@@ -604,6 +775,7 @@ describe("sidebar attention source publication", () => {
           : writerAuth.promise,
     });
     const harness = gateway(request);
+    harness.update({ selfUser: null });
     let selectionListener = () => {};
     const selection = {
       state: { selectedId: "main", scopeId: null },
@@ -688,6 +860,7 @@ describe("sidebar attention source publication", () => {
       return method === "cron.list" ? cronPage("incident") : emptyAuth(Date.now());
     });
     const harness = gateway(request);
+    harness.update({ selfUser: null });
     store = activate(harness);
     await vi.advanceTimersByTimeAsync(0);
     const cronCalls = () => request.mock.calls.filter(([name]) => name === "cron.list").length;
@@ -1207,6 +1380,7 @@ describe("sidebar attention source publication", () => {
       });
       const client = mockClient(request);
       const harness = createGatewayHarness(client);
+      harness.update({ selfUser: null });
       bootstrap.setForegroundRoute("agent:main:current");
       bootstrap.synchronize({ client, connected: true });
       store = createStore(harness.gateway, bootstrap);
@@ -1531,6 +1705,7 @@ describe("sidebar attention source publication", () => {
         () => auth[authCalls++]!.promise,
       ),
     );
+    harness.update({ selfUser: null });
     store = createStore(harness.gateway);
     store.activate(SidebarAttentionStoreOwner);
     await waitForFast(() => expect(store?.hasFailedAutomation).toBe(true));

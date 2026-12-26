@@ -658,6 +658,31 @@ describe("sidebar attention refresh ownership", () => {
     await waitForFast(() => expect(reads()).toBe(2));
   });
 
+  it("retains a dismissed Inbox request while a reconnecting profile loads", async () => {
+    const request = respond({
+      "cron.list": cronResponse("failed"),
+      "models.authStatus": authStatus(1),
+    });
+    const harness = createGatewayHarness(mockClient(request));
+    harness.update({ selfUser: { id: "alice", name: "Alice" } });
+    const { hello, selfUser } = harness.gateway.snapshot;
+    const { element, store, trigger } = await mountAttention(
+      { gateway: harness.gateway, agentSelection: selection("main", null) },
+      true,
+    );
+    const reads = () => request.mock.calls.filter(([method]) => method === "cron.list").length;
+    expect(reads()).toBe(0);
+    harness.update({ phase: "reconnecting", hello: null, selfUser: undefined });
+    harness.update({ phase: "connected", hello });
+    await openPanel(element, trigger);
+    expect(reads()).toBe(0);
+    element.dismissPanel();
+    flush();
+    harness.update({ selfUser });
+    await waitForFast(() => expect(store.hasFailedAutomation).toBe(true));
+    expect(reads()).toBe(1);
+  });
+
   it("catches up when the first automation is added after an empty Inbox inventory", async () => {
     const empty = deferred<ReturnType<typeof cronResponse>>();
     let inventories = 0;

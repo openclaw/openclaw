@@ -27,9 +27,7 @@ async function setup(selection?: ApplicationContext["agentSelection"]) {
   let inventory = cronPage("incident");
   const request = inventoryRequest(() => inventory);
   const harness = createGatewayHarness(mockClient(request));
-  if (!selection) {
-    harness.update({ selfUser: { id: "alice", name: "Alice" } });
-  }
+  harness.update({ selfUser: selection ? null : { id: "alice", name: "Alice" } });
   store = createStore(harness.gateway, undefined, selection);
   store.activate(SidebarAttentionStoreOwner);
   await vi.advanceTimersByTimeAsync(0);

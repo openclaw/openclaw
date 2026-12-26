@@ -124,7 +124,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #modelAuthAgentId: string | null = null;
   #modelAuthRefreshAt?: number;
   #healthRefreshTimer?: ReturnType<typeof globalThis.setTimeout>;
-  #loadedOwner: SidebarAttentionOwner | null = null;
+  #activeOwner: SidebarAttentionOwner | null = null;
   private loadedClient = this.sources.gateway.snapshot.client;
   private presentationClient = this.sources.gateway.snapshot.client;
   private presentationScope = gatewayPresentationScope(this.sources.gateway);
@@ -575,6 +575,23 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #load(refreshModelAuth = true, requestCron = true): void {
     const gateway = this.sources.gateway.snapshot;
     const client = gateway.client;
+    const requestInventory = requestCron && this.#needsAutomationInventory();
+    const refreshCron = requestInventory && gateway.selfUser !== undefined;
+    if (
+      requestInventory &&
+      client &&
+      !client.offlineRecoveryRetired &&
+      gateway.selfUser === undefined &&
+      this.#activeOwner?.dismissalKey &&
+      this.#activeOwner.dismissalKey === this.#dismissalKey &&
+      this.#activeOwner.connectionRevision === this.sources.gateway.connectionRevision &&
+      this.presentationClient === client &&
+      this.presentationScope === gatewayPresentationScope(this.sources.gateway) &&
+      (gateway.phase === "reconnecting" ||
+        (gateway.phase === "connected" && hasOperatorReadAccess(gateway.hello?.auth ?? null)))
+    ) {
+      this.#cronInventoryRequested = true;
+    }
     if (
       gateway.phase !== "connected" ||
       !client ||
@@ -583,7 +600,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     ) {
       return;
     }
-    const refreshCron = requestCron && this.#needsAutomationInventory();
     if (refreshCron) {
       this.#cronInventoryRequested = true;
     }
@@ -593,7 +609,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const owner = this.#owner();
     const agentScope = { ...this.sources.agentSelection.state };
     const generation = this.#loadGeneration;
-    this.#loadedOwner = owner;
+    this.#activeOwner = owner;
     this.loadedClient = client;
     this.loadedAgentScope = agentScope;
     const current = () =>
@@ -857,6 +873,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (
       (snapshot.phase !== "connected" || identityPending) &&
       snapshot.client &&
+      !snapshot.client.offlineRecoveryRetired &&
       !identityChanged
     ) {
       this.#loadGeneration += 1;
@@ -873,7 +890,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       !hasOperatorReadAccess(snapshot.hello?.auth ?? null)
     ) {
       this.#loadGeneration += 1;
-      this.#loadedOwner = null;
+      this.#activeOwner = null;
       this.loadedClient = null;
       this.#clearHealth();
       this.onChange();
@@ -882,11 +899,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const owner = this.#owner();
     const ownerChanged =
       identityChanged ||
-      (this.#loadedOwner !== null && !this.#ownerEquals(owner, this.#loadedOwner));
+      (this.#activeOwner !== null && !this.#ownerEquals(owner, this.#activeOwner));
     if (ownerChanged) {
       this.#clearHealth();
       this.onChange();
     }
+    this.#activeOwner = owner;
     if (!isGatewayAvailable(snapshot)) {
       this.#loadGeneration += 1;
       this.loadedClient = null;
@@ -903,6 +921,13 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       agentScope.selectedId === this.loadedAgentScope.selectedId &&
       agentScope.scopeId === this.loadedAgentScope.scopeId
     ) {
+      if (
+        snapshot.selfUser !== undefined &&
+        this.#automationObservers > 0 &&
+        !this.#cronInventoryRequested
+      ) {
+        this.#load(false);
+      }
       return;
     }
     if (
