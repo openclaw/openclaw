@@ -5,8 +5,9 @@ scenario:
   surface: plugins
   category: plugins.bundled-plugins
   coverage:
-    secondary:
+    primary:
       - plugins.packaged-bundled-plugins
+    secondary:
       - plugins.bundled-plugin-listing
       - clawhub.managed-install-records-that-preserve-source
   objective: Verify packaged distributions discover bundled plugins from packaged roots and can install, smoke, and uninstall them.
