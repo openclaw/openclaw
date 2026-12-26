@@ -6,9 +6,15 @@ import {
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
 } from "../agents/failover/assistant-request-failure-copy.js";
+import { stripEnvelopeFromMessages } from "../chat/display-envelope.js";
+import { mapChatDisplayMessages } from "../chat/display-map.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { projectPreservedCatalogMessageForDisplay } from "../chat/session-catalog-display.js";
 import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
+import {
+  isDroppedCompletedAssistantHistoryMessage,
+  isPureStreamErrorFallbackAssistantMessage,
+} from "../config/sessions/session-history-visibility.js";
 import {
   projectAgentHistoryActivity,
   type AgentHistoryActivity,
@@ -42,7 +48,6 @@ import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   extractAssistantTextForSilentCheck,
   hasAssistantDisplayableNonTextContent,
-  hasAssistantNonTextContent,
   hasTranscriptMediaFacts,
   isAssistantTextContentType,
   isAssistantInternalReasoningContentType,
@@ -56,7 +61,6 @@ import {
   projectPluginSteeringMessage,
   toProjectedMessages,
 } from "./chat-display-projection.history.js";
-import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import {
   prepareAssistantHistoryMessage,
   sanitizeChatHistoryContentBlock,
@@ -64,7 +68,6 @@ import {
   sanitizeChatHistoryMessages,
   shouldDropAssistantHistoryMessage,
 } from "./chat-display-projection.sanitize.js";
-import { stripEnvelopeFromMessages } from "./chat-sanitize.js";
 import { markSilentTurnActivity } from "./chat-turn-visibility.js";
 import type {
   CurrentUserProfileDisplay,
@@ -272,19 +275,6 @@ function sanitizeAssistantErrorDisplayMessage(
   return next;
 }
 
-function isPureStreamErrorFallbackAssistantMessage(message: Record<string, unknown>): boolean {
-  if (message.role !== "assistant" || message.stopReason !== "error") {
-    return false;
-  }
-  const text = extractAssistantTextForSilentCheck(message);
-  return (
-    text !== undefined &&
-    text.trim() === STREAM_ERROR_FALLBACK_TEXT &&
-    !hasAssistantNonTextContent(message) &&
-    !hasTranscriptMediaFacts(message)
-  );
-}
-
 function hasVisibleAssistantDisplayContent(message: Record<string, unknown>): boolean {
   if (
     message.role !== "assistant" ||
@@ -320,31 +310,6 @@ function hasVisibleAssistantReplyText(message: Record<string, unknown>): boolean
     const visible = text.trim();
     return visible.length > 0 && visible !== STREAM_ERROR_FALLBACK_TEXT;
   });
-}
-
-function isCompletedAssistantMessage(message: Record<string, unknown>): boolean {
-  return (
-    message.role === "assistant" &&
-    (message.stopReason === "stop" || message.stopReason === "length")
-  );
-}
-
-function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
-  return (
-    hasVisibleAssistantReplyText(message) ||
-    hasAssistantDisplayableNonTextContent(message) ||
-    hasTranscriptMediaFacts(message) ||
-    (Array.isArray(message.content) &&
-      message.content.some((block) => {
-        const entry = asOptionalRecord(block);
-        return (
-          isAssistantInternalReasoningContentType(entry?.type) &&
-          [entry?.thinking, entry?.text].some(
-            (value) => typeof value === "string" && value.trim().length > 0,
-          )
-        );
-      }))
-  );
 }
 
 function isDiagnosticOnlyAssistantError(value: unknown): boolean {
@@ -695,9 +660,7 @@ export function projectRecoveredChatMessages(
   const sanitizedMessages = sanitizeChatHistoryMessages(projectedErrors, normalizationMaxChars, {
     includeCommentaryFallbacks: options?.includeCommentaryFallbacks,
     includeCommentaryLineRanges: options?.includeCommentaryLineRanges,
-  }).filter(
-    (message) => !isCompletedAssistantMessage(message) || hasAssistantHistoryMaterial(message),
-  );
+  }).filter((message) => !isDroppedCompletedAssistantHistoryMessage(message));
   const commentaryFallbacksObserved =
     options?.includeCommentaryFallbacks === true &&
     sanitizedMessages.some(

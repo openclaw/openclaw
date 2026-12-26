@@ -22,6 +22,11 @@ import { createSessionActorMemoryPending } from "./session-actor-memory-pending.
 import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import type { SessionActorPhaseBackend } from "./session-actor-phase.js";
 import { isReadableSessionMessage } from "./session-entry-codec.js";
+import {
+  isActivityHistoryPredecessor,
+  isVisibleHistoryNonMessageEvent,
+  needsTranscriptActivityPredecessor,
+} from "./session-history-visibility.js";
 import type {
   InitialSessionEntryCommit,
   SessionMetadataOperations,
@@ -35,7 +40,7 @@ import {
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { SessionTurnCommitted, SessionTurnPlan } from "./session-turn.types.js";
 import { resolveSessionWorkStartError } from "./session-work-start.js";
-import { selectSessionTranscriptTreePathNodes } from "./transcript-tree.js";
+import { findLastSessionTranscriptTreePathNode } from "./transcript-tree.js";
 import { mergeSessionEntry } from "./types.js";
 
 type MetadataInput = SessionMetadataOperations["session.metadata.append"]["input"];
@@ -315,6 +320,8 @@ export function createSessionActorMemoryTranscript(options: {
           throw new Error(error ?? opts.acceptedResultGuard.errorMessage);
         }
       }
+      let activityPredecessorRead = false;
+      let previousTranscriptMessage: Record<string, unknown> | undefined;
       const transactionVersion = version();
       let custody: SessionPendingInputWorkerReceipt | undefined;
       const appendedMessages: TranscriptMessageAppendResult<unknown>[] = [];
@@ -328,7 +335,9 @@ export function createSessionActorMemoryTranscript(options: {
             throw new Error(predicate.errorMessage);
           }
         } else if (predicate) {
-          const latest = selectSessionTranscriptTreePathNodes(tree(), tree().leafId).findLast(
+          const latest = findLastSessionTranscriptTreePathNode(
+            tree(),
+            tree().leafId,
             ({ entry: event }) =>
               isRecord(event) &&
               event.type === "message" &&
@@ -353,7 +362,7 @@ export function createSessionActorMemoryTranscript(options: {
           custody: input.custody
             ? { facts: input.custody, relocation: input.relocation }
             : undefined,
-          fresh: () => {
+          fresh: (message: unknown) => {
             if (
               (append.preparedMessage && !append.preparedMessage.prepared) ||
               (append.preparationVersion &&
@@ -367,6 +376,27 @@ export function createSessionActorMemoryTranscript(options: {
                 throw new SessionTranscriptWriterClaimReboundError();
               }
               admit("transaction", { kind: "session-turn-fresh", index, sourceValidation });
+            }
+            if (
+              opts.touchSessionEntry &&
+              !activityPredecessorRead &&
+              needsTranscriptActivityPredecessor(message)
+            ) {
+              activityPredecessorRead = true;
+              const history = tree();
+              const predecessor = findLastSessionTranscriptTreePathNode(
+                history,
+                history.leafId,
+                ({ entry: event }) =>
+                  isRecord(event) &&
+                  ((event.type === "message" &&
+                    isRecord(event.message) &&
+                    isActivityHistoryPredecessor(event.message)) ||
+                    isVisibleHistoryNonMessageEvent(event)),
+              )?.entry;
+              if (isRecord(predecessor) && isRecord(predecessor.message)) {
+                previousTranscriptMessage = predecessor.message;
+              }
             }
           },
         };
@@ -408,6 +438,7 @@ export function createSessionActorMemoryTranscript(options: {
         appendedMessages,
         currentEntry: requireEntry(),
         expectedSessionState: opts.expectedSessionState,
+        previousTranscriptMessage,
         sessionLifecyclePatch: opts.sessionLifecyclePatch,
         touchSessionEntry: opts.touchSessionEntry,
       });

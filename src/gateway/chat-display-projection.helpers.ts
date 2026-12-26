@@ -1,25 +1,22 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
-import {
-  asOptionalObjectRecord as readObjectRecord,
-  asOptionalRecord as readRecord,
-} from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { isOpenClawRuntimeContextCustomMessage } from "../agents/internal-runtime-context.js";
-import { isHeartbeatOkResponse, isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
-import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { appendReplyMediaFailures, type ReplyMediaFailure } from "../auto-reply/reply-payload.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
-import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import {
+  asRoleContentMessage,
+  extractAssistantTextForSilentCheck,
+  hasAssistantNonTextContent,
+  hasTranscriptMediaFacts,
+  isAssistantInternalReasoningContentType,
+  isDisplayHeartbeatAcknowledgement,
+  isProjectedForwardedMessage,
+} from "../config/sessions/session-history-visibility.js";
 import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
 import {
-  INTER_SESSION_PROMPT_PREFIX_BASE,
   isCompletionReportInputProvenance,
-  isCronExecutionInputProvenance,
   normalizeInputProvenance,
-  stripInterSessionPromptPrefixForDisplay,
 } from "../sessions/input-provenance.js";
-import { isLegacySessionStateNoticeText } from "../sessions/session-state-notice-text.js";
-import { isLegacySessionsSendFailureNoticeText } from "../sessions/sessions-send-failure-notice.js";
 import {
   extractAssistantPhaseText,
   isAssistantTextContentBlockType as isAssistantTextContentType,
@@ -33,12 +30,22 @@ import {
   isContractToolResultBlock,
 } from "../shared/tool-block-contract.js";
 
-export { isAssistantTextContentType };
-
-export type RoleContentMessage = {
-  role: string;
-  content?: unknown;
+export {
+  asRoleContentMessage,
+  extractAssistantTextForSilentCheck,
+  hasAssistantNonTextContent,
+  hasTranscriptMediaFacts,
+  isAssistantInternalReasoningContentType,
+  isProjectedForwardedMessage,
+  isDisplayHeartbeatAcknowledgement,
+  isAssistantTextContentType,
 };
+export {
+  extractProjectedText,
+  isHiddenChatMessage,
+  isSubagentAnnounceInterSessionUserMessage,
+} from "../config/sessions/session-history-hidden-message.js";
+export type { RoleContentMessage } from "../config/sessions/session-history-visibility.js";
 
 export const DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS = 8_000;
 
@@ -200,57 +207,6 @@ export function truncateChatHistoryText(
   };
 }
 
-export function extractAssistantTextForSilentCheck(message: unknown): string | undefined {
-  const entry = readObjectRecord(message);
-  if (entry?.role !== "assistant") {
-    return undefined;
-  }
-  if (typeof entry.text === "string") {
-    return entry.text;
-  }
-  if (typeof entry.content === "string") {
-    return entry.content;
-  }
-  if (!Array.isArray(entry.content) || entry.content.length === 0) {
-    return undefined;
-  }
-
-  const texts: string[] = [];
-  for (const block of entry.content) {
-    const typed = readObjectRecord(block);
-    if (!typed) {
-      return undefined;
-    }
-    if (isAssistantInternalReasoningContentType(typed.type)) {
-      continue;
-    }
-    if (!isAssistantTextContentType(typed.type) || typeof typed.text !== "string") {
-      return undefined;
-    }
-    texts.push(typed.text);
-  }
-  return texts.length > 0 ? texts.join("\n") : undefined;
-}
-
-export function isAssistantInternalReasoningContentType(type: unknown): boolean {
-  return type === "thinking" || type === "reasoning" || type === "redacted_thinking";
-}
-
-export function hasAssistantNonTextContent(message: unknown, includeReasoning = true): boolean {
-  const content = readObjectRecord(message)?.content;
-  return (
-    Array.isArray(content) &&
-    content.some((block) => {
-      const entry = readObjectRecord(block);
-      return (
-        entry &&
-        !isAssistantTextContentType(entry.type) &&
-        (includeReasoning || !isAssistantInternalReasoningContentType(entry.type))
-      );
-    })
-  );
-}
-
 export function hasAssistantDisplayableNonTextContent(message: unknown): boolean {
   return hasAssistantNonTextContent(message, false);
 }
@@ -260,59 +216,6 @@ export function shouldPreserveAssistantControlReplyText(message: Record<string, 
     return true;
   }
   return hasAssistantDisplayableNonTextContent(message);
-}
-
-export function asRoleContentMessage(message: Record<string, unknown>): RoleContentMessage | null {
-  const role = typeof message.role === "string" ? message.role.toLowerCase() : "";
-  if (!role) {
-    return null;
-  }
-  return {
-    ...message,
-    role,
-    ...(message.content !== undefined
-      ? { content: message.content }
-      : message.text !== undefined
-        ? { content: message.text }
-        : {}),
-  };
-}
-
-function isEmptyTextOnlyContent(content: unknown): boolean {
-  if (typeof content === "string") {
-    return content.trim().length === 0;
-  }
-  if (!Array.isArray(content)) {
-    return false;
-  }
-  for (const block of content) {
-    const entry = readObjectRecord(block);
-    if (entry?.type !== "text" || typeof entry.text !== "string" || entry.text.trim().length > 0) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function hasTranscriptMediaFacts(message: Record<string, unknown>): boolean {
-  return (readPersistedMediaFacts(message) ?? []).some(isMeaningfulMediaFact);
-}
-
-export function extractProjectedText(content: unknown): string {
-  if (typeof content === "string") {
-    return content;
-  }
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  const parts: string[] = [];
-  for (const block of content) {
-    const text = readObjectRecord(block)?.text;
-    if (typeof text === "string") {
-      parts.push(text);
-    }
-  }
-  return parts.join("\n");
 }
 
 export function isCronRunMessage(message: Record<string, unknown>): boolean {
@@ -347,26 +250,6 @@ export function userMessageStartsDisplayTurn(message: Record<string, unknown>): 
         const type = readRecord(block)?.type;
         return isToolCallContentType(type) || isToolResultContentType(type);
       });
-}
-
-export function isProjectedForwardedMessage(message: Record<string, unknown>): boolean {
-  return message.role === "assistant" && hasForwardedMessageProvenance(message);
-}
-
-function isLegacySessionsSendFailureNoticeMessage(message: Record<string, unknown>): boolean {
-  if (message.role !== "user" && message.role !== "assistant") {
-    return false;
-  }
-  const provenance = normalizeInputProvenance(message.provenance);
-  return (
-    provenance?.kind === "inter_session" &&
-    provenance.sourceTool === "sessions_send" &&
-    isLegacySessionsSendFailureNoticeText(
-      stripInterSessionPromptPrefixForDisplay(
-        extractProjectedText(message.content ?? message.text),
-      ),
-    )
-  );
 }
 
 function hasForwardedMessageProvenance(message: Record<string, unknown>): boolean {
@@ -409,98 +292,4 @@ export function attachProjectedTurnBoundary(
       ...(boundary === true ? {} : { continuation: { source: boundary } }),
     },
   };
-}
-
-export function isSubagentAnnounceInterSessionUserMessage(
-  message: Record<string, unknown>,
-  readText?: (message: Record<string, unknown>) => string | undefined,
-): boolean {
-  const provenance = normalizeInputProvenance(message.provenance);
-  if (
-    provenance?.kind === "inter_session" &&
-    (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
-  ) {
-    return true;
-  }
-  const text = readText ? readText(message) : extractProjectedText(message.content ?? message.text);
-  return (
-    typeof text === "string" &&
-    text.includes(INTER_SESSION_PROMPT_PREFIX_BASE) &&
-    text.includes("sourceTool=subagent_announce")
-  );
-}
-
-function isDisplayHiddenProjectedMessage(message: Record<string, unknown>): boolean {
-  if (message.display === false) {
-    return true;
-  }
-  return isOpenClawRuntimeContextCustomMessage(message);
-}
-
-export function isDisplayHeartbeatAcknowledgement(
-  message: RoleContentMessage,
-  allowTruncated = false,
-): boolean {
-  return (
-    (!hasAssistantNonTextContent(message) || Boolean(extractAssistantPhaseText(message))) &&
-    isHeartbeatOkResponse(message, undefined, allowTruncated)
-  );
-}
-
-export function isHiddenChatMessage(
-  message: Record<string, unknown>,
-  roleContent = asRoleContentMessage(message),
-  heartbeatUser = Boolean(roleContent && isHeartbeatUserMessage(roleContent, HEARTBEAT_PROMPT)),
-): boolean {
-  if (
-    isDisplayHiddenProjectedMessage(message) ||
-    isLegacySessionsSendFailureNoticeMessage(message)
-  ) {
-    return true;
-  }
-  if (isProjectedForwardedMessage(message)) {
-    return false;
-  }
-  if (!roleContent) {
-    return false;
-  }
-  const provenance = normalizeInputProvenance(message.provenance);
-  if (
-    roleContent.role === "user" &&
-    provenance?.kind === "internal_system" &&
-    provenance.sourceTool === "session" &&
-    isLegacySessionStateNoticeText(extractProjectedText(message.content ?? message.text))
-  ) {
-    return true;
-  }
-  if (
-    roleContent.role === "user" &&
-    provenance?.kind === "internal_system" &&
-    (provenance.sourceTool === "exec" ||
-      provenance.sourceTool === "restart" ||
-      provenance.sourceTool === "cron_failure_repair" ||
-      provenance.sourceTool === "tool_handoff")
-  ) {
-    return true;
-  }
-  if (roleContent.role === "user" && isCronExecutionInputProvenance(provenance)) {
-    return true;
-  }
-  if (roleContent.role === "user" && isCompletionReportInputProvenance(message.provenance)) {
-    return true;
-  }
-  if (roleContent.role === "user" && isSubagentAnnounceInterSessionUserMessage(message)) {
-    return true;
-  }
-  if (
-    roleContent.role === "user" &&
-    isEmptyTextOnlyContent(message.content ?? message.text) &&
-    !hasTranscriptMediaFacts(message)
-  ) {
-    return true;
-  }
-  if (roleContent.role === "assistant" && isEmptyTextOnlyContent(message.content ?? message.text)) {
-    return false;
-  }
-  return heartbeatUser || isDisplayHeartbeatAcknowledgement(roleContent);
 }

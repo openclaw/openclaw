@@ -17,6 +17,7 @@ import {
 } from "./session-accessor.sqlite-entry-store.js";
 import {
   findAssistantTranscriptEventInDatabase,
+  findLatestTranscriptHistoryEventInDatabase,
   readTranscriptEventMessage,
 } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -35,6 +36,7 @@ import type {
 } from "./session-accessor.types.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
+import { needsTranscriptActivityPredecessor } from "./session-history-visibility.js";
 import { applySessionMentionInvitationsInTransaction } from "./session-mention-invitation.js";
 import type { SessionMentionInvitationCommit } from "./session-sharing-authority.types.js";
 import {
@@ -126,6 +128,16 @@ export function createSessionTranscriptTurnKernel(
           return { result: resultForTarget(result) };
         }
         assertSessionTurnAcceptedResult(resolved.sessionKey, currentEntry, options);
+        const readActivityPredecessor = () =>
+          readTranscriptEventMessage(
+            findLatestTranscriptHistoryEventInDatabase(transactionDb, resolved.sessionId)?.event,
+          );
+        let activityPredecessorRead =
+          options.touchSessionEntry === true &&
+          messages.some((append) => needsTranscriptActivityPredecessor(append.message));
+        let previousMessageForActivity = activityPredecessorRead
+          ? readActivityPredecessor()
+          : undefined;
         const actor = initialEntry
           ? readSessionActorTransactionState(transactionDb, { sessionKey: resolved.sessionKey })
           : undefined;
@@ -180,12 +192,30 @@ export function createSessionTranscriptTurnKernel(
             predicateSkipped = true;
             continue;
           }
+          const prepare =
+            append.workerPreparation?.prepareMessageAfterIdempotencyCheck ??
+            appendOptions.prepareMessageAfterIdempotencyCheck;
           const appended = appendTranscriptMessageInTransaction(
             transactionDb,
             resolved,
             {
               ...appendOptions,
               ...append.workerPreparation,
+              ...(options.touchSessionEntry && prepare
+                ? {
+                    prepareMessageAfterIdempotencyCheck(message: unknown) {
+                      const prepared = prepare(message);
+                      if (
+                        !activityPredecessorRead &&
+                        needsTranscriptActivityPredecessor(prepared)
+                      ) {
+                        previousMessageForActivity = readActivityPredecessor();
+                        activityPredecessorRead = true;
+                      }
+                      return prepared;
+                    },
+                  }
+                : {}),
               ...((append.cwd ?? options.cwd) ? { cwd: append.cwd ?? options.cwd } : {}),
               ...((append.config ?? options.config)
                 ? { config: append.config ?? options.config }
@@ -258,6 +288,9 @@ export function createSessionTranscriptTurnKernel(
         const sessionPatch = buildExpectedTranscriptTurnSessionPatch({
           appendedMessages,
           currentEntry: appendedEntry,
+          ...(previousMessageForActivity
+            ? { previousTranscriptMessage: previousMessageForActivity }
+            : {}),
           expectedSessionState: options.expectedSessionState,
           sessionLifecyclePatch: options.sessionLifecyclePatch,
           touchSessionEntry: options.touchSessionEntry,
