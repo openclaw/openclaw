@@ -161,6 +161,185 @@ describe("lintMemoryWikiVault", () => {
     ).toEqual(broken.map((target) => `Broken wikilink target \`${target}\`.`));
   });
 
+  it.each([
+    ["[[Plan]]", "Plan!"],
+    ["[[/Plan?rev=1]]", "Plan!"],
+    ["[[Plan.md #Intro]]", "Plan MD"],
+  ])("prefers the exact file over a title alias for %s", async (link, title) => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Plan.md", {
+      pageType: "entity",
+      id: "entity.schedule",
+      title: "Schedule",
+    });
+    await page("entities/task.md", { pageType: "entity", id: "entity.task", title });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      `# Indexer\n\n${link}\n`,
+    );
+    await lintMemoryWikiVault(config);
+    expect(await read("entities/Plan.md")).toContain("Indexer");
+    expect(await read("entities/task.md")).not.toContain("Indexer");
+  });
+
+  it("accepts imported source suffixes and single names with outer slashes", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("sources/imported-note.md", {
+      pageType: "source",
+      id: "source.imported",
+      sourcePath: "inbox/docs/plan.md",
+      title: "alpha",
+    });
+    await page(
+      "entities/indexer.md",
+      { pageType: "entity", id: "entity.indexer", title: "Indexer" },
+      "# Indexer\n\n[[docs/plan]] [[docs/plan.md]] [[alpha/]]\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "entities/indexer.md")).not.toContain("broken-wikilink");
+    expect(await read("sources/imported-note.md")).toContain("Indexer");
+  });
+
+  it("checks the case of the Markdown extension", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Plan.md", { pageType: "entity", id: "entity.plan", title: "Schedule" });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[Plan](../entities/Plan.MD)\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md")).toContain("broken-wikilink");
+    expect(await read("entities/Plan.md")).not.toContain("Indexer");
+  });
+
+  it.each([
+    { title: "C++", aliases: [] },
+    { title: "CPP", aliases: ["C++"] },
+  ])("prefers a literal match on $title over another page's slug", async ({ title, aliases }) => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/cpp-language.md", {
+      pageType: "entity",
+      id: "entity.cpp",
+      title,
+      aliases,
+    });
+    await page("entities/c-language.md", { pageType: "entity", id: "entity.c", title: "C" });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[C++]]\n",
+    );
+    await lintMemoryWikiVault(config);
+    expect(await read("entities/cpp-language.md")).toContain("Indexer");
+    expect(await read("entities/c-language.md")).not.toContain("Indexer");
+  });
+
+  it("preserves decoded punctuation in a Markdown filename", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Plan.md", {
+      pageType: "entity",
+      id: "entity.schedule",
+      title: "Schedule",
+    });
+    await page("entities/Plan#draft.md", {
+      pageType: "entity",
+      id: "entity.draft",
+      title: "Draft",
+    });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[Draft](../entities/Plan%23draft.md)\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+    expect(await read("entities/Plan#draft.md")).toContain("Indexer");
+    expect(await read("entities/Plan.md")).not.toContain("Indexer");
+  });
+
+  it("keeps explicit filenames separate from title slugs", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Plan.md", {
+      pageType: "entity",
+      id: "entity.schedule",
+      title: "Schedule",
+    });
+    await page("entities/task.md", { pageType: "entity", id: "entity.task", title: "Plan!" });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[Plan.md]]\n",
+    );
+    await lintMemoryWikiVault(config);
+    expect(await read("entities/Plan.md")).toContain("Indexer");
+    expect(await read("entities/task.md")).not.toContain("Indexer");
+  });
+
+  it.each([
+    ["Alpha Database", "ALPHA_DATABASE", true],
+    ["/alpha", "/alpha", true],
+    ["/alpha", "alpha/", true],
+    ["Quarterly Plan", "./Quarterly Plan", true],
+    ["Release #1", "release-1", false],
+    ["Alpha Database", "Alpha-Database.md", false],
+  ] as const)("agrees with lint on the title slug for %s", async (title, link, valid) => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/milestone.md", { pageType: "entity", id: "entity.target", title });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      `# Indexer\n\n[[${link}]]\n`,
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md").includes("broken-wikilink")).toBe(
+      !valid,
+    );
+    expect((await read("entities/milestone.md")).includes("Indexer")).toBe(valid);
+  });
+
+  it("keeps path case significant for backlinks while matching titles without regard to case", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Plan.md", {
+      pageType: "entity",
+      id: "entity.work",
+      title: "Project Notes",
+    });
+    for (const [name, link] of [
+      ["Exact", "[Plan](../entities/Plan.md)"],
+      ["Short", "[[Plan#Intro]]"],
+      ["Title", "[[PROJECT NOTES]]"],
+      ["MixedSlug", "[[Project-Notes]]"],
+      ["UpperSlug", "[[PROJECT-NOTES]]"],
+      ["WrongFile", "[Plan](../entities/plan.md)"],
+      ["WrongFolder", "[[Entities/Plan]]"],
+      ["WrongBase", "[[plan]]"],
+    ] as const) {
+      await page(
+        `sources/${name}.md`,
+        { pageType: "source", id: `source.${name}`, title: name },
+        `# ${name}\n\n${link}\n`,
+      );
+    }
+
+    const result = await lintMemoryWikiVault(config);
+    expect(
+      result.issues
+        .filter((issue) => issue.code === "broken-wikilink")
+        .map((issue) => issue.path)
+        .toSorted(),
+    ).toEqual(["sources/WrongBase.md", "sources/WrongFile.md", "sources/WrongFolder.md"]);
+    const raw = await read("entities/Plan.md");
+    const related = raw.split(WIKI_RELATED_START_MARKER)[1]?.split(WIKI_RELATED_END_MARKER)[0];
+    expect(related).toContain("Exact");
+    expect(related).toContain("Short");
+    expect(related).toContain("Title");
+    expect(related).toContain("MixedSlug");
+    expect(related).toContain("UpperSlug");
+    expect(related).not.toContain("Wrong");
+  });
+
   it("resolves CommonMark and percent-encoded destinations for lint and backlinks", async () => {
     const { config, page, rootDir } = await createLintVault();
     const targets = ["plan.md", "plan(v2).md", "plan notes.md", "encoded notes.md"];

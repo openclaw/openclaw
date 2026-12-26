@@ -18,9 +18,14 @@ import { appendMemoryWikiLog } from "./log.js";
 import {
   decodeWikiPageUtf8,
   isUnmanagedRawSourceSummary,
+  normalizeWikiFilename,
+  wikiLiteralAliases,
+  wikiPathKeys,
+  normalizeWikiAlias,
   parseWikiMarkdown,
   renderWikiMarkdown,
   slugifyWikiSegment,
+  wikiLinkLookupKeys,
   type WikiPageSummary,
 } from "./markdown.js";
 import { readMemoryWikiSourceSyncState } from "./source-sync-state.js";
@@ -66,35 +71,23 @@ type WikiLinkTargetIndex = {
   aliasTargets: Set<string>;
 };
 
-function normalizeLintTarget(value: string, stripQuery = true): string {
-  const withoutFragment = value.trim().replace(/\\/g, "/").split("#")[0] ?? "";
-  const target = stripQuery ? (withoutFragment.split("?")[0] ?? "") : withoutFragment;
-  return target
-    .replace(/\.md$/i, "")
-    .replace(/^\.\/+/, "")
-    .replace(/^\/+/, "")
-    .replace(/\/+$/, "")
-    .trim();
-}
-
 function addPathTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
-  const normalized = raw ? normalizeLintTarget(raw) : "";
-  if (!normalized) {
-    return;
+  if (raw) {
+    for (const key of wikiPathKeys(raw)) {
+      index.pathTargets.add(key);
+    }
   }
-  index.pathTargets.add(normalized);
-  index.pathTargets.add(path.posix.basename(normalized));
 }
 
 function addSlugAliasTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
-  const normalized = raw ? normalizeLintTarget(raw, false) : "";
+  const normalized = raw ? normalizeWikiAlias(raw) : "";
   if (normalized) {
     index.aliasTargets.add(slugifyWikiSegment(normalized));
   }
 }
 
 function addPathSuffixTargets(index: WikiLinkTargetIndex, raw: string | undefined) {
-  const normalized = raw ? normalizeLintTarget(raw) : "";
+  const normalized = raw ? normalizeWikiFilename(raw.split(/[?#]/)[0] ?? "") : "";
   if (!normalized) {
     return;
   }
@@ -113,9 +106,8 @@ function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex
   };
   for (const page of pages) {
     addPathTarget(index, page.relativePath);
-    const title = normalizeLowercaseStringOrEmpty(normalizeLintTarget(page.title, false));
-    if (title) {
-      index.aliasTargets.add(title);
+    for (const alias of wikiLiteralAliases(page)) {
+      index.aliasTargets.add(alias);
     }
     addSlugAliasTarget(index, page.title);
     addPathSuffixTargets(index, page.sourcePath);
@@ -125,21 +117,22 @@ function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex
   return index;
 }
 
-function hasValidWikiLinkTarget(index: WikiLinkTargetIndex, rawTarget: string): boolean {
-  const pathTarget = normalizeLintTarget(rawTarget);
-  if (!pathTarget) {
+function hasValidWikiLinkTarget(
+  index: WikiLinkTargetIndex,
+  rawTarget: string,
+  resolvedMarkdown: boolean,
+): boolean {
+  const keys = wikiLinkLookupKeys(rawTarget, resolvedMarkdown);
+  if (!keys.path && !keys.alias) {
     return true;
   }
-  const withoutFragment = rawTarget.trim().replace(/\\/g, "/").split("#")[0] ?? "";
-  const withoutQuery = withoutFragment.split("?")[0] ?? "";
-  const pathStyle = withoutQuery.includes("/") || /\.md$/i.test(withoutQuery);
-  if (index.pathTargets.has(pathTarget) && (!withoutFragment.includes("?") || pathStyle)) {
+  if (keys.path && index.pathTargets.has(keys.path)) {
     return true;
   }
-  if (pathTarget.includes("/")) {
+  const alias = keys.alias;
+  if (!alias) {
     return false;
   }
-  const alias = normalizeLintTarget(rawTarget, false);
   return (
     index.aliasTargets.has(normalizeLowercaseStringOrEmpty(alias)) ||
     index.aliasTargets.has(slugifyWikiSegment(alias))
@@ -300,8 +293,14 @@ function collectPageIssues(
 
   const validTargets = buildWikiLinkTargetIndex(pages);
   for (const page of pages) {
-    for (const linkTarget of page.linkTargets) {
-      if (!hasValidWikiLinkTarget(validTargets, linkTarget)) {
+    for (const [i, linkTarget] of page.linkTargets.entries()) {
+      if (
+        !hasValidWikiLinkTarget(
+          validTargets,
+          linkTarget,
+          page.markdownLinkStart !== undefined && i >= page.markdownLinkStart,
+        )
+      ) {
         addIssue("broken-wikilink", page.relativePath, `Broken wikilink target \`${linkTarget}\`.`);
       }
     }

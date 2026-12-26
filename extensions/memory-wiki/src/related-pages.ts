@@ -1,6 +1,12 @@
-import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { WikiPageSummary } from "./markdown.js";
+import {
+  wikiLiteralAliases,
+  wikiPathKeys,
+  normalizeWikiAlias,
+  slugifyWikiSegment,
+  wikiLinkLookupKeys,
+  type WikiPageSummary,
+} from "./markdown.js";
 
 const MAX_RELATED_PAGES_PER_SECTION = 12;
 const MAX_SHARED_SOURCE_FANOUT = 24;
@@ -11,18 +17,9 @@ export type RelatedPageIndex = {
   positionsBySourceId: Map<string, number[]>;
   sourceIdOccurrences: Map<string, number>;
   positionsByLinkTarget: Map<string, number[]>;
+  positionsByAlias: Map<string, number[]>;
+  positionsByTitleSlug: Map<string, number[]>;
 };
-
-function normalizeComparableTarget(value: string): string {
-  return normalizeLowercaseStringOrEmpty(
-    value
-      .trim()
-      .replace(/\\/g, "/")
-      .replace(/\.md$/i, "")
-      .replace(/^\.\/+/, "")
-      .replace(/\/+$/, ""),
-  );
-}
 
 function uniquePages(pages: WikiPageSummary[]): WikiPageSummary[] {
   const seen = new Set<string>();
@@ -36,17 +33,6 @@ function uniquePages(pages: WikiPageSummary[]): WikiPageSummary[] {
     unique.push(page);
   }
   return unique;
-}
-
-function buildPageLookupKeys(page: WikiPageSummary): Set<string> {
-  const keys = new Set<string>();
-  keys.add(normalizeComparableTarget(page.relativePath));
-  keys.add(normalizeComparableTarget(path.posix.basename(page.relativePath)));
-  keys.add(normalizeComparableTarget(page.title));
-  if (page.id) {
-    keys.add(normalizeComparableTarget(page.id));
-  }
-  return keys;
 }
 
 function pushPosition(map: Map<string, number[]>, key: string, position: number): void {
@@ -64,6 +50,10 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsBySourceId = new Map<string, number[]>();
   const sourceIdOccurrences = new Map<string, number>();
   const positionsByLinkTarget = new Map<string, number[]>();
+  const positionsByTitleSlug = new Map<string, number[]>();
+  const positionsByAlias = new Map<string, number[]>();
+  const filenames = new Set(allPages.flatMap((page) => wikiPathKeys(page.relativePath)));
+  const literalAliases = new Set(allPages.flatMap(wikiLiteralAliases));
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
       pagesById.set(candidate.id, candidate);
@@ -72,12 +62,22 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       pushPosition(positionsBySourceId, sourceId, position);
       sourceIdOccurrences.set(sourceId, (sourceIdOccurrences.get(sourceId) ?? 0) + 1);
     }
-    for (const target of candidate.linkTargets) {
-      pushPosition(
-        positionsByLinkTarget,
-        normalizeComparableTarget(target.split("#")[0] ?? ""),
-        position,
+    for (const [i, target] of candidate.linkTargets.entries()) {
+      const keys = wikiLinkLookupKeys(
+        target,
+        candidate.markdownLinkStart !== undefined && i >= candidate.markdownLinkStart,
       );
+      if (keys.path) {
+        pushPosition(positionsByLinkTarget, keys.path, position);
+      }
+      if (keys.alias && !filenames.has(keys.path)) {
+        const alias = normalizeLowercaseStringOrEmpty(keys.alias);
+        if (literalAliases.has(alias)) {
+          pushPosition(positionsByAlias, alias, position);
+        } else {
+          pushPosition(positionsByTitleSlug, slugifyWikiSegment(keys.alias), position);
+        }
+      }
     }
   });
   return {
@@ -86,6 +86,8 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
     positionsBySourceId,
     sourceIdOccurrences,
     positionsByLinkTarget,
+    positionsByAlias,
+    positionsByTitleSlug,
   };
 }
 
@@ -114,11 +116,14 @@ export function selectRelatedPages(
       return sourcePage ? [sourcePage] : [];
     }),
   );
-  const backlinkKeys = buildPageLookupKeys(page);
+  const { positionsByLinkTarget, positionsByAlias, positionsByTitleSlug } = index;
+  const title = normalizeWikiAlias(page.title);
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
-      ...[...backlinkKeys].map((key) => index.positionsByLinkTarget.get(key)),
+      ...wikiPathKeys(page.relativePath).map((key) => positionsByLinkTarget.get(key)),
+      ...wikiLiteralAliases(page).map((alias) => positionsByAlias.get(alias)),
+      title ? positionsByTitleSlug.get(slugifyWikiSegment(title)) : undefined,
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;
       return candidate.relativePath === page.relativePath ? [] : [candidate];

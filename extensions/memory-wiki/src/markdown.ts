@@ -12,7 +12,7 @@ import {
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import YAML from "yaml";
 import { FRONTMATTER_PATTERN, renderWikiFrontmatter } from "./frontmatter-source.js";
-import { extractWikiLinks, maskMarkdownCode } from "./markdown-links.js";
+import { extractWikiLinkTargets, maskMarkdownCode } from "./markdown-links.js";
 import { WIKI_PAGE_GROUPS, type WikiPageKind } from "./wiki-page-kinds.js";
 
 export { WIKI_RELATED_END_MARKER, WIKI_RELATED_START_MARKER } from "./markdown-links.js";
@@ -49,6 +49,7 @@ export type WikiPageSummary = {
   aliases: string[];
   sourceIds: string[];
   linkTargets: string[];
+  markdownLinkStart?: number;
   claims: WikiClaim[];
   contradictions: string[];
   questions: string[];
@@ -100,6 +101,51 @@ function capWikiValueWithHash(raw: string, maxBytes: number, fallback: string): 
     "",
   );
   return `${truncated || fallback}-${suffix}`;
+}
+
+export function normalizeWikiAlias(value: string): string {
+  return normalizeWikiFilename(value.split("#")[0] ?? "").replace(/\.md$/i, "");
+}
+
+export function wikiLiteralAliases(page: WikiPageSummary) {
+  return [normalizeWikiAlias(page.title), page.id, ...(page.aliases ?? []).map(normalizeWikiAlias)]
+    .map((value) => normalizeLowercaseStringOrEmpty(value))
+    .filter(Boolean);
+}
+
+export function normalizeWikiFilename(target: string) {
+  return target
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\/+/, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "")
+    .trim();
+}
+
+export function wikiPathKeys(raw: string) {
+  const filename = normalizeWikiFilename(raw);
+  const stem = filename.replace(/\.md$/i, "");
+  const keys = [filename, path.posix.basename(filename)];
+  if (stem && stem !== filename && !/\.md$/i.test(stem)) {
+    keys.push(stem, path.posix.basename(stem));
+  }
+  return keys;
+}
+
+export function wikiLinkLookupKeys(raw: string, resolvedMarkdown: boolean) {
+  if (resolvedMarkdown) {
+    return { path: normalizeWikiFilename(raw), alias: "" };
+  }
+  const target = (raw.trim().replace(/\\/g, "/").split("#")[0] ?? "").trim().replace(/^\.\/+/, "");
+  const pathPart = (target.split("?")[0] ?? "").trim();
+  const filename = normalizeWikiFilename(pathPart);
+  const hasQuery = target.includes("?");
+  const explicit = (hasQuery ? pathPart : filename).includes("/") || /\.md$/i.test(filename);
+  return {
+    path: explicit || !hasQuery ? filename : "",
+    alias: explicit ? "" : normalizeWikiFilename(target),
+  };
 }
 
 export function slugifyWikiSegment(raw: string): string {
@@ -544,10 +590,9 @@ export function scanWikiPageSummary(params: {
       canonicalId: normalizeOptionalString(parsed.frontmatter.canonicalId),
       aliases: normalizeSingleOrTrimmedStringList(parsed.frontmatter.aliases),
       sourceIds: normalizeSingleOrTrimmedStringList(parsed.frontmatter.sourceIds),
-      linkTargets:
-        params.includeLinks === false
-          ? []
-          : extractWikiLinks(params.raw, params.relativePath.split(path.sep).join("/")),
+      ...(params.includeLinks === false
+        ? { linkTargets: [] }
+        : extractWikiLinkTargets(params.raw, params.relativePath.split(path.sep).join("/"))),
       claims: normalizeWikiClaims(parsed.frontmatter.claims),
       contradictions: normalizeSingleOrTrimmedStringList(parsed.frontmatter.contradictions),
       questions: normalizeSingleOrTrimmedStringList(parsed.frontmatter.questions),
