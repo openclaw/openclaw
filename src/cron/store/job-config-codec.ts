@@ -70,15 +70,16 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
   };
 }
 
-export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): string {
-  const storedDefinition = safeParseJsonRecord(JSON.stringify(stripJobRuntimeFields(job)));
+export function resolveCronJobGrantDefinitionRevision(
+  job: CronStoredJob,
+  savedJson?: string | null,
+): string {
+  const storedDefinition = safeParseJsonRecord(
+    savedJson ?? JSON.stringify(stripJobRuntimeFields(job)),
+  );
   if (!storedDefinition) {
     throw new Error(`Cannot canonicalize cron job ${job.id} for grant revision`);
   }
-  return hashStoredGrantDefinition(storedDefinition);
-}
-
-export function hashStoredGrantDefinition(storedDefinition: Record<string, unknown>): string {
   const {
     enabled: _enabled,
     state: _state,

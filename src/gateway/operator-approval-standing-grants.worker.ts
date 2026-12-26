@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
 import {
   hashCronJobConfig,
   loadedCronStoreFromRows,
   readJobWithSavedLogin,
   resolveCronJobGrantDefinitionGenerationFloor,
-  resolveRowGrantDefinitionRevision,
 } from "../cron/store/row-codec.js";
 import { readCronRunReceiptCurrentFactsInDatabase } from "../cron/store/run-receipt-read.js";
 import {
@@ -127,7 +127,10 @@ export function mintCronStandingGrantLocked(
   ) {
     return;
   }
-  const grantDefinitionRevision = resolveRowGrantDefinitionRevision(jobRow, job);
+  const grantDefinitionRevision = resolveCronJobGrantDefinitionRevision(
+    job,
+    readJobWithSavedLogin(jobRow) && jobRow.job_json,
+  );
   let jobDefinitionGeneration = decodeDefinitionGeneration(jobRow.grant_definition_generation);
   const projectionStale =
     jobRow.grant_definition_revision !== grantDefinitionRevision ||
@@ -259,7 +262,7 @@ export function lookupCronStandingGrantInDatabase(
     ) {
       return { outcome: "job-revision-changed" };
     }
-    if (jobRow.grant_definition_revision !== resolveRowGrantDefinitionRevision(jobRow, job)) {
+    if (jobRow.grant_definition_revision !== resolveCronJobGrantDefinitionRevision(job, saved && jobRow.job_json)) {
       return { outcome: "job-revision-changed" };
     }
     if (jobRow.grant_definition_updated_at !== jobRow.updated_at) {
