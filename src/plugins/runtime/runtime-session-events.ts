@@ -20,7 +20,15 @@ export type ChannelInteractionOwner = Pick<
 
 const targets = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginSessionEventTargets"),
-  () => new WeakMap<SessionEventTarget, { target: HostTarget; owner?: ChannelInteractionOwner }>(),
+  () =>
+    new WeakMap<
+      SessionEventTarget,
+      {
+        target: HostTarget;
+        owner?: ChannelInteractionOwner;
+        pin: Pick<HostTarget, "sessionId" | "lifecycleRevision">;
+      }
+    >(),
 );
 
 const loadCaptureSessionEventTarget = createLazyRuntimeNamedExport(
@@ -102,7 +110,11 @@ async function captureTarget(
   assertCurrent?.();
   // SAFETY: This mint registers the fresh handle in the private WeakMap; redemption rejects copies and validates the host-captured target.
   const handle = Object.freeze({}) as SessionEventTarget;
-  targets.set(handle, { target, owner: binding?.owner });
+  targets.set(handle, {
+    target,
+    owner: binding?.owner,
+    pin: { sessionId: target.sessionId, lifecycleRevision: target.lifecycleRevision },
+  });
   return handle;
 }
 
@@ -119,6 +131,7 @@ function enqueueSessionEvent(
     groupChannel?: string;
     abortSignal?: AbortSignal;
     expectedTarget?: SessionEventTarget;
+    pinSession?: true;
     createIfMissing?: true;
     presentation?: "internal";
     /** @deprecated Ignored. The trusted coordinator can always message its workers as the owner. */
@@ -138,6 +151,10 @@ function enqueueSessionEvent(
     throw new Error(
       "Session event target was not captured by this runtime; capture it before asynchronous work",
     );
+  }
+  const transcriptPin = options.pinSession ? captured?.pin : undefined;
+  if (options.pinSession && (!transcriptPin?.sessionId || options.createIfMissing)) {
+    throw new Error("Pinned events require a captured existing session without creation");
   }
   let sourceTurnId: string | undefined;
   if (options.idempotencyKey !== undefined) {
@@ -175,6 +192,7 @@ function enqueueSessionEvent(
     groupChannel: options.groupChannel,
     abortSignal: options.abortSignal,
     expectedTarget,
+    ...(transcriptPin ? { transcriptPin } : {}),
     createIfMissing: options.createIfMissing,
     ...(assertCurrent ? { assertCurrent } : {}),
   });

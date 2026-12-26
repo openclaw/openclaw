@@ -252,6 +252,32 @@ describe("session event target custody", () => {
     }
   });
 
+  it.for(["sessionId", "lifecycleRevision"] as const)(
+    "refuses a pinned plugin event when the captured %s has changed",
+    async (field, { nativeState: { env, storePath } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const transcriptPin = {
+        sessionId: "original-session",
+        lifecycleRevision: "original-revision",
+      };
+      expect(target).toMatchObject(transcriptPin);
+      await replaceSessionEntry(
+        { ...eventScope, storePath },
+        { ...transcriptPin, [field]: "replacement", updatedAt: Date.now() },
+      );
+      const receipt = enqueueEvent("Private result", {
+        ...eventScope,
+        source: "plugin",
+        sourceTurnId: "plugin-event:pinned",
+        expectedTarget: target,
+        transcriptPin,
+      });
+      expect(await receipt.accepted).toMatchObject({ ok: false });
+      await expectStopped(receipt, "failed");
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+
   it.for(["committed", "unrelated", "replaced", "readmission"] as const)(
     "acknowledges only committed plugin input in the admitted transcript (%s)",
     async (kind, { receiptState: { env, storePath } }) => {

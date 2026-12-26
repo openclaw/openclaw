@@ -492,6 +492,7 @@ export async function prepareSessionEventTargetForHost(
   target: SessionEventTarget,
   options: {
     createIfMissing?: true;
+    transcriptPin?: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision">;
     assertAcceptanceCurrent?: () => void;
     recoveringScriptWake?: true;
     recoveryGrant?: import("../../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
@@ -501,7 +502,8 @@ export async function prepareSessionEventTargetForHost(
   if (!target.agentId || !target.sessionKey || !target.storePath) {
     throw new Error("Session event target has no captured destination");
   }
-  const { prepareChatLease } = await import("../../config/sessions/session-delivery-generation.js");
+  const { prepareChatLease, prepareLeaseFacts } =
+    await import("../../config/sessions/session-delivery-generation.js");
   const scope = targetScopes.get(target);
   const env = scope?.env;
   const assertAcceptance = () => {
@@ -541,10 +543,12 @@ export async function prepareSessionEventTargetForHost(
       assertAcceptance();
       prepared?.assertCurrent();
       const { agentId, storePath, sessionKey } = target;
-      lease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }), {
-        env,
-        ...(target.sessionId ? {} : { absent: true }),
-      }).catch((error: unknown) => {
+      const chat = chatRef({ agentId, storePath, sessionKey });
+      lease = await (
+        options.transcriptPin
+          ? prepareLeaseFacts({ ...chat, env, ...options.transcriptPin, exact: "transcript" })
+          : prepareChatLease(chat, { env, ...(target.sessionId ? {} : { absent: true }) })
+      ).catch((error: unknown) => {
         if (
           options.recoveringScriptWake &&
           isSessionDeliveryGenerationUnavailableError(error) &&

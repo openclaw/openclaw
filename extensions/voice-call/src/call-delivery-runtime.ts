@@ -389,6 +389,7 @@ export function createCallDeliveryRuntime(params: {
       expectedTarget,
       idempotencyKey: `voice-call:${call.callId}:result`,
       presentation: "internal",
+      pinSession: true,
       abortSignal: abort.signal,
     });
     const outcome = await receipt.settled;

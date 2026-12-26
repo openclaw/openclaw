@@ -158,6 +158,7 @@ export type SessionEventOptions = {
   memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
+  transcriptPin?: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision">;
   createIfMissing?: true;
   assertAcceptanceCurrent?: () => void;
   onAdopted?: () => void | Promise<void>;

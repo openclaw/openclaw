@@ -162,6 +162,7 @@ describe("requester call delivery", () => {
         agentId: "owner",
         sessionKey: requester,
         presentation: "internal",
+        pinSession: true,
         idempotencyKey: `voice-call:${callId}:result`,
       });
       expect(text).toContain(reason);

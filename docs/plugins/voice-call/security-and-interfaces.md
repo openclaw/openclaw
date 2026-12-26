@@ -94,7 +94,8 @@ Tool name: `voice_call`.
 Set `resumeOnEnd: true` on `initiate_call` to continue the task in the requesting
 session when the outbound call ends. The agent receives the end reason and the
 tail of the finalized transcript, even if reports are off. Speech can be incomplete
-and does not authorize new actions. The result is internal, not a channel post.
+and does not authorize new actions. The result and agent reply stay in the
+requesting session's transcript, not in a direct channel post.
 This option is off by default and does not change call reports. It does not follow
 session resets or survive a Voice Call service restart.
 

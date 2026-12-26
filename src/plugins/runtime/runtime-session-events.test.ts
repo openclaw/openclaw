@@ -150,6 +150,25 @@ describe("plugin session-event boundary", () => {
     expect(host.enqueue).not.toHaveBeenCalled();
   });
 
+  it("pins the captured transcript even if another event followed a reset", async () => {
+    const original = { ...target, lifecycleRevision: "first" };
+    host.capture.mockResolvedValueOnce(original);
+    const expectedTarget = await captureTarget();
+    original.sessionId = "replacement";
+    original.lifecycleRevision = "second";
+    const options = { ...address, expectedTarget, pinSession: true as const };
+    expect(() =>
+      system().enqueueSessionEvent("Result", { ...options, createIfMissing: true }),
+    ).toThrow("without creation");
+    system().enqueueSessionEvent("Result", options);
+    expect(host.enqueue).toHaveBeenCalledExactlyOnceWith(
+      "Result",
+      expect.objectContaining({
+        transcriptPin: { sessionId: "original", lifecycleRevision: "first" },
+      }),
+    );
+  });
+
   it("rejects internal presentation for an unbound event", () => {
     expect(() =>
       system().enqueueSessionEvent("Check result", { ...address, presentation: "internal" }),
