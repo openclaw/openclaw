@@ -424,6 +424,36 @@ describe("CommandPalette search", () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
+  it.each(["before refresh", "after refresh", "after removal"])(
+    "opens the current session choice after a trailing space (%s)",
+    async (when) => {
+      const bay = createSessionResult("agent:main:bay", "Zefiro Bay");
+      const hill = createSessionResult("agent:main:hill", "Zefira Hill");
+      const both = { ...bay, count: 2, sessions: [...bay.sessions, ...hill.sessions] };
+      const removed = when === "after removal";
+      const list = vi
+        .fn<ApplicationContext["sessions"]["list"]>()
+        .mockResolvedValueOnce(both)
+        .mockResolvedValue(removed ? bay : both);
+      const { palette } = await mountSearch({}, list);
+      await searchPalette(palette, "zefi");
+      const input = paletteInput(palette);
+      pressKey(input, "ArrowDown");
+      await palette.updateComplete;
+      expectActive(palette, findPaletteOption(palette, "Zefira Hill")!);
+
+      setInputValue(input, "zefi ");
+      if (when !== "before refresh") {
+        await settlePalette(palette);
+        expect(list).toHaveBeenCalledTimes(2);
+      }
+      pressKey(input, "Enter");
+      expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith(
+        removed ? "agent:main:bay" : "agent:main:hill",
+      );
+    },
+  );
+
   it.each(["retain", "navigate"])(
     "keeps selection actionable across disappearing rows and surrogate-containing keys (%s)",
     async (interaction) => {
@@ -439,11 +469,7 @@ describe("CommandPalette search", () => {
         count: sessions.length,
         sessions,
       };
-      const list = vi
-        .fn<ApplicationContext["sessions"]["list"]>()
-        .mockResolvedValueOnce(roster)
-        .mockResolvedValueOnce({ ...roster, sessions: [], count: 0 })
-        .mockResolvedValue(roster);
+      const list = vi.fn<ApplicationContext["sessions"]["list"]>().mockResolvedValue(roster);
       const { palette, query, setConnected } = await mountSearch({}, list);
       await searchPalette(palette, "agent");
       const session = findPaletteOption(palette, "Agent QA 9")!;
@@ -456,9 +482,10 @@ describe("CommandPalette search", () => {
       expect(findPaletteOption(palette, "Agent QA 9")).toBe(session);
       const input = paletteInput(palette);
       expectActive(palette, session);
+      list.mockResolvedValue({ ...roster, sessions: [], count: 0 });
       setConnected(true);
       await settlePalette(palette);
-      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenCalledTimes(3);
       expect(findPaletteOption(palette, "Agent QA 9")).toBeUndefined();
       const first = query('[role="option"]');
       expectActive(palette, first);
@@ -469,10 +496,11 @@ describe("CommandPalette search", () => {
       const fallbackSelection = query('[role="option"][aria-selected="true"]')?.textContent;
 
       setConnected(false);
+      list.mockResolvedValue(roster);
       setConnected(true);
       await palette.updateComplete;
       await settlePalette(palette);
-      expect(list).toHaveBeenCalledTimes(3);
+      expect(list).toHaveBeenCalledTimes(4);
       const active = query('[role="option"][aria-selected="true"]');
       expect(active?.textContent).toEqual(
         interaction === "retain" ? sessionText : fallbackSelection,
@@ -546,6 +574,44 @@ describe("CommandPalette search", () => {
     await palette.updateComplete;
     expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Needle Bravo");
   });
+
+  it.each(["titles", "messages"])(
+    "keeps the other matches when the extra search for %s fails",
+    async (failure) => {
+      const archived = createSessionResult("agent:main:archive", "Lisbon");
+      const trip = createSessionResult("agent:main:trip", "Trip to Lisboa");
+      const titles = createDeferred<typeof trip>();
+      const messages = vi.fn().mockResolvedValueOnce({ results: [], sessions: [] });
+      if (failure === "messages") {
+        messages.mockRejectedValue(new Error("Message lookup unavailable"));
+      } else {
+        messages.mockResolvedValue(transcriptResult(trip, "Arrived in Lisboa"));
+      }
+      const { palette, context } = await mountSearch({
+        request: (method) => (method === "sessions.search" ? messages() : { models: [] }),
+      });
+      context.sessions.list = async (options) => {
+        if (options?.archivedFilter === "archived") {
+          return archived;
+        }
+        return options?.searchTitlesOnly ? titles.promise : { ...trip, count: 0, sessions: [] };
+      };
+      await searchPalette(palette, "Lisbon");
+      expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+      if (failure === "titles") {
+        titles.reject(new Error("Title lookup unavailable"));
+      } else {
+        titles.resolve(trip);
+      }
+      await settlePalette(palette, 0);
+      expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+      const result = findPaletteOption(palette, "Trip to Lisboa");
+      expect(result).toBeDefined();
+      if (failure === "titles") {
+        expect(result?.getAttribute("href")).toContain("?message=message&transcript=trip");
+      }
+    },
+  );
 
   it.each(["success", "failure"] as const)(
     "keeps live results and the keyboard choice when archived search ends with %s",
@@ -629,6 +695,41 @@ describe("CommandPalette search", () => {
     expect(list).toHaveBeenCalledTimes(2);
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ search: "zz" }));
     expect(palette.textContent).toContain("Recovered chat");
+  });
+
+  it("opens the selected result with mobile Return after input-method confirmation", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPad");
+    const { palette } = await mountSearch();
+    await searchPalette(palette, "settings");
+    const input = paletteInput(palette);
+    for (const modifiers of [{ shiftKey: true }, { metaKey: true }]) {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...modifiers,
+      });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(palette.isOpen).toBe(true);
+    }
+    const compositionEnd = new CompositionEvent("compositionend", { bubbles: true });
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.dispatchEvent(compositionEnd);
+    const confirmation = new KeyboardEvent("keydown", {
+      key: "Enter",
+      keyCode: 13,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(confirmation, "timeStamp", { value: compositionEnd.timeStamp + 1 });
+    input.dispatchEvent(confirmation);
+    expect(confirmation.defaultPrevented).toBe(false);
+    expect(palette.isOpen).toBe(true);
+    input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+    pressKey(input, "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("profile");
+    expect(palette.isOpen).toBe(false);
   });
 
   it("flushes a new query on Enter without selecting the retained command", async () => {

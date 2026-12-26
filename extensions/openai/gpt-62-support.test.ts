@@ -2,7 +2,12 @@ import {
   createOpenAICompletionsTransportStreamFn,
   createOpenAIResponsesTransportStreamFn,
 } from "@openclaw/ai/transports";
-import { calculateCost, type Model } from "openclaw/plugin-sdk/llm";
+import {
+  calculateCost,
+  type Context,
+  type Model,
+  type SimpleStreamOptions,
+} from "openclaw/plugin-sdk/llm";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildOpenAIProvider } from "./openai-provider.js";
 import { resolveModelRoutes } from "./provider-policy-api.js";
@@ -24,14 +29,7 @@ it.each([
   { id: "gpt-6.2-sol", prompt: 272_000, total: 0.5526 },
   { id: "gpt-6.2-sol", prompt: 272_001, total: 1.100204 },
 ])("prices $id at $prompt prompt tokens as one request tier", ({ id, prompt, total }) => {
-  const model = buildOpenAIProvider().resolveDynamicModel?.({
-    provider: "openai",
-    modelId: id,
-    modelRegistry: registry,
-  });
-  if (!model) {
-    throw new Error("missing model");
-  }
+  const model = resolveModel(id, "missing model");
   const cost = calculateCost(model, {
     input: prompt - 2_000,
     output: 1_000,
@@ -56,14 +54,7 @@ it.each(
   ]),
 )("sends and prices $id on $tier", async ({ id, fastMode, tier, total }) => {
   vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-17T12:00:00Z"));
-  const model = buildOpenAIProvider().resolveDynamicModel?.({
-    provider: "openai",
-    modelId: id,
-    modelRegistry: registry,
-  });
-  if (!model) {
-    throw new Error("missing model");
-  }
+  const model = resolveModel(id, "missing model");
   const bodies: Record<string, unknown>[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     bodies.push((await new Request(input, init).json()) as Record<string, unknown>);
@@ -175,56 +166,21 @@ it.each(
 it.each(ids.flatMap((id) => [true, false].map((tools) => ({ id, tools }))))(
   "sends $id with tools=$tools without rejected sampling or none effort",
   async ({ id, tools }) => {
-    const resolved = buildOpenAIProvider().resolveDynamicModel?.({
-      provider: "openai",
-      modelId: id,
-      modelRegistry: registry,
-    });
-    if (!resolved) {
-      throw new Error("model must resolve before transport");
-    }
-    const bodies: Record<string, unknown>[] = [];
-    const urls: string[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      urls.push(request.url);
-      bodies.push((await request.json()) as Record<string, unknown>);
-      return Response.json(
-        { error: { message: "synthetic request capture", type: "invalid_request_error" } },
-        { status: 400 },
-      );
-    });
-    const model: Model = { ...resolved, api: "openai-completions" };
-    const dispatch = createOpenAICompletionsTransportStreamFn();
-    const result = await (
-      await dispatch(
-        model,
-        {
-          messages: [{ role: "user", content: "Call echo with synthetic value.", timestamp: 0 }],
-          tools: tools
-            ? [
-                {
-                  name: "echo",
-                  description: "Echo synthetic text",
-                  parameters: {
-                    type: "object",
-                    properties: { value: { type: "string" } },
-                    required: ["value"],
-                    additionalProperties: false,
-                  },
-                },
-              ]
-            : undefined,
-        },
-        {
-          apiKey: "synthetic-key",
-          reasoning: "minimal",
-          temperature: 0.7,
-          cacheRetention: "long",
-        },
-      )
-    ).result();
-    expect(result.stopReason).toBe("error");
+    const model = resolveGpt62(id, true);
+    const { bodies, urls } = await captureRequest(
+      createOpenAICompletionsTransportStreamFn,
+      model,
+      {
+        messages: [{ role: "user", content: "Call echo with synthetic value.", timestamp: 0 }],
+        tools: tools ? createEchoTools() : undefined,
+      },
+      {
+        apiKey: "synthetic-key",
+        reasoning: "minimal",
+        temperature: 0.7,
+        cacheRetention: "long",
+      },
+    );
     expect(urls).toEqual([
       tools ? "https://api.openai.com/v1/responses" : "https://api.openai.com/v1/chat/completions",
     ]);
@@ -240,12 +196,15 @@ it.each(ids.flatMap((id) => [true, false].map((tools) => ({ id, tools }))))(
   },
 );
 
-type CapturedRequest = { bodies: Record<string, unknown>[]; urls: string[] };
-
-function captureRequests(): CapturedRequest & { restore: () => void } {
+async function captureRequest(
+  createTransport: typeof createOpenAICompletionsTransportStreamFn,
+  model: Model,
+  context: Context,
+  options: SimpleStreamOptions,
+) {
   const bodies: Record<string, unknown>[] = [];
   const urls: string[] = [];
-  const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = new Request(input, init);
     urls.push(request.url);
     bodies.push((await request.json()) as Record<string, unknown>);
@@ -254,18 +213,26 @@ function captureRequests(): CapturedRequest & { restore: () => void } {
       { status: 400 },
     );
   });
-  return { bodies, urls, restore: () => spy.mockRestore() };
+  const dispatch = createTransport();
+  const result = await (await dispatch(model, context, options)).result();
+  expect(result.stopReason).toBe("error");
+  return { bodies, urls };
 }
 
-function resolveGpt62(id: (typeof ids)[number], withMetadata: boolean): Model {
+function resolveModel(id: string, error = "model must resolve before transport") {
   const resolved = buildOpenAIProvider().resolveDynamicModel?.({
     provider: "openai",
     modelId: id,
     modelRegistry: registry,
   });
   if (!resolved) {
-    throw new Error("model must resolve before transport");
+    throw new Error(error);
   }
+  return resolved;
+}
+
+function resolveGpt62(id: (typeof ids)[number], withMetadata: boolean): Model {
+  const resolved = resolveModel(id);
   const model: Model = { ...resolved, api: "openai-completions" };
   if (!withMetadata && model.compat) {
     model.compat = { ...model.compat, supportedReasoningEfforts: undefined };
@@ -273,33 +240,33 @@ function resolveGpt62(id: (typeof ids)[number], withMetadata: boolean): Model {
   return model;
 }
 
-const echoTools = [
-  {
-    name: "echo",
-    description: "Echo synthetic text",
-    parameters: {
-      type: "object",
-      properties: { value: { type: "string" } },
-      required: ["value"],
-      additionalProperties: false,
+function createEchoTools() {
+  return [
+    {
+      name: "echo",
+      description: "Echo synthetic text",
+      parameters: {
+        type: "object",
+        properties: { value: { type: "string" } },
+        required: ["value"],
+        additionalProperties: false,
+      },
     },
-  },
-];
+  ];
+}
+
+const echoTools = createEchoTools();
 
 it.each(ids.flatMap((id) => [true, false].map((withMetadata) => ({ id, withMetadata }))))(
   "caps $id max at xhigh on official Chat Completions with catalog metadata=$withMetadata",
   async ({ id, withMetadata }) => {
     const model = resolveGpt62(id, withMetadata);
-    const { bodies, urls } = captureRequests();
-    const dispatch = createOpenAICompletionsTransportStreamFn();
-    const result = await (
-      await dispatch(
-        model,
-        { messages: [{ role: "user", content: "Synthetic max request.", timestamp: 0 }] },
-        { apiKey: "synthetic-key", reasoning: "max", temperature: 0.7, cacheRetention: "long" },
-      )
-    ).result();
-    expect(result.stopReason).toBe("error");
+    const { bodies, urls } = await captureRequest(
+      createOpenAICompletionsTransportStreamFn,
+      model,
+      { messages: [{ role: "user", content: "Synthetic max request.", timestamp: 0 }] },
+      { apiKey: "synthetic-key", reasoning: "max", temperature: 0.7, cacheRetention: "long" },
+    );
     expect(urls).toEqual(["https://api.openai.com/v1/chat/completions"]);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({ model: id, reasoning_effort: "xhigh" });
@@ -312,19 +279,15 @@ it.each(ids.flatMap((id) => [true, false].map((withMetadata) => ({ id, withMetad
   "keeps $id max when a tool-bearing Completions request routes to Responses with catalog metadata=$withMetadata",
   async ({ id, withMetadata }) => {
     const model = resolveGpt62(id, withMetadata);
-    const { bodies, urls } = captureRequests();
-    const dispatch = createOpenAICompletionsTransportStreamFn();
-    const result = await (
-      await dispatch(
-        model,
-        {
-          messages: [{ role: "user", content: "Call echo with synthetic value.", timestamp: 0 }],
-          tools: echoTools,
-        },
-        { apiKey: "synthetic-key", reasoning: "max" },
-      )
-    ).result();
-    expect(result.stopReason).toBe("error");
+    const { bodies, urls } = await captureRequest(
+      createOpenAICompletionsTransportStreamFn,
+      model,
+      {
+        messages: [{ role: "user", content: "Call echo with synthetic value.", timestamp: 0 }],
+        tools: echoTools,
+      },
+      { apiKey: "synthetic-key", reasoning: "max" },
+    );
     expect(urls).toEqual(["https://api.openai.com/v1/responses"]);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({
@@ -336,25 +299,13 @@ it.each(ids.flatMap((id) => [true, false].map((withMetadata) => ({ id, withMetad
 );
 
 it.each(ids)("keeps $id max on direct Responses requests", async (id) => {
-  const resolved = buildOpenAIProvider().resolveDynamicModel?.({
-    provider: "openai",
-    modelId: id,
-    modelRegistry: registry,
-  });
-  if (!resolved) {
-    throw new Error("model must resolve before transport");
-  }
-  const model: Model = { ...resolved, api: "openai-responses" };
-  const { bodies, urls } = captureRequests();
-  const dispatch = createOpenAIResponsesTransportStreamFn();
-  const result = await (
-    await dispatch(
-      model,
-      { messages: [{ role: "user", content: "Synthetic max request.", timestamp: 0 }] },
-      { apiKey: "synthetic-key", reasoning: "max" },
-    )
-  ).result();
-  expect(result.stopReason).toBe("error");
+  const model: Model = { ...resolveModel(id), api: "openai-responses" };
+  const { bodies, urls } = await captureRequest(
+    createOpenAIResponsesTransportStreamFn,
+    model,
+    { messages: [{ role: "user", content: "Synthetic max request.", timestamp: 0 }] },
+    { apiKey: "synthetic-key", reasoning: "max" },
+  );
   expect(urls).toEqual(["https://api.openai.com/v1/responses"]);
   expect(bodies).toHaveLength(1);
   expect(bodies[0]).toMatchObject({ model: id, reasoning: { effort: "max" } });
@@ -365,16 +316,12 @@ it("caps max at xhigh for a qualified dated GPT-6.2 model id on official Chat Co
     ...resolveGpt62("gpt-6.2-sol", true),
     id: "openai/gpt-6.2-sol-2026-11-17",
   };
-  const { bodies, urls } = captureRequests();
-  const dispatch = createOpenAICompletionsTransportStreamFn();
-  const result = await (
-    await dispatch(
-      model,
-      { messages: [{ role: "user", content: "Synthetic max request.", timestamp: 0 }] },
-      { apiKey: "synthetic-key", reasoning: "max" },
-    )
-  ).result();
-  expect(result.stopReason).toBe("error");
+  const { bodies, urls } = await captureRequest(
+    createOpenAICompletionsTransportStreamFn,
+    model,
+    { messages: [{ role: "user", content: "Synthetic max request.", timestamp: 0 }] },
+    { apiKey: "synthetic-key", reasoning: "max" },
+  );
   expect(urls).toEqual(["https://api.openai.com/v1/chat/completions"]);
   expect(bodies).toHaveLength(1);
   expect(bodies[0]).toMatchObject({ reasoning_effort: "xhigh" });
@@ -393,16 +340,12 @@ it.each([{ provider: "openai" }, { provider: "custom" }])(
         supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
       },
     };
-    const { bodies, urls } = captureRequests();
-    const dispatch = createOpenAICompletionsTransportStreamFn();
-    const result = await (
-      await dispatch(
-        model,
-        { messages: [{ role: "user", content: "Synthetic max request.", timestamp: 0 }] },
-        { apiKey: "synthetic-key", reasoning: "max" },
-      )
-    ).result();
-    expect(result.stopReason).toBe("error");
+    const { bodies, urls } = await captureRequest(
+      createOpenAICompletionsTransportStreamFn,
+      model,
+      { messages: [{ role: "user", content: "Synthetic max request.", timestamp: 0 }] },
+      { apiKey: "synthetic-key", reasoning: "max" },
+    );
     expect(urls).toEqual(["https://compat.example/v1/chat/completions"]);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({ reasoning_effort: "max" });

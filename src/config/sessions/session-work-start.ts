@@ -24,9 +24,10 @@ type SessionWorkStartEntry = Pick<
 > &
   Partial<Pick<InternalSessionEntry, "updatedAt">>;
 
-type SessionWorkStartOptions = {
+export type SessionWorkTargetOptions = { expectedSessionId?: string };
+
+type SessionWorkStartOptions = SessionWorkTargetOptions & {
   purpose?: "accepted-result-settlement" | "lifecycle-reset";
-  expectedSessionId?: string;
   allowPendingWorkspace?: true;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
   runId?: string;
@@ -61,14 +62,26 @@ function matchesWorkTarget(entry: WorkTargetEntry, expectedSessionId: string) {
   return entry?.sessionId === expectedSessionId;
 }
 
-export function captureSessionWorkTarget({ expectedSessionId }: { expectedSessionId?: string }) {
-  if (expectedSessionId === undefined) {
+export function sessionWorkTargetFromEntry(entry: WorkTargetEntry) {
+  const expectedSessionId = entry?.sessionId.trim();
+  return expectedSessionId ? { expectedSessionId } : undefined;
+}
+
+export function captureSessionWorkTarget({ expectedSessionId }: SessionWorkTargetOptions) {
+  if (!expectedSessionId) {
     return undefined;
   }
+  const requestIdentity = { expectedSessionId };
   return {
-    requestIdentity: { expectedSessionId },
+    requestIdentity,
     requiredSessionId: expectedSessionId,
     matches: (entry: WorkTargetEntry) => matchesWorkTarget(entry, expectedSessionId),
+    assertAvailable(sessionKey: string, entry: SessionWorkStartEntry | null | undefined) {
+      const block = resolveSessionWorkStartBlock(sessionKey, entry, requestIdentity);
+      if (block) {
+        throw block;
+      }
+    },
   };
 }
 
@@ -107,6 +120,12 @@ export function resolveSessionWorkStartBlock(
       true,
     );
   }
+  if (entry?.archivedAt !== undefined) {
+    return new SessionWorkStartError(
+      "archived",
+      `Session "${sessionKey}" is archived. Restore it before starting new work.`,
+    );
+  }
   if (entry?.providerReview && !options?.purpose) {
     try {
       if (!options?.providerReviewAcknowledgment) {
@@ -126,12 +145,6 @@ export function resolveSessionWorkStartBlock(
         `Session "${sessionKey}" provider review changed. Refresh the findings before continuing.`,
       );
     }
-  }
-  if (entry?.archivedAt !== undefined) {
-    return new SessionWorkStartError(
-      "archived",
-      `Session "${sessionKey}" is archived. Restore it before starting new work.`,
-    );
   }
   if (
     !options?.allowPendingWorkspace &&

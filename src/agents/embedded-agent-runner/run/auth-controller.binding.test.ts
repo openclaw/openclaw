@@ -63,7 +63,6 @@ it.each([
     runtimeAuthState: null,
     runtimeAuthRefreshCancelled: false,
     profileIndex: 0,
-    thinkLevel: "off",
   };
   const auth = { apiKey: "synthetic-access", mode: "oauth", profileId, source: "profile" };
   mocks.resolveCredential.mockResolvedValue(auth);
@@ -90,8 +89,6 @@ it.each([
     },
     authStorage: { setRuntimeApiKey: install },
     profileCandidates: [profileId],
-    initialThinkLevel: "off",
-    attemptedThinking: new Set(),
     fallbackConfigured: false,
     allowTransientCooldownProbe: false,
     provider: model.provider,

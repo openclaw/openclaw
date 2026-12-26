@@ -1,6 +1,7 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { formatAudioTranscriptForDisplay } from "../../../packages/media-understanding-common/src/format.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
@@ -54,6 +55,32 @@ export function sourceTurnMediaRequestHash(
     ...message,
     __openclaw: { ...message["__openclaw"], media: identities },
   }).requestHash;
+}
+
+export function matchRedeliveredVoiceTranscript(
+  message: PersistedUserTurnMessage,
+  transcript: string,
+  identities: readonly unknown[],
+  accepted: PersistedUserTurnMessage["content"],
+  acceptedHash: string,
+): string | undefined {
+  const fact = asOptionalRecord(asOptionalRecord(identities[0])?.metadata);
+  if (
+    fact?.kind !== "audio" ||
+    fact.transcribed !== true ||
+    fact.audioCaption ||
+    message.content !== formatAudioTranscriptForDisplay({ transcript }) ||
+    typeof accepted !== "string"
+  ) {
+    return undefined;
+  }
+  const original = accepted.slice("Transcript:\n".length);
+  return original &&
+    !/\n\r?\n/u.test(original) &&
+    formatAudioTranscriptForDisplay({ transcript: original }) === accepted &&
+    sourceTurnMediaRequestHash({ ...message, content: accepted }, identities) === acceptedHash
+    ? original
+    : undefined;
 }
 
 function matchAcceptedPendingInputMessage(

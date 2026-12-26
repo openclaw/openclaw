@@ -9,7 +9,11 @@ title: "Panels and docks"
 sidebarTitle: "Panels and docks"
 ---
 
-Panels open beside the current page instead of replacing it.
+On iPad, **Home**, **Ask OpenClaw**, and plugin conversations open over the
+current page, even in landscape or Split View. Tap **X** to return to your draft
+and any open files. If you saved a split chat layout, only the active chat appears.
+Saved desktop docks stay closed on iPad. **Add to Home agent** opens the full
+Home chat with your quote. Use **Back** to return from that page.
 
 ## Chat side panel
 
@@ -19,6 +23,7 @@ panel docks right or bottom and can expand over the chat. Drag tabs to reorder
 them. Each session remembers its own layout in this browser. For shortcuts, see
 [Side panel keyboard shortcuts](/web/control-ui/settings#side-panel-keyboard-shortcuts).
 
+On iPad, **Panels** opens a drawer below the chat in either orientation.
 On phones, use the **Panels** button. The selected tool fills the conversation area.
 
 - **Details** shows task progress, pull requests, and automations. **Pause all**
@@ -65,28 +70,43 @@ suggestion. Click it to ask OpenClaw for a diagnosis, or dismiss it.
 ## Home dock
 
 Select **Home** in the sidebar footer, or in the toolbar when the sidebar is
-collapsed. The selected agent's main conversation opens beside your current page.
+collapsed. The selected agent's main conversation opens in the dock.
 Select the agent's name to open the full chat page.
 
+In desktop chat windows wider than 640 pixels and narrower than 840 pixels, **Home**
+opens full screen. To quote another chat, highlight text there and choose
+**Add to Home agent**. Home opens with the quote attached to your draft.
+Your other draft stays in the original chat.
+
 - Drag the dock's left edge, or focus it and use the arrow keys, to resize it from
-  360 to 480 pixels. On phones it opens as a full-width sheet.
+  360 to 480 pixels. On phones and iPads it opens as a full-width sheet.
+- In split view, the dock hides while a pane shows the same conversation. It returns
+  when that pane closes or shows something else.
 - When a panel leaves too little room for the page, the sidebar collapses. It
   returns when there is space, unless you collapsed it yourself.
 - With read-only access, the dock opens in view-only mode.
 - Your draft and attachments follow the conversation between the page and dock.
-- Pills above the composer show running subagents, task progress, a goal, or pull
-  requests. Select one to open it.
+- Pills above the queue and message box show running subagents, task progress,
+  a goal, or pull requests. Select one to open it.
 
 **Add context from another chat.** With the dock open, highlight text in the chat and
 choose **Add to Home agent**. You can add a comment. Home sends the quote with your
-next message. To see what was sent, open Home as a full page and expand **Context
-attached** below the message. The dock never attaches the current page by itself.
+next message.
+
+**Current page.** Messages you send from the dock tell the agent which page or session
+is open beside it, including the session's title, workspace, and open file. The
+conversation doesn't show this. Commands that start with `/` or `!` don't include the
+current page. Beside an incognito chat, the agent isn't told which chat it is.
 
 ## Plugin conversation docks
 
-A plugin page can open its conversation beside the page. It uses the same chat,
-drafts, and permissions as Home, and can dock right or bottom. Opening it replaces
+A plugin can open a conversation in the dock. It uses the same chat, drafts, and
+permissions as Home. On desktop it can dock right or bottom. Opening it replaces
 Home, Ask OpenClaw, or another conversation dock.
+
+An attached reference shows its title below your sent message, or **Context attached**
+if it has no title. Select it to inspect the context captured when you sent the message.
+In your agent's main conversation, these labels don't appear.
 
 ## Operator terminal
 
@@ -214,7 +234,7 @@ the window. Links in Settings open in your default browser.
 
 ### Download a file
 
-Click **Download file** beside the pencil and pointer icons. Mac tabs show a Save
+Open **Browser actions** and choose **Download file**. Mac tabs show a Save
 dialog. Agent tabs use their browser profile's session; browser nodes have a 10 MiB
 limit per file.
 

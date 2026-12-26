@@ -20,9 +20,7 @@ Ship a square PNG at `assets/icon.png`. No manifest field is needed. 512×512 is
 
 Catalogs, settings, channel setup, and installation cards use this icon. For an MCP tool from an installed, non-bundled plugin, chat can also use it when no [activity icon](#inline-activity-icons) applies.
 
-The optional `hasToolBrandIcon` field in `plugins.list` is true only when an icon exists, the plugin is not bundled, and its registry record resolves to a known ClawHub publisher other than OpenClaw. Package names and npm scopes do not establish the publisher.
-
-The path follows proposal [agent-plugins-spec#66](https://github.com/agentplugins/agent-plugins-spec/pull/66). OpenClaw implements Agent Plugins 1.0.0, so other consumers may not find the icon until that proposal is adopted. Top-level icon URLs are not loaded.
+In `plugins.list`, `hasToolBrandIcon` is true only when the plugin has an icon, is not bundled, and comes from a known ClawHub publisher other than OpenClaw. Top-level icon URLs are not loaded.
 
 ## Inline activity icons
 
@@ -72,9 +70,9 @@ Missing or invalid artwork falls back to the standard tool glyph. After changing
 | `doctorContract.recoveryCli`                   | [Recovery command paths](#explicit-recovery-cli-subtrees).                                                                       |
 | `doctorHealthChecks: true` (top level)         | The plugin's public API exports health-check registration. A declared but missing or broken API is an error.                     |
 
-**Provider renames.** `providerRenames` entries are `{ from, to, baseUrl }`, typed as `PluginDoctorProviderRename` from `openclaw/plugin-sdk/runtime-doctor-migrations`. Both provider IDs must belong to the plugin. Doctor matches the source provider's URL origin, moves its catalog, and rewrites model, cron, and session references. It does not rename auth profiles or migrate credentials. An interrupted run can be repeated.
+**Provider renames.** `providerRenames` entries are `{ from, to, baseUrl }`, typed as `PluginDoctorProviderRename` from `openclaw/plugin-sdk/runtime-doctor-migrations`. Both provider IDs must belong to the plugin. The rename applies only when the configured provider's URL has the same origin as `baseUrl`. Doctor moves the provider's catalog and rewrites model, cron, and session references. It does not rename auth profiles or migrate credentials.
 
-**Credential renames.** When Doctor renames a saved credential, it updates exact `authProfileId` and `defaultAuthProfileId` references in plugin and channel config. Your compatibility callback does not need to.
+**Credential renames.** When Doctor renames a saved credential, it also updates `authProfileId` and `defaultAuthProfileId` references in plugin and channel config.
 
 **Retired webhook defaults.** The config-repair module can export `historicalWebhookListener` to describe a retired default endpoint. See [webhook migration contracts](/plugins/sdk-overview/infrastructure#webhook-body-rejection).
 
@@ -91,13 +89,13 @@ Missing or invalid artwork falls back to the standard tool glyph. After changing
 }
 ```
 
-The array must match the module's migration IDs, order, `doctorOnly` flags, and phases. The list may differ between package versions, but each version's manifest and module must agree. Doctor refuses to plan state migrations from an installed external plugin's manifest and records the refusal.
+The array must match the module's migration IDs, order, `doctorOnly` flags, and phases. Doctor refuses to plan state migrations from an installed external plugin's manifest.
 
 A migration returns `changes` and `warnings`, with optional `notices`. Warnings stop later Doctor repairs by default. Return `warningDisposition: "recoverable"` only when every warning is advisory and required state is safe. Detection errors and thrown failures always stop the step.
 
-For `definePluginDoctorMigrationFromPlans`, a `plugin-state-import` plan may set `cleanupWarningDisposition: "recoverable"` when its retired source is unused and rebuildable. It covers only cleanup failures after a successful import. Every plan that consumes a shared source must opt in.
+For `definePluginDoctorMigrationFromPlans`, a `plugin-state-import` plan may set `cleanupWarningDisposition: "recoverable"` when its retired source is unused and rebuildable. It covers only cleanup failures after a successful import. Every plan that uses a shared source must opt in.
 
-Channel plugins in the OpenClaw source tree also expose their config exports through a pure `config-doctor-api.ts` entrypoint, so `doctor --fix` can migrate older config before the plugin is installed. An installed plugin's own contract takes precedence.
+Channel plugins in the OpenClaw source tree also expose their config exports through a `config-doctor-api.ts` entrypoint, so `doctor --fix` can migrate older config before the plugin is installed.
 
 ### Explicit recovery CLI subtrees
 
@@ -119,9 +117,9 @@ Export one `registerRecoveryCli` function from `doctor-contract-api`, typed as `
 - `parentPath`, `config`, `env`, and `stateDir`.
 - `context.openPluginStateKeyedStore`, bound to this plugin.
 
-It does not receive the full plugin API or Gateway runtime. Registration must only install command metadata and handlers. Open stores, migrate, or recover only inside the command action, with your own account selection, consent, and validation. Doctor and update repair flags never run these commands.
+It does not receive the full plugin API or Gateway runtime. Registration must only add commands and handlers. Open stores, migrate, or recover only inside the command action, with your own account selection, consent, and validation. Doctor and update never run these commands.
 
-The route applies only to an enabled plugin blocked by a pending state migration. Disabled, denied, quarantined, missing, or otherwise failed plugins do not get it, and a working normal root takes precedence.
+The commands are available only for an enabled plugin blocked by a pending state migration.
 
 ## Themes
 
@@ -175,7 +173,7 @@ The catalog ID is `<plugin-id>/<theme-id>`, here `starship/xenovessel`. It keeps
 
 Absolute paths, traversal, and symlinks that leave the plugin root are rejected. Artwork is drawn on a 256 × 256 pixel canvas. Hats overlay the whole avatar square, so place the hat near the top of the `viewBox` and leave the lower area transparent.
 
-A background appears when the theme is selected and **Appearance → Background** uses theme artwork. It is dimmed under a theme-colored overlay to keep text readable; quiet, low-contrast artwork keeps the most detail, and **Image visibility** thins the overlay. A mode without an image keeps the neutral plugin artwork.
+A background appears when the theme is selected and **Appearance → Background** uses theme artwork. It is dimmed to keep text readable; quiet, low-contrast artwork keeps the most detail. A mode without an image keeps the neutral plugin artwork.
 
 ### Theme definition file
 
@@ -223,13 +221,13 @@ After editing a definition, artwork, or the manifest, run `openclaw plugins relo
 | `name`      | Optional display name.                                                                                                                                               |
 | `autoStart` | Setup controls shown to Gateway clients through `transcripts.status`. Keys: `accountId`, `guildId`, `channelId`, `meetingUrl`. Values: `"required"` or `"optional"`. |
 
-Use an empty `autoStart` object for setup without locator controls. Omit it for sources that only attach to an active meeting bot. A malformed object, unknown key, or invalid value advertises no setup at all. Title and custom session ID are config fields, not descriptor keys.
+Use an empty `autoStart` object for setup without locator controls. Omit it for sources that only attach to an active meeting bot. A malformed object, unknown key, or invalid value advertises no setup at all.
 
-Setup needs an enabled plugin. A runtime `canStart: false` prevents new setup; an absent `canStart` does not. The descriptor does not change how `transcripts.autoStart` config is accepted.
+Setup needs an enabled plugin. A runtime `canStart: false` prevents new setup.
 
 ## backupResources reference
 
-`backupResources` names plugin data that backups must include, or generated data they can omit and rebuild. It is read without running plugin code. Only active, loadable plugins contribute, except that declared databases stay included for retained accounts even when the plugin is disabled.
+`backupResources` names plugin data that backups must include, or generated data they can omit and rebuild. Only active plugins contribute, except that declared databases stay included even when the plugin is disabled.
 
 ```json
 {
@@ -260,11 +258,11 @@ Each entry has exactly these fields:
 
 `relativePath` must not be empty or absolute, or contain backslashes, NULs, empty segments, `.`, `..`, Windows drive or UNC prefixes, or URI-like values. Invalid entries are rejected.
 
-**SQLite.** Files at or below an `include` path get verified online snapshots and compaction, with committed WAL content included and sidecars omitted. Backup creation fails when a declared database needs a SQLite capability that is unavailable, or when a declared database link cannot be captured safely. Declare every hardlink alias of a database.
+**SQLite.** Database files at or below an `include` path are backed up as verified, consistent copies. Backup creation fails when a declared database cannot be captured safely. Declare every hardlink alias of a database.
 
-Undeclared plugin SQLite files are copied as plain bytes with their sidecars and listed in `warnings`; they are not validated or compacted. Putting a database under the state or agent directory does not opt it in. Undeclared symbolic links that exceed the link limit (`ELOOP`) are skipped with a warning.
+Undeclared plugin SQLite files are copied as plain bytes, listed in `warnings`, and not validated. Putting a database under the state or agent directory does not declare it.
 
-Use `databaseFamily: "state"` for extra shared-state roots, such as account or token-hash directories, and declare every retained root, not only those of active accounts. It does not add support for an unsupported schema; those operations still refuse.
+Use `databaseFamily: "state"` for extra shared-state roots, such as account or token-hash directories, and declare every retained root, not only those of active accounts.
 
 **Overlaps.** A narrower `regenerable` entry wins over a configured state or agent root. Only an explicit nested `include` protects data inside a `regenerable` path. Config, credentials, workspace, and nested agent paths stay protected. Mark only data the plugin can recreate.
 
@@ -351,7 +349,7 @@ Native UI runs with the browser application's trust. It is not sandboxed like th
 
 Native UI is on by default for enabled plugins. `gateway.controlUi.experimental.customPlugins: false` turns it off for user-installed plugins; bundled views, plugin backend APIs, and dashboard bindings keep working. See [Enable custom plugin UI](/plugins/feature-plugins#enable-custom-plugin-ui).
 
-Hardlinked assets load only from bundled plugins and Nix-store plugins in Nix mode. Other external plugin roots and CLI packing reject hardlinks.
+Hardlinked assets are rejected, except in bundled plugins and Nix-store plugins in Nix mode.
 
 | Field                      | Used for                                                                                                                                                         | Fallback                                |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
@@ -485,9 +483,9 @@ Use `qaRunners` when a plugin adds transport runners beneath `openclaw qa`:
 | `commandName` | Yes      | `string` | Subcommand mounted beneath `openclaw qa`, for example `matrix`.    |
 | `description` | No       | `string` | Fallback help text used when the shared host needs a stub command. |
 
-Export matching `qaRunnerCliRegistrations` from a lightweight `qa-runner-api.ts`; `runtime-api.ts` is no longer read for runners. Do not export registrations for commands absent from the manifest.
+Export matching `qaRunnerCliRegistrations` from a lightweight `qa-runner-api.ts`. Do not export registrations for commands absent from the manifest.
 
-An optional `adapterFactory` exposes the transport to shared QA scenarios. Its id must match `commandName`. Set `adapterFactory.supportsModuleFlows` to `true` only when every adapter it creates implements `prepareFlow`; otherwise QA planning skips module flows.
+An optional `adapterFactory` exposes the transport to shared QA scenarios. Its id must match `commandName`. Set `adapterFactory.supportsModuleFlows` to `true` only when every adapter it creates implements `prepareFlow`.
 
 ## channelAccountKeyPolicies reference
 
@@ -507,7 +505,7 @@ An optional `adapterFactory` exposes the transport to shared QA scenarios. Its i
 | `canonicalAliasesRequireOwnField`  | Names a string field in the account entry. A key that matches only after account-ID normalization counts when the entry itself has a nonempty value there. Root values do not count. Exact and case-only keys take precedence.                                    |
 | `{ "canonicalAliases": "always" }` | Every configured account matches, including those that inherit credentials or hold only group settings. Lookup order: exact requested key, canonical key, then the first stored key that normalizes to that ID. An explicit caller normalizer keeps its own rule. |
 
-For Signal, `Work Phone` resolves as `work-phone` when it has its own `account` number, even if the channel root also has one. Without its own number the entry is ignored and the route keeps its inherited settings; Doctor keeps the key and reports the manual change. Doctor also reports two keys that normalize to the same ID and keeps both; the exact `work-phone` key wins.
+For Signal, `Work Phone` resolves as `work-phone` when it has its own `account` number. Without its own number the entry is ignored, and Doctor reports the manual change. Doctor also reports two keys that normalize to the same ID and keeps both; the exact `work-phone` key wins.
 
 ## channelConfigs reference
 
@@ -516,7 +514,7 @@ For Signal, `Work Phone` resolves as `work-phone` when it has its own `account` 
 - `configSchema` validates `plugins.entries.<plugin-id>.config`
 - `channelConfigs.<channel-id>.schema` validates `channels.<channel-id>`
 
-Non-bundled plugins that declare `channels[]` should declare matching `channelConfigs`. Without them the plugin loads, but config schema, setup, and Control UI cannot show the channel's options until its runtime runs. Read-only setup and status can use this metadata when there is no setup entry, or when `setup.requiresRuntime: false`.
+Non-bundled plugins that declare `channels[]` should declare matching `channelConfigs`. Without them the plugin loads, but config schema, setup, and Control UI cannot show the channel's options until its runtime runs.
 
 ```json
 {

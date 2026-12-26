@@ -3,7 +3,7 @@ summary: "How OpenClaw replaces older conversation history with one checkpoint s
 read_when:
   - You want to understand auto-compaction and /compact
   - You are debugging long sessions hitting context limits
-  - You saw a degraded compaction warning
+  - You saw a degraded compaction warning or log line
 title: "Compaction"
 ---
 
@@ -71,24 +71,26 @@ Ask the agent to look the detail up in this session. It needs the `sessions_sear
 
 ## When the checkpoint fails
 
-OpenClaw tries to repair or shorten the summary request first. If that fails, **no checkpoint is written** and the history stays as it was. The turn continues if it still fits in the context window. Otherwise you see the error.
+OpenClaw tries to repair or shorten the summary request first. If the provider still refuses, for example because of a rate limit, OpenClaw tries the [fallback models](/concepts/model-failover) set for the chat. When compaction starts before a request, the model's other saved accounts come first, as for replies. `/compact` stays on the current account before trying the fallback models. If every option fails, **no checkpoint is written** and the history stays as it was. The turn continues if it still fits in the context window. Otherwise you see the error.
 
-Fix that error, such as an insufficient balance, and try again in the same chat. Resetting the session does not fix a provider error.
+If the chat says OpenClaw couldn't summarize its older messages, send `/compact`, then try again. For a provider error, such as an insufficient balance, fix it and try again in the same chat. Resetting the session does not fix a provider error.
 
 A failed summary request still counts toward session usage and cost.
 
 ## Degraded checkpoints
 
-A degraded checkpoint may be missing older details, exact identifiers, or pending requests. OpenClaw tells you when this happens, even when compaction notices are off:
+A degraded checkpoint may be missing older details, exact identifiers, or pending requests. You can see when this happens:
 
-- The chat and the replies to `/compact` and `openclaw sessions compact` show a warning.
+- The Gateway log gets a `Compaction checkpoint degraded` warning with the session ID and the reason.
+- The replies to `/compact` and `openclaw sessions compact` show a warning.
+- The chat shows a warning after automatic compaction only when [`notifyUser`](#compaction-notices) is `true`.
 - `/status` shows `🧹 Compactions: <count> · degraded history (details may be lost)` until you start a new session.
 
 Your saved history is not deleted. If a detail matters, ask the agent to [look it up](#recovering-older-detail), or send it again.
 
 ## Configuration
 
-These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction uses the session's own model and account.
+These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction uses the session's own model and account, and its fallback models only [when a checkpoint fails](#when-the-checkpoint-fails).
 
 | Key                                     | Default   | Meaning                                                                                                                                                                                                                                                                        |
 | --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -97,7 +99,7 @@ These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction 
 | `keepRecentTokens`                      | `20000`   | How much recent conversation stays word for word.                                                                                                                                                                                                                              |
 | `timeoutSeconds`                        | `180`     | How long a compaction request may go without progress. The whole compaction stops after ten times this.                                                                                                                                                                        |
 | `postIndexSync`                         | `"async"` | Session memory reindex after compaction: `"off"`, `"async"`, or `"await"`.                                                                                                                                                                                                     |
-| `notifyUser`                            | `false`   | Send a notice when compaction starts and finishes, and when a memory flush fails.                                                                                                                                                                                              |
+| `notifyUser`                            | `false`   | Send a notice when compaction starts and finishes, when a checkpoint is degraded, when older messages are omitted from a reply, and when a memory flush fails.                                                                                                                 |
 | `maxActiveTranscriptBytes`              | unset     | Limits the history sent when a runtime such as [Codex](/plugins/codex-harness/compaction#compaction-and-transcript-mirror) starts a fresh thread, or after a [model switch or fallback](/concepts/model-failover). Bytes or a string like `"20mb"`; `0` or unset turns it off. |
 | `memoryFlush.enabled`                   | `true`    | Run the memory flush before compaction.                                                                                                                                                                                                                                        |
 | `memoryFlush.softThresholdTokens`       | `4000`    | Run the flush when the context is this many tokens from the compaction limit.                                                                                                                                                                                                  |
@@ -105,7 +107,9 @@ These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction 
 
 ### Compaction notices
 
-Compaction is silent by default. To see when it starts and finishes:
+By default, OpenClaw doesn’t send a separate chat message when only recent history fits. The Control UI still shows **Only recent messages were available**. Expand it for details. Your full history remains saved.
+
+To receive chat notices about omitted history, compaction progress, and degraded checkpoints:
 
 ```json5
 {

@@ -75,7 +75,7 @@ Compaction replaces older history with a summary, written by the session's own m
 | `timeoutSeconds`                        | `180`     | Stop a compaction request after this long without output. The whole compaction stops after 10 times this value.                                                                                                                                       |
 | `postIndexSync`                         | `"async"` | Reindex session memory afterward. `"await"` waits for it. `"off"` skips it.                                                                                                                                                                           |
 | `maxActiveTranscriptBytes`              | Unset     | Limit the history sent when a runtime such as [Codex](/plugins/codex-harness/compaction) starts a new thread, or after a [model switch](/concepts/model-failover). Bytes or a string such as `"20mb"`. `0` disables it.                               |
-| `notifyUser`                            | `false`   | Send short notices when compaction starts and finishes. Warnings about a degraded summary always appear.                                                                                                                                              |
+| `notifyUser`                            | `false`   | Send short notices when compaction starts or finishes, a summary is degraded, or only recent history fits. The Gateway log always records the last two.                                                                                               |
 | `memoryFlush.enabled`                   | `true`    | Let the agent save important memories before compaction.                                                                                                                                                                                              |
 | `memoryFlush.softThresholdTokens`       | `4000`    | Save memories when the context is this close to compaction.                                                                                                                                                                                           |
 | `memoryFlush.forceFlushTranscriptBytes` | `"2mb"`   | Save memories when the history reaches this size. `0` disables it.                                                                                                                                                                                    |
@@ -96,6 +96,7 @@ Removes **old tool results** from what is sent to the model. Saved session histo
         mode: "cache-ttl", // off (default) | cache-ttl
         ttl: "1h", // duration string; bare numbers are minutes (default 5m)
         tools: { allow: [], deny: [] }, // tool names eligible for / excluded from pruning
+        anthropicToolClearing: false, // true lets Anthropic clear old results (direct API key only)
         hardClear: {
           enabled: true, // false skips the hard-clear step
           placeholder: "[Old tool result content cleared]",

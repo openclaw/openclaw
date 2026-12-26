@@ -1,3 +1,4 @@
+import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { UnreadableWorkerEnvironment } from "./store.types.js";
 
 export function unreadableWorkerEnvironmentMessage(row: UnreadableWorkerEnvironment): string {
@@ -11,11 +12,20 @@ export class WorkerEnvironmentInventoryClosedError extends Error {
   }
 }
 
-export class WorkerEnvironmentMutationPendingError extends Error {
-  constructor(environmentId: string) {
-    super(
-      `Worker environment ${environmentId} has an unsettled mutation; retry after it completes`,
-    );
-    this.name = "WorkerEnvironmentMutationPendingError";
-  }
-}
+// The shared projection can outlive the module instance that created it. Keep the
+// shutdown retry's instanceof check valid across that same lifetime.
+const SharedMutationPendingError = resolveGlobalSingleton(
+  Symbol.for("openclaw.workerEnvironmentMutationPendingError"),
+  () =>
+    class WorkerEnvironmentMutationPendingError extends Error {
+      constructor(environmentId: string) {
+        super(
+          `Worker environment ${environmentId} has an unsettled mutation; retry after it completes`,
+        );
+        this.name = "WorkerEnvironmentMutationPendingError";
+      }
+    },
+);
+
+type SharedMutationPendingError = InstanceType<typeof SharedMutationPendingError>;
+export { SharedMutationPendingError as WorkerEnvironmentMutationPendingError };

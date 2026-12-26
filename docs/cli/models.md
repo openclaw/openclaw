@@ -73,11 +73,11 @@ Status does not show a chat session's model override. Use [`/model status`](/con
 
 `--check` exit codes:
 
-| Code | Meaning                                                                                                 |
-| ---- | ------------------------------------------------------------------------------------------------------- |
-| `0`  | No auth or runtime issue found, and no selected credential is expiring. A model request can still fail. |
-| `1`  | Missing or expired auth, an incompatible route, an unavailable runtime, or indeterminate readiness.     |
-| `2`  | A selected credential is expiring.                                                                      |
+| Code | Meaning                                                                                                                        |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `0`  | No auth or runtime issue found, and no selected credential is expiring. A model request can still fail.                        |
+| `1`  | No default model resolves, missing or expired auth, an incompatible route, an unavailable runtime, or indeterminate readiness. |
+| `2`  | A selected credential is expiring.                                                                                             |
 
 A command failure also exits nonzero, and can return an error instead of the JSON status object. Check the exit code before you parse the output.
 
@@ -123,7 +123,7 @@ openclaw models list --agent <agentId> --refresh
 
 The command reads the catalog of the running local Gateway or the selected remote Gateway. If no local Gateway is running, it says so and shows the local cached catalog. If the selected Gateway rejects the connection or cannot be reached, the command fails with that error and shows no cached models. If the Gateway does not support `published-model-catalog`, update or restart it.
 
-Without `--refresh` you see saved results, which the Gateway refreshes in the background when they expire. If a refresh fails, the saved models stay listed and the command warns you.
+Without `--refresh` you see saved results, which the Gateway refreshes in the background when they expire. With `--refresh`, the command waits for providers to answer, for up to 210 seconds. If a refresh fails or takes longer, the command warns you and lists the saved models. If the Gateway cannot return those either, the command fails with the refresh error.
 
 Before you use a new model with `openclaw agent --local`, run `openclaw models list --refresh --provider <id>`.
 
@@ -198,11 +198,11 @@ A scan with live checks writes config, even without `--set-default` and even wit
 
 ```bash
 openclaw models aliases list [--json] [--plain]
-openclaw models aliases add <alias> <model-or-alias>
-openclaw models aliases remove <alias>
+openclaw models aliases add <alias> <model-or-alias> [--json]
+openclaw models aliases remove <alias> [--json]
 ```
 
-Aliases are stored as `agents.defaults.models.<key>.alias`. Each model has one alias; adding another replaces it. Aliases do not restrict or allow models.
+Each model has one alias at `agents.defaults.models.<key>.alias`. Adding another replaces it. Aliases do not control model access.
 
 ## Fallbacks
 
@@ -278,18 +278,18 @@ openclaw models auth order set --provider <id> <profileIds...>
 openclaw models auth order clear --provider <id>
 ```
 
-| Command                | Effect                                                                                                                                               |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `add`                  | Interactive helper that starts the right sign-in or token flow.                                                                                      |
-| `list`                 | Lists saved profiles, with cooldowns and recovery actions. Never prints secrets.                                                                     |
-| `login`                | Runs a provider's sign-in flow. Options below.                                                                                                       |
-| `login-github-copilot` | Same as `login --provider github-copilot --method device`. `--yes` overwrites an existing profile.                                                   |
-| `activate`             | Tests a saved sign-in, then selects its model and account. A failed test changes nothing.                                                            |
-| `logout`               | Removes one profile and its entries in `auth.profiles` and `auth.order`. Prompts unless you pass `--yes`. Your default model stays the same.         |
-| `paste-api-key`        | Saves an API key. Updates the active saved key, or creates `<provider>:manual`. Use `--profile-id` for a named profile.                              |
-| `setup-token`          | Runs the provider's token sign-in. Needs an interactive terminal.                                                                                    |
-| `paste-token`          | Saves a token to `<provider>:manual` or `--profile-id`. `--expires-in <duration>` sets an expiry such as `365d` or `12h`.                            |
-| `order`                | Sets the profile priority for one agent and provider. It takes precedence over the `auth.order.<provider>` config key. `clear` removes the override. |
+| Command                | Effect                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `add`                  | Interactive helper that starts the right sign-in or token flow.                                                                              |
+| `list`                 | Lists saved profiles, with cooldowns and recovery actions. Never prints secrets.                                                             |
+| `login`                | Runs a provider's sign-in flow. Options below.                                                                                               |
+| `login-github-copilot` | Same as `login --provider github-copilot --method device`. `--yes` overwrites an existing profile.                                           |
+| `activate`             | Tests a saved sign-in, then selects its model and account. A failed test changes nothing.                                                    |
+| `logout`               | Removes one profile and its entries in `auth.profiles` and `auth.order`. Prompts unless you pass `--yes`. Your default model stays the same. |
+| `paste-api-key`        | Saves an API key. Updates the active saved key, or creates `<provider>:manual`. Use `--profile-id` for a named profile.                      |
+| `setup-token`          | Runs the provider's token sign-in. Needs an interactive terminal.                                                                            |
+| `paste-token`          | Saves a token to `<provider>:manual` or `--profile-id`. `--expires-in <duration>` sets an expiry such as `365d` or `12h`.                    |
+| `order`                | Overrides `auth.order.<provider>` per agent. `set --json` and `clear --json` show the resulting order, including any inherited order.        |
 
 `login` options:
 
@@ -336,6 +336,8 @@ openclaw models auth paste-api-key --provider openrouter --profile-id openrouter
 # 3. Prove it with one real request through that provider.
 openclaw agent --agent <agentId> --model openrouter/<model> -m "Reply with exactly: KEY-OK"
 ```
+
+`--agent work` without `--profile-id` saves the key for the `work` agent only. If that agent can still use [another account](/concepts/multi-agent), the command shows how to put the new key first.
 
 To use an environment key instead, stop the Gateway and remove the saved profile with
 `openclaw models auth logout <profileId> --yes`.

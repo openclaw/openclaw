@@ -173,7 +173,7 @@ Older versions kept credentials in other files. Doctor moves them, but does not 
 - **Historical recovery notices:** keep the copies. If `openclaw models status` shows the right accounts, you do not need to do anything.
 - **Credentials are gone:** run `openclaw models auth login --provider <provider-id>`.
 
-`oauth.json` files from before June need the [2026.9.5 bridge upgrade](/install/updating#upgrading-very-old-versions).
+`openclaw doctor --fix` also imports the older `credentials/oauth.json`.
 
 ## Daybreak alias migration
 

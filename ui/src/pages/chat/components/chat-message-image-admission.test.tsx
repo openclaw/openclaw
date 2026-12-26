@@ -7,7 +7,7 @@ import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
 import { resolveAssistantAttachmentAvailability } from "./chat-message-attachment-availability.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
@@ -255,7 +255,9 @@ it("replaces failed native images with unavailable cards and offers local retry"
   );
   expect(card?.textContent).toContain("Couldn’t load this image. Try again.");
   expect(container.querySelector('img[alt="Local image"]')).toBeNull();
-  expect(container.querySelectorAll(".chat-image-action")).toHaveLength(1);
+  await waitForSolid(() =>
+    expect(container.querySelectorAll(".chat-image-action")).toHaveLength(1),
+  );
   for (const [index, frame] of container
     .querySelectorAll<HTMLElement>(".chat-image-frame")
     .entries()) {
@@ -420,10 +422,11 @@ it("keeps an artifact-only viewer rendition alive when its inline tile rerenders
   const opened = onOpenImage.mock.calls[0]![0];
   expect(opened.src).toBe(preview);
   const pending = opened.loadDisplayImage!();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(resolveArtifactDownload.mock.calls.map(([request]) => request.previewWidth)).toEqual([
-    480, 960,
-  ]);
+  await vi.waitFor(() =>
+    expect(resolveArtifactDownload.mock.calls.map(([request]) => request.previewWidth)).toEqual([
+      480, 960,
+    ]),
+  );
   const signal = resolveArtifactDownload.mock.calls[1]![1]!;
   expect(signal.aborted).toBe(false);
 

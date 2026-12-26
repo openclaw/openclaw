@@ -1,4 +1,3 @@
-import type { SqliteWalReclamationResult } from "../../infra/sqlite-wal.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
 import type {
   OpenClawAgentDatabase,
@@ -136,7 +135,7 @@ export type ProjectedLifecycleCommitInput = {
   maintenance: SessionEntryMaintenanceInput | null;
 };
 
-type SessionLifecycleCreation = {
+export type SessionLifecycleCreation = {
   receipt?: { operation: SessionCreationOperation; sessionKey: string; entry: SessionEntry };
   preparedTranscript?: {
     sessionKey: string;
@@ -155,7 +154,7 @@ export type SessionEntryLifecycleMutationParams = {
   activeSessionKey?: string;
   maintenanceOverride?: Partial<ResolvedSessionMaintenanceConfig>;
   skipMaintenance?: boolean;
-  captureArtifactCleanupError?: boolean;
+  captureArtifactCleanupError?: boolean | "publication";
   allowCanonicalRepair?: boolean;
   afterUpsertsInTransaction?: (database: OpenClawAgentDatabase) => void;
   creation?: SessionLifecycleCreation;
@@ -263,7 +262,6 @@ export type SqliteSessionReclamationPlan =
       results: readonly TranscriptArchivePublishResult[];
       nowMs: number;
     })
-  | (SessionReclamationPlanBase & { kind: "maintenance-pages"; maxPages?: number })
   | (SessionReclamationPlanBase & SessionMaintenanceMetadataCommand & { materializedPlans: [] })
   | (SessionReclamationPlanBase & {
       agentId: string;
@@ -310,7 +308,6 @@ type SqliteSessionReclamationValue =
   | { kind: "lifecycle-projection-commit"; value: ProjectedLifecycleCommitResult }
   | { kind: "archive-publish-prepare"; value: TranscriptArchivePublishPlan[] }
   | { kind: "archive-publish-record"; value: true }
-  | { kind: "maintenance-pages"; value: SqliteWalReclamationResult }
   | SessionMaintenanceMetadataResult
   | {
       kind: "maintenance-finalize";
@@ -364,6 +361,8 @@ export type SessionEntryMaintenancePlan = SessionEntryMaintenanceCounts & {
   stateDeletePlans: SessionStateDeletePlan[];
 };
 export type SessionEntryMaintenanceResult = SessionEntryMaintenanceCounts & {
+  maintenanceError?: Error;
+  archivePublicationError?: Error;
   archivedTranscripts: SessionLifecycleArchivedTranscript[];
 };
 export type LifecycleArtifactCleanupPlan = {

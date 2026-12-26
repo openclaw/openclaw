@@ -27,6 +27,7 @@ export type AgentRunContext = {
     claim: () => boolean;
   }>;
   execSourceRunId?: string;
+  resumesRunId?: string;
   replyLane?: ReplyRunLane;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
@@ -51,6 +52,7 @@ export type AgentRunContext = {
   activeModel?: AgentRunModel;
   verboseLevel?: VerboseLevel;
   isControlUiVisible?: boolean;
+  webchatCompactionNotices?: boolean;
   projectSessionActive?: boolean;
   capacityWaits?: Set<symbol>;
   projectSessionMessages?: boolean;

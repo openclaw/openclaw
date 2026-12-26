@@ -263,18 +263,19 @@ describe("Picker", () => {
     }
   });
 
-  it("keeps reserved option values distinct from the popup and trigger IDs", async () => {
+  it("keeps reserved option values distinct from the popup, trigger, and list IDs", async () => {
     const p = await mount({
       value: "content",
       options: [
         { value: "content", label: "Content" },
         { value: "trigger", label: "Trigger" },
+        { value: "list", label: "List" },
       ],
       searchable: "always",
     });
     await p.open();
     const search = p.picker.querySelector<HTMLInputElement>("input")!;
-    for (const value of ["content", "trigger"]) {
+    for (const value of ["content", "trigger", "list"]) {
       const row = p.rows().find((option) => option.dataset.value === value)!;
       await expect.element(search).toHaveAttribute("aria-activedescendant", row.id);
       const active = document.getElementById(search.getAttribute("aria-activedescendant")!);
@@ -282,12 +283,12 @@ describe("Picker", () => {
       expect(active?.dataset.value).toBe(value);
       const ids = [...p.picker.querySelectorAll<HTMLElement>("[id]")].map((element) => element.id);
       expect(new Set(ids).size).toBe(ids.length);
-      if (value === "content") {
+      if (value !== "list") {
         await p.key("ArrowDown");
       }
     }
     await p.key("Enter");
-    expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith("trigger");
+    expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith("list");
   });
 
   it.each([false, true])(
@@ -580,10 +581,15 @@ describe("Picker", () => {
   });
 
   it.each([
+    ["case composition", "J\u030C", "ǰ"],
+    ["full-width input", " ＣＡＦＥ ", "Cafe"],
+    ["mixed literal and folded terms", "ＣＡＦＥ ｶﾞｲﾄ", "Cafe ｶﾞｲﾄﾞ"],
+    ["unfinished half-width input", "ｶﾞｲﾄ", "ｶﾞｲﾄﾞ"],
+    ["half-width input", "ｶﾞｲﾄﾞ", "ガイド"],
     ["NFC", "MÜNCHEN", "Mu\u0308nchen"],
     ["NFD", "MU\u0308NCHEN", "München"],
   ])(
-    "matches canonical %s searches across option fields without rewriting values",
+    "matches %s searches across option fields without rewriting values",
     async (_, query, text) => {
       const reference = `fixture/${text}`;
       const p = await mount({

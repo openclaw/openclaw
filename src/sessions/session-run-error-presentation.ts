@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { SELECTED_AUTH_PROFILE_UNAVAILABLE_PRESENTATION } from "../agents/failover/selected-auth-profile-copy.js";
 import { readTemporaryAuthorizationPresentation } from "../agents/failover/temporary-authorization-copy.js";
+import { worktreeSourceFailures } from "../agents/worktrees/source-inspection-failures.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { plainTextProviderRejection } from "../shared/provider-rejection-text.js";
@@ -12,8 +13,11 @@ import {
 import {
   formatRunFailurePresentationText,
   HARNESS_UPDATE_REQUIRED_CODE,
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+  HISTORY_SUMMARY_FAILED_PRESENTATION,
   readRunFailureCause,
   requestedFailureRecoveries,
+  RUNNER_OFFLINE_PRESENTATION,
   SESSION_REFRESH_PRESENTATION,
   STATE_CONTENTION_PRESENTATION,
   type RunFailurePresentation,
@@ -21,6 +25,11 @@ import {
 import { SKILL_READ_RECOVERY_COPY } from "../skills/skill-read-error.js";
 
 const managedWorktreeRecovery = {
+  inspectionTimeout: {
+    ...worktreeSourceFailures.inspectionTimeout,
+    description: "Wait for disk activity to settle, then retry in this session.",
+  },
+  unavailableMetadata: worktreeSourceFailures.unavailableMetadata,
   bindingChanged: {
     title: "OpenClaw could not start this run because the managed worktree binding changed.",
     description: "Check the session's worktree before retrying.",
@@ -50,7 +59,7 @@ const hostRecoveryBySummary = new Map<string, RunFailurePresentation>([
     ...Object.values(managedWorktreeRecovery),
     ...skillReadRecovery,
   ].map((copy) => [formatRunFailurePresentationText(copy), copy] as const),
-  ...skillReadRecovery.map(
+  ...[RUNNER_OFFLINE_PRESENTATION, ...skillReadRecovery].map(
     (copy) => [`⚠️ ${formatRunFailurePresentationText(copy)}`, copy] as const,
   ),
 ]);
@@ -136,6 +145,9 @@ export function projectSessionRunFailurePresentation(params: {
   if (harnessUpdate) {
     return HARNESS_UPDATE_PRESENTATION;
   }
+  if (params.summary?.replace(/^⚠️ /u, "") === HISTORY_SUMMARY_FAILED_MESSAGE) {
+    return HISTORY_SUMMARY_FAILED_PRESENTATION;
+  }
   if (
     params.summary &&
     params.summaryAsTitle &&
@@ -149,7 +161,9 @@ export function projectSessionRunFailurePresentation(params: {
     return { title: plainTextProviderRejection(params.summary).replace(/^⚠️ /u, "") };
   }
   if (params.summary && !params.summaryAsTitle) {
-    const hostRecovery = hostRecoveryBySummary.get(params.summary);
+    const hostRecovery =
+      hostRecoveryBySummary.get(params.summary) ??
+      readSessionWorktreeFailurePresentation(params.summary);
     if (hostRecovery && !readRunFailureCause(observation)) {
       return hostRecovery;
     }
@@ -157,7 +171,29 @@ export function projectSessionRunFailurePresentation(params: {
   return readProviderRunFailurePresentation(observation, { names: params.names });
 }
 
+function readSessionWorktreeFailurePresentation(text: string): RunFailurePresentation | undefined {
+  const [, title, description] =
+    /^((?:Session ".{1,40}": its|This session's) worktree (?:was removed(?: and could not be restored)?|storage is temporarily unavailable)\.) (\S.*)$/su.exec(
+      text,
+    ) ?? [];
+  return title && description ? { title, description } : undefined;
+}
+
 export function renderManagedWorktreeFailureCopy(diagnostic: string): string | undefined {
+  if (readSessionWorktreeFailurePresentation(diagnostic)) {
+    return diagnostic;
+  }
+  const sourceFailure = diagnostic.replace(/^Error: /u, "");
+  if (
+    sourceFailure === formatRunFailurePresentationText(worktreeSourceFailures.inspectionTimeout)
+  ) {
+    return formatRunFailurePresentationText(managedWorktreeRecovery.inspectionTimeout);
+  }
+  if (
+    sourceFailure === formatRunFailurePresentationText(worktreeSourceFailures.unavailableMetadata)
+  ) {
+    return sourceFailure;
+  }
   if (
     diagnostic === "Managed worktree binding changed." ||
     diagnostic === "Managed worktree binding source changed." ||

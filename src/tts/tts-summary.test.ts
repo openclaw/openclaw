@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { processCompletionsStream } from "../../packages/ai/src/transports/openai-completions-stream.js";
 import { createZeroUsage } from "../../packages/ai/src/usage.test-support.js";
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import * as globals from "../globals.js";
@@ -115,6 +116,16 @@ describe("TTS summary visible text", () => {
         outputLength: 15,
         inputLength: originalText.length,
       });
+    },
+  );
+
+  it.each([originalText, `[[tts:text]]${originalText}[[/tts:text]]`])(
+    "keeps the reply as text without speech after a policy blocks the summary",
+    async (reply) => {
+      completion.complete.mockRejectedValue(new AgentHarnessModelRequestPolicyError());
+      const result = await applySummaryToSpeech(reply);
+      expect(result.text?.trim()).toBe(originalText.trim());
+      expect(tts.synthesizeMock).not.toHaveBeenCalled();
     },
   );
 

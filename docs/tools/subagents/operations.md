@@ -27,10 +27,12 @@ Swarm collectors and ordinary children do not use each other's slots.
 
 ### Delivery backlog
 
-If a result cannot be delivered, OpenClaw keeps it and does not block new work.
-The Gateway logs a warning when 25 or more deliveries are suspended. Automatic
-delivery ends after seven days, and required completions then post a failure
-notice in the requester conversation.
+If the model runtime changes during initial preparation of a parent continuation,
+OpenClaw can make up to three preparation attempts. These attempts keep the
+original timeout and respect Stop. They do not repeat a turn that has started.
+
+If delivery still fails, OpenClaw saves the result in the requester conversation
+when possible instead of scheduling more delivery retries. New work is not blocked.
 
 Use `/subagents info <runId>` to see the captured result, delivery status, and
 original error. `cleanup: "delete"` and session cleanup can still remove the run
@@ -45,9 +47,9 @@ When a hidden sub-agent ends, OpenClaw stops the processes it started, including
 `background: true` services. To keep a service running, start it from the parent
 session. Visible sessions keep their processes until reset, delete, or archive.
 
-Archiving a session also archives its sub-agents. Sessions opened with
-`sessions_create` are not included. Restoring a session restores only that
-session.
+Archiving a session also archives its hidden sub-agents. Visible child sessions
+stay active, including those in other sidebar groups. Choose **Archive all** to
+include nested sessions. Restoring a session restores only that session.
 
 ### Gateway restart
 
@@ -99,6 +101,8 @@ collectors, including queued ones. It does not stop visible child chats
 After a Stop:
 
 - Children keep the text they already produced, but do not report back. The parent sees which ones were cancelled on its next turn.
+- Results from sub-agents that had already finished, but were not yet added to the chat, are not added. The agent usually learns how many there were on its next turn. If the parent was waiting with `sessions_yield`, the number can be too low or missing. Open a sub-agent's chat to read its result.
+- Finished sub-agents that would normally be deleted after reporting back are kept for `agents.defaults.subagents.archiveAfterMinutes` after the Stop, or until you delete the parent chat. A `cleanup: "delete"` sub-agent that finished while its parent was waiting with `sessions_yield` may already have been deleted before the Stop.
 - A tool call without a result may or may not have taken effect. Check before repeating it.
 - The child's commands are stopped, including `background: true` services.
 
@@ -106,6 +110,10 @@ After a Stop:
 could not be cancelled, list them with `subagents` and retry. A response with
 `found: true` and `killed: false` means OpenClaw left the child alone because it
 could not confirm that the child belongs to this session.
+
+Deleting, archiving, or resetting a chat also drops results that are still
+waiting to be added. If one is being saved at that moment, the action waits for
+that save before it finishes.
 
 Children keep running when their parent finishes, yields, or times out.
 

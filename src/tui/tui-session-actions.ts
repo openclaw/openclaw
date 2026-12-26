@@ -70,6 +70,7 @@ type SessionActionContext = {
   updateAutocompleteProvider: () => void;
   setActivityStatus: (text: string) => void;
   invalidateRunOwnership?: () => void;
+  isLocalRunId?: (runId: string) => boolean;
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: (history?: Promise<TuiHistoryLoadResult>) => void | Promise<void>;
@@ -283,6 +284,7 @@ export function createSessionActions(context: SessionActionContext) {
       "verboseLevel",
       "traceLevel",
       "reasoningLevel",
+      "effectiveQueueMode",
       "responseUsage",
       "effectiveResponseUsage",
       "inputTokens",
@@ -543,9 +545,12 @@ export function createSessionActions(context: SessionActionContext) {
             includeTuiHistoryMessage(message, state.sessionInfo.verboseLevel),
         },
       });
-      const restoreBtw = incarnation?.isCurrent() ? chatLog.captureBtw() : undefined;
+      const keepBtw = incarnation?.isCurrent() === true;
+      const restoreBtw = keepBtw ? chatLog.captureBtw() : undefined;
       chatLog.clearAll();
-      btw.clear();
+      if (!keepBtw) {
+        btw.clear();
+      }
       chatLog.addSystem(`session ${state.currentSessionKey}`);
       const activityByMessageId = new Map(
         record.activity?.map((entry) => [entry.messageId, entry.items]),
@@ -753,7 +758,12 @@ export function createSessionActions(context: SessionActionContext) {
         sessionKey: selection.sessionKey,
         ...(!parseAgentSessionKey(selection.sessionKey) ? { agentId: selection.agentId } : {}),
       };
-      const result = await sendTuiStop(client, target, params?.wholeSession, pendingRunId);
+      const turnRunId =
+        !params?.wholeSession && !opts.local && activeRunId && context.isLocalRunId?.(activeRunId)
+          ? activeRunId
+          : null;
+      const stopTarget = turnRunId ? { ...target, runId: turnRunId } : target;
+      const result = await sendTuiStop(client, stopTarget, params?.wholeSession, pendingRunId);
       const history = result.aborted
         ? undefined
         : await client.loadHistory({ ...target, limit: 1 });
@@ -784,10 +794,9 @@ export function createSessionActions(context: SessionActionContext) {
           dropPendingRun(runId);
         }
       }
-      if (pendingRunId) {
+      if (pendingRunId && (!turnRunId || turnRunId === pendingRunId || clearIdleRun)) {
         const pendingDraft = submit.getPendingSubmitDraft(state);
-        submit.clearPendingSubmit(state, pendingRunId);
-        if (pendingDraft?.runId === pendingRunId) {
+        if (submit.clearPendingSubmit(state, pendingRunId) && pendingDraft) {
           dropPendingRun(pendingRunId);
         }
       }
