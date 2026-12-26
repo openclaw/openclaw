@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../../packages/ai/src/transports/model-request-body.js";
+import { collect as collectStream } from "../../../../test/helpers/async-iterable.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import {
   onInternalDiagnosticEvent,
@@ -597,7 +598,7 @@ describe("model diagnostic lifecycle", () => {
           source.push({ type, contentIndex: 0, delta: " is ordinary prose", partial });
         }
         source.push({ type: "done", reason: "stop", message: partial });
-        const output = await Array.fromAsync(stream);
+        const output = await collectStream(stream);
         expect(output.find((event) => event.type === "text_delta")).toMatchObject({
           buffered: true,
         });

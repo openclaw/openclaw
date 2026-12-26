@@ -4,6 +4,7 @@ import {
   type ChatCompletionStreamRequest,
 } from "@mistralai/mistralai/models/components";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { collect } from "../../../../test/helpers/async-iterable.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { configureAiTransportHost } from "../host.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
@@ -188,7 +189,7 @@ describe("Mistral provider", () => {
       call({ key: "one" }, "one"),
       call('{"key":"two"}', "two"),
     ]);
-    const events = await Array.fromAsync(
+    const events = await collect(
       streamMistral(makeMistralModel(), context, { apiKey: crypto.randomUUID() }),
     );
     const deltas = events.filter((event) => event.type === "toolcall_delta");

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { collect } from "../../../../test/helpers/async-iterable.js";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import {
   anthropicModel,
@@ -57,7 +58,7 @@ describe("Anthropic context-window completion", () => {
     configureAiTransportHost({ buildModelFetch: () => fetchMock });
 
     const stream = await run(model, context, { apiKey: "test-key" });
-    const events = await Array.fromAsync(stream);
+    const events = await collect(stream);
     const eventTypes = events.map((event) => event.type);
     expect(events.find((event) => event.type === "text_delta")).toMatchObject({ buffered: true });
     const result = await stream.result();
