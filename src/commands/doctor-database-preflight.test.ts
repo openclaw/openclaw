@@ -19,6 +19,24 @@ import { prepareDoctorDatabasePreflight } from "./doctor-database-preflight.js";
 
 const oldVersion = OPENCLAW_AGENT_SCHEMA_VERSION - 1;
 
+it.each([undefined, "portable", "server"] as const)(
+  "captures retention only for explicitly selected server copies: %s",
+  async (recoveryCaptures) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await state.writeConfig({
+        plugins: { enabled: false },
+        database: {
+          postgres: { recoveryCaptures, recoveryCaptureRetention: { maxEntries: 2 } },
+        },
+      });
+      const preflight = await prepareDoctorDatabasePreflight();
+      expect(preflight.recoveryCaptureRetention).toEqual(
+        recoveryCaptures === "server" ? { maxEntries: 2 } : undefined,
+      );
+    });
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "reports a real sync child's SIGTERM as interrupted and refuses Doctor repair",
   async () => {

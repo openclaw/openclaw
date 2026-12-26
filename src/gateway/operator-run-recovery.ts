@@ -3,6 +3,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
@@ -46,6 +47,7 @@ type QueuedRecoveryParams = {
   liveAuthority?: AdmittedRunOperatorAuthority;
   held?: boolean;
   agentId?: string;
+  session?: { agentId: string; sessionKey: string };
   context: OperatorAdmissionContext;
   assertCurrent: () => void;
 };
@@ -140,7 +142,9 @@ async function admitStart(
     admitted.release();
     throw new OperatorRefusalError("role-denies", { action });
   }
-  return admitted;
+  return params.session && !admitted.authority.participationCeiling
+    ? admitToSession(admitted, params.session, params)
+    : admitted;
 }
 
 async function admitQueuedSource(
@@ -215,6 +219,28 @@ async function admitQueuedSource(
     admitted.release();
     throw error;
   }
+}
+
+async function admitToSession(
+  admitted: RestoredOperatorAdmission,
+  session: { agentId: string; sessionKey: string },
+  params: QueuedRecoveryParams,
+) {
+  const context = params.context.resolveGatewayContext?.();
+  if (!context) {
+    admitted.release();
+    throw new GatewayOperatorAccessUnavailableError();
+  }
+  const access = await import("./session-sharing-authorization-async.js");
+  const { authority, release } = await access.prepareSessionPrincipalRunAuthority({
+    ...session,
+    context,
+    profileId: admitted.authority.profileId,
+    retainForRun: true,
+    restored: admitted,
+    assertCurrent: params.assertCurrent,
+  });
+  return { ...admitted, authority, release };
 }
 
 export async function captureManualWakeRequester(
