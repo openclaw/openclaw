@@ -157,3 +157,25 @@ it("refreshes a room again when another edit arrives before the first room-local
   expect(relayClose).not.toHaveBeenCalled();
   directory.close();
 });
+
+it("still runs a queued room edit after the first room-local metadata snapshot times out", async () => {
+  vi.useFakeTimers();
+  const relayClose = vi.fn();
+  const onFatalError = vi.fn();
+  const { start, subscriptions } = createProfileRelay(relayClose);
+  const directory = start(onFatalError);
+
+  const first = directory.refreshRoom(ROOM_IDS[0]!);
+  const second = directory.refreshRoom(ROOM_IDS[0]!);
+  expect(subscriptions).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+
+  expect(subscriptions[0]?.close).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(subscriptions).toHaveLength(2));
+  subscriptions[1]?.handlers.oneose?.();
+  await Promise.all([first, second]);
+
+  expect(onFatalError).not.toHaveBeenCalled();
+  expect(relayClose).not.toHaveBeenCalled();
+  directory.close();
+});

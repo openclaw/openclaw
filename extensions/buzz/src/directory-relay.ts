@@ -6,7 +6,11 @@ import {
   BUZZ_ROOM_METADATA_KIND,
   type BuzzDirectoryState,
 } from "./directory-state.js";
-import { openBuzzRelaySubscription, queryBuzzRelaySnapshot } from "./relay-subscription.js";
+import {
+  BuzzRelayRateLimitError,
+  openBuzzRelaySubscription,
+  queryBuzzRelaySnapshot,
+} from "./relay-subscription.js";
 
 const BUZZ_ROOM_QUERY_CHUNK_SIZE = 1_000;
 const PROFILE_SUBSCRIPTION_REPLACED_REASON = "directory profile subscription replaced";
@@ -242,16 +246,30 @@ export function startBuzzDirectoryRelay(params: {
           params.signal && activeSignal
             ? AbortSignal.any([params.signal, activeSignal])
             : (activeSignal ?? params.signal);
-        await queryBuzzDirectoryRooms({
-          relay: params.relay,
-          relayPublicKey: params.relayPublicKey,
-          state: params.state,
-          channelIds: [channelId],
-          onRoomChanged: params.onRoomChanged,
-          onTimeout: reportError,
-          closeSubscriptionOnTimeout: true,
-          signal: querySignal,
-        });
+        try {
+          await queryBuzzDirectoryRooms({
+            relay: params.relay,
+            relayPublicKey: params.relayPublicKey,
+            state: params.state,
+            channelIds: [channelId],
+            onRoomChanged: params.onRoomChanged,
+            onTimeout: reportError,
+            closeSubscriptionOnTimeout: true,
+            signal: querySignal,
+          });
+        } catch (error) {
+          if (
+            !(error instanceof BuzzRelayRateLimitError) &&
+            pendingRoomRefreshes.has(channelId) &&
+            !closed &&
+            !params.signal?.aborted &&
+            !roomRefreshSignals.get(channelId)?.aborted
+          ) {
+            reportError(error);
+            continue;
+          }
+          throw error;
+        }
         if (!pendingRoomRefreshes.has(channelId)) {
           return;
         }
