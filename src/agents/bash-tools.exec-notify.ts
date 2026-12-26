@@ -25,6 +25,7 @@ import type {
 } from "../gateway/server-methods/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
@@ -160,6 +161,13 @@ export async function awaitExecsForYield(
   for (const session of sessions) {
     if (session.independentService && runId) {
       session.wakeOwners = wakeOwners;
+    }
+    const continues = runId ? getAgentRunContext(runId)?.resumesRunId : undefined;
+    if (
+      runId &&
+      (!session.resumeOwnerRunId || (continues && [session.resumeOwnerRunId].includes(continues)))
+    ) {
+      session.resumeOwnerRunId = runId;
     }
     const write = markProcessAwaitedByYield(session, runId);
     if (write) {
@@ -581,6 +589,9 @@ async function notifyOnExit(
       sessionKey: eventSessionKey,
       contextKey: `exec:${session.id}`,
       deliveryContext: session.notifyDeliveryContext,
+      ...(session.resumesYieldedRun && session.resumeOwnerRunId
+        ? { resumesRunId: session.resumeOwnerRunId }
+        : {}),
     },
     notificationOwners(session),
   );
