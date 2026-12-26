@@ -217,6 +217,16 @@ The `codex_threads` agent tool cannot attach a different fork or archive the Cha
 bound thread. See [Metadata and permissions](#metadata-and-permissions) for the
 settings it needs.
 
+For long paginated threads, call `codex_threads` with `action: "read"`,
+`thread_id`, `include_turns: true` and `limit: 8`. Choose a limit from 1 to 50. Pages scan
+newest first. Use `messages_only: true` to see user and assistant messages.
+Other items still count toward the scan limit. Pass `nextCursor` as `cursor`
+on the same thread until `hasMore` is false, even after an empty page.
+
+If one item spans pages, join `fragment.json` in UTF-16 offset order to
+`fragment.total` before parsing the row. Restart if the thread changes.
+Omitting the paging options keeps the existing full read and its size limit.
+
 ## Fork a message in a supervised Chat
 
 **Fork from here** does not change the original source or the parent Chat.
