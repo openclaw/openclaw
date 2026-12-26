@@ -696,7 +696,7 @@ Channels match senders by ID. `dangerouslyAllowNameMatching: true` also matches 
 
 ## Tips
 
-- `dmPolicy: "open"` admits everyone when `allowFrom` includes `"*"`. Otherwise that list decides who can DM. See [Pairing](/channels/pairing).
+- `dmPolicy: "open"` admits everyone when `allowFrom` includes `"*"`. Otherwise that list decides who can DM. See [DM policies](/channels/pairing#dm-policies), including the QQBot exception.
 - Each channel uses its own ID format. Check the [channel page](/channels).
 - For help, see [Providers](/providers) and [Troubleshooting](/gateway/troubleshooting).
 
