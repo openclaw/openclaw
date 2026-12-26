@@ -4,7 +4,10 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
 import { resolveAdditionalConfiguredModelRefs } from "../../agents/model-visibility-policy.js";
-import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
+import {
+  getPreparedModelRuntimeAuthMaterializations,
+  preparedModelCatalogAuthIdentity,
+} from "../../agents/prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -57,9 +60,10 @@ function providerIdentity(source: ProviderIdentitySource, provider: string): unk
       ([, profile]) => normalizeProviderId(profile.provider) === provider,
     ),
     authOrder: forProvider(config.auth?.order),
-    credentials: Object.entries(authStore.profiles).filter(
-      ([, profile]) => normalizeProviderId(profile.provider) === provider,
-    ),
+    credentials: preparedModelCatalogAuthIdentity(
+      { authStore },
+      (id) => normalizeProviderId(id) === provider,
+    ).profiles,
     credentialOrder: forProvider(authStore.order),
     configuredRefs: resolveAdditionalConfiguredModelRefs({
       cfg: config,
