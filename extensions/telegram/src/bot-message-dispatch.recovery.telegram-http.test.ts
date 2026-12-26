@@ -16,6 +16,7 @@ import {
   setReplyPayloadMetadata,
 } from "openclaw/plugin-sdk/reply-payload-testing";
 import { patchSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { makeAgentAssistantMessage, makeAgentUserMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
@@ -86,6 +87,42 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       });
     return { context, scope, workspace, manager, cfg, dispatch };
   }
+
+  const warning = "File is larger than the 8MB limit.";
+
+  it.each(["cancels", "empties"])(
+    "keeps the file warning when a plugin %s the answer",
+    async (action) => {
+      const { context, dispatch } = await transcriptCase("plugin-" + action);
+      context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
+      installHook(({ kind, payload }) =>
+        kind !== "final"
+          ? undefined
+          : action === "cancels"
+            ? { cancel: true }
+            : { payload: { ...payload, text: "" } },
+      );
+      await dispatch(async () => undefined);
+      expect(sentTexts()).toEqual([warning]);
+    },
+  );
+
+  it.each([undefined, "No answer"])("keeps the file warning out of history (%s)", async (text) => {
+    const { context, scope, dispatch } = await transcriptCase("standalone-warning");
+    context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
+    await dispatch(async () => undefined, {
+      replyToMode: "first",
+      producer: async ({ dispatcher }) => {
+        const queuedFinal =
+          text !== undefined &&
+          dispatcher.sendFinalReply({ text, isError: true, isStatusNotice: true });
+        return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(sentTexts()).toEqual([text ? warning + "\n\n" + text : warning]);
+    const entries = await readVisibleSessionTranscriptMessageEntries(scope);
+    expect(entries.map(({ message }) => message.role)).toEqual(["user"]);
+  });
 
   it.each([
     { name: "retries a transcript-correlated final", controls: undefined },

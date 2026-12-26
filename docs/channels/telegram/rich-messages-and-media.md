@@ -299,4 +299,4 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
 ### Inbound attachments that fail to download
 
-A message's attachments share two minutes for lookup and download, and replied-to media gets two more. If one fails, OpenClaw still delivers the message: the agent sees `[media unavailable: download failed]`, and the chat gets "⚠️ Failed to download media. Please try again." Other photos of an album still arrive. Send the failed attachment again to retry.
+A message's attachments share two minutes for lookup and download, and replied-to media gets two more. If a download fails, the agent still sees `[media unavailable: download failed]` and receives the other photos in the album. OpenClaw warns the chat only if no answer reaches it. By default, group messages the bot receives without a mention count as requests and can trigger a warning. With `messages.groupChat.unmentionedInbound: "room_event"`, [quiet room events](/channels/ambient-room-events) never trigger this warning. Send the failed attachment again to retry.

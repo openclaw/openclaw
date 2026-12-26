@@ -25,6 +25,7 @@ import { resolveTelegramInboundBody } from "./bot-message-context.body.js";
 import { buildTelegramInboundContextPayload } from "./bot-message-context.session.js";
 import type {
   BuildTelegramMessageContextParams,
+  TelegramMediaRef,
   TelegramMessageContextOptions,
 } from "./bot-message-context.types.js";
 import {
@@ -70,6 +71,7 @@ type TelegramStatusReactionController = Omit<StatusReactionController, "clear">;
 export type TelegramMessageContext = {
   cfg: BuildTelegramMessageContextParams["cfg"];
   ctxPayload: TelegramMessageContextPayload["ctxPayload"];
+  mediaDownloadNotice?: TelegramMediaRef["downloadNotice"];
   turn: TelegramMessageContextPayload["turn"];
   primaryCtx: BuildTelegramMessageContextParams["primaryCtx"];
   msg: BuildTelegramMessageContextParams["primaryCtx"]["message"];
@@ -562,6 +564,7 @@ export const buildTelegramMessageContext = async ({
   return {
     cfg,
     ctxPayload,
+    mediaDownloadNotice: allMedia.find((media) => media.downloadNotice)?.downloadNotice,
     turn,
     primaryCtx,
     msg,

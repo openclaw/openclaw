@@ -398,7 +398,22 @@ async function deliverReplyWithNormalization(
   }
   if (info.kind === "final" && effectivePayload.isStatusNotice === true) {
     await turn.materializeAnswerLaneBeforeRotation();
-    const result = await sendPayload(turn, effectivePayload, {
+    const media = turn.context.mediaDownloadNotice;
+    let notice = effectivePayload;
+    if (
+      effectivePayload.isError &&
+      media &&
+      !turn.deliveryState.snapshot().delivered &&
+      turn.context.ctxPayload.InboundEventKind !== "room_event"
+    ) {
+      notice = copyReplyPayloadMetadata(effectivePayload, {
+        ...effectivePayload,
+        ...media,
+        replyToCurrent: true,
+        text: effectivePayload.text ? `${media.text}\n\n${effectivePayload.text}` : media.text,
+      });
+    }
+    const result = await sendPayload(turn, notice, {
       durable: true,
       onPlatformSendDispatch: info.onPlatformSendDispatch,
       assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,

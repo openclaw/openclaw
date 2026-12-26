@@ -502,6 +502,54 @@ describe("Telegram media failure notices", () => {
     expectedWarning: "File is larger than the 8MB limit",
     expectedNotice: "[media unavailable: file exceeds 8MB limit]",
   };
+  it.each(["dispatcher", "message tool", "steer", "followup", "send policy"] as const)(
+    "does not warn when handled by %s",
+    async (outcome) => {
+      const { handler, replySpy } = await createBotHandlerWithOptions({});
+      readRemoteMediaBufferSpy.mockRejectedValueOnce(oversize.failure);
+      const dispatch = vi.mocked(telegramBotDepsForTest.dispatchReplyWithBufferedBlockDispatcher);
+      dispatch.mockClear();
+      if (outcome === "dispatcher") {
+        replySpy.mockResolvedValueOnce({ text: "Please send a smaller file." });
+      } else if (outcome === "message tool") {
+        mediaHarnessReplySpy.mockImplementationOnce(async (_, opts) => {
+          await opts?.onObservedReplyDelivery?.();
+        });
+      } else {
+        dispatch.mockResolvedValueOnce({
+          queuedFinal: false,
+          counts: { block: 0, final: 0, tool: 0 },
+          ...(outcome === "send policy"
+            ? { sendPolicyDenied: true }
+            : { deferredToActiveRun: outcome }),
+        });
+      }
+      await handler(
+        mediaContext(900, "oversize", "photos/oversize.jpg", { caption: "Review this" }),
+      );
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(telegramMediaHarnessSendMessageSpy.mock.calls.map(([, text]) => text)).toEqual(
+        outcome === "dispatcher" ? ["Please send a smaller file."] : [],
+      );
+    },
+  );
+
+  it("replaces the empty-response fallback with one download notice", async () => {
+    const { handler } = await createBotHandlerWithOptions({});
+    readRemoteMediaBufferSpy.mockRejectedValueOnce(new Error("permanent download failure"));
+    vi.mocked(
+      telegramBotDepsForTest.dispatchReplyWithBufferedBlockDispatcher,
+    ).mockResolvedValueOnce({
+      queuedFinal: false,
+      counts: { block: 0, final: 0, tool: 0 },
+      noVisibleReplyFallbackEligible: true,
+    });
+    await handler(mediaContext(903, "failed", "photos/failed.jpg", { caption: "Review this" }));
+    expect(telegramMediaHarnessSendMessageSpy.mock.calls.map(([, text]) => text)).toEqual([
+      "⚠️ Failed to download media. Please try again.",
+    ]);
+  });
+
   it.each([
     {
       description: "forum topic",
@@ -550,19 +598,15 @@ describe("Telegram media failure notices", () => {
         me: { username: "openclaw_bot", has_topics_enabled: true },
       });
 
+      expect(telegramMediaHarnessSendMessageSpy).toHaveBeenCalledOnce();
       expect(telegramMediaHarnessSendMessageSpy).toHaveBeenCalledWith(
-        chat.id,
+        String(chat.id),
         expect.stringContaining(expectedWarning),
-        expect.objectContaining({ reply_parameters: expect.objectContaining({ message_id: 901 }) }),
+        expect.objectContaining({ reply_to_message_id: 901, allow_sending_without_reply: true }),
       );
-      const warning = telegramMediaHarnessSendMessageSpy.mock.calls.find(
-        ([, text]) => typeof text === "string" && text.includes(expectedWarning),
+      expect(telegramMediaHarnessSendMessageSpy.mock.calls[0]?.[2].message_thread_id).toBe(
+        expectedThreadId,
       );
-      if (!warning) {
-        throw new Error(`Missing ${expectedWarning} Telegram media warning`);
-      }
-      const options = warning[2] as { message_thread_id?: number };
-      expect(options.message_thread_id).toBe(expectedThreadId);
       expect(replySpy).toHaveBeenCalledTimes(1);
       expect(replySpy.mock.calls[0]?.[0]).toMatchObject({
         Body: expect.stringContaining(expectedNotice),
@@ -643,9 +687,9 @@ describe("Telegram media failure notices", () => {
       );
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toEqual([
-        4242,
+        "4242",
         expect.stringContaining("0 of 2 images"),
-        expect.objectContaining({ reply_parameters: expect.objectContaining({ message_id: 910 }) }),
+        expect.objectContaining({ reply_to_message_id: 910 }),
       ]);
     } finally {
       setTimeoutSpy.mockRestore();
@@ -690,11 +734,9 @@ describe("Telegram media failure notices", () => {
       );
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toEqual([
-        4242,
+        "4242",
         expect.stringContaining("Received 1 of 2 videos — 1 could not be fetched and was skipped."),
-        expect.objectContaining({
-          reply_parameters: expect.objectContaining({ message_id: 920 }),
-        }),
+        expect.objectContaining({ reply_to_message_id: 920 }),
       ]);
     } finally {
       setTimeoutSpy.mockRestore();

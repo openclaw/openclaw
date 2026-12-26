@@ -20,7 +20,6 @@ import { danger, logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramAccountConfig } from "./accounts.js";
-import { withTelegramApiErrorLogging } from "./api-logging.js";
 import type { NormalizedAllowFrom } from "./bot-access.js";
 import { hasInboundMedia } from "./bot-handlers.media.js";
 import {
@@ -52,7 +51,6 @@ import { projectTelegramCommandText, type TelegramMediaKind } from "./bot/body-h
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
-  buildTelegramThreadParams,
   getTelegramTextParts,
   joinTelegramTextParts,
   hasBotMention,
@@ -122,7 +120,6 @@ export function createTelegramInboundMedia({
     RegisterTelegramHandlerParams,
     | "accountId"
     | "ownerAgentId"
-    | "bot"
     | "opts"
     | "runtime"
     | "logger"
@@ -134,7 +131,6 @@ export function createTelegramInboundMedia({
   const {
     accountId,
     ownerAgentId,
-    bot,
     opts,
     runtime,
     logger,
@@ -319,23 +315,6 @@ export function createTelegramInboundMedia({
     return "process";
   };
 
-  const sendMediaWarning = (
-    warning: Pick<TelegramMediaGroupInput, "chatId" | "threadSpec" | "msg">,
-    text: string,
-  ) =>
-    withTelegramApiErrorLogging({
-      operation: "sendMessage",
-      runtime,
-      fn: () =>
-        bot.api.sendMessage(warning.chatId, text, {
-          ...buildTelegramThreadParams(warning.threadSpec),
-          reply_parameters: {
-            message_id: warning.msg.message_id,
-            allow_sending_without_reply: true,
-          },
-        }),
-    }).catch(() => {});
-
   const processMediaGroup = async (entry: BufferedMediaGroupEntry) => {
     try {
       const finalIngressMessageId = entry.messages.at(-1)?.msg.message_id;
@@ -449,12 +428,13 @@ export function createTelegramInboundMedia({
           skippedCount++;
         }
       }
-      if (skippedCount > 0 && mediaDisposition !== "silent-ingest") {
+      const failed = allMedia.find((media) => media.unavailable);
+      if (failed && mediaDisposition !== "silent-ingest") {
         const verb = skippedCount === 1 ? "was" : "were";
-        await sendMediaWarning(
-          { ...entry, ...primary, chatId: primary.msg.chat.id },
-          `⚠️ Received ${allMedia.length - skippedCount} of ${entry.messages.length} ${resolveAlbumMediaNoun(albumMediaKinds)} — ${skippedCount} could not be fetched and ${verb} skipped.`,
-        );
+        failed.downloadNotice = {
+          replyToId: String(primary.msg.message_id),
+          text: `⚠️ Received ${allMedia.length - skippedCount} of ${entry.messages.length} ${resolveAlbumMediaNoun(albumMediaKinds)} — ${skippedCount} could not be fetched and ${verb} skipped.`,
+        };
       }
       const result = await processMessageWithReplyChain({
         ctx: primary.ctx,
@@ -658,6 +638,5 @@ export function createTelegramInboundMedia({
     handleMediaGroup,
     pendingMediaGroups,
     resolveUnaddressedGroupMediaDisposition,
-    sendMediaWarning,
   };
 }

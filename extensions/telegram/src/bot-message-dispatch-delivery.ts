@@ -335,9 +335,10 @@ export async function sendPayload(
     }
   }
   try {
-    const transcriptMirror = hasReplyPayloadFinalDeliveryCapture(payload)
-      ? undefined
-      : createTelegramTranscriptMirror(turn, sourceTurn);
+    const transcriptMirror =
+      payload.isStatusNotice || hasReplyPayloadFinalDeliveryCapture(payload)
+        ? undefined
+        : createTelegramTranscriptMirror(turn, sourceTurn);
     const result = await deliverStructuredReplies({
       ...createDeliveryBaseOptions(turn),
       replyToMode: effectiveReplyToMode,

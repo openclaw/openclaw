@@ -5,6 +5,7 @@ import { readDirectChannelInputProvenance } from "openclaw/plugin-sdk/channel-in
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { addChannelAllowFromStoreEntry } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
@@ -21,6 +22,7 @@ import {
   admitSpooledUpdates,
   commandMessage,
   harness,
+  http,
   chat,
   from,
   photo,
@@ -105,6 +107,108 @@ it.each(["/exec security=full ask=off run the report", "/status", "/status@other
     expect(ctx?.BodyForAgent).toContain(text);
   },
 );
+
+describe("oversized Telegram attachments", () => {
+  const document = { file_id: "report", file_unique_id: "report-id", file_name: "report.pdf" };
+  const setup = async () => {
+    const bot = await configuredBot(
+      {
+        ...openUnstreamed,
+        mediaMaxMb: 8,
+        groupPolicy: "open",
+        groups: { [groupChat.id]: { requireMention: false } },
+      },
+      { messages: { groupChat: { unmentionedInbound: "room_event" } } },
+    );
+    harness.saveRemoteMedia.mockRejectedValueOnce(
+      new MediaFetchError("max_bytes", "file too large"),
+    );
+    harness.replySpy.mockResolvedValue(undefined);
+    return bot;
+  };
+
+  it("keeps an unaddressed file in the agent input without warning the group", async () => {
+    const bot = await setup();
+    await handleMessage(bot, nextTelegramTestMessageId(), {
+      ...messageBase,
+      chat: groupChat,
+      message_id: nextTelegramTestMessageId(),
+      document,
+      caption: "For Ada",
+    });
+    expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
+      InboundEventKind: "room_event",
+      BodyForAgent: expect.stringContaining("[media unavailable: file exceeds 8MB limit]"),
+    });
+    expect(apiPayloads("sendMessage")).toEqual([]);
+  });
+
+  it("sends no file warning after the turn is stopped", async () => {
+    const bot = await setup();
+    let stopped = false;
+    harness.replySpy.mockImplementationOnce(async (_ctx, options) => {
+      options?.onAgentRunStart?.("stopped-run");
+      stopped = options?.replyOperation?.abortByUser() === true;
+      return undefined;
+    });
+    await handleMessage(bot, nextTelegramTestMessageId(), {
+      ...messageBase,
+      message_id: nextTelegramTestMessageId(),
+      document,
+      caption: "Review this",
+    });
+    expect(stopped).toBe(true);
+    expect(apiPayloads("sendMessage")).toEqual([]);
+  });
+
+  it("replies to the failed file rather than the first forward when the agent returns no answer", async () => {
+    const bot = await setup();
+    const first = nextTelegramTestMessageId();
+    const second = nextTelegramTestMessageId();
+    const forward_origin = { type: "hidden_user", date: 1736380700, sender_user_name: "Ada" };
+    await admitSpooledUpdates(
+      bot,
+      [
+        { message_id: first, text: "Review this" },
+        { message_id: second, document },
+      ].map((part) => ({
+        update_id: nextTelegramTestMessageId(),
+        message: { ...messageBase, forward_origin, ...part },
+      })),
+    );
+    expect(harness.replySpy).toHaveBeenCalledOnce();
+    expect(harness.replySpy.mock.calls[0]?.[0].BodyForAgent).toContain("Review this");
+    expect(apiPayloads("sendMessage")).toEqual([
+      expect.objectContaining({
+        reply_to_message_id: second,
+        text: expect.stringMatching(
+          /8MB limit.*\n\nNo answer was returned\. Ask again if you still need one\./u,
+        ),
+      }),
+    ]);
+  });
+
+  it("sends only the delivery error when Telegram rejects the answer", async () => {
+    const bot = await setup();
+    const message_id = nextTelegramTestMessageId();
+    harness.replySpy.mockResolvedValueOnce({ text: "The answer" });
+    http.handleRequest = (method, fields) => {
+      if (method === "sendMessage" && fields.text === "The answer") {
+        http.rejections.push("Bad Request: reply rejected");
+      }
+      return false;
+    };
+    await handleMessage(bot, nextTelegramTestMessageId(), {
+      ...messageBase,
+      message_id,
+      document,
+      caption: "Review this",
+    });
+    expect(apiPayloads("sendMessage")).toEqual([
+      expect.objectContaining({ text: "I couldn't deliver my reply. Please ask again." }),
+    ]);
+  });
+});
 
 it("still runs a directive the sender types", async () => {
   const bot = await configuredBot(openUnstreamed, { commands: { native: true } });
