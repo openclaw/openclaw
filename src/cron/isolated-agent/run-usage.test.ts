@@ -29,7 +29,6 @@ describe("applyCronRunUsage", () => {
         },
         1,
       ),
-      // The resumed continuation launched after the Auto window at standard speed, so it reports no refusal.
       promptRun({ provider: "anthropic", model: "claude-opus-5-5" }, 2),
     ]);
     expect(sessionEntry._fastModeDeclined).toEqual({

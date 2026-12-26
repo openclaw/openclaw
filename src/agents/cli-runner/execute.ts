@@ -599,7 +599,6 @@ export async function executePreparedCliRun(
         }
       }
       const resolveExecutionArgs = () => {
-        // Auto resolves against the launch time, so a late Auto launch runs at standard speed.
         launchedFastMode =
           params.fastMode === undefined
             ? undefined
@@ -771,7 +770,6 @@ export async function executePreparedCliRun(
       throw new Error("CLI run completed without output");
     }
     const nativeCompaction = events.getNativeCompaction();
-    // Claude Code reports why Fast is off even when this launch never asked for it.
     if (launchedFastMode === false && runOutput.fastModeDeclinedReason) {
       delete runOutput.fastModeDeclinedReason;
     }

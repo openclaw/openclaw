@@ -15,8 +15,10 @@ import {
   promoteValidatedModelFallback,
   type AgentPatchedSessionModelFallback,
 } from "../config/sessions/session-model-fallback.js";
+import type { SessionFastModeFields } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { sameModelRoute } from "../shared/model-key.js";
 import { rethrowIncognitoSessionError } from "../state/incognito-session-error.js";
 import { resolveFailoverReasonFromError } from "./failover-error.js";
 import type { FailoverReason } from "./failover/signal.js";
@@ -168,7 +170,18 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
             }
             sessionId = entry.sessionId;
             if (outcome.success) {
-              return { modelFallback: undefined };
+              const current: SessionFastModeFields = entry;
+              const declined = current._fastModeDeclined;
+              const settled: SessionFastModeFields & { modelFallback: undefined } = {
+                modelFallback: undefined,
+              };
+              if (
+                declined &&
+                !sameModelRoute(declined, resolveSessionModelRef(cfg, entry, agentId))
+              ) {
+                settled._fastModeDeclined = undefined;
+              }
+              return settled;
             }
             const failed = resolveSessionModelRef(cfg, entry, agentId);
             note = `System note: model ${failed ? `${failed.provider}/${failed.model}` : "selection"} failed; reverted to ${marker.prevProvider}/${marker.prevModel}.`;

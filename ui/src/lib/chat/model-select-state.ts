@@ -362,7 +362,6 @@ export function normalizeChatFastModeInput(raw: string): FastMode | undefined {
   return undefined;
 }
 
-/** Plain-language reason a provider declined Fast for the session's model. */
 const FAST_MODE_DECLINED_KEYS: Readonly<Record<string, string>> = {
   extra_usage_disabled: "chat.modelControls.fastDeclinedUsageCredits",
   free: "chat.modelControls.fastDeclinedFree",
@@ -599,7 +598,6 @@ export function resolveChatFastModeSelectState(input: {
     : undefined;
   return {
     active,
-    // A declined Fast runs at Standard; the saved choice stays in persistedOverride for retry.
     currentOverride: declinedHint ? "off" : currentOverride,
     fastUnavailable,
     persistedOverride: configuredOverride,

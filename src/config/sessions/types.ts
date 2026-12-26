@@ -512,7 +512,6 @@ export type SessionFastModeDeclined = {
   reason: string;
 };
 
-/** Saved speed plus the host-private refusal that the effective speed resolver reads. */
 export type SessionFastModeFields = Pick<SessionEntryCore, "fastMode"> & {
   _fastModeDeclined?: SessionFastModeDeclined;
 };
@@ -533,11 +532,6 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     agentName: string;
     cards: import("../../shared/clawhub-recommendations.js").ClawHubRecommendation[];
   };
-  /**
-   * The provider ran a requested Fast turn on this model at standard speed. Fast stays off for
-   * this model until the session's speed or model changes, so later turns stop asking for it.
-   * Host-private: plugins neither read nor patch it, and no plugin slot key can start with "_".
-   */
   _fastModeDeclined?: SessionFastModeDeclined;
   titleFallbackReady?: true;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;

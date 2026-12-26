@@ -344,7 +344,6 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       selectedAgentRuntime(),
     );
     if (entry.resetsHiddenModel || entry.retriesDeclinedFast || !selected) {
-      // Reselecting only to retry a declined Fast must leave the chat runtime alone.
       const keepRuntime = selected && !entry.resetsHiddenModel;
       void panel.params.onModelSelect(
         entry.commitValue,

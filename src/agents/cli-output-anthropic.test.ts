@@ -166,8 +166,6 @@ it("keeps Claude Code's reason when a requested Fast turn ran at standard speed"
     parser.finish();
     return parser.getOutput();
   };
-  // Claude Code 2.1.340 result for `--fast-mode on` on an account without usage credits:
-  // the 429 retry ran at standard speed. Trimmed to the fields OpenClaw reads.
   const declined = {
     type: "result",
     subtype: "success",
@@ -193,7 +191,6 @@ it("keeps Claude Code's reason when a requested Fast turn ran at standard speed"
     text: "one\ntwo\nthree",
     fastModeDeclinedReason: "extra_usage_disabled",
   });
-  // Not requesting Fast, or an availability check that has not settled, is no refusal.
   for (const reason of ["sdk_opt_in_required", "pending", "network_error", "unknown"]) {
     expect(parse({ ...declined, fast_mode_disabled_reason: reason })).not.toHaveProperty(
       "fastModeDeclinedReason",

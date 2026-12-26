@@ -268,7 +268,6 @@ export function reduceSessionBookkeeping(
     case "fallback-notice":
       return { fallbackNotice: structuredClone(reducer.notice) };
     case "fast-mode-declined":
-      // A speed chosen during the turn either keeps Fast off or clears this on its next choice.
       return { _fastModeDeclined: { ...reducer.declined } };
     case "live-model":
       // SAFETY: This internal reducer's closed expected record contains only SessionEntry keys.

@@ -218,7 +218,6 @@ export function applySessionDirectiveFields(params: {
   } else if (directives.hasFastDirective && directives.fastMode !== undefined) {
     updateField("fastMode", directives.fastMode);
   }
-  // Choosing a speed again is the explicit retry after a provider declined Fast.
   if (
     (directives.clearFastMode ||
       (directives.hasFastDirective && directives.fastMode !== undefined)) &&

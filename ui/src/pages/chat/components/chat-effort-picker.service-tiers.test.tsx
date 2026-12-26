@@ -163,7 +163,6 @@ it.each([true, "auto"] as const)(
           sessionKey: "fast-declined",
           sessionsResult: null,
         }),
-        // The Gateway resolves a declined Fast to standard speed and names the reason.
         fastMode: resolveChatFastModeSelectState({
           catalog: [model],
           connected: true,
@@ -189,7 +188,6 @@ it.each([true, "auto"] as const)(
     expect(summary().title).toContain(declined);
     await openPicker();
     expect(host.querySelector("[data-chat-fast-declined]")?.textContent).toBe(declined);
-    // The effective speed is Standard whatever the saved choice was.
     const standard = host.querySelector<HTMLButtonElement>('[data-chat-speed-option="off"]')!;
     expect(standard.getAttribute("aria-checked")).toBe("true");
     const fast = host.querySelector<HTMLButtonElement>('[data-chat-speed-option="on"]')!;

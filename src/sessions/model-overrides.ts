@@ -131,7 +131,6 @@ export function applyModelOverrideToSessionEntry(params: {
     updated = clearDefinedFields(entry, "authProfileOverrideCompactionCount") || updated;
   }
 
-  // Choosing a model again, even the current one, retries a declined Fast.
   const fastFields: SessionFastModeFields = entry;
   if (fastFields._fastModeDeclined) {
     delete fastFields._fastModeDeclined;

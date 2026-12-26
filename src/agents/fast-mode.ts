@@ -31,7 +31,6 @@ type FastModeState = {
   enabled: boolean;
   source: FastModeSource;
   fastAutoOnSeconds: number;
-  /** Provider reason this model declined Fast for the session; the turn runs at standard speed. */
   declinedReason?: string;
 };
 
@@ -42,7 +41,6 @@ export function resolveFastModeState(params: {
   agentId?: string;
   sessionEntry?: SessionFastModeFields | undefined;
   sessionModel?: { provider: string; model: string };
-  /** Runtime that will run the turn; a stored refusal applies only to the runtime that reported it. */
   agentRuntimeId?: string;
 }): FastModeState {
   const { defaultParams, modelParams, agentModelParams, agentParams } =
@@ -95,7 +93,6 @@ export function resolveFastModeState(params: {
 
   const enabled = mode === "auto" || mode === true || mode === "ultrafast";
   const declined = params.sessionEntry?._fastModeDeclined;
-  // A declined Fast request costs a rejected round trip and reports Fast that never ran.
   if (
     enabled &&
     declined &&
@@ -123,17 +120,12 @@ export function resolveFastModeState(params: {
 
 const fastModeLog = createSubsystemLogger("fast-mode");
 
-/**
- * Turns a CLI-reported Fast refusal into the session record, logging it once per turn.
- * The warning states only the observed refusal; the caller may still skip saving it (e.g. replaced session).
- */
 export function recordFastModeDeclined(params: {
   agentMeta: { fastModeDeclined?: { runtime: string; reason: string } } | undefined;
   provider: string | undefined;
   model: string | undefined;
   session: string | undefined;
 }): SessionFastModeDeclined | undefined {
-  // The CLI run reports a refusal only when it launched with Fast.
   const declined = params.agentMeta?.fastModeDeclined;
   if (!declined || !params.provider || !params.model) {
     return undefined;

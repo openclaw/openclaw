@@ -131,7 +131,6 @@ async function persistSessionCommandSetting<
     } else {
       params.sessionEntry[field] = value;
     }
-    // Choosing a speed is the retry after a provider declined Fast.
     const touchedFields: Array<keyof InternalSessionEntry> =
       field === "fastMode" ? [field, "_fastModeDeclined"] : [field];
     if (field === "fastMode") {

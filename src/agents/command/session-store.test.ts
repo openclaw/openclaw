@@ -667,7 +667,6 @@ describe("updateSessionStoreAfterAgentRun", () => {
       }),
     });
     expect(s.read()).not.toHaveProperty("_fastModeDeclined");
-    // The refusal was observed but not saved, so the warning must not promise later turns omit Fast.
     expect(fastModeWarn).toHaveBeenCalledWith(expect.stringContaining("extra_usage_disabled"));
     expect(fastModeWarn).not.toHaveBeenCalledWith(expect.stringContaining("stops requesting Fast"));
   });

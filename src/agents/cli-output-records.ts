@@ -704,10 +704,6 @@ export function pickCliResumeCheckpointId(
   return checkpointId || undefined;
 }
 
-// Claude Code answers a refused Fast request by resending it at standard speed and reports why.
-// Only account, organization and environment refusals hold until something changes; `pending`,
-// `network_error` and `unknown` describe an unfinished availability check, and
-// `sdk_opt_in_required` means the turn did not ask for Fast.
 const CLAUDE_FAST_MODE_REFUSALS = new Set([
   "free",
   "preference",

@@ -138,7 +138,6 @@ export function formatFastModeSourceSuffix(source: FastModeSource | undefined): 
   }
 }
 
-// Reasons Claude Code reports in `fast_mode_disabled_reason`; unknown codes stay verbatim.
 const FAST_MODE_DECLINED_REASON_TEXT: Readonly<Record<string, string>> = {
   free: "this account has no plan or usage credits that include Fast",
   preference: "the organization has turned Fast off",
@@ -148,7 +147,6 @@ const FAST_MODE_DECLINED_REASON_TEXT: Readonly<Record<string, string>> = {
   disabled_by_env: "Fast is disabled in this environment",
 };
 
-/** Plain-language reason a provider ran a requested Fast turn at standard speed. */
 export function formatFastModeDeclined(params: { provider?: string; reason: string }): string {
   const provider = params.provider === "anthropic" ? "Anthropic" : (params.provider ?? "Provider");
   return `${provider} declined Fast: ${FAST_MODE_DECLINED_REASON_TEXT[params.reason] ?? params.reason}`;

@@ -425,7 +425,6 @@ function* projectSessionPatchSteps(
   if (fastModeError) {
     return invalid(fastModeError);
   }
-  // Choosing a speed again is the explicit retry after a provider declined Fast.
   if (patch.fastMode !== undefined) {
     delete next._fastModeDeclined;
   }
@@ -685,6 +684,10 @@ function* projectSessionPatchSteps(
     }
     if (agentModelFallback) {
       next.modelFallback = agentModelFallback;
+      const selected = resolveSessionModelRef(cfg, next, sessionAgentId);
+      if (existing?._fastModeDeclined && !sameModelRoute(selected, previousModel)) {
+        next._fastModeDeclined = existing._fastModeDeclined;
+      }
     }
   }
 
