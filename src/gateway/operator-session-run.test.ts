@@ -1,7 +1,19 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import {
+  addSessionMember,
+  setSessionMemberAccess,
+} from "../config/sessions/session-sharing-store.native.js";
 import { prepareSessionSourceAuthority } from "../config/sessions/session-source-authority.js";
-import { prepareGatewayOperatorSessionRun } from "./operator-session-run.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  prepareGatewayOperatorSessionRun,
+  prepareQueuedSessionWrite,
+} from "./operator-session-run.js";
+import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 
 it("follows newly installed command sources while refusing an obsolete prepared source", async () => {
   let current: {
@@ -40,4 +52,43 @@ it("follows newly installed command sources while refusing an obsolete prepared 
   } finally {
     await prepared.release?.();
   }
+});
+
+it("denies a queued result after send access becomes read-only on the same transcript", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const cfg = rolePolicyConfig();
+    const policy = expectDefined(cfg.gateway?.roles?.definitions.invited, "invited role");
+    policy.sessions.maxInvitedAccess = "send";
+    policy.scopes = ["operator.sessions.read", "operator.sessions.write"];
+    setRuntimeConfigSnapshot(cfg);
+    const profileId = roleClient("invited", "queued-result").authenticatedUserProfile!.profileId;
+    const scope = { agentId: "main", sessionKey: "agent:main:queued-result" };
+    await upsertSessionEntryCore(scope, {
+      sessionId: "same-transcript",
+      visibility: "read-only",
+      createdActor: { type: "human", source: "profile", id: "creator" },
+      updatedAt: 1,
+    });
+    addSessionMember(scope, { identityId: profileId, addedBy: "creator", access: "send" });
+    const authority = createTestOperatorAuthority({
+      profileId,
+      scopes: ["operator.sessions.read", "operator.sessions.write"],
+      readCurrentRoleFacts: () => ({ assignedRole: "invited", policy }),
+    });
+    const prepare = () => prepareQueuedSessionWrite({ ...scope, authority, getConfig: () => cfg });
+    const queued = await prepare();
+    try {
+      queued.assertCurrent();
+      setSessionMemberAccess(scope, { identityId: profileId, access: "read" });
+      expect(() => queued.assertCurrent()).toThrow();
+      const fresh = await prepare();
+      try {
+        expect(() => fresh.assertCurrent()).toThrow("write access");
+      } finally {
+        fresh.release();
+      }
+    } finally {
+      queued.release();
+    }
+  });
 });

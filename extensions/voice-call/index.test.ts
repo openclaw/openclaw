@@ -661,6 +661,8 @@ it.each([
   ["a call ID without an action", { to: "explicit-recipient", callId: "call-1" }],
   ["a legacy ID without status mode", { to: "explicit-recipient", sid: "call-1" }],
   ["digits without an action", { to: "explicit-recipient", digits: "1" }],
+  ["continuation on status", { action: "get_status", callId: "call-1", resumeOnEnd: false }],
+  ["continuation on hangup", { action: "end_call", callId: "call-1", resumeOnEnd: true }],
   [
     "a legacy call with continuation",
     { mode: "call", to: "explicit-recipient", resumeOnEnd: true },

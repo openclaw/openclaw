@@ -13,11 +13,20 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "./operator-role-policy.js";
+import {
+  authorizeGatewaySessionCreation,
+  resolveCreatorSandbox,
+  resolveOperatorRolePolicy,
+} from "./operator-role-policy.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { resolveOperatorSessionCreation } from "./session-creation-provenance.js";
 import { readSessionDelegatedParticipation } from "./session-principal-run-authority.js";
-import { authorizeSessionAgentRun } from "./session-sharing-policy.js";
+import {
+  authorizePreparedSessionMutation,
+  authorizeSessionAgentRun,
+} from "./session-sharing-policy.js";
+import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
+import { prepareSessionSharingProfiles } from "./session-sharing-read.js";
 
 export function resolveSandboxedSessionCreation(
   client: Parameters<typeof resolveOperatorSessionCreation>[0],
@@ -27,6 +36,48 @@ export function resolveSandboxedSessionCreation(
   return resolveCreatorSandbox(cfg, creation) === "required"
     ? { ...creation, sandbox: "required" }
     : undefined;
+}
+
+export async function prepareQueuedSessionWrite(params: {
+  authority: AdmittedRunOperatorAuthority;
+  getConfig: () => OpenClawConfig;
+  agentId: string;
+  sessionKey: string;
+}) {
+  const { authority, agentId, sessionKey, getConfig } = params;
+  assertAdmittedRunOperatorAuthority(authority);
+  const client = createSyntheticPluginRuntimeClient({
+    operatorRoleActor: { kind: "operator", profileId: authority.profileId },
+    operatorRunAuthority: authority,
+    scopes: [...authority.scopes],
+  });
+  const profiles = await prepareSessionSharingProfiles(client);
+  const facts = await prepareSessionMutationFacts({
+    cfg: getConfig(),
+    agentId,
+    sessionKey,
+    sessionAccessOnly: true,
+  });
+  return {
+    release: facts.release,
+    assertCurrent() {
+      const cfg = getConfig();
+      const current = facts.readCurrent(cfg);
+      const denied = authorizePreparedSessionMutation(
+        { cfg, client, agentId, sessionKey },
+        current,
+        {
+          policy: resolveOperatorRolePolicy(client, cfg),
+          aliases: profiles.readCurrent().profile?.aliases ?? new Set(),
+        },
+      );
+      if (denied || !current.target?.entry || current.target.entry.archivedAt !== undefined) {
+        throw new ToolAuthorizationError(
+          "The requester no longer has write access to this session.",
+        );
+      }
+    },
+  };
 }
 
 export function prepareGatewayOperatorSessionRun(params: {

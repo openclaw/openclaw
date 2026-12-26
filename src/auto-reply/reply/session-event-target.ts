@@ -544,6 +544,7 @@ export async function prepareSessionEventTargetForHost(
   }
   let lease: Awaited<ReturnType<typeof prepareChatLease>> | undefined;
   let restored: RestoredGatewayOperatorAuthority | undefined;
+  let sessionWrite: { assertCurrent: () => void; release: () => void } | undefined;
   try {
     try {
       const prepared = await preparation?.preparations[0];
@@ -601,6 +602,15 @@ export async function prepareSessionEventTargetForHost(
         context,
         assertCurrent: assertAcceptance,
       });
+      if (options.transcriptPin && scope.queuedRequester) {
+        const { prepareQueuedSessionWrite } = await import("../../gateway/operator-session-run.js");
+        sessionWrite = await prepareQueuedSessionWrite({
+          authority: restored.authority,
+          getConfig: getSessionEventRuntimeConfig,
+          agentId: target.agentId,
+          sessionKey: target.sessionKey,
+        });
+      }
       scope.operatorAuthority = restored.authority;
     }
     if (scope?.scheduledRequester) {
@@ -650,6 +660,7 @@ export async function prepareSessionEventTargetForHost(
     const retained = lease;
     const assertTargetCurrent = () => {
       assertSessionEventTargetCurrent(target);
+      sessionWrite?.assertCurrent();
     };
     const assertCurrent = () => {
       assertTargetCurrent();
@@ -674,6 +685,7 @@ export async function prepareSessionEventTargetForHost(
         if (scope && restored && scope.operatorAuthority === restored.authority) {
           scope.operatorAuthority = undefined;
         }
+        sessionWrite?.release();
         restored?.release();
         retained.release();
       },
@@ -708,6 +720,10 @@ export async function prepareSessionEventTargetForHost(
     };
   } catch (error) {
     lease?.release();
+    sessionWrite?.release();
+    if (scope && restored && scope.operatorAuthority === restored.authority) {
+      scope.operatorAuthority = undefined;
+    }
     restored?.release();
     throw error;
   }
