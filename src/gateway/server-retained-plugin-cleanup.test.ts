@@ -134,6 +134,82 @@ it(
 );
 
 it(
+  "removes day-old nested dependency-repair rollbacks inside installed plugin folders",
+  withFixture(async ({ state, log }) => {
+    const extensions = path.join(state.stateDir, "extensions");
+    const pluginDir = writeAgedDir(path.join(extensions, "demo-plugin"), 25);
+    const nestedRollbackOld = writeAgedDir(
+      path.join(pluginDir, ".openclaw-install-rollback-old"),
+      25,
+    );
+    const nestedRollbackFresh = writeAgedDir(
+      path.join(pluginDir, ".openclaw-install-rollback-fresh"),
+      23,
+    );
+    const nestedStage = writeAgedDir(path.join(pluginDir, ".openclaw-install-stage-old"), 25);
+    const backupRollback = writeAgedDir(
+      path.join(extensions, ".openclaw-install-backups", ".openclaw-install-rollback-old"),
+      25,
+    );
+    const outsidePlugin = writeAgedDir(path.join(state.stateDir, "outside-plugin"), 25);
+    const outsideRollback = writeAgedDir(
+      path.join(outsidePlugin, ".openclaw-install-rollback-old"),
+      25,
+    );
+    fs.symlinkSync(outsidePlugin, path.join(extensions, "linked-plugin"), "junction");
+
+    await cleanup(log);
+
+    expect(fs.existsSync(nestedRollbackOld)).toBe(false);
+    for (const keptDir of [nestedRollbackFresh, nestedStage, backupRollback, outsideRollback]) {
+      expect(fs.existsSync(keptDir)).toBe(true);
+    }
+    expect(fs.existsSync(path.join(pluginDir, "package.json"))).toBe(true);
+    expect(log.info).toHaveBeenCalledWith("cleaned 1 unfinished plugin install(s)");
+    expect(log.warn).not.toHaveBeenCalled();
+  }),
+);
+
+it(
+  "reports unreadable install folders by path and still cleans readable leftovers",
+  withFixture(async ({ state, log }) => {
+    const hooksFile = path.join(state.stateDir, "hooks");
+    fs.writeFileSync(hooksFile, "not a directory\n");
+    const topStage = writeAgedDir(
+      path.join(state.stateDir, "extensions", ".openclaw-install-stage-old"),
+      25,
+    );
+    const nestedRollback = writeAgedDir(
+      path.join(state.stateDir, "extensions", "demo-plugin", ".openclaw-install-rollback-old"),
+      25,
+    );
+    const unreadableGitRepo = path.join(state.stateDir, "git", "unreadable-repo");
+    const checkChmod = process.platform !== "win32" && process.getuid?.() !== 0;
+    if (checkChmod) {
+      fs.mkdirSync(unreadableGitRepo, { recursive: true });
+      fs.chmodSync(unreadableGitRepo, 0o000);
+    }
+
+    try {
+      await cleanup(log);
+    } finally {
+      if (checkChmod) {
+        fs.chmodSync(unreadableGitRepo, 0o700);
+      }
+    }
+
+    expect(fs.existsSync(topStage)).toBe(false);
+    expect(fs.existsSync(nestedRollback)).toBe(false);
+    expect(log.info).toHaveBeenCalledWith("cleaned 2 unfinished plugin install(s)");
+    const warnings = log.warn.mock.calls.map(([msg]) => String(msg));
+    expect(warnings.filter((msg) => msg.includes(hooksFile))).toHaveLength(1);
+    if (checkChmod) {
+      expect(warnings.filter((msg) => msg.includes(unreadableGitRepo))).toHaveLength(1);
+    }
+  }),
+);
+
+it(
   "lets an install that has run for more than a day finish",
   withFixture(async ({ state, log }) => {
     const extensions = path.join(state.stateDir, "extensions");
