@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { Blob as RuntimeBlob } from "node:buffer";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -346,8 +347,10 @@ describe("message image gallery loading", () => {
         },
       };
       const bytesAt = async (src: string | undefined) => {
-        const blob = src && blobs.get(src);
-        if (!(blob instanceof Blob)) {
+        const url = expectDefined(src, "gallery image URL");
+        const blob = expectDefined(blobs.get(url), "retained image Blob");
+        // Node and Bun can return blobs from either the jsdom or runtime constructor.
+        if (!(blob instanceof Blob) && !(blob instanceof RuntimeBlob)) {
           throw new Error("Expected a retained image Blob");
         }
         return blob.text();
