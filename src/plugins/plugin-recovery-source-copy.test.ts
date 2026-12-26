@@ -52,7 +52,14 @@ it.runIf(process.platform === "linux").each([
   }
   const fchmod = vi.spyOn(fs, "fchmodSync");
   const copyFile = fs.copyFileSync;
-  const clone = vi.spyOn(fs, "copyFileSync").mockImplementation((from, to) => {
+  let clones = 0;
+  vi.spyOn(fs, "copyFileSync").mockImplementation((from, to, mode = 0) => {
+    // Node's tree copy also calls this spy when its first use comes after the spy is set.
+    if (!(mode & fs.constants.COPYFILE_FICLONE_FORCE)) {
+      copyFile(from, to, mode);
+      return;
+    }
+    clones += 1;
     if (!sharesBlocks) {
       throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
     }
@@ -83,7 +90,7 @@ it.runIf(process.platform === "linux").each([
 
   const names = files.map(([name]) => name);
   expect(leftToTreeCopy.toSorted()).toEqual(["", "bin", ...(sharesBlocks ? names : [])]);
-  expect(clone).toHaveBeenCalledTimes(1);
+  expect(clones).toBe(1);
   expect(fchmod).not.toHaveBeenCalled();
   for (const [name, mode] of files) {
     const copy = path.join(destination, name);
