@@ -4,7 +4,9 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { BrowserContextOptions, Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
+import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
@@ -111,6 +113,56 @@ suite.define(() => {
     expect(await page.locator("openclaw-login-gate").count()).toBe(0);
     expect(await gateway.getRequests("connect")).toHaveLength(1);
   });
+
+  it.each([
+    {
+      scopes: ["operator.admin"],
+      diagnosticCount: 1,
+      error: { code: "INVALID_REQUEST", message: "unknown method: health.ping" },
+    },
+    {
+      scopes: ["operator.read"],
+      diagnosticCount: 0,
+      error: missingScopeErrorShape({
+        missingScope: "operator.admin",
+        requiredScopes: ["operator.admin"],
+      }),
+    },
+  ])(
+    "shows incompatible versions when a signed $scopes browser cannot find the ping method",
+    async ({ scopes, diagnosticCount, error }) => {
+      const page = await newPage();
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["health"],
+        operatorScopes: scopes,
+        methodResponses: { "health.ping": { __mockError: error } },
+      });
+      await page.goto(suite.server.baseUrl);
+      await waitForControlUiGatewayReady(page);
+      await expect
+        .poll(async () => (await gateway.getRequests("health", { probe: false })).length)
+        .toBe(diagnosticCount);
+      await page.evaluate(() => {
+        sessionStorage.setItem(
+          "openclaw.controlUi.staleChunkReloadBuildId",
+          JSON.stringify({ buildId: "prior-attempt", at: Date.now() }),
+        );
+        window.dispatchEvent(new Event("online"));
+      });
+      await expect.poll(async () => (await gateway.getRequests("health.ping")).length).toBe(1);
+      expect(await gateway.getRequests("health", { probe: false })).toHaveLength(diagnosticCount);
+      expect(await gateway.getRequests("connect")).toMatchObject([
+        { params: { device: { signature: expect.any(String) } } },
+      ]);
+      const failure = page.locator('.login-gate__failure[data-kind="protocol-mismatch"]');
+      await failure.waitFor();
+      expect(await failure.locator(".login-gate__failure-title").textContent()).toBe(
+        "Incompatible versions",
+      );
+      expect(await failure.locator(".login-gate__failure-refresh").isVisible()).toBe(true);
+      expect(await gateway.getRequests("health", { probe: false })).toHaveLength(diagnosticCount);
+    },
+  );
 
   it("reloads a protocol mismatch once, then keeps visible manual recovery", async () => {
     const page = await newPage();

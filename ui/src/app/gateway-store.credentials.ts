@@ -11,6 +11,7 @@ import {
   readBootRecord,
   resolveBootRecordAuth,
   sameBootRecordOwner,
+  selectBootRecordSignIn,
   type BootRecordOwner,
 } from "./boot-record.ts";
 import type { ApplicationGatewayConnection } from "./gateway.ts";
@@ -62,6 +63,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
         canOwnWarmBoot && !credentialsChanged ? readCredentialBootRecord(connection) : null;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
+        selectBootRecordSignIn(boot.authMethod);
       }
       return {
         offlineRecoveryScope:
@@ -79,6 +81,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       if (!canOwnWarmBoot) {
         return;
       }
+      selectBootRecordSignIn(auth?.method);
       const credentials = resolveBootRecordAuth(auth, token);
       liveOwner = auth?.recoveryScope
         ? { recoveryScope: auth.recoveryScope }

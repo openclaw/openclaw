@@ -77,6 +77,7 @@ async function completeGoogleSetup(
     )
     .toBe(true);
   await gateway.deliverLatest({ setupComplete: {} });
+  await page.locator('.agent-chat__voice-activity[data-status="listening"]').waitFor();
 }
 type TalkWindow = Window & {
   openclawTalkE2eState?: {

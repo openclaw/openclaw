@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -194,21 +196,21 @@ describe("update process state", () => {
 
   it("keeps registry timeout status byte-identical, including file logs", async () => {
     const { root } = await createStateFixture("openclaw-status-timeout-");
-    const preload = path.join(root, "registry.mjs");
-    await fs.writeFile(
-      preload,
-      `globalThis.fetch = async (_input, { signal }) => {
-  return new Promise((_resolve, reject) => {
-    signal.throwIfAborted();
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-  });
-};
-`,
-    );
-    const args = ["update", "status", "--timeout", "1", "--json"];
+    let requests = 0;
+    await using registry = http.createServer(() => {
+      requests += 1;
+    });
+    registry.listen(0, "127.0.0.1");
+    await once(registry, "listening");
+    const { port } = registry.address() as AddressInfo;
+    const args = ["update", "status", "--timeout", "8", "--json"];
     const before = await snapshotTree(root, true);
-    const status = await runUpdateProcess(root, args, {}, preload);
+    const status = await runUpdateProcess(root, args, {
+      npm_config_registry: `http://127.0.0.1:${port}/`,
+    });
+    registry.closeAllConnections();
     expect(status.code, status.stderr).toBe(0);
+    expect(requests).toBe(1);
     const { activeRun, lastRun, update } = JSON.parse(status.stdout);
     expect([activeRun, lastRun]).toEqual([undefined, undefined]);
     expect(update.registry.error).toContain("TimeoutError: request timed out");
