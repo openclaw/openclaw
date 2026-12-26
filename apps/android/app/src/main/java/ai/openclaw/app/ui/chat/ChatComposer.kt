@@ -399,7 +399,7 @@ internal data class StagedChatShare(
   val failedAttachmentCount: Int,
   val droppedAttachmentCount: Int,
   val unsupportedAttachmentCount: Int = 0,
-  val metadataReadFailed: Boolean = false,
+  val unreadableMetadataCount: Int = 0,
 )
 
 internal const val CHAT_COMPOSER_MAX_ATTACHMENTS = 8
@@ -496,7 +496,7 @@ internal suspend fun stageChatShareDraft(
   var failedAttachmentCount = 0
   var droppedAttachmentCount = draft.droppedAttachmentCount
   var unsupportedAttachmentCount = draft.unsupportedAttachmentCount
-  var metadataReadFailed = draft.metadataReadFailed
+  var unreadableMetadataCount = draft.unreadableMetadataCount
   for (sharedAttachment in draft.attachments) {
     try {
       val candidate = loadAttachment(sharedAttachment)
@@ -508,7 +508,7 @@ internal suspend fun stageChatShareDraft(
       throw error
     } catch (_: AttachmentMetadataReadException) {
       failedAttachmentCount += 1
-      metadataReadFailed = true
+      unreadableMetadataCount += 1
     } catch (_: UnsupportedSharedAttachmentException) {
       droppedAttachmentCount += 1
       unsupportedAttachmentCount += 1
@@ -522,7 +522,7 @@ internal suspend fun stageChatShareDraft(
     failedAttachmentCount = failedAttachmentCount,
     droppedAttachmentCount = droppedAttachmentCount,
     unsupportedAttachmentCount = unsupportedAttachmentCount,
-    metadataReadFailed = metadataReadFailed,
+    unreadableMetadataCount = unreadableMetadataCount,
   )
 }
 

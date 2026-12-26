@@ -152,7 +152,7 @@ data class ChatShareDraft(
   val attachments: List<SharedAttachment>,
   val droppedAttachmentCount: Int,
   val unsupportedAttachmentCount: Int = 0,
-  val metadataReadFailed: Boolean = false,
+  val unreadableMetadataCount: Int = 0,
 )
 
 internal const val MAX_PENDING_CHAT_SHARES = 16
@@ -1177,7 +1177,7 @@ class MainViewModel internal constructor(
           attachments = request.attachments,
           droppedAttachmentCount = request.droppedAttachmentCount,
           unsupportedAttachmentCount = request.unsupportedAttachmentCount,
-          metadataReadFailed = request.metadataReadFailed,
+          unreadableMetadataCount = request.unreadableMetadataCount,
         ),
         owner,
       )
@@ -2018,6 +2018,7 @@ class MainViewModel internal constructor(
     mediaAuthorizationId: String,
     mainSessionKey: String,
     uris: List<Uri>,
+    maxAttempts: Int = uris.size,
     load: suspend (Uri) -> PendingAttachment,
   ): Job? {
     val importId =
@@ -2025,17 +2026,17 @@ class MainViewModel internal constructor(
     return viewModelScope.launch(Dispatchers.IO) {
       try {
         var unsupportedCount = 0
-        var metadataReadFailed = false
+        var unreadableMetadataCount = 0
         val loaded = mutableListOf<PendingAttachment>()
-        for (uri in uris) {
+        for (index in 0 until minOf(uris.size, maxAttempts)) {
           if (loaded.size == CHAT_COMPOSER_MAX_ATTACHMENTS) break
           ensureActive()
           try {
-            loaded += load(uri)
+            loaded += load(uris[index])
           } catch (err: CancellationException) {
             throw err
           } catch (_: AttachmentMetadataReadException) {
-            metadataReadFailed = true
+            unreadableMetadataCount += 1
           } catch (_: UnsupportedSharedAttachmentException) {
             unsupportedCount += 1
           } catch (_: Exception) {
@@ -2048,7 +2049,7 @@ class MainViewModel internal constructor(
           candidates = loaded,
           failedCount = uris.size - loaded.size,
           unsupportedCount = unsupportedCount,
-          metadataReadFailed = metadataReadFailed,
+          unreadableMetadataCount = unreadableMetadataCount,
         )
       } catch (err: CancellationException) {
         chatComposerState.cancelMediaImport(importId)

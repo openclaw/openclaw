@@ -825,6 +825,7 @@ internal fun ChatScreen(
   fun importPickedMedia(
     lease: ChatComposerMediaLease,
     uris: List<android.net.Uri>,
+    maxAttempts: Int = uris.size,
   ) {
     if (uris.isEmpty()) {
       composerState.cancelMediaAcquisition(lease.authorizationId)
@@ -832,14 +833,14 @@ internal fun ChatScreen(
     }
     val importOwner =
       if (shouldMigrateComposerDraft(lease.owner, currentPickerOwner, currentPickerMainSessionKey)) currentPickerOwner else lease.owner
-    viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentPickerMainSessionKey, uris) { uri ->
+    viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentPickerMainSessionKey, uris, maxAttempts) { uri ->
       loadPickedMediaOrDocumentAttachment(resolver, uri)
     }
   }
   val pickImages =
     rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(CHAT_COMPOSER_MAX_ATTACHMENTS)) { uris ->
       val lease = imagePickerOwnerCheckpoint.consume() ?: return@rememberLauncherForActivityResult
-      importPickedMedia(lease, uris)
+      importPickedMedia(lease, uris, maxAttempts = CHAT_COMPOSER_MAX_ATTACHMENTS)
     }
   val pickMediaOrDocument =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -880,55 +881,24 @@ internal fun ChatScreen(
   }
 
   val shareImportNotice =
-    when (attachmentNotices[composerOwner]) {
-      ChatComposerAttachmentNotice.Attachment -> {
-        NativeText.Resource(source = "Could not stage an attachment for sending.", formatArgs = emptyList())
-      }
-
-      ChatComposerAttachmentNotice.UnsupportedType -> {
-        unsupportedAttachmentTypeGuidance()
-      }
-
-      ChatComposerAttachmentNotice.MixedOmissions -> {
+    attachmentNotices[composerOwner]?.let(::attachmentOmissionGuidance) ?: when {
+      sendMessageTooLong -> {
         joinedNativeText(
           separator = " ",
-          parts = listOf(unsupportedAttachmentTypeGuidance(), nativeText("Other attachments could not be added.")),
+          parts =
+            listOf(
+              chatOutboxQueueFailureText(),
+              verbatimText("${inputDrafts[composerOwner].length}/$CHAT_COMPOSER_MAX_SEND_CHARS"),
+            ),
         )
       }
 
-      ChatComposerAttachmentNotice.UnreadableMetadata -> {
-        unreadableAttachmentGuidance()
+      sendCheckpointFull -> {
+        chatOutboxQueueFailureText()
       }
 
-      ChatComposerAttachmentNotice.UnsupportedAndUnreadable -> {
-        joinedNativeText(separator = " ", parts = listOf(unsupportedAttachmentTypeGuidance(), unreadableAttachmentGuidance()))
-      }
-
-      ChatComposerAttachmentNotice.Image -> {
-        nativeText("Some shared images were omitted or could not be added.")
-      }
-
-      null -> {
-        when {
-          sendMessageTooLong -> {
-            joinedNativeText(
-              separator = " ",
-              parts =
-                listOf(
-                  chatOutboxQueueFailureText(),
-                  verbatimText("${inputDrafts[composerOwner].length}/$CHAT_COMPOSER_MAX_SEND_CHARS"),
-                ),
-            )
-          }
-
-          sendCheckpointFull -> {
-            chatOutboxQueueFailureText()
-          }
-
-          else -> {
-            null
-          }
-        }
+      else -> {
+        null
       }
     }
 
@@ -982,7 +952,7 @@ internal fun ChatScreen(
         staged.attachments,
         omittedBeforeAdmission = staged.failedAttachmentCount + staged.droppedAttachmentCount,
         unsupportedCount = staged.unsupportedAttachmentCount,
-        metadataReadFailed = staged.metadataReadFailed,
+        unreadableMetadataCount = staged.unreadableMetadataCount,
       )
       viewModel.acknowledgeChatShareDraft(share.id, ownerSnapshot)
     }
@@ -3884,9 +3854,27 @@ private fun ChatComposer(
   }
 }
 
-private fun unreadableAttachmentGuidance(): NativeText = nativeText("Could not read the file name to determine its type. Select the file again.")
-
-private fun unsupportedAttachmentTypeGuidance(): NativeText = nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+private fun attachmentOmissionGuidance(reasons: Set<ChatComposerAttachmentNotice>): NativeText {
+  val parts =
+    buildList {
+      if (ChatComposerAttachmentNotice.UnsupportedType in reasons) {
+        add(nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file."))
+      }
+      if (ChatComposerAttachmentNotice.UnreadableMetadata in reasons) {
+        add(nativeText("Could not read the file name to determine its type. Select the file again."))
+      }
+      if (ChatComposerAttachmentNotice.Attachment in reasons || ChatComposerAttachmentNotice.Image in reasons) {
+        add(
+          when {
+            isNotEmpty() -> nativeText("Other attachments could not be added.")
+            ChatComposerAttachmentNotice.Attachment in reasons -> nativeText("Could not stage an attachment for sending.")
+            else -> nativeText("Some shared images were omitted or could not be added.")
+          },
+        )
+      }
+    }
+  return joinedNativeText(separator = " ", parts = parts)
+}
 
 @Composable
 private fun ComposerWarning(

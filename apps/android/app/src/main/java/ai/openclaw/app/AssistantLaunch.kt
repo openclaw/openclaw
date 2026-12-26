@@ -43,7 +43,7 @@ data class ShareLaunchRequest(
   val attachments: List<SharedAttachment>,
   val droppedAttachmentCount: Int,
   val unsupportedAttachmentCount: Int = 0,
-  val metadataReadFailed: Boolean = false,
+  val unreadableMetadataCount: Int = 0,
 )
 
 enum class SharedAttachmentKind {
@@ -143,7 +143,7 @@ internal fun parseShareLaunchIntent(
       .distinct()
   val resolved = mutableListOf<SharedAttachment>()
   var unsupportedAttachmentCount = 0
-  var metadataReadFailed = false
+  var unreadableMetadataCount = 0
   for (uri in validUris) {
     if (resolved.size >= MAX_SHARED_ATTACHMENT_COUNT) break
     val providerMimeType =
@@ -158,7 +158,7 @@ internal fun parseShareLaunchIntent(
       try {
         sharedAttachmentMimeTypeForAdmission(providerMimeType, intent.type) { resolveDisplayName(uri) }
       } catch (_: AttachmentMetadataReadException) {
-        metadataReadFailed = true
+        unreadableMetadataCount += 1
         continue
       }
     val kind = sharedAttachmentKindForMimeType(mimeType)
@@ -174,12 +174,12 @@ internal fun parseShareLaunchIntent(
     attachments = resolved,
     droppedAttachmentCount = validUris.size - resolved.size,
     unsupportedAttachmentCount = unsupportedAttachmentCount,
-    metadataReadFailed = metadataReadFailed,
+    unreadableMetadataCount = unreadableMetadataCount,
   )
 }
 
 internal class AttachmentMetadataReadException(
-  cause: Exception,
+  cause: Exception? = null,
 ) : IllegalStateException("could not read the file name", cause)
 
 internal class UnsupportedSharedAttachmentException : IllegalStateException("unsupported attachment")
@@ -222,11 +222,8 @@ internal fun sharedAttachmentMimeTypeForAdmission(
     } catch (error: Exception) {
       throw AttachmentMetadataReadException(error)
     }
-  return name
-    ?.trim()
-    ?.substringAfterLast('.', "")
-    ?.lowercase(Locale.US)
-    ?.let(extensions::get)
+  if (name.isNullOrBlank()) throw AttachmentMetadataReadException()
+  return extensions[name.trim().substringAfterLast('.', "").lowercase(Locale.US)]
 }
 
 private fun canonicalSharedAttachmentMimeType(mimeType: String?): String? {

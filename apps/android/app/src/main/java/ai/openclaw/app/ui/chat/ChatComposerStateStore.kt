@@ -7,25 +7,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
-internal enum class ChatComposerAttachmentNotice(
-  private val unsupported: Boolean = false,
-  private val unreadable: Boolean = false,
-) {
+internal enum class ChatComposerAttachmentNotice {
   Attachment,
   Image,
-  UnsupportedType(unsupported = true),
-  MixedOmissions(unsupported = true),
-  UnreadableMetadata(unreadable = true),
-  UnsupportedAndUnreadable(unsupported = true, unreadable = true),
-  ;
-
-  fun combinedWith(other: ChatComposerAttachmentNotice): ChatComposerAttachmentNotice =
-    when {
-      this == other -> this
-      unreadable || other.unreadable -> if (unsupported || other.unsupported) UnsupportedAndUnreadable else UnreadableMetadata
-      unsupported || other.unsupported -> MixedOmissions
-      else -> Attachment
-    }
+  UnsupportedType,
+  UnreadableMetadata,
 }
 
 internal enum class ChatComposerSendStartResult {
@@ -72,8 +58,8 @@ internal class ChatComposerStateStore(
   val attachments = attachmentStore.attachments
 
   private val attachmentNoticesState =
-    MutableStateFlow<Map<ChatComposerOwner, ChatComposerAttachmentNotice>>(emptyMap())
-  val attachmentNotices: StateFlow<Map<ChatComposerOwner, ChatComposerAttachmentNotice>> =
+    MutableStateFlow<Map<ChatComposerOwner, Set<ChatComposerAttachmentNotice>>>(emptyMap())
+  val attachmentNotices: StateFlow<Map<ChatComposerOwner, Set<ChatComposerAttachmentNotice>>> =
     attachmentNoticesState.asStateFlow()
 
   private val recoveredSends = textDrafts.pendingAdmissions()
@@ -215,11 +201,11 @@ internal class ChatComposerStateStore(
     candidates: List<PendingAttachment>,
     omittedBeforeAdmission: Int = 0,
     unsupportedCount: Int = 0,
-    metadataReadFailed: Boolean = false,
+    unreadableMetadataCount: Int = 0,
   ): Int =
     synchronized(lock) {
       attachmentStore.add(owner, candidates).also { omitted ->
-        recordImportOmissionsLocked(owner, omittedBeforeAdmission + omitted, unsupportedCount, metadataReadFailed)
+        recordImportOmissionsLocked(owner, omittedBeforeAdmission + omitted, unsupportedCount, unreadableMetadataCount)
       }
     }
 
@@ -250,7 +236,7 @@ internal class ChatComposerStateStore(
         } else {
           ChatComposerAttachmentNotice.Attachment
         }
-      recordAttachmentOmissionLocked(owner, omitted, notice)
+      recordAttachmentOmissionLocked(owner, omitted, setOf(notice))
     }
   }
 
@@ -287,11 +273,11 @@ internal class ChatComposerStateStore(
     candidates: List<PendingAttachment>,
     failedCount: Int,
     unsupportedCount: Int = 0,
-    metadataReadFailed: Boolean = false,
+    unreadableMetadataCount: Int = 0,
   ) {
     synchronized(lock) {
       attachmentStore.completeImport(importId, candidates)?.let { (owner, omitted) ->
-        recordImportOmissionsLocked(owner, omitted + failedCount, unsupportedCount, metadataReadFailed)
+        recordImportOmissionsLocked(owner, omitted + failedCount, unsupportedCount, unreadableMetadataCount)
       }
     }
   }
@@ -303,22 +289,22 @@ internal class ChatComposerStateStore(
   fun reportAttachmentOmission(
     owner: ChatComposerOwner,
     omitted: Int,
-  ) = synchronized(lock) { recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Attachment) }
+  ) = synchronized(lock) { recordAttachmentOmissionLocked(owner, omitted, setOf(ChatComposerAttachmentNotice.Attachment)) }
 
   private fun recordImportOmissionsLocked(
     owner: ChatComposerOwner,
     omitted: Int,
     unsupportedCount: Int,
-    metadataReadFailed: Boolean,
+    unreadableMetadataCount: Int,
   ) {
-    val notice =
-      when {
-        unsupportedCount == 0 -> ChatComposerAttachmentNotice.Attachment
-        unsupportedCount == omitted -> ChatComposerAttachmentNotice.UnsupportedType
-        else -> ChatComposerAttachmentNotice.MixedOmissions
+    if (omitted <= 0) return
+    val reasons =
+      buildSet {
+        if (unsupportedCount > 0) add(ChatComposerAttachmentNotice.UnsupportedType)
+        if (unreadableMetadataCount > 0) add(ChatComposerAttachmentNotice.UnreadableMetadata)
+        if (omitted > unsupportedCount + unreadableMetadataCount) add(ChatComposerAttachmentNotice.Attachment)
       }
-    val combined = if (metadataReadFailed) notice.combinedWith(ChatComposerAttachmentNotice.UnreadableMetadata) else notice
-    recordAttachmentOmissionLocked(owner, omitted, combined)
+    recordAttachmentOmissionLocked(owner, omitted, reasons)
   }
 
   /** Migrates every state surface and returns aliases owned by external queues. */
@@ -351,12 +337,14 @@ internal class ChatComposerStateStore(
       }
 
       val currentNotices = attachmentNoticesState.value
-      val sourceNotices = sources.mapNotNull(currentNotices::get)
       var nextNotices = currentNotices - sources
-      val migrationNotice = ChatComposerAttachmentNotice.Attachment.takeIf { attachmentMigration.omittedCount > 0 }
-      val nextNotice =
-        (sourceNotices + listOfNotNull(currentNotices[to], migrationNotice)).reduceOrNull(ChatComposerAttachmentNotice::combinedWith)
-      if (nextNotice != null) nextNotices += (to to nextNotice)
+      val reasons =
+        buildSet {
+          sources.forEach { addAll(currentNotices[it].orEmpty()) }
+          addAll(currentNotices[to].orEmpty())
+          if (attachmentMigration.omittedCount > 0) add(ChatComposerAttachmentNotice.Attachment)
+        }
+      if (reasons.isNotEmpty()) nextNotices += (to to reasons)
       attachmentNoticesState.value = nextNotices
       sources
     }
@@ -427,11 +415,10 @@ internal class ChatComposerStateStore(
   private fun recordAttachmentOmissionLocked(
     owner: ChatComposerOwner,
     omitted: Int,
-    notice: ChatComposerAttachmentNotice,
+    reasons: Set<ChatComposerAttachmentNotice>,
   ) {
     if (omitted <= 0) return
-    val current = attachmentNoticesState.value[owner]
-    val resolved = current?.combinedWith(notice) ?: notice
+    val resolved = attachmentNoticesState.value[owner].orEmpty() + reasons
     attachmentNoticesState.value = attachmentNoticesState.value + (owner to resolved)
   }
 

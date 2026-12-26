@@ -147,7 +147,7 @@ class ChatComposerDraftTest {
 
     val restored = requireNotNull(state.attachments.value[owner]).single()
     assertEquals("6.pdf", restored.fileName)
-    assertEquals(ChatComposerAttachmentNotice.Attachment, state.attachmentNotices.value[owner])
+    assertEquals(setOf(ChatComposerAttachmentNotice.Attachment), state.attachmentNotices.value[owner])
   }
 
   @Test
@@ -769,8 +769,8 @@ class ChatComposerDraftTest {
       val draft = ChatShareDraft(id = 1, text = null, attachments = listOf(rejected), droppedAttachmentCount = 1, unsupportedAttachmentCount = 1)
       val batches =
         listOf(
-          listOf(rejected) to ChatComposerAttachmentNotice.UnsupportedType,
-          listOf(rejected, accepted) to ChatComposerAttachmentNotice.MixedOmissions,
+          listOf(rejected) to setOf(ChatComposerAttachmentNotice.UnsupportedType),
+          listOf(rejected, accepted) to setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment),
         )
       for ((batch, expected) in batches) {
         val staged =

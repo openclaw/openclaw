@@ -62,6 +62,7 @@ import ai.openclaw.app.voice.TalkModeManager
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -5338,7 +5339,7 @@ class ChatComposerLayoutTest {
       pickComposerDocument(null)
       composeRule.onNodeWithText(warning).assertDoesNotExist()
       pickComposerDocument(documentUri(rejected))
-      composeRule.waitUntil { model.chatComposerState.attachmentNotices.value[owner] == ChatComposerAttachmentNotice.UnsupportedType }
+      composeRule.waitUntil { model.chatComposerState.attachmentNotices.value[owner] == setOf(ChatComposerAttachmentNotice.UnsupportedType) }
       composeRule.onNodeWithText(warning).assertIsDisplayed()
       composerEditor().assertTextEquals(caption)
       assertEquals(listOf(existing), model.chatComposerState.attachments.value[owner])
@@ -5379,21 +5380,39 @@ class ChatComposerLayoutTest {
       val pdf = File(directory, "report.pdf").apply { writeBytes(syntheticPdf()) }
       val text = File(directory, "note.txt").apply { writeText("not a supported document") }
       val csv = File(directory, "readable.csv").apply { writeText("a,b") }
+      val unnamed = File(directory, "unnamed.pdf")
+      val blank = File(directory, "blank.pdf")
+      val oversized = File(directory, "oversized.pdf")
+      RandomAccessFile(oversized, "rw").use { it.setLength(chatComposerAttachmentDecodedByteLimit("application/pdf") + 1) }
       val uri =
         registerComposerDocuments(
           "ai.openclaw.test.metadata-failure",
-          listOf(pdf, text, csv),
-          displayName = { file -> if (file == pdf) throw SecurityException("name not accessible") else file.name },
+          listOf(pdf, text, csv, unnamed, blank, oversized),
+          displayName = { file ->
+            when (file) {
+              pdf -> throw SecurityException("name not accessible")
+              unnamed -> null
+              blank -> "  "
+              else -> file.name
+            }
+          },
           mimeType = { "application/octet-stream" },
         )
       val readWarning = nativeString("Could not read the file name to determine its type. Select the file again.")
       val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
 
-      fun expectWarning(message: String) {
-        composeRule.waitUntil { composeRule.runOnIdle { owner in model.chatComposerState.attachmentNotices.value } }
+      val other = nativeString("Other attachments could not be added.")
+
+      fun expectWarning(
+        message: String,
+        dismiss: Boolean = true,
+      ) {
+        composeRule.waitUntil { composeRule.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty() }
         composeRule.onNodeWithText(message).assertIsDisplayed()
-        composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
-        composeRule.onNodeWithText(message).assertDoesNotExist()
+        if (dismiss) {
+          composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
+          composeRule.onNodeWithText(message).assertDoesNotExist()
+        }
       }
 
       fun share(vararg files: File) {
@@ -5404,8 +5423,10 @@ class ChatComposerLayoutTest {
         composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(intent)) }
       }
 
-      pickComposerDocument(uri(pdf))
-      expectWarning(readWarning)
+      for (unreadable in listOf(pdf, unnamed, blank)) {
+        pickComposerDocument(uri(unreadable))
+        expectWarning(readWarning)
+      }
       pickComposerDocument(uri(text))
       expectWarning(unsupported)
       share(pdf, csv)
@@ -5418,10 +5439,58 @@ class ChatComposerLayoutTest {
       expectWarning(unsupported)
       share(pdf, text)
       expectWarning("$unsupported $readWarning")
+      share(unnamed, blank)
+      expectWarning(readWarning)
+      share(unnamed, blank, text)
+      expectWarning("$unsupported $readWarning")
+      share(oversized, blank)
+      expectWarning("$readWarning $other")
+      share(text, oversized, pdf)
+      expectWarning("$unsupported $readWarning $other")
+      share(text, oversized)
+      expectWarning("$unsupported $other", dismiss = false)
+      pickComposerDocument(uri(unnamed))
+      expectWarning("$unsupported $readWarning $other")
       assertEquals(listOf(admitted), model.chatComposerState.attachments.value[owner])
     } finally {
       directory.deleteRecursively()
     }
+  }
+
+  @Test
+  fun galleryStopsAfterEightAttemptsAndReportsAnOverlongPickerResult() {
+    val model = showChatForDocumentImport()
+    val owner = model.captureChatShareOwner()
+    val attempted = ConcurrentLinkedQueue<File>()
+    val files = (1..8).map { File(app.cacheDir, "unsupported-$it.txt") } + File(app.cacheDir, "overflow.mp4")
+    val uri =
+      registerComposerDocuments("ai.openclaw.test.overlong-gallery", files) { file ->
+        attempted.add(file)
+        if (file.extension == "txt") "text/plain" else "video/mp4"
+      }
+
+    composeRule.onNodeWithContentDescription(nativeString("Add attachment")).performClick()
+    composeRule.onNode(hasText(nativeString("Gallery")) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+    val request = checkNotNull(shadowOf(chatActivity).nextStartedActivityForResult)
+    val data =
+      Intent().apply {
+        clipData =
+          ClipData.newRawUri("selection", uri(files.first())).apply {
+            files.drop(1).forEach { addItem(ClipData.Item(uri(it))) }
+          }
+      }
+    composeRule.runOnIdle {
+      assertTrue((chatActivity as ComponentActivity).activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, data))
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { owner in model.chatComposerState.attachmentNotices.value } }
+
+    assertEquals(files.take(8), attempted.toList())
+    assertTrue(
+      model.chatComposerState.attachments.value[owner]
+        .isNullOrEmpty(),
+    )
+    val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+    composeRule.onNodeWithText("$unsupported " + nativeString("Other attachments could not be added.")).assertIsDisplayed()
   }
 
   @Test
@@ -5475,7 +5544,7 @@ class ChatComposerLayoutTest {
         nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.") +
           " " + nativeString("Other attachments could not be added.")
       composeRule.waitUntil {
-        composeRule.runOnIdle { model.chatComposerState.attachmentNotices.value[owner] == ChatComposerAttachmentNotice.MixedOmissions }
+        composeRule.runOnIdle { model.chatComposerState.attachmentNotices.value[owner] == setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment) }
       }
       composeRule.onNodeWithText(warning).assertIsDisplayed()
       composerEditor().assertTextEquals(caption)
@@ -7069,7 +7138,7 @@ class ChatComposerLayoutTest {
   private fun registerComposerDocuments(
     pickerAuthority: String,
     documents: List<File>,
-    displayName: (File) -> String = { it.name },
+    displayName: (File) -> String? = { it.name },
     mimeType: (File) -> String? = { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension) },
   ): (File) -> Uri {
     val files = documents.associateBy { it.name }

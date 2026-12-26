@@ -119,8 +119,8 @@ class ChatAttachmentImportTest {
         model.chatComposerState.textDrafts[owner] = "Keep this draft"
         val batches =
           listOf(
-            listOf(document.uri) to ChatComposerAttachmentNotice.Attachment,
-            listOf(text.uri, document.uri) to ChatComposerAttachmentNotice.MixedOmissions,
+            listOf(document.uri) to setOf(ChatComposerAttachmentNotice.Attachment),
+            listOf(text.uri, document.uri) to setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment),
           )
         for ((uris, expected) in batches) {
           importBatch(uris)
@@ -143,7 +143,7 @@ class ChatAttachmentImportTest {
         assertEquals((1L..8L).toList() + 0L, allowed.map { it.stream.bytesRead })
         assertEquals(0L, allowed.last().stream.readCalls)
         assertEquals(0L, text.stream.bytesRead)
-        assertEquals(ChatComposerAttachmentNotice.MixedOmissions, model.chatComposerState.attachmentNotices.value[owner])
+        assertEquals(setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment), model.chatComposerState.attachmentNotices.value[owner])
         assertFalse(model.chatComposerState.hasPendingImport(owner))
         assertEquals("Keep this draft", model.chatComposerState.textDrafts[owner])
       } finally {
