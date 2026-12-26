@@ -334,7 +334,13 @@ export async function loadAgentPortDescriptor(
   }
   const columns = catalog
     .filter(isColumn)
-    .filter((fact) => !cacheColumn(fact.table, fact.value.name));
+    .filter(
+      (fact) =>
+        !cacheColumn(fact.table, fact.value.name) &&
+        !(
+          fact.table === "session_transcript_cold_archives" && fact.value.name === "text_indexed_at"
+        ),
+    );
   const portSql = (sql: string) =>
     legacyCache ? withLegacyAgentCacheIndexes(sql, agentPostgresRuntime.v48CacheIndexes) : sql;
   const keys = catalog.filter(
