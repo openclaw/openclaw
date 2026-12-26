@@ -215,6 +215,8 @@ Adding credit does not always end the wait at once. Saved accounts for the prima
 
 ## Model fallback
 
+When `dispatch_action` calls the built-in `read` tool or the `list` action of `automations`, a verified completed read allows model fallback to continue. Dispatched writes, unfinished reads, plugin tools, and actions without completion evidence still block fallback.
+
 Before a fallback, OpenClaw retries the same model:
 
 | Failure                                            | Same-model retries                          | Longest single wait |
