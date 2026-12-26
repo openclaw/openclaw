@@ -36,6 +36,7 @@ type DefaultModelAuthStatus = Awaited<
 >;
 
 const runExec = vi.hoisted(() => vi.fn());
+const hasOrphanedGatewayLauncher = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("node:fs", async (importOriginal) =>
   (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
     await importOriginal<typeof import("node:fs")>(),
@@ -189,6 +190,12 @@ vi.mock("../daemon/service.js", async (importOriginal) => ({
     uninstall: gatewayServiceUninstall,
     install: gatewayServiceInstall,
   })),
+}));
+
+// mock-isolation: Leftover detection reads Windows Task Scheduler.
+vi.mock("../daemon/schtasks-layout.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/schtasks-layout.js")>()),
+  hasOrphanedGatewayLauncher,
 }));
 
 vi.mock("../daemon/systemd.js", async (importOriginal) => ({
@@ -1113,6 +1120,37 @@ describe("finalizeSetupWizard", () => {
     expect(buildGatewayInstallPlan).toHaveBeenCalledOnce();
     expect(gatewayServiceInstall).toHaveBeenCalledOnce();
     expect(gatewayServiceRestart).not.toHaveBeenCalled();
+  });
+
+  it.each(["resume", "restart"] as const)(
+    "reinstalls a leftover Windows service instead of starting it (%s)",
+    async (loadedAction) => {
+      hasOrphanedGatewayLauncher.mockResolvedValueOnce(true);
+      gatewayServiceIsLoaded.mockResolvedValue(true);
+
+      const result = await withMockedPlatform("win32", () =>
+        ensureGatewayServiceForOnboarding(createServiceSetupArgs({ loadedAction })),
+      );
+
+      expect(result.gateway).toEqual({ status: "ready", action: "installed" });
+      expect(gatewayServiceInstall).toHaveBeenCalledOnce();
+      expectNoCalls(startGatewayService, gatewayServiceRestart);
+    },
+  );
+
+  it("resumes the Windows service normally when the leftover check fails", async () => {
+    hasOrphanedGatewayLauncher.mockRejectedValueOnce(new Error("Startup entry unreadable"));
+    startGatewayService.mockResolvedValueOnce({
+      outcome: "started",
+      state: { installed: true, loaded: true, running: true, env: process.env, command: null },
+    });
+
+    const result = await withMockedPlatform("win32", () =>
+      ensureGatewayServiceForOnboarding(createServiceSetupArgs({ loadedAction: "resume" })),
+    );
+
+    expect(result.gateway).toEqual({ status: "ready", action: "started" });
+    expectNoCalls(gatewayServiceRestart, gatewayServiceInstall);
   });
 
   it("reuses a running gateway while resuming without restarting it", async () => {
