@@ -267,7 +267,10 @@ function buildGroups(
   const skillTotal = report.skills.entries.reduce((sum, skill) => sum + skill.blockChars, 0);
   const systemBaseChars = Math.max(0, report.systemPrompt.nonProjectContextChars - skillTotal);
   const tools = report.tools.entries
-    .map((tool) => ({ name: tool.name, value: tool.schemaChars ?? 0 }))
+    .map((tool) => ({
+      name: tool.name,
+      value: (tool.schemaChars ?? 0) + (tool.summaryChars ?? 0),
+    }))
     .filter((tool) => tool.value > 0);
   const files = report.injectedWorkspaceFiles.filter(
     (file) => file.injectionStatus !== "native_unverified",
