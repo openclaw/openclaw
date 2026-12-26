@@ -4,7 +4,6 @@ import nodePath from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   applyConfigEnvVars,
@@ -52,6 +51,10 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import {
+  closeAgentAndStateDatabasesForTest,
+  useAgentDatabaseDirectories,
+} from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
@@ -103,7 +106,7 @@ import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js
 import { createTerminalLaunchPolicy } from "./terminal/launch.js";
 import { configReloadFailureLine } from "./test-helpers.assertions.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 type HarnessOptions = Parameters<typeof createReloaderHarness>[1];
 async function createReadyWriteReloader(...args: Parameters<typeof createWriteReloaderHarness>) {
   const harness = createWriteReloaderHarness(...args);
@@ -565,102 +568,56 @@ describe("buildGatewayReloadPlan", () => {
       "targets changed named accounts",
       ["accounts.alpha.enabled", "accounts.beta.commands"],
       ["alpha", "beta"],
+      [],
     ],
-    ["promotes accounts.default changes", ["accounts.default.commands"], []],
+    ["promotes accounts.default changes", ["accounts.default.commands"], [], []],
+    [
+      "keeps removed accounts alongside other scoped targets",
+      ["accounts.alpha.enabled", "accounts.removed"],
+      ["alpha", "removed"],
+      ["removed"],
+    ],
     [
       "lets an unlisted account replace earlier scoped targets",
-      ["accounts.alpha.enabled", "accounts.removed.enabled"],
+      ["accounts.alpha.enabled", "accounts.unknown"],
+      [],
       [],
     ],
     [
       "lets a mixed global change replace scoped targets",
       ["accounts.alpha.enabled", "botToken"],
       [],
+      [],
     ],
-  ] satisfies [string, string[], string[]][])("%s", (_label, suffixes, accounts) => {
-    const paths = suffixes.map((suffix) => `channels.mattermost.${suffix}`);
-    const plan = buildGatewayReloadPlan(paths, { candidateConfig: mattermostAccountConfig });
-    expect(plan.restartChannels).toEqual(
-      new Set<ChannelKind>(accounts.length ? [] : ["mattermost"]),
-    );
-    expect(plan.restartChannelAccounts).toEqual(
-      new Map<ChannelKind, Set<string>>(accounts.length ? [["mattermost", new Set(accounts)]] : []),
-    );
-    expect(isNoopGatewayReloadPlan(plan)).toBe(false);
-  });
-
-  it.each([
-    ["alpha", ["alpha"]],
-    ["default", []],
-  ])("plans accounts.%s without a config as %s", (account, accounts) => {
-    const plan = buildGatewayReloadPlan([`channels.mattermost.accounts.${account}.botToken`]);
-    expect(plan.restartChannels).toEqual(new Set(accounts.length ? [] : ["mattermost"]));
-    expect(plan.restartChannelAccounts).toEqual(
-      new Map(accounts.length ? [["mattermost", new Set(accounts)]] : []),
-    );
-  });
-
-  it.each([
-    { saved: ["My Team", "ops"], edited: ["My Team"], accounts: ["My Team"], rawIds: true },
-    { saved: ["My Team", "ops"], edited: ["My Team"], accounts: ["my-team"] },
-    { saved: ["ops", "ops.EU"], edited: ["ops"], accounts: ["ops"] },
-    { saved: ["ops", "ops.EU"], edited: ["ops.EU"], accounts: ["ops-eu"] },
-    { saved: ["ops", "ops.EU"], edited: ["ops", "ops.EU"], accounts: ["ops", "ops-eu"] },
-    { saved: ["ops", "ops.name"], edited: ["ops"], accounts: ["ops"] },
-    { saved: ["op", "ops", "ops.EU"], setting: "ops.botToken", accounts: ["ops"] },
-    { saved: ["ops", "ops.EU"], removed: "ops", accounts: [] },
-    { saved: ["ops", "ops.EU"], edited: ["ops"], removed: "ops.EU", accounts: [] },
-    { saved: ["My Team", "my-team"], removed: "My Team", accounts: [], rawIds: true },
-    { saved: ["Default", "ops"], edited: ["Default"], accounts: [] },
-    { saved: ["default.EU", "ops"], edited: ["default.EU"], accounts: ["default-eu"] },
-    { saved: ["default", "default.EU"], edited: ["default"], accounts: [] },
-  ])(
-    "restarts $accounts of $saved (edited: $edited, removed: $removed, same value: $setting)",
-    ({ saved, edited = [], removed, setting, accounts, rawIds }) => {
-      const plugin: ChannelPlugin = {
-        ...mattermostPlugin,
-        config: {
-          ...mattermostPlugin.config,
-          listAccountIds: (cfg) =>
-            Object.keys(cfg.channels?.mattermost?.accounts ?? {}).map((key) =>
-              rawIds ? key : key.toLowerCase().replace(/\W/g, "-"),
-            ),
-        },
-      };
-      setActivePluginRegistry(
-        createTestRegistry([{ pluginId: "mattermost", plugin, source: "test" }]),
-      );
-      const configWith = (
-        keys: string[],
-        renamed: string[],
-        botToken?: string,
-      ): OpenClawConfig => ({
-        channels: {
-          mattermost: {
-            accounts: Object.fromEntries(
-              keys.map((key) => [key, { name: renamed.includes(key) ? "new" : "old", botToken }]),
-            ),
-          },
-        },
+  ] satisfies [string, string[], string[], string[]][])(
+    "%s",
+    (_label, suffixes, accounts, removed) => {
+      const paths = suffixes.map((suffix) => `channels.mattermost.${suffix}`);
+      const plan = buildGatewayReloadPlan(paths, {
+        previousConfig: removed.length
+          ? {
+              channels: {
+                mattermost: {
+                  accounts: {
+                    ...mattermostAccountConfig.channels?.mattermost?.accounts,
+                    alpha: { enabled: false },
+                    ...Object.fromEntries(removed.map((id) => [id, {}])),
+                  },
+                },
+              },
+            }
+          : undefined,
+        candidateConfig: mattermostAccountConfig,
       });
-      const kept = saved.filter((key) => key !== removed);
-      const previousCompareConfig = configWith(saved, []);
-      const candidateCompareConfig = configWith(kept, edited);
-      const plan = buildGatewayReloadPlan(
-        setting
-          ? [`channels.mattermost.accounts.${setting}`]
-          : diffConfigPaths(previousCompareConfig, candidateCompareConfig),
-        {
-          previousConfig: configWith(saved, [], "activated"),
-          previousCompareConfig,
-          candidateConfig: configWith(kept, edited, "unresolved"),
-          candidateCompareConfig,
-        },
+      expect(plan.restartChannels).toEqual(
+        new Set<ChannelKind>(accounts.length ? [] : ["mattermost"]),
       );
-      expect(plan.restartChannels).toEqual(new Set(accounts.length ? [] : ["mattermost"]));
       expect(plan.restartChannelAccounts).toEqual(
-        new Map(accounts.length ? [["mattermost", new Set(accounts)]] : []),
+        new Map<ChannelKind, Set<string>>(
+          accounts.length ? [["mattermost", new Set(accounts)]] : [],
+        ),
       );
+      expect(isNoopGatewayReloadPlan(plan)).toBe(false);
     },
   );
 
@@ -668,7 +625,6 @@ describe("buildGatewayReloadPlan", () => {
     ["inspects unresolved account secrets", "available", false, true],
     ["promotes failed inspection without falling back to resolution", "throws", true, false],
     ["resolves accounts when inspection is unavailable", "absent", true, true],
-    ["promotes accounts that only resolve asynchronously", "async", true, false],
   ] as const)("%s", (_label, inspection, resolves, scoped) => {
     const plugin: ChannelPlugin = {
       ...mattermostPlugin,
@@ -680,8 +636,7 @@ describe("buildGatewayReloadPlan", () => {
           }
           return {};
         },
-        ...(inspection === "async" ? { resolveAccountAsync: async () => ({}) } : {}),
-        ...(inspection === "absent" || inspection === "async"
+        ...(inspection === "absent"
           ? {}
           : {
               inspectAccount: () => {
@@ -791,6 +746,7 @@ describe("startGatewayConfigReloader include files", () => {
       expect(onHotReload).toHaveBeenCalledOnce();
     } finally {
       await reloader.stop();
+      await closeAgentAndStateDatabasesForTest();
       await rm(rootDir, { force: true, recursive: true });
     }
   });

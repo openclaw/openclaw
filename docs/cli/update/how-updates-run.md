@@ -28,6 +28,11 @@ the run finishes `skipped` with reason `already-current`.
 
 ## Validation and activation
 
+When the Gateway prepares an update, automatic restarts for plugin or config
+reloads wait. One restart applies both changes when the release is ready.
+If preparation fails, the pending restart can still proceed. An explicit
+restart can interrupt the update.
+
 The old Gateway keeps serving until `activating`:
 
 | Phase        | What happens                                                                              |
@@ -209,7 +214,8 @@ at least 24 hours after they were replaced.
 - A plugin that does not support the new OpenClaw version is reported, and the update
   continues.
 - `plugin-target-unavailable`: the registry could not be reached, so the old plugin
-  stays. Retry with `openclaw plugins update <id>`.
+  stays. Stop the Gateway, run `openclaw plugins update <id>`, then start the Gateway
+  again.
 - If a pinned plugin's integrity does not match, it is not installed. Reinstall it only
   after you verify it.
 - If a plugin's settings cannot be migrated, they are kept. Run `openclaw doctor --fix`.

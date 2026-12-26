@@ -231,8 +231,9 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       }
       await shadow.closeShadow();
 
+      const publication = { kind: "write", signal: this.cliSignal } as const;
       await withMemoryWorkspaceLock(this.workspaceDir, async () => {
-        await withMemoryIndexGeneration(dbPath, "write", async () => {
+        await withMemoryIndexGeneration(dbPath, publication, async () => {
           this.cliSignal?.throwIfAborted();
           const assertCurrent = () => {
             weightsChanged?.throwIfAborted();

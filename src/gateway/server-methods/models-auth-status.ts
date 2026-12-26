@@ -39,6 +39,7 @@ import { resolveLegacyInheritedAuthAgentId } from "../../agents/legacy-inherited
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
@@ -240,7 +241,7 @@ async function refreshAfterCredentialMutation(
     return undefined;
   } catch (error) {
     log.warn(`credential change saved but auth refresh failed: ${formatForLog(error)}`);
-    return "Model auth changes were saved, but the Gateway could not refresh them. Run `openclaw gateway restart` to apply the saved changes.";
+    return `Model auth changes were saved, but the Gateway could not refresh them. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply the saved changes.`;
   }
 }
 
@@ -343,25 +344,34 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         respond(false, undefined, scope.error);
         return;
       }
-      const { saveModelProviderApiKey } = await import("../../commands/models/auth-api-key.js");
+      const { ProviderKeySetInConfigError, saveModelProviderApiKey } =
+        await import("../../commands/models/auth-api-key.js");
       const requestedProfileId =
         typeof params.profileId === "string" && params.profileId.trim()
           ? params.profileId.trim()
           : undefined;
-      const {
-        profileId,
-        warning: configWarning,
-        billingRouteWarnings,
-        modelAccess,
-      } = await saveModelProviderApiKey({
+      const saved = await saveModelProviderApiKey({
         config,
         provider,
         apiKey: params.apiKey,
         ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
         agentId: scope.agentId,
         agentDir: scope.agentDir,
+        ...(expectedOwnerId !== undefined ? { keepSharedKey: true } : {}),
         assertCurrent,
+      }).catch((error: unknown) => {
+        if (!(error instanceof ProviderKeySetInConfigError)) {
+          throw error;
+        }
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, {
+          details: { mutationAccepted: false },
+        });
+        return undefined;
       });
+      if (!saved) {
+        return;
+      }
+      const { profileId, warning: configWarning, billingRouteWarnings, modelAccess } = saved;
       if (modelAccess) {
         log.info(modelAccess);
       }

@@ -875,6 +875,13 @@ describe("plugins cli install", () => {
   });
 
   it.each([
+    [
+      "local",
+      installPath,
+      installPathHooks,
+      "invalid plugin destination",
+      "invalid_install_target",
+    ],
     ["local", installPath, installPathHooks, "plugin security scan failed", "security_scan_failed"],
     [
       "npm",
@@ -884,7 +891,7 @@ describe("plugins cli install", () => {
       "security_scan_blocked",
     ],
   ] as const)(
-    "does not bypass a %s security refusal or fall back to hooks",
+    "does not fall back to hooks after a %s refusal (case %#)",
     async (source, installer, hooks, error, code) => {
       mockInstallFailure(installer, error, code);
       const raw = source === "local" ? createTempDirectory("openclaw-local-plugin-") : "npm:demo";

@@ -67,6 +67,9 @@ The older `veo3` model accepts only 8 seconds. For new requests, use a model in
 For a square image-to-video output, use `runway/gen4.5` or `runway/gen4_turbo`.
 With Veo, `video_generate` changes a square hint to a supported ratio.
 
+Veo videos are 720p by default. For 1080p, set `size` to `1920x1080` or
+`1080x1920` in `video_generate`.
+
 Runway [retired `gen4_aleph` and `gen3a_turbo`](https://docs.dev.runwayml.com/changelog/#gen-3-alpha-turbo-and-gen-4-aleph-sunset).
 Use `runway/aleph2` for video edits, or `runway/gen4.5` or `runway/gen4_turbo`
 for image animation. For Aleph edits, omit the aspect ratio to keep the input

@@ -184,7 +184,17 @@ missing or unsupported. To return to automatic selection, run
 `openclaw node install --runtime node --force`.
 
 To start the node through your own executable, set `OPENCLAW_WRAPPER` to its path. It receives
-`node run` and the connection arguments, and must pass them to OpenClaw.
+`node run` and the connection arguments, and must pass them to OpenClaw. The service
+keeps the wrapper when you reinstall it, including with
+`npx -y openclaw@latest node install --force`, and the wrapper takes precedence over `--runtime`
+and `--runtime-path`. To stop using it, reinstall with `OPENCLAW_WRAPPER` set to an empty value:
+`OPENCLAW_WRAPPER= openclaw node install --force`. In PowerShell, set
+`$env:OPENCLAW_WRAPPER = " "` first; in Command Prompt, `set "OPENCLAW_WRAPPER= "`. Remove the
+variable afterwards so a later Gateway install in the same window doesn't clear its wrapper too.
+
+If an older node service starts through a file that is missing or can't be identified, the
+reinstall stops without changing the service. Set `OPENCLAW_WRAPPER` to the wrapper or to an
+empty value, then reinstall.
 
 If installation reports a runtime check failure, check the executable and working directory named in
 the error. With `runuser`, first change to a directory that the target user can read.
@@ -223,7 +233,8 @@ version before you restart it.
 
 Packaged `node run` processes and installed services check for updates every hour and when they
 reconnect. A node updates only when it is idle, at most once every 12 hours, and keeps its pairing and
-settings. The global CLI and a Gateway on the same machine are not changed.
+settings. The global CLI and a Gateway on the same machine are not changed. To update a connected node
+now, use [**Update** in New Session](/install/updating/automatic-updates#update-a-node-now).
 
 To turn this off on the node machine:
 
