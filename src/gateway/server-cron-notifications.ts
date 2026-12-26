@@ -18,12 +18,13 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
+import { CRON_OWNER_TRANSFER_RECOVERY } from "../cron/human-owner.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
   resolveDeliveryTarget,
 } from "../cron/isolated-agent/delivery-target.js";
-import { readCronOperatorRefusalCause } from "../cron/operator-source-error.js";
+import { cronOperatorRecoveryGuidance } from "../cron/operator-source-error.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
 import { resolveCronFailureAlertSessionRoute } from "../cron/service/notification-intents.js";
@@ -55,7 +56,6 @@ import {
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
-import { operatorRefusalGuidance } from "./operator-refusal.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -685,7 +685,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
     params.job &&
     params.resolveCronAgent &&
     !params.quietTrigger &&
-    !params.admissionDeferredReason &&
+    (!params.admissionDeferredReason ||
+      (params.admissionDeferredReason === "active-hours" && params.evt.triggerFired === true)) &&
     ((params.evt.status === "skipped" &&
       !(
         params.runNotStarted &&
@@ -714,15 +715,20 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       if (!entry) {
         throw new Error("Automation owner conversation is unavailable");
       }
-      const refusal = readCronOperatorRefusalCause(params.evt.error);
-      const recovery = refusal
-        ? operatorRefusalGuidance(refusal)
-        : params.evt.status === "skipped" && params.evt.summary === OUTSIDE_CRON_ACTIVE_HOURS
-          ? `${OUTSIDE_CRON_ACTIVE_HOURS}.`
-          : params.evt.error === "cron: job disabled before launch" ||
-              params.evt.error === "cron: queued job schedule changed or was disabled"
+      const { error, summary, status } = params.evt;
+      const outsideHours =
+        status === "skipped" &&
+        (params.admissionDeferredReason === "active-hours" ||
+          summary === OUTSIDE_CRON_ACTIVE_HOURS ||
+          summary === `Resumed after restart.\n${OUTSIDE_CRON_ACTIVE_HOURS}`);
+      const recovery = outsideHours
+        ? `${OUTSIDE_CRON_ACTIVE_HOURS}.`
+        : error === CRON_OWNER_TRANSFER_RECOVERY
+          ? CRON_OWNER_TRANSFER_RECOVERY
+          : error === "cron: job disabled before launch" ||
+              error === "cron: queued job schedule changed or was disabled"
             ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
-            : undefined;
+            : cronOperatorRecoveryGuidance(error);
       const guidance =
         [recovery, params.evt.failureGuidance].filter(Boolean).join("\n") ||
         (params.runNotStarted

@@ -1,6 +1,7 @@
 import {
   GatewaySecretChangedRefusal,
   OperatorRefusalError,
+  operatorRefusalGuidance,
   operatorRefusalHashInput,
   operatorRefusalText,
   readOperatorRefusalCause,
@@ -11,13 +12,17 @@ import type { CronStoredJob } from "./types.js";
 const CRON_OPERATOR_SOURCE_REFUSAL_PREFIX =
   "The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: ";
 
-export function readCronOperatorRefusalCause(error: string | undefined) {
-  const text = error?.trim();
-  return readOperatorRefusalCause(
-    text?.startsWith(CRON_OPERATOR_SOURCE_REFUSAL_PREFIX)
-      ? text.slice(CRON_OPERATOR_SOURCE_REFUSAL_PREFIX.length)
-      : text,
+export function cronOperatorRecoveryGuidance(error: string | undefined) {
+  const text = error?.trim().replace(/^Error: /u, "") ?? "";
+  const refused = text.startsWith(CRON_OPERATOR_SOURCE_REFUSAL_PREFIX);
+  const cause = readOperatorRefusalCause(
+    refused ? text.slice(CRON_OPERATOR_SOURCE_REFUSAL_PREFIX.length) : text,
   );
+  const guidance =
+    cause && (cause.startsWith("automation-") || cause === "role-denies")
+      ? operatorRefusalGuidance(cause)
+      : undefined;
+  return guidance ?? (refused ? "Recreate this automation from an authenticated turn." : undefined);
 }
 
 export class CronOperatorSourceError extends Error {

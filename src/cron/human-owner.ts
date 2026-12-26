@@ -77,6 +77,9 @@ export function cronExecutionActor(
     : job.createdActor;
 }
 
+export const CRON_OWNER_TRANSFER_RECOVERY =
+  "This automation needs fresh execution authority. Reauthorize it from an authenticated owner turn before running it.";
+
 export function resolveCronOwnerTransferRecoveryError(
   job: Pick<
     CronStoredJob,
@@ -94,7 +97,7 @@ export function resolveCronOwnerTransferRecoveryError(
           job.operatorSource?.source.snapshot.profileId !== job.ownerProfileId))) &&
     (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent")
   ) {
-    return "This automation needs fresh execution authority. Reauthorize it from an authenticated owner turn before running it.";
+    return CRON_OWNER_TRANSFER_RECOVERY;
   }
   return undefined;
 }
