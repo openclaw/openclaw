@@ -1722,6 +1722,47 @@ describe("sidebar projection memo", () => {
     },
   );
 
+  it.each([
+    { grouping: "none", steps: [30, 45, 60, 30, 45] },
+    { grouping: "category", steps: [15, 30, 45, 60, 15, 30] },
+  ] as const)(
+    "adds one page per click after collapsing a large cached page under $grouping",
+    async ({ grouping, steps }) => {
+      const rows = Array.from({ length: 60 }, (_, index) => session(`row-${index}`));
+      const mounted = await mount(rows);
+      const { sidebar } = mounted;
+      setSessionsGrouping(getAppSidebarOwner(sidebar.hostElement)!.sessionOrganizer, grouping);
+      await restoreCachedRows(
+        mounted,
+        rows,
+        {
+          totalRowCount: 60,
+          visibleRowCount: 60,
+          visibleLimit: 60,
+          collapsedVisibleRowCount: steps[0],
+        },
+        grouping,
+      );
+      const shown = () => sidebar.querySelectorAll(".sidebar-recent-session").length;
+      expect(shown()).toBe(60);
+      const seen: number[] = [];
+      for (const _ of steps) {
+        // The first button is Show more until every row is shown, then Collapse.
+        const button = await vi.waitFor(() => {
+          const found = sidebar.querySelector<HTMLButtonElement>(
+            ".sidebar-session-pagination__button",
+          );
+          expect(found).not.toBeNull();
+          return found!;
+        });
+        button.click();
+        await settleLitElement(sidebar);
+        seen.push(shown());
+      }
+      expect(seen).toEqual(steps);
+    },
+  );
+
   it("does not page the live Other for a flat list cached without grouping", async () => {
     const rows = Array.from({ length: 60 }, (_, index) => session(`row-${index}`));
     const mounted = await mount(rows.slice(0, 5));

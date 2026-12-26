@@ -389,9 +389,10 @@ export function pageSnapshotNavigation(
     }
     const window = windows.get(section.id);
     const required = (row: SidebarRecentSession) => row.pinned || window?.has(row.key);
-    let optionalSlots = (limit ?? section.visibleLimit) - section.rows.filter(required).length;
+    const visibleLimit = limit ?? section.visibleLimit;
+    let optionalSlots = visibleLimit - section.rows.filter(required).length;
     const rows = section.rows.filter((row) => required(row) || optionalSlots-- > 0);
-    return { ...section, rows, visibleRowCount: rows.length };
+    return { ...section, rows, visibleRowCount: rows.length, visibleLimit };
   });
   const visibleRows = sections.flatMap((section) =>
     isSidebarSectionCollapsed(section, collapsedSections)
