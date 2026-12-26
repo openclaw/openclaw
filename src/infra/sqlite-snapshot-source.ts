@@ -20,6 +20,7 @@ import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-direct
 import { captureSqlitePrivateSnapshotFamily } from "./sqlite-private-snapshot-fork.js";
 import {
   adoptPreparedLocation,
+  assertSqliteSnapshotPayloadRetired,
   removeTempDirectory,
   removeTempDirectoryAsync,
   registerRetainedSnapshotTempDirectory,
@@ -72,7 +73,21 @@ type ArtifactReadScope = Exclude<
   false | undefined
 >;
 
-function findArtifactSnapshot(scope: ArtifactReadScope, sourceIdentity: DatabasePathIdentity) {
+function canPrepareArtifactSnapshot(pathname: string) {
+  return (
+    !getDatabaseEngineInput("agent") &&
+    isArtifactPreservingStateRead("agent", pathname) &&
+    !isUpdateRehearsalPrivateDatabase(pathname, process.env) &&
+    !readCustodiedDrainedSqliteSource(pathname)
+  );
+}
+
+function findArtifactSnapshot(
+  scope: ArtifactReadScope,
+  pathname: string,
+  sourceIdentity: DatabasePathIdentity,
+  signal?: AbortSignal,
+) {
   const snapshot = scope.snapshots.get(sourceIdentity.canonicalPath);
   if (
     snapshot &&
@@ -81,6 +96,53 @@ function findArtifactSnapshot(scope: ArtifactReadScope, sourceIdentity: Database
   ) {
     throw new Error("SQLite database file identity changed during inspection");
   }
+  const pending = scope.pendingAgentImage;
+  if (
+    snapshot ||
+    !pending ||
+    (pending.identity.canonicalPath !== sourceIdentity.canonicalPath &&
+      pending.pathname !== pathname) ||
+    !canPrepareArtifactSnapshot(pathname)
+  ) {
+    return snapshot;
+  }
+  resolveSqliteInspectionSignal(signal)?.throwIfAborted();
+  if (
+    pending.identity.canonicalPath !== sourceIdentity.canonicalPath ||
+    pending.identity.key !== sourceIdentity.key ||
+    pending.identity.birthtime !== sourceIdentity.birthtime ||
+    captureReusableSqliteSource(pathname)?.fingerprint !== pending.fingerprint ||
+    !fs.existsSync(pending.prepared.location)
+  ) {
+    return { stale: pending };
+  }
+  const retained = retainArtifactSnapshot(scope, pending.prepared, sourceIdentity, "best-effort");
+  scope.pendingAgentImage = undefined;
+  return retained;
+}
+
+function finishArtifactRetirement(
+  scope: ArtifactReadScope,
+  pending: NonNullable<ArtifactReadScope["pendingAgentImage"]>,
+  removed: boolean,
+) {
+  if (!removed) {
+    assertSqliteSnapshotPayloadRetired(pending.prepared);
+  }
+  if (scope.pendingAgentImage === pending) {
+    scope.pendingAgentImage = undefined;
+  }
+}
+
+function findArtifactSnapshotSync(
+  scope: ArtifactReadScope,
+  pathname: string,
+  sourceIdentity: DatabasePathIdentity,
+) {
+  const snapshot = findArtifactSnapshot(scope, pathname, sourceIdentity);
+  if (snapshot && "stale" in snapshot) {
+    finishArtifactRetirement(scope, snapshot.stale, snapshot.stale.prepared.cleanup());
+  }
   return snapshot;
 }
 
@@ -88,6 +150,7 @@ function retainArtifactSnapshot(
   scope: ArtifactReadScope,
   prepared: PreparedSqliteReadOnlyLocation,
   sourceIdentity: DatabasePathIdentity,
+  finalCleanup: "required" | "best-effort",
 ) {
   const releaseScope = retainSnapshotTempDirectory(
     prepared.cleanupRoot ?? path.dirname(prepared.location),
@@ -96,6 +159,7 @@ function retainArtifactSnapshot(
   const snapshot = {
     ...prepared,
     sourceIdentity,
+    bestEffortCleanup: finalCleanup === "best-effort",
     cleanup: () => {
       releaseScope();
       return prepared.cleanup();
@@ -117,8 +181,8 @@ export function getArtifactPreservingSqliteRead(
     return undefined;
   }
   const sourceIdentity = readDatabasePathIdentitySync(pathname);
-  const snapshot = findArtifactSnapshot(scope, sourceIdentity);
-  if (!snapshot) {
+  const snapshot = findArtifactSnapshotSync(scope, pathname, sourceIdentity);
+  if (!snapshot || "stale" in snapshot) {
     return isUpdateRehearsalPrivateDatabase(pathname, process.env) ? sourceIdentity : undefined;
   }
   return readDatabasePathIdentitySync(snapshot.location);
@@ -127,31 +191,33 @@ export function getArtifactPreservingSqliteRead(
 export async function prepareArtifactPreservingSqliteRead(
   pathname: string,
   signal?: AbortSignal,
+  mode: "always" | "pending" = "always",
 ): Promise<void> {
   const scope = artifactPreservingReads.getStore();
   if (
     !scope ||
-    getDatabaseEngineInput("agent") ||
-    !isArtifactPreservingStateRead("agent", pathname) ||
-    isUpdateRehearsalPrivateDatabase(pathname, process.env) ||
-    readCustodiedDrainedSqliteSource(pathname)
+    (mode === "pending" && !scope.pendingAgentImage) ||
+    !canPrepareArtifactSnapshot(pathname)
   ) {
     return;
   }
   const sourceIdentity = readDatabasePathIdentitySync(pathname);
-  if (findArtifactSnapshot(scope, sourceIdentity)) {
+  const snapshot = findArtifactSnapshot(scope, pathname, sourceIdentity, signal);
+  if (snapshot && "stale" in snapshot) {
+    finishArtifactRetirement(scope, snapshot.stale, await snapshot.stale.prepared.cleanupAsync());
+  } else if (snapshot || mode === "pending") {
     return;
   }
   const prepared = await prepareSqliteReadOnlyLocation(pathname, {
     preserveSourceArtifacts: true,
     signal,
-    reuse: true,
+    ...(snapshot ? { requireCleanup: false } : { reuse: true }),
     expectedSourceIdentity: sourceIdentity,
   });
   if (scope.snapshots.has(sourceIdentity.canonicalPath)) {
     await prepared.cleanupAsync();
   } else {
-    retainArtifactSnapshot(scope, prepared, sourceIdentity);
+    retainArtifactSnapshot(scope, prepared, sourceIdentity, snapshot ? "best-effort" : "required");
   }
 }
 
@@ -177,13 +243,20 @@ export function openSqliteReadOnlyDatabase(
     return openNodeSqliteDatabase(pathname, { ...options, readOnly: true });
   }
   const sourceIdentity = readDatabasePathIdentitySync(pathname);
-  let snapshot = findArtifactSnapshot(scope, sourceIdentity);
+  const found = findArtifactSnapshotSync(scope, pathname, sourceIdentity);
+  const replacing = found && "stale" in found;
+  let snapshot = replacing ? undefined : found;
   const drained = snapshot
     ? undefined
     : readCustodiedDrainedSqliteSource(sourceIdentity.canonicalPath);
   if (!snapshot && !drained && !isUpdateRehearsalPrivateDatabase(pathname, process.env)) {
     const prepared = prepareSqliteReadOnlyLocationSync(pathname);
-    snapshot = retainArtifactSnapshot(scope, prepared, sourceIdentity);
+    snapshot = retainArtifactSnapshot(
+      scope,
+      prepared,
+      sourceIdentity,
+      replacing ? "best-effort" : "required",
+    );
   }
   const release = snapshot
     ? retainSnapshotTempDirectory(snapshot.cleanupRoot ?? path.dirname(snapshot.location))

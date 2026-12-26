@@ -29,7 +29,7 @@ import type {
 import { inspectDoctorDatabaseLegacyMigrations } from "./doctor-database-legacy-inspection.js";
 
 serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionInput>(
-  async (input, _channel, control) => {
+  async ({ agentSnapshot, ...input }, _channel, control) => {
     const env = { ...input.env, OPENCLAW_STATE_DIR: input.stateDir };
     const stores: DatabaseStoreDiagnostic[] = [];
     const result: DoctorDatabaseEngineInspection = {
@@ -58,6 +58,7 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
       }
       const legacy = await inspectDoctorDatabaseLegacyMigrations({ ...input, env });
       const inspected = new Set<string>();
+      let inspectLast: (() => Promise<void>) | undefined;
       for (const family of describeDatabaseEngineSelection(input.config)) {
         const provider = databasePortProviders.find((entry) => entry.id === family.id);
         if (!provider) {
@@ -117,7 +118,7 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
             unreadableRoots.add(root);
           }
         }
-        let descriptor;
+        let descriptor: Awaited<ReturnType<typeof provider.loadDescriptor>> | undefined;
         if (hasPhysicalStore) {
           try {
             descriptor = await provider.loadDescriptor(
@@ -134,42 +135,51 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
           if (file) {
             inspected.add(file);
           }
-          const diagnostic = await inspectDatabaseStore({
-            family: family.id,
-            path: file,
-            configured: {
-              default: family.default,
-              override: family.override,
-              effective: family.effective,
-              fixedLocal: family.fixedLocal,
-            },
-            descriptor,
-            postgres: selection?.postgres,
-            inspectionError: file && unreadableRoots.has(file) ? "unreadable-root" : undefined,
-          });
-          diagnostic.legacyMigrations = legacy[family.id] ?? { state: "unknown", pending: [] };
-          if (diagnostic.legacyMigrations.state !== "none") {
-            diagnostic.nextSteps.push(
-              "Run openclaw doctor --fix before database port; enable any named disabled plugin for repair.",
-            );
-          }
-          stores.push(diagnostic);
-          if (diagnostic.observed !== "unknown") {
-            const engines = (result.observed[family.id] ??= []);
-            if (!engines.includes(diagnostic.observed)) {
-              engines.push(diagnostic.observed);
+          const index = stores.length;
+          const inspectFile = async (directory?: string) => {
+            const diagnostic = await inspectDatabaseStore({
+              family: family.id,
+              path: file,
+              agentSnapshotDirectory: directory,
+              configured: {
+                default: family.default,
+                override: family.override,
+                effective: family.effective,
+                fixedLocal: family.fixedLocal,
+              },
+              descriptor,
+              postgres: selection?.postgres,
+              inspectionError: file && unreadableRoots.has(file) ? "unreadable-root" : undefined,
+            });
+            diagnostic.legacyMigrations = legacy[family.id] ?? { state: "unknown", pending: [] };
+            if (diagnostic.legacyMigrations.state !== "none") {
+              diagnostic.nextSteps.push(
+                "Run openclaw doctor --fix before database port; enable any named disabled plugin for repair.",
+              );
             }
-          }
-          if (family.id === "state" && file && diagnostic.observed !== "unknown") {
-            const physical: BackupEngine =
-              diagnostic.observed === "sqlite"
-                ? { engine: "sqlite" }
-                : {
-                    engine: "postgres",
-                    namespace: diagnostic.namespace!,
-                    storeId: diagnostic.storeId!,
-                  };
-            result.stateRoots.push({ path: file, physical });
+            stores.splice(index, 0, diagnostic);
+            if (diagnostic.observed !== "unknown") {
+              const engines = (result.observed[family.id] ??= []);
+              if (!engines.includes(diagnostic.observed)) {
+                engines.push(diagnostic.observed);
+              }
+            }
+            if (family.id === "state" && file && diagnostic.observed !== "unknown") {
+              const physical: BackupEngine =
+                diagnostic.observed === "sqlite"
+                  ? { engine: "sqlite" }
+                  : {
+                      engine: "postgres",
+                      namespace: diagnostic.namespace!,
+                      storeId: diagnostic.storeId!,
+                    };
+              result.stateRoots.push({ path: file, physical });
+            }
+          };
+          if (family.id === "agent" && files.size === 1 && agentSnapshot?.source === file) {
+            inspectLast = () => inspectFile(agentSnapshot.directory);
+          } else {
+            await inspectFile();
           }
         }
       }
@@ -194,6 +204,7 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
           }),
         );
       }
+      await inspectLast?.();
     };
     const inspectState = () => {
       if (selection?.effectiveEngines.state !== "sqlite") {

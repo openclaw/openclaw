@@ -621,6 +621,18 @@ export function publishPreparedCopy(
   return { ...adoptPreparedLocation(location, directory), journalFreeContent };
 }
 
+export function assertSqliteSnapshotPayloadRetired(prepared: PreparedSqliteReadOnlyLocation): void {
+  const owner = snapshotDirectories.get(prepared.cleanupRoot ?? path.dirname(prepared.location));
+  if (!owner?.retired) {
+    throw new SqliteSnapshotCleanupError(
+      "SQLite inspection snapshot cleanup failed. The previous temporary copy blocked a fresh read. Retry `openclaw doctor --lint` once the temporary file is released.",
+      {
+        cause: owner?.cleanupFailure,
+      },
+    );
+  }
+}
+
 export function adoptPreparedLocation(
   location: string,
   ownedRoot?: string,

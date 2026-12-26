@@ -11,21 +11,28 @@ import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 
+type ArtifactReadScope = {
+  agentDatabases: boolean;
+  readers: Set<() => void>;
+  privateRoots: Set<string>;
+  snapshots: Map<
+    string,
+    PreparedSqliteReadOnlyLocation & {
+      sourceIdentity: DatabasePathIdentity;
+      bestEffortCleanup: boolean;
+    }
+  >;
+  pendingAgentImage?: {
+    pathname: string;
+    identity: DatabasePathIdentity;
+    fingerprint: string;
+    prepared: PreparedSqliteReadOnlyLocation;
+  };
+};
+
 export const artifactPreservingReads = resolveGlobalSingleton(
   Symbol.for("openclaw.artifactPreservingStateReads"),
-  () =>
-    new AsyncLocalStorage<
-      | {
-          agentDatabases: boolean;
-          readers: Set<() => void>;
-          privateRoots: Set<string>;
-          snapshots: Map<
-            string,
-            PreparedSqliteReadOnlyLocation & { sourceIdentity: DatabasePathIdentity }
-          >;
-        }
-      | false
-    >(),
+  () => new AsyncLocalStorage<ArtifactReadScope | false>(),
 );
 
 const liveStateReads = resolveGlobalSingleton(
@@ -70,15 +77,18 @@ export function withArtifactPreservingStateReads(
   if (isArtifactPreservingStateRead("agent")) {
     return operation();
   }
-  const scope = {
+  const scope: ArtifactReadScope = {
     agentDatabases: options.agentDatabases === true,
-    readers: new Set<() => void>(),
-    privateRoots: new Set<string>(),
-    snapshots: new Map<
-      string,
-      PreparedSqliteReadOnlyLocation & { sourceIdentity: DatabasePathIdentity }
-    >(),
+    readers: new Set(),
+    privateRoots: new Set(),
+    snapshots: new Map(),
   };
+  function* ownedImages() {
+    if (scope.pendingAgentImage) {
+      yield { ...scope.pendingAgentImage.prepared, bestEffortCleanup: true };
+    }
+    yield* scope.snapshots.values();
+  }
   const closeReaders = (errors: unknown[]) => {
     for (const close of scope.readers) {
       try {
@@ -90,9 +100,9 @@ export function withArtifactPreservingStateReads(
   };
   const finish = (value: unknown, errors: unknown[] = []) => {
     closeReaders(errors);
-    for (const snapshot of scope.snapshots.values()) {
+    for (const snapshot of ownedImages()) {
       try {
-        if (!snapshot.cleanup()) {
+        if (!snapshot.cleanup() && !snapshot.bestEffortCleanup) {
           throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
         }
       } catch (error) {
@@ -104,9 +114,9 @@ export function withArtifactPreservingStateReads(
   };
   const finishAsync = async (value: unknown, errors: unknown[] = []) => {
     closeReaders(errors);
-    for (const snapshot of scope.snapshots.values()) {
+    for (const snapshot of ownedImages()) {
       try {
-        if (!(await snapshot.cleanupAsync())) {
+        if (!(await snapshot.cleanupAsync()) && !snapshot.bestEffortCleanup) {
           throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
         }
       } catch (error) {
