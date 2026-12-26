@@ -10,6 +10,7 @@ import type {
   ChannelAccountSnapshot,
   ChannelsPairingApproveResult,
   ChannelsPairingListResult,
+  ChannelsPairingRequest,
   ChannelsStatusSnapshot,
 } from "../../api/types.ts";
 import type { ApplicationGatewayPhase } from "../../app/gateway.ts";
@@ -20,6 +21,7 @@ import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
+import { isGatewayMethodAdvertised } from "../gateway-methods.ts";
 import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
 import type {
@@ -27,6 +29,7 @@ import type {
   ChannelConfigEdit,
   ChannelGatewayClient,
   ChannelsState,
+  ReefReview,
 } from "./state.ts";
 import { createWhatsAppLogin } from "./whatsapp-login.ts";
 
@@ -42,6 +45,7 @@ type ChannelGatewaySnapshot = {
   client: ChannelGatewayClient | null;
   phase: ApplicationGatewayPhase;
   hello?: {
+    features?: { methods?: string[] };
     auth?: { role?: string; scopes?: readonly string[] } | null;
   } | null;
 };
@@ -152,6 +156,12 @@ function channelSnapshotAllowsScope(
   });
 }
 
+export function reefDeclineApproval(state: ChannelsState, request: ChannelsPairingRequest) {
+  return state.canDeclineReef && request.channel === "reef"
+    ? request.metadata?.reefApproval
+    : undefined;
+}
+
 export function createChannelCapability(gateway: {
   readonly snapshot: ChannelGatewaySnapshot;
   subscribe: (listener: (snapshot: ChannelGatewaySnapshot) => void) => () => void;
@@ -160,6 +170,15 @@ export function createChannelCapability(gateway: {
   const initialSnapshot = gateway.snapshot;
   const drafts = new SettingsDrafts<readonly ChannelConfigEdit[]>(() => publish());
   const state: ChannelsState = {
+    get reefFriendsAvailable() {
+      return isGatewayMethodAdvertised(gateway.snapshot, "reef.friends.list") === true;
+    },
+    get canDeclineReef() {
+      return (
+        isGatewayMethodAdvertised(gateway.snapshot, "reef.friend.decline") === true &&
+        channelSnapshotAllowsScope(gateway.snapshot, "operator.admin")
+      );
+    },
     get configEdits() {
       return drafts.edits;
     },
@@ -190,6 +209,7 @@ export function createChannelCapability(gateway: {
     whatsappBusy: false,
   };
   let pairingGeneration = 0;
+  let reviewGeneration = 0;
 
   function invalidatePairingRefresh(): void {
     state.pairingRefreshSeq += 1;
@@ -213,6 +233,26 @@ export function createChannelCapability(gateway: {
       state.connected && state.client === client && state.pairingRefreshSeq === refreshSeq;
     state.pairingRefreshSeq = refreshSeq;
     state.pairingLoading = true;
+    if (
+      isGatewayMethodAdvertised(gateway.snapshot, "reef.reviews.list") &&
+      channelSnapshotAllowsScope(gateway.snapshot, "operator.admin")
+    ) {
+      const generation = reviewGeneration;
+      const reviewsCurrent = () => isCurrent() && generation === reviewGeneration;
+      void client.request<ReefReview[]>("reef.reviews.list", {}).then(
+        (reviews) => {
+          if (reviewsCurrent()) {
+            state.reefReviews = reviews;
+            publish();
+          }
+        },
+        () => {
+          if (reviewsCurrent() && !options.background) {
+            showToast({ severity: "error", message: t("channels.reef.failed") });
+          }
+        },
+      );
+    }
     try {
       const snapshot = await client.request<ChannelsPairingListResult>("channels.pairing.list", {});
       if (!isCurrent()) {
@@ -246,7 +286,7 @@ export function createChannelCapability(gateway: {
   async function mutateChannelPairing<T>(
     requestId: string,
     action: NonNullable<ChannelsState["pairingBusy"]>["action"],
-    request: (client: ChannelGatewayClient) => Promise<T>,
+    request: (client: ChannelGatewayClient, isCurrent: () => boolean) => Promise<T>,
   ): Promise<{ result: T } | null> {
     const client = state.client;
     if (!client || !state.connected || state.pairingBusy) {
@@ -262,7 +302,7 @@ export function createChannelCapability(gateway: {
     state.pairingBusy = { requestId, action };
     state.pairingError = null;
     try {
-      const result = await request(client);
+      const result = await request(client, isCurrent);
       if (!isCurrent()) {
         return null;
       }
@@ -448,6 +488,7 @@ export function createChannelCapability(gateway: {
       }
     }
     if (clientChanged || connectionChanged || pairingAuthChanged) {
+      state.reefReviews = undefined;
       pairingGeneration += 1;
       if (clientChanged || pairingAuthChanged) {
         state.pairingSnapshot = null;
@@ -542,18 +583,50 @@ export function createChannelCapability(gateway: {
     },
     refreshPairing: (options?: { background: boolean }): Promise<void> =>
       run(() => loadChannelPairing(options)),
+    decideReefReview: async (id: string, approved: boolean) => {
+      const client = state.client;
+      const generation = pairingGeneration;
+      if (!client || !state.connected) {
+        return undefined;
+      }
+      const result = await client
+        .request<{ decided: boolean; error?: string }>("reef.reviews.decide", { id, approved })
+        .catch(() => ({ decided: false, error: t("channels.reef.unconfirmed") }));
+      if (disposed || generation !== pairingGeneration) {
+        return undefined;
+      }
+      if (result.error && !result.decided) {
+        return result;
+      }
+      reviewGeneration += 1;
+      state.reefReviews = state.reefReviews?.filter((review) => review.id !== id);
+      publish();
+      return result;
+    },
     approvePairing: (params: Extract<ChannelsPairingApproveParams, { requestId: string }>) =>
       run(() =>
         mutateChannelPairing(params.requestId, "approve", (client) =>
           client.request<ChannelsPairingApproveResult>("channels.pairing.approve", params),
         ),
       ).then((mutation) => mutation?.result ?? null),
-    dismissPairing: async (params: ChannelsPairingDismissParams) =>
+    dismissPairing: async (params: ChannelsPairingDismissParams, approval?: string) =>
       Boolean(
         await run(() =>
-          mutateChannelPairing(params.requestId, "dismiss", (client) =>
-            client.request("channels.pairing.dismiss", params),
-          ),
+          mutateChannelPairing(params.requestId, "dismiss", async (client, isCurrent) => {
+            if (approval) {
+              const { declined } = await client.request<{ declined: boolean }>(
+                "reef.friend.decline",
+                { approval },
+              );
+              if (!declined) {
+                throw new Error(t("channels.pairing.checkRequestBeforeRetry"));
+              }
+              if (!isCurrent()) {
+                return;
+              }
+            }
+            await client.request("channels.pairing.dismiss", params);
+          }),
         ),
       ),
     ...whatsappLogin,

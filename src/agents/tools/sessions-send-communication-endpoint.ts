@@ -13,17 +13,9 @@ import {
   isIncognitoSessionKey,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
-import {
-  resolveEndpointCommunicationMode,
-  type CommunicationEndpoint,
-} from "../../sessions/communication-admission.js";
-import {
-  resolveSessionCommunicationPolicy,
-  type SessionCommunicationPolicy,
-} from "../../sessions/communication-policy.js";
+import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
+import { resolveSessionCommunicationPolicy } from "../../sessions/communication-policy.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
-
-class SessionCommunicationLineageError extends Error {}
 
 export async function readSessionCommunicationLineage(
   endpoint: CommunicationEndpoint,
@@ -49,16 +41,19 @@ export async function readSessionCommunicationLineage(
       child.policyDefaults ??= currentDefaults;
     }
     const policy = child.entry?.cronRunContinuation?.scheduledToolPolicy;
-    let requiresParent = Boolean(child.entry?.spawnedBy || child.entry?.scheduledMemoryParent);
-    let linkedAgentId: string | undefined;
-    let link = child.entry?.spawnedBy
+    const spawner = child.entry?.spawnedBy
       ? { sessionKey: child.entry.spawnedBy, sessionId: child.entry.parentSessionId }
-      : options.includeScheduled
+      : child.entry?.creatorSession;
+    let requiresParent = Boolean(spawner || child.entry?.scheduledMemoryParent);
+    let linkedAgentId: string | undefined;
+    let link =
+      spawner ??
+      (options.includeScheduled
         ? (child.entry?.scheduledMemoryParent ??
           (policy?.mode === "account"
             ? { sessionKey: policy.ownerSessionKey, sessionId: undefined }
             : undefined))
-        : undefined;
+        : undefined);
     const scope = parseCronRunScopeSuffix(child.sessionKey);
     const jobId = /^cron:([^:]+)$/.exec(parseAgentSessionKey(child.sessionKey)?.rest ?? "")?.[1];
     if (options.includeScheduled && !link && jobId && options.cron) {
@@ -106,7 +101,7 @@ export async function readSessionCommunicationLineage(
       break;
     }
     if (visited.size >= 32 || visited.has(key)) {
-      throw new SessionCommunicationLineageError("Session communication ancestry is invalid.");
+      throw new Error("Session communication ancestry is invalid.");
     }
     visited.add(key);
     const owner = resolvePersistedSessionStoreOwnerForKey(options.config, key);
@@ -125,14 +120,11 @@ export async function readSessionCommunicationLineage(
       break;
     }
     if (!(await matchesSessionCommunicationParent(parent, link?.sessionId, assertCurrent))) {
-      throw new SessionCommunicationLineageError(
-        "The child's parent session lineage changed; re-spawn the child.",
+      throw new Error(
+        `Session ${child.sessionKey} cannot exchange messages: the session that created it was deleted or replaced. Create a new session to continue.`,
       );
     }
-    if (
-      options.includeScheduled &&
-      (policyChild !== child || scope.runId || !child.entry?.spawnedBy)
-    ) {
+    if (options.includeScheduled && (policyChild !== child || scope.runId || !spawner)) {
       policyChild.policyDefaults = explicitOnlyDefaults;
     }
     if (automationPolicy) {
@@ -149,45 +141,6 @@ export async function readSessionCommunicationLineage(
     policyChild = parent;
   }
   return chain;
-}
-
-export async function readInheritedCommunicationPolicy(params: {
-  config: OpenClawConfig;
-  creator: Pick<CommunicationEndpoint, "agentId" | "sessionKey" | "storePath">;
-  assertCurrent: () => void;
-  cron?: Pick<CronServiceContract, "readJob">;
-}): Promise<SessionCommunicationPolicy | undefined> {
-  const { config, assertCurrent } = params;
-  const read = (endpoint: Pick<CommunicationEndpoint, "agentId" | "sessionKey" | "storePath">) =>
-    readSessionCommunicationEndpoint({ config, endpoint, assertCurrent });
-  let chain: CommunicationEndpoint[];
-  try {
-    chain = await readSessionCommunicationLineage(await read(params.creator), read, assertCurrent, {
-      config,
-      includeScheduled: true,
-      cron: params.cron,
-    });
-  } catch (error) {
-    if (error instanceof SessionCommunicationLineageError) {
-      return { send: "never", receive: "never" };
-    }
-    throw error;
-  }
-  const defaults = resolveSessionCommunicationPolicy({ config });
-  const inherited: SessionCommunicationPolicy = {};
-  for (const direction of ["send", "receive"] as const) {
-    const modes = new Set(
-      chain.map((endpoint) => resolveEndpointCommunicationMode(config, endpoint, direction)),
-    );
-    const mode = (["never", "ask"] as const).find((value) => modes.has(value)) ?? "always";
-    if (
-      mode !== defaults[direction] ||
-      chain.some(({ entry }) => (entry?.communication?.[direction] ?? "always") !== "always")
-    ) {
-      inherited[direction] = mode;
-    }
-  }
-  return Object.keys(inherited).length ? inherited : undefined;
 }
 
 async function matchesSessionCommunicationParent(

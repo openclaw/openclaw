@@ -11,8 +11,6 @@ import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
-import { getSubagentDepthFromSessionStoreInWorker } from "../agents/subagents/spawn/subagent-depth.js";
-import { readInheritedCommunicationPolicy } from "../agents/tools/sessions-send-communication-endpoint.js";
 import { MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE } from "../auto-reply/reply/session-fork.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
@@ -262,11 +260,7 @@ async function createGatewaySessionInScope(
     return initialTargetError;
   }
 
-  const childIntentError = resolveSessionCreateChildIntentError(
-    params,
-    parentSessionKey,
-    creatorSessionKey,
-  );
+  const childIntentError = resolveSessionCreateChildIntentError(params, sourceSessionKey);
   if (childIntentError) {
     return { ok: false, error: childIntentError };
   }
@@ -435,24 +429,6 @@ async function createGatewaySessionInScope(
     params.emitCommandHooks === true ||
     params.fork === true ||
     params.authorizedPluginId !== undefined;
-  let creatorCommunication: SessionEntry["communication"];
-  if (creatorSessionKey && parentSessionTarget) {
-    try {
-      creatorCommunication = await readInheritedCommunicationPolicy({
-        config: params.cfg,
-        creator: {
-          agentId: parentSessionTarget.agentId,
-          sessionKey: parentSessionTarget.canonicalKey,
-          storePath: parentSessionTarget.storePath,
-        },
-        cron: params.cron,
-        assertCurrent: () => commitGuard?.(),
-      });
-    } catch (error) {
-      commitGuard?.();
-      return invalidSessionRequest(formatErrorMessage(error));
-    }
-  }
   const creatorSessionId = creatorSessionKey ? parentSessionEntry?.sessionId : undefined;
   const creatorSession =
     canonicalParentSessionKey && creatorSessionId
@@ -460,11 +436,7 @@ async function createGatewaySessionInScope(
           sessionKey: canonicalParentSessionKey,
           sessionId: creatorSessionId,
           requesterSenderIsOwner: params.creation?.requesterSenderIsOwner === true,
-          spawnDepth:
-            (await getSubagentDepthFromSessionStoreInWorker(canonicalParentSessionKey, {
-              cfg: params.cfg,
-              agentId: parentSelectedAgentId,
-            })) + 1,
+          spawnDepth: params.spawnDepth ?? 1,
         }
       : undefined;
   const spawnToolPolicy = resolveSpawnPolicy(params, canonicalParentSessionKey, parentSessionEntry);
@@ -925,7 +897,9 @@ async function createGatewaySessionInScope(
                 },
               }
             : {}),
-          ...(existingEntry === undefined ? { spawnDepth: params.spawnDepth ?? 0 } : {}),
+          ...(existingEntry === undefined
+            ? { spawnDepth: creatorSession ? 0 : (params.spawnDepth ?? 0) }
+            : {}),
           ...(existingEntry === undefined ? spawnToolPolicy : {}),
           ...(existingEntry === undefined && incognito ? { incognito: true as const } : {}),
         };
@@ -938,11 +912,7 @@ async function createGatewaySessionInScope(
           ...inheritSessionCreateParentFields({
             parent: currentParentSessionEntry,
             overrides: params,
-            communication: creatorSession
-              ? creatorCommunication
-              : createdNewEntry && canonicalParentSessionKey
-                ? currentParentSessionEntry?.communication
-                : undefined,
+            newExplicitChild: createdNewEntry && Boolean(explicitParentSessionKey),
             newStandaloneRoot,
             newChatRoot:
               newStandaloneRoot && (creation?.via === "operator" || Boolean(creatorSession)),

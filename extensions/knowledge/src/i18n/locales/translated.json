@@ -406,7 +406,14 @@
         "pageUnknown": "未记录页面。",
         "pageUnavailable": "页面不可用。",
         "dateOnlyNote": "仅有日期 · 未记录时间",
-        "storedAs": "存储时间为 {time} UTC"
+        "storedAs": "存储时间为 {time} UTC",
+        "restore": {
+          "action": "恢复",
+          "title": "恢复到 {date} 的版本？",
+          "changed": "由于此页面刚刚发生了更改，未恢复任何内容。请关闭此窗口，然后再次尝试恢复，以查看当前的差异。",
+          "failed": "无法恢复此版本。{reason}",
+          "tooLong": "由于此版本过长，未恢复任何内容：该版本有 {size} 个字符，而此页面最多可容纳 {limit} 个字符。请让你的智能体仅恢复你需要的部分。"
+        }
       },
       "files": {
         "details": "文件详情",
@@ -1521,7 +1528,14 @@
         "pageUnknown": "未記錄頁面。",
         "pageUnavailable": "頁面無法使用。",
         "dateOnlyNote": "僅有日期 · 未記錄時間",
-        "storedAs": "儲存為 {time} UTC"
+        "storedAs": "儲存為 {time} UTC",
+        "restore": {
+          "action": "還原",
+          "title": "要還原至 {date} 的版本嗎？",
+          "changed": "由於此頁面剛剛有變更，因此未還原任何內容。請關閉此視窗，然後再次還原，以查看目前有哪些差異。",
+          "failed": "無法還原此版本。{reason}",
+          "tooLong": "由於此版本過長，因此未還原任何內容：共有 {size} 個字元，而此頁面最多可容納 {limit} 個字元。請讓您的代理程式僅還原您需要的部分。"
+        }
       },
       "files": {
         "details": "檔案詳細資料",
@@ -2636,7 +2650,14 @@
         "pageUnknown": "Página não registrada.",
         "pageUnavailable": "Página indisponível.",
         "dateOnlyNote": "Apenas a data · horário não registrado",
-        "storedAs": "Armazenado como {time} UTC"
+        "storedAs": "Armazenado como {time} UTC",
+        "restore": {
+          "action": "Restaurar",
+          "title": "Restaurar a versão de {date}?",
+          "changed": "Nada foi restaurado porque esta página acabou de mudar. Feche esta janela e tente restaurar novamente para ver o que mudou.",
+          "failed": "Não foi possível restaurar esta versão. {reason}",
+          "tooLong": "Nada foi restaurado porque esta versão é longa demais: tem {size} caracteres, mas esta página permite até {limit}. Peça ao seu agente para recuperar apenas as partes de que você precisa."
+        }
       },
       "files": {
         "details": "Detalhes do arquivo",
@@ -3751,7 +3772,14 @@
         "pageUnknown": "Seite nicht erfasst.",
         "pageUnavailable": "Seite nicht verfügbar.",
         "dateOnlyNote": "Nur Datum · keine Uhrzeit erfasst",
-        "storedAs": "Gespeichert als {time} UTC"
+        "storedAs": "Gespeichert als {time} UTC",
+        "restore": {
+          "action": "Wiederherstellen",
+          "title": "Version vom {date} wiederherstellen?",
+          "changed": "Es wurde nichts wiederhergestellt, da diese Seite gerade geändert wurde. Schließen Sie dieses Fenster und versuchen Sie die Wiederherstellung erneut, um die aktuellen Unterschiede zu sehen.",
+          "failed": "Diese Version konnte nicht wiederhergestellt werden. {reason}",
+          "tooLong": "Es wurde nichts wiederhergestellt, da diese Version zu lang ist: {size} Zeichen. Diese Seite darf höchstens {limit} Zeichen enthalten. Bitten Sie Ihren Agenten, nur die benötigten Teile wiederherzustellen."
+        }
       },
       "files": {
         "details": "Dateidetails",
@@ -4866,7 +4894,14 @@
         "pageUnknown": "Página no registrada.",
         "pageUnavailable": "Página no disponible.",
         "dateOnlyNote": "Solo fecha · hora no registrada",
-        "storedAs": "Guardado como {time} UTC"
+        "storedAs": "Guardado como {time} UTC",
+        "restore": {
+          "action": "Restaurar",
+          "title": "¿Restaurar la versión del {date}?",
+          "changed": "No se restauró nada porque esta página acaba de cambiar. Cierra este diálogo y vuelve a intentar restaurarla para ver qué ha cambiado.",
+          "failed": "No se pudo restaurar esta versión. {reason}",
+          "tooLong": "No se restauró nada porque esta versión es demasiado larga: tiene {size} caracteres y esta página admite {limit}. Pídele a tu agente que recupere solo las partes que necesitas."
+        }
       },
       "files": {
         "details": "Detalles del archivo",
@@ -5981,7 +6016,14 @@
         "pageUnknown": "ページが記録されていません。",
         "pageUnavailable": "ページは利用できません。",
         "dateOnlyNote": "日付のみ・時刻の記録なし",
-        "storedAs": "{time} UTC として保存"
+        "storedAs": "{time} UTC として保存",
+        "restore": {
+          "action": "復元",
+          "title": "{date}のバージョンを復元しますか？",
+          "changed": "このページが直前に変更されたため、復元されませんでした。この画面を閉じてからもう一度復元を試し、現在の変更内容を確認してください。",
+          "failed": "このバージョンを復元できませんでした。{reason}",
+          "tooLong": "このバージョンは長すぎるため、復元されませんでした。文字数は{size}文字ですが、このページの上限は{limit}文字です。必要な部分だけを復元するようエージェントに依頼してください。"
+        }
       },
       "files": {
         "details": "ファイルの詳細",
@@ -7096,7 +7138,14 @@
         "pageUnknown": "페이지가 기록되지 않았습니다.",
         "pageUnavailable": "페이지를 이용할 수 없습니다.",
         "dateOnlyNote": "날짜만 있음 · 시간은 기록되지 않음",
-        "storedAs": "{time} UTC로 저장됨"
+        "storedAs": "{time} UTC로 저장됨",
+        "restore": {
+          "action": "복원",
+          "title": "{date} 버전을 복원할까요?",
+          "changed": "페이지가 방금 변경되어 복원되지 않았습니다. 이 창을 닫고 다시 복원을 시도하여 현재 달라진 내용을 확인하세요.",
+          "failed": "이 버전을 복원하지 못했습니다. {reason}",
+          "tooLong": "이 버전이 너무 길어 복원되지 않았습니다. 이 버전은 {size}자이며, 이 페이지에는 최대 {limit}자까지 입력할 수 있습니다. 에이전트에게 필요한 부분만 복원해 달라고 요청하세요."
+        }
       },
       "files": {
         "details": "파일 상세 정보",
@@ -8211,7 +8260,14 @@
         "pageUnknown": "Page non enregistrée.",
         "pageUnavailable": "Page indisponible.",
         "dateOnlyNote": "Date uniquement · aucune heure enregistrée",
-        "storedAs": "Enregistré à {time} UTC"
+        "storedAs": "Enregistré à {time} UTC",
+        "restore": {
+          "action": "Restaurer",
+          "title": "Restaurer la version du {date} ?",
+          "changed": "Rien n’a été restauré, car cette page vient d’être modifiée. Fermez cette fenêtre, puis réessayez la restauration pour voir les différences actuelles.",
+          "failed": "Impossible de restaurer cette version. {reason}",
+          "tooLong": "Rien n’a été restauré, car cette version est trop longue : elle contient {size} caractères, alors que cette page est limitée à {limit}. Demandez à votre agent de ne restaurer que les parties dont vous avez besoin."
+        }
       },
       "files": {
         "details": "Détails du fichier",
@@ -9326,7 +9382,14 @@
         "pageUnknown": "पृष्ठ दर्ज नहीं किया गया।",
         "pageUnavailable": "पृष्ठ उपलब्ध नहीं है।",
         "dateOnlyNote": "केवल तारीख · समय दर्ज नहीं किया गया",
-        "storedAs": "{time} UTC के रूप में संग्रहीत"
+        "storedAs": "{time} UTC के रूप में संग्रहीत",
+        "restore": {
+          "action": "बहाल करें",
+          "title": "{date} का संस्करण बहाल करें?",
+          "changed": "कुछ भी बहाल नहीं किया गया क्योंकि यह पेज अभी-अभी बदला है। इसे बंद करें, फिर दोबारा बहाल करें ताकि आप देख सकें कि अब क्या अलग है।",
+          "failed": "यह संस्करण बहाल नहीं हो सका। {reason}",
+          "tooLong": "कुछ भी बहाल नहीं किया गया क्योंकि यह संस्करण बहुत लंबा है: इसमें {size} अक्षर हैं, जबकि इस पेज पर अधिकतम {limit} अक्षर हो सकते हैं। अपने एजेंट से केवल ज़रूरी हिस्से वापस लाने को कहें।"
+        }
       },
       "files": {
         "details": "फ़ाइल का विवरण",
@@ -10441,7 +10504,14 @@
         "pageUnknown": "لم تُسجَّل الصفحة.",
         "pageUnavailable": "الصفحة غير متاحة.",
         "dateOnlyNote": "التاريخ فقط · لم يُسجَّل الوقت",
-        "storedAs": "مخزّن بالتوقيت {time} UTC"
+        "storedAs": "مخزّن بالتوقيت {time} UTC",
+        "restore": {
+          "action": "استعادة",
+          "title": "هل تريد استعادة إصدار {date}؟",
+          "changed": "لم تتم استعادة أي شيء لأن هذه الصفحة تغيّرت للتو. أغلق هذا، ثم حاول الاستعادة مجددًا لترى ما تغيّر الآن.",
+          "failed": "تعذّرت استعادة هذا الإصدار. {reason}",
+          "tooLong": "لم تتم استعادة أي شيء لأن هذا الإصدار طويل جدًا: يحتوي على {size} حرفًا، بينما الحد الأقصى لهذه الصفحة هو {limit} حرفًا. اطلب من وكيلك استعادة الأجزاء التي تحتاجها فقط."
+        }
       },
       "files": {
         "details": "تفاصيل الملف",
@@ -11556,7 +11626,14 @@
         "pageUnknown": "Pagina non registrata.",
         "pageUnavailable": "Pagina non disponibile.",
         "dateOnlyNote": "Solo data · nessun orario registrato",
-        "storedAs": "Salvato alle {time} UTC"
+        "storedAs": "Salvato alle {time} UTC",
+        "restore": {
+          "action": "Ripristina",
+          "title": "Ripristinare la versione del {date}?",
+          "changed": "Non è stato ripristinato nulla perché questa pagina è appena stata modificata. Chiudi questa finestra, poi riprova a ripristinare per vedere cosa è cambiato.",
+          "failed": "Impossibile ripristinare questa versione. {reason}",
+          "tooLong": "Non è stato ripristinato nulla perché questa versione è troppo lunga: {size} caratteri, mentre questa pagina può contenerne {limit}. Chiedi al tuo agente di recuperare solo le parti che ti servono."
+        }
       },
       "files": {
         "details": "Dettagli del file",
@@ -12671,7 +12748,14 @@
         "pageUnknown": "Sayfa kaydedilmemiş.",
         "pageUnavailable": "Sayfaya erişilemiyor.",
         "dateOnlyNote": "Yalnızca tarih · saat kaydedilmemiş",
-        "storedAs": "{time} UTC olarak kaydedildi"
+        "storedAs": "{time} UTC olarak kaydedildi",
+        "restore": {
+          "action": "Geri yükle",
+          "title": "{date} tarihli sürüm geri yüklensin mi?",
+          "changed": "Bu sayfa az önce değiştiği için hiçbir şey geri yüklenmedi. Bunu kapatın, ardından nelerin değiştiğini görmek için geri yüklemeyi tekrar deneyin.",
+          "failed": "Bu sürüm geri yüklenemedi. {reason}",
+          "tooLong": "Bu sürüm çok uzun olduğu için hiçbir şey geri yüklenmedi: {size} karakter içeriyor, ancak bu sayfada en fazla {limit} karakter olabilir. Temsilcinizden yalnızca ihtiyacınız olan bölümleri geri getirmesini isteyin."
+        }
       },
       "files": {
         "details": "Dosya ayrıntıları",
@@ -13786,7 +13870,14 @@
         "pageUnknown": "Сторінку не зафіксовано.",
         "pageUnavailable": "Сторінка недоступна.",
         "dateOnlyNote": "Лише дата · час не зафіксовано",
-        "storedAs": "Збережено як {time} UTC"
+        "storedAs": "Збережено як {time} UTC",
+        "restore": {
+          "action": "Відновити",
+          "title": "Відновити версію від {date}?",
+          "changed": "Нічого не відновлено, оскільки ця сторінка щойно змінилася. Закрийте це вікно й повторіть відновлення, щоб побачити актуальні відмінності.",
+          "failed": "Не вдалося відновити цю версію. {reason}",
+          "tooLong": "Нічого не відновлено, оскільки ця версія задовга: {size} символів, а ця сторінка може містити щонайбільше {limit}. Попросіть свого агента повернути лише потрібні вам частини."
+        }
       },
       "files": {
         "details": "Відомості про файл",
@@ -14901,7 +14992,14 @@
         "pageUnknown": "Halaman tidak tercatat.",
         "pageUnavailable": "Halaman tidak tersedia.",
         "dateOnlyNote": "Hanya tanggal · waktu tidak tercatat",
-        "storedAs": "Disimpan sebagai {time} UTC"
+        "storedAs": "Disimpan sebagai {time} UTC",
+        "restore": {
+          "action": "Pulihkan",
+          "title": "Pulihkan versi {date}?",
+          "changed": "Tidak ada yang dipulihkan karena halaman ini baru saja berubah. Tutup dialog ini, lalu coba pulihkan lagi untuk melihat perubahan terbaru.",
+          "failed": "Tidak dapat memulihkan versi ini. {reason}",
+          "tooLong": "Tidak ada yang dipulihkan karena versi ini terlalu panjang: {size} karakter, sedangkan batas halaman ini adalah {limit} karakter. Minta agen Anda untuk memulihkan hanya bagian yang Anda perlukan."
+        }
       },
       "files": {
         "details": "Detail file",
@@ -16016,7 +16114,14 @@
         "pageUnknown": "Nie zapisano strony.",
         "pageUnavailable": "Strona niedostępna.",
         "dateOnlyNote": "Tylko data · nie zapisano godziny",
-        "storedAs": "Zapisano jako {time} UTC"
+        "storedAs": "Zapisano jako {time} UTC",
+        "restore": {
+          "action": "Przywróć",
+          "title": "Przywrócić wersję z {date}?",
+          "changed": "Nic nie przywrócono, ponieważ ta strona właśnie się zmieniła. Zamknij to okno, a następnie ponownie spróbuj przywrócić wersję, aby zobaczyć aktualne różnice.",
+          "failed": "Nie udało się przywrócić tej wersji. {reason}",
+          "tooLong": "Nic nie przywrócono, ponieważ ta wersja jest zbyt długa: liczba znaków wynosi {size}, a limit dla tej strony to {limit}. Poproś agenta o przywrócenie tylko potrzebnych fragmentów."
+        }
       },
       "files": {
         "details": "Szczegóły pliku",
@@ -17131,7 +17236,14 @@
         "pageUnknown": "ไม่ได้บันทึกหน้าไว้",
         "pageUnavailable": "ไม่สามารถเข้าถึงหน้าได้",
         "dateOnlyNote": "มีเฉพาะวันที่ · ไม่ได้บันทึกเวลาไว้",
-        "storedAs": "จัดเก็บเมื่อ {time} UTC"
+        "storedAs": "จัดเก็บเมื่อ {time} UTC",
+        "restore": {
+          "action": "กู้คืน",
+          "title": "กู้คืนเวอร์ชันวันที่ {date} หรือไม่?",
+          "changed": "ยังไม่ได้กู้คืนข้อมูลใดๆ เนื่องจากหน้านี้เพิ่งมีการเปลี่ยนแปลง ปิดหน้าต่างนี้แล้วลองกู้คืนอีกครั้งเพื่อดูว่าตอนนี้มีอะไรเปลี่ยนไปบ้าง",
+          "failed": "ไม่สามารถกู้คืนเวอร์ชันนี้ได้ {reason}",
+          "tooLong": "ยังไม่ได้กู้คืนข้อมูลใดๆ เนื่องจากเวอร์ชันนี้ยาวเกินไป โดยมี {size} อักขระ แต่หน้านี้รองรับได้ {limit} อักขระ ขอให้เอเจนต์ของคุณกู้คืนเฉพาะส่วนที่คุณต้องการ"
+        }
       },
       "files": {
         "details": "รายละเอียดไฟล์",
@@ -18246,7 +18358,14 @@
         "pageUnknown": "Trang chưa được ghi lại.",
         "pageUnavailable": "Trang không khả dụng.",
         "dateOnlyNote": "Chỉ có ngày · chưa ghi lại giờ",
-        "storedAs": "Được lưu với thời gian {time} UTC"
+        "storedAs": "Được lưu với thời gian {time} UTC",
+        "restore": {
+          "action": "Khôi phục",
+          "title": "Khôi phục phiên bản ngày {date}?",
+          "changed": "Chưa khôi phục nội dung nào vì trang này vừa thay đổi. Đóng hộp thoại này, rồi thử khôi phục lại để xem những điểm khác biệt hiện tại.",
+          "failed": "Không thể khôi phục phiên bản này. {reason}",
+          "tooLong": "Chưa khôi phục nội dung nào vì phiên bản này quá dài: {size} ký tự, trong khi trang này chỉ cho phép {limit} ký tự. Hãy yêu cầu tác nhân của bạn chỉ khôi phục những phần bạn cần."
+        }
       },
       "files": {
         "details": "Chi tiết tệp",
@@ -19361,7 +19480,14 @@
         "pageUnknown": "Pagina niet vastgelegd.",
         "pageUnavailable": "Pagina niet beschikbaar.",
         "dateOnlyNote": "Alleen datum · geen tijd vastgelegd",
-        "storedAs": "Opgeslagen als {time} UTC"
+        "storedAs": "Opgeslagen als {time} UTC",
+        "restore": {
+          "action": "Herstellen",
+          "title": "De versie van {date} herstellen?",
+          "changed": "Er is niets hersteld omdat deze pagina zojuist is gewijzigd. Sluit dit venster en probeer opnieuw te herstellen om te zien wat er nu anders is.",
+          "failed": "Deze versie kon niet worden hersteld. {reason}",
+          "tooLong": "Er is niets hersteld omdat deze versie te lang is: {size} tekens, terwijl deze pagina maximaal {limit} tekens mag bevatten. Vraag je agent om alleen de onderdelen terug te halen die je nodig hebt."
+        }
       },
       "files": {
         "details": "Bestandsdetails",
@@ -20476,7 +20602,14 @@
         "pageUnknown": "صفحه ثبت نشده است.",
         "pageUnavailable": "صفحه در دسترس نیست.",
         "dateOnlyNote": "فقط تاریخ · زمان ثبت نشده است",
-        "storedAs": "ذخیره‌شده با زمان {time} UTC"
+        "storedAs": "ذخیره‌شده با زمان {time} UTC",
+        "restore": {
+          "action": "بازیابی",
+          "title": "نسخهٔ {date} بازیابی شود؟",
+          "changed": "چیزی بازیابی نشد، چون این صفحه همین حالا تغییر کرد. این پنجره را ببندید و دوباره بازیابی کنید تا تفاوت‌های فعلی را ببینید.",
+          "failed": "بازیابی این نسخه ممکن نشد. {reason}",
+          "tooLong": "چیزی بازیابی نشد، چون این نسخه بیش از حد طولانی است: {size} نویسه دارد، در حالی که این صفحه می‌تواند حداکثر {limit} نویسه داشته باشد. از عامل خود بخواهید فقط بخش‌هایی را که نیاز دارید بازیابی کند."
+        }
       },
       "files": {
         "details": "جزئیات فایل",
@@ -21591,7 +21724,14 @@
         "pageUnknown": "Страница не записана.",
         "pageUnavailable": "Страница недоступна.",
         "dateOnlyNote": "Только дата · время не записано",
-        "storedAs": "Сохранено: {time} UTC"
+        "storedAs": "Сохранено: {time} UTC",
+        "restore": {
+          "action": "Восстановить",
+          "title": "Восстановить версию от {date}?",
+          "changed": "Ничего не восстановлено, поскольку страница только что изменилась. Закройте это окно и повторите восстановление, чтобы увидеть текущие различия.",
+          "failed": "Не удалось восстановить эту версию. {reason}",
+          "tooLong": "Ничего не восстановлено, поскольку эта версия слишком длинная: {size} символов при ограничении в {limit} для этой страницы. Попросите агента восстановить только нужные части."
+        }
       },
       "files": {
         "details": "Сведения о файле",
@@ -22706,7 +22846,14 @@
         "pageUnknown": "Sidan har inte registrerats.",
         "pageUnavailable": "Sidan är inte tillgänglig.",
         "dateOnlyNote": "Endast datum · ingen tid registrerad",
-        "storedAs": "Lagrad som {time} UTC"
+        "storedAs": "Lagrad som {time} UTC",
+        "restore": {
+          "action": "Återställ",
+          "title": "Återställ versionen från {date}?",
+          "changed": "Inget återställdes eftersom sidan precis ändrades. Stäng detta och försök återställa igen för att se vad som är annorlunda nu.",
+          "failed": "Det gick inte att återställa den här versionen. {reason}",
+          "tooLong": "Inget återställdes eftersom den här versionen är för lång: {size} tecken, medan sidan får innehålla högst {limit}. Be din agent att bara återställa de delar du behöver."
+        }
       },
       "files": {
         "details": "Filinformation",
@@ -23821,7 +23968,14 @@
         "pageUnknown": "Pàgina no registrada.",
         "pageUnavailable": "Pàgina no disponible.",
         "dateOnlyNote": "Només la data · hora no registrada",
-        "storedAs": "Desat com a {time} UTC"
+        "storedAs": "Desat com a {time} UTC",
+        "restore": {
+          "action": "Restaura",
+          "title": "Vols restaurar la versió del {date}?",
+          "changed": "No s’ha restaurat res perquè aquesta pàgina acaba de canviar. Tanca aquest diàleg i torna a restaurar per veure què ha canviat.",
+          "failed": "No s’ha pogut restaurar aquesta versió. {reason}",
+          "tooLong": "No s’ha restaurat res perquè aquesta versió és massa llarga: té {size} caràcters i aquesta pàgina en pot tenir {limit}. Demana al teu agent que recuperi només les parts que necessites."
+        }
       },
       "files": {
         "details": "Detalls del fitxer",

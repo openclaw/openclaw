@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
@@ -632,7 +633,10 @@ export class TwilioProvider implements VoiceCallProvider {
       }, CHUNK_DELAY_MS);
 
       let muLawAudio: Buffer;
-      const synthTimeoutMs = ttsProvider.synthesisTimeoutMs;
+      const synthTimeoutMs = Math.max(
+        ttsProvider.synthesisTimeoutMs,
+        resolveTimerTimeoutMs(tts?.timeoutMs, ttsProvider.synthesisTimeoutMs),
+      );
       try {
         muLawAudio = await raceWithTimeout(
           ttsProvider.synthesizeForTelephony(text, tts),

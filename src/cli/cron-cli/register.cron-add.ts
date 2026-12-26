@@ -188,6 +188,11 @@ export function registerCronAddCommand(cron: Command) {
                   "Choose exactly one payload: --system-event, --message, --command, or --script",
                 );
               }
+              if (opts.lightContext && !message) {
+                throw new CronCliError(
+                  "--light-context requires --message or a positional message",
+                );
+              }
               if (typeof opts.skipIfScratchEmpty === "boolean" && !message) {
                 throw new CronCliError(
                   "--skip-if-scratch-empty/--no-skip-if-scratch-empty require --message",

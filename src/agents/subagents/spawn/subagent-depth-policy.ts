@@ -1,7 +1,7 @@
 import { isParentOwnedBackgroundAcpSession } from "@openclaw/acp-core/session-interaction-mode";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { readSessionCreatorSource } from "../../../config/sessions/session-entry-provenance.js";
+import { resolveSessionLimitSource } from "../../../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { getSubagentDepth } from "../../../sessions/session-key-utils.js";
 
@@ -42,8 +42,10 @@ export function getSubagentDepthFromEntryLookup(
     visited.add(normalizedKey);
 
     const entry = resolveEntry(normalizedKey);
-    const creator = opts?.lineageOnly ? undefined : readSessionCreatorSource(entry?.creatorSession);
-    const storedDepth = creator?.spawnDepth ?? normalizeSpawnDepth(entry?.spawnDepth);
+    const storedDepth =
+      entry?.creatorSession && !opts?.lineageOnly
+        ? resolveSessionLimitSource(entry).spawnDepth
+        : normalizeSpawnDepth(entry?.spawnDepth);
     if (storedDepth !== undefined) {
       return storedDepth;
     }

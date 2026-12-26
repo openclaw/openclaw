@@ -28,7 +28,6 @@ import {
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import * as registryRead from "../subagents/registry/subagent-registry-read.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
-import { readInheritedCommunicationPolicy } from "./sessions-send-communication-endpoint.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 const tempDirs = useSessionStoreTempDirs(afterAll, "sessions-send-lineage-");
 const state = vi.hoisted(() => ({
@@ -543,102 +542,6 @@ describe("sessions_send communication boundary", () => {
     );
     await denied(input, "disabled");
   });
-  it.each([
-    [
-      "an ancestor's restriction",
-      neverSend,
-      { communication: { send: "always" } },
-      {},
-      { send: "never" },
-    ],
-    ["the strictest mode", askSend, neverSend, {}, { send: "never" }],
-    ["nothing beyond the defaults", {}, {}, { send: "ask" }, undefined],
-    ["an unrestricted choice", {}, { communication: { send: "always" } }, {}, undefined],
-  ] as const)(
-    "records %s for an independent session",
-    async (_name, ancestor, creator, defaults, expected) => {
-      state.config = { session: { communication: defaults } };
-      const parent = endpoint("parent", ancestor);
-      const source = endpoint("creator", {
-        spawnedBy: parent.sessionKey,
-        parentSessionId: "parent",
-        ...creator,
-      });
-      const policy = await readInheritedCommunicationPolicy({
-        config: state.config,
-        creator: source,
-        assertCurrent() {},
-      });
-      expect(policy).toEqual(expected);
-      state.rows.delete(parent.sessionKey);
-      state.rows.delete(source.sessionKey);
-      const input = operation(endpoint("source", policy ? { communication: policy } : {}));
-      await (policy?.send === "never" ? denied(input, "disabled") : delivered(input));
-    },
-  );
-  it.each([
-    ["send", "approval", false],
-    ["receive", "approval", false],
-    ["send", "the stricter default", true],
-    ["receive", "the stricter default", true],
-  ] as const)(
-    "keeps a %s limit of %s when the default loosens, through two created sessions",
-    async (direction, _limit, childOfDefault) => {
-      state.config = { session: { communication: { [direction]: "never" } } };
-      let creator = endpoint("creator", {
-        communication: { [direction]: "ask" },
-        ...(childOfDefault
-          ? { spawnedBy: endpoint("parent").sessionKey, parentSessionId: "parent" }
-          : {}),
-      });
-      const created: CommunicationEndpoint[] = [];
-      for (const name of ["first", "second"]) {
-        const communication = await readInheritedCommunicationPolicy({
-          config: state.config,
-          creator,
-          assertCurrent() {},
-        });
-        creator = endpoint(name, { communication });
-        created.push(creator);
-      }
-      state.config = { session: { communication: { [direction]: "always" } } };
-      for (const session of created) {
-        state.approve.mockClear();
-        const input = direction === "send" ? operation(session) : operation(undefined, session);
-        if (childOfDefault) {
-          await denied(input, "disabled");
-        } else {
-          input.callGateway.mockClear();
-          await delivered(input);
-          expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual([
-            direction,
-          ]);
-        }
-      }
-    },
-  );
-  it("closes communication when the creator's own parent is gone", async () => {
-    const creator = endpoint("creator", {
-      spawnedBy: "agent:main:deleted",
-      parentSessionId: "deleted",
-    });
-    await expect(
-      readInheritedCommunicationPolicy({ config: state.config, creator, assertCurrent() {} }),
-    ).resolves.toEqual({ send: "never", receive: "never" });
-  });
-  it("applies the current communication default to an independent session", async () => {
-    state.config = { session: { communication: { send: "ask" } } };
-    const communication = await readInheritedCommunicationPolicy({
-      config: state.config,
-      creator: endpoint("creator"),
-      assertCurrent() {},
-    });
-    const source = endpoint("source", communication ? { communication } : {});
-    state.config = { session: { communication: { send: "never" } } };
-    await denied(operation(source), "disabled");
-    state.config = { session: { communication: { send: "always" } } };
-    await delivered(operation(source));
-  });
   it("delivers parent and peer sends through recorded same-key rollover/recovery lineage", async () => {
     const { parent, entry: parentEntry } = await rotatedParent();
     const target = endpoint("child", {
@@ -773,7 +676,38 @@ describe("sessions_send communication boundary", () => {
             parentSessionId: previousSessionId ?? "missing-original",
           }),
         ),
-        "The child's parent session lineage changed; re-spawn the child.",
+        "Session agent:main:child cannot exchange messages: the session that created it was deleted or replaced.",
+      );
+    },
+  );
+  it.each(["send", "receive"] as const)(
+    "asks the creator's approver to %s for every session created from it",
+    async (direction) => {
+      let creator = endpoint("creator", { communication: { [direction]: "ask" } });
+      for (const name of ["first", "second"]) {
+        creator = endpoint(name, {
+          createdIndependently: true,
+          creatorSession: {
+            sessionKey: creator.sessionKey,
+            sessionId: creator.entry!.sessionId,
+            requesterSenderIsOwner: false,
+            spawnDepth: 1,
+          },
+          permissionMode: "full",
+          fullAccessConsentSessionId: name,
+        });
+        state.approve.mockClear();
+        const input = direction === "send" ? operation(creator) : operation(undefined, creator);
+        input.callGateway.mockClear();
+        await delivered(input);
+        expect(state.approve.mock.calls.map(([{ approval }]) => approval)).toEqual([
+          { direction, endpoint: expect.objectContaining({ sessionKey: "agent:main:creator" }) },
+        ]);
+      }
+      state.rows.delete("agent:main:creator");
+      await denied(
+        direction === "send" ? operation(creator) : operation(undefined, creator),
+        "Session agent:main:first cannot exchange messages: the session that created it was deleted or replaced.",
       );
     },
   );
@@ -869,78 +803,6 @@ describe("sessions_send communication boundary", () => {
           "send",
         ]);
       }
-    },
-  );
-
-  it.each([
-    ["the operator's own session", {}, []],
-    ["a child", { spawnedBy: "agent:main:open-parent", parentSessionId: "open-parent" }, []],
-    [
-      "an older independent session",
-      {
-        createdIndependently: true,
-        spawnedBy: "agent:main:open-parent",
-        parentSessionId: "open-parent",
-      },
-      [],
-    ],
-    [
-      "a session with a recorded creator",
-      {
-        createdIndependently: true,
-        creatorSession: {
-          sessionKey: "agent:main:creator",
-          sessionId: "creator",
-          requesterSenderIsOwner: true,
-          spawnDepth: 1,
-        },
-      },
-      ["send", "receive"],
-    ],
-  ] as const)(
-    "decides whether Full access answers its own approval for %s",
-    async (_name, origin, expected) => {
-      endpoint("open-parent");
-      const consented = (name: string, ask: Partial<SessionEntry>) =>
-        endpoint(name, {
-          ...ask,
-          ...origin,
-          permissionMode: "full",
-          fullAccessConsentSessionId: name,
-        });
-      const input = {
-        ...operation(consented("source", askSend), consented("target", askReceive)),
-        sourcePermissionPolicy: {
-          root: "/workspace",
-          mode: "full" as const,
-          fullAccessConsentSessionId: "source",
-        },
-      };
-      await delivered(input);
-      expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual(
-        expected,
-      );
-    },
-  );
-
-  it.each(["send", "receive"] as const)(
-    "delivers nothing when a person refuses to %s",
-    async (d) => {
-      state.approve.mockRejectedValue(new Error("Denied by a person"));
-      const session = endpoint("created", {
-        communication: { [d]: "ask" },
-        createdIndependently: true,
-        creatorSession: {
-          sessionKey: "agent:main:creator",
-          sessionId: "creator",
-          requesterSenderIsOwner: true,
-          spawnDepth: 1,
-        },
-        permissionMode: "full",
-        fullAccessConsentSessionId: "created",
-      });
-      const input = d === "send" ? operation(session) : operation(undefined, session);
-      await denied(input, "Denied by a person");
     },
   );
 

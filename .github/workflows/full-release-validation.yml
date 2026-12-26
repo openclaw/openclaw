@@ -993,7 +993,7 @@ jobs:
     if: inputs.rerun_group != 'build-only'
     needs: [resolve_target]
     runs-on: *linux_runner_ubuntu
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout target source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

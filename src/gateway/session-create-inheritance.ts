@@ -48,7 +48,7 @@ export function isStandaloneSessionCreate(
 
 export function inheritSessionCreateParentFields(params: {
   parent: SessionEntry | undefined;
-  communication: SessionEntry["communication"];
+  newExplicitChild: boolean;
   newStandaloneRoot: boolean;
   newChatRoot: boolean;
   selectedModel?: string;
@@ -84,8 +84,8 @@ export function inheritSessionCreateParentFields(params: {
   if (overrides.fastMode !== undefined) {
     delete inherited.fastMode;
   }
-  if (overrides.communication === undefined && params.communication) {
-    inherited.communication = { ...params.communication };
+  if (params.newExplicitChild && overrides.communication === undefined && parent?.communication) {
+    inherited.communication = { ...parent.communication };
   }
   if (params.newStandaloneRoot && !params.selectedModel) {
     inherited.modelOverrideSource = "default";

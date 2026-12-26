@@ -490,7 +490,8 @@ export async function maybeSpawnVisibleSession(
           ? isIncognitoSessionKey(requesterKey)
             ? { incognito: true }
             : {}
-          : { parentSessionKey: requesterKey, spawnDepth: callerDepth + 1 }),
+          : { parentSessionKey: requesterKey }),
+        spawnDepth: callerDepth + 1,
         ...(params.raw.context === "fork" ? { fork: true } : {}),
         ...(spawnedCwd ? { cwd: spawnedCwd } : {}),
         ...(projectId ? { projectId } : {}),

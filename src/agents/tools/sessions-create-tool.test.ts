@@ -77,7 +77,6 @@ describe("sessions_create", () => {
       worktree: true,
     });
     expect(params).not.toHaveProperty("parentSessionKey");
-    expect(params).not.toHaveProperty("spawnDepth");
     expect(creation).toMatchObject({
       via: "spawn",
       createdIndependently: true,

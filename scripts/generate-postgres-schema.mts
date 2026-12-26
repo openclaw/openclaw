@@ -256,19 +256,18 @@ export async function generatePostgresSchemas(
   for (const name of ["state", "agent"]) {
     const db = new DatabaseSync(":memory:");
     try {
-      // SQLite permits same-version additive columns/indexes; PostgreSQL v42 seals exact catalogs.
-      // Adopt subagent_runs.maintenance_protected and its partial index with the next state migration.
       const rawSchemaSql = fs.readFileSync(
         path.join(root, `src/state/openclaw-${name}-schema.sql`),
         "utf8",
       );
       const stateSchemaVersion: number = OPENCLAW_STATE_SCHEMA_VERSION;
       db.exec(
-        name === "state" && stateSchemaVersion === 42
+        name === "state" && stateSchemaVersion <= 43
           ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
           : rawSchemaSql,
       );
       if (name === "state") {
+        db.exec("DROP INDEX IF EXISTS idx_state_leases_expiry");
         for (const fragment of fragments) {
           db.exec(fragment.sql());
         }

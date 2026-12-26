@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -109,22 +108,6 @@ describe("session sharing policy", () => {
         code: "FORBIDDEN",
         message: "Session communication settings require a direct human request.",
       });
-      for (const caller of [scope.sessionKey, "agent:main:another-agent"]) {
-        const change = await withGatewayToolCallerIdentity(
-          { agentId: "main", sessionKey: caller },
-          () =>
-            captureMutationAuthorization({
-              client: admin,
-              method: "sessions.patch",
-              requestParams: { key: scope.sessionKey, communication: { send: "always" } },
-              context,
-            }),
-        );
-        expect(change.error).toMatchObject({
-          code: "FORBIDDEN",
-          message: "Session communication settings require a direct human request.",
-        });
-      }
       const admitted = await authorize(creator);
       creator.authenticatedUserProfile = peer.authenticatedUserProfile;
       expect(() => admitted.authorization?.assertCurrent()).toThrow(

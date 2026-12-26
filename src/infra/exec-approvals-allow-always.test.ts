@@ -332,6 +332,24 @@ it("keeps Windows strict inline-eval interpreter approvals argv-bound", async ()
   expect(match([awk, "-f", "other.awk", "secrets.csv"])).toBeNull();
 });
 
+it.each(["linux", "darwin"])("preserves literal backslashes in %s grant paths", (platform) => {
+  const tool = "/usr/bin/tool";
+  const argv = [tool];
+  const cwd = "/workspace/project\\build";
+  const entry = { pattern: tool, argPattern: buildCwdBoundHashedArgPattern(argv, cwd, platform) };
+  const match = (dir: string) =>
+    matchAllowlist([entry], resolvedExecutable(tool), argv, platform, dir);
+  expect(match(cwd)).toEqual(entry);
+  expect(match("/workspace/project/build")).toBeNull();
+});
+
+it("keeps Windows grant paths equivalent across separator styles", () => {
+  const argv = ["C:\\tools\\tool.exe"];
+  expect(buildCwdBoundHashedArgPattern(argv, "C:\\project\\build", "win32")).toBe(
+    buildCwdBoundHashedArgPattern(argv, "C:/project/build", "win32"),
+  );
+});
+
 it("keeps hashed arg patterns injective for empty argv tails", () => {
   const tool = "/usr/bin/tool";
   const cwd = "/workspace";

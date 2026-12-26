@@ -108,6 +108,9 @@ function stripPrivateSessionEntryFields(
     if (projected.forkSource) {
       projected.forkSource = projectPublicForkSource(projected.forkSource);
     }
+    if (projected.creatorSession) {
+      projected.creatorSession = { sessionKey: projected.creatorSession.sessionKey };
+    }
     if (projected.createdActor) {
       projected.createdActor = resolveSessionCreatorActor(projected.createdActor);
     }
