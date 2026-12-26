@@ -177,12 +177,6 @@ export async function appendSessionTurnInWorker(
       resolveSessionTranscriptRuntimeTarget({ ...scope, storePath: scope.path }, options.config, {
         keyFormat: options.keyFormat,
       });
-    if (!actor && options.resolveRuntimeTarget && getDatabaseEngineInput("agent")) {
-      const admissionScope = { chatKeys: [scope.sessionKey] };
-      selectRuntimeTarget(
-        await runOpenClawAgentWriteAdmission({ ...database, admissionScope }, resolveTarget, true),
-      );
-    }
     const restore = async () => {
       if (memory) {
         return undefined;
@@ -581,10 +575,34 @@ export async function appendSessionTurnInWorker(
           ),
       });
     };
+    const resolveAndRun = async () => {
+      if (actor || !options.resolveRuntimeTarget || !getDatabaseEngineInput("agent")) {
+        return run();
+      }
+      const original = scope.sessionKey;
+      const chatKeys = sessionActorWriteKeys(original, plan);
+      const completed = await runOpenClawAgentWriteAdmission(
+        { ...database, admissionScope: { chatKeys } },
+        async () => {
+          selectRuntimeTarget(await resolveTarget());
+          if (
+            custody ||
+            options.initialSessionEntry ||
+            messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit)
+          ) {
+            return undefined;
+          }
+          operation.chatKeys = sessionActorWriteKeys(scope.sessionKey, plan);
+          return scope.sessionKey === original ? run() : undefined;
+        },
+        true,
+      );
+      return completed ?? run();
+    };
     for (let restorations = 0; ; restorations++) {
       let result: TurnResult;
       try {
-        result = await run();
+        result = await resolveAndRun();
       } catch (error) {
         if (
           !restoreOnCold ||

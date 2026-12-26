@@ -1,3 +1,4 @@
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
@@ -67,9 +68,11 @@ function bindDurableSessionActor(
     transport: {
       agentId: database.agentId,
       run: (operation, authorize, concurrentBoardReads, source, postgresWriter, chatKeys) => {
-        const prepared = concurrentBoardReads
-          ? execution.capturePreparedGenerationClaim()
-          : undefined;
+        const postgres = getDatabaseEngineInput("agent");
+        let prepared =
+          concurrentBoardReads && !postgres
+            ? execution.capturePreparedGenerationClaim()
+            : undefined;
         const assertCurrent = () => {
           lifetime.assertCurrent();
           prepared?.assertCurrent();
@@ -79,6 +82,9 @@ function bindDurableSessionActor(
           execution.fileIdentity?.physicalIdentity,
           assertCurrent,
           async (_execution, preparedSource) => {
+            if (postgres && concurrentBoardReads) {
+              prepared = execution.capturePreparedGenerationClaim();
+            }
             if (prepared) {
               prepared.assertCurrent();
             } else {

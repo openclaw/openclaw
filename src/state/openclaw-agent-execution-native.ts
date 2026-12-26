@@ -105,6 +105,10 @@ export function createAgentDatabaseNativeGeneration(
     local[9] = (error) => {
       if (!hasPeer(index)) {
         onTerminal(error);
+      } else if (writers.get(index) === writer) {
+        void retireWriter(index).catch(() => {
+          // The failed handle remains owned until a later close succeeds.
+        });
       }
     };
     const writer = createWriter(index, local);
@@ -112,8 +116,7 @@ export function createAgentDatabaseNativeGeneration(
     return writer;
   }
   const retiring = new Set<AgentDatabaseNativeGeneration>();
-  const retireWriter = async () => {
-    const index = currentWriterIndex();
+  const retireWriter = async (index = currentWriterIndex()) => {
     const writer = writers.get(index);
     if (!writer) {
       return;

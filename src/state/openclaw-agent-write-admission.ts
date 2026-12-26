@@ -443,58 +443,61 @@ async function runAgentDatabasePathWriteAdmission<T>(
             const holder = { timing: observed, keys: queueKeys };
             holders.push(holder);
             try {
-              if (worker && !retained) {
-                if (identity.key.startsWith("file:")) {
-                  try {
-                    assertDatabaseFileIdentity(await stat(pathname, { bigint: true }), identity);
-                  } catch (cause) {
-                    throw new Error("Agent database target changed before write admission", {
-                      cause,
-                    });
-                  }
-                } else {
-                  currentIdentity = await readDatabasePathIdentity(pathname);
-                  if (currentIdentity.canonicalPath !== storePath) {
-                    throw new Error("Agent database target changed before write admission");
-                  }
-                }
-                if (sharedWorker) {
-                  const prepared = await prepareSqliteDatabaseAdmissionAsync({
-                    location: pathname,
-                    identity: currentIdentity,
-                    expectedIdentity: identity.key.startsWith("file:") ? identity : undefined,
-                    assertCurrent: () => signal?.throwIfAborted(),
-                  });
-                  if (!prepared || prepared.canonicalPath !== storePath) {
-                    throw new Error("Agent database target changed before write admission");
-                  }
-                  currentIdentity = prepared;
-                  if (prepared.key.startsWith("file:")) {
-                    const source = getSqliteDatabaseAdmissionSourceForPath(pathname);
-                    if (
-                      !source ||
-                      source.identity.key !== prepared.key ||
-                      source.identity.birthtime !== prepared.birthtime
-                    ) {
+              const dispatch = async () => {
+                if (worker && !retained) {
+                  if (identity.key.startsWith("file:")) {
+                    try {
+                      assertDatabaseFileIdentity(await stat(pathname, { bigint: true }), identity);
+                    } catch (cause) {
+                      throw new Error("Agent database target changed before write admission", {
+                        cause,
+                      });
+                    }
+                  } else {
+                    currentIdentity = await readDatabasePathIdentity(pathname);
+                    if (currentIdentity.canonicalPath !== storePath) {
                       throw new Error("Agent database target changed before write admission");
                     }
-                    retained = retainSqliteDatabaseAdmissionForPath(pathname);
+                  }
+                  if (sharedWorker) {
+                    const prepared = await prepareSqliteDatabaseAdmissionAsync({
+                      location: pathname,
+                      identity: currentIdentity,
+                      expectedIdentity: identity.key.startsWith("file:") ? identity : undefined,
+                      assertCurrent: () => signal?.throwIfAborted(),
+                    });
+                    if (!prepared || prepared.canonicalPath !== storePath) {
+                      throw new Error("Agent database target changed before write admission");
+                    }
+                    currentIdentity = prepared;
+                    if (prepared.key.startsWith("file:")) {
+                      const source = getSqliteDatabaseAdmissionSourceForPath(pathname);
+                      if (
+                        !source ||
+                        source.identity.key !== prepared.key ||
+                        source.identity.birthtime !== prepared.birthtime
+                      ) {
+                        throw new Error("Agent database target changed before write admission");
+                      }
+                      retained = retainSqliteDatabaseAdmissionForPath(pathname);
+                    }
                   }
                 }
-              }
-              signal?.throwIfAborted();
-              if (!worker || retained) {
-                assertCurrent();
-              }
+                signal?.throwIfAborted();
+                if (!worker || retained) {
+                  assertCurrent();
+                }
+                return run(currentIdentity, assertCurrent);
+              };
               return readWriter !== "history" &&
                 ((worker && getDatabaseEngineInput("agent")) ||
                   (observed.operation === "ordered-read" && (keys || readWriter !== undefined)))
                 ? await withAvailableWriter(
-                    () => run(currentIdentity, assertCurrent),
+                    dispatch,
                     signal,
                     typeof readWriter === "number" ? readWriter : undefined,
                   )
-                : await run(currentIdentity, assertCurrent);
+                : await dispatch();
             } finally {
               if (holders.at(-1) === holder) {
                 holders.pop();
@@ -679,6 +682,9 @@ export async function runOpenClawAgentWriteAdmissions<T>(
   const missing: string[] = [];
   for (const pathname of new Set([...requested.keys(), ...inherited])) {
     const prepared = requested.get(pathname)?.readIdentity;
+    if (prepared && prepared.canonicalPath !== pathname) {
+      throw new Error("Prepared session read lost its physical FIFO target");
+    }
     const admitted = prepared ? undefined : getSqliteDatabaseAdmissionIdentityForPath(pathname);
     const retained =
       canShareSqliteDatabaseAdmissions() &&
@@ -773,9 +779,6 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                     keys,
                     readWriter,
                   );
-                }
-                if (option.readIdentity.canonicalPath !== pathname) {
-                  throw new Error("Prepared session read lost its physical FIFO target");
                 }
                 observeBlockingWriter(pathname, timing);
                 return runQueuedStoreWrite({

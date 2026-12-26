@@ -11,7 +11,12 @@ import { beginPostgresReadSnapshotScope } from "../sqlite-schema-facts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { currentSqliteWorkerOperationAdmission } from "../sqlite-worker-operation-settlement.js";
 
-const sessionTransactions = new WeakSet<PostgresSqlConnection>();
+const sessionTransactions = new WeakMap<PostgresSqlConnection, ReadonlySet<string>>();
+function lockKeys(value: string | readonly string[]) {
+  return new Set(
+    (typeof value === "string" ? [value] : value).map((name) => name.trim().toLowerCase()),
+  );
+}
 
 const committingReads = new WeakSet<PostgresSqlConnection>();
 
@@ -84,8 +89,16 @@ function runTransaction<T>(
   const anchor = sqlPublicationAnchor(db);
   return withSqlitePostCommitPublications(anchor, () => {
     const nested = db.isTransaction && !reserved;
-    if (nested && options?.maintenance && sessionTransactions.has(db)) {
+    const held = nested ? sessionTransactions.get(db) : undefined;
+    if (held && options?.maintenance) {
       throw new Error("Maintenance requires an exclusive PostgreSQL store transaction");
+    }
+    if (
+      held &&
+      options?.postgresSessionKey &&
+      [...lockKeys(options.postgresSessionKey)].some((key) => !held.has(key))
+    ) {
+      throw new Error("Nested PostgreSQL write exceeds the reserved session keys");
     }
     let writeCommitted = false;
     let closeReadScope: (() => void) | undefined;
@@ -106,9 +119,9 @@ function runTransaction<T>(
             : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT ${lock}(${db.advisoryLockKey})`,
         );
         if (session) {
-          sessionTransactions.add(db);
-          const keys = typeof session === "string" ? [session] : session;
-          for (const name of keys.map((k) => k.trim().toLowerCase()).toSorted()) {
+          const keys = lockKeys(session);
+          sessionTransactions.set(db, keys);
+          for (const name of [...keys].toSorted()) {
             const key = createHash("sha256").update(`${db.advisoryLockKey}:${name}`).digest();
             db.prepare("SELECT pg_advisory_xact_lock(?, ?)").get(
               key.readInt32BE(0),
