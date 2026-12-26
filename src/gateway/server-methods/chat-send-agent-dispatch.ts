@@ -298,6 +298,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       presentation.resolve(isRunCurrent() ? notice : null);
     }
   }
+  const onActiveRunSteerAccepted = (steeredRunId: string) =>
+    followSteeredTalkConsult({
+      connId: client?.connId,
+      consultRunId: clientRunId,
+      steeredRunId,
+    });
   const dispatchAdmission = {
     run: async <T>(operation: () => Promise<T>) => {
       using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
@@ -317,10 +323,17 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         using settlementWait = messageInjectionAttempt
           ? diagnostics.scope("detail.run_admission.steer_settlement.active_run_accept")
           : undefined;
+        const steeredRunId = messageInjectionAttempt?.targetRunId ?? messageInjectionTarget?.runId;
         void messageInjectionAttempt?.acceptance.then(
-          (accepted) =>
-            accepted &&
-            settlementWait?.mark("detail.run_admission.steer_settlement.active_run_commit"),
+          (accepted) => {
+            if (!accepted) {
+              return;
+            }
+            settlementWait?.mark("detail.run_admission.steer_settlement.active_run_commit");
+            if (steeredRunId) {
+              onActiveRunSteerAccepted(steeredRunId);
+            }
+          },
           () => {},
         );
         acceptedMessageInjection = await settleChatSendMessageInjection(messageInjectionAttempt);
@@ -418,12 +431,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             workspacePreparation.assertCurrent();
           }
           const assertWorkspaceRunOwnership = workspacePreparation?.assertCurrent;
-          const onActiveRunSteerAccepted = (steeredRunId: string) =>
-            followSteeredTalkConsult({
-              connId: client?.connId,
-              consultRunId: clientRunId,
-              steeredRunId,
-            });
           if (messageInjectionAttempt) {
             using _ = diagnostics.scope("detail.run_admission.steer_finalize");
             const injected = await finalizeAcceptedChatSendMessageInjection({
@@ -435,7 +442,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               session,
               startedAt: admissionStartedAt,
               target: messageInjectionTarget!,
-              onActiveRunSteerAccepted,
             });
             assertWorkspaceRunOwnership?.();
             if (injected) {

@@ -321,6 +321,7 @@ export type RelaySession = {
   steeredReplies: Map<string, SteeredReplies>;
   lateResults: {
     follow: (runId: string) => void;
+    unfollow: (runId: string) => void;
     settle: (
       registration: RelayAgentRunRegistration | undefined,
       result: unknown,

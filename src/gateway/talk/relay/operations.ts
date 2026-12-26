@@ -388,6 +388,7 @@ export function followSteeredTalkConsult(params: {
       session.steeredReplies.set(params.steeredRunId, follower);
     }
     follower.add(callId);
+    session.lateResults.unfollow(params.consultRunId);
   }
 }
 

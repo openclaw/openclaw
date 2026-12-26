@@ -11,6 +11,8 @@ type SpeechEntry = {
   run: () => Array<void | Promise<void>>;
 };
 
+type QueuedEntry = SpeechEntry & { epoch: number | undefined };
+
 export type RelaySpeechHost = {
   /** Changes when a cancelled turn or continuity reset retires earlier work; undefined once closed. */
   epoch: () => number | undefined;
@@ -18,15 +20,17 @@ export type RelaySpeechHost = {
   isContinuous: () => boolean;
   onFailure: (error: unknown) => void;
   onProviderError: (error: Error) => void;
+  /** Nothing waits here and the last result has been heard, so other speech may follow. */
+  onIdle: () => void;
 };
 
 /** Submits spoken results one after another, each once the previous one has been heard. */
 export class RelaySpeechQueue {
-  private submittingUntil = 0;
+  private submitting?: { epoch: number | undefined };
   private acceptedUntil = 0;
   private respondingUntil = 0;
   private playbackEndsAt = 0;
-  private entries: Array<SpeechEntry & { epoch: number | undefined }> = [];
+  private entries: QueuedEntry[] = [];
   private timer?: ReturnType<typeof setTimeout>;
   private isSpeaking = false;
   private handledSubmissions = 0;
@@ -76,6 +80,9 @@ export class RelaySpeechQueue {
     this.isSpeaking = true;
     try {
       await submit();
+      if (this.acceptedUntil === until) {
+        this.acceptedUntil = Date.now() + RESPONSE_WAIT_MS;
+      }
     } catch (error) {
       if (this.acceptedUntil === until) {
         this.acceptedUntil = 0;
@@ -127,15 +134,16 @@ export class RelaySpeechQueue {
     const now = Date.now();
     return (
       this.host.isConnected() &&
-      now >= this.submittingUntil &&
+      (!this.submitting || this.submitting.epoch !== this.host.epoch()) &&
       (this.host.isContinuous() ||
         now >= Math.max(this.acceptedUntil, this.respondingUntil, this.playbackEndsAt))
     );
   }
 
-  private async submit(entry: SpeechEntry): Promise<void> {
-    const until = Date.now() + RESPONSE_WAIT_MS;
-    this.submittingUntil = until;
+  /** Holds back the rest until the provider has decided, as a refusal changes what is said next. */
+  private async submit(entry: QueuedEntry): Promise<void> {
+    const submitting = { epoch: entry.epoch };
+    this.submitting = submitting;
     try {
       const results = await Promise.allSettled(
         entry.run().map((result) => Promise.resolve(result)),
@@ -145,8 +153,8 @@ export class RelaySpeechQueue {
         this.host.onFailure(refused.reason);
       }
     } finally {
-      if (this.submittingUntil === until) {
-        this.submittingUntil = 0;
+      if (this.submitting === submitting) {
+        this.submitting = undefined;
         this.pump();
       }
     }
@@ -161,6 +169,7 @@ export class RelaySpeechQueue {
       const entry = this.entries.shift();
       if (!entry) {
         this.isSpeaking = false;
+        this.host.onIdle();
         return;
       }
       void this.submit(entry).catch(this.host.onFailure);

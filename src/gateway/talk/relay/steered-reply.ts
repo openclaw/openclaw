@@ -66,7 +66,6 @@ export class SteeredReplyFollower implements SteeredReplies {
   private readonly unheardCallIds = new Set<string>();
   /** Older consults whose newer one got the answer; the provider may refuse to close them. */
   private readonly answeredCallIds = new Set<string>();
-  private readonly answering = new Set<Promise<void>>();
   private readonly work = new AsyncWorkScope();
   private waitingLaterEntries = 0;
   private preambleOpen = false;
@@ -301,13 +300,7 @@ export class SteeredReplyFollower implements SteeredReplies {
     const open = this.stillOpen(callIds);
     const newest = open.at(-1);
     if (newest !== undefined) {
-      const answer: Promise<void> = this.answer(
-        newest,
-        texts.join("\n\n"),
-        open.slice(0, -1),
-      ).finally(() => this.answering.delete(answer));
-      this.answering.add(answer);
-      return [answer];
+      return [this.answer(newest, texts.join("\n\n"), open.slice(0, -1))];
     }
     const text = laterTexts.join("\n\n");
     return text
@@ -404,17 +397,9 @@ export class SteeredReplyFollower implements SteeredReplies {
       owner: this,
       run: () => {
         this.stop();
-        return this.answering.size > 0 ? [this.afterAnswers(settleOpen)] : settleOpen();
+        return settleOpen();
       },
     });
-  }
-
-  /** A slow provider may still accept or refuse an answer after the queue stopped waiting for it. */
-  private async afterAnswers(settleOpen: () => Array<Promise<void>>): Promise<void> {
-    await Promise.allSettled(this.answering);
-    if (this.isCurrent) {
-      await Promise.all(settleOpen());
-    }
   }
 
   private stillOpen(callIds: string[]): string[] {

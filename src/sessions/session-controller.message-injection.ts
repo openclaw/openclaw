@@ -653,6 +653,15 @@ async function beginPreparedReplyMessageInjectionTarget(
           : "required",
       );
     }
+    const provenance = incomingOverlay?.inputProvenance;
+    if (
+      accepted &&
+      targetRunId &&
+      queueOptions?.isInboundUserMessage &&
+      (!provenance || provenance.kind === "external_user")
+    ) {
+      emitSteeredUserInput(targetRunId);
+    }
     acceptance.resolve(accepted);
     queueOptions?.onQueueAccepted?.(accepted);
   };
@@ -718,14 +727,6 @@ async function beginPreparedReplyMessageInjectionTarget(
             targetRunId,
             nativeInputIdentity,
           );
-        }
-        const provenance = incomingOverlay?.inputProvenance;
-        if (
-          targetRunId &&
-          queueOptions?.isInboundUserMessage &&
-          (!provenance || provenance.kind === "external_user")
-        ) {
-          emitSteeredUserInput(targetRunId);
         }
         return { status: "accepted" };
       })

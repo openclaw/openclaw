@@ -472,15 +472,20 @@ export async function runActiveReplySteer(
     });
     nativeOutcome = injectionAttempt.outcome;
     const steeredRunId = injectionAttempt.targetRunId ?? injectionTarget.runId;
+    void injectionAttempt.acceptance.then(
+      (accepted) => {
+        if (accepted && steeredRunId) {
+          params.opts?.onActiveRunSteerAccepted?.(steeredRunId);
+        }
+      },
+      () => {},
+    );
     const finalization = await finalizeReplyMessageInjectionAttempt({
       attempt: injectionAttempt,
       target: injectionTarget,
       inboundAudio: followupRun.currentInboundAudio === true,
       onOutcome: (outcome) => {
         replayForbidden = true;
-        if (outcome === "accepted" && steeredRunId) {
-          params.opts?.onActiveRunSteerAccepted?.(steeredRunId);
-        }
         if (replyOperationRunState) {
           replyOperationRunState.admission =
             outcome === "indeterminate"

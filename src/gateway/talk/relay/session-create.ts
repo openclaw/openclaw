@@ -160,6 +160,7 @@ export function createTalkRealtimeRelaySession(
       failureEmitted = true;
       emitError(issue);
     },
+    onIdle: () => lateResults.flush(),
   });
   const clearPlayback = (reason?: RelayClearReason) => {
     speech.noteOutputCleared();

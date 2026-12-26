@@ -527,6 +527,92 @@ describe("steered realtime relay consults", () => {
     },
   );
 
+  it.each([{ refused: false }, { refused: true }])(
+    "keeps the closing message behind an answer the provider is slow to decide on (%j)",
+    async ({ refused }) => {
+      startConsult("first");
+      steer("second");
+      const answer = Promise.withResolvers<void>();
+      bridge.submitToolResult.mockReturnValueOnce(answer.promise);
+      reply("The answer");
+      await end();
+      const closing = submit("first", { result: "All done" });
+      await vi.advanceTimersByTimeAsync(11_000);
+      await closing;
+      expect(results()).toEqual([["second", { result: "The answer" }]]);
+      if (refused) {
+        answer.reject(new Error("provider rejected"));
+      } else {
+        answer.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      const notice = refused ? [["second", UNHEARD]] : [];
+      expect(results().slice(1)).toEqual(notice);
+      await playResponse();
+      expect(results().slice(1)).toEqual([...notice, ["first", { result: "All done" }]]);
+    },
+  );
+
+  it("speaks in the next turn although the provider never decided on an answer", async () => {
+    steer("second");
+    bridge.submitToolResult.mockReturnValueOnce(new Promise<void>(() => {}));
+    reply("The answer");
+    void cancelTalkRealtimeRelayTurn({ relaySessionId: relay.id, connId: relay.connId });
+    request.onResponseDone?.({ status: "cancelled" });
+    steer("third");
+    reply("The other answer");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results().at(-1)).toEqual(["third", { result: "The other answer" }]);
+  });
+
+  describe("next to results of work that finishes late", () => {
+    function trackRun(callId: string) {
+      startConsult(callId);
+      relay.lateResults.follow(`run-${callId}`);
+      Object.assign(relay.activeAgentToolCalls.get(callId)!, {
+        isRunning: () => true,
+        onEnded: () => {},
+      });
+    }
+
+    it("speaks a late result once the steered answer has been heard", async () => {
+      trackRun("first");
+      steer("second");
+      void submit("first", { error: "OpenClaw tool call timed out" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(results()).toEqual([["first", { result: expect.stringContaining("still working") }]]);
+      reply("The answer");
+      emitSessionTranscriptUpdate({
+        agentId: "main",
+        sessionId: "session",
+        sessionKey: "agent:main:main",
+        runId: "run-first",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "42 tests passed" }],
+        },
+      });
+      await playResponse();
+      expect(results().slice(1)).toEqual([["second", { result: "The answer" }]]);
+      expect(bridge.sendUserMessage).not.toHaveBeenCalled();
+      reply("Halfway done");
+      await playResponse();
+      expect(laterTexts()).toEqual(["Halfway done"]);
+      await playResponse();
+      expect(bridge.sendUserMessage).toHaveBeenCalledTimes(2);
+      expect(bridge.sendUserMessage.mock.lastCall?.[0]).toMatch(/\n42 tests passed$/);
+    });
+
+    it("promises no later result for a consult another run answers", async () => {
+      voiceBound(false);
+      trackRun("second");
+      follow("second");
+      await end({ phase: "error", error: "boom", executionSettled: true });
+      expect(results()).toEqual([["second", FAILED]]);
+    });
+  });
+
   describe("when closing an older consult fails", () => {
     function answerNewest(closeOlder: (error: Error) => void) {
       steer("second");
