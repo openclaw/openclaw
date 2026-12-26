@@ -51,8 +51,15 @@ export function notifyPreparedModelCatalogPublication(
 
 const publicationListeners = new Set<(event: PreparedModelRuntimePublicationEvent) => void>();
 let modelFactsRevision = 0;
+let fastModeSupportRevision = 0;
 
 export const getPreparedModelFactsRevision = () => modelFactsRevision;
+export const getFastModeSupportRevision = () => fastModeSupportRevision;
+
+export function notifyFastModeSupportChanged(): void {
+  fastModeSupportRevision++;
+  notifyPreparedModelRuntimePublication({ phase: "catalog-observation", modelFactsChanged: false });
+}
 
 type PendingCatalogProviders = Partial<
   Record<PreparedModelCatalogAcquisitionKind | "replay", readonly string[]>

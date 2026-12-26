@@ -8,11 +8,17 @@ export type FastModeUnsupportedAnswers = {
   unsaved: Set<string>;
   saving: Set<string>;
   settled: boolean;
-  onChange?: () => void;
+  changed: Set<() => void>;
 };
 
 export function createFastModeUnsupportedAnswers(): FastModeUnsupportedAnswers {
-  return { known: new Set(), unsaved: new Set(), saving: new Set(), settled: false };
+  return {
+    known: new Set(),
+    unsaved: new Set(),
+    saving: new Set(),
+    settled: false,
+    changed: new Set(),
+  };
 }
 
 export function createFastModeUnsupportedModels(params: {
@@ -20,7 +26,8 @@ export function createFastModeUnsupportedModels(params: {
   openStore: () => FastModeUnsupportedStore;
   warn: (message: string) => void;
 }) {
-  const { known, unsaved, saving } = params.answers;
+  const { known, unsaved, saving, changed } = params.answers;
+  const publish = () => changed.forEach((notify) => notify());
   let store: FastModeUnsupportedStore | undefined;
   const open = () => (store ??= params.openStore());
   const warn = (error: unknown) =>
@@ -47,7 +54,7 @@ export function createFastModeUnsupportedModels(params: {
   const settle = (learned: boolean) => {
     if (learned || !params.answers.settled) {
       params.answers.settled = true;
-      params.answers.onChange?.();
+      publish();
     }
   };
   const load = () =>
@@ -72,6 +79,7 @@ export function createFastModeUnsupportedModels(params: {
         },
       ));
   return {
+    live,
     ready: async () => {
       if (!live()) {
         return false;
@@ -91,7 +99,7 @@ export function createFastModeUnsupportedModels(params: {
       known.add(modelId);
       unsaved.add(modelId);
       save(modelId, warn);
-      params.answers.onChange?.();
+      publish();
     },
   };
 }

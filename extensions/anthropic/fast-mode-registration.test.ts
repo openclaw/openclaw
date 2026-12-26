@@ -25,6 +25,7 @@ function register(
   options: {
     failWrites?: boolean;
     retireOnRead?: boolean;
+    holdRead?: Promise<void>;
     registerPlugin?: typeof registerAnthropicPlugin;
   } = {},
 ) {
@@ -39,6 +40,7 @@ function register(
     }
     return {
       entries: async () => {
+        await options.holdRead;
         retired ||= options.retireOnRead ?? false;
         if (retired) {
           throw new Error('Plugin "anthropic" runtime is no longer active.');
@@ -56,10 +58,10 @@ function register(
       },
     };
   });
-  const runServices = (step: "start" | "stop", notifyModelCatalogChanged?: () => void) =>
+  const runServices = (step: "start" | "stop", notifyFastModeSupportChanged?: () => void) =>
     Promise.all(
       registerService.mock.calls.map(([service]) =>
-        service[step]?.({ notifyModelCatalogChanged } as never),
+        service[step]?.({ notifyFastModeSupportChanged } as never),
       ),
     );
   (options.registerPlugin ?? registerAnthropicPlugin)(
@@ -180,18 +182,30 @@ it("does not let a warmed registration that retired take over from a live one", 
   expect(warmed.warn).not.toHaveBeenCalled();
 });
 
-it("uses the started registration for requests through one that registered later and retired", async () => {
-  const stored = ["claude-fable-5-7"];
-  const live = register(stored);
-  const prepared = register([]);
-  prepared.retire();
-  await live.startServices();
+it.each(["before", "after"])(
+  "saves a refusal through the started registration when another retired %s the start",
+  async (when) => {
+    const stored = ["claude-fable-5-7"];
+    const refused = `claude-fable-5-${when === "before" ? 8 : 9}`;
+    const live = register(stored);
+    if (when === "after") {
+      await live.startServices();
+    }
+    const prepared = register([]);
+    if (when === "after") {
+      await send(prepared.provider, "claude-fable-5-7");
+    }
+    prepared.retire();
+    if (when === "before") {
+      await live.startServices();
+    }
 
-  expect(await send(prepared.provider, "claude-fable-5-7")).not.toHaveProperty("speed");
-  expect(await send(prepared.provider, "claude-fable-5-8", true)).toHaveProperty("speed", "fast");
-  await vi.waitFor(() => expect(stored).toEqual(["claude-fable-5-7", "claude-fable-5-8"]));
-  expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
-});
+    expect(await send(prepared.provider, "claude-fable-5-7")).not.toHaveProperty("speed");
+    expect(await send(prepared.provider, refused, true)).toHaveProperty("speed", "fast");
+    await vi.waitFor(() => expect(stored).toEqual(["claude-fable-5-7", refused]));
+    expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
+  },
+);
 
 const modelList = (provider: ProviderPlugin, modelIds: string[]) =>
   modelIds.map((modelId) =>
@@ -216,7 +230,7 @@ it("tells clients to read the model list again when stored answers settle or a r
 
   expect(modelList(live.provider, models)).toEqual([undefined, undefined]);
   await live.startServices(notify);
-  expect(lists).toEqual([[false, true]]);
+  await vi.waitFor(() => expect(lists).toEqual([[false, true]]));
   const later = register(["claude-opus-5-2"], { registerPlugin });
   expect(modelList(later.provider, models)).toEqual([false, true]);
 
@@ -251,7 +265,9 @@ it("answers a model list from memory without opening the store", async () => {
   const { provider, startServices, openStore } = register(["claude-opus-5-2"], { registerPlugin });
   modelList(provider, ["claude-opus-5-2"]);
   expect(openStore).not.toHaveBeenCalled();
-  await startServices();
+  const settled = vi.fn();
+  await startServices(settled);
+  await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
   openStore.mockClear();
 
   expect(modelList(provider, ["claude-opus-5-2", "claude-opus-5-5"])).toEqual([false, true]);
@@ -266,10 +282,51 @@ it("settles through the live store after a registration retired during its read"
   const live = register(stored, { registerPlugin });
   const notify = vi.fn();
   await retiring.startServices(notify);
+  await vi.waitFor(() => expect(retiring.warn).toHaveBeenCalledOnce());
   expect(modelList(live.provider, ["claude-opus-5-5"])).toEqual([undefined]);
   expect(notify).not.toHaveBeenCalled();
 
   await live.startServices(notify);
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
   expect(modelList(live.provider, ["claude-opus-5-2", "claude-opus-5-5"])).toEqual([false, true]);
-  expect(notify).toHaveBeenCalledOnce();
+});
+
+it("starts the service while the store read is pending and tells clients once it settles", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const { promise: holdRead, resolve: release } = Promise.withResolvers<void>();
+  const { provider, startServices } = register(["claude-opus-5-2"], { registerPlugin, holdRead });
+  const models = ["claude-opus-5-2", "claude-opus-5-5"];
+  const notify = vi.fn();
+
+  await startServices(notify);
+  expect(modelList(provider, models)).toEqual([undefined, undefined]);
+  expect(notify).not.toHaveBeenCalled();
+
+  release();
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
+  expect(modelList(provider, models)).toEqual([false, true]);
+});
+
+it("keeps the running service's store and clients when a replacement stops again", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const stored: string[] = [];
+  const live = register(stored, { registerPlugin });
+  const candidate = register([], { registerPlugin });
+  const [notifyLive, notifyCandidate] = [vi.fn(), vi.fn()];
+  await live.startServices(notifyLive);
+  await candidate.startServices(notifyCandidate);
+  await candidate.stopServices(notifyCandidate);
+  candidate.retire();
+  const prepared = register([], { registerPlugin });
+  prepared.retire();
+  await send(live.provider, "claude-opus-5-5");
+  notifyLive.mockClear();
+  notifyCandidate.mockClear();
+
+  await send(prepared.provider, "claude-opus-5-5", true);
+  await vi.waitFor(() => expect(stored).toEqual(["claude-opus-5-5"]));
+  expect(notifyLive).toHaveBeenCalledOnce();
+  expect(notifyCandidate).not.toHaveBeenCalled();
 });

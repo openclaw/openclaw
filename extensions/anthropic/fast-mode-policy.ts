@@ -10,6 +10,7 @@ import { CLAUDE_CLI_BACKEND_ID } from "./cli-constants.js";
 export type AnthropicServiceTier = "auto" | "standard_only";
 
 type LearnedFastModeUnsupported = {
+  live(): boolean;
   ready(): Promise<boolean>;
   settled(): boolean;
   has(modelId: string): boolean;
@@ -17,9 +18,24 @@ type LearnedFastModeUnsupported = {
 };
 
 let learnedUnsupported: LearnedFastModeUnsupported | undefined;
+const startedUnsupported: LearnedFastModeUnsupported[] = [];
 
 export function setLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  if (!startedUnsupported.at(-1)?.live()) {
+    learnedUnsupported = models;
+  }
+}
+
+export function startLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  startedUnsupported.push(models);
   learnedUnsupported = models;
+}
+
+export function stopLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  startedUnsupported.splice(0, Infinity, ...startedUnsupported.filter((entry) => entry !== models));
+  if (learnedUnsupported === models) {
+    learnedUnsupported = startedUnsupported.at(-1) ?? models;
+  }
 }
 
 export async function whenFastModeAnswersLoaded(): Promise<void> {

@@ -12,6 +12,7 @@ import { resolveSelectedModelCredential } from "../../agents/model-auth-selected
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createPreparedAccountCatalogAccess } from "../../agents/prepared-model-runtime.catalog-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import { notifyFastModeSupportChanged } from "../../agents/prepared-model-runtime.publication-events.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { connectUserModelAccount } from "../../state/user-model-accounts.js";
@@ -577,7 +578,9 @@ it("publishes a settled Fast answer from an already prepared catalog", async () 
 
   expect(support()).toEqual([undefined, undefined]);
   answers.set(ids[0]!, true).set(ids[1]!, true);
+  notifyFastModeSupportChanged();
   expect(support()).toEqual([true, true]);
   answers.set(ids[1]!, false);
+  notifyFastModeSupportChanged();
   expect(support()).toEqual([true, false]);
 });

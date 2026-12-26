@@ -50,6 +50,8 @@ import {
 import {
   resolveFastModeSupport,
   setLearnedFastModeUnsupported,
+  startLearnedFastModeUnsupported,
+  stopLearnedFastModeUnsupported,
   whenFastModeAnswersLoaded,
 } from "./fast-mode-policy.js";
 import {
@@ -599,17 +601,20 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
   api.registerService({
     apiVersion: 2,
     id: "anthropic-fast-mode-answers",
-    start: async (ctx) => {
-      fastModeUnsupportedAnswers.onChange = undefined;
-      await useLiveAnswers();
-      fastModeUnsupportedAnswers.onChange = ctx.notifyModelCatalogChanged;
-      if (fastModeUnsupported.settled()) {
-        ctx.notifyModelCatalogChanged?.();
+    start: (ctx) => {
+      startLearnedFastModeUnsupported(fastModeUnsupported);
+      if (ctx.notifyFastModeSupportChanged) {
+        fastModeUnsupportedAnswers.changed.add(ctx.notifyFastModeSupportChanged);
+        if (fastModeUnsupported.settled()) {
+          ctx.notifyFastModeSupportChanged();
+        }
       }
+      void fastModeUnsupported.ready();
     },
     stop: (ctx) => {
-      if (fastModeUnsupportedAnswers.onChange === ctx.notifyModelCatalogChanged) {
-        fastModeUnsupportedAnswers.onChange = undefined;
+      stopLearnedFastModeUnsupported(fastModeUnsupported);
+      if (ctx.notifyFastModeSupportChanged) {
+        fastModeUnsupportedAnswers.changed.delete(ctx.notifyFastModeSupportChanged);
       }
     },
   });

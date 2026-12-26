@@ -257,27 +257,41 @@ describe("startPluginServices", () => {
     expect(rollback).toHaveBeenCalledOnce();
   });
 
-  it("publishes a model catalog change for a service until it stops", async () => {
+  it("lets only the owner of a Fast answer publish its change, until the service stops", async () => {
     const published = vi.fn();
     onTestFinished(registerPreparedModelRuntimePublicationListener(published));
-    let context: OpenClawPluginServiceContext | undefined;
-    const handle = await start(
-      createRegistry([
-        {
-          id: "catalog",
-          start(ctx) {
-            context = ctx;
-            ctx.notifyModelCatalogChanged?.();
-          },
-        },
-      ]),
+    const contexts: OpenClawPluginServiceContext[] = [];
+    const service = {
+      id: "fast",
+      start: (ctx: OpenClawPluginServiceContext) => void contexts.push(ctx),
+    };
+    const registry = createRegistry([service]);
+    const provider = { id: "fixture", label: "Fixture", auth: [] };
+    registry.providers.push(
+      { pluginId: "plugin:test", source: "test", provider },
+      {
+        pluginId: "plugin:other",
+        source: "test",
+        provider: { ...provider, resolveFastModeSupport: () => true },
+      },
     );
+    await (await start(registry)).stop();
+    expect(contexts[0]?.notifyFastModeSupportChanged).toBeUndefined();
+
+    const owning = createRegistry([service]);
+    owning.providers.push({
+      pluginId: "plugin:test",
+      source: "test",
+      provider: { ...provider, resolveFastModeSupport: () => true },
+    });
+    const handle = await start(owning);
+    contexts[1]?.notifyFastModeSupportChanged?.();
     expect(published).toHaveBeenCalledExactlyOnceWith({
       phase: "catalog-observation",
       modelFactsChanged: false,
     });
     await handle.stop();
-    context?.notifyModelCatalogChanged?.();
+    contexts[1]?.notifyFastModeSupportChanged?.();
     expect(published).toHaveBeenCalledOnce();
   });
 

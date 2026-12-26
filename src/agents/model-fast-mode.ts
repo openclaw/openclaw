@@ -12,6 +12,7 @@ import type { UltrafastFallback } from "../shared/fast-mode.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
+import { getFastModeSupportRevision } from "./prepared-model-runtime.publication-events.js";
 import {
   resolveProviderFastModeRequestCapabilities,
   resolveProviderRequestCapabilities,
@@ -113,10 +114,16 @@ export function createModelSpeedPolicyResolver(params: {
           baseUrl: route.baseUrl,
         }),
     };
-    return () => ({
-      supportsFastMode: policy.resolveFastModeSupport?.(context),
-      ...stable,
-    });
+    let revision: number | undefined;
+    let current: ModelSpeedPolicy = stable;
+    return () => {
+      const latest = getFastModeSupportRevision();
+      if (revision !== latest) {
+        current = { supportsFastMode: policy.resolveFastModeSupport?.(context), ...stable };
+        revision = latest;
+      }
+      return current;
+    };
   };
   const prepared = new WeakMap<
     ModelCatalogEntry,
