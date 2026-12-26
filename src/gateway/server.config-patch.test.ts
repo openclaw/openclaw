@@ -166,6 +166,26 @@ describe("gateway config methods", () => {
     fixturePaths: ["logging.json5"],
   });
 
+  it("returns complete recovery advice when config.apply would remove the gateway mode", async () => {
+    const original = await getCurrentConfigObject();
+    await writeJsonFile(original.path, {
+      ...original.config,
+      gateway: { mode: "local", reload: { mode: "off" } },
+    });
+    invalidateConfigGetResponseCache();
+    const current = await getCurrentConfigObject();
+    const before = await fs.readFile(current.path, "utf8");
+
+    const result = await sendConfigApply(
+      configRawPayload({ logging: { level: "info" } }, current.hash),
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.error?.message).toContain("openclaw doctor --fix first.");
+    expect(result.error?.message).not.toContain(current.path);
+    expect(await fs.readFile(current.path, "utf8")).toBe(before);
+  });
+
   it.each(["config.patch", "config.set", "config.apply"])(
     "%s rejects an include-only stale draft and accepts a reloaded draft",
     async (method) => {
