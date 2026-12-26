@@ -4,6 +4,7 @@ import { prepareAgentRunTerminalReply } from "openclaw/plugin-sdk/agent-harness-
 type SteeringAssistantPrefix = {
   itemId: string;
   text: string;
+  preparedText: string;
   completed: boolean;
   split: boolean;
   segment: number;
@@ -23,10 +24,18 @@ export class CodexSteeringAssistantSegments {
   private readonly completed = new Map<string, number>();
   private readonly handoffItems = new Set<string>();
   private handoffGeneration = 0;
-  private readonly persisted = new Map<string, { text: string; nextSegment: number }>();
+  private readonly persisted = new Map<
+    string,
+    { text: string; preparedText: string; nextSegment: number }
+  >();
   private readonly pending = new Map<string, SteeringAssistantPrefix>();
   private readonly occurrences = new Map<string, AssistantOccurrences>();
   private readonly receiptIds = new Map<string, readonly string[]>();
+  private readonly heldAfterCut = new Map<
+    string,
+    { text: string; raw: string; awaiting: Set<string> }
+  >();
+  private readonly retracted = new Set<string>();
 
   beginSnapshot(): void {
     this.pending.clear();
@@ -86,7 +95,66 @@ export class CodexSteeringAssistantSegments {
     return this.visible.has(itemId);
   }
 
+  passStream(
+    itemId: string,
+    delta: string,
+    rawDelta = delta,
+  ): { delta: string; resend: boolean } | undefined {
+    if (this.retracted.delete(itemId)) {
+      this.heldAfterCut.delete(itemId);
+      return { delta, resend: true };
+    }
+    const held = this.heldAfterCut.get(itemId);
+    if (!held) {
+      return { delta, resend: false };
+    }
+    if (held.awaiting.size > 0) {
+      held.text += delta;
+      held.raw += rawDelta;
+      return undefined;
+    }
+    this.heldAfterCut.delete(itemId);
+    return { delta: held.text + delta, resend: false };
+  }
+
+  settleHolds(steerId: string | undefined): void {
+    for (const [itemId, held] of this.heldAfterCut) {
+      if (steerId === undefined) {
+        held.awaiting.clear();
+      } else {
+        held.awaiting.delete(steerId);
+      }
+      if (held.awaiting.size === 0 && !held.raw) {
+        this.heldAfterCut.delete(itemId);
+      }
+    }
+  }
+
+  retractAbandoned(itemId: string) {
+    const occurrence = this.occurrences.get(itemId);
+    if (
+      !this.visible.has(itemId) ||
+      this.completed.has(itemId) ||
+      (this.persisted.has(itemId) && !occurrence?.current) ||
+      this.heldAfterCut.has(itemId)
+    ) {
+      return undefined;
+    }
+    this.visible.delete(itemId);
+    this.retracted.add(itemId);
+    const committed = this.persisted.get(itemId)?.preparedText ?? "";
+    return {
+      itemId,
+      occurrenceId: occurrence?.current ?? occurrence?.ids.at(-1),
+      text: committed,
+      delta: "",
+      replace: true as const,
+    };
+  }
+
   recordCompletion(itemId: string): void {
+    this.heldAfterCut.delete(itemId);
+    this.retracted.delete(itemId);
     if (!this.completed.has(itemId)) {
       this.completed.set(itemId, this.handoffGeneration);
     }
@@ -124,13 +192,26 @@ export class CodexSteeringAssistantSegments {
     itemId: string,
     text: string | undefined,
     completed: boolean,
+    steerId: string,
+    preparedText: string,
   ):
     | { itemId: string; text: string; split: boolean; occurrenceIds: readonly string[] }
     | undefined {
     if (text === undefined) {
       return undefined;
     }
-    const remainder = this.remainingText(itemId, text);
+    let shown = text;
+    let shownPrepared = preparedText;
+    if (!completed) {
+      const held = this.heldAfterCut.get(itemId) ?? { text: "", raw: "", awaiting: new Set() };
+      held.awaiting.add(steerId);
+      this.heldAfterCut.set(itemId, held);
+      if (held.raw && text.endsWith(held.raw)) {
+        shown = text.slice(0, -held.raw.length);
+        shownPrepared = preparedText.slice(0, preparedText.length - held.text.length);
+      }
+    }
+    const remainder = this.remainingText(itemId, shown);
     if (
       prepareAgentRunTerminalReply({ rawText: remainder }).terminalReply.disposition !== "visible"
     ) {
@@ -148,7 +229,8 @@ export class CodexSteeringAssistantSegments {
     this.receiptIds.set(mirrorItemId, occurrenceIds);
     this.pending.set(mirrorItemId, {
       itemId,
-      text,
+      text: shown,
+      preparedText: shownPrepared,
       completed,
       split,
       segment,
@@ -173,6 +255,7 @@ export class CodexSteeringAssistantSegments {
     if (prefix.split) {
       this.persisted.set(prefix.itemId, {
         text: prefix.text,
+        preparedText: prefix.preparedText,
         nextSegment: prefix.segment + 1,
       });
     }

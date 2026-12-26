@@ -122,23 +122,31 @@ export class CodexAssistantProjection {
       prepared = { accumulator: createStreamingDirectiveAccumulator(), text: "" };
       this.preparedStreams.set(itemId, prepared);
     }
-    const preparedDelta = prepared.accumulator.consume(delta, { final })?.text ?? "";
-    const appendBase = prepared.text;
-    prepared.text += preparedDelta;
+    const consumedDelta = prepared.accumulator.consume(delta, { final })?.text ?? "";
+    const preparedBase = prepared.text;
+    prepared.text += consumedDelta;
+    const passed = this.steeringSegments.passStream(itemId, consumedDelta, delta);
+    if (passed === undefined) {
+      return;
+    }
+    const preparedDelta = passed.delta;
+    const resend = replacement || passed.resend;
+    const releasedLength = preparedDelta.length - consumedDelta.length;
+    const appendBase = releasedLength ? preparedBase.slice(0, -releasedLength) : preparedBase;
     if (phase === "final_answer") {
       this.emitAnswerCandidate(itemId, "candidate", preparedDelta || delta);
     }
-    if (!preparedDelta && !replacement) {
+    if (!preparedDelta && !resend) {
       return;
     }
     const streamPayload = {
       text: prepared.text,
-      delta: replacement ? "" : preparedDelta,
-      ...(replacement ? { replace: true as const } : {}),
+      delta: resend ? "" : preparedDelta,
+      ...(resend ? { replace: true as const } : {}),
     };
     this.emitAgentEvent({
       stream: "assistant",
-      assistantAppendBase: replacement ? undefined : appendBase,
+      assistantAppendBase: resend ? undefined : appendBase,
       data: {
         itemId,
         occurrenceId,
@@ -157,6 +165,9 @@ export class CodexAssistantProjection {
   ): Promise<void> {
     if (item?.type === "agentMessage" && this.suppressItem(item.id)) {
       return;
+    }
+    if (item?.type === "userMessage") {
+      this.recordSteerConsumed(item.clientId);
     }
     this.noteNativeWorkBarrier(item);
     this.rememberAssistantPhase(item);
@@ -364,6 +375,7 @@ export class CodexAssistantProjection {
   collectSteeringAssistantMessages(
     completedItemIds: ReadonlySet<string>,
     options: AssistantMessageOptions,
+    steerId: string,
   ): Array<{ itemId: string; message: AssistantMessage }> {
     this.steeringSegments.beginSnapshot();
     return this.assistantItemOrder.flatMap((itemId) => {
@@ -378,7 +390,13 @@ export class CodexAssistantProjection {
       ) {
         return [];
       }
-      const segment = this.steeringSegments.capture(itemId, sourceText, completed);
+      const segment = this.steeringSegments.capture(
+        itemId,
+        sourceText,
+        completed,
+        steerId,
+        this.preparedStreams.get(itemId)?.text ?? "",
+      );
       if (!segment) {
         return [];
       }
@@ -391,6 +409,27 @@ export class CodexAssistantProjection {
         : (this.assistantTimestampByItem.get(itemId) ?? message.timestamp);
       return [{ itemId: segment.itemId, message }];
     });
+  }
+
+  private recordSteerConsumed(steerId: unknown): void {
+    this.steeringSegments.settleHolds(typeof steerId === "string" ? steerId : undefined);
+    for (const itemId of this.assistantItemOrder) {
+      if (this.isNonTerminalAssistantItem(itemId)) {
+        continue;
+      }
+      const retraction = this.steeringSegments.retractAbandoned(itemId);
+      if (!retraction) {
+        continue;
+      }
+      if (itemId === this.visibleAnswerCandidateItemId) {
+        this.supersedeVisibleAnswerCandidate();
+      }
+      this.emitAgentEvent({ stream: "assistant", data: retraction });
+    }
+  }
+
+  settleSteeringHolds(steerId: string): void {
+    this.steeringSegments.settleHolds(steerId);
   }
 
   markSteeringMessagePersisted(mirrorItemId: string): void {
