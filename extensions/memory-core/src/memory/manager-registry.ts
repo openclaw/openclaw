@@ -91,6 +91,10 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
     lifecycle.prepare = (reload) => this.prepareManagersForReload(reload);
   }
 
+  get gatewaySignal() {
+    return this.lifecycle.gatewaySignal;
+  }
+
   private get reload() {
     return this.lifecycle.reload;
   }

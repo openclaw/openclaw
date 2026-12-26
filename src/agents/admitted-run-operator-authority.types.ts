@@ -28,6 +28,7 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   device?: Readonly<{ deviceId: string; key: string }>;
   deviceScopeCeiling?: readonly string[];
   authPolicy?: GatewayAuthPolicyFacts;
+  roleOnly?: true;
   sharedGeneration?: string;
   ingress?: Readonly<
     RemoteIngressPrincipalIdentity & {

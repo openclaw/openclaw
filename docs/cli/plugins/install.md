@@ -214,7 +214,9 @@ openclaw plugins disable <ids...>
 
 Both commands handle the ids in order and stop at the first failure. Earlier changes stay.
 
-`enable` does not override `plugins.deny`, a restrictive `plugins.allow`, or globally disabled plugins.
+`enable` does not override `plugins.deny` or globally disabled plugins. A restrictive
+`plugins.allow` also blocks it, except that explicitly enabling ClickClack adds
+`clickclack` to the list.
 Change that config first.
 
 ## Related

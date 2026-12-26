@@ -170,7 +170,7 @@ export class GatewayClient {
               gatewayScope: deviceAuthScope,
               onSnapshot: observe(params),
             });
-            return suppressStoredAuth ? null : load;
+            return load && suppressStoredAuth ? { ...load, persistenceOnly: true } : load;
           }
         : readOnly
           ? suppressStoredAuth

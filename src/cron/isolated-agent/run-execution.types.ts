@@ -36,6 +36,7 @@ export type CronRunExecutionParams = Pick<
   | "liveSelection"
   | "cronSession"
   | "commandBody"
+  | "workspaceNotice"
   | "inputProvenance"
   | "persistSessionEntry"
   | "preRunSessionPersisted"

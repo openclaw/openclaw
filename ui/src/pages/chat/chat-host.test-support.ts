@@ -81,6 +81,7 @@ export function expectRpc(
   request: unknown,
   method: string,
   payload: unknown = expect.anything(),
+  resentOnReconnect = true,
 ): void {
   expect(request).toHaveBeenCalledWith(
     method,
@@ -89,6 +90,7 @@ export function expectRpc(
       ? {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
           signal: expect.any(AbortSignal),
+          ...(resentOnReconnect ? { resentOnReconnect } : {}),
           retainSentResultOnAbort: true,
         }
       : { timeoutMs: 30_000 },

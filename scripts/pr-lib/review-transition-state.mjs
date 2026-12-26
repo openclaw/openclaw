@@ -23,15 +23,15 @@ function records(...args) {
 }
 
 function tree(commit) {
-  return new Map(
-    records("ls-tree", "-r", "-z", commit).map((record) => {
-      const match = /^([0-7]{6}) (?:blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/.exec(record);
-      if (!match) {
-        throw new Error("Invalid transition tree entry");
-      }
-      return [match[3], `${match[1]} ${match[2]}`];
-    }),
-  );
+  const entries = new Map();
+  for (const record of records("ls-tree", "-r", "-z", commit)) {
+    const match = /^([0-7]{6}) (?:blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/.exec(record);
+    if (!match) {
+      throw new Error("Invalid transition tree entry");
+    }
+    entries.set(match[3], `${match[1]} ${match[2]}`);
+  }
+  return entries;
 }
 
 function mergeResolveUndoCandidate() {
@@ -261,15 +261,16 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     }
     const from = tree(source);
     const to = source === target ? from : tree(target);
-    const index = new Map(
-      records("ls-files", "--stage", "-z").map((record) => {
-        const match = /^([0-7]{6}) ([a-f0-9]{40}) 0\t([\s\S]+)$/.exec(record);
-        if (!match) {
-          throw new Error("Unmerged transition index");
-        }
-        return [match[3], `${match[1]} ${match[2]}`];
-      }),
-    );
+    const index = new Map();
+    let hasHiddenEntries = false;
+    for (const record of records("ls-files", "--stage", "-v", "-z")) {
+      const match = /^. ([0-7]{6} [a-f0-9]{40}) 0\t([\s\S]+)$/.exec(record);
+      if (!match) {
+        throw new Error("Unmerged transition index");
+      }
+      hasHiddenEntries ||= record[0] !== "H";
+      index.set(match[2], match[1]);
+    }
     // Intent-to-add has a normal H tag and can match an empty endpoint blob.
     // Compare both Git views; retain all hidden flags and conflict metadata on refusal.
     const indexDiff = [
@@ -282,7 +283,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       "-z",
     ];
     if (
-      records("ls-files", "-v", "-z").some((record) => record[0] !== "H") ||
+      hasHiddenEntries ||
       git(...indexDiff, "--ita-visible-in-index", source) !==
         git(...indexDiff, "--ita-invisible-in-index", source)
     ) {

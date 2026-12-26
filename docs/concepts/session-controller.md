@@ -51,11 +51,15 @@ A heartbeat is skipped while other work is active in the session.
 
 ## Reset, delete, and compact
 
-| Action                                                      | Active run                 | Waiting messages | Subagents                    |
-| ----------------------------------------------------------- | -------------------------- | ---------------- | ---------------------------- |
-| Reset (`/new`, `/reset`, `sessions.reset`, automatic reset) | Stops                      | Canceled         | Stopped                      |
-| Delete (`sessions.delete`)                                  | Stops                      | Canceled         | Stopped after the active run |
-| Compact (`/compact`, `sessions.compact`)                    | Stops if it can be stopped | Kept             | Kept                         |
+| Action                                     | Active run                 | Waiting messages | Waiting command results           | Subagents                    |
+| ------------------------------------------ | -------------------------- | ---------------- | --------------------------------- | ---------------------------- |
+| Reset (`/new`, `/reset`, `sessions.reset`) | Stops                      | Canceled         | Discarded                         | Stopped                      |
+| Automatic reset (daily or idle)            | Stops                      | Canceled         | Delivered to the new conversation | Stopped                      |
+| Delete (`sessions.delete`)                 | Stops                      | Canceled         | Discarded                         | Stopped after the active run |
+| Compact (`/compact`, `sessions.compact`)   | Stops if it can be stopped | Kept             | Kept                              | Kept                         |
+
+A command result is the output of a background command that finished while the session
+was busy.
 
 These actions wait up to 15 seconds for the active turn to finish its writes. If the
 turn takes longer, the action fails with
