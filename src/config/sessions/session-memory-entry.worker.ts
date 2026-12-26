@@ -6,8 +6,8 @@ import {
   readSessionEntryResetRecallCutoff,
   type SessionEntryRenderSink,
 } from "../../../packages/memory-host-sdk/src/host/session-entry-render.js";
+import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
 import { LruCache } from "../../infra/lru-cache.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { WorkerTaskChannel } from "../../infra/worker-task-server.js";
 import { prepareAssistantTranscriptText } from "../../shared/chat-message-content.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -133,7 +133,7 @@ async function streamSessionMemoryEntries(
       });
       const exported = withOpenClawAgentDatabaseReadOnly(
         (database) =>
-          runSqliteReadSnapshotSync(
+          runOwnedReadSnapshotSync(
             database.db,
             () =>
               readTranscriptExportSnapshotsFromDatabase(database, requests, {

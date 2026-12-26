@@ -537,6 +537,7 @@ describe("release validation no-push transport", () => {
     [true, true],
     [true, false],
     [false, true],
+    [false, false],
   ])(
     "routes Gateway capacity without changing runtime routing (hosted=%s, gatewayHosted=%s)",
     (hosted, gatewayHosted) => {
@@ -550,17 +551,35 @@ describe("release validation no-push transport", () => {
         ["validate_repo_e2e_gateway", hosted && gatewayHosted],
         ["validate_repo_e2e_runtime", hosted],
       ] as const) {
-        const expression = String(job(live, pipeline).with?.use_github_hosted_runners);
+        const caller = job(live, pipeline).with;
+        const expression = String(caller?.use_github_hosted_runners);
         const resolved = runInNewContext(expression.slice(3, -2), { inputs });
         expect(resolved).toBe(expected);
         for (const phase of ["build", "test"]) {
           const runner = job(repo, phase)["runs-on"]!;
-          expect(
+          const select = (backend: string, runtime: string, group = "") =>
             runInNewContext(
               runner.slice(3, -2),
-              runnerSandbox({ inputs: { use_github_hosted_runners: resolved } }),
-            ),
-          ).toBe(expected ? "ubuntu-24.04" : "blacksmith-8vcpu-ubuntu-2404");
+              runnerSandbox({
+                inputs: {
+                  build_profile: caller?.build_profile,
+                  runner_group: group,
+                  test_runtime: runtime,
+                  use_github_hosted_runners: resolved,
+                },
+                vars: { OPENCLAW_CI_RUNNER_BACKEND: backend },
+              }),
+            );
+          expect(select("blacksmith", "node")).toBe(
+            expected ? "ubuntu-24.04" : "blacksmith-8vcpu-ubuntu-2404",
+          );
+          for (const runtime of ["node", "bun"]) {
+            const smaller =
+              pipeline === "validate_repo_e2e_gateway" && phase === "build" && runtime === "node";
+            const labels = expected ? "ubuntu-24.04" : smaller ? "boat-large" : "boat-xlarge";
+            expect(select("boat", runtime)).toBe(labels);
+            expect(select("boat", runtime, "release")).toEqual({ group: "release", labels });
+          }
         }
       }
     },

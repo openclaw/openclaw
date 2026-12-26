@@ -4,6 +4,7 @@ import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
 import { enableNodeSqliteKyselyStatementCache } from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { runPostgresReadSnapshotSync } from "../infra/postgres-sync/transaction.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
@@ -341,19 +342,15 @@ export function readOpenClawStateReadOnlyLocation<T>(
         });
       const readTransaction = () =>
         isPostgresSqlConnection(opened.database.db)
-          ? opened.database.db.runTransaction(
-              () => {
-                if (snapshot?.path === pathname) {
-                  // sqlite-allow-raw: PostgreSQL imports the retained worker's MVCC snapshot before any read.
-                  opened.database.db.exec(
-                    `SET TRANSACTION SNAPSHOT '${snapshot.snapshot.replaceAll("'", "''")}'`,
-                  );
-                }
-                return read();
-              },
-              undefined,
-              true,
-            )
+          ? runPostgresReadSnapshotSync(opened.database.db, () => {
+              if (snapshot?.path === pathname) {
+                // sqlite-allow-raw: PostgreSQL imports the retained worker's MVCC snapshot before any read.
+                opened.database.db.exec(
+                  `SET TRANSACTION SNAPSHOT '${snapshot.snapshot.replaceAll("'", "''")}'`,
+                );
+              }
+              return read();
+            })
           : retained && ownedSource === pathname
             ? runSqliteReadSnapshotSync(opened.database.db, read)
             : read();
