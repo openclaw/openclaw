@@ -157,9 +157,10 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
       }
       let rows = result.rows;
       if (isScopeOnlyMismatch(this.indexIdentityState)) {
-        const inScope = createMemoryScopeMatcher({
+        const inScope = await createMemoryScopeMatcher({
           workspaceDir: this.workspaceDir,
           settings: this.settings,
+          files: this.memoryFiles,
         });
         rows = rows.filter((row) => inScope(row.path));
       }

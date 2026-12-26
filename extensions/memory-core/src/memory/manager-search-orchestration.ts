@@ -465,9 +465,10 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         return [];
       }
       if (isScopeOnlyMismatch(effectiveIdentity)) {
-        const inScope = createMemoryScopeMatcher({
+        const inScope = await createMemoryScopeMatcher({
           workspaceDir: this.workspaceDir,
           settings: this.settings,
+          files: this.memoryFiles,
         });
         const rows = await database.readSourceState({ source: "memory" });
         assertReadOwner();

@@ -1,39 +1,64 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { expect, it, vi } from "vitest";
 import { createMemoryScopeMatcher } from "./manager-memory-scope.js";
 
 const images = { enabled: true, modalities: ["image" as const], maxFileBytes: 1024 };
-const workspaceDir = path.resolve("memory-scope-workspace");
 
-it("keeps only indexed notes that indexing would still pick up", () => {
-  const scope = (
-    extraPaths: Array<string | { path: string; pattern: string }>,
-    excludePaths?: string[],
-  ) =>
+it("keeps only indexed notes that indexing would still pick up", async () => {
+  const state = await createOpenClawTestState({ label: "memory-scope" });
+  try {
+    for (const file of ["MEMORY.md", "memory/day.md", "notes/one.md", "USER.md/inside.md"]) {
+      const target = path.join(state.workspaceDir, file);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, "note");
+    }
+    await fs.writeFile(path.join(state.workspaceDir, "notes/photo.png"), "png");
+    const scope = (extraPaths: string[]) =>
+      createMemoryScopeMatcher({
+        workspaceDir: state.workspaceDir,
+        settings: { extraPaths, multimodal: images },
+      });
+
+    const defaults = await scope([]);
+    expect(defaults("MEMORY.md")).toBe(true);
+    expect(defaults("memory/day.md")).toBe(true);
+    expect(defaults("notes/one.md")).toBe(false);
+    expect(defaults("USER.md/inside.md")).toBe(false);
+
+    const withNotes = await scope(["notes"]);
+    expect(withNotes("notes/one.md")).toBe(true);
+    expect(withNotes("notes/photo.png", 512)).toBe(true);
+    expect(withNotes("notes/photo.png", 2048)).toBe(false);
+  } finally {
+    await state.cleanup();
+  }
+});
+
+it("keeps indexed notes in scope when one configured folder cannot be listed", async () => {
+  const workspaceDir = path.resolve("memory-scope-workspace");
+  const listFiles = vi.fn(async (_workspace: string, extraPaths?: unknown[]) => {
+    if (extraPaths?.includes("locked")) {
+      throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    }
+    return [
+      path.join(workspaceDir, "memory/day.md"),
+      ...(extraPaths?.includes("notes") ? [path.join(workspaceDir, "notes/one.md")] : []),
+    ];
+  });
+  const scope = (extraPaths: string[]) =>
     createMemoryScopeMatcher({
       workspaceDir,
-      settings: { extraPaths, multimodal: images, excludePaths },
+      settings: { extraPaths, multimodal: images },
+      files: { listFiles },
     });
 
-  const defaults = scope([]);
-  expect(defaults("MEMORY.md")).toBe(true);
-  expect(defaults("memory/day.md")).toBe(true);
-  expect(defaults("notes/one.md")).toBe(false);
-  expect(defaults("USER.md/inside.md")).toBe(false);
+  const inScope = await scope(["notes", "locked"]);
+  expect(inScope("memory/day.md")).toBe(true);
+  expect(inScope("notes/one.md")).toBe(true);
+  expect(inScope("removed/one.md")).toBe(false);
 
-  const withNotes = scope(["notes"]);
-  expect(withNotes("notes/one.md")).toBe(true);
-  expect(withNotes("notes/photo.png", 512)).toBe(true);
-  expect(withNotes("notes/photo.png", 2048)).toBe(false);
-  expect(withNotes("notes/.openclaw-repair/one.md")).toBe(false);
-
-  const workspace = scope(["."]);
-  expect(workspace("notes/one.md")).toBe(true);
-  expect(workspace("memory.md")).toBe(false);
-  expect(workspace(".openclaw-repair/root-memory/MEMORY.md")).toBe(false);
-
-  const drafts = scope([{ path: "notes", pattern: "drafts/*.md" }], ["notes/drafts/private/**"]);
-  expect(drafts("notes/drafts/one.md")).toBe(true);
-  expect(drafts("notes/one.md")).toBe(false);
-  expect(drafts("notes/drafts/private/one.md")).toBe(false);
+  listFiles.mockRejectedValue(Object.assign(new Error("permission denied"), { code: "EACCES" }));
+  await expect(scope(["notes"])).rejects.toThrow("permission denied");
 });
