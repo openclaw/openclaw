@@ -12,6 +12,7 @@ import { getWorkshopRuntime, readWorkshopRuntimeConfig } from "./runtime.js";
 
 const REVIEW_TOOLS = ["skill_workshop"] as const;
 const LEARNING_MODE_POLL_MS = 1_000;
+const MAX_EXPERIENCE_REVIEW_TIMEOUT_MS = 10 * 60 * 1_000;
 
 function learningTurnedOff(): Error {
   return Object.assign(new Error("Skill Workshop was turned off during review."), {
@@ -61,7 +62,10 @@ export async function runSkillExperienceReview(
       }),
       tools: REVIEW_TOOLS,
       runId,
-      timeoutMs: runtime.agent.resolveAgentTimeoutMs({ cfg: config }),
+      timeoutMs: Math.min(
+        runtime.agent.resolveAgentTimeoutMs({ cfg: config }),
+        MAX_EXPERIENCE_REVIEW_TIMEOUT_MS,
+      ),
       signal,
       onSettled: async (outcome) => {
         const reviewFailure: unknown = outcome.ok ? undefined : outcome.error;
