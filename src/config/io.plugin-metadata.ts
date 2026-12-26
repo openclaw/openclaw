@@ -3,6 +3,7 @@ import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.
 import { getCompatibleProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { adoptSharedPluginDiscovery } from "../plugins/discovery.js";
+import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed-plugin-index-record-reader.js";
 import {
   preparePluginMetadataMachineState,
@@ -98,7 +99,21 @@ type ResolveConfigWidePluginMetadataParams = {
   resolved?: PluginMetadataSnapshot;
 };
 
-const configWideSnapshotKeys = new WeakMap<PluginMetadataSnapshot, string>();
+const configWideSnapshotInputs = new WeakMap<PluginMetadataSnapshot, string>();
+
+function resolveConfigWideSnapshotInput(
+  key: string,
+  params: ResolveConfigWidePluginMetadataParams,
+): string {
+  if (params.installRecords !== undefined) {
+    return key;
+  }
+  const records = loadInstalledPluginIndexInstallRecordsSync({
+    env: params.env ?? process.env,
+    ...(params.stateDir !== undefined ? { stateDir: params.stateDir } : {}),
+  });
+  return `${key}\0${hashStableJson(records)}`;
+}
 
 function resolveReusableGatewayPluginMetadataSnapshot(
   params: ResolveConfigWidePluginMetadataParams,
@@ -187,11 +202,12 @@ export function resolveConfigWidePluginMetadataSnapshot(
     if (cached) {
       return cached;
     }
+    const input = resolveConfigWideSnapshotInput(key, params);
     const snapshot =
-      params.resolved && configWideSnapshotKeys.get(params.resolved) === key
+      params.resolved && configWideSnapshotInputs.get(params.resolved) === input
         ? adoptConfigWidePluginMetadataSnapshot(params.resolved, params)
         : resolveConfigWidePluginMetadataSnapshotImpl(params, workspaceDirs);
-    configWideSnapshotKeys.set(snapshot, key);
+    configWideSnapshotInputs.set(snapshot, input);
     cachePluginMetadataSnapshot(key, snapshot);
     return snapshot;
   });

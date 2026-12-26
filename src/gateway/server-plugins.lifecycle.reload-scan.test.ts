@@ -36,6 +36,12 @@ it("reloads an edited plugin after scanning installed plugins once", async () =>
     controlUiEnabled: false,
   });
   const env = captureEnv(["OPENCLAW_PLUGIN_LIFECYCLE_TRACE"]);
+  const consoleError = console.error.bind(console);
+  const trace = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+    if (typeof args[0] !== "string" || !args[0].startsWith("[plugins:lifecycle]")) {
+      consoleError(...args);
+    }
+  });
   let socket: Awaited<ReturnType<typeof connectWebchatClient>> | undefined;
   try {
     await server.startupSettled;
@@ -50,7 +56,6 @@ it("reloads an edited plugin after scanning installed plugins once", async () =>
     await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, name: "Edited plugin" }));
 
     process.env.OPENCLAW_PLUGIN_LIFECYCLE_TRACE = "1";
-    const trace = vi.spyOn(console, "error").mockImplementation(() => {});
     const reload = await rpcReq(
       socket,
       "plugins.reload",
@@ -63,7 +68,6 @@ it("reloads an edited plugin after scanning installed plugins once", async () =>
         line.includes('phase="discovery scan"') &&
         line.includes('scope="shared"'),
     );
-    trace.mockRestore();
 
     expect(reload.ok, JSON.stringify(reload)).toBe(true);
     expect(getGatewayPluginMetadataSnapshot()?.byPluginId.get("instance-binding-probe")?.name).toBe(
@@ -71,6 +75,7 @@ it("reloads an edited plugin after scanning installed plugins once", async () =>
     );
     expect(sharedScans).toHaveLength(1);
   } finally {
+    trace.mockRestore();
     env.restore();
     socket?.close();
     await server.close({ reason: "plugin reload scan fixture complete" });
