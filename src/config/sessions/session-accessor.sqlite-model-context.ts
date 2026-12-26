@@ -589,35 +589,63 @@ function withTranscriptContextSnapshot<T>(
             end: number,
             sequences?: number[],
           ): Generator<ModelContextNavigationRow> {
-            const page = base
-              .where("seq", ">", after)
+            const upper = base
               .where("seq", "<=", end)
               .$if(sequences !== undefined, (query) =>
                 query.where("seq", "in", sqliteNumberSet(sequences!)),
               );
-            const query = isPostgresSqlConnection(database.db)
-              ? db
-                  .selectFrom(
-                    projectPostgresModelContextRowsSql(
-                      page.select(["seq", "event_json", "navigation_json"]),
-                    ).as("context"),
-                  )
-                  .selectAll()
-              : page
+            function* projectedRows() {
+              if (!isPostgresSqlConnection(database.db)) {
+                yield* iterateSqliteQuerySync(
+                  database.db,
+                  upper
+                    .where("seq", ">", after)
+                    .select([
+                      "seq",
+                      transcriptEventModelNavigationSql(database.db).as("navigation_json"),
+                      (selection.kind !== "messages"
+                        ? transcriptEventModelBytesSql(database.db)
+                        : sql.lit(0)
+                      ).as("model_bytes"),
+                      (selection.kind !== "messages"
+                        ? transcriptEventRetainedModelBytesSql(database.db)
+                        : sql.lit(null)
+                      ).as("retained_bytes"),
+                    ])
+                    .orderBy("seq", "asc"),
+                );
+                return;
+              }
+              const pageSize = 1_024;
+              let cursor = after;
+              while (cursor < end) {
+                const page = upper
+                  .where("seq", ">", cursor)
                   .select([
                     "seq",
-                    transcriptEventModelNavigationSql(database.db).as("navigation_json"),
-                    (selection.kind !== "messages"
-                      ? transcriptEventModelBytesSql(database.db)
-                      : sql.lit(0)
-                    ).as("model_bytes"),
-                    (selection.kind !== "messages"
-                      ? transcriptEventRetainedModelBytesSql(database.db)
-                      : sql.lit(null)
-                    ).as("retained_bytes"),
+                    "navigation_json",
+                    /* kysely-allow-raw: Stored navigation already carries both model sizes. */ sql<
+                      string | null
+                    >`CASE WHEN navigation_json IS NULL THEN event_json END`.as("event_json"),
                   ])
+                  .orderBy("seq", "asc")
+                  .limit(pageSize);
+                const query = db
+                  .selectFrom(projectPostgresModelContextRowsSql(page).as("context"))
+                  .selectAll()
                   .orderBy("seq", "asc");
-            for (const row of iterateSqliteQuerySync(database.db, query)) {
+                let count = 0;
+                for (const row of iterateSqliteQuerySync(database.db, query)) {
+                  cursor = row.seq;
+                  count++;
+                  yield row;
+                }
+                if (count < pageSize) {
+                  return;
+                }
+              }
+            }
+            for (const row of projectedRows()) {
               const raw =
                 "exceptional_json" in row && typeof row.exceptional_json === "string"
                   ? row.exceptional_json
