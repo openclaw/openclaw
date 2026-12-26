@@ -1,5 +1,8 @@
 import type { Message } from "grammy/types";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
+import { isTelegramCloudApiRoot } from "./api-root.js";
 
 export const TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB = 20;
 
@@ -14,6 +17,24 @@ export class TelegramBotApiFileTooLargeError extends MediaFetchError {
     );
     this.name = "TelegramBotApiFileTooLargeError";
   }
+}
+
+export function resolveTelegramInboundMediaLimit(params: {
+  cfg: OpenClawConfig;
+  accountId: string;
+  apiRoot?: string;
+}) {
+  const limit = resolveChannelMediaLimit({
+    cfg: params.cfg,
+    channel: "telegram",
+    accountId: params.accountId,
+  });
+  const cloudApi = isTelegramCloudApiRoot(params.apiRoot);
+  const defaultBytes = (cloudApi ? TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB : 100) * 1024 * 1024;
+  if (cloudApi && (limit.source === "default" || limit.maxBytes >= defaultBytes)) {
+    return { ...limit, maxBytes: defaultBytes, source: "platform" as const };
+  }
+  return limit.source === "default" ? { ...limit, maxBytes: defaultBytes } : limit;
 }
 
 export function isMediaSizeLimitError(err: unknown): boolean {

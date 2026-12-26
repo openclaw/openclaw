@@ -49,6 +49,7 @@ import { coerceImageModelConfig } from "./image-tool.helpers.js";
 import {
   buildMediaReferenceDetails,
   buildTextToolResult,
+  channelFileReferenceHint,
   REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
   resolveMediaToolSandboxConfig,
   resolveMediaToolReferenceAccess,
@@ -214,7 +215,7 @@ export function createPdfTool(options?: {
 
       if (refInfo.hasUnsupportedScheme) {
         return textResult(
-          `Unsupported PDF reference: ${pdfRaw}. Use a file path, file:// URL, or http(s) URL.`,
+          `Unsupported PDF reference: ${pdfRaw}. Use a file path, file:// URL, or http(s) URL.${channelFileReferenceHint(trimmed)}`,
           { error: "unsupported_pdf_reference", pdf: pdfRaw },
         );
       }

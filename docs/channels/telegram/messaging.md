@@ -212,6 +212,7 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
     - `channels.telegram.historyLimit` or `messages.groupChat.historyLimit` caps the automatic window (default 50, maximum 200). `0` turns off automatic context, not recording or reads.
     - Reads return 50 messages per page by default, up to 100. Use `before` with the returned `oldestMessageId` for older messages, `after` for newer ones, or `messageId` for one message.
     - Reads cover only the current group or topic.
+    - Attachments come back as a `mediaRef` such as `telegram:file/<id>`. To open one, pass it as `fileId` with the same message's `messageId` to `message(action="download-file")`. Only messages a read could return work; files from other chats, topics, accounts, or blocked senders are refused before Telegram is contacted. Downloads use the inbound size limit (see Limits and CLI targets). Images up to 10 MiB come back as image content, and every download returns a saved path for `view_image` or `pdf`.
     - `/new` and `/reset` clear the session context, not the recorded history. History survives Gateway restarts.
     - History holds only messages the bot received. Messages from before it joined are not available, and older attachments may be gone.
 
