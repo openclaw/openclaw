@@ -64,7 +64,10 @@ export async function readSharedCodexAppServerUsage(
         requireDetails: options.includeResetCreditDetails,
       });
       if (cachedStatusInventory) {
-        rateLimits = overlayCodexResetCredits(rateLimits, cachedStatusInventory.value);
+        rateLimits =
+          options.includeResetCreditDetails && cachedStatusInventory.snapshot !== undefined
+            ? cachedStatusInventory.snapshot
+            : overlayCodexResetCredits(rateLimits, cachedStatusInventory.value);
       } else {
         const refreshTimeoutMs = deadline - performance.now() - 250;
         if (refreshTimeoutMs > 0) {
@@ -92,6 +95,7 @@ export async function readSharedCodexAppServerUsage(
           if (refreshed !== undefined) {
             rememberCodexStatusResetCredits(client, refreshed, {
               detailed: readParams === undefined,
+              saveSnapshot: Boolean(options.includeResetCreditDetails),
             });
             rateLimits = options.includeResetCreditDetails
               ? refreshed

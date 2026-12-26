@@ -12,6 +12,7 @@ import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
+  hasPositiveCodexResetCredits,
   readCodexRateLimitsRevision,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
@@ -22,6 +23,7 @@ import {
   isCodexOrdinaryUsageConfirmedAvailable,
   readCodexRateLimitReachedType,
   readCodexSpendControlLimitIds,
+  resolveCodexRateLimitsReadParams,
   resolveCodexUsageLimitResetAtMs,
 } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
@@ -70,6 +72,7 @@ function formatCodexUpdateInstruction(facts: CodexRuntimeUpdateFacts): string {
 }
 
 const CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS = 5_000;
+const CODEX_USAGE_LIMIT_DETAIL_ENRICHMENT_TIMEOUT_MS = 1_500;
 
 type CodexUsageLimitErrorSource = {
   message?: string | null;
@@ -370,11 +373,35 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
   if (params.signal?.aborted) {
     return undefined;
   }
+  const totalTimeoutMs = resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs);
+  const deadline = performance.now() + totalTimeoutMs;
+  const compactParams = resolveCodexRateLimitsReadParams(params.client.getServerVersion?.());
   try {
-    const rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
-      timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs),
+    let rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, compactParams, {
+      timeoutMs: totalTimeoutMs,
       signal: params.signal,
     });
+    if (
+      compactParams &&
+      hasPositiveCodexResetCredits(rateLimits) &&
+      !isCodexOrdinaryUsageConfirmedAvailable(rateLimits)
+    ) {
+      const remainingMs = Math.min(
+        Math.floor(deadline - performance.now()),
+        CODEX_USAGE_LIMIT_DETAIL_ENRICHMENT_TIMEOUT_MS,
+      );
+      if (!params.signal?.aborted && remainingMs >= 100) {
+        const detailed = await params.client
+          .request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
+            timeoutMs: remainingMs,
+            signal: params.signal,
+          })
+          .catch(() => undefined);
+        if (detailed !== undefined) {
+          rateLimits = detailed;
+        }
+      }
+    }
     rememberCodexRateLimitsRead(params.client, rateLimits);
     return rateLimits;
   } catch (error) {

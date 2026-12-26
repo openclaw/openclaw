@@ -124,6 +124,24 @@ it("retains spend control after a sparse update and accepts an explicit clear", 
   expect(readRecentCodexRateLimits(client)).toHaveProperty("rateLimits.spendControlReached", false);
 });
 
+it("does not copy primary spendControlReached into sparse updates for another bucket", () => {
+  const client = clientIdentity();
+  rememberCodexRateLimitsRead(client, {
+    ordinaryUsageAllowed: false,
+    rateLimits: { ...snapshot("codex", 90), spendControlReached: true },
+    rateLimitResetCredits: { availableCount: 2 },
+  });
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { ...snapshot("model", 100), spendControlReached: null },
+  });
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { ...snapshot("codex", 100), spendControlReached: false },
+  });
+  const cached = readRecentCodexRateLimits(client);
+  expect(cached).toHaveProperty("rateLimitsByLimitId.codex.spendControlReached", false);
+  expect(cached).toHaveProperty("rateLimitsByLimitId.model.spendControlReached", null);
+});
+
 it("expires banked reset credits independently of fresh rolling quota updates", () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
   const client = clientIdentity();

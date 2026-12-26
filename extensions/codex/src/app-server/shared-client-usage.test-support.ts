@@ -173,7 +173,11 @@ export function registerSharedClientUsageTests() {
       if (requireResetCredits && !fallsBackToRolling) {
         expect(result.rateLimits).toHaveProperty("rateLimitResetCredits", inventory);
       }
-      if (scenario === "rolling only" || scenario === "rolling compact") {
+      if (
+        scenario === "rolling only" ||
+        scenario === "rolling compact" ||
+        scenario === "rolling detailed"
+      ) {
         await expect(readCodexAppServerUsage(options)).resolves.toEqual(result);
         expect(start).toHaveBeenCalledOnce();
         const futureReset = Math.floor(Date.now() / 1000) + 3600;

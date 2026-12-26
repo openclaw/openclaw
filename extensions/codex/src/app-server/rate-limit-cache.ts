@@ -3,12 +3,8 @@ import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 
 const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
-const SPARSE_ACCOUNT_METADATA_KEYS = [
-  "credits",
-  "individualLimit",
-  "planType",
-  "spendControlReached",
-] as const;
+const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
+const SPARSE_BUCKET_METADATA_KEYS = ["spendControlReached"] as const;
 
 type CodexRateLimitCacheState = {
   value: JsonValue;
@@ -19,6 +15,7 @@ type CodexRateLimitCacheState = {
 
 type CodexStatusResetCreditsState = {
   value: JsonValue | undefined;
+  snapshot?: JsonValue;
   detailed: boolean;
   updatedAtMs: number;
 };
@@ -52,10 +49,11 @@ export function rememberCodexRateLimitsRead(
 export function rememberCodexStatusResetCredits(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
-  options: { detailed: boolean },
+  options: { detailed: boolean; saveSnapshot?: boolean },
 ): void {
   statusResetCreditsByClient.set(client, {
     value: extractResetCreditsInventory(value),
+    ...(options.saveSnapshot && value !== undefined ? { snapshot: value } : {}),
     detailed: options.detailed,
     updatedAtMs: Date.now(),
   });
@@ -65,7 +63,7 @@ export function readRecentCodexStatusResetCredits(
   client: CodexAppServerClient,
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
   options?: { requireDetails?: boolean },
-): { value: JsonValue | undefined } | undefined {
+): { value: JsonValue | undefined; snapshot?: JsonValue } | undefined {
   const state = statusResetCreditsByClient.get(client);
   if (!state || maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs) {
     return undefined;
@@ -73,7 +71,10 @@ export function readRecentCodexStatusResetCredits(
   if (options?.requireDetails && !state.detailed && hasPositiveResetCreditCount(state.value)) {
     return undefined;
   }
-  return { value: state.value };
+  return {
+    value: state.value,
+    ...(state.snapshot !== undefined ? { snapshot: state.snapshot } : {}),
+  };
 }
 
 export function extractResetCreditsInventory(value: JsonValue | undefined): JsonValue | undefined {
@@ -97,6 +98,10 @@ export function overlayCodexResetCredits(
     return rest;
   }
   return { ...base, rateLimitResetCredits: inventory };
+}
+
+export function hasPositiveCodexResetCredits(value: JsonValue | undefined): boolean {
+  return hasPositiveResetCreditCount(extractResetCreditsInventory(value));
 }
 
 function hasPositiveResetCreditCount(value: JsonValue | undefined): boolean {
@@ -172,6 +177,12 @@ function mergeRateLimitUpdate(current: JsonValue | undefined, update: JsonObject
   const merged: JsonObject = { ...update, limitId };
   for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
     const previous = currentForLimit?.[key] ?? currentPrimary?.[key];
+    if (merged[key] == null && previous != null) {
+      merged[key] = previous;
+    }
+  }
+  for (const key of SPARSE_BUCKET_METADATA_KEYS) {
+    const previous = currentForLimit?.[key];
     if (merged[key] == null && previous != null) {
       merged[key] = previous;
     }

@@ -11,6 +11,7 @@ import {
   resolveCodexPromptError,
   resolveCodexTurnStartError,
 } from "./usage-limit-error.js";
+import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 const source = { message: "Quota reached.", codexErrorInfo: "usageLimitExceeded" };
 const runtime = { model: "codex" };
@@ -272,6 +273,49 @@ it("keeps an account spend-control block when refresh returns false only on a mo
     expect(read).toHaveBeenCalledOnce();
     expect(result?.message).toContain("Next reset in");
     expect(result?.message).not.toMatch(/banked reset|redeem/i);
+  } finally {
+    client.close();
+  }
+});
+
+it("keeps the compact banked-reset count on modern servers when voucher details stall", async () => {
+  const { client } = createClientHarness();
+  vi.spyOn(client, "getServerVersion").mockReturnValue(CODEX_APP_SERVER_VERSION);
+  const rateLimits = exhaustedLimit();
+  const read = vi
+    .spyOn(client, "request")
+    .mockResolvedValueOnce({
+      ordinaryUsageAllowed: false,
+      rateLimits,
+      rateLimitResetCredits: { availableCount: 2, credits: null },
+    })
+    .mockRejectedValueOnce(new Error("account/rateLimits/read timed out"));
+  try {
+    mergeCodexRateLimitsUpdate(client, { rateLimits });
+    const promptError = resolveCodexPromptError(
+      { ...source, rateLimits: readRecentCodexRateLimits(client) },
+      runtime,
+    );
+    const result = await refreshCodexUsageLimitPromptError({
+      client,
+      promptError,
+      rateLimitsTrustedForProfile: true,
+    });
+    expect(read).toHaveBeenNthCalledWith(
+      1,
+      "account/rateLimits/read",
+      { excludeResetCreditDetails: true },
+      expect.any(Object),
+    );
+    expect(read).toHaveBeenNthCalledWith(
+      2,
+      "account/rateLimits/read",
+      undefined,
+      expect.any(Object),
+    );
+    expect(result?.message).toContain("Next reset in");
+    expect(result?.message).toContain("2 banked resets are available.");
+    expect(result?.message).toContain("redeem a banked reset in Codex (/usage)");
   } finally {
     client.close();
   }
