@@ -121,7 +121,6 @@ type ChatHistoryPaneRequests = {
   compactOpeningMs?: number;
   historyRead?: AbortController;
   historyBackoff?: ChatHistoryConnection & { key: string; until: number; failures: number };
-  historyDelay?: AbortController;
   ownInputLookup?: {
     current: () => boolean;
     resume: (isCurrent: () => boolean, commit: CommitOwnInputs) => Promise<void>;
@@ -251,7 +250,6 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
     return;
   }
   delete requests.historyRead;
-  delete requests.historyDelay;
   delete requests.ownInputLookup;
   const view = getChatPendingInputs(state);
   if (view) {

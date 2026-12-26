@@ -386,7 +386,6 @@ export async function hydrateChatHistory(
   const release = () => {
     if (requests.historyRead === read) {
       delete requests.historyRead;
-      delete requests.historyDelay;
       const refresh = requests.historyLoad.phase === "in-flight" && requests.historyLoad.refresh;
       if (
         watching &&
@@ -436,9 +435,7 @@ export async function hydrateChatHistory(
     const backoff =
       last?.key === key && last.client === client && last.sessions === sessions ? last : undefined;
     if (backoff && automatic && backoff.until > performance.now()) {
-      requests.historyDelay = read;
       await sleepWithAbort(backoff.until - performance.now(), read.signal);
-      delete requests.historyDelay;
       if (!isCurrent()) {
         read.abort();
       }

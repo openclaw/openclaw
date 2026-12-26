@@ -134,7 +134,7 @@ export async function loadChatHistory(
   if (previous.phase === "in-flight") {
     const inFlight = previous;
     if (opts.fresh && !opts.automatic && opts.supersedeInFlight) {
-      requests.historyDelay?.abort();
+      requests.historyRead?.abort();
     }
     if (inFlight.refresh) {
       inFlight.refresh.startup ||= startup;

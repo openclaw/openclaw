@@ -1082,7 +1082,8 @@ describe("chat state render lifecycle", () => {
     expect(activity).not.toHaveBeenCalled();
   });
 
-  it.each(["pending", "failed", "sleeping"])("reloads post-Stop history (%s)", async (prior) => {
+  const stopHistoryStates = ["pending", "queued", "failed", "sleeping"];
+  it.each(stopHistoryStates)("reloads post-Stop history (%s)", async (prior) => {
     const staleHistory = createDeferred<ChatHistoryResult>();
     const refreshStarted = createDeferred();
     const sessionKey = "agent:main:stop-finished";
@@ -1142,7 +1143,9 @@ describe("chat state render lifecycle", () => {
     await loadChatHistory(state);
     expect(state.chatRunId).toBe("finished-run");
     let olderRead = loadChatHistory(state);
-    if (prior !== "pending") {
+    if (prior === "queued") {
+      olderRead = loadChatHistory(state, { automatic: true, supersedeInFlight: "append" });
+    } else if (prior !== "pending") {
       const error = { code: "RATE_LIMITED", message: "Busy", retryable: true };
       staleHistory.reject(new GatewayRequestError(error));
       await olderRead;
@@ -1159,9 +1162,9 @@ describe("chat state render lifecycle", () => {
     state.chatMessage = "Keep this draft";
     const stopped = handleAbortChat(state, { preserveDraft: true, scope: "session" });
     await refreshStarted.promise;
-    staleHistory.resolve(active);
     await vi.dynamicImportSettled();
     expect(historyReads).toBe(3);
+    staleHistory.resolve(active);
     await Promise.all([olderRead, stopped]);
 
     expect(historyReads).toBe(3);

@@ -316,7 +316,9 @@ describe("shared chat history transient recovery", () => {
         host.sessionKey = "agent:main:other";
       }
       const next = Promise.all([failing, refresh(), refresh()]);
-      await vi.advanceTimersByTimeAsync(1_999);
+      await vi.advanceTimersByTimeAsync(
+        change === "same" || change === "queued append" ? 1_999 : 0,
+      );
       const count = request.mock.calls.length;
       await vi.advanceTimersByTimeAsync(1);
       await next;
