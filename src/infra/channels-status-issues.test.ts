@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelAccountSnapshot, ChannelPlugin } from "../channels/plugins/types.public.js";
-import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 
 const mocks = vi.hoisted(() => ({ listChannelPlugins: vi.fn() }));
 
@@ -64,25 +63,20 @@ it.each<[Partial<ChannelAccountSnapshot>, string, string]>([
   expect(collect([account(state)])).toEqual([issue(message, fix)]);
 });
 
-it.each<[NodeJS.Platform, string]>([
-  [
-    "linux",
-    `to start it, run this on the Gateway host: openclaw --profile work gateway call channels.start --params '{"channel":"example","accountId":"stopped"}'`,
-  ],
-  ["win32", "restart the channel or gateway"],
-])("reports how to start stopped configured accounts on %s", (platform, fix) => {
-  vi.stubEnv("OPENCLAW_PROFILE", "work");
-  vi.stubEnv("OPENCLAW_CONTAINER_HINT", "");
-  const issues = withMockedPlatform(platform, () =>
+it("reports stopped configured accounts without treating unknown runtime state as stopped", () => {
+  expect(
     collect([
       { accountId: "stopped", enabled: true, configured: true, running: false },
       { accountId: "unknown", enabled: true, configured: true },
       { accountId: "disabled", enabled: false, configured: true, running: false },
       { accountId: "unconfigured", enabled: true, configured: false, running: false },
     ]),
-  );
-  expect(issues).toEqual([
-    issue("Channel is enabled and configured, but its runtime is not running.", fix, "stopped"),
+  ).toEqual([
+    issue(
+      "Channel is enabled and configured, but its runtime is not running.",
+      "see https://docs.openclaw.ai/cli/channels#per-account-recovery-non-destructive to restart the channel, or restart the gateway",
+      "stopped",
+    ),
   ]);
 });
 
