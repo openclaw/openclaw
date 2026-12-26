@@ -581,6 +581,26 @@ it("keeps a busy retry waiting when another conversation in its outbox becomes i
   expect(send).toHaveBeenCalledTimes(2);
 });
 
+it("sends a busy replay when the session becomes idle after a lost receipt", async () => {
+  const { sent } = await loseGuardedAck();
+  useFakeClock();
+  const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
+  const history = idleChatHistory();
+  history.sessionInfo.sessionId = "original";
+  const host = makeAnchoredHost({ "chat.history": history, "chat.send": send });
+  await subscribeAndResumeIdle(host);
+  expect(send.mock.calls).toEqual([[sent]]);
+  expect(host.chatError).toBeNull();
+  expect(host.chatQueue[0]).toMatchObject({ sendAttempts: 1, sendState: "waiting-reconnect" });
+  expect(host.chatQueue[0]?.sendError).toBeUndefined();
+  await resumeStoredChatOutboxes(host, {
+    type: "event",
+    event: "sessions.changed",
+    payload: { sessionKey: host.sessionKey, hasActiveRun: false },
+  });
+  expect(send.mock.calls).toEqual([[sent], [sent]]);
+});
+
 it("does not accelerate A's busy retry when B is submitted", async () => {
   useFakeClock();
   const [input] = await saveOffline("anchor", "A");

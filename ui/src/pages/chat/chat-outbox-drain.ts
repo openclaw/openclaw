@@ -84,7 +84,8 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
   retryAbortedAttempt?: string;
-  offlineAdmission?: RetryGuard & {
+  retryGuard?: RetryGuard;
+  offlineAdmission?: {
     mode: "history" | "described" | "guarded";
     isCurrent: () => boolean;
   };
@@ -581,7 +582,6 @@ async function drainStoredChatOutbox(
         offlineAdmission = {
           mode: reconciled.admission ?? "history",
           isCurrent: offline.isCurrent,
-          matchesSession: (sessionKey) => keysMatch(sessionKey, route),
         };
         if (!offline.isCurrent()) {
           if (transferOfflineHead()) {
@@ -618,11 +618,15 @@ async function drainStoredChatOutbox(
               )
             : Promise.resolve("stop" as const)
       : undefined;
+    const retryGuard: RetryGuard = {
+      matchesSession: (sessionKey) => keysMatch(sessionKey, route),
+    };
     const result = await dependencies.sendQueuedChatMessage(
       host,
       item.id,
       {
         ...pendingOptions,
+        retryGuard,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
         ...(retryPane ? { routingSessionKey: retryPane } : {}),
         ...(!visible
@@ -663,7 +667,7 @@ async function drainStoredChatOutbox(
         offline &&
         host.client === sendingClient
       ) {
-        offlineAdmission.resolveOwner = offline.resolve;
+        retryGuard.resolveOwner = offline.resolve;
       }
       if (
         !current ||
