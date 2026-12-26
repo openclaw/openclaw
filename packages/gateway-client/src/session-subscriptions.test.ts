@@ -336,6 +336,9 @@ it("restores the full stream after a canceled chat's downgrade applies without a
   reply.resolve();
   await expect(pending).rejects.toBe(timeout);
   expect(gatewayMode).toBe("narration");
+  request.mockRejectedValueOnce(timeout);
+  await expect(coordinator.acquire("main")).rejects.toBe(timeout);
+  expect(request).toHaveBeenCalledTimes(4);
   const reopened = await coordinator.acquire("main");
   expect(gatewayMode).toBe("full");
   expectWire(request, "subscribe", { includeApprovals: true });

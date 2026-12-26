@@ -41,7 +41,7 @@ export type GatewaySessionMessageSubscriptionOptions = {
   opening?: {
     timeoutMs?: number;
     deadline?: number;
-    onSent?: () => void;
+    onSent?: (sentAt: number) => number | void;
     cleanupByCaller?: boolean;
   };
   retainFailedCleanup?: RetainFailedCleanup;
@@ -55,6 +55,7 @@ type SessionMessageSubscriptionResponse = {
 
 type PendingSubscription = GatewaySessionMessageSubscriptionOptions & {
   historyResult?: GatewaySessionInitialHistoryResult;
+  sent?: boolean;
 };
 
 type SessionMessageSubscriptionEntry = {
@@ -220,7 +221,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const replay = existing.approvalRequest;
       const separate =
         opening ||
-        (includeApprovals && replay && [...replay.waiters].some((owner) => owner.opening));
+        [...existing.pending].some(
+          (owner) => owner.opening && (includeApprovals || (owner.signal && !owner.sent)),
+        );
       const blocking = existing.release ?? (separate && (replay?.ready ?? existing.wireRequest));
       if (!blocking) {
         entry = existing;
@@ -234,6 +237,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       await waitForOwner(blocking);
     }
 
+    const interrupted = entry.repair && entry.handles.size;
     entry.pending.add(waiter);
     try {
       if (needsAdmission) {
@@ -277,8 +281,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       });
       return subscription;
     } catch (error) {
-      const interrupted = entry.admission === "uncertain" && entry.handles.size;
-      if (interrupted || (opening && isSentTimeout(error))) {
+      if ((interrupted && entry.admission === "uncertain") || (opening && isSentTimeout(error))) {
         entry.admission = "uncertain";
         entry.cleanupRequired ??= waiter;
       }
@@ -584,7 +587,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         includeApprovals,
         includeLiveToolOutput,
         initialHistory,
-        opening: (historyOwner ?? replay?.[0])?.opening,
+        owner: historyOwner ?? replay?.[0],
         background: Boolean(options.repair || options.recovery),
       });
       if (options.repair && (entry.repair !== options.repair || this.#retired)) {
@@ -638,13 +641,14 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       includeApprovals: boolean;
       includeLiveToolOutput: boolean;
       initialHistory?: GatewaySessionMessageSubscriptionOptions["initialHistory"];
-      opening?: PendingSubscription["opening"];
+      owner?: PendingSubscription;
       background: boolean;
     },
     background = subscription?.background,
   ) {
     const agentId = entry.key === "global" ? (entry.ownerAgentId ?? entry.agentId) : entry.agentId;
-    const { initialHistory, opening, includeLiveToolOutput } = subscription ?? {};
+    const { initialHistory, includeLiveToolOutput, owner } = subscription ?? {};
+    const { opening, signal } = owner ?? {};
     const limit = DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
     const remaining =
       opening?.deadline === undefined ? Infinity : opening.deadline - performance.now();
@@ -655,7 +659,14 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       entry.admission = "uncertain";
       void this.#retire(entry).catch(() => undefined);
     }
-    const timeoutMs = Math.min(opening?.timeoutMs ?? limit, remaining);
+    const start = initialHistory && !owner?.sent ? opening?.onSent : undefined;
+    const timeoutMs = Math.min(opening?.timeoutMs ?? limit, start ? Infinity : remaining);
+    const onSent = () => {
+      if (owner && !owner.sent) {
+        owner.sent = true;
+        start?.(performance.now());
+      }
+    };
     const bounded =
       opening && Number.isFinite(timeoutMs) && (initialHistory || includeLiveToolOutput);
     return this.#client.request<
@@ -676,7 +687,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       },
       {
         timeoutMs: !bounded ? limit : initialHistory ? timeoutMs : Math.min(timeoutMs, limit),
-        ...(bounded || background ? { background: true, onSent: opening?.onSent } : {}),
+        ...(bounded && signal ? { signal, retainSentResultOnAbort: true } : {}),
+        ...(bounded || background ? { background: true } : {}),
+        ...(bounded && (start || signal) ? { onSent } : {}),
         ...(initialHistory ? { initialHistoryResponseWindow: bounded ? "afterHello" : true } : {}),
       },
     );

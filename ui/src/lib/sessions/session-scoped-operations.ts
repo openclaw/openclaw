@@ -211,11 +211,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     async subscribeMessages(
       key: string,
       options: GatewaySessionMessageSubscriptionOptions = {},
-      startup?: {
-        beforeHello?: true;
-        deadline?: number;
-        adoptHistory?: (sentAt: number) => number;
-      },
+      startup?: { beforeHello?: true; deadline?: number; onSent?: (sentAt: number) => number },
     ): Promise<SessionMessageSubscription> {
       const scope = host.connection.capture();
       const beforeHello =
@@ -235,33 +231,37 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       }
       const normalizedKey = key.trim();
       const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
-      const subscriptionOptions = {
-        ...options,
-        agentId,
-        opening: options.initialHistory
-          ? { timeoutMs: CONTROL_UI_HISTORY_TIMEOUT_MS, deadline: startup?.deadline }
-          : options.includeLiveToolOutput && startup?.deadline !== undefined
-            ? { deadline: startup.deadline }
-            : undefined,
-        retainFailedCleanup,
-      };
+      const { mode, includeApprovals, includeLiveToolOutput, initialHistory, signal } = options;
+      const opening = initialHistory
+        ? { ...startup, timeoutMs: CONTROL_UI_HISTORY_TIMEOUT_MS }
+        : includeLiveToolOutput && startup?.deadline !== undefined
+          ? startup
+          : undefined;
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
         throw new Error("Session message subscription completed on a replaced Gateway connection");
       }
-      const early = takeEarlyGatewaySubscription(
-        client,
-        normalizedKey,
-        subscriptionOptions,
-        startup?.adoptHistory,
-      );
+      const early = takeEarlyGatewaySubscription(client, normalizedKey, {
+        ...options,
+        opening,
+        retainFailedCleanup,
+      });
       const subscription =
         (early ? await early : null) ??
         (await runtime
           .getGatewaySessionMessageSubscriptionCoordinator(client, {
             keysEquivalent: areUiSessionKeysEquivalent,
           })
-          .acquire(normalizedKey, subscriptionOptions));
+          .acquire(normalizedKey, {
+            agentId,
+            includeApprovals,
+            includeLiveToolOutput,
+            mode,
+            initialHistory,
+            signal,
+            opening,
+            retainFailedCleanup,
+          }));
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
         void unsubscribeMessages(subscription).catch(() => undefined);

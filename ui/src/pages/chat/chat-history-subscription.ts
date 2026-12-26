@@ -327,7 +327,7 @@ async function synchronizeSelectedSessionMessageSubscription(
             ? {
                 beforeHello: opts?.beforeHello || undefined,
                 deadline: state.connected ? retryDeadline : undefined,
-                adoptHistory,
+                onSent: attempt === 0 ? adoptHistory : undefined,
               }
             : undefined,
         );
