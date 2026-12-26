@@ -158,7 +158,6 @@ export function resolveAllowlistBlockedProviderHint(params: {
     }
     const allowedWithOwners = [...new Set([...normalizedConfig.allow, ...policyIds])];
     const method = params.method?.trim().toLowerCase();
-    const rawMethodHasWhitespace = /\s/u.test(params.method ?? "");
     const choiceLookup = {
       config: {
         ...params.config,
@@ -183,27 +182,18 @@ export function resolveAllowlistBlockedProviderHint(params: {
         ? hint
         : undefined;
     }
-    if (
-      rawMethodHasWhitespace &&
-      method &&
-      allChoices.some((c) => c.methodId.toLowerCase() === method)
-    ) {
-      return undefined;
-    }
     const isCredentialOnlySetupProvider = blockedOwners.some((id) =>
       (snapshot.byPluginId.get(id)?.setup?.providers ?? []).some(
-        (setup) =>
-          normalizeProviderId(setup.id) === normalized &&
-          (setup.authMethods?.length ?? 0) > 0,
+        (setup) => normalizeProviderId(setup.id) === normalized && (setup.authMethods?.length ?? 0) > 0,
       ),
     );
-    if (isCredentialOnlySetupProvider) {
+    if (choices.length === 0 && isCredentialOnlySetupProvider) {
       return undefined;
     }
     if (method === "device-code") {
       const ambiguousMethods = [
         ...new Set(
-          startableChoices
+          choices
             .filter((choice) => matchesProviderLoginMethod(choice, method))
             .map((choice) => choice.methodId.toLowerCase()),
         ),
@@ -212,32 +202,26 @@ export function resolveAllowlistBlockedProviderHint(params: {
         const methodsText = ambiguousMethods.map((id) => `--method ${id}`).join(" or ");
         return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\`, then select ${methodsText} because the offline device-code alias is ambiguous.`;
       }
-      if (ambiguousMethods.length === 1) {
-        return hint;
-      }
-      return undefined;
     }
     const methodConfirmed =
       !method ||
-      startableChoices.some((choice) => matchesProviderLoginMethod(choice, method)) ||
-      startableChoices.some((choice) => choice.choiceLabel.toLowerCase() === method);
+      choices.some((choice) => matchesProviderLoginMethod(choice, method)) ||
+      choices.some((choice) => choice.choiceLabel.toLowerCase() === method);
     if (
-      startableChoices.length > 0 &&
+      choices.length > 0 &&
       methodConfirmed &&
       !isCliProvider(normalized, params.config, snapshot)
     ) {
       return hint;
     }
-    const blockedOwnerHasStartableChoice = allChoices.some(
-      (choice) =>
-        blockedOwners.includes(choice.pluginId) && isProviderCliLoginChoiceStartable(choice),
+    const blockedOwnerHasChoice = allChoices.some((choice) =>
+      blockedOwners.includes(choice.pluginId),
     );
     const blockedOwnerHasAuthSetup = blockedOwners.some((id) => {
       const plugin = snapshot.byPluginId.get(id);
       return Boolean(plugin?.setup?.providers?.length || plugin?.providerAuthAliases);
     });
-    return blockedOwnerHasStartableChoice &&
-      (startableChoices.length > 0 || blockedOwnerHasAuthSetup)
+    return blockedOwnerHasChoice && (choices.length > 0 || blockedOwnerHasAuthSetup)
       ? blockOnlyHint
       : undefined;
   } catch {

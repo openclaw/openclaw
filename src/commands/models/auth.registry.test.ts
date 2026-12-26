@@ -296,6 +296,7 @@ it("offline allowlist hint covers aliases and method labels", async () => {
   writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
     id: "allowlist-alias-fixture",
     providers: ["fixture-canonical", "fixture-alias"],
+    setup: { providers: [{ id: "fixture-canonical" }] },
     providerAuthChoices: [
       {
         provider: "fixture-canonical",
@@ -347,7 +348,7 @@ it("offline allowlist hint covers aliases and method labels", async () => {
       workspaceDir: root,
       mode: "offline",
     }),
-  ).toBeUndefined();
+  ).toMatch(hint);
 });
 
 it("offline allowlist diagnostic names an alias with an explicit method", async () => {
@@ -421,7 +422,7 @@ it("offline allowlist diagnostic names an alias with an explicit method", async 
       workspaceDir: root,
       mode: "offline",
     }),
-  ).toBeUndefined();
+  ).toMatch(/and retry/);
   expect(
     resolveAllowlistBlockedProviderHint({
       provider: "fixture-qwencloud",
@@ -430,7 +431,7 @@ it("offline allowlist diagnostic names an alias with an explicit method", async 
       workspaceDir: root,
       mode: "offline",
     }),
-  ).toBeUndefined();
+  ).toMatch(/and retry/);
 });
 
 it("offline allowlist diagnostic names a catalog-only provider", async () => {
