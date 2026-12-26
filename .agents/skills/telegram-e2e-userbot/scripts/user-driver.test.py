@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import itertools
 import sys
 import tempfile
 import unittest
@@ -48,9 +49,11 @@ def td_error(code, message):
 
 
 class CreationRefusedTest(unittest.TestCase):
-    def test_only_answers_that_exclude_a_creation_count_as_refusals(self):
+    def test_only_final_telegram_answers_count_as_refusals(self):
         for error, refused in (
-            (td_error(429, "Too Many Requests: retry after 60"), False),
+            (td_error(429, "Too Many Requests: retry after 60"), True),
+            # TDLib's own backoff after repeated 5xx answers or lost connections.
+            (td_error(429, "Too Many Requests: retry after 32"), False),
             (td_error(403, "Forbidden: BOT_FORUM_CREATE_FORBIDDEN"), True),
             (td_error(400, "Bad Request: chat is not a forum"), True),
             (td_error(400, "Invalid result received"), False),
@@ -60,17 +63,6 @@ class CreationRefusedTest(unittest.TestCase):
         ):
             with self.subTest(str(error)):
                 self.assertEqual(driver.creation_refused(error), refused)
-
-    def test_tdlib_backoff_is_not_a_telegram_rate_limit(self):
-        for error, limited in (
-            (td_error(429, "Too Many Requests: retry after 60"), True),
-            # TDLib's own backoff after repeated 5xx answers or lost connections.
-            (td_error(429, "Too Many Requests: retry after 32"), False),
-            (td_error(403, "Forbidden"), False),
-            (driver.DriverError("Timed out", tdlib_timed_out=True), False),
-        ):
-            with self.subTest(str(error)):
-                self.assertEqual(driver.creation_rate_limited(error), limited)
 
 
 class DmTopicTest(unittest.TestCase):
@@ -208,8 +200,7 @@ class DmTopicTest(unittest.TestCase):
             self.assertEqual(len(deletes), 1)
 
     def test_definite_creation_rejection_restores_mode_without_searching_for_a_nonexistent_topic(self):
-        for refusal in (td_error(400, "Bad Request: chat is not a forum"),
-                        td_error(403, "Forbidden: BOT_FORUM_CREATE_FORBIDDEN")):
+        for refusal in (td_error(400, "Bad Request: chat is not a forum"),):
             instance = self.instance(fail_create=refusal)
             mode = Mock(side_effect=lambda _driver, _identity, enabled: {"before": not enabled, "after": enabled})
             with self.subTest(str(refusal)), tempfile.TemporaryDirectory() as root, \
@@ -226,9 +217,12 @@ class DmTopicTest(unittest.TestCase):
                 self.assertNotIn("deleteForumTopic", methods)
                 self.assertFalse(mode.call_args.args[2])
 
-    def test_rate_limited_topic_is_looked_up_before_it_counts_as_not_created(self):
-        for created in (False, True):
-            instance = self.instance(fail_create=td_error(429, "Too Many Requests: retry after 60"))
+    def test_refused_topic_is_looked_up_before_it_counts_as_not_created(self):
+        for created, refusal in itertools.product((False, True), (
+            td_error(429, "Too Many Requests: retry after 60"),
+            td_error(403, "Forbidden: BOT_FORUM_CREATE_FORBIDDEN"),
+        )):
+            instance = self.instance(fail_create=refusal)
             native_request = instance.client.request.side_effect
 
             def request(payload, timeout=20):
@@ -239,11 +233,11 @@ class DmTopicTest(unittest.TestCase):
 
             instance.client.request.side_effect = request
             mode = Mock(side_effect=lambda _driver, _identity, enabled: {"before": not enabled, "after": enabled})
-            with self.subTest(created=created), tempfile.TemporaryDirectory() as root, \
+            with self.subTest(created=created, refusal=str(refusal)), tempfile.TemporaryDirectory() as root, \
                  patch.object(driver, "resolve_sut", return_value={"id": "42", "username": "leased_bot"}), \
                  patch.object(driver, "set_bot_threaded_mode", mode):
                 manifest = Path(root) / "dm-topic.json"
-                with self.assertRaisesRegex(driver.TdRequestError, "retry after 60"):
+                with self.assertRaisesRegex(driver.TdRequestError, refusal.tdlib_message):
                     driver.prepare_dm_topic(instance, manifest)
                 self.assertEqual(driver.cleanup_dm_topic(instance, manifest)["status"], "restored")
                 methods = [call.args[0]["@type"] for call in instance.client.request.call_args_list]
@@ -283,8 +277,8 @@ class DmTopicTest(unittest.TestCase):
                                if call.args[0]["@type"] == "deleteForumTopic"]
                     self.assertEqual(deleted, [777, 777, 777])
 
-    def test_failed_topic_lookup_after_a_rate_limit_does_not_release(self):
-        instance = self.instance(fail_create=td_error(429, "Too Many Requests: retry after 60"))
+    def test_failed_topic_lookup_after_a_refusal_does_not_release(self):
+        instance = self.instance(fail_create=td_error(403, "Forbidden: BOT_FORUM_CREATE_FORBIDDEN"))
         native_request = instance.client.request.side_effect
 
         def request(payload, timeout=20):
@@ -298,7 +292,7 @@ class DmTopicTest(unittest.TestCase):
              patch.object(driver, "resolve_sut", return_value={"id": "42", "username": "leased_bot"}), \
              patch.object(driver, "set_bot_threaded_mode", mode):
             manifest = Path(root) / "dm-topic.json"
-            with self.assertRaisesRegex(driver.TdRequestError, "retry after 60"):
+            with self.assertRaisesRegex(driver.TdRequestError, "BOT_FORUM_CREATE_FORBIDDEN"):
                 driver.prepare_dm_topic(instance, manifest)
             for _ in range(2):
                 with self.assertRaisesRegex(driver.DriverError, "Lookup failed"):
@@ -614,6 +608,7 @@ class OwnedGroupTest(unittest.TestCase):
 
     def test_refused_forum_creation_is_released_and_an_ambiguous_one_is_kept(self):
         for error, released in ((td_error(429, "Too Many Requests: retry after 60"), True),
+                                (td_error(400, "CHANNELS_TOO_MUCH"), True),
                                 (td_error(500, "Request aborted"), False)):
             instance = self.forum_fixture(True)
             original = instance.client.request
@@ -715,14 +710,16 @@ class OwnedGroupTest(unittest.TestCase):
             self.assertEqual(driver.cleanup_owned_group(instance, manifest)["status"], "not-created")
         self.assertEqual(instance.client.members, {123, 42, 777})
 
-    def test_rate_limited_group_is_released_only_when_the_server_has_no_such_chat(self):
-        for created in (False, True):
+    def test_refused_group_is_released_only_when_the_server_has_no_such_chat(self):
+        for created, refusal in itertools.product((False, True), (
+            td_error(429, "Too Many Requests: retry after 60"), td_error(400, "CHANNELS_TOO_MUCH"),
+        )):
             instance = self.fixture()
-            instance.client.creation_error = td_error(429, "Too Many Requests: retry after 60")
+            instance.client.creation_error = refusal
             original = instance.client.request
-            with self.subTest(created=created), tempfile.TemporaryDirectory() as root:
+            with self.subTest(created=created, refusal=str(refusal)), tempfile.TemporaryDirectory() as root:
                 manifest = Path(root) / "group.json"
-                with self.assertRaisesRegex(driver.TdRequestError, "retry after 60"):
+                with self.assertRaisesRegex(driver.TdRequestError, refusal.tdlib_message):
                     driver.prepare_owned_group(instance, manifest)
                 title = driver.read_json(manifest)["title"]
 
@@ -735,10 +732,10 @@ class OwnedGroupTest(unittest.TestCase):
 
                 instance.client.request = request
                 if created:
-                    with self.assertRaisesRegex(driver.DriverError, "unconfirmed.*retry after 60"):
+                    with self.assertRaisesRegex(driver.DriverError, f"unconfirmed.*{refusal.tdlib_message}"):
                         driver.cleanup_owned_group(instance, manifest)
                     created = False
-                    with self.assertRaisesRegex(driver.DriverError, "unconfirmed.*retry after 60"):
+                    with self.assertRaisesRegex(driver.DriverError, f"unconfirmed.*{refusal.tdlib_message}"):
                         driver.cleanup_owned_group(instance, manifest)
                 else:
                     self.assertTrue(driver.cleanup_owned_group(instance, manifest)["ok"])
@@ -761,7 +758,7 @@ class OwnedGroupTest(unittest.TestCase):
             for _ in range(2):
                 with self.assertRaisesRegex(driver.DriverError, "Search failed"):
                     driver.cleanup_owned_group(instance, manifest)
-                self.assertEqual(driver.read_json(manifest)["status"], "create-rate-limited")
+                self.assertEqual(driver.read_json(manifest)["status"], "create-refused")
 
     def test_unfinished_search_after_a_rate_limit_outlives_a_later_empty_search(self):
         # -7 has the run's title; -9 cannot be read.

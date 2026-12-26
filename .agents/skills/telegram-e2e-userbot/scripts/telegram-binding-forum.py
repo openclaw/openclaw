@@ -168,9 +168,7 @@ def prepare_owned_forum(identity):
         if retry_after:
             record["failure"]["retryAfterSeconds"] = int(retry_after.group(1))
         if record.get("pending") in ("createNewSupergroupChat", "createForumTopic"):
-            if driver.creation_rate_limited(error):
-                record.update(status=f"{record['pending']}-rate-limited", pending=None)
-            elif driver.creation_refused(error):
+            if driver.creation_refused(error):
                 record.update(status=f"{record['pending']}-refused", pending=None)
             else:
                 record["creationUncertain"] = True
@@ -193,16 +191,13 @@ def cleanup_owned_forum(identity):
         return {"ok": True, "deleted": 0, "groupDeleted": True, "alreadyConfirmed": True}
     if record.get("creationUncertain") or record.get("pending") in ("createNewSupergroupChat", "createForumTopic", "deleteChat"):
         raise RuntimeError("OWNED_FORUM_UNCERTAIN_OPERATION_REQUIRES_RECONCILIATION")
-    if record.get("status") == "createNewSupergroupChat-rate-limited":
+    if record.get("status") == "createNewSupergroupChat-refused":
         def keep_uncertain():
             record["creationUncertain"] = True
             write_owned(record)
 
         if driver.chats_titled(client.client.request, record["title"], keep_uncertain):
             raise RuntimeError("OWNED_FORUM_UNCERTAIN_OPERATION_REQUIRES_RECONCILIATION")
-        record["status"] = "createNewSupergroupChat-refused"
-        write_owned(record)
-    if record.get("status") == "createNewSupergroupChat-refused":
         return {"ok": True, "deleted": 0, "reason": "creation-refused"}
     chat = assert_owned_creator(record, identity)
     if chat.get("can_be_deleted_for_all_users") is not True:

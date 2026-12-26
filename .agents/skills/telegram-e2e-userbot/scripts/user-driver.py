@@ -85,27 +85,22 @@ CREATION_TIMEOUT_SECONDS = 75
 
 
 def creation_refused(error):
-    """Whether Telegram's answer proves that a create request made nothing."""
-    if not isinstance(error, TdRequestError):
-        return False
-    # TDLib answers these 400s after Telegram has already accepted the creation.
-    return error.tdlib_code in {400, 403} and not re.search(
-        r"Invalid result received|RANDOM_ID_DUPLICATE", error.tdlib_message
-    )
-
-
-def creation_rate_limited(error):
-    """Whether Telegram's last answer was a rate limit.
+    """Whether Telegram's last answer refused a create request.
 
     TDLib may have resent the request after a lost answer without saying so, so
     cleanup must also look for the fixture before it reports that nothing was made.
     """
-    if not isinstance(error, TdRequestError) or error.tdlib_code != 429:
+    if not isinstance(error, TdRequestError):
         return False
-    # TDLib also reports repeated 5xx answers and lost connections as 429, with its
-    # own backoff (1, 2, 4 ... 64) as the delay. Only another delay is Telegram's.
-    delay = re.search(r"retry after (\d+)$", error.tdlib_message)
-    return bool(delay) and int(delay[1]) not in {1, 2, 4, 8, 16, 32, 64}
+    if error.tdlib_code == 429:
+        # TDLib also reports repeated 5xx answers and lost connections as 429, with its
+        # own backoff (1, 2, 4 ... 64) as the delay. Only another delay is Telegram's.
+        delay = re.search(r"retry after (\d+)$", error.tdlib_message)
+        return bool(delay) and int(delay[1]) not in {1, 2, 4, 8, 16, 32, 64}
+    # TDLib answers these 400s after Telegram has already accepted the creation.
+    return error.tdlib_code in {400, 403} and not re.search(
+        r"Invalid result received|RANDOM_ID_DUPLICATE", error.tdlib_message
+    )
 
 
 def chats_titled(request, title, on_evidence):
@@ -1245,9 +1240,7 @@ def prepare_owned_group(driver, manifest_path, chat_id=None):
     except DriverError as error:
         record["creationError"] = str(error)
         if creation_refused(error):
-            record["status"] = "create-failed"
-        elif creation_rate_limited(error):
-            record["status"] = "create-rate-limited"
+            record["status"] = "create-refused"
         write_json_private(manifest_path, record)
         raise
     record.update(status="created", groupId=str(created["chat_id"]), creation=created)
@@ -1263,7 +1256,7 @@ def cleanup_owned_group(driver, manifest_path):
     identity = group_identity(driver)
     if any(record[key] != identity[key] for key in ("testerUserId", "sutBotId")):
         raise DriverError("Test group cleanup record belongs to a different lease identity.")
-    if record["status"] == "create-rate-limited":
+    if record["status"] == "create-refused":
         def keep_unconfirmed():
             record["status"] = "create-unconfirmed"
             write_json_private(manifest_path, record)
@@ -1440,9 +1433,7 @@ def prepare_forum(driver, manifest_path, test_server):
         return public_forum_record(record)
     except (DriverError, KeyError, TypeError, ValueError) as error:
         record.update(status="setup-failed", creationError=str(error))
-        if not record.get("basicGroupId") and (
-            creation_refused(error) or creation_rate_limited(error)
-        ):
+        if not record.get("basicGroupId") and creation_refused(error):
             record["creationRejected"] = True
         write_json_private(manifest_path, record)
         raise
@@ -1638,9 +1629,10 @@ def prepare_dm_topic(driver, manifest_path):
     except DriverError as error:
         record["creationError"] = str(error)
         if creation_refused(error):
-            record.update(status="creation-rejected", creationRejected=True)
-        elif creation_rate_limited(error):
-            record["creationRateLimited"] = True
+            if error.tdlib_code == 400:
+                record.update(status="creation-rejected", creationRejected=True)
+            else:
+                record["creationRefused"] = True
         write_json_private(manifest_path, record)
         raise
     record.update(ok=True, status="ready", forumTopicId=int(topic["forum_topic_id"]))
@@ -1679,11 +1671,11 @@ def cleanup_dm_topic(driver, manifest_path):
                            if topic["info"]["name"] == record["topicTitle"]]
                 if matches:
                     # A later empty search must not release a topic that was found.
-                    record.pop("creationRateLimited", None)
+                    record.pop("creationRefused", None)
                     if len(matches) == 1:
                         topic_id = record["forumTopicId"] = int(matches[0]["forum_topic_id"])
                     write_json_private(manifest_path, record)
-                if topic_id is None and not record.get("creationRateLimited"):
+                if topic_id is None and not record.get("creationRefused"):
                     raise DriverError(
                         "DM topic creation remains uncertain." + creation_error_suffix(record)
                     )

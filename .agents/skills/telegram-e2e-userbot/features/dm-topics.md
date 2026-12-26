@@ -61,8 +61,9 @@ and native topic creation are authoritative: Test Bot API `getMe.has_topics_enab
 can lag, so it is not a readiness or cleanup gate. A failed cleanup retains the
 credential rather than releasing authority whose restoration is unconfirmed.
 
-When Telegram refuses the topic, setup reports the refusal, cleanup only switches
-Threaded Mode off, and the credential is released. After a rate limit, a timeout or
-another unclear answer, cleanup looks for the topic and deletes it. If it finds none,
-only a rate limit releases the credential, except a retry delay of 1, 2, 4, 8, 16, 32 or
-64 seconds: TDLib reports its own retries after lost connections that way.
+When Telegram answers the topic creation with a 400, setup reports it, cleanup only
+switches Threaded Mode off, and the credential is released. After any other error,
+cleanup looks for the topic and deletes it. If the lookup finds none, only a 403 or a
+rate limit releases the credential. A retry delay of 1, 2, 4, 8, 16, 32 or 64 seconds
+does not: TDLib reports its own retries after lost connections that way. Neither do
+`Invalid result received` and `RANDOM_ID_DUPLICATE`, which can follow a created topic.
