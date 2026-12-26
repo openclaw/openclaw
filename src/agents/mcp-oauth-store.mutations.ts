@@ -25,9 +25,29 @@ function bindMcpOAuthTokensIssuer(store: McpOAuthStore): McpOAuthStore {
   return { ...store, tokensAuthorizationServerUrl: issuedBy };
 }
 
+function discoveredResourceMetadataUrls(
+  discovery: McpOAuthStore["discoveryState"],
+  serverUrl: string,
+): string[] {
+  if (!discovery) {
+    return [];
+  }
+  if (discovery.resourceMetadataUrl) {
+    return [discovery.resourceMetadataUrl];
+  }
+  const server = new URL(serverUrl);
+  const pathAware = new URL(
+    `/.well-known/oauth-protected-resource${server.pathname.replace(/\/$/, "")}`,
+    server,
+  );
+  pathAware.search = server.search;
+  return [pathAware.href, new URL("/.well-known/oauth-protected-resource", server).href];
+}
+
 function applyMcpOAuthAuthorizationChallenge(
   current: McpOAuthStore,
   params: {
+    serverUrl: string;
     resourceMetadataUrl?: string;
     scope?: string;
     requiresAuthorization?: true;
@@ -58,7 +78,9 @@ function applyMcpOAuthAuthorizationChallenge(
   }
   if (
     params.resourceMetadataUrl &&
-    current.discoveryState?.resourceMetadataUrl !== params.resourceMetadataUrl
+    !discoveredResourceMetadataUrls(current.discoveryState, params.serverUrl).includes(
+      params.resourceMetadataUrl,
+    )
   ) {
     const bound = bindMcpOAuthTokensIssuer(next);
     delete bound.discoveryState;

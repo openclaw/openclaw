@@ -16,6 +16,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { formatOperatorMcpOAuthLinkResult } from "./agent-bundle-mcp-requester-connect.js";
+import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import {
@@ -99,10 +100,21 @@ function sendOAuthJson(response: ServerResponse, body: unknown, status = 200): v
 async function startAuthorizationServer(inject?: {
   authorizeQuery?: string;
   registerError?: string;
+  resourceMetadataPath?: string;
 }) {
   const registrations: unknown[] = [];
+  const tokenRequests: string[] = [];
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", issuer);
+    if (url.pathname === "/mcp" && inject?.resourceMetadataPath) {
+      if (request.headers.authorization) {
+        return sendOAuthJson(response, { jsonrpc: "2.0", id: 1, result: {} });
+      }
+      response.writeHead(401, {
+        "www-authenticate": `Bearer resource_metadata="${issuer}${inject.resourceMetadataPath}"`,
+      });
+      return response.end();
+    }
     if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
       return sendOAuthJson(response, {
         resource: `${issuer}/mcp`,
@@ -137,6 +149,7 @@ async function startAuthorizationServer(inject?: {
     }
     if (url.pathname === "/token" && request.method === "POST") {
       const form = new URLSearchParams(await readOAuthBody(request));
+      tokenRequests.push(form.get("grant_type") ?? "");
       const challenge = createHash("sha256")
         .update(form.get("code_verifier") ?? "")
         .digest("base64url");
@@ -167,6 +180,7 @@ async function startAuthorizationServer(inject?: {
   return {
     issuer,
     registrations,
+    tokenRequests,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -338,6 +352,49 @@ describe("MCP OAuth provider", () => {
     } finally {
       await fixture.close();
     }
+  });
+
+  it.each([
+    { hint: "the path metadata URL", path: "/.well-known/oauth-protected-resource/mcp", ok: true },
+    { hint: "the root metadata URL", path: "/.well-known/oauth-protected-resource", ok: true },
+    { hint: "a different metadata URL", path: "/.well-known/oauth-protected-resource/other" },
+  ])("completes a pending sign-in after a 401 advertises $hint: $ok", async ({ path, ok }) => {
+    await withTempHome(async () => {
+      const { auth: realAuth } = await vi.importActual<
+        typeof import("@modelcontextprotocol/client")
+      >("@modelcontextprotocol/client");
+      authMock.mockImplementation(realAuth);
+      const fixture = await startAuthorizationServer({ resourceMetadataPath: path });
+      try {
+        const url = `${fixture.issuer}/mcp`;
+        const server = { url, auth: "oauth" as const };
+        const identity = operatorMcpOAuthIdentity("fixture", url);
+        const cfg: OpenClawConfig = {
+          gateway: { port: 18790 },
+          mcp: { servers: { fixture: server } },
+        };
+        const link = await startOperatorMcpOAuthLink({ cfg, serverName: "fixture" });
+        assert(link.status === "redirect", "expected a sign-in link");
+        const mcpFetch = withMcpOAuthBearer({ fetchFn: fetch, authFetchFn: fetch, identity });
+        await expect(mcpFetch(url, { method: "POST" })).rejects.toThrow();
+
+        const callback = await runGatewayOAuthCallback({
+          server,
+          code: authorizationCode(link.authorizationUrl),
+          state: new URL(link.authorizationUrl).searchParams.get("state")!,
+        });
+        expect(callback.res.statusCode).toBe(ok ? 200 : 400);
+        expect(fixture.tokenRequests).toEqual(ok ? ["authorization_code"] : []);
+        if (ok) {
+          await expect(readMcpOAuthCredentialsStatus(identity)).resolves.toMatchObject({
+            state: "authorized",
+          });
+          expect((await mcpFetch(url, { method: "POST" })).status).toBe(200);
+        }
+      } finally {
+        await fixture.close();
+      }
+    }, "openclaw-mcp-oauth-");
   });
 
   itWithHome("registers with OpenClaw's logo and homepage", async () => {
