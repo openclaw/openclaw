@@ -1238,7 +1238,7 @@ async function runConfiguredTui(
       isConnected: state.isConnected,
       runOutcome,
     });
-    a11yStatus?.update(state.activityStatus);
+    a11yStatus?.update(state.activityStatus, runOutcome);
     if (!screenReader && isTuiBusyActivityStatus(state.activityStatus)) {
       if (lastActivityStatus !== state.activityStatus) {
         statusStartedAt = Date.now();

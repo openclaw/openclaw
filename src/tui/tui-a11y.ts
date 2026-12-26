@@ -1,6 +1,10 @@
 import type { OpenClawConfig } from "../config/config.js";
 import { withScreenReaderTheme } from "./theme/theme.js";
-import { formatTuiActivityStatusLabel, isTuiBusyActivityStatus } from "./tui-activity-status.js";
+import {
+  formatTuiActivityStatusLabel,
+  isTuiBusyActivityStatus,
+  type TuiRunOutcome,
+} from "./tui-activity-status.js";
 
 export function formatElapsed(startMs: number) {
   const totalSeconds = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
@@ -17,7 +21,7 @@ export function createA11yStatusReporter(deps: {
   let previous = "idle";
   let startedAt: number | undefined;
   return {
-    update(next: string) {
+    update(next: string, runOutcome?: TuiRunOutcome) {
       if (next === previous) {
         return;
       }
@@ -34,7 +38,7 @@ export function createA11yStatusReporter(deps: {
         return;
       }
       if (next === "idle") {
-        if (startedAt !== undefined) {
+        if (runOutcome === "completed" && startedAt !== undefined) {
           deps.addLine(`Done in ${formatElapsed(startedAt)}`);
           deps.bell();
         }

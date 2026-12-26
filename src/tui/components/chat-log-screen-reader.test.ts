@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeTestText } from "../../../test/helpers/normalize-text.js";
+import { renderTuiHistoryToolResult } from "../tui-tool-activity.js";
 import { ChatLog } from "./chat-log.js";
 
 const lines = (log: ChatLog) =>
@@ -99,6 +100,25 @@ describe("tool cards in screen reader mode", () => {
     log.updateToolResult("t1", { content: [{ type: "text", text: "done" }] });
     expect(text(log)).toContain("[ok]");
     expect(text(log)).not.toContain("[running]");
+  });
+
+  it.each([
+    ["blocked", "[blocked]"],
+    ["skipped", "[skipped]"],
+    [undefined, "[unknown]"],
+    ["failed", "[failed]"],
+    ["completed", "[ok]"],
+  ] as const)("keeps the prepared %s outcome when rendering a raw result", (status, tag) => {
+    const log = new ChatLog(50, undefined, true);
+    renderTuiHistoryToolResult({
+      chatLog: log,
+      message: { toolCallId: "t1", toolName: "read_file", isError: false },
+      items: [
+        { itemId: "tool:t1", toolCallId: "t1", kind: "tool", title: "Read", phase: "end", status },
+      ],
+      verboseLevel: "on",
+    });
+    expect(lines(log)[0]).toBe(`Tool Read: ${tag}`);
   });
 
   it("marks failures", () => {

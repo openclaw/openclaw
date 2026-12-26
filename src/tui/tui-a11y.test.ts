@@ -24,12 +24,25 @@ describe("createA11yStatusReporter", () => {
 
   it("announces a run and rings once at the end", () => {
     const { lines, bell, reporter } = setup();
-    for (const status of ["sending", "waiting", "streaming", "streaming", "idle"]) {
+    for (const status of ["sending", "waiting", "streaming", "streaming"]) {
       reporter.update(status);
     }
+    reporter.update("idle", "completed");
+    reporter.update("idle", "completed");
     expect(lines).toEqual(["Working", "Status: waiting", "Status: working", "Done in 0s"]);
     expect(bell).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["aborted", undefined] as const)(
+    "does not announce success when a streaming run returns to idle with outcome %s",
+    (outcome) => {
+      const { lines, bell, reporter } = setup();
+      reporter.update("streaming");
+      reporter.update("idle", outcome);
+      expect(lines).toEqual(["Working"]);
+      expect(bell).not.toHaveBeenCalled();
+    },
+  );
 
   it("ignores repeated statuses and rings only for error and abort failure", () => {
     const { lines, bell, reporter } = setup();

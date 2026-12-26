@@ -257,8 +257,11 @@ export class ToolExecutionComponent extends Container {
     if (this.isActive) {
       return "[running]";
     }
-    const failed = this.activity ? this.activity.status === "failed" : this.isError;
-    return failed ? "[failed]" : "[ok]";
+    if (!this.activity) {
+      return this.isError ? "[failed]" : "[ok]";
+    }
+    const status = this.activity.status;
+    return status === "completed" ? "[ok]" : `[${status ?? "unknown"}]`;
   }
 
   private refreshResult() {
