@@ -366,7 +366,10 @@ export async function runSystemAgentTurn(
         "A credential request could not be proposed. Check any pending change before retrying. Use `configure model provider <id>` for sign-in or `config set-ref` for a saved key. Keep keys out of chat.";
     } else if (directiveRef.rejectedConfig) {
       reply =
-        "The configuration change could not be proposed. Use `config set <path> <value>` for one change at a time, without CLI flags.";
+        "OpenClaw rejected the flagged edit. Use `config set <path> <value>` for one change at a time, without CLI flags.";
+      if (params.session.proposalRef.current && !directiveRef.current) {
+        reply += " A change is pending approval. Review it before saving.";
+      }
     }
     return {
       text: reply,

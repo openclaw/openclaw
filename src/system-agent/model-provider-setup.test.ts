@@ -176,7 +176,48 @@ it("offers the saved manual token method without a provider auth setting", async
     const message = formatModelProviderSetup("anthropic");
     expect(message).toContain("Anthropic setup-token");
     expect(message).toContain("Find local models");
+    expect(message).toContain("separate profile");
+    expect(message).toContain("models auth list --provider anthropic --agent AGENT_ID --json");
+    expect(message).toContain(
+      "models auth paste-token --provider anthropic --agent AGENT_ID --profile-id PROFILE_ID",
+    );
     expect(message).not.toMatch(/paste-api-key|SecretRef|API key|Claude CLI|anthropic:manual/u);
+  });
+});
+
+it("does not assume a manual token wins over a bound account", async () => {
+  await using cache = createPluginCache();
+  const provider = "anthropic";
+  const manual = resolveDefaultTokenProfileId(provider);
+  const bound = "anthropic:work";
+  const cfg = applyAuthProfileConfig(
+    {
+      models: {
+        providers: {
+          [provider]: { baseUrl: "https://models.example.test/v1", models: [], apiKey: bound },
+        },
+      },
+    },
+    { provider, profileId: manual, mode: "token" },
+  );
+  const selected = await resolveApiKeyForProviderCore({
+    cfg,
+    provider,
+    store: {
+      version: 1,
+      profiles: {
+        [manual]: { type: "token", provider, token: "synthetic-token" },
+        [bound]: { type: "api_key", provider, key: "synthetic-bound" },
+      },
+    },
+  });
+  expect(selected.profileId).toBe(bound);
+  withPluginCache(cache, () => {
+    setRuntimeConfigSnapshot(cfg, cfg);
+    const message = formatModelProviderSetup(provider);
+    expect(message).toContain("Settings → Models");
+    expect(message).toContain("Replace");
+    expect(message).not.toMatch(/paste-|setup-token|SecretRef|anthropic:|synthetic-/u);
   });
 });
 

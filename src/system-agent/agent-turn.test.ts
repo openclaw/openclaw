@@ -272,6 +272,17 @@ describe("runSystemAgentTurn", () => {
         expect(refused).not.toMatch(/credential|sign-in/u);
         expect(session.proposalRef.current).toBeUndefined();
         const corrected = "The port change is ready to review.";
+        const invalidPath = { ...port, path: "gateway.port --dry-run" };
+        const staged = await turn(invalidPath, port, "I changed the port.");
+        expect(staged).toContain("without CLI flags");
+        expect(staged).toContain("pending approval");
+        expect(staged).not.toContain("I changed the port.");
+        expect(session.proposalRef.operation).toMatchObject({
+          kind: "config-set",
+          path: port.path,
+        });
+        session.proposalRef.current = undefined;
+        session.proposalRef.operation = undefined;
         expect(await turn(preview, port, corrected)).toBe(corrected);
         expect(session.proposalRef.operation).toMatchObject({
           kind: "config-set",

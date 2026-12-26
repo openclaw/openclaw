@@ -179,18 +179,22 @@ function providerSteps(input: string): string {
       }
       return "This connection uses another sign-in method. Check the provider’s sign-in options in Settings → Models.";
     }
-    if (stored && config && listAgentIds(config).length > 1 && hasKeyBinding(config, stored)) {
+    const bound = stored && hasKeyBinding(config, stored);
+    if (bound && config && listAgentIds(config).length > 1) {
       return `Gateway config already sets a key for all agents. The CLI cannot replace it for just one agent. ${REPLACE_KEY} Select Add account on the provider row to see sign-in options.`;
     }
     const manual = config?.auth?.profiles?.[resolveDefaultTokenProfileId(providerId)];
     const sameProvider = manual && normalizeProviderId(manual.provider) === providerId;
     if (manual && (!sameProvider || manual.mode !== "api_key")) {
+      if (bound || auth === "api-key") {
+        return `This provider has a key setting and a saved sign-in. Check which account the selected agent uses before changing either. ${REPLACE_KEY}`;
+      }
       const token =
         manual.mode === "token" &&
         sameProvider &&
         choices.find((choice) => choice.methodId === "setup-token");
       return token
-        ? `If this agent uses the saved token, renew it here. ${signInSteps([token])}`
+        ? `For a new sign-in, the wizard can create a separate profile. ${signInSteps([token])} To replace a token you pasted, check the agent and token profile on the Gateway host with \`openclaw models auth list --provider ${providerId} --agent AGENT_ID --json\`. Use the matching IDs in \`openclaw models auth paste-token --provider ${providerId} --agent AGENT_ID --profile-id PROFILE_ID\`.`
         : "The default manual profile belongs to another sign-in. Check this agent’s accounts in Settings → Models before adding a key.";
     }
     const path = formatConcreteConfigPath(["models", "providers", stored ?? providerId, "apiKey"]);
