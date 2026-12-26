@@ -32,6 +32,7 @@ import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { inlineCommandPresentation } from "./chat-inline-command-presentation.ts";
 import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
+import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import {
   createTestChatPane,
   connectPaneTestView,
@@ -44,6 +45,8 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { readChatRequiredWorkerInferenceProfileId, refreshPageChat } from "./chat-state-refresh.ts";
 import { retainSessionWorkspaceArtifacts } from "./components/chat-session-workspace-state.ts";
 import * as chatThread from "./components/chat-thread-interactions.ts";
+import { createChatTranscript } from "./components/chat-transcript-controller.ts";
+import { threadProps } from "./components/chat-transcript.test-support.ts";
 import {
   getChatSessionProjection,
   reduceChatSessionProjection,
@@ -57,6 +60,7 @@ import {
   cacheChatSessionSnapshot,
   readChatMessagesFromCache,
 } from "./session-message-cache.ts";
+import { mountChatThread } from "./test-helpers/chat-transcript-native.tsx";
 import { agentEvent } from "./tool-stream.test-helpers.ts";
 
 afterEach(() => {
@@ -866,6 +870,378 @@ describe("chat pane connection lifecycle", () => {
     });
     await waitForSolid(() => expect(state.chatMessages).toEqual([full]));
     expect(state.chatHistoryPagination.hasMore).toBe(false);
+  });
+
+  it("shares a held oversized assistant row with automatic transcript expansion", async () => {
+    const sessionId = "saved-session";
+    const saved = nativeHistoryMessage(2, "Readable saved answer");
+    const full = {
+      ...nativeHistoryMessage(4, "x".repeat(7500)),
+      __openclaw: { id: "large", seq: 4 },
+    };
+    const preview = {
+      ...nativeHistoryMessage(4, "Preview"),
+      __openclaw: { ...full["__openclaw"], truncated: true, reason: "oversized" },
+    };
+    const held = createDeferred<ChatHistoryResult>();
+    const { pane, state, request } = reconnectPane(
+      {},
+      {
+        "chat.metadata": { commands: [] },
+        "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+          key,
+          initialHistory: {
+            ok: true,
+            payload: { sessionId, messages: [saved, preview], completeSnapshot: true },
+          },
+        }),
+        "chat.history": () => held.promise,
+        "chat.message.get": { ok: true, message: full },
+      },
+    );
+    await syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    const loaded = refreshPageChat(state, {
+      startup: true,
+      awaitHistory: true,
+      scheduleScroll: false,
+    });
+    try {
+      await waitForSolid(() =>
+        expect(requestCalls(request, "chat.history")[0]?.[1]).toMatchObject({
+          sessionId,
+          messageId: "large",
+          limit: 1,
+        }),
+      );
+      expect(state.chatMessages).toEqual([saved, preview]);
+      const sessionKey = state.sessionKey;
+      const loadFullAssistantMessage = createSidebarFullMessageLoader(state, pane.context.gateway)!;
+      const auto = vi.spyOn(loadFullAssistantMessage, "forRecovery");
+      const container = document.createElement("div");
+      document.body.append(container);
+      const transcript = createChatTranscript(() => "shared-row");
+      const mounted = mountChatThread(container, transcript);
+      onTestFinished(() => {
+        mounted.unmount();
+        container.remove();
+      });
+      mounted.render(
+        threadProps("shared-row", sessionKey, state.chatMessages, { loadFullAssistantMessage }),
+      );
+      await waitForSolid(() =>
+        expect(container.textContent).toContain("This message is too large"),
+      );
+      await waitForSolid(() => expect(auto).toHaveBeenCalledTimes(1));
+      expect(requestCalls(request, "chat.message.get")).toHaveLength(0);
+      await expect(
+        loadFullAssistantMessage({ sessionKey, messageId: "large", maxChars: 8_000_000 }),
+      ).resolves.toEqual({ ok: true, message: full });
+      expect(requestCalls(request, "chat.message.get")).toHaveLength(1);
+      held.resolve({ sessionId, messages: [full] });
+      await waitForSolid(() => expect(container.textContent).toContain("x".repeat(100)));
+      await waitForSolid(() => expect(state.chatMessages).toEqual([saved, full]));
+      expect(requestCalls(request, "chat.history")).toHaveLength(1);
+      expect(requestCalls(request, "chat.message.get")).toHaveLength(1);
+    } finally {
+      held.resolve({ sessionId, messages: [full] });
+      await loaded;
+    }
+  });
+
+  it("does not leave a visible oversized reply behind a held offscreen recovery", async () => {
+    const sessionId = "saved-session";
+    const runId = "active-run";
+    const saved = nativeHistoryMessage(2, "Readable saved answer");
+    const row = (id: string, seq: number) => ({
+      ...nativeHistoryMessage(seq, id + " ".repeat(1) + "x".repeat(7500)),
+      __openclaw: { id, seq },
+    });
+    const older = row("visible", 4);
+    const newer = row("offscreen", 6);
+    const placeholder = (message: typeof older) => ({
+      ...message,
+      content: [{ type: "text", text: "Preview" }],
+      __openclaw: { ...message["__openclaw"], truncated: true, reason: "oversized" },
+    });
+    const visible = createDeferred<ChatHistoryResult>();
+    const offscreen = createDeferred<ChatHistoryResult>();
+    const { pane, state, request } = reconnectPane(
+      {},
+      {
+        "chat.metadata": { commands: [] },
+        "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+          key,
+          initialHistory: {
+            ok: true,
+            payload: {
+              sessionId,
+              messages: [saved, placeholder(older), placeholder(newer)],
+              completeSnapshot: true,
+              sessionInfo: {
+                key,
+                kind: "direct",
+                sessionId,
+                updatedAt: 1000,
+                hasActiveRun: true,
+                activeRunIds: [runId],
+                status: "running",
+              },
+              inFlightRun: {
+                runId,
+                text: " Live",
+                textFromMessage: [1, 2],
+                startedAt: 1000,
+                events: [],
+              },
+            },
+          },
+        }),
+        "chat.history": ({ messageId }: { messageId?: string }) =>
+          messageId === "visible" ? visible.promise : offscreen.promise,
+        "chat.message.get": { ok: true, message: older },
+      },
+    );
+    await syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    const loaded = refreshPageChat(state, {
+      startup: true,
+      awaitHistory: true,
+      scheduleScroll: false,
+    });
+    try {
+      await waitForSolid(() =>
+        expect(requestCalls(request, "chat.history")[0]?.[1]).toMatchObject({
+          sessionId,
+          messageId: "offscreen",
+        }),
+      );
+      expect(state.chatStream).toBe("Preview\n\nPreview Live");
+      const loader = createSidebarFullMessageLoader(state, pane.context.gateway)!;
+      const pending = loader.forRecovery!({
+        sessionKey: state.sessionKey,
+        messageId: "visible",
+        maxChars: 8_000_000,
+      });
+      await waitForSolid(() => expect(requestCalls(request, "chat.history")).toHaveLength(2));
+      expect(requestCalls(request, "chat.history")[1]?.[1]).toMatchObject({
+        sessionId,
+        messageId: "visible",
+      });
+      visible.resolve({ sessionId, messages: [older] });
+      await expect(pending).resolves.toEqual({ ok: true, message: older });
+      expect(state.chatStream).toBe("visible " + "x".repeat(7500) + "\n\nPreview Live");
+      offscreen.resolve({ sessionId, messages: [newer] });
+      await waitForSolid(() =>
+        expect(state.chatStream).toBe(
+          "visible " + "x".repeat(7500) + "\n\noffscreen " + "x".repeat(7500) + " Live",
+        ),
+      );
+      expect(state.chatMessages).toEqual([saved, older, newer]);
+      expect(requestCalls(request, "chat.history")).toHaveLength(2);
+      expect(requestCalls(request, "chat.message.get")).toHaveLength(0);
+    } finally {
+      visible.resolve({ sessionId, messages: [older] });
+      offscreen.resolve({ sessionId, messages: [newer] });
+      await loaded;
+    }
+  });
+
+  it("offers a scoped manual retry only for a saved user row whose oversized read timed out", async () => {
+    const sessionId = "saved-session";
+    const saved = nativeHistoryMessage(2, "Saved answer");
+    const full = {
+      ...nativeHistoryMessage(4, "Saved trail notes. ".repeat(400)),
+      role: "user",
+      __openclaw: { id: "paste", seq: 4 },
+    };
+    const preview = {
+      ...full,
+      content: [{ type: "text", text: "Preview" }],
+      __openclaw: { ...full["__openclaw"], truncated: true, reason: "oversized" },
+    };
+    const capped = { ...preview, __openclaw: { id: "short", seq: 5, truncated: true } };
+    const started = createDeferred();
+    const held = createDeferred<ChatHistoryResult>();
+    const { pane, state, request } = reconnectPane(
+      {},
+      {
+        "chat.metadata": { commands: [] },
+        "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+          key,
+          initialHistory: {
+            ok: true,
+            payload: { sessionId, messages: [saved, preview, capped], completeSnapshot: true },
+          },
+        }),
+        "chat.history": () => {
+          started.resolve();
+          return held.promise;
+        },
+        "chat.message.get": { ok: true, message: full },
+      },
+    );
+    await syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    const container = document.body.appendChild(document.createElement("div"));
+    const transcript = createChatTranscript(() => "paste-retry");
+    const mounted = mountChatThread(container, transcript);
+    onTestFinished(() => {
+      mounted.unmount();
+      container.remove();
+    });
+    const render = () =>
+      mounted.render(
+        threadProps("paste-retry", state.sessionKey, state.chatMessages, {
+          loadFullAssistantMessage: createSidebarFullMessageLoader(state, pane.context.gateway),
+        }),
+      );
+    const retry = () =>
+      container.querySelector<HTMLButtonElement>(".chat-message-load-error__retry");
+    vi.useFakeTimers();
+    try {
+      await refreshPageChat(state, { startup: true, awaitHistory: true, scheduleScroll: false });
+      await started.promise;
+      expect(requestCalls(request, "chat.history")[0]?.[1]).toMatchObject({
+        sessionId,
+        messageId: "paste",
+        limit: 1,
+      });
+      render();
+      flush();
+      expect(retry()).toBeNull();
+      await vi.advanceTimersByTimeAsync(18_000);
+      held.reject(new Error("History request aborted"));
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitForSolid(() => expect(chatHistoryRequests(state).oversizedRows).toBeUndefined());
+    render();
+    await waitForSolid(() => expect(container.textContent).toContain("This message is too large"));
+    expect(requestCalls(request, "chat.message.get")).toHaveLength(0);
+    expect(container.querySelectorAll(".chat-message-load-error__retry")).toHaveLength(1);
+    retry()!.click();
+    await waitForSolid(() => expect(container.textContent).toContain("Saved trail notes."));
+    expect(retry()).toBeNull();
+    expect(requestCalls(request, "chat.message.get").map(([, params]) => params)).toEqual([
+      { sessionKey: state.sessionKey, sessionId, messageId: "paste", maxChars: 8_000_000 },
+    ]);
+    expect(requestCalls(request, "chat.history")).toHaveLength(1);
+  });
+
+  it("retries a failed visible oversized row before an offscreen read settles", async () => {
+    const sessionId = "saved-session";
+    const full = {
+      ...nativeHistoryMessage(4, "Full response"),
+      __openclaw: { id: "visible", seq: 4 },
+    };
+    const preview = (id: string, seq: number) => ({
+      ...nativeHistoryMessage(seq, "Preview"),
+      __openclaw: { id, seq, truncated: true, reason: "oversized" },
+    });
+    const offscreen = createDeferred<ChatHistoryResult>();
+    const { pane, state, request } = reconnectPane(
+      {},
+      {
+        "chat.metadata": { commands: [] },
+        "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+          key,
+          initialHistory: {
+            ok: true,
+            payload: {
+              sessionId,
+              messages: [nativeHistoryMessage(2), preview("visible", 4), preview("offscreen", 6)],
+              completeSnapshot: true,
+            },
+          },
+        }),
+        "chat.history": ({ messageId }: { messageId?: string }) =>
+          messageId === "visible" ? Promise.reject(new Error("Read failed")) : offscreen.promise,
+        "chat.message.get": { ok: true, message: full },
+      },
+    );
+    await syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    await refreshPageChat(state, { startup: true, awaitHistory: true, scheduleScroll: false });
+    try {
+      await waitForSolid(() =>
+        expect(requestCalls(request, "chat.history")[0]?.[1]).toMatchObject({
+          messageId: "offscreen",
+        }),
+      );
+      const loader = createSidebarFullMessageLoader(state, pane.context.gateway)!;
+      const input = { sessionKey: state.sessionKey, messageId: "visible", maxChars: 8_000_000 };
+      await expect(loader.forRecovery!(input)).resolves.toBeNull();
+      expect(requestCalls(request, "chat.message.get")).toHaveLength(0);
+      await expect(loader.forRecovery!(input)).resolves.toEqual({ ok: true, message: full });
+      expect(requestCalls(request, "chat.message.get")).toHaveLength(1);
+    } finally {
+      offscreen.resolve({ sessionId, messages: [] });
+      await waitForSolid(() => expect(chatHistoryRequests(state).oversizedRows).toBeUndefined());
+    }
+    expect(requestCalls(request, "chat.history")).toHaveLength(2);
+  });
+
+  it("retries an oversized assistant read when the history row is still display-capped", async () => {
+    const sessionId = "saved-session";
+    const saved = nativeHistoryMessage(2, "Readable saved answer");
+    const full = {
+      ...nativeHistoryMessage(4, "Full response"),
+      __openclaw: { id: "large", seq: 4 },
+    };
+    const preview = {
+      ...full,
+      content: [{ type: "text", text: "Preview" }],
+      __openclaw: { ...full["__openclaw"], truncated: true, reason: "oversized" },
+    };
+    const partial = {
+      ...full,
+      content: [{ type: "text", text: "Shortened tool output" }],
+      __openclaw: {
+        ...full["__openclaw"],
+        truncated: true,
+        reason: "display-cap",
+        truncatedField: "activity",
+      },
+    };
+    const held = createDeferred<ChatHistoryResult>();
+    const { pane, state, request } = reconnectPane(
+      {},
+      {
+        "chat.metadata": { commands: [] },
+        "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+          key,
+          initialHistory: {
+            ok: true,
+            payload: { sessionId, messages: [saved, preview], completeSnapshot: true },
+          },
+        }),
+        "chat.history": () => held.promise,
+        "chat.message.get": { ok: true, message: full },
+      },
+    );
+    await syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    const loaded = refreshPageChat(state, {
+      startup: true,
+      awaitHistory: true,
+      scheduleScroll: false,
+    });
+    try {
+      await waitForSolid(() =>
+        expect(requestCalls(request, "chat.history")[0]?.[1]).toMatchObject({
+          sessionId,
+          messageId: "large",
+        }),
+      );
+      const loader = createSidebarFullMessageLoader(state, pane.context.gateway)!;
+      const input = { sessionKey: state.sessionKey, messageId: "large", maxChars: 8_000_000 };
+      const pending = loader.forRecovery!(input);
+      held.resolve({ sessionId, messages: [partial] });
+      await expect(pending).resolves.toBeNull();
+      await waitForSolid(() => expect(chatHistoryRequests(state).oversizedRows).toBeUndefined());
+      await expect(loader.forRecovery!(input)).resolves.toEqual({ ok: true, message: full });
+      expect(requestCalls(request, "chat.history")).toHaveLength(1);
+      expect(requestCalls(request, "chat.message.get")).toHaveLength(1);
+    } finally {
+      held.resolve({ sessionId, messages: [partial] });
+      await loaded;
+    }
   });
 
   it("publishes a readable saved answer before recovering an older oversized row", async () => {

@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 
@@ -33,6 +34,32 @@ function fixture(request = vi.fn().mockResolvedValue(result)) {
 }
 
 describe("explicit full-message reads", () => {
+  it.each(["failed row", "session replaced"] as const)(
+    "does not publish a shared %s and permits a fresh retry",
+    async (mode) => {
+      const { state, load, request } = fixture();
+      const held = createDeferred<unknown>();
+      const oversizedRows = Promise.resolve({
+        done: held.promise.then(() => {}),
+        read: (id: string) => (id === "answer" ? held.promise : undefined),
+      });
+      chatHistoryRequests(state).oversizedRows = oversizedRows;
+      const full = load();
+      const pending = full.forRecovery!({ ...messageRequest, maxChars: 8_000_000 });
+      await Promise.resolve();
+      if (mode === "session replaced") {
+        state.currentSessionId = "next-session";
+      }
+      held.resolve(mode === "failed row" ? undefined : result.message);
+      await expect(pending).resolves.toBeNull();
+      expect(request).not.toHaveBeenCalled();
+      delete chatHistoryRequests(state).oversizedRows;
+      await expect(full.forRecovery!({ ...messageRequest, maxChars: 8_000_000 })).resolves.toEqual(
+        result,
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
   it.each(["sharing or config", "role", "scopes"] as const)(
     "rechecks full-message reads after current %s authority changes without rerendering",
     async (change) => {

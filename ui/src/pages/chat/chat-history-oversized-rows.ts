@@ -1,3 +1,6 @@
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import {
@@ -11,11 +14,12 @@ import {
   historySessionId,
 } from "./chat-history-snapshot.ts";
 import { reconcileNativeToolPreambles } from "./chat-history-tool-reconciliation.ts";
+import { failedOversizedInputs } from "./chat-message-recovery.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import { publishChatSessionProjectionMessages } from "./history-merge.ts";
 import { bindTextBeforeRootTool } from "./tool-stream-preamble.ts";
 
-export async function recoverOversizedRows(
+export function recoverOversizedRows(
   state: ChatState,
   messages: unknown[],
   sessionId: string,
@@ -31,21 +35,40 @@ export async function recoverOversizedRows(
     run && state.chatRunId === run.runId ? captureChatHistoryRun(state, isCurrent) : undefined;
   const wire = owner && opening?.messages?.slice();
   const prefix = () => indexes.map((index) => extractText(wire?.[index]) ?? "").join("\n\n");
-  const requested = new Set<string>();
+  const requested = new Map<string, () => Promise<unknown>>();
+  let done = Promise.resolve();
   for (let index = messages.length - 1; index >= 0 && requested.size < 80; index--) {
     const placeholder = messages[index];
     if (!isOversizedHistoryRow(placeholder)) {
       continue;
     }
     const messageId = nativeHistoryMessageSourceId(placeholder);
+    if (messageId && !requested.has(messageId)) {
+      let pending: Promise<unknown> | undefined;
+      const read = () =>
+        (pending ??= restore(placeholder, messageId).finally(() => {
+          requested.delete(messageId);
+        }));
+      requested.set(messageId, read);
+      done = done.then(read).then(() => undefined);
+    }
+  }
+  return {
+    done,
+    read: (messageId: string) =>
+      isCurrent() && state.currentSessionId === sessionId
+        ? requested.get(messageId)?.()
+        : undefined,
+  };
+
+  async function restore(placeholder: unknown, messageId: string) {
     const current = () =>
       isCurrent() &&
       state.currentSessionId === sessionId &&
       state.chatMessages.includes(placeholder);
-    if (!messageId || requested.has(messageId) || !state.client || !current()) {
-      continue;
+    if (!state.client || !current()) {
+      return undefined;
     }
-    requested.add(messageId);
     const result = await requestOlderChatHistoryPage(
       state.client,
       state.sessionKey,
@@ -54,9 +77,27 @@ export async function recoverOversizedRows(
       current,
       signal,
       true,
-    ).catch(() => undefined);
+    ).catch((error: unknown) => {
+      const row = asOptionalRecord(placeholder);
+      if (
+        error instanceof GatewayProtocolRequestTimeoutError &&
+        current() &&
+        row?.role === "user" &&
+        !messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX) &&
+        !row.openclawMessageToolMirror &&
+        asOptionalRecord(row["__openclaw"])?.truncated === true
+      ) {
+        const failed = { ...row };
+        failedOversizedInputs.set(failed, messageId);
+        publishChatSessionProjectionMessages(
+          state,
+          state.chatMessages.with(state.chatMessages.indexOf(placeholder), failed),
+        );
+      }
+      return undefined;
+    });
     if (!result || !current() || result.windowReset || historySessionId(result) !== sessionId) {
-      continue;
+      return undefined;
     }
     const rows = result.messages?.filter((row) => nativeHistoryMessageSourceId(row) === messageId);
     if (rows?.length) {
@@ -124,6 +165,14 @@ export async function recoverOversizedRows(
         }
       }
       commitCurrentChatHistorySnapshot(state);
+      if (
+        rows.length === 1 &&
+        (isOversizedHistoryRow(rows[0]) ||
+          asOptionalRecord(asOptionalRecord(rows[0])?.["__openclaw"])?.truncated !== true)
+      ) {
+        return rows[0];
+      }
     }
+    return undefined;
   }
 }

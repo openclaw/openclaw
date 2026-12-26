@@ -86,9 +86,8 @@ export function prepareGroupMessage(
     details.pluginMessageId = details.reactionMessageId;
   }
   const fullMessage = details?.fullMessage;
-  if (fullMessage) {
-    const { messageId } = fullMessage;
-    const expansion = opts.getAssistantMessageExpansion?.(messageId);
+  if (fullMessage && !fullMessage.manual) {
+    const { messageId, state: expansion } = fullMessage;
     if (
       opts.loadFullAssistantMessage &&
       (!expansion ||

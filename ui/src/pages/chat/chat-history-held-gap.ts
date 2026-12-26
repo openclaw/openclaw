@@ -20,17 +20,22 @@ import {
 } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { isCompletedAssistantReply } from "./chat-assistant-reply.ts";
+import type { RecoveredChatHistory } from "./chat-history-hydration.ts";
 import { retainPersistedStreamPrefix } from "./chat-history-live-stream.ts";
 import {
   nativeHistoryMessagePosition,
   type ChatHistoryPagination,
 } from "./chat-history-pagination.ts";
 import {
+  type ChatHistoryRecovery,
   CHAT_HISTORY_OLDER_PAGE_LIMIT,
   requestOlderChatHistoryPage,
 } from "./chat-history-request.ts";
 import {
   type ChatHistoryResult,
+  type ChatHistoryDeltaResult,
+  type ObservedChatHistoryResponse,
+  isHistoryCursor,
   historySessionId,
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
@@ -44,6 +49,16 @@ import {
   persistedCurrentToolStreamIds,
   prunePersistedToolStreamMessages,
 } from "./chat-history-tool-reconciliation.ts";
+import {
+  applyChatPendingInputs,
+  confirmedInputReceipts,
+  getChatPendingInputs,
+  loadPendingInputRuntime,
+  loadOwnCancelledInputs,
+  mayRestoreOwnCancelledInputs,
+  reconcilePendingInputPage,
+} from "./chat-pending-inputs.ts";
+import type { CommitOwnInputs } from "./chat-pending-inputs.types.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
@@ -89,7 +104,7 @@ function savedReplyAtPosition(messages: unknown[], live: unknown) {
   return undefined;
 }
 
-export function historyReplacement(
+function historyReplacement(
   state: ChatState,
   page: ChatHistoryResult,
   runId: string,
@@ -140,6 +155,258 @@ export function historyReplacement(
     : "incomplete";
 }
 
+function restoreMissingOwnInputs(
+  state: ChatHistoryHost,
+  ownsFailure: () => boolean,
+  commit: CommitOwnInputs,
+  invited: boolean,
+) {
+  const view = getChatPendingInputs(state);
+  const candidates = view?.ownCancellationRuns;
+  const preservePage =
+    view &&
+    (view.request ||
+      view.error ||
+      view.before !== undefined ||
+      view.page.total ||
+      view.page.items.length ||
+      view.queuedCount);
+  const queued =
+    view &&
+    (view.queuedInputs.length ||
+      (candidates?.size &&
+        ((preservePage && view.before === undefined) ||
+          Array.from(candidates.values()).some((input) => input.confirmed))))
+      ? view.queuedInputs
+      : undefined;
+  if (!mayRestoreOwnCancelledInputs(state) || (queued ? !invited : preservePage)) {
+    return undefined;
+  }
+  const requests = chatHistoryRequests(state);
+  if (requests.ownInputLookup?.current()) {
+    return requests.ownInputLookup.resume(ownsFailure, commit);
+  }
+  const sessionId = state.currentSessionId;
+  const revision = view?.revision;
+  const runId = state.chatRunId;
+  const generation = state.chatRunLifecycleGeneration ?? 0;
+  const sameTurn = () =>
+    state.chatRunId
+      ? state.chatRunId === runId && (state.chatRunLifecycleGeneration ?? 0) === generation
+      : (state.chatRunLifecycleGeneration ?? 0) === generation + (runId ? 1 : 0);
+  const owner = { isCurrent: ownsFailure, commit };
+  const current = (): boolean =>
+    requests.ownInputLookup?.current === current &&
+    owner.isCurrent() &&
+    sameTurn() &&
+    state.currentSessionId === sessionId &&
+    getChatPendingInputs(state) === view &&
+    (queued !== undefined || view?.revision === revision);
+  const lookup = loadOwnCancelledInputs(
+    state,
+    current,
+    (apply) => owner.commit(apply),
+    queued,
+  ).finally(() => {
+    if (requests.ownInputLookup?.current === current) {
+      delete requests.ownInputLookup;
+    }
+  });
+  requests.ownInputLookup = {
+    current,
+    resume(isCurrent, nextCommit) {
+      owner.isCurrent = isCurrent;
+      owner.commit = nextCommit;
+      return lookup;
+    },
+  };
+  return lookup;
+}
+
+type CompletedReply = (messages: unknown[] | undefined, runId?: string, delta?: boolean) => unknown;
+
+function confirmsCompletedTurn(
+  result: ChatHistoryResult | ChatHistoryDeltaResult,
+  sessionId: string,
+  runId: string,
+  displayed: boolean,
+  completedReply: CompletedReply,
+): boolean {
+  if (
+    historySessionId(result) !== sessionId ||
+    result.inFlightRun ||
+    result.sessionInfo?.hasActiveRun ||
+    result.sessionInfo?.activeRunIds?.length ||
+    result.sessionInfo?.status !== "done"
+  ) {
+    return false;
+  }
+  const last = result.sessionInfo.lastRunId;
+  if (last && last !== runId) {
+    return false;
+  }
+  const delta = isHistoryCursor(result);
+  return (
+    (last === runId && (displayed || (!delta && result.sessionInfo.silentReplyRunId === runId))) ||
+    completedReply(result.messages, runId, delta) !== undefined
+  );
+}
+
+type HeldRecovery = {
+  result?: Promise<Awaited<ChatHistoryRecovery> | undefined>;
+  turn?: RecoveredChatHistory["turn"];
+  commitOwnInputs: CommitOwnInputs;
+  invited: boolean;
+  requiredReset: boolean;
+  settledAtDeadline: boolean;
+  beforeReset: RecoveredChatHistory["beforeReset"];
+  beforeCursorRead: RecoveredChatHistory["beforeCursorRead"];
+  completedReply: CompletedReply;
+  settled: () => unknown;
+  owns: () => boolean;
+  fail: (error: unknown) => Promise<void>;
+  inputRunIds: string[];
+  inputs: () => NonNullable<RecoveredChatHistory["inputSnapshot"]>;
+  atRead: ReturnType<typeof getChatSessionProjection>;
+  recover: (history: RecoveredChatHistory) => void;
+  onSettled: () => void;
+};
+
+export async function resumeHeldHistory(state: ChatHistoryHost, recovery: HeldRecovery) {
+  const { result, turn, owns, commitOwnInputs, invited } = recovery;
+  const restore = () => restoreMissingOwnInputs(state, owns, commitOwnInputs, invited);
+  if (!result || !turn) {
+    return restore();
+  }
+  const lookup = invited ? restore() : undefined;
+  const response = await result;
+  if (response?.observation && owns()) {
+    await reconcileLateHistory(
+      state,
+      { ...response, observation: response.observation },
+      turn,
+      recovery,
+    );
+  }
+  return lookup ?? (owns() ? restore() : undefined);
+}
+
+async function reconcileLateHistory(
+  state: ChatHistoryHost,
+  result: ObservedChatHistoryResponse,
+  timedOutTurn: NonNullable<RecoveredChatHistory["turn"]>,
+  recovery: HeldRecovery,
+) {
+  const {
+    requiredReset,
+    settledAtDeadline,
+    beforeCursorRead,
+    completedReply,
+    settled,
+    owns: ownsResult,
+    fail,
+    inputRunIds,
+    inputs,
+    atRead,
+    recover,
+    onSettled,
+  } = recovery;
+  let { beforeReset } = recovery;
+  const page = isHistoryCursor(result) && result.kind === "reset" ? undefined : result;
+  const replacement = page && !isHistoryCursor(page) && (page.windowReset || requiredReset);
+  const { sessionId, runId } = timedOutTurn;
+  const current = timedOutTurn.isCurrent();
+  const displayed = !current && settled();
+  if (!current && !displayed) {
+    return;
+  }
+  if (page) {
+    if (beforeReset && isHistoryCursor(page)) {
+      return;
+    }
+    if (!current && replacement) {
+      const decision = historyReplacement(
+        state,
+        page,
+        runId,
+        displayed,
+        settledAtDeadline,
+        completedReply(page.messages, runId) !== undefined,
+      );
+      if (decision !== "replace" && decision !== "keep") {
+        return;
+      }
+    } else if (!confirmsCompletedTurn(page, sessionId, runId, !current, completedReply)) {
+      return;
+    }
+  } else if (!beforeCursorRead || beforeReset) {
+    return;
+  }
+  if (!current) {
+    if (replacement) {
+      beforeReset ??= atRead;
+    } else if (page && !requiredReset) {
+      const inputSnapshot = inputs();
+      const { view } = inputSnapshot;
+      const hasRows = page.pendingInputs?.items.length;
+      if (inputSnapshot.canReplaceFallback(page.pendingInputs)) {
+        applyChatPendingInputs(state, page.pendingInputs, {
+          receipts: page.inputReceipts,
+          queriedRunIds: inputRunIds,
+        });
+      } else if (hasRows || page.inputReceipts?.length) {
+        if (hasRows || view?.request || view?.page.items.length || view?.queuedInputs.length) {
+          const pending =
+            loadPendingInputRuntime.peek() ??
+            (await loadPendingInputRuntime().catch((error: unknown) =>
+              ownsResult() ? fail(error) : undefined,
+            ));
+          if (!pending || !ownsResult() || !settled()) {
+            return;
+          }
+          pending.preparePartialInputs(state, inputs(), page, inputRunIds).apply();
+        } else if (view === getChatPendingInputs(state) && !view?.ownOnly) {
+          const confirmed = confirmedInputReceipts(page.inputReceipts, inputRunIds);
+          if (confirmed?.length) {
+            reconcilePendingInputPage(state, undefined, confirmed);
+          }
+        }
+      }
+      return onSettled();
+    }
+  }
+  recover({
+    response: result,
+    inputRunIds,
+    inputSnapshot: inputs(),
+    turn: timedOutTurn,
+    beforeReset,
+    beforeCursorRead,
+  });
+}
+
+export function assessHeldHistory(
+  state: ChatState,
+  page: ChatHistoryResult,
+  runId: string,
+  previous: readonly unknown[],
+  completedReply: CompletedReply,
+) {
+  const displayed = completedReply(state.chatMessages, runId);
+  if (!displayed) {
+    return undefined;
+  }
+  const decision = historyReplacement(
+    state,
+    page,
+    runId,
+    displayed,
+    previous.includes(displayed),
+    completedReply(page.messages, runId) !== undefined,
+  );
+  return { runId, displayed, decision, completedReply };
+}
+
 export function prepareHeldHistory(
   state: ChatHistoryHost,
   res: ChatHistoryResult,
@@ -183,16 +450,24 @@ export function prepareHeldHistory(
       : null;
   return {
     tail,
-    replacesPrompt: () =>
-      beforeReset && !nextPagination.hasMore && replacesHeldPrompt(beforeReset, visibleMessages),
-    prepareSnapshot(runId: string | undefined, displayed: unknown, adoptsFinal: boolean) {
+    prepareSnapshot(replacement: ReturnType<typeof assessHeldHistory>) {
+      const authoritative = tail?.messages ?? visibleMessages;
       const visible =
         beforeReset && heldSession && (res.windowReset || !nextPagination.hasMore)
-          ? resetHistoryVisibility(state, beforeReset, res, tail?.messages ?? visibleMessages)
+          ? resetHistoryVisibility(state, beforeReset, res, authoritative)
           : isVisibleChatHistoryMessage;
-      if (!displayed || !runId) {
+      if (!replacement) {
         return visible;
       }
+      const { runId, displayed, decision, completedReply } = replacement;
+      const adoptsFinal =
+        !authoritative.includes(displayed) &&
+        (decision === "replace" ||
+          (decision === "keep" &&
+            beforeReset &&
+            !nextPagination.hasMore &&
+            replacesHeldPrompt(beforeReset, visibleMessages) &&
+            completedReply(visibleMessages)));
       if (
         !adoptsFinal &&
         heldSession &&

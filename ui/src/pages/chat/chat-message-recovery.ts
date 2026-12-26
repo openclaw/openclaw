@@ -17,6 +17,8 @@ export type ChatMessageRecovery = {
   canFetchFullMessage?: boolean;
 };
 
+export const failedOversizedInputs = new WeakMap<object, string>();
+
 export function resolveFullMessageRecovery(
   message: unknown,
   role: string,
@@ -28,10 +30,13 @@ export function resolveFullMessageRecovery(
     ) => AssistantMessageExpansionState | undefined;
   },
 ) {
-  const messageId = resolveCappedMessageId(message, role);
-  const cached = messageId
-    ? options.displayFacts?.forRow(messageId)?.read()?.facts?.recoveredMessage
-    : undefined;
+  const row = asNullableRecord(message);
+  const failed = row && failedOversizedInputs.get(row);
+  const messageId = failed ?? resolveCappedMessageId(message, role);
+  if (!messageId) {
+    return undefined;
+  }
+  const cached = options.displayFacts?.forRow(messageId)?.read()?.facts?.recoveredMessage;
   const retained: AssistantMessageExpansionState | undefined =
     cached && cached.source === extractTextCached(message)
       ? {
@@ -41,9 +46,13 @@ export function resolveFullMessageRecovery(
           revision: 0,
         }
       : undefined;
-  const live = messageId ? options.getAssistantMessageExpansion?.(messageId) : undefined;
-  return messageId && (options.canFetchFullMessage || retained)
-    ? { messageId, state: live?.status === "loaded" ? live : (retained ?? live) }
+  const live = options.getAssistantMessageExpansion?.(messageId);
+  return options.canFetchFullMessage || retained
+    ? {
+        messageId,
+        manual: Boolean(failed),
+        state: live?.status === "loaded" ? live : (retained ?? live),
+      }
     : undefined;
 }
 
