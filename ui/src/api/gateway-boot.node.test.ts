@@ -246,7 +246,7 @@ it("counts approval replay against the retained byte bound", async () => {
   expect(socket.readyState).toBe(3);
 });
 
-it.each(["late", "lost", "overflow", "closed"])(
+it.each(["late", "lost", "overflow", "closed", "closed after drain"])(
   "hands an in-flight history request to its owner without losing buffered events: %s",
   async (outcome) => {
     const connection = await handshake();
@@ -259,27 +259,20 @@ it.each(["late", "lost", "overflow", "closed"])(
     });
     const request = await acceptHello(connection);
     const events: unknown[] = [];
+    const emit = (seq: number) =>
+      socket.emitMessage({ type: "event", event: "boot-proof", payload: seq, seq });
+    emit(1);
     expect(boot.adopt({ ...options, onEvent: (event) => events.push(event.payload) })).toBe(
       boot.client,
     );
     const pending = takeEarlyGatewaySubscription(boot.client, key, { initialHistory });
     expect(pending).toBeDefined();
     void pending?.catch(() => undefined);
-    const emit = (seq: number) =>
-      socket.emitMessage({ type: "event", event: "boot-proof", payload: seq, seq });
-    for (let seq = 1; seq <= 7; seq++) {
-      await vi.advanceTimersByTimeAsync(4_500);
-      emit(seq);
-    }
-    expect(socket.lastClose).toBeNull();
+    emit(2);
     expect(events).toEqual([]);
-    expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual([
-      "connect",
-      "sessions.messages.subscribe",
-    ]);
     if (outcome === "overflow" || outcome === "closed") {
       if (outcome === "overflow") {
-        for (let seq = 8; seq <= 257; seq++) {
+        for (let seq = 3; seq <= 257; seq++) {
           emit(seq);
         }
         expect(socket.lastClose).not.toBeNull();
@@ -288,9 +281,28 @@ it.each(["late", "lost", "overflow", "closed"])(
       await expect(pending).rejects.toBeDefined();
       expect(events).toEqual([]);
     } else {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events).toEqual([1, 2]);
+      for (let seq = 3; seq <= 6; seq++) {
+        await vi.advanceTimersByTimeAsync(8_000);
+        emit(seq);
+      }
+      socket.emitMessage({ type: "event", event: "exec.approval.requested", payload: 7, seq: 7 });
+      expect(events).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(socket.lastClose).toBeNull();
+      expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual([
+        "connect",
+        "sessions.messages.subscribe",
+      ]);
+      if (outcome === "closed after drain") {
+        socket.emitClose(1006, "retired");
+        await expect(pending).rejects.toBeDefined();
+        expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
+        return;
+      }
       const history = { ok: true, payload: { messages: ["late snapshot"] } };
       await vi.advanceTimersByTimeAsync(sentAt + 44_999 - Date.now());
-      expect(events).toEqual([]);
+      expect(events).toEqual([1, 2, 3, 4, 5, 6, 7]);
       if (outcome === "lost") {
         await vi.advanceTimersByTimeAsync(1);
         await expect(pending).rejects.toMatchObject({ code: "CLIENT_TIMEOUT", timeoutMs: 45_000 });

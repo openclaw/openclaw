@@ -14,7 +14,7 @@ const createClient = useHandshakeHarness({ randomUUID: () => `opening-${++reques
 const method = "sessions.messages.subscribe";
 const key = "agent:main:selected";
 
-it.each(["late", "lost", "replaced", "dead"])(
+it.each(["late", "lost", "both lost", "replaced", "dead"])(
   "keeps opening history scoped after slow connect: %s",
   async (scenario) => {
     await preloadSessionMessageSubscriptions();
@@ -45,6 +45,7 @@ it.each(["late", "lost", "replaced", "dead"])(
       }),
     );
     state.connected = true;
+    const admittedAt = Date.now();
     expect(syncSelectedSessionMessageSubscription(state)).toBe(pending);
     await vi.advanceTimersByTimeAsync(0);
     expect(subscriptions()).toHaveLength(1);
@@ -75,7 +76,7 @@ it.each(["late", "lost", "replaced", "dead"])(
       await expect(pending).resolves.toBe(false);
       expect(chatHistoryRequests(state).initialHistory).toBeUndefined();
     } else {
-      if (scenario === "lost") {
+      if (scenario === "lost" || scenario === "both lost") {
         for (let i = 0; i < 3; i++) {
           await vi.advanceTimersByTimeAsync(5_000);
           ws.emitMessage({ type: "event", event: "tick" });
@@ -85,9 +86,20 @@ it.each(["late", "lost", "replaced", "dead"])(
         expect(subscriptions()[1].params.initialHistory).toEqual(first.params.initialHistory);
         ws.emitMessage(gatewaySuccessFrame(first.id, { key }));
       }
-      respond(subscriptions().at(-1).id);
-      await expect(pending).resolves.toBe(true);
-      expect(chatHistoryRequests(state).initialHistory?.result).toEqual(result);
+      if (scenario === "both lost") {
+        await vi.advanceTimersByTimeAsync(admittedAt + 59_999 - Date.now());
+        expect(getChatHistoryLoadState(state).phase).not.toBe("failed");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+        await expect(pending).resolves.toBe(false);
+        respond(subscriptions()[1].id);
+        expect(chatHistoryRequests(state).initialHistory).toBeUndefined();
+        expect(subscriptions()).toHaveLength(2);
+      } else {
+        respond(subscriptions().at(-1).id);
+        await expect(pending).resolves.toBe(true);
+        expect(chatHistoryRequests(state).initialHistory?.result).toEqual(result);
+      }
     }
     expect(state.chatMessage).toBe("draft");
     expect(ws.lastClose).toBeNull();

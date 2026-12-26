@@ -2,7 +2,9 @@ import type { ErrorShape, SessionsMessagesSubscribeParams } from "@openclaw/gate
 import { normalizeAgentIdStrict } from "@openclaw/normalization-core/agent-id";
 import { generateUUID } from "@openclaw/normalization-core/uuid";
 import type { GatewayProtocolRequestOptions } from "./protocol-request.js";
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "./timeouts.js";
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, resolveFiniteTimeoutDelayMs } from "./timeouts.js";
+
+const INITIAL_HISTORY_TIMEOUT_MS = 45_000;
 
 export type GatewaySessionMessageRequestClient = {
   request<T = unknown>(
@@ -32,6 +34,7 @@ export type GatewaySessionMessageSubscriptionOptions = {
   includeApprovals?: boolean;
   includeLiveToolOutput?: boolean;
   initialHistory?: SessionsMessagesSubscribeParams["initialHistory"];
+  initialHistoryTimeoutMs?: number;
   signal?: AbortSignal;
 };
 
@@ -454,6 +457,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         includeApprovals,
         includeLiveToolOutput,
         initialHistory,
+        initialHistoryTimeoutMs: historyOwner?.initialHistoryTimeoutMs,
       });
       const response = result ?? null;
       const responseKey = response && "key" in response ? response.key : undefined;
@@ -497,6 +501,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       includeApprovals: boolean;
       includeLiveToolOutput: boolean;
       initialHistory?: GatewaySessionMessageSubscriptionOptions["initialHistory"];
+      initialHistoryTimeoutMs?: number;
     },
   ) {
     const agentId = entry.key === "global" ? (entry.ownerAgentId ?? entry.agentId) : entry.agentId;
@@ -517,7 +522,16 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         initialHistory: subscription?.initialHistory,
       },
       subscription?.initialHistory
-        ? { timeoutMs: 45_000, initialHistoryResponseWindow: true }
+        ? {
+            timeoutMs: Math.min(
+              INITIAL_HISTORY_TIMEOUT_MS,
+              resolveFiniteTimeoutDelayMs(
+                subscription.initialHistoryTimeoutMs,
+                INITIAL_HISTORY_TIMEOUT_MS,
+              ),
+            ),
+            initialHistoryResponseWindow: true,
+          }
         : { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
     );
   }

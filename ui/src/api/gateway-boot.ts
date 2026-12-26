@@ -20,10 +20,10 @@ export class EarlyGateway {
   private owner: GatewayBrowserClientOptions | undefined;
   private earlyCatalog: GatewayBrowserClientOptions["modelCatalog"];
   private closed: Parameters<NonNullable<GatewayBrowserClientOptions["onClose"]>>[0] | undefined;
-  private events: GatewayEventFrame[] = [];
+  private events: GatewayEventFrame[] | undefined = [];
   private bytes = 0;
   private active = true;
-  private draining = false;
+  private draining?: Promise<void>;
   private subscription: Promise<GatewaySessionMessageSubscription> | undefined;
   private subscriptionRuntime:
     | typeof import("../lib/sessions/session-message-subscriptions.runtime.ts")
@@ -62,7 +62,7 @@ export class EarlyGateway {
         this.owner?.onHello?.(hello, this.earlyCatalog);
       },
       onEvent: (event) => {
-        if (!this.active) {
+        if (!this.events || !this.active) {
           this.owner?.onEvent?.(event);
         } else if (this.events.length >= MAX_BOOT_EVENTS) {
           this.fallback();
@@ -204,15 +204,15 @@ export class EarlyGateway {
     }
     const pending = this.subscription;
     this.subscription = undefined;
-    if (!pending) {
-      this.drain();
-      return null;
-    }
-    const historyMatches = JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
-    if (this.owner && options.initialHistory && historyMatches) {
-      clearTimeout(this.timeout);
-    }
     try {
+      if (!pending) {
+        return null;
+      }
+      const historyMatches =
+        JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
+      if (this.owner && options.initialHistory && historyMatches) {
+        this.draining = this.drain();
+      }
       const subscription = await pending;
       const runtime = this.subscriptionRuntime;
       if (!this.active || !runtime) {
@@ -239,35 +239,28 @@ export class EarlyGateway {
       }
       return subscription;
     } finally {
-      this.drain();
+      await (this.draining ??= this.drain());
+      this.active = false;
+      this.bytes = 0;
     }
   }
 
-  private drain() {
-    if (this.draining) {
-      return;
-    }
-    this.draining = true;
-    const next = () => {
-      if (!this.active) {
+  private async drain() {
+    boots.delete(this.client);
+    clearTimeout(this.timeout);
+    while (this.active) {
+      await Promise.resolve();
+      const event = this.events?.shift();
+      if (!event) {
+        this.events = undefined;
         return;
       }
-      const event = this.events.shift();
-      if (event) {
-        try {
-          this.owner?.onEvent?.(event);
-        } catch (error) {
-          console.error("[gateway] event handler error:", error);
-        }
-        queueMicrotask(next);
-      } else {
-        this.active = false;
-        clearTimeout(this.timeout);
-        this.bytes = 0;
-        boots.delete(this.client);
+      try {
+        this.owner?.onEvent?.(event);
+      } catch (error) {
+        console.error("[gateway] event handler error:", error);
       }
-    };
-    queueMicrotask(next);
+    }
   }
 
   private fallback() {
