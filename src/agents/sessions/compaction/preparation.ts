@@ -14,6 +14,7 @@ import type { AgentMessage } from "../../../../packages/agent-core/src/types.js"
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "../context-token-pressure.js";
 import { preflightManualCompactionPreparation } from "../manual-compaction-preflight.js";
 import type { SessionEntry } from "../session-manager-types.js";
+import { CHECKPOINT_BUDGET_TOKENS } from "./checkpoint.js";
 import type {
   AgentCompactionPreparationOptions,
   CompactionRequestBudget,
@@ -155,10 +156,14 @@ function prepareAgentCompactionSource<
     throw new Error("Compaction cannot find the admitted pending user request.");
   }
   const historyTokens = source.historyEstimator(requestBudget);
-  assertCompactionRequestCanFitFromTokens(historyTokens, requestBudget, true);
-  const retention = requestBudget
-    ? resolveCompactionRetentionBudgetFromTokens(requestBudget, historyTokens)
+  const keepTailBudget = options.keepConfiguredTail ? requestBudget : undefined;
+  const cutTailBudget = keepTailBudget ? undefined : requestBudget;
+  assertCompactionRequestCanFitFromTokens(historyTokens, cutTailBudget, true);
+  const retention = cutTailBudget
+    ? resolveCompactionRetentionBudgetFromTokens(cutTailBudget, historyTokens)
     : undefined;
+  const tailBudget =
+    retention ?? (keepTailBudget ? { maxTokens: Infinity, reserveTokens: 0 } : undefined);
   const requestBoundaryEntryId = options.requestFromEntryId ?? pathEntries[pendingEntryIndex]?.id;
   let preparation: P | undefined;
   if (
@@ -191,7 +196,7 @@ function prepareAgentCompactionSource<
                   },
                 }
               : {}),
-            ...(retention ? { budget: retention } : {}),
+            ...(tailBudget ? { budget: tailBudget } : {}),
           }
         : undefined,
       requestBudget,
@@ -211,10 +216,19 @@ function prepareAgentCompactionSource<
     );
   }
   if (!preparation) {
-    assertCompactionRequestCanFitFromTokens(historyTokens, requestBudget, false);
+    assertCompactionRequestCanFitFromTokens(historyTokens, cutTailBudget, false);
     return { status: "skipped", reason: "Nothing to compact (session too small)" };
   }
   let requestTokenLimit: number | undefined;
+  if (keepTailBudget) {
+    requestTokenLimit = keepTailBudget.contextWindow - keepTailBudget.reserveTokens;
+    const room = requestTokenLimit - source.emptyReplacementTokens(preparation, keepTailBudget);
+    const summaryTokenBudget = Math.floor(room / SAFETY_MARGIN) - 1;
+    if (summaryTokenBudget < CHECKPOINT_BUDGET_TOKENS) {
+      return { status: "skipped", reason: "Nothing to compact beside the recent messages to keep" };
+    }
+    preparation.summaryTokenBudget = summaryTokenBudget;
+  }
   if (requestBudget && retention) {
     const emptyRequestTokens = source.emptyReplacementTokens(preparation, requestBudget);
     requestTokenLimit = retention.replacementLimit(emptyRequestTokens);

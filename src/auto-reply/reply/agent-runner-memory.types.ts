@@ -16,6 +16,7 @@ export type MemoryFlushResult = {
 export type MemoryFlushRunParams = {
   recoveryContextTokenBudget?: number;
   compactionPending?: true;
+  compactionPlanned?: boolean;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   cfg: OpenClawConfig;
   followupRun: FollowupRun;

@@ -93,6 +93,7 @@ const unselectedCheckpoint = {
 
 type CompactionReason = "manual" | "threshold" | "history_guard";
 type AutomaticCompactionOptions = CompactionRequestConstraints & {
+  transport?: CompactionTransportBudget;
   onSummaryReady?: () => void;
   itemId?: string;
 };
@@ -112,6 +113,7 @@ type CompactionWorkOptions = {
   requestFromEntryId?: string;
   pendingUserEntryId?: string;
   minimumTail?: true;
+  keepConfiguredTail?: true;
   onSummaryReady?: () => void;
   warmSummary?: WarmCheckpointSummary;
   transport?: CompactionTransportBudget;

@@ -133,6 +133,7 @@ export function createRequestBoundaryCompaction(params: {
    * cut would replace, so only the full-source cold summary may commit.
    */
   projectedHistory?: boolean;
+  compactBeforeAnswer?: true;
   timeoutMs: number;
   authProfileId?: string;
   assertActive: () => void;
@@ -491,19 +492,33 @@ export function createRequestBoundaryCompaction(params: {
     // retry or assume a proxy will clamp the resulting, unverified request.
     const summaryOutputMutable = getGlobalHookRunner()?.hasHooks("before_model_request");
     const mutable = hasMutableModelPayloadHook(options?.onPayload) || summaryOutputMutable;
+    const replyTokens =
+      mutable || (options?.responseFormat && !omitsResponseFormat)
+        ? undefined
+        : transportOutputTokens;
+    if (
+      !historyGuard.shouldCompact &&
+      !params.compactBeforeAnswer &&
+      replyTokens !== undefined &&
+      conservativeInputTokens + unmeasuredInput <= outgoing.promptBudgetBeforeReserve &&
+      conservativeInputTokens +
+        unmeasuredInput +
+        Math.max(replyTokens, outgoing.effectiveReserveTokens) <=
+        window
+    ) {
+      return undefined;
+    }
     if (
       !historyGuard.shouldCompact &&
       !afterToolResult &&
       !requestAnchor &&
-      transportOutputTokens !== undefined &&
-      (!options?.responseFormat || omitsResponseFormat) &&
-      !mutable &&
+      replyTokens !== undefined &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
         prompt: "",
       }) >= softTriggerTokens
     ) {
-      if (promptTokens + transportOutputTokens <= Math.min(contextTokens, window)) {
+      if (promptTokens + replyTokens <= Math.min(contextTokens, window)) {
         return undefined;
       }
     }
@@ -522,7 +537,9 @@ export function createRequestBoundaryCompaction(params: {
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
       maxOutputTokens > 0 &&
-      conservativeInputTokens + unmeasuredInput + maxOutputTokens <=
+      conservativeInputTokens +
+        unmeasuredInput +
+        Math.max(maxOutputTokens, requiredReplyTokens(window, transport) ?? 0) <=
         Math.min(contextTokens, window) &&
       deferBoundaryMaintenanceOnce(params.runId)
     ) {

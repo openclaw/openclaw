@@ -45,7 +45,7 @@ New sessions on the same agent, OpenAI route, and credential can reuse the syste
 
 ## Warm compaction requests
 
-Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery send a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
+Automatic compaction before a request sends its summary request as the session's next normal request, so it reads the cached history. Compaction after a reply sends a separate request. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery also send a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
 
 ## Idle keep-warm
 

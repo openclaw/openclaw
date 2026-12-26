@@ -325,6 +325,7 @@ export type EmbeddedRunAttemptResult = {
   bootstrapPromptWarningSignaturesSeen?: string[];
   bootstrapPromptWarningSignature?: string;
   systemPromptReport?: SessionSystemPromptReport;
+  compactBeforeAnswer?: true;
   finalPromptText?: string;
   modelIterations?: number;
   providerRetryMaxRetries?: number;

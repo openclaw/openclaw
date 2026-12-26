@@ -87,9 +87,10 @@ type EmbeddedAgentStreamParams = EmbeddedStreamRuntimeOwner & {
 export function resolveEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   streamFn: StreamFn;
   strategy: string;
+  resolveOutputTokens?: TransportStream["resolveOutputTokens"];
 } {
-  const { streamFn, strategy, wrapApiKey } = selectEmbeddedAgentStream(params);
-  return { streamFn: wrapApiKey(streamFn), strategy };
+  const { streamFn, strategy, resolveOutputTokens, wrapApiKey } = selectEmbeddedAgentStream(params);
+  return { streamFn: wrapApiKey(streamFn), strategy, resolveOutputTokens };
 }
 
 export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {

@@ -29,6 +29,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { getBackgroundOwnerLane } from "../../process/background-work.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -43,6 +44,7 @@ import {
   loadAgentRunnerMemoryRuntime,
   loadSessionStoreRuntime,
 } from "../command/runtime-loaders.js";
+import { enqueueCompactionInLanes } from "../embedded-agent-runner/compact.foreground-work.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { createSessionMaintenanceOwner } from "./coordinator.js";
 
@@ -65,6 +67,7 @@ export type SessionMaintenanceRequest = {
   startedAt: number;
   oneShotCliRun?: boolean;
   compactionPending?: true;
+  compactBeforeAnswer?: true;
 };
 
 export async function prepareSessionMaintenanceRequest(
@@ -370,26 +373,67 @@ export function scheduleSessionMaintenance(
                                   "Session maintenance has no admitted session",
                                 );
                               }
-                              const sessionStore = { [sessionKey]: entry };
+                              const sessionEntry = entry;
+                              const sessionStore = { [sessionKey]: sessionEntry };
                               const memory = await loadAgentRunnerMemoryRuntime();
-                              followupRun.run.timeoutMs = budget.remainingMs();
-                              assertTurnCurrent();
-                              await memory.runMemoryFlushIfNeeded({
+                              const { compactSessionAfterReply, resolveAfterReplyCompaction } =
+                                await import("./compact.js");
+                              const session = {
                                 cfg: prepared.cfg,
                                 followupRun,
-                                promptForEstimate: "",
-                                compactionPending: request.compactionPending,
-                                defaultModel: followupRun.run.model,
-                                resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
-                                sessionEntry: entry,
-                                sessionStore,
                                 sessionKey,
-                                runtimePolicySessionKey:
-                                  prepared.runtimePolicySessionKey ?? sessionKey,
-                                storePath: prepared.storePath,
-                                replyOperation: operation,
-                                abortSignal: operationSignal,
-                              });
+                                sessionEntry,
+                              };
+                              const compaction =
+                                request.compactionPending || request.compactBeforeAnswer
+                                  ? undefined
+                                  : resolveAfterReplyCompaction(session);
+                              const saveMemory = async () => {
+                                followupRun.run.timeoutMs = budget.remainingMs();
+                                assertTurnCurrent();
+                                await memory.runMemoryFlushIfNeeded({
+                                  cfg: prepared.cfg,
+                                  followupRun,
+                                  promptForEstimate: "",
+                                  compactionPending: request.compactionPending,
+                                  compactionPlanned: compaction !== undefined,
+                                  defaultModel: followupRun.run.model,
+                                  resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
+                                  sessionEntry,
+                                  sessionStore,
+                                  sessionKey,
+                                  runtimePolicySessionKey:
+                                    prepared.runtimePolicySessionKey ?? sessionKey,
+                                  storePath: prepared.storePath,
+                                  replyOperation: operation,
+                                  abortSignal: operationSignal,
+                                });
+                                assertTurnCurrent();
+                              };
+                              if (!compaction) {
+                                await saveMemory();
+                                return;
+                              }
+                              await enqueueCompactionInLanes(
+                                {
+                                  agentId: followupRun.run.agentId,
+                                  sessionId: request.sessionId,
+                                  sessionKey,
+                                  lane: getBackgroundOwnerLane("session-maintenance"),
+                                  abortSignal: operationSignal,
+                                },
+                                async () => {
+                                  await saveMemory();
+                                  await compactSessionAfterReply({
+                                    ...session,
+                                    ...compaction,
+                                    storePath: prepared.storePath,
+                                    operation,
+                                    abortSignal: operationSignal,
+                                    assertActive: assertTurnCurrent,
+                                  });
+                                },
+                              );
                               assertTurnCurrent();
                             });
                           } finally {

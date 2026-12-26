@@ -136,6 +136,7 @@ type QueuedCompactionHostCommit = {
 };
 
 export type QueuedCompactionHostOptions = CompactionRequestConstraints & {
+  afterReply?: true;
   replyOperation?: ReplyOperation;
   sourceAuthority: AgentHarnessCompactionSourceAuthority;
   requester?: SessionControllerSourceAdapter["requester"];

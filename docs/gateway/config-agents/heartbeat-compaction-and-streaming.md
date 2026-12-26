@@ -47,7 +47,7 @@ Doctor may also write two keys during an upgrade. Leave them in place:
   agents: {
     defaults: {
       compaction: {
-        enabled: true, // compact before a request that would not fit (default: true)
+        enabled: true, // compact after a reply in a long chat, or before a request that would not fit (default: true)
         idle: true, // summarize idle large sessions while warm, apply on a cold return (default: true)
         keepRecentTokens: 20000,
         timeoutSeconds: 180,
@@ -69,7 +69,7 @@ Compaction replaces older history with a summary, written by the session's own m
 
 | Key                                     | Default   | Effect                                                                                                                                                                                                                                                |
 | --------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                               | `true`    | Compact before a request that would not fit. When `false`, `/compact` and overflow recovery still work.                                                                                                                                               |
+| `enabled`                               | `true`    | Compact after a reply in a long chat, and before a request that would not fit. When `false`, `/compact` and overflow recovery still work.                                                                                                             |
 | `idle`                                  | `true`    | Prepare a summary while a large idle session's cache is warm, and use it if you return later. Applies from 150,000 prompt tokens. Off when `promptCacheKeepWarm` or `enabled` is `false`. See [Idle summary](/reference/prompt-caching#idle-summary). |
 | `keepRecentTokens`                      | `20000`   | How much recent conversation stays word for word.                                                                                                                                                                                                     |
 | `timeoutSeconds`                        | `180`     | Stop a compaction request after this long without output. The whole compaction stops after 10 times this value.                                                                                                                                       |

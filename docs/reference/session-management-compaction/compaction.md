@@ -33,17 +33,19 @@ Compaction never separates a tool call from its `toolResult`. If the cut would l
 
 ## When compaction happens
 
-1. **Before a model request**, when the estimated request reaches the smaller of 85% of the context window and the window minus the compaction reserve. A 1M window compacts at 850,000 tokens. The check also runs between tool rounds, and the same turn then continues. If compaction fails, the turn continues when the request still fits and ends with an error when it does not.
+1. **After a reply**, when the provider measured the chat at the compaction trigger or more. The trigger is the smaller of 85% of the context window and the window minus the compaction reserve. A 1M window compacts at 850,000 tokens. The Gateway saves memory notes and then compacts, one chat at a time. A new message stops this work and is answered first; the next reply starts it again. If the recent messages to keep leave nothing to summarize, the Gateway waits until the chat grows by 5% of the window. Sub-agent, cron, ACP and incognito sessions, and sessions with a context engine plugin, skip this step. So does a turn whose `before_prompt_build` hook replaced the system prompt or limited the tools, and every turn when `notifyUser` is `true`.
 
-2. **Before the history load limit**, when active history reaches 80% of 16 MiB or 10,000 entries, even below the token threshold. If this compaction fails, the request stops.
+2. **Before a model request**, when the estimated request reaches the same trigger and does not fit. It fits when it leaves room for the compaction reserve and for the model's reply limit. If the reply limit is unknown, a `before_model_request` hook can change it, a `before_prompt_build` hook replaced the system prompt or limited the tools for this turn, or `notifyUser` is `true`, OpenClaw compacts at the trigger. The check also runs between tool rounds, and the same turn then continues. If compaction fails, the turn continues when the request still fits and ends with an error when it does not.
 
-3. **After the provider rejects a request as too large**, for example `request_too_large` or `context length exceeded`. OpenClaw compacts once and retries once. A second rejection shows an error.
+3. **Before the history load limit**, when active history reaches 80% of 16 MiB or 10,000 entries, even below the token threshold. If this compaction fails, the request stops.
+
+4. **After the provider rejects a request as too large**, for example `request_too_large` or `context length exceeded`. OpenClaw compacts once and retries once. A second rejection shows an error.
 
    Compaction cannot help when one request is larger than the provider's whole token limit, such as a Groq HTTP 413 that states `Limit <n>, Requested <m>`. OpenClaw shows both numbers instead of retrying. Start a fresh chat with `/new` or `/reset`. If it happens on the first turn, use another model or provider.
 
-4. **On `/compact`**, with optional focus text.
+5. **On `/compact`**, with optional focus text.
 
-5. **After a long idle period**, for eligible sessions. See [Idle summary](/reference/prompt-caching#idle-summary).
+6. **After a long idle period**, for eligible sessions. See [Idle summary](/reference/prompt-caching#idle-summary).
 
 To confirm that compaction happened, check the compaction count in `/status` or the `compaction` entries in the transcript. The `contextBudgetStatus` field on a session is only an estimate of pressure. `/status` marks that estimate with `~` and `est`.
 
@@ -64,7 +66,7 @@ To confirm that compaction happened, check the compaction count in `/status` or 
 
 | Key                        | Default | Notes                                                                                                                                                                                                       |
 | -------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                  | `true`  | `false` turns off compaction before requests and after idle. Overflow recovery and `/compact` still work.                                                                                                   |
+| `enabled`                  | `true`  | `false` turns off compaction after replies, before requests and after idle. Overflow recovery and `/compact` still work.                                                                                    |
 | `keepRecentTokens`         | `20000` | How much recent conversation stays verbatim after the checkpoint.                                                                                                                                           |
 | `maxActiveTranscriptBytes` | unset   | Bounds [fresh-thread seeds for Codex app-server](/plugins/codex-harness/compaction) and the history a direct API model receives after a [model switch or fallback](/concepts/model-failover). `0` disables. |
 

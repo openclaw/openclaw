@@ -137,6 +137,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       promptCapabilityToolNames: params.capabilityToolNames,
       runtimeInfo: { model: `${attempt.provider}/${attempt.modelId}` },
       systemPromptReport: undefined,
+      compactBeforeAnswer: undefined,
       systemPromptText: "",
     };
   }
@@ -548,6 +549,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     };
   };
   const transforms: Array<(prompt: string) => string> = [];
+  let compactBeforeAnswer = attempt.config?.agents?.defaults?.compaction?.notifyUser || undefined;
   let toolPromptPreparation = {
     ...readToolPromptInputs(params.effectiveTools),
     codeModeDirectory: params.codeModeActive ? toolSchemaDirectoryPrompt : undefined,
@@ -558,6 +560,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     runtimeChannel,
     runtimeInfo: runtimePrompt.runtimeInfo,
     systemPromptReport,
+    get compactBeforeAnswer() {
+      return compactBeforeAnswer;
+    },
     projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
     get promptCapabilityToolNames() {
@@ -568,9 +573,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     },
     registerSystemPromptTransform: (
       transform: (prompt: string) => string,
-      options?: { replacesBase: boolean },
+      options?: { replacesBase: boolean; limitsTools?: boolean },
     ) => {
       transforms.push(transform);
+      if (options?.replacesBase || options?.limitsTools) {
+        compactBeforeAnswer = true;
+      }
       if (options?.replacesBase) {
         // A full hook replacement drops the workspace on this attempt and every tool refresh.
         reportInputs.injectedWorkspaceFiles = [];

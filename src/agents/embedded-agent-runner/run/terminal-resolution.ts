@@ -721,6 +721,7 @@ async function completeEmbeddedRun(
             : input.prepared.agentMeta,
         aborted: terminalAborted,
         systemPromptReport: input.attempt.systemPromptReport,
+        ...(input.attempt.compactBeforeAnswer ? { compactBeforeAnswer: true as const } : {}),
         finalPromptText: input.attempt.finalPromptText,
         finalAssistantVisibleText:
           sourceFinal?.text ??
