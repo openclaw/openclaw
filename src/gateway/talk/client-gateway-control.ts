@@ -371,7 +371,8 @@ export function createTalkClientGatewayControlOwner(
     if (!acceptingProviderTranscripts || (signal.aborted && !final)) {
       return;
     }
-    if (final ? !text.trim() : !text) {
+    // A space between words belongs to the current caption, but cannot start one.
+    if (!text || ((!pendingEntries[role] || final) && !text.trim())) {
       return;
     }
     // The provider drains one aggregate per speaker. Its final can be
