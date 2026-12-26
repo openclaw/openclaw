@@ -404,7 +404,7 @@ export function readIndexedTranscriptReport(
     generation && runs && runId !== undefined
       ? (function* () {
           yield* record
-            ? recordCustomReportEntries(tail, runs.readRunId, (recorded) =>
+            ? recordCustomReportEntries(tail, selection.customTypes, runs.readRunId, (recorded) =>
                 record({ generation, replace: indexedThrough === undefined, ...recorded }),
               )
             : readCustomReportEntries(tail);
@@ -538,32 +538,49 @@ function readPayloadFacts(row: ReportPayloadRow) {
 
 function* recordCustomReportEntries(
   rows: Iterable<ReportPayloadRow>,
+  customTypes: readonly string[],
   readRunId: (seq: number) => string | undefined,
   finish: (recorded: Pick<TranscriptReportRunIndex, "through" | "runs">) => void,
 ) {
   let through: number | undefined;
   let runs: TranscriptReportRunIndex["runs"] | undefined = [];
+  const otherTypes: number[] = [];
+  const read = (seq: number) => {
+    try {
+      return readRunId(seq);
+    } catch (error) {
+      if (!isUnreadableTranscriptError(error)) {
+        throw error;
+      }
+      runs = undefined;
+      return undefined;
+    }
+  };
   for (const row of rows) {
     through ??= row.seq;
     const { event, facts } = readPayloadFacts(row);
     if (facts.kind !== "canonical" || facts.entry.type !== "custom_message") {
       continue;
     }
+    const { customType } = facts.entry;
     let customRunId = readCustomReportRunId(event);
     if (event === undefined && runs) {
-      try {
-        customRunId = readRunId(row.seq);
-      } catch (error) {
-        if (!isUnreadableTranscriptError(error)) {
-          throw error;
-        }
-        runs = undefined;
+      if (customType === undefined || !customTypes.includes(customType)) {
+        otherTypes.push(row.seq);
+      } else {
+        customRunId = read(row.seq);
       }
     }
     if (customRunId !== undefined) {
       runs?.push({ seq: row.seq, runId: customRunId });
     }
-    yield { seq: row.seq, customType: facts.entry.customType, customRunId };
+    yield { seq: row.seq, customType, customRunId };
+  }
+  for (const seq of otherTypes) {
+    const runId = runs && read(seq);
+    if (runId !== undefined) {
+      runs?.push({ seq, runId });
+    }
   }
   if (runs) {
     finish({ through, runs });

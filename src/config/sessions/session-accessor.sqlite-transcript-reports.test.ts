@@ -553,6 +553,44 @@ describe("SQLite report payload selection", () => {
     expect((await loadTranscriptEvents(scope)).at(-1)).toMatchObject({ parentId: expected });
   });
 
+  it("reads only the requested report type when a retry finds its saved run before indexing", async () => {
+    const events: Record<string, unknown>[] = [];
+    for (let index = 0; index < 6; index += 1) {
+      for (const customType of ["status-result", "status"]) {
+        events.push({
+          type: "custom_message",
+          id: `${customType}-${index}`,
+          parentId: (events.at(-1)?.id as string | undefined) ?? null,
+          customType,
+          content: body,
+          display: true,
+          details: { runId: `run-${index}` },
+        });
+      }
+    }
+    const db = await seedEvents(events);
+    const compressed = transcriptSnapshot(db)
+      .events.filter((event) => event.event_zstd !== null)
+      .map((event) => event.seq)
+      .toSorted((left, right) => left - right);
+    expect(compressed).toHaveLength(12);
+    const statusSeqs = compressed.filter((_, index) => index % 2 === 1);
+    const database = agentDatabase();
+    const { generation } = readTranscriptContextVersionInTransaction(database, scope.sessionId);
+    const record = vi.fn();
+    using read = vi.spyOn(reportReader, "readTranscriptReportEvent");
+    const { latest } = prepareTranscriptReportSelection(
+      database,
+      resolveSqliteTranscriptScope(scope),
+      { kind: "custom", customTypes: ["status"], customRunId: "run-0" },
+      generation,
+      record,
+    );
+    expect(latest?.details).toEqual({ runId: "run-0" });
+    expect(record).not.toHaveBeenCalled();
+    expect(new Set(read.mock.calls.map(([, , seq]) => seq))).toEqual(new Set(statusSeqs));
+  });
+
   it("reuses compressed report identities only until the transcript is rewritten", async () => {
     const reports = (first: string) =>
       [first, "other"].map((runId, index) => ({
