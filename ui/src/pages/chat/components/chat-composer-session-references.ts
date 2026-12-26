@@ -6,11 +6,17 @@ import { formatComposerSessionLink } from "../../../lib/chat/composer-session-li
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { filterVisibleSessionRows } from "../../../lib/sessions/navigation.ts";
 import { SESSION_SEARCH_SCOPE } from "../../../lib/sessions/session-requests.ts";
-import type { ComposerSuggestion } from "./chat-composer-emoji-state.ts";
 
 const SESSION_TOKEN = /(?:^|[\s([{])#(?!\d+(?:\s|$))([^\s#\]][^\n#\]]{0,63})?$/u;
 const RESULT_LIMIT = 12;
 const SEARCH_DELAY_MS = 150;
+
+export type ComposerSuggestion = {
+  id: string;
+  name: string;
+  icon: string;
+  replacement: string;
+};
 
 export type SessionReferenceSource = {
   application: Pick<ApplicationContext, "basePath" | "sessions">;
@@ -73,10 +79,11 @@ export function createSessionReferences(
       );
       const items = present(
         active,
-        filterVisibleSessionRows([...rows.values()], {}).filter((row) =>
-          [resolveSessionDisplayName(row.key, row), row.label, row.subject].some((title) =>
-            normalizeSessionSearchText(title).includes(search),
-          ),
+        filterVisibleSessionRows([...rows.values()], { agentId: "", defaultAgentId: "" }).filter(
+          (row) =>
+            [resolveSessionDisplayName(row.key, row), row.label, row.subject].some((title) =>
+              normalizeSessionSearchText(title).includes(search),
+            ),
         ),
       );
       if (search && items.length < RESULT_LIMIT) {

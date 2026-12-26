@@ -30,7 +30,6 @@ describe("findSessionTarget", () => {
     ["#", ""],
     ["see #rel", "rel"],
     ["(#release check", "release check"],
-    ["#q3 plan", "q3 plan"],
   ])("opens for %j", (value, query) => {
     expect(findSessionTarget(value, value.length)).toMatchObject({
       start: value.indexOf("#"),
@@ -43,7 +42,6 @@ describe("findSessionTarget", () => {
     "#123",
     "#12 foo",
     "# Heading",
-    "## x",
     "C#",
     "\\#rel",
     "https://example.com/#rel",

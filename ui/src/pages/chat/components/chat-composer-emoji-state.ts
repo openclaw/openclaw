@@ -4,16 +4,12 @@ import type { EmojiTarget } from "../../../lib/chat/emoji.ts";
 import { composerInputHasFocus } from "../../../lib/composer-input.ts";
 import { createIdleImport } from "../../../lib/idle-import.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
-import type { SessionReferenceSource } from "./chat-composer-session-references.ts";
+import type {
+  ComposerSuggestion,
+  SessionReferenceSource,
+} from "./chat-composer-session-references.ts";
 
 export type ComposerSuggestionTarget = EmojiTarget & { session?: boolean };
-
-export type ComposerSuggestion = {
-  id: string;
-  name: string;
-  icon: string;
-  replacement: string;
-};
 
 export type EmojiMenuState = {
   target: ComposerSuggestionTarget | null;

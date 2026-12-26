@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { polledCount, polledFocus } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { sessionsListResponse } from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI emoji entry" });
 
@@ -144,10 +146,10 @@ suite.define(() => {
       const key = "agent:main:dashboard:release";
       await installMockGateway(page, {
         methodResponses: {
-          "sessions.list": {
-            count: 1,
-            sessions: [{ key, kind: "direct", label: "Release checklist", updatedAt: 1 }],
-          },
+          "sessions.list": sessionsListResponse([
+            sessionRow("agent:main:main", "Main", 2),
+            sessionRow(key, "Release checklist", 1),
+          ]),
         },
       });
       await page.goto(`${suite.server.baseUrl}chat`);
