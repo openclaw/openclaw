@@ -137,10 +137,10 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
         self.audioEngine.stop()
     }
 
-    private func restartAfterConfigurationChange() {
+    func restartAfterConfigurationChange() {
         guard self.tappedInputNode != nil, !self.audioEngine.isRunning else { return }
         guard !self.isInterrupted else {
-            self.resumeIfInterrupted()
+            self.resumeCapture()
             return
         }
         self.restartEngine()
@@ -154,18 +154,6 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
             try self.activateAudioSession?()
         } catch {
             self.onFailure?(error.localizedDescription)
-            return
-        }
-        self.resumeCapture()
-    }
-
-    /// iOS does not promise to report the end of an interruption. Taking the audio back while a timer still rings
-    /// silences the timer.
-    func resumeIfInterrupted() {
-        guard self.isInterrupted, !AVAudioSession.sharedInstance().isOtherAudioPlaying else { return }
-        do {
-            try self.activateAudioSession?()
-        } catch {
             return
         }
         self.resumeCapture()

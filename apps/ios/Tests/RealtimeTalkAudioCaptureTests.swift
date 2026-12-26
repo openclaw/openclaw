@@ -74,47 +74,25 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
         XCTAssertEqual(failures, 1)
     }
 
-    func testInterruptionWithoutReportedEndIsOverOnceCaptureCanResume() throws {
-        let capture = try self.startCaptureWithoutHardware()
-        defer { capture.stop() }
-        var activations = 0
-        var isRefused = true
-        capture.activateAudioSession = {
-            activations += 1
-            if isRefused { throw CancellationError() }
+    func testConfigurationChangeRestartsCaptureAndPausesTheReplyPlayerOnlyDuringAnInterruption() throws {
+        for isInterrupted in [false, true] {
+            let capture = try self.startCaptureWithoutHardware()
+            defer { capture.stop() }
+            let player = AVAudioPlayerNode()
+            capture.audioEngine.attach(player)
+            capture.audioEngine.connect(player, to: capture.audioEngine.mainMixerNode, format: nil)
+            player.play()
+            var wasPlaying: Bool?
+            capture.onEngineRestarted = { wasPlaying = player.isPlaying }
+
+            if isInterrupted { self.postInterruption(.began) }
+            capture.audioEngine.pause()
+            capture.restartAfterConfigurationChange()
+
+            XCTAssertTrue(capture.audioEngine.isRunning)
+            XCTAssertFalse(capture.isInterrupted)
+            XCTAssertEqual(wasPlaying, !isInterrupted)
         }
-
-        capture.resumeIfInterrupted()
-        XCTAssertEqual(activations, 0)
-
-        self.postInterruption(.began)
-        capture.audioEngine.pause()
-        capture.resumeIfInterrupted()
-        XCTAssertTrue(capture.isInterrupted)
-        XCTAssertFalse(capture.audioEngine.isRunning)
-
-        isRefused = false
-        capture.resumeIfInterrupted()
-        XCTAssertFalse(capture.isInterrupted)
-        XCTAssertTrue(capture.audioEngine.isRunning)
-
-        capture.resumeIfInterrupted()
-        XCTAssertEqual(activations, 2)
-    }
-
-    func testCaptureThatTakesTheAudioBackButCannotRestartReportsFailure() throws {
-        var failures = 0
-        let capture = try self.startCaptureWithoutHardware { _ in failures += 1 }
-        defer { capture.stop() }
-
-        self.postInterruption(.began)
-        try self.makeEngineUnableToStart(capture.audioEngine)
-        XCTAssertEqual(failures, 0)
-        capture.resumeIfInterrupted()
-
-        XCTAssertFalse(capture.audioEngine.isRunning)
-        XCTAssertFalse(capture.isInterrupted)
-        XCTAssertEqual(failures, 1)
     }
 
     func testCaptureWithoutVoiceProcessingIgnoresInterruptions() throws {
