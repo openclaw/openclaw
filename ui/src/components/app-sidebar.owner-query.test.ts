@@ -48,6 +48,83 @@ it.each(["visible", "bounded"])(
   },
 );
 
+const telegramSender = (id: string) => ({
+  identity: {
+    type: "observation" as const,
+    pluginId: "telegram",
+    accountId: "default",
+    senderKind: "unknown" as const,
+    id,
+  },
+});
+const otherProfile = { identity: { type: "profile" as const, id: "other" } };
+const senders = ["1001", "1002", "1003", "1004"].map(telegramSender);
+
+it.each<
+  [
+    string,
+    Pick<GatewaySessionRow, "participants" | "expandedParticipants" | "participantCount">,
+    boolean,
+  ]
+>([
+  ["a plain title to a single user who also writes on Telegram", { participants: senders }, false],
+  [
+    "a plain title to a single user in a large Telegram group",
+    {
+      participants: senders,
+      expandedParticipants: Array.from({ length: 30 }, (_, index) =>
+        telegramSender(`${2001 + index}`),
+      ),
+    },
+    false,
+  ],
+  [
+    "the owner menu when another signed-in person took part",
+    { participants: [...senders.slice(0, 3), otherProfile] },
+    true,
+  ],
+  [
+    "the owner menu when another signed-in person is past the short participant list",
+    { participants: senders, expandedParticipants: [...senders, otherProfile] },
+    true,
+  ],
+  [
+    "the owner menu when the participant list is incomplete",
+    { participants: senders, participantCount: 40 },
+    true,
+  ],
+  [
+    "the owner menu when the participant list may be full",
+    {
+      participants: senders,
+      expandedParticipants: Array.from({ length: 31 }, (_, index) =>
+        telegramSender(`${2001 + index}`),
+      ),
+    },
+    true,
+  ],
+])("shows %s", async (_case, participantFields, menu) => {
+  const telegram: GatewaySessionRow = {
+    key: "agent:main:telegram:group:1001",
+    agentId: "main",
+    kind: "group",
+    label: "Weekend plans",
+    participantCount: (
+      participantFields.expandedParticipants ??
+      participantFields.participants ??
+      []
+    ).length,
+    ...participantFields,
+  };
+  await withOwnerSidebar([mine(), telegram], [viewer], "query", async ({ sidebar, settle }) => {
+    await settle();
+    expect(Boolean(sidebar.querySelector(".sidebar-session-owner-filter"))).toBe(menu);
+    if (!menu) {
+      expect(sidebar.querySelector(".sidebar-panel-header__title")?.textContent).toBe("Sessions");
+    }
+  });
+});
+
 it("settles with multiple owners and keeps an explicitly selected owner's empty list", async () => {
   await withOwnerSidebar(
     [mine()],

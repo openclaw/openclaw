@@ -584,6 +584,8 @@ export function personalSidebarOwnerProjection(
     selectedOwnerId,
     selectedProfileId: selectedOwnerId === self?.id ? self.id : undefined,
     self,
+    singleSharingIdentity:
+      context?.gateway.snapshot.hello?.policy?.hasMultipleSessionSharingIdentities === false,
   });
 }
 
