@@ -11,7 +11,7 @@ vi.mock("../../agents/auth-profiles/source-check.js", () => ({
   hasAnyAuthProfileStoreSourceAsync: () => false,
 }));
 
-import { makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
+import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
 
@@ -121,6 +121,71 @@ describe("runCronIsolatedAgentTurn diagnostic events", () => {
       { type: "session.state", state: "idle", ...finalSession, reason: "reply_operation_ended" },
     ]);
   });
+
+  it("re-enters the completed harness trace for announcement delivery", async () => {
+    const completed = trace.createDiagnosticTraceContext();
+    harness.runWithModelFallbackMock.mockResolvedValueOnce(fallback({}, completed));
+    harness.resolveCronDeliveryPlanMock.mockReturnValue({ requested: true, mode: "announce" });
+    let deliveryTrace: TraceContext | undefined;
+    harness.dispatchCronDeliveryMock.mockImplementationOnce(async () => {
+      deliveryTrace = trace.getActiveDiagnosticTraceContext();
+      return { delivered: true, deliveryAttempted: true };
+    });
+    const result = await runWithEvents({
+      ...makeParams(),
+      job: makeIsolatedAgentJobFixture({ delivery: { mode: "announce" } }),
+    });
+    expect(result.status).toBe("ok");
+    expect(deliveryTrace).toEqual(completed);
+    expect(trace.getActiveDiagnosticTraceContext()).toBeUndefined();
+  });
+
+  it.each([
+    {
+      sessionTarget: "isolated",
+      name: "Daily report",
+      expected: { id: "test-job", name: "Daily report" },
+    },
+    {
+      sessionTarget: "session:agent:default:dashboard:reports",
+      name: "test",
+      expected: { id: "test-job" },
+    },
+  ])(
+    "attributes only the scheduled harness and message to the $sessionTarget job",
+    async ({ sessionTarget, name, expected }) => {
+      const jobs: unknown[] = [];
+      const stop = diagnostics.onTrustedInternalDiagnosticEvent((event, _metadata, data) => {
+        if (event.type === "harness.run.started" || event.type === "message.processed") {
+          jobs.push(data.cronJob);
+        }
+      });
+      try {
+        harness.mockRunCronFallbackPassthrough();
+        harness.runEmbeddedAgentMock.mockImplementationOnce(async ({ runId }) => {
+          for (const id of [runId, "unrelated"]) {
+            diagnostics.emitTrustedDiagnosticEvent({
+              type: "harness.run.started",
+              runId: id,
+              harnessId: "openclaw",
+            });
+          }
+          return { payloads: [], meta: { agentMeta: {} } };
+        });
+        const result = await runWithEvents({
+          ...makeParams(),
+          ...(sessionTarget.startsWith("session:") ? { sessionKey: sessionTarget.slice(8) } : {}),
+          job: makeIsolatedAgentJobFixture({ sessionTarget, name }),
+        });
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe("ok");
+        expect(jobs).toEqual([expected, undefined, expected]);
+        expect(published.some((event) => "cronJob" in event)).toBe(false);
+      } finally {
+        stop();
+      }
+    },
+  );
 
   it("emits neither lifecycle nor usage events when diagnostics are disabled", async () => {
     const result = await runWithEvents(makeParams({ diagnostics: { enabled: false } }));

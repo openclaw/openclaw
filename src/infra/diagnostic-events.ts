@@ -4,6 +4,7 @@ import type { ExecProcessFailureKind } from "../agents/bash-tools.exec-output.js
 import type { EmbeddedAgentExecutionPhaseInfo } from "../agents/embedded-agent-runner/execution-phase.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
+import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
@@ -657,6 +658,11 @@ export type PublicDiagnosticEventPayload =
   | (DiagnosticBaseEvent & DiagnosticRuntimeMeasurementFields)
   | (DiagnosticBaseEvent & DiagnosticWorkerRequestFields)
   | DiagnosticUsageEvent
+  | (DiagnosticBaseEvent & {
+      type: "session.observer.run";
+      purpose: "session-observer" | "session-activity-summary";
+      phase: "started" | "completed" | "error";
+    })
   | DiagnosticWebhookReceivedEvent
   | DiagnosticWebhookProcessedEvent
   | DiagnosticWebhookErrorEvent
@@ -768,8 +774,23 @@ export type DiagnosticModelCallContent = Readonly<{
 type DiagnosticToolCallContent = Readonly<{ toolInput?: unknown; toolOutput?: unknown }>;
 
 type DiagnosticSkillUsagePrivateData = Readonly<{ skillFile: string }>;
+type DiagnosticCronJob = Readonly<{ id: string; name?: string }>;
+const cronRun = new AsyncContext<{
+  runId: string;
+  messageSpanId?: string;
+  job: DiagnosticCronJob;
+}>(Symbol.for("openclaw.diagnostics.cronRun"));
+
+export function runWithCronJobDiagnostics<T>(
+  runId: string,
+  job: DiagnosticCronJob,
+  run: () => T,
+): T {
+  return cronRun.run({ runId, messageSpanId: getActiveDiagnosticTraceContext()?.spanId, job }, run);
+}
 
 export type DiagnosticEventPrivateData = Readonly<{
+  cronJob?: DiagnosticCronJob;
   errorMessage?: string;
   modelContent?: DiagnosticModelCallContent;
   skillUsage?: DiagnosticSkillUsagePrivateData;
@@ -1195,7 +1216,25 @@ function emitDiagnosticEventWithTrust(
       enriched.workerSlot = undefined;
     }
   }
-  const { hostPluginId, internal = false, privateData } = options;
+  const { hostPluginId, internal = false } = options;
+  let { privateData } = options;
+  if (
+    (trusted &&
+      (enriched.type === "harness.run.started" ||
+        enriched.type === "harness.run.completed" ||
+        enriched.type === "harness.run.error")) ||
+    (internal && enriched.type === "message.processed" && enriched.channel === "cron")
+  ) {
+    const owner = cronRun.getStore();
+    if (
+      owner &&
+      (enriched.type === "message.processed"
+        ? owner.messageSpanId === enriched.trace?.spanId
+        : owner.runId === enriched.runId)
+    ) {
+      privateData = { ...privateData, cronJob: owner.job };
+    }
+  }
   const trustedTraceContext = options.trustedTraceContext === true;
   const metadata: InternalDiagnosticEventMetadata = Object.freeze({
     ...(internal ? { internal: true } : {}),

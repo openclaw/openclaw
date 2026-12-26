@@ -1,10 +1,11 @@
-import { SpanStatusCode } from "@opentelemetry/api";
+import { ROOT_CONTEXT, SpanStatusCode } from "@opentelemetry/api";
 import { normalizeDiagnosticValue } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
+import { cronJobSpanAttributes } from "./service-attributes.js";
 import { assignOtelContentAttr } from "./service-content-normalization.js";
 import type { DiagnosticHandlers } from "./service-events.js";
 import {
@@ -59,6 +60,35 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
   }
 
   return {
+    "session.observer.run"(evt, metadata) {
+      if (!runtime.tracesEnabled || !metadata.trusted) {
+        return;
+      }
+      const trace = runtime.trustedTraceContext(evt, metadata);
+      if (!trace?.spanId) {
+        return;
+      }
+      if (evt.phase === "started") {
+        runtime.trackInternalOrTrustedSpan(
+          evt,
+          metadata,
+          runtime.spanWithDuration(
+            "openclaw.session_observer.run",
+            { "openclaw.purpose": evt.purpose },
+            undefined,
+            { parentContext: ROOT_CONTEXT, startTimeMs: evt.ts },
+          ),
+        );
+        return;
+      }
+      const span = runtime.activeTrustedSpans.get(trace.spanId);
+      if (span) {
+        if (evt.phase === "error") {
+          span.setStatus({ code: SpanStatusCode.ERROR });
+        }
+        runtime.completeTrackedLifecycleSpan(trace, span, evt.ts);
+      }
+    },
     "model.usage"(evt, metadata, { hostPluginId }) {
       const attrs = {
         "openclaw.channel": evt.channel ?? "unknown",
@@ -262,7 +292,10 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (!runtime.tracesEnabled) {
         return;
       }
-      const spanAttrs: Record<string, string | number> = { ...attrs };
+      const spanAttrs: Record<string, string | number> = {
+        ...attrs,
+        ...cronJobSpanAttributes(privateData.cronJob),
+      };
       runtime.addRunAttrs(spanAttrs, evt);
       if (evt.reason) {
         spanAttrs["openclaw.reason"] = normalizeDiagnosticValue(evt.reason, "unknown");

@@ -29,6 +29,7 @@ import type {
 import {
   createIsolatedCompletionDiagnostics,
   observeIsolatedCompletionUsage,
+  runWithObserverDiagnostics,
   type IsolatedCompletionDiagnostics,
 } from "./isolated-completion-diagnostics.js";
 import { IsolatedCompletionError } from "./isolated-completion-error.js";
@@ -71,9 +72,11 @@ export type { IsolatedCompletionResult } from "./isolated-completion-output.js";
 export async function runIsolatedCompletion(
   params: RunIsolatedCompletionParams,
 ): Promise<IsolatedCompletionResult> {
-  return params.accountProbe
-    ? withTargetedRateLimitProbe(params.accountProbe, () => complete(params))
-    : complete(params);
+  return runWithObserverDiagnostics(params, () =>
+    params.accountProbe
+      ? withTargetedRateLimitProbe(params.accountProbe, () => complete(params))
+      : complete(params),
+  );
 }
 
 async function complete(params: RunIsolatedCompletionParams): Promise<IsolatedCompletionResult> {

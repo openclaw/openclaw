@@ -6,6 +6,11 @@ import {
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
@@ -68,6 +73,43 @@ async function collectCliUsage(purpose: IsolatedCompletionPurpose, costUsd?: num
   await runCompletion({ purpose });
   return events;
 }
+
+it("roots each observer and recap completion independently of the triggering turn", async ({
+  onTestFinished,
+}) => {
+  const lifecycle: DiagnosticEventPayload[] = [];
+  onTestFinished(
+    onTrustedInternalDiagnosticEvent((event) => {
+      if (event.type === "session.observer.run") {
+        lifecycle.push(event);
+      }
+    }),
+  );
+  const ambient = createDiagnosticTraceContext();
+  await runWithDiagnosticTraceContext(ambient, async () => {
+    await collectCliUsage("session-observer", 0);
+    await collectCliUsage("session-activity-summary", 0);
+    expect(getActiveDiagnosticTraceContext()).toEqual(ambient);
+  });
+  expect(lifecycle).toHaveLength(4);
+  const roots = [lifecycle[0]?.trace, lifecycle[2]?.trace];
+  expect(new Set([ambient.traceId, ...roots.map((root) => root?.traceId)])).toHaveLength(3);
+  for (const [index, purpose] of (
+    ["session-observer", "session-activity-summary"] as const
+  ).entries()) {
+    const root = roots[index];
+    expect(root?.spanId).toBeTruthy();
+    expect(root?.parentSpanId).toBeUndefined();
+    expect(lifecycle.slice(index * 2, index * 2 + 2)).toMatchObject([
+      { phase: "started", purpose, trace: root },
+      { phase: "completed", purpose, trace: root },
+    ]);
+    expect(events[index]).toMatchObject({
+      purpose,
+      trace: { traceId: root?.traceId, parentSpanId: root?.spanId },
+    });
+  }
+});
 
 it.each([0.0042, 0])("reports completed CLI usage with billed cost %s", async (costUsd) => {
   using pricing = vi

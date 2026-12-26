@@ -2,6 +2,7 @@ import type { LogRecord } from "@opentelemetry/api-logs";
 import { normalizeDiagnosticValue } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type {
   DiagnosticEventPayload,
+  DiagnosticEventPrivateData,
   DiagnosticTraceContext,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
@@ -40,6 +41,16 @@ const MAX_OTEL_LOG_ATTRIBUTE_VALUE_CHARS = 4 * 1024;
 const OTEL_LOG_RAW_ATTRIBUTE_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/u;
 const OTEL_LOG_ATTRIBUTE_KEY_RE = /^[A-Za-z0-9_.:-]{1,96}$/u;
 const BLOCKED_OTEL_LOG_ATTRIBUTE_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+
+export function cronJobSpanAttributes(job: DiagnosticEventPrivateData["cronJob"]) {
+  if (!job) {
+    return {};
+  }
+  return {
+    "openclaw.cron.job_id": normalizeDiagnosticValue(job.id),
+    ...(job.name && job.name.length <= 120 ? { "openclaw.cron.job_name": job.name } : {}),
+  };
+}
 
 export function assignOptionalNumberAttrs(
   attributes: Record<string, string | number | boolean>,

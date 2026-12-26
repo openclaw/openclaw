@@ -510,6 +510,91 @@ test.each(["completed", "error"] as const)(
   30_000,
 );
 
+test("exports independent observer roots and a cron announcement under its ended harness", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+  });
+  for (const purpose of ["session-observer", "session-activity-summary"] as const) {
+    const root = createDiagnosticTraceContext();
+    const observer = { type: "session.observer.run", purpose, trace: root } as const;
+    emit({ ...observer, phase: "started" });
+    emit({
+      type: "model.usage",
+      purpose,
+      usage: { output: 1 },
+      trace: createChildDiagnosticTraceContext(root),
+    });
+    emit({ ...observer, phase: "completed" });
+  }
+  const cronJob = { id: "test-job", name: "Daily report" };
+  const message = { channel: "cron", trace: createDiagnosticTraceContext() };
+  const harness = {
+    ...runBase,
+    harnessId: "openclaw",
+    trace: createChildDiagnosticTraceContext(message.trace),
+  };
+  emit({ type: "message.dispatch.started", ...message, source: "cron-isolated" });
+  emitTrustedDiagnosticEventWithPrivateData(
+    { type: "harness.run.started", ...harness },
+    { cronJob },
+  );
+  emit({ type: "harness.run.completed", ...harness, ...completed });
+  emitTrustedDiagnosticEventWithPrivateData(
+    { type: "message.processed", ...message, ...completed },
+    { cronJob },
+  );
+  await waitForDiagnosticEventsDrained();
+  emit({
+    type: "message.delivery.completed",
+    channel: "telegram",
+    deliveryKind: "text",
+    resultCount: 1,
+    durationMs: 2,
+    trace: harness.trace,
+  });
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+
+  const spans = receiver.capturedSpans;
+  const roots = spans.filter((span) => !span.parentSpanId);
+  expect
+    .soft(roots.map((span) => span.name).toSorted())
+    .toEqual([
+      "openclaw.message.processed",
+      "openclaw.session_observer.run",
+      "openclaw.session_observer.run",
+    ]);
+  expect(new Set(roots.map((span) => span.traceId)).size).toBe(3);
+  for (const root of roots.filter((span) => span.name === "openclaw.session_observer.run")) {
+    expect(spans.filter((span) => span.parentSpanId === root.spanId)).toMatchObject([
+      {
+        name: "openclaw.model.usage",
+        traceId: root.traceId,
+        attributes: { "openclaw.purpose": root.attributes["openclaw.purpose"] },
+      },
+    ]);
+  }
+  const find = (name: string) => spans.find((span) => span.name === name);
+  const processed = find("openclaw.message.processed");
+  const ran = find("openclaw.harness.run");
+  for (const span of [processed, ran]) {
+    expect.soft(span?.attributes).toMatchObject({
+      "openclaw.cron.job_id": "test-job",
+      "openclaw.cron.job_name": "Daily report",
+    });
+  }
+  expect(ran).toMatchObject({ traceId: processed?.traceId, parentSpanId: processed?.spanId });
+  expect(find("openclaw.message.delivery")).toMatchObject({
+    traceId: ran?.traceId,
+    parentSpanId: ran?.spanId,
+  });
+});
+
 test("exports cache-write TTL facts without duplicate generic usage", async () => {
   await startOtelService({ traces: true });
   for (const usage of [

@@ -8,7 +8,7 @@ import type {
   DiagnosticEventPayload,
   DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { redactOtelAttributes } from "./service-attributes.js";
+import { cronJobSpanAttributes, redactOtelAttributes } from "./service-attributes.js";
 import {
   assignOtelContentAttr,
   normalizeOtelErrorMessage,
@@ -51,7 +51,10 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
     if (!runtime.tracesEnabled) {
       return;
     }
-    const spanAttrs: Record<string, string | number | boolean> = { ...attrs };
+    const spanAttrs: Record<string, string | number | boolean> = {
+      ...attrs,
+      ...cronJobSpanAttributes(privateData.cronJob),
+    };
     runtime.addRunAttrs(spanAttrs, evt);
     if (evt.type === "harness.run.completed") {
       if (evt.resultClassification) {
@@ -126,6 +129,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
       }
       const spanAttrs: Record<string, string | number | boolean> = {
         ...harnessRunMetricAttrs(evt),
+        ...cronJobSpanAttributes(privateData.cronJob),
       };
       runtime.addRunAttrs(spanAttrs, evt);
       if (runtime.captureContent) {

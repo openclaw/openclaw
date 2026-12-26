@@ -29,7 +29,7 @@ import {
   getAgentRunContext,
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
-import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
+import { isDiagnosticsEnabled, runWithCronJobDiagnostics } from "../../infra/diagnostic-events.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../infra/diagnostic-llm-content.js";
 import {
   createDiagnosticTraceContextFromActiveScope,
@@ -65,6 +65,7 @@ import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
 } from "../service/execution-errors.js";
+import { inferCronJobName } from "../service/normalize.js";
 import { isCronOneShotContinuationJob } from "../service/one-shot-schedule.js";
 import type { CronAgentExecutionPhaseUpdate, CronRunErrorClassification } from "../types.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
@@ -212,19 +213,26 @@ async function runCronIsolatedAgentTurnInTrace(
     };
     const snapshotBorrow = createPreparedModelRuntimeSnapshotBorrow(preparedRuntimeLease.snapshot);
     try {
+      const runId = randomUUID();
+      const { job } = params;
+      const cronJob = {
+        id: job.id,
+        ...(job.name && job.name !== inferCronJobName(job) ? { name: job.name } : {}),
+      };
       const runTurn: typeof withPreparedModelRuntimePluginGenerationScope = (
         generation,
         run,
         borrow,
       ) =>
         preparedRuntimeLease.run(() =>
-          withPreparedModelRuntimePluginGenerationScope(generation, run, borrow),
+          runWithCronJobDiagnostics(runId, cronJob, () =>
+            withPreparedModelRuntimePluginGenerationScope(generation, run, borrow),
+          ),
         );
       return await runTurn(
         preparedRuntimeLease.pluginGeneration,
         () =>
           withPluginRuntimeGenerationScope(preparedRuntimeLease.snapshot, async () => {
-            const runId = randomUUID();
             const initialSessionId = prepared.context.cronSession.sessionEntry.sessionId;
             const ownsSessionRuntime = params.job.sessionTarget === "isolated";
             let runContextOwnerToken: string | undefined;
