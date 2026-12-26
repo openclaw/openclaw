@@ -1099,7 +1099,8 @@ describe("a running command's result", () => {
 
     it("stays saved while their rights cannot be checked", () =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-        const authorize = vi.fn(() => granted("grant"));
+        const grantId = randomUUID();
+        const authorize = vi.fn(() => granted(grantId));
         await withAccessPolicy(authorize, async (accessRole) => {
           const exec = await runningExec(stateDir, {
             requester: true,
