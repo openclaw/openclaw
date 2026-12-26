@@ -839,7 +839,8 @@ async function summarizeIdleSession(params: {
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
   owner?: string;
-  onRequest?: () => void;
+  /** Runs when an attempt is queued, and again once its model call starts. */
+  onAttempt?: (sent: boolean) => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, {
@@ -934,9 +935,10 @@ async function summarizeIdleSession(params: {
         throw new Error(error);
       }
       let sentAt = Date.now();
+      params.onAttempt?.(false);
       const guard = guardWarmRequest(model.provider, expiresAt, "idle summary", () => {
         sentAt = Date.now();
-        params.onRequest?.();
+        params.onAttempt?.(true);
       });
       const outcome = await runSessionFork(
         {
@@ -1460,7 +1462,7 @@ async function writeEarlySummary(
   candidate: Candidate,
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
-  onSent: (throughEntryId: string) => void,
+  onAttempt: (sentThroughEntryId: string | undefined) => void,
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1510,7 +1512,7 @@ async function writeEarlySummary(
     expiresAt: touchAt + series.ttlMs,
     signal,
     owner: EARLY_SUMMARY_OWNER,
-    onRequest: () => onSent(source.entryId),
+    onAttempt: (sent) => onAttempt(sent ? source.entryId : undefined),
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
@@ -1567,11 +1569,12 @@ async function writeEarlySummary(
     durationMs: Date.now() - startedAt,
     cacheRead: outcome.usage?.cacheRead ?? 0,
   });
-  if (
-    readWarmPrefix(outcome.usage, series.promptTokens) &&
-    branch.findLast((item) => item.type === "message")?.id === series.anchorEntryId
-  ) {
-    await recordCacheTouch(candidate, series, idle.expiresAt - series.ttlMs, series.pings);
+  if (branch.findLast((item) => item.type === "message")?.id === series.anchorEntryId) {
+    if (readWarmPrefix(outcome.usage, series.promptTokens)) {
+      await recordCacheTouch(candidate, series, idle.expiresAt - series.ttlMs, series.pings);
+    } else {
+      state.candidates.delete(key);
+    }
   }
   return true;
 }

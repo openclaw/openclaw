@@ -19,6 +19,7 @@ import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js"
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as hostMemory from "../infra/host-memory.js";
+import { getBackgroundWorkSnapshot } from "../process/background-work.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 
 const WINDOW = 200_000;
@@ -40,6 +41,7 @@ let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
 let summaries: "hold" | "write" | "fail" | "too long" | "unusable" = "hold";
 let outputTokens = 20;
+let cached = true;
 let notes: "write" | "hold" | "fail" = "write";
 
 const write = (response: ServerResponse, text: string, promptTokens: number) => {
@@ -54,8 +56,8 @@ const write = (response: ServerResponse, text: string, promptTokens: number) => 
       model: "background-model",
       content: [],
       usage: {
-        input_tokens: 10,
-        cache_read_input_tokens: promptTokens - 110,
+        input_tokens: cached ? 10 : promptTokens - 100,
+        cache_read_input_tokens: cached ? promptTokens - 110 : 0,
         cache_creation_input_tokens: 100,
         cache_creation: { ephemeral_5m_input_tokens: 100, ephemeral_1h_input_tokens: 0 },
         output_tokens: 0,
@@ -99,7 +101,7 @@ const chat = createChatFixture("background-compaction", {
         [model.providerId]: {
           ...model.config,
           api: "anthropic-messages",
-          baseUrl: String(model.config.baseUrl).replace(/\/v1\/?$/u, ""),
+          baseUrl: model.config.baseUrl.replace(/\/v1\/?$/u, ""),
           models: [
             {
               id: model.modelId,
@@ -202,6 +204,7 @@ beforeEach(async () => {
   summaries = "hold";
   notes = "write";
   outputTokens = 20;
+  cached = true;
   plugins = undefined;
   retention = "short";
   requests.length = 0;
@@ -652,6 +655,41 @@ it("summarizes in front of the request when the early summary is still queued", 
   expect(compactions(key)).toBe(1);
   held.shift()?.();
   await until(() => expect(stored(slow)?.idleSummary).toBeDefined());
+}, 180_000);
+
+it("summarizes in front of the request when a second attempt is queued", async () => {
+  await start();
+  const other = "agent:main:second-in-line";
+  const key = "agent:main:second-attempt";
+  await fill(key, ABOVE_TRIGGER);
+  await until(() => expect(held).toHaveLength(1));
+  await fill(other, ABOVE_EARLY_MARK);
+  await until(() => expect(getBackgroundWorkSnapshot().queuedCount).toBe(1));
+  summaries = "unusable";
+  held.shift()?.();
+  summaries = "hold";
+  await until(() => {
+    expect(held).toHaveLength(1);
+    expect(getBackgroundWorkSnapshot().queuedCount).toBe(1);
+  });
+  summaries = "write";
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["summary", "answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("sends no more pings after a summary that missed the cache", async () => {
+  await start();
+  const key = "agent:main:cache-miss";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+  expect(promptCacheKeepWarmState.candidates.has(`main\0${key}`)).toBe(true);
+  cached = false;
+  held.shift()?.();
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await settled();
+  expect(promptCacheKeepWarmState.candidates.has(`main\0${key}`)).toBe(false);
 }, 180_000);
 
 it("saves no early notes for a chat that started over during the summary", async () => {
