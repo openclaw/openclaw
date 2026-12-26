@@ -92,7 +92,7 @@ OpenClaw stores tool IDs, scores, and timestamps in the agent's database, plus r
 
 ## Decision assistance
 
-Decision assistance enables [group participation](/concepts/decision-models#group-participation) and conversational tool filtering in the built-in OpenClaw runtime. Other harnesses keep their normal tools. Use the Labs switch or set:
+Decision assistance enables [group participation](/concepts/decision-models#group-participation) and conversational tool filtering in the built-in OpenClaw runtime. Other harnesses keep their normal tools. Other automatic consumers also require their own opt-in, such as Active Memory's [`escalationDecision`](/concepts/active-memory/enabling#decision-model-escalation). Use the Labs switch or set:
 
 ```json5
 {
