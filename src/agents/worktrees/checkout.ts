@@ -419,13 +419,16 @@ async function hasCopiedTemplateMarker(destination: string, source: string) {
   throw new Error("Worktree clone marker changed; preserve the checkout for recovery.");
 }
 
-const CONFIG_LOCK_RETRY_MS = 250;
+const CONFIG_LOCK_RETRY_DELAYS_MS = [50, 100, 200, 400, 800];
 
-// Git creates the branch before it writes the upstream, so a config.lock failure leaves
-// the new branch behind. Delete it only while it is unused and still at the base commit.
 async function dropConfigLockedBranch(input: CheckoutOptions, branch: string): Promise<boolean> {
   const ref = `refs/heads/${branch}`;
-  const options = gitOptions(input);
+  const options = {
+    beforeRun: input.rollbackGuard ?? input.commitGuard,
+    idleIoPriority: input.idleIoPriority,
+    stateOwnerPath: input.workerAuthority?.stateOwnerPath,
+    killProcessTree: true,
+  };
   const tip = await runGit(input.repoRoot, ["rev-parse", "--verify", "--quiet", ref], options);
   if (tip.code !== 0) {
     return true;
@@ -509,11 +512,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
           "worktree",
           "add",
           "--no-checkout",
-          ...(existingBranch
-            ? []
-            : createdBranch
-              ? [...track, "-b", createdBranch]
-              : ["--detach"]),
+          ...(existingBranch ? [] : createdBranch ? [...track, "-b", createdBranch] : ["--detach"]),
           "--",
           input.destination,
           existingBranch ?? input.base,
@@ -522,9 +521,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       ),
     );
   let added = await register();
-  // A held config.lock fails the branch's upstream write after Git created the branch.
-  // Retry once as is for a busy lock, then without tracking for a lock that stays.
-  for (const track of [[], ["--no-track"]]) {
+  for (const delay of [...CONFIG_LOCK_RETRY_DELAYS_MS, undefined]) {
     if (
       added.code === 0 ||
       !createdBranch ||
@@ -533,16 +530,18 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     ) {
       break;
     }
-    if (track.length === 0) {
-      await sleep(CONFIG_LOCK_RETRY_MS, undefined, { signal: input.signal });
+    if (delay === undefined) {
+      added = await register(["--no-track"]);
+      if (added.code === 0) {
+        const config = path.join(input.commonDir, "config");
+        log.warn(
+          `Managed worktree branch ${createdBranch} was created without an upstream because ${config} stayed locked; ${config}.lock was left in place.`,
+        );
+      }
+      break;
     }
-    added = await register(track);
-    if (added.code === 0 && track.length > 0) {
-      const config = path.join(input.commonDir, "config");
-      log.warn(
-        `Managed worktree branch ${createdBranch} was created without an upstream because ${config} is locked; ${config}.lock was left in place.`,
-      );
-    }
+    await sleep(delay * (0.5 + Math.random() / 2), undefined, { signal: input.signal });
+    added = await register();
   }
   if (added.code !== 0) {
     return added;

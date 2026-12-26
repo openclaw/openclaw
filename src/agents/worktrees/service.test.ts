@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fsSync, { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -337,7 +338,7 @@ exec git-upload-pack "$1"
           git(created.path, "rev-parse", "--symbolic-full-name", "@{upstream}"),
         ).rejects.toThrow();
         expect((await branches()).toSorted()).toEqual([...before, ref].toSorted());
-        expect(registrations(command)).toEqual(["track", "track", "no-track"]);
+        expect(registrations(command)).toEqual([...Array(6).fill("track"), "no-track"]);
         expect(await warnings.findText("was created without an upstream")).toContain(
           "config.lock was left in place",
         );
@@ -370,6 +371,103 @@ exec git-upload-pack "$1"
       expect(registrations(command)).toEqual(["track", "track"]);
       expect(
         await git(created.path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"),
+      ).toBe("origin/main");
+    });
+
+    it.each([
+      { hold: "300 ms", holdMs: 300, upstream: "origin/main" },
+      { hold: "5 s", holdMs: 5_000, upstream: undefined },
+    ])(
+      "creates 8 concurrent worktrees while an outside writer holds the config for $hold",
+      async ({ holdMs, upstream }) => {
+        await addRemote(root, repo);
+        const before = await branches();
+        const lock = path.join(repo, ".git", "config.lock");
+        await fs.writeFile(lock, "", { flag: "wx" });
+        const warnings = createWarnLogCapture("worktree-config-busy");
+        let release: Promise<void> | undefined;
+        const run = commandRunner.runCommandWithTimeout;
+        vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (...args) => {
+          const result = await run(...args);
+          if (isWorktreeAdd(args[0])) {
+            release ??= sleep(holdMs).then(() => fs.rm(lock, { force: true }));
+          }
+          return result;
+        });
+        try {
+          const created = await Promise.all(
+            Array.from({ length: 8 }, (_, index) =>
+              service.create({ repoRoot: repo, name: `busy-${index}`, baseRef: "origin/main" }),
+            ),
+          );
+          const refs: string[] = [];
+          for (const worktree of created) {
+            const ref = await git(worktree.path, "symbolic-ref", "HEAD");
+            refs.push(ref);
+            const tracking = await git(
+              worktree.path,
+              "rev-parse",
+              "--abbrev-ref",
+              "--symbolic-full-name",
+              "@{upstream}",
+            ).catch(() => undefined);
+            expect(tracking).toBe(upstream);
+            const warning = await warnings.findText(
+              `${ref.slice("refs/heads/".length)} was created without an upstream`,
+            );
+            expect(warning === undefined).toBe(upstream !== undefined);
+          }
+          expect((await branches()).toSorted()).toEqual([...before, ...refs].toSorted());
+        } finally {
+          warnings.cleanup();
+          await release;
+          await fs.rm(lock, { force: true });
+        }
+      },
+      20_000,
+    );
+
+    it("leaves nothing behind when creation is cancelled during a config lock retry", async () => {
+      await addRemote(root, repo);
+      const lock = path.join(repo, ".git", "config.lock");
+      await fs.writeFile(lock, "", { flag: "wx" });
+      const controller = new AbortController();
+      const run = commandRunner.runCommandWithTimeout;
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (...args) => {
+          const result = await run(...args);
+          if (isWorktreeAdd(args[0]) && result.code !== 0) {
+            controller.abort(new Error("cancelled during retry"));
+          }
+          return result;
+        });
+      const before = await branches();
+      try {
+        await expect(
+          service.create({
+            repoRoot: repo,
+            name: "config-cancelled",
+            baseRef: "origin/main",
+            signal: controller.signal,
+          }),
+        ).rejects.toThrow();
+        expect(registrations(command)).toEqual(["track"]);
+        expect(await branches()).toEqual(before);
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain(
+          "config-cancelled",
+        );
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+      command.mockRestore();
+      const retried = await service.create({
+        repoRoot: repo,
+        name: "config-cancelled",
+        baseRef: "origin/main",
+      });
+      expect(
+        await git(retried.path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"),
       ).toBe("origin/main");
     });
 

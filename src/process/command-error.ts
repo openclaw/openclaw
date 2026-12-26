@@ -19,7 +19,6 @@ export function formatCommandErrorForUser(text: string): string | undefined {
     .slice(1)
     .map((line) => line.trim())
     .filter(Boolean);
-  // Git ends many failures with hint: lines; the error: lines carry the cause.
   const errors = body.filter((line) => /^(?:std(?:err|out): )?(?:error|fatal):/u.test(line));
   const tail = errors.length > 0 ? errors.join(" ") : body.at(-1);
   const summary = [header, tail].filter(Boolean).join(" ").replace(/\s+/gu, " ").trim();
