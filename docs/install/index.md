@@ -19,6 +19,14 @@ Git installs (`--install-method git`) build from source and need more than 4 GB 
 On a smaller machine or container, use the default npm install below, which needs no build.
 </Note>
 
+<Warning>
+**Home Assistant OS:** the Terminal & SSH app runs in a container without systemd, so
+installing the CLI there does not create a persistent Gateway service, and files outside
+the app's persistent mounts, including `~/.openclaw`, can be lost when the container is
+recreated. Run the Gateway on a separate Linux host or VM with the
+[Docker VM runtime](/install/docker-vm-runtime), then connect with [Remote access](/gateway/remote).
+</Warning>
+
 ## Download the desktop app
 
 - **Windows (recommended)**: the native [Windows Hub](/platforms/windows#recommended-windows-hub) app, with setup, tray status, chat, and node mode:
