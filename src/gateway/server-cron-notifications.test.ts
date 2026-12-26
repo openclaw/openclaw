@@ -263,6 +263,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       if (notice) {
         expect(mocks.commitCronConversationResult).toHaveBeenCalledWith(
           expect.objectContaining({
+            idempotencyKey: `cron-failure-alert:prestart:cron:${job.id}:${runAtMs}`,
             conversation: { sessionKey: "agent:main:owner", lifecycleRevision: undefined },
             payloads: [
               {

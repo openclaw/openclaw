@@ -717,6 +717,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         agentId,
         jobId: job.id,
         runStartedAt: params.evt.runAtMs,
+        idempotencyKey: `cron-failure-alert:prestart:${createCronExecutionId(job.id, params.evt.runAtMs)}`,
         conversation: { sessionKey },
         payloads: [
           {
