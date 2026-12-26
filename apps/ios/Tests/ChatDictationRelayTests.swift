@@ -209,6 +209,67 @@ struct ChatDictationRelayTests {
         #expect(text == "Bonjour")
     }
 
+    @Test @MainActor func `cancelling while the gateway transcribes interrupts the pending close`() async {
+        let capture = GatewayChatDictation()
+        let events = AsyncStream<EventFrame>.makeStream()
+        let transport = RealtimeTalkRelayTransport(
+            subscribeServerEvents: { _ in events.stream },
+            request: { method, params, timeoutMs in
+                if method == "talk.session.create" {
+                    return Data(#"""
+                    {"sessionId":"s","audio":{"inputEncoding":"g711_ulaw","inputSampleRateHz":8000}}
+                    """#.utf8)
+                }
+                #expect(method == "talk.session.close")
+                if params?["discard"] != nil { return Data() }
+                #expect(timeoutMs == .infinity)
+                await capture.cancel()
+                try await Task.sleep(for: .seconds(2))
+                Issue.record("Cancellation left the close request running")
+                return Data()
+            })
+        await #expect(throws: CancellationError.self) {
+            try await capture.run(transport: transport, key: "main") {
+                Task { @MainActor in capture.finish() }
+            }
+        }
+    }
+
+    @Test func `file limit errors recommend a shorter recording without showing provider details`() throws {
+        let message = "Transcription audio exceeds the configured 44000 byte limit"
+        #expect(ChatDictationRelay.Failure.relayError("Error: " + message) == .tooLong)
+        #expect(ChatDictationRelay.Failure.relayError("upstream unavailable") == .unavailable)
+        #expect(ChatDictationRelay.Failure.relayError(nil) == .unavailable)
+        var relay = ChatDictationRelay(id: "a")
+        _ = try relay.receive(self.event(self.final))
+        let rejection = try self.event(#"""
+        {"transcriptionSessionId":"a","type":"error","message":"\#(message)"}
+        """#)
+        #expect(throws: ChatDictationRelay.Failure.tooLong) { try relay.receive(rejection) }
+        #expect(relay.ended)
+        #expect(try relay.receive(self.event(self.completed)) == nil)
+    }
+
+    @Test @MainActor func `retry clears only the previous dictation error in this chat`() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let error = ChatDictationRelay.Failure.tooLong
+        let session = model.currentSessionSnapshot()
+        model.setDictationError(error, for: session)
+        #expect(model.errorText == error.localizedDescription)
+        #expect(model.beginDictation() == session)
+        #expect(model.errorText == nil)
+        model.setDictationError(error, for: session)
+        model.errorText = "Chat disconnected"
+        _ = model.beginDictation()
+        #expect(model.errorText == "Chat disconnected")
+        model.setDictationError(error, for: session)
+        model.switchSession(to: "other")
+        model.errorText = error.localizedDescription
+        _ = model.beginDictation()
+        #expect(model.errorText == error.localizedDescription)
+    }
+
     @Test @MainActor func `gateway refusal offers local dictation without exposing details`() async {
         let transport = RealtimeTalkRelayTransport(
             subscribeServerEvents: { _ in AsyncStream { $0.finish() } },

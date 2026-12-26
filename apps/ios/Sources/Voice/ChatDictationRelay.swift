@@ -33,6 +33,7 @@ struct ChatDictationRelay {
         let text: String?
         let final: Bool?
         let reason: String?
+        let message: String?
         let talkEvent: Identity?
 
         struct Identity: Decodable {
@@ -41,7 +42,16 @@ struct ChatDictationRelay {
     }
 
     enum Failure: LocalizedError {
-        case microphone, unavailable, refused, empty, timeout
+        case microphone, unavailable, refused, tooLong, empty, timeout
+
+        static func relayError(_ message: String?) -> Self {
+            // The file relay reports the same unstructured limit error via RPC and talk.event.
+            guard message?.range(
+                of: #"Transcription audio exceeds the configured [0-9]+ byte limit"#,
+                options: .regularExpression) != nil
+            else { return .unavailable }
+            return .tooLong
+        }
 
         var errorDescription: String? {
             switch self {
@@ -49,6 +59,7 @@ struct ChatDictationRelay {
             case .unavailable: String(localized: "Gateway dictation failed. Check your connection and try again.")
             case .refused: String(
                     localized: "Gateway dictation is unavailable. Choose System (Apple Speech) in Voice & Talk.")
+            case .tooLong: String(localized: "Gateway audio limit reached. Try a shorter recording.")
             case .empty: String(localized: "No speech heard. Try again and speak near the microphone.")
             case .timeout: String(localized: "Gateway dictation timed out. Try again.")
             }
@@ -89,7 +100,7 @@ struct ChatDictationRelay {
             return self.segments.joined(separator: " ")
         case "error":
             self.cancel()
-            throw Failure.unavailable
+            throw Failure.relayError(event.message)
         default:
             break
         }

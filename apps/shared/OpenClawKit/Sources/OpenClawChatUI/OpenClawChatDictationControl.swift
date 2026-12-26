@@ -62,6 +62,15 @@ public struct OpenClawChatDictationControl {
 }
 
 extension OpenClawChatViewModel {
+    func beginDictation() -> SessionSnapshot {
+        let session = self.currentSessionSnapshot()
+        if let prior = self.lastDictationError, prior.session == session, self.errorText == prior.message {
+            self.errorText = nil
+        }
+        self.lastDictationError = nil
+        return session
+    }
+
     func appendDictationTranscript(_ transcript: String, for session: SessionSnapshot) {
         guard self.isCurrentSession(session) else { return }
         if self.input.isEmpty {
@@ -74,7 +83,9 @@ extension OpenClawChatViewModel {
 
     func setDictationError(_ error: Error, for session: SessionSnapshot) {
         guard self.isCurrentSession(session) else { return }
-        self.errorText = error.localizedDescription
+        let message = error.localizedDescription
+        self.lastDictationError = (session, message)
+        self.errorText = message
     }
 }
 

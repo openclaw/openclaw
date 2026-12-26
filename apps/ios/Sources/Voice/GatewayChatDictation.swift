@@ -29,6 +29,7 @@ final class GatewayChatDictation {
     private var cancelled = false
     private var failure: Failure?
     @ObservationIgnored private var deadline: Task<Void, Never>?
+    @ObservationIgnored private var pendingClose: Task<Void, Error>?
     private var activated = false
     private var meter = Meter()
     var blocksPlayback: Bool {
@@ -109,13 +110,16 @@ final class GatewayChatDictation {
     func cancel() {
         self.cancelled = true
         self.deadline?.cancel()
+        self.pendingClose?.cancel()
         self.relay?.cancel()
         self.stopAudio()
         self.results.continuation.finish(throwing: CancellationError())
     }
 
     private func fail(_ error: Failure) {
+        guard self.failure == nil else { return }
         self.failure = error
+        self.pendingClose?.cancel()
         self.stopAudio()
         self.results.continuation.finish(throwing: error)
     }
@@ -229,21 +233,19 @@ final class GatewayChatDictation {
             connection.cancel()
         }
         try await self.uploadAudio(from: self.frames.stream) { chunk in
-            _ = try await transport.request(
-                "talk.session.appendAudio",
-                [
-                    "sessionId": session, "audioBase64": AnyCodable(chunk.base64EncodedString()),
-                ],
-                5000)
+            do {
+                _ = try await transport.request(
+                    "talk.session.appendAudio",
+                    [
+                        "sessionId": session, "audioBase64": AnyCodable(chunk.base64EncodedString()),
+                    ],
+                    5000)
+            } catch let error as GatewayResponseError {
+                throw self.failure ?? Failure.relayError(error.message)
+            }
         }
         try self.check()
-        let transcriptionSeconds = 70
-        self.armDeadline(seconds: transcriptionSeconds)
-        self.relay?.close()
-        _ = try await transport.request(
-            "talk.session.close",
-            ["sessionId": session],
-            Double(transcriptionSeconds * 1000))
+        try await self.close(transport: transport, session: session)
         for try await text in self.results.stream {
             try self.check()
             guard await transport.isCurrent() else { throw Failure.unavailable }
@@ -252,6 +254,30 @@ final class GatewayChatDictation {
             return text
         }
         throw CancellationError()
+    }
+
+    private func close(transport: RealtimeTalkRelayTransport, session: AnyCodable) async throws {
+        // Upload is complete. The Gateway runs file transcription inside close using its own timeout.
+        self.deadline?.cancel()
+        self.relay?.close()
+        let request = Task {
+            _ = try await transport.request("talk.session.close", ["sessionId": session], .infinity)
+        }
+        self.pendingClose = request
+        defer { self.pendingClose = nil }
+        do {
+            try await withTaskCancellationHandler {
+                try await request.value
+            } onCancel: {
+                request.cancel()
+            }
+        } catch {
+            try self.check()
+            throw error
+        }
+        try self.check()
+        // Bound the final event wait only after the Gateway has acknowledged close.
+        self.armDeadline(seconds: 25)
     }
 
     func uploadAudio(

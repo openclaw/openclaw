@@ -254,7 +254,7 @@ enum ChatDictationActions {
     {
         guard task.wrappedValue == nil else { return }
         delivery.wrappedValue = ChatDictationDelivery()
-        let session = viewModel.currentSessionSnapshot()
+        let session = viewModel.beginDictation()
         task.wrappedValue = Task { @MainActor in
             defer { task.wrappedValue = nil }
             do {

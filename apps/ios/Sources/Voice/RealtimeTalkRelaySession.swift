@@ -137,7 +137,8 @@ extension RealtimeTalkRelayTransport {
                 let response = try await gateway.request(
                     method: method,
                     params: params,
-                    timeoutMs: timeoutMs,
+                    // GatewayChannel uses zero for requests whose timeout is owned by the server.
+                    timeoutMs: timeoutMs == .infinity ? 0 : timeoutMs,
                     ifCurrentRoute: route)
                 guard await gateway.currentRoute() == route else { throw CancellationError() }
                 return response
