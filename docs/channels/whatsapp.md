@@ -332,7 +332,7 @@ WhatsApp shows a typing indicator while an automatic turn runs, unless typing is
 - **Inheritance:** named accounts resolve settings from the account, then `accounts.default`, then the channel root. The default account's `authDir`, `enabled`, `name`, and `selfChatMode` are not inherited.
 - **Credentials:** stored in `~/.openclaw/credentials/whatsapp/<accountId>/creds.json` (backup: `creds.json.bak`) unless you set `authDir`.
 - **Legacy credentials:** `openclaw doctor --fix` moves default auth from `~/.openclaw/credentials/` into the account directory and keeps `.migrated` backups. If current and legacy credentials differ, Doctor warns and changes neither.
-- **Logout:** `openclaw channels logout --channel whatsapp [--account <id>]` stops the listener and clears its auth state. `openclaw channels remove --channel whatsapp` stops the listener, then disables or deletes the config. Credential directories outside the managed account tree are left in place.
+- **Logout:** `openclaw channels logout --channel whatsapp [--account <id>]` stops the listener and clears its auth state. If `--account` matches no configured account and is not a valid account ID, such as a display name written only in non-Latin characters, logout clears nothing instead of falling back to the `default` session, and the command fails with a pointer to `openclaw channels list --json`. `openclaw channels remove --channel whatsapp` stops the listener, then disables or deletes the config. Credential directories outside the managed account tree are left in place.
 
 ## Tools, actions, and config writes
 
