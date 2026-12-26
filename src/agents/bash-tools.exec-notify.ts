@@ -14,6 +14,7 @@ import {
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
+import { bindOriginalOperatorInvocation } from "../gateway/operator-run-invocation.js";
 import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -65,7 +66,6 @@ import {
 } from "../sessions/user-turn-transcript-processing.js";
 import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
-import { createAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import {
   beginNotifyOnExit,
   getExecYieldResume,
@@ -424,20 +424,10 @@ export async function captureOwedRequesterTarget(
     releaseHeld?.();
     throw error;
   });
-  const admitted = {
-    authority: releaseHeld
-      ? createAdmittedRunOperatorAuthority({
-          ...checked.authority,
-          invocation: requester?.invocation,
-          signal: requester?.signal,
-          retain: requester?.retain,
-        })
-      : checked.authority,
-    release: () => {
-      releaseHeld?.();
-      checked.release();
-    },
-  };
+  const admitted =
+    requester && releaseHeld
+      ? bindOriginalOperatorInvocation(checked, requester, releaseHeld)
+      : checked;
   let assertAuthorized = () => {};
   let target: SessionEventTarget;
   try {

@@ -84,6 +84,26 @@ export function retainGatewayOperatorInvocation(
   return { authority, release: releaseHold() };
 }
 
+export function bindOriginalOperatorInvocation(
+  checked: { authority: AdmittedRunOperatorAuthority; release: () => void },
+  original: AdmittedRunOperatorAuthority,
+  releaseOriginal: () => void,
+) {
+  const { invocation, signal, retain } = original;
+  return {
+    authority: createAdmittedRunOperatorAuthority({
+      ...checked.authority,
+      invocation,
+      signal,
+      retain,
+    }),
+    release: () => {
+      releaseOriginal();
+      checked.release();
+    },
+  };
+}
+
 export function deriveGatewayOperatorAuthorityForDelegation(
   authority: AdmittedRunOperatorAuthority,
   restrictions: { permission?: SessionPermissionMode; execPolicy?: ExecPolicyCeiling },
