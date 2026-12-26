@@ -36,7 +36,6 @@ import {
 } from "./session-cold-storage.types.js";
 import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
-import { lacksSessionTranscriptText } from "./session-transcript-fts.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import {
@@ -408,9 +407,8 @@ function selectColdArchivesWithoutText(
       .selectFrom("session_transcript_cold_archives as cold")
       .innerJoin("session_windows as window", "window.session_id", "cold.session_id")
       .select(sessionColdArchiveMetadataColumns.map((column) => `cold.${column}` as const))
-      .where("cold.storage", "=", "file")
+      .where("cold.text_indexed_at", "is", null)
       .where((eb) => eb.not(matchesDeletedSessionStateKey(eb.ref("window.session_key"))))
-      .where((eb) => lacksSessionTranscriptText(database.db, eb.ref("cold.session_id")))
       .where((eb) =>
         eb.exists(
           eb

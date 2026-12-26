@@ -6,6 +6,10 @@ import {
 import { withoutAgentColdArchiveChunks } from "./openclaw-agent-cold-archive-chunks-schema.js";
 import { withoutAgentColdNavigation } from "./openclaw-agent-cold-navigation-schema.js";
 import {
+  AGENT_COLD_TEXT_SCHEMA_VERSION,
+  withoutAgentColdTextState,
+} from "./openclaw-agent-cold-text-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   withoutAgentCreationOperations,
 } from "./openclaw-agent-creation-operations-schema.js";
@@ -327,8 +331,10 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-export const AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS =
-  withoutAgentColdCleanupMarks(OPENCLAW_AGENT_SCHEMA_SQL);
+export const AGENT_SCHEMA_BEFORE_COLD_TEXT = withoutAgentColdTextState(OPENCLAW_AGENT_SCHEMA_SQL);
+export const AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS = withoutAgentColdCleanupMarks(
+  AGENT_SCHEMA_BEFORE_COLD_TEXT,
+);
 export const AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX = withoutAgentOptionalReferencesIndex(
   AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
 );
@@ -376,7 +382,9 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
                   ? AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO
                   : targetVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION
                     ? AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX
-                    : OPENCLAW_AGENT_SCHEMA_SQL;
+                    : targetVersion < AGENT_COLD_TEXT_SCHEMA_VERSION
+                      ? AGENT_SCHEMA_BEFORE_COLD_TEXT
+                      : OPENCLAW_AGENT_SCHEMA_SQL;
   const navigationSchemaSql =
     targetVersion < AGENT_COLD_NAVIGATION_SCHEMA_VERSION
       ? withoutAgentColdNavigation(schemaSql)

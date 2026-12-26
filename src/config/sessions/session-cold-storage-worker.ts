@@ -71,7 +71,6 @@ import {
 } from "./session-cold-storage-source-guard.worker.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
-  clearSessionTranscriptTextInTransaction,
   completeSessionTranscriptTextInTransaction,
   insertOlderSessionTranscriptTextInTransaction,
 } from "./session-cold-storage-text.worker.js";
@@ -382,11 +381,10 @@ function writeSessionColdTextInTransaction(
     return false;
   }
   if (unit.phase === "clear") {
-    result.restoreCleanupRows = clearSessionTranscriptTextInTransaction(
+    result.restoreCleanupRows = deleteSessionTranscriptFtsRowsInTransaction(
       database.db,
       plan.sessionId,
-      256,
-      plan.archive.event_count,
+      { maxRows: 256 },
     );
   } else if (unit.phase === "rows") {
     insertOlderSessionTranscriptTextInTransaction(
@@ -404,6 +402,7 @@ function writeSessionColdTextInTransaction(
             ]
           : [],
       ),
+      plan.archive.event_count,
     );
   } else {
     completeSessionTranscriptTextInTransaction(database.db, plan.sessionId);
@@ -611,7 +610,9 @@ export function mutateSessionColdTranscriptInWorker(
           withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
             executeSqliteQuerySync(
               database.db,
-              db.insertInto("session_transcript_cold_archives").values(prepared.archive),
+              db
+                .insertInto("session_transcript_cold_archives")
+                .values({ ...prepared.archive, text_indexed_at: prepared.archive.archived_at }),
             );
             for (const chunk of prepared.chunks) {
               assertCurrent?.();
@@ -622,7 +623,6 @@ export function mutateSessionColdTranscriptInWorker(
                   .values({ ...chunk, archive_blob: null }),
               );
             }
-            completeSessionTranscriptTextInTransaction(database.db, sessionId);
           });
           if (fresh.sessionKey) {
             publishUnchangedSessionTranscriptAuthority(database, fresh.sessionKey);

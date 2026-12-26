@@ -1,11 +1,4 @@
-import {
-  expressionBuilder,
-  sql,
-  type Expression,
-  type Kysely,
-  type RawBuilder,
-  type SqlBool,
-} from "kysely";
+import { sql, type Expression, type Kysely, type RawBuilder, type SqlBool } from "kysely";
 import { admitStoreSearch } from "../../infra/database-engine/adapters.js";
 import {
   createSqliteQueryCache,
@@ -165,19 +158,6 @@ function buildPostgresSessionTranscriptFtsRows(
         )
         .returning("rowid"),
     );
-}
-
-export const SESSION_TRANSCRIPT_TEXT_PENDING_ID = "openclaw:text-pending";
-export const SESSION_TRANSCRIPT_TEXT_COMPLETE_ID = "openclaw:text-complete";
-
-export function lacksSessionTranscriptText(db: EngineConnection, sessionId: Expression<string>) {
-  const complete = getNodeSqliteKysely<TranscriptFtsDatabase>(db)
-    .selectFrom("session_transcript_fts_rows")
-    .select("id")
-    .where("session_id", "=", sessionId)
-    .where("message_id", "=", SESSION_TRANSCRIPT_TEXT_COMPLETE_ID);
-  const eb = expressionBuilder<TranscriptFtsDatabase>();
-  return eb.not(eb.exists(complete));
 }
 
 type TranscriptFtsWrite = { sessionId: string; entries: readonly TranscriptFtsEntry[] };

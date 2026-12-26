@@ -887,6 +887,12 @@ async function withColdSearchState(run: (cfg: OpenClawConfig, owner: string) => 
           db,
           getNodeSqliteKysely<DB>(db).deleteFrom("session_transcript_fts_rows"),
         );
+        executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<DB>(db)
+            .updateTable("session_transcript_cold_archives")
+            .set({ text_indexed_at: null }),
+        );
       },
       { agentId: "main" },
     );

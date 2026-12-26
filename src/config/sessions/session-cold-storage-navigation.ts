@@ -8,7 +8,7 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 import { iterateSessionColdRecords } from "./session-cold-storage-chunks.js";
 import { writeSessionColdRecordsInTransaction } from "./session-cold-storage-records.js";
-import { deleteSessionTranscriptFtsRowsInTransaction } from "./session-transcript-fts.js";
+import { completeSessionTranscriptTextInTransaction } from "./session-cold-storage-text.worker.js";
 import {
   reconcileSessionTranscriptIndexInTransaction,
   sessionTranscriptIndexNeedsReconcile,
@@ -228,6 +228,6 @@ export function backfillSessionColdNavigationInTransaction(
         .where("session_id", "=", archive.session_id)
         .where("navigation_json", "is not", null),
     );
+    completeSessionTranscriptTextInTransaction(database.db, archive.session_id);
   }
-  deleteSessionTranscriptFtsRowsInTransaction(database.db, archive.session_id);
 }

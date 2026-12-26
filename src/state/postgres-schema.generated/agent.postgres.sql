@@ -567,6 +567,7 @@ CREATE TABLE "session_transcript_cold_archives" (
   "archived_at" bigint NOT NULL,
   "storage" text COLLATE "C" NOT NULL,
   "archive_blob" bytea,
+  "text_indexed_at" bigint,
   PRIMARY KEY ("session_id"),
   CHECK ((char_length("archive_sha256") = 64)),
   CHECK (("event_count" >= 1)),

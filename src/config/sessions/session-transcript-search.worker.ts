@@ -27,7 +27,6 @@ import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
-import { lacksSessionTranscriptText } from "./session-transcript-fts.js";
 import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
@@ -181,7 +180,7 @@ function* readSessionTranscriptSearch(
   const cold = db
     .selectFrom("session_transcript_cold_archives as cold")
     .innerJoin(selectedWindows.as("window"), "window.session_id", "cold.session_id")
-    .where((eb) => lacksSessionTranscriptText(connection, eb.ref("cold.session_id")));
+    .where("cold.text_indexed_at", "is", null);
   let archivedTranscriptsExcluded = 0;
   if (filtered) {
     const flush = function* (
@@ -337,9 +336,7 @@ function* readSessionTranscriptSearch(
                 .selectFrom("session_transcript_cold_archives as cold")
                 .select("cold.session_id")
                 .whereRef("cold.session_id", "=", "mapped.session_id")
-                .where((archive) =>
-                  lacksSessionTranscriptText(connection, archive.ref("cold.session_id")),
-                ),
+                .where("cold.text_indexed_at", "is", null),
             ),
           ),
         )

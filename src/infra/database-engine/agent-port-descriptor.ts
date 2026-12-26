@@ -22,6 +22,10 @@ import {
 import { withoutAgentPostgresColdArchiveChunks } from "../../state/openclaw-agent-cold-archive-chunks-schema.js";
 import { withoutAgentPostgresColdNavigation } from "../../state/openclaw-agent-cold-navigation-schema.js";
 import {
+  AGENT_COLD_TEXT_SCHEMA_VERSION,
+  withoutAgentPostgresColdTextState,
+} from "../../state/openclaw-agent-cold-text-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   withoutAgentPostgresCreationOperations,
 } from "../../state/openclaw-agent-creation-operations-schema.js";
@@ -252,9 +256,9 @@ export async function loadAgentPortDescriptor(
     }
     if (
       backup ||
-      OPENCLAW_AGENT_SCHEMA_VERSION !== 49 ||
+      OPENCLAW_AGENT_SCHEMA_VERSION !== 50 ||
       ![
-        27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+        27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
       ].includes(sourceVersion)
     ) {
       throw new DatabasePortDataError(
@@ -275,6 +279,7 @@ export async function loadAgentPortDescriptor(
   const legacyPendingEndings = sourceVersion < AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION;
   const legacyTrajectory = sourceVersion < 30;
   const legacyCache = sourceVersion < AGENT_CACHE_PROJECTION_SCHEMA_VERSION;
+  const legacyColdText = sourceVersion < AGENT_COLD_TEXT_SCHEMA_VERSION;
   const cacheColumn = (table: string, name: string) =>
     table === "cache_entries" && openVoiceColumns.some((c) => c.name === name);
   const legacyArchive = sourceVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION;
@@ -286,6 +291,12 @@ export async function loadAgentPortDescriptor(
       (fact) =>
         !(legacyCache && isColumn(fact) && cacheColumn(fact.table, fact.value.name)) &&
         !laterArchiveTable(fact.table) &&
+        !(
+          legacyColdText &&
+          fact.table === "session_transcript_cold_archives" &&
+          isColumn(fact) &&
+          fact.value.name === "text_indexed_at"
+        ) &&
         !(
           legacyArchiveUndo &&
           fact.table === "session_nodes" &&
@@ -592,7 +603,8 @@ export async function loadAgentPortDescriptor(
   const withoutLegacyColdArchive = (sql: string) =>
     legacyColdArchive ? withoutAgentPostgresColdArchiveChunks(sql) : sql;
   const withoutLaterSchema = (sql: string) => {
-    const archive = legacyArchive ? withoutAgentPostgresTrajectoryArchive(sql) : sql;
+    const coldText = legacyColdText ? withoutAgentPostgresColdTextState(sql) : sql;
+    const archive = legacyArchive ? withoutAgentPostgresTrajectoryArchive(coldText) : coldText;
     const nodes = legacyArchiveUndo ? withoutAgentPostgresArchiveUndo(archive) : archive;
     const members = legacyMemberAccess ? withoutAgentPostgresMemberAccess(nodes) : nodes;
     const pendingInputs = legacyPendingEndings

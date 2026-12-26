@@ -11,7 +11,10 @@ import type { SessionArchivePruningRead } from "./session-history-archive-prunin
 
 export const SQLITE_COLD_PREPARATION_CHILD = "--openclaw-sqlite-cold-preparation";
 
-export type SessionColdArchive = Selectable<DB["session_transcript_cold_archives"]>;
+export type SessionColdArchive = Omit<
+  Selectable<DB["session_transcript_cold_archives"]>,
+  "text_indexed_at"
+>;
 type SessionColdChunk = Selectable<DB["session_transcript_cold_archive_chunks"]>;
 export type SessionColdChunkMetadata = Omit<SessionColdChunk, "archive_blob">;
 

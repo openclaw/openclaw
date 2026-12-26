@@ -5,7 +5,9 @@ export type SqliteSessionGenerationWindow = Selectable<DB["session_windows"]>;
 
 export type SqliteSessionGenerationComparison = {
   window: SqliteSessionGenerationWindow;
-  coldArchive: Omit<Selectable<DB["session_transcript_cold_archives"]>, "archive_blob"> | undefined;
+  coldArchive:
+    | Omit<Selectable<DB["session_transcript_cold_archives"]>, "archive_blob" | "text_indexed_at">
+    | undefined;
   contentFingerprint: string;
 };
 

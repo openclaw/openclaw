@@ -280,8 +280,8 @@ export async function generatePostgresSchemas(
     const data = catalogs[name]!;
     let v48CacheIndexes: ReturnType<typeof projectAgentCache> | undefined;
     if (name === "agent") {
-      // The cache-only v49 migration leaves unrelated SQLite additions deferred.
-      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 49) {
+      // The cache-only v49 and cold-text v50 migrations leave unrelated SQLite additions deferred.
+      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 50) {
         for (const item of data.objects) {
           if (
             item.kind === "index" &&

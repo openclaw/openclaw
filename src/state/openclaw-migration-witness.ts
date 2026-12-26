@@ -66,6 +66,7 @@ const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
     trajectory_runtime_events: ["event_utf8_bytes", "event_payload", "event_codec"],
     session_pending_inputs: ["end_cause", "origin_source_json"],
     session_members: ["access"],
+    session_transcript_cold_archives: ["text_indexed_at"],
   }).map(([table, columns]) => [table, new Set<string>(columns)]),
 );
 

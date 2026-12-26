@@ -391,7 +391,9 @@ describe("searchSessionTranscripts", () => {
     await expect(maintain()).resolves.toMatchObject({ archivedTranscripts: 1 });
     expect(readSessionTranscriptWatermark(scope)).toEqual(watermark);
     expectFound();
-    agentDatabase().prepare("DELETE FROM session_transcript_fts_rows").run();
+    agentDatabase().exec(
+      "DELETE FROM session_transcript_fts_rows; UPDATE session_transcript_cold_archives SET text_indexed_at = NULL",
+    );
     expect(search("needle", { sessionKeys: [sessionKey] })).toEqual({
       hits: [],
       indexing: false,

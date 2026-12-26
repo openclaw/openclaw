@@ -537,6 +537,7 @@ CREATE TABLE IF NOT EXISTS session_transcript_cold_archives (
   archived_at INTEGER NOT NULL,
   storage TEXT NOT NULL CHECK (storage IN ('file', 'sqlite')),
   archive_blob BLOB,
+  text_indexed_at INTEGER,
   FOREIGN KEY (session_id) REFERENCES "session_windows"(session_id) ON DELETE CASCADE,
   CHECK (length(archive_name) > 0 AND archive_name NOT IN ('.', '..') AND archive_name NOT LIKE '%/%' AND archive_name NOT LIKE '%\%'),
   CHECK ((storage = 'file' AND archive_blob IS NULL) OR (storage = 'sqlite' AND archive_blob IS NOT NULL))

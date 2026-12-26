@@ -24,6 +24,11 @@ import {
   withoutAgentPostgresColdNavigation,
 } from "./openclaw-agent-cold-navigation-schema.js";
 import {
+  AGENT_COLD_TEXT_POSTGRES_MIGRATION_SQL,
+  AGENT_COLD_TEXT_SCHEMA_VERSION,
+  withoutAgentPostgresColdTextState,
+} from "./openclaw-agent-cold-text-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   withoutAgentPostgresCreationOperations,
   agentCreationOperationsPostgresMigration,
@@ -98,8 +103,9 @@ export function withoutAgentPostgresArchiveUndo(schema: string): string {
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
+  const agentPostgresV49Sql = withoutAgentPostgresColdTextState(agentPostgresSql);
   const agentPostgresV48Sql = withLegacyAgentCacheIndexes(
-    agentPostgresSql,
+    agentPostgresV49Sql,
     agentPostgresRuntime.v48CacheIndexes,
   );
   const agentPostgresV47Sql = withoutAgentPostgresTrajectoryArchive(agentPostgresV48Sql);
@@ -484,11 +490,30 @@ export function createAgentPostgresMigrations(
       },
       schema: {
         ...transcriptTriggerSchema,
-        postgres: agentPostgresSql,
+        postgres: agentPostgresV49Sql,
         postgresTextSearchVersion: 3,
       },
       sql: `${agentCacheProjectionMigrationSql(agentPostgresRuntime.v48CacheIndexes)}
         UPDATE schema_meta SET schema_version = ${AGENT_CACHE_PROJECTION_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_COLD_TEXT_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresV49Sql,
+        postgresTextSearchVersion: 3,
+      },
+      schema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresSql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `${AGENT_COLD_TEXT_POSTGRES_MIGRATION_SQL}
+        UPDATE schema_meta SET schema_version = ${AGENT_COLD_TEXT_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,

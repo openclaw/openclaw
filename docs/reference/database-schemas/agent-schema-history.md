@@ -59,6 +59,7 @@ title: "Agent schema history"
 | 47      | Language-independent PostgreSQL keyword search             | `v2026.12.9`  |
 | 48      | Trajectory archive tables                                  | `v2026.12.15` |
 | 49      | Smaller PostgreSQL cache indexes for open voice sessions   | Unreleased    |
+| 50      | Search text state for cold-storage chats                   | Unreleased    |
 
 Version 3 never shipped. Versions 2 and 4-8 first appeared in `v2026.7.2-beta.1`, and version 9 in `v2026.7.2-beta.2`.
 
@@ -85,6 +86,10 @@ Development databases that have session tables and a schema version below 8 cann
 4. Upgrade the copy.
 
 ## Version notes
+
+### Agent schema 50
+
+Adds a column that records whether a cold-storage chat's search text is complete. Existing cold chats start without it. Session maintenance then rewrites their search text, newest first, and search leaves out each chat's matches until its text is complete. The database grows by roughly twice the size of that text.
 
 ### Agent schema 49
 

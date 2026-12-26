@@ -22,7 +22,7 @@
 | state    | virtualTable  |     0 |          0 |        0 |
 | state    | internalTable |     1 |          0 |        1 |
 | agent    | table         |    52 |         51 |        1 |
-| agent    | column        |   472 |        429 |       43 |
+| agent    | column        |   473 |        430 |       43 |
 | agent    | index         |   115 |        108 |        7 |
 | agent    | foreignKey    |    32 |         31 |        1 |
 | agent    | check         |    81 |         78 |        3 |
