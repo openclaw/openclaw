@@ -52,7 +52,9 @@ export class AcpxGenerationRegistry {
   ): BaseAcpxRuntime {
     this.assertRunning();
     if (generation.delegate && generation.nativeTools !== nativeTools) {
-      throw new AcpRuntimeError("ACP_TURN_FAILED", "ACP session tool ownership changed.");
+      throw new AcpRuntimeError("ACP_TURN_FAILED", "ACP session tool ownership changed.", {
+        detailCode: AcpRuntimeError.toolOwnershipChanged,
+      });
     }
     if (!generation.delegate) {
       generation.delegate =
@@ -209,6 +211,7 @@ export class AcpxGenerationRegistry {
       throw new AcpRuntimeError(
         "ACP_TURN_FAILED",
         "ACP runtime operation was superseded by reset.",
+        { detailCode: AcpRuntimeError.generationSuperseded },
       );
     }
   }

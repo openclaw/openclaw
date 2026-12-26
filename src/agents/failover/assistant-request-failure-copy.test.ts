@@ -1,3 +1,4 @@
+import { ACPX_STALE_HANDLE, AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
@@ -9,7 +10,11 @@ import {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
 } from "../embedded-agent-helpers/error-text.js";
-import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failover-error.js";
+import {
+  FailoverError,
+  findAcpRuntimeCoordinationDetailCode,
+  isNonProviderRuntimeCoordinationError,
+} from "../failover-error.js";
 import {
   appendFailedCandidateAttempt,
   throwFallbackFailureSummary,
@@ -347,6 +352,28 @@ describe("renderAssistantRequestFailureCopy", () => {
     expect(renderRuntimeCoordinationFailureCopy(runtimeCode)).toBe(
       "⚠️ The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
     );
+  });
+
+  it("renders bounded recovery guidance for local ACP coordination detail codes without raw lease ids", () => {
+    for (const detailCode of [
+      AcpRuntimeError.toolOwnershipChanged,
+      ACPX_STALE_HANDLE,
+      AcpRuntimeError.generationSuperseded,
+      AcpRuntimeError.processLeaseConflict,
+      AcpRuntimeError.sessionChangedBeforeSend,
+    ]) {
+      const error = new AcpRuntimeError(
+        "ACP_TURN_FAILED",
+        "ACPX process lease lease-private-42 belongs to another gateway",
+        { detailCode },
+      );
+      const runtimeCode = isNonProviderRuntimeCoordinationError(error)
+        ? findAcpRuntimeCoordinationDetailCode(error)
+        : undefined;
+      const copy = renderRuntimeCoordinationFailureCopy(runtimeCode);
+      expect(copy).toMatch(/^⚠️ /u);
+      expect(copy).not.toContain("lease-private-42");
+    }
   });
 
   it("gives recovery guidance after a tool-result request is rejected", () => {

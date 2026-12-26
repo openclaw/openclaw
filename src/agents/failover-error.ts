@@ -1,3 +1,7 @@
+import {
+  getAcpRuntimeCoordinationDetailCode,
+  isAcpRuntimeCoordinationError,
+} from "@openclaw/acp-core/runtime/errors";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalObjectRecord,
@@ -319,6 +323,7 @@ function hasRuntimeCoordinationFailure(err: unknown): boolean {
     (candidate) =>
       candidate instanceof SkillResourceDeliveryLimitError ||
       isSessionWorkStartInvalidatedError(candidate) ||
+      isAcpRuntimeCoordinationError(candidate) ||
       RUNTIME_COORDINATION_ERROR_NAMES.has(readErrorName(candidate)) ||
       resolveExecutionApprovalFailureMessage(readDirectErrorMessage(candidate)) !== undefined,
   );
@@ -336,6 +341,16 @@ function hasDirectProviderFailureIdentity(err: unknown): boolean {
   }
   const signal = normalizeErrorSignal(err, undefined, "direct");
   return Boolean(signal.status || signal.code || signal.errorType || signal.provider);
+}
+
+export function findAcpRuntimeCoordinationDetailCode(err: unknown): string | undefined {
+  for (const candidate of collectErrorGraphCandidates(err, resolveNestedErrors)) {
+    const detailCode = getAcpRuntimeCoordinationDetailCode(candidate);
+    if (detailCode) {
+      return detailCode;
+    }
+  }
+  return undefined;
 }
 
 export function isNonProviderRuntimeCoordinationError(err: unknown): boolean {

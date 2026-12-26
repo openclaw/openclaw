@@ -1,3 +1,4 @@
+import { ACPX_STALE_HANDLE, AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { describe, expect, it, vi } from "vitest";
 import { createAgentRunStaleLifecycleError } from "../infra/agent-lifecycle-error.js";
 import { diagnosticErrorFailureKind } from "../infra/diagnostic-error-metadata.js";
@@ -665,6 +666,50 @@ describe("isNonProviderRuntimeCoordinationError", () => {
       ),
       null,
     );
+  });
+
+  it("treats local ACP runtime coordination fences as coordination without masking provider errors", () => {
+    const coordinationErrors = [
+      new AcpRuntimeError("ACP_TURN_FAILED", "ACP session tool ownership changed.", {
+        detailCode: AcpRuntimeError.toolOwnershipChanged,
+      }),
+      new AcpRuntimeError("ACP_TURN_FAILED", "ACP runtime operation was superseded by reset.", {
+        detailCode: AcpRuntimeError.generationSuperseded,
+      }),
+      new AcpRuntimeError("ACP_TURN_FAILED", "ACP handle no longer owns this runtime record.", {
+        detailCode: ACPX_STALE_HANDLE,
+      }),
+      new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "ACP process lease belongs to another owner", {
+        detailCode: AcpRuntimeError.processLeaseConflict,
+      }),
+      new AcpRuntimeError("ACP_TURN_FAILED", "Conversation history changed before send.", {
+        detailCode: AcpRuntimeError.sessionChangedBeforeSend,
+      }),
+    ];
+    for (const error of coordinationErrors) {
+      for (const candidate of [error, new Error("attempt wrapper", { cause: error })]) {
+        expect(isNonProviderRuntimeCoordinationError(candidate)).toBe(true);
+        expectCoordination(candidate);
+        expectReason(candidate, null);
+      }
+    }
+    const providerRateLimit = new AcpRuntimeError(
+      "ACP_TURN_FAILED",
+      "Internal error: HTTP 429 rate limit exceeded",
+    );
+    expect(isNonProviderRuntimeCoordinationError(providerRateLimit)).toBe(false);
+    expect(resolveModelFallbackError(providerRateLimit).kind).toBe("failover");
+
+    const acpTurnTimeout = new AcpRuntimeError("ACP_TURN_FAILED", "ACP turn timed out.", {
+      detailCode: "ACP_TURN_TIMEOUT",
+    });
+    expect(isNonProviderRuntimeCoordinationError(acpTurnTimeout)).toBe(false);
+
+    const providerEcho = new AcpRuntimeError(
+      "ACP_TURN_FAILED",
+      "provider echoed ACP session tool ownership changed.",
+    );
+    expect(isNonProviderRuntimeCoordinationError(providerEcho)).toBe(false);
   });
 
   it("returns false for plain timeouts and provider errors", () => {
