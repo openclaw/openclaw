@@ -953,6 +953,10 @@ extension OpenClawChatViewModel {
         } catch let rejected as OpenClawChatOpeningTurnRejected {
             await self.handleLiveSendFailure(rejected, attempt: attempt)
             self.finishSessionOpen()
+            if let runID = rejected.runID {
+                pendingRuns.insert(runID)
+                armPendingRunOwner(runId: runID, sessionSnapshot: attempt.draft.session, userMessageTimestamp: nil)
+            }
             return false
         } catch {
             await self.handleLiveSendFailure(error, attempt: attempt)

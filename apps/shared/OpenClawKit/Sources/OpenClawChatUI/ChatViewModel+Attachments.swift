@@ -211,7 +211,8 @@ extension OpenClawChatViewModel {
                 // On a tile, say whether the file is too large on its own or only with what is already attached.
                 let message = if uploadsLater {
                     String(format: String(
-                        localized: "%@ is too large for the first message. Send a message, then add the video."), name)
+                        localized: "%@ is too large for the first message. Remove it, send, then add it again."),
+                        name)
                 } else if preparation != nil, attachment.data.count <= individualLimit {
                     String(format: String(localized: "%@ is too large to send with the other attachments."), name)
                 } else {

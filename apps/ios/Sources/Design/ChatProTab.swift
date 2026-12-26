@@ -56,6 +56,8 @@ struct ChatProTab: View {
     @State private var keepsSideChatDraft = false
     /// The shared voice-note recorder holds a note started in Side chat. The parent chat never shows or sends it.
     @State private var sideChatOwnsVoiceNote = false
+    /// Side chat closed while its note was being sent: a note the send gives back is discarded, not handed on.
+    @State private var discardsSettlingSideChatVoiceNote = false
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
@@ -93,8 +95,16 @@ struct ChatProTab: View {
 
     private func discardSideChatVoiceNote() {
         guard self.sideChatOwnsVoiceNote else { return }
-        self.sideChatOwnsVoiceNote = false
-        self.appModel.voiceNoteRecorder.cancel()
+        let recorder = self.appModel.voiceNoteRecorder
+        switch ChatSideChat.discardsClosedVoiceNote(recorder.state) {
+        case nil:
+            self.discardsSettlingSideChatVoiceNote = true
+        case true?:
+            recorder.cancel()
+            self.sideChatOwnsVoiceNote = false
+        case false?:
+            self.sideChatOwnsVoiceNote = false
+        }
     }
 
     /// Side chat gets the recorder unless the parent chat holds a note in it.
@@ -174,6 +184,9 @@ struct ChatProTab: View {
                         incognito: false,
                         key: opening.key,
                         turn: turn)
+                } exists: { key in
+                    try await ChatSideChat.sessionExists(
+                        key, agentID: agentID, on: self.appModel.operatorSession, route: route)
                 } send: { request in
                     try await self.appModel.operatorSession.request(
                         request, ifCurrentRoute: route, distinguishPreDispatchRouteChange: true)
@@ -682,6 +695,13 @@ struct ChatProTab: View {
                     dictationControl: Self.dictationControl(appModel: self.appModel),
                     voiceNoteControl: self.sideChatVoiceNoteControl,
                     onClose: { self.closeSideChat(visit) })
+            }
+            .onChange(of: self.appModel.voiceNoteRecorder.state) { _, state in
+                guard self.discardsSettlingSideChatVoiceNote,
+                      let discards = ChatSideChat.discardsClosedVoiceNote(state) else { return }
+                self.discardsSettlingSideChatVoiceNote = false
+                if discards { self.appModel.voiceNoteRecorder.cancel() }
+                self.sideChatOwnsVoiceNote = false
             }
             .onChange(of: self.appModel.voiceNoteRecorder.ownsPendingChatAttachment) { _, owns in
                 self.sideChatOwnsVoiceNote = ChatSideChat.ownsVoiceNote(

@@ -245,6 +245,27 @@ struct ChatViewModelSessionOpenerTests {
         #expect(await recorder.historyKeys.contains(Self.key))
     }
 
+    @Test func `an edited retry keeps Stop on the reply the earlier message started`() async throws {
+        let gate = OpeningGate()
+        let transport = TestChatTransport(historyResponses: [], requestHistoryHook: { _ in await gate.wait() })
+        let vm = OpenClawChatViewModel(sessionKey: Self.key, transport: transport, activeAgentId: "main")
+        defer {
+            gate.release()
+            vm.detachTransport()
+        }
+        vm.opensSessionOnFirstSend { _ in
+            throw OpenClawChatOpeningTurnRejected(message: "Started with your earlier message", runID: "server-run")
+        }
+
+        vm.input = "Edited question"
+        let send = try #require(vm.send())
+        await send.value
+
+        #expect(!vm.isAwaitingSessionOpen)
+        #expect(vm.input == "Edited question")
+        #expect(vm.abortableRunIDs == ["server-run"])
+    }
+
     @Test func `a local command typed first goes out with the create instead of running here`() async throws {
         let recorder = SessionOpenerRecorder()
         let (_, vm) = Self.unopenedChat(recorder)
@@ -375,6 +396,6 @@ struct ChatViewModelSessionOpenerTests {
         #expect(opened == 0)
         #expect(vm.attachments.count == 1)
         #expect(vm.isAwaitingSessionOpen)
-        #expect(vm.errorText?.contains("Send a message, then add the video") == true)
+        #expect(vm.errorText?.contains("Remove it, send, then add it again") == true)
     }
 }

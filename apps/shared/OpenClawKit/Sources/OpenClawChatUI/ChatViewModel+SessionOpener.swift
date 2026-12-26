@@ -21,13 +21,15 @@ public struct OpenClawChatOpeningTurn: Sendable {
     }
 }
 
-/// The session was created but refused its first message. The chat exists now and the message goes back to its
-/// composer.
+/// The session was created without taking this message. The chat exists now and the message goes back to its
+/// composer. `runID` names a reply the session did start, from an earlier message, so Stop can reach it.
 public struct OpenClawChatOpeningTurnRejected: Error, LocalizedError, Sendable {
     public let message: String
+    public let runID: String?
 
-    public init(message: String) {
+    public init(message: String, runID: String? = nil) {
         self.message = message
+        self.runID = runID
     }
 
     public var errorDescription: String? {
