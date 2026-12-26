@@ -163,7 +163,7 @@ export function chatStartupStatusLabel(
       return undefined;
     }
     if (run.phase === "retrying") {
-      return t(run.offline ? "chat.recovery.waitingForNetwork" : "chat.recovery.retrying");
+      return t(run.offline ? "chat.recovery.offline" : "chat.recovery.retrying");
     }
     if (run.phase === "fallback") {
       return t("chat.recovery.tryingFallback");

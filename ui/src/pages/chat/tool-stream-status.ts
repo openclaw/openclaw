@@ -379,7 +379,7 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
         ...(typeof payload.data.retryAt === "number" && Number.isFinite(payload.data.retryAt)
           ? { retryAt: payload.data.retryAt }
           : {}),
-        ...(payload.data.reason === "offline" ? { offline: true as const } : {}),
+        offline: payload.data.reason === "offline" || undefined,
         seq: payload.seq,
       });
     }

@@ -1431,7 +1431,7 @@ const startupEnglish = {
     recovery: {
       retrying: "Retrying",
       retryingIn: "Retrying in {seconds}s",
-      waitingForNetwork: "Waiting for network",
+      offline: "Waiting for network",
       tryingFallback: "Trying fallback model",
       failedTitle: "Couldn’t finish this reply",
       credentialsRejected: "{provider} didn’t accept the saved credentials",
