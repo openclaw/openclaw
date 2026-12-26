@@ -167,7 +167,13 @@ function createSessionTreeBuilder(
     pass.parents.set(row.key, parentKey);
     const categorized =
       grouping === "category" && row.categorizedChildSessions
-        ? new Set(row.categorizedChildSessions)
+        ? new Set(
+            row.categorizedChildSessions.filter(
+              (key) =>
+                parseAgentSessionKey(key)?.agentId !==
+                (row.agentId ?? parseAgentSessionKey(row.key)?.agentId),
+            ),
+          )
         : undefined;
     const childSessionKeys =
       row.archived === true

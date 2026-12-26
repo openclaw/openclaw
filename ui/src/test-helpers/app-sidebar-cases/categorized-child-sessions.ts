@@ -62,7 +62,7 @@ it.each(["none", "project", "person", "category"] as const)(
     const parentKey = "agent:main:parent";
     const categorizedKey = "agent:main:cached-categorized-child";
     const ordinaryKey = "agent:main:dashboard:cached-child";
-    const archivedKey = "agent:main:cached-archived-child";
+    const archivedKey = "agent:other:cached-archived-child";
     const harness = createSessionsHarness("main", [parentKey]);
     const parent = harness.sessions.state.result!.sessions[0]!;
     parent.childSessions = [categorizedKey, ordinaryKey, archivedKey];
@@ -103,7 +103,7 @@ it.each(["none", "project", "person", "category"] as const)(
     const ordinaryChild = () => find(`${tree} [data-session-key="${ordinaryKey}"]`);
     const toggle = find<HTMLButtonElement>("[data-child-session-toggle]");
     expect(toggle?.querySelector(".sidebar-child-session-toggle__count")?.textContent).toBe(
-      grouping === "category" ? "1" : "3",
+      grouping === "category" ? "2" : "3",
     );
     toggle?.click();
     await waitForFast(() => expect(harness.list).toHaveBeenCalledOnce());

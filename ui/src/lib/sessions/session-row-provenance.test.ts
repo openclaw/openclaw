@@ -142,7 +142,8 @@ describe("session row provenance", () => {
     const all = row({
       snapshotAt: 20,
       rowMode: "compact",
-      childSessions: ["agent:main:active", "agent:main:archived"],
+      childSessions: ["agent:main:active", "agent:other:archived"],
+      categorizedChildSessions: ["agent:other:archived"],
     });
     provenance.observeReadRow(active, 1, undefined, false);
     provenance.observeReadRow(all, 2, undefined, "all");
@@ -152,7 +153,13 @@ describe("session row provenance", () => {
       expect(result.lastAssistantMessage).toBeUndefined();
       expect(result.derivedTitle).toBe("Preview");
       expect(result.childSessions).toEqual(active.childSessions);
+      expect(result.categorizedChildSessions).toBeUndefined();
     }
+    const refresh = { ...active, snapshotAt: 30 };
+    provenance.observeReadRow(refresh, 3, undefined, false);
+    const retained = provenance.mergeRow(all, refresh);
+    expect(retained.childSessions).toEqual(all.childSessions);
+    expect(retained.categorizedChildSessions).toEqual(all.categorizedChildSessions);
   });
 
   it("retains the sampling time of an unchanged accepted row", () => {
