@@ -715,7 +715,9 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         payloads: [
           {
             text: redactSensitiveText(
-              `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
+              params.evt.failureGuidance
+                ? `Automation "${job.name}" failed: ${reason} ${params.evt.failureGuidance}`
+                : `Automation "${job.name}" did not start: ${reason} Check Automation history before using Run now. If an automatic retry is pending, wait for it.`,
             ),
           },
         ],

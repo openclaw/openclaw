@@ -1,4 +1,5 @@
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { cronFailureGuidance } from "../failure-notification-text.js";
 import { cronRunLogEntryFromEvent } from "../run-event-codec.js";
 import {
   cronQuietTriggerDetail,
@@ -49,6 +50,7 @@ export function cronRunResultEvent(
     durationMs: Math.max(0, result.endedAt - result.startedAt),
     nextRunAtMs: job.state.nextRunAtMs,
     ...(result.triggerEval ? { triggerFired: result.triggerEval.fired } : {}),
+    ...(result.status === "error" ? { failureGuidance: cronFailureGuidance(result) } : {}),
     model: result.model,
     provider: result.provider,
     usage: result.usage,

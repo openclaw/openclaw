@@ -14,6 +14,7 @@ import {
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
+import { cronFailureGuidance } from "../failure-notification-text.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronAgentExecutionStarted, CronJob, CronRunErrorClassification } from "../types.js";
@@ -171,6 +172,8 @@ async function deliverPrimaryWebhook(
           ? { durationMs: Math.max(0, state.deps.nowMs() - startedAt) }
           : {}),
         status: result.status,
+        ...(result.triggerEval ? { triggerFired: result.triggerEval.fired } : {}),
+        ...(result.status === "error" ? { failureGuidance: cronFailureGuidance(result) } : {}),
         error: result.error,
         summary: result.summary,
         result: result.result,

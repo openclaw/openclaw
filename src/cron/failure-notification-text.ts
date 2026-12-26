@@ -1,5 +1,9 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
-import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
+import type {
+  CronFailureNotificationDetail,
+  CronJobExecutionResult,
+  CronTriggerFailureCode,
+} from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
 const CHECK_WHERE_RUN_STOPPED = "Check automation history to see where it stopped.";
@@ -90,6 +94,29 @@ const SCRIPT_FAILURE_COPY = {
   internal_error: "failed internally",
   tool_budget_exceeded: "exceeded its tool budget",
 } satisfies Record<Exclude<CronTriggerFailureCode, "plugin_reload_failed">, string>;
+
+export function cronFailureGuidance(
+  result: Pick<
+    CronJobExecutionResult,
+    "status" | "executionStarted" | "triggerEval" | "hadPotentialSideEffects"
+  >,
+): string | undefined {
+  if (
+    result.status !== "error" ||
+    (!result.triggerEval?.fired && !result.hadPotentialSideEffects)
+  ) {
+    return undefined;
+  }
+  const progress = result.triggerEval?.fired
+    ? result.executionStarted === false
+      ? "The trigger ran, but the main task did not start. "
+      : "The trigger ran. "
+    : "";
+  const recovery = result.hadPotentialSideEffects
+    ? "This run may have made changes, so it was not retried."
+    : "If an automatic retry is pending, wait for it.";
+  return `${progress}${recovery} Check Automation history and what changed before using Run now. Running again can repeat work.`;
+}
 
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,

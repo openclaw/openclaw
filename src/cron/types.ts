@@ -146,6 +146,7 @@ export type CronEvent = {
   runId?: string;
   nextRunAtMs?: number;
   triggerFired?: boolean;
+  failureGuidance?: string;
 } & CronRunTelemetry;
 
 export type CronRunDiagnosticSeverity = CronRunDiagnostic["severity"];

@@ -32,7 +32,7 @@ import {
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
-import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { cronFailureDetailLines, cronFailureGuidance } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
@@ -49,6 +49,7 @@ import type {
   CronMessageChannel,
   CronRunErrorClassification,
   CronStoredJob,
+  CronTriggerEvalOutcome,
 } from "../types.js";
 import { normalizeHttpWebhookUrl } from "../webhook-url.js";
 import {
@@ -984,6 +985,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
+    failureGuidance?: string;
     previousAlertNotDelivered?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -1130,8 +1132,8 @@ function maybeEmitFailureAlert(
     });
     return;
   }
-  if (params.hadPotentialSideEffects) {
-    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
+  if (params.failureGuidance) {
+    alert.payload.text = `${alert.payload.text}\n${params.failureGuidance}`;
   }
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
     params.deferredNotifications.push({
@@ -1163,6 +1165,8 @@ export function finalizeCronFailureNotifications(
       status: "ok" | "error" | "skipped";
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
+      triggerEval?: CronTriggerEvalOutcome;
+      executionStarted?: boolean;
       errorClassification?: CronRunErrorClassification;
       interruptedByRestart?: boolean;
       terminalAuthRecovery?: CronAuthRecovery;
@@ -1211,6 +1215,7 @@ export function finalizeCronFailureNotifications(
       errorReason: params.job.state.lastErrorReason,
       terminalAuthRecovery: params.result.terminalAuthRecovery,
       hadPotentialSideEffects: params.result.hadPotentialSideEffects,
+      failureGuidance: cronFailureGuidance(params.result),
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,

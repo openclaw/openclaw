@@ -224,6 +224,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       notice: false,
     },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
+    { name: "fired trigger", status: "error", triggerFired: true, notice: true },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
   ] as const)(
@@ -237,6 +238,13 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         status,
         completionStatus: "failed" as const,
         runAtMs,
+        ...("triggerFired" in admission
+          ? {
+              triggerFired: true,
+              failureGuidance:
+                "The trigger ran, but the main task did not start. Running again can repeat work.",
+            }
+          : {}),
         error: "error" in admission ? admission.error : "The payload did not run.",
       };
       dispatchCompletion(job, {
@@ -256,7 +264,14 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         expect(mocks.commitCronConversationResult).toHaveBeenCalledWith(
           expect.objectContaining({
             conversation: { sessionKey: "agent:main:owner", lifecycleRevision: undefined },
-            payloads: [{ text: expect.stringContaining("did not start") }],
+            payloads: [
+              {
+                text:
+                  "triggerFired" in admission
+                    ? expect.stringMatching(/trigger ran.*did not start.*repeat/i)
+                    : expect.stringContaining("did not start"),
+              },
+            ],
           }),
         );
       }
