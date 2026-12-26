@@ -485,7 +485,7 @@ export async function emitToolResultOutput(params: {
       const delivery = state.approvalDelivery ?? {
         prompts: 0,
         notices: 0,
-        stopWaiting: createDeferredCore(),
+        settled: createDeferredCore(),
       };
       const payload = approvalPending
         ? replies.buildTypedExecApprovalPendingReplyPayload(approval)
@@ -496,7 +496,7 @@ export async function emitToolResultOutput(params: {
       try {
         const sent = ctx.params.onToolResult(payload);
         if (sent) {
-          await Promise.race([sent, delivery.stopWaiting.promise]);
+          await Promise.race([sent, delivery.settled.promise]);
         }
         if (approvalPending && state.approvalDelivery === delivery) {
           state.deterministicApprovalPromptSent = true;
@@ -506,6 +506,7 @@ export async function emitToolResultOutput(params: {
           delivery[kind] -= 1;
           if (!delivery.prompts && !delivery.notices) {
             state.approvalDelivery = undefined;
+            delivery.settled.resolve();
           }
         }
       }

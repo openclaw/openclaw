@@ -755,7 +755,7 @@ describe("tool result ordering", () => {
   it("accepts new prompts after a live continuation outlives an unavailable notice", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { h, entered, notice } = holdApproval({
-      onBeforeTerminalDelivery: async () => ({ continueCurrentTurn: true }),
+      onBeforeTerminalDelivery: vi.fn().mockResolvedValueOnce({ continueCurrentTurn: true }),
     });
     try {
       h.start("exec", "unavailable");
@@ -775,6 +775,15 @@ describe("tool result ordering", () => {
       await setImmediate();
       expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(true);
       expect(h.subscription.getLastToolError()).toBeUndefined();
+      await h.finish("Finished.");
+      const ends = h.onAgentEvent.mock.calls.flatMap(([event]) =>
+        event.stream === "lifecycle" && event.data.phase === "end" ? [event.data] : [],
+      );
+      expect(ends).toEqual([
+        expect.objectContaining({
+          toolErrorSummary: expect.stringContaining("delivery is unconfirmed"),
+        }),
+      ]);
     } finally {
       notice.resolve();
       vi.useRealTimers();

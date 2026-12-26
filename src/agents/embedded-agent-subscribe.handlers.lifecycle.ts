@@ -451,7 +451,7 @@ export function handleAgentEnd(
       ctx.state.terminalStopReason ??
       (!isError && isAssistantMessage(lastAssistant) ? lastAssistant.stopReason : undefined);
     const terminalAborted = ctx.state.terminalAborted ?? ctx.params.isTerminalAborted?.();
-    const toolErrorSummary = ctx.state.approvalCutoff?.unconfirmed
+    const toolErrorSummary = ctx.state.unreportedApprovalDelivery
       ? UNCONFIRMED_APPROVAL_DELIVERY.error
       : terminalAborted === true && ctx.state.lastToolError
         ? summarizeToolValidationError(ctx.state.lastToolError)
@@ -472,6 +472,7 @@ export function handleAgentEnd(
       ...(livenessState ? { livenessState } : {}),
       ...(replayInvalid ? { replayInvalid } : {}),
     };
+    ctx.state.unreportedApprovalDelivery = false;
     emitLifecycleAgentEvent(ctx, data, { ...data, endedAt: Date.now() });
   };
 
@@ -495,6 +496,9 @@ export function handleAgentEnd(
     }
 
     const flushChannel = () => {
+      if (ctx.state.unsubscribed) {
+        return undefined;
+      }
       const result = ctx.params.onBlockReplyFlush?.({ reason: "terminal" });
       return isPromiseLike<void>(result) ? result : undefined;
     };

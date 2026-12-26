@@ -250,6 +250,22 @@ it.each(["release", "unsubscribe"] as const)(
   },
 );
 
+it("does not start a terminal channel flush after unsubscribing during media delivery", async () => {
+  const media = createEnteredGate();
+  const flush = vi.fn();
+  const h = setup({ internalEvents, onBlockReply: media.hold, onBlockReplyFlush: flush });
+  const drain = h.finish();
+  try {
+    await media.waitForEntry(drain, "Missing terminal media delivery");
+    h.subscription.unsubscribe();
+  } finally {
+    media.release();
+    await drain;
+  }
+  expect(flush).not.toHaveBeenCalled();
+  expect(h.lifecycleEnded()).toBe(false);
+});
+
 it.each(["synchronous", "deferred"] as const)(
   "preserves media ownership after %s delivery failures",
   async (kind) => {

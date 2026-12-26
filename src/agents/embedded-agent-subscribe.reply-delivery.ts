@@ -618,7 +618,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   const waitForPendingEvents = async (options?: { includePartialReplies?: boolean }) => {
     const includePartialReplies = options?.includePartialReplies !== false;
     while (true) {
-      const eventChain = state.pendingEventChain;
+      const eventChain = state.pendingEventChain ?? state.approvalDelivery?.settled.promise;
       if (!eventChain && includePartialReplies) {
         drainPartialReply(streamScope, true);
       }

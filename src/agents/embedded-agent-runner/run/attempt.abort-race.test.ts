@@ -138,9 +138,16 @@ const approvalCases = [
   ["deadline", "failed"],
   ["budget deadline", "timeout"],
   ["budget grace", "timeout"],
+  ["nested budget deadline", "timeout"],
+  ["nested budget grace", "timeout"],
 ] as const;
 
-function approvalSession(mode: (typeof approvalCases)[number][0]) {
+function approvalSession(
+  mode: (typeof approvalCases)[number][0],
+  getSubscription: () => ReturnType<
+    typeof import("../../embedded-agent-subscribe.js").subscribeEmbeddedAgentSession
+  >,
+) {
   const listeners = new Set<AgentSessionEventListener>();
   const aborted = createDeferred();
   const emit = (event: AgentSessionEvent) => {
@@ -164,6 +171,20 @@ function approvalSession(mode: (typeof approvalCases)[number][0]) {
           approvalId: "12345678-1234-4234-a234-123456789012",
           approvalSlug: "12345678",
         };
+    if (mode.startsWith("nested")) {
+      const nested = getSubscription().runToolLifecycle({
+        ...tool,
+        args: {},
+        parentToolCallId: "outer",
+        execute: async () => ({ content: [], details }),
+      });
+      await aborted.promise;
+      for (const receive of listeners) {
+        await receive({ type: "agent_end", messages: [], willRetry: false });
+      }
+      await nested;
+      return;
+    }
     if (mode === "abort before end") {
       emit({
         type: "tool_execution_start",
@@ -247,14 +268,15 @@ it.each(approvalCases)(
       }),
     );
     const budget = 10_000;
-    const grace = mode === "budget grace";
+    const grace = mode.endsWith("grace");
+    const emitsEnd = mode !== "deadline";
     const timed = terminal !== "aborted";
     const budgetExpires = terminal === "timeout";
     if (timed) {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     }
     const attempt = runAttempt({
-      createSession: () => approvalSession(mode),
+      createSession: () => approvalSession(mode, () => subscription),
       attemptOverrides: {
         runId,
         abortSignal: controller.signal,
@@ -344,7 +366,7 @@ it.each(approvalCases)(
           mode === "abort before end" ? [] : [expect.objectContaining({ text })],
         );
       }
-      if (mode !== "deadline") {
+      if (emitsEnd) {
         expect(lifecycle).toEqual([
           expect.objectContaining({
             phase: timed ? "finishing" : "end",
@@ -362,7 +384,7 @@ it.each(approvalCases)(
       }
       await subscription.waitForPendingEvents();
       expect(onBlockReply).toHaveBeenCalledTimes(recovered ? 1 : 0);
-      expect(lifecycle).toHaveLength(mode === "deadline" ? 0 : 1);
+      expect(lifecycle).toHaveLength(emitsEnd ? 1 : 0);
       expect(subscription.didSendDeterministicApprovalPrompt()).toBe(grace);
       expect(subscription.getLastToolError()).toEqual(result.lastToolError);
     } finally {

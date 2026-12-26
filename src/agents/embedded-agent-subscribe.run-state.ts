@@ -196,8 +196,9 @@ export class EmbeddedAgentSubscribeState {
   declare terminalAborted?: boolean;
   hadDeterministicSideEffect?: boolean = false;
   pendingEventChain: Promise<void> | null = null;
-  declare approvalDelivery?: { prompts: number; notices: number; stopWaiting: Deferred };
+  declare approvalDelivery?: { prompts: number; notices: number; settled: Deferred };
   declare approvalCutoff?: { unconfirmed: boolean; pendingPrompt: boolean };
+  unreportedApprovalDelivery = false;
 
   messagingToolSentTexts: string[] = [];
   currentSourceMessagingToolSentTexts: Array<{ text: string; normalized: string }> = [];

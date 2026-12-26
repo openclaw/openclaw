@@ -384,21 +384,25 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       unconfirmed: delivery !== undefined,
       pendingPrompt: state.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0,
     };
+    state.unreportedApprovalDelivery ||= delivery !== undefined;
     state.approvalDelivery = undefined;
     state.deterministicApprovalPromptPending = false;
-    delivery?.stopWaiting.resolve();
+    delivery?.settled.resolve();
     return delivery ? (state.pendingEventChain ?? undefined) : undefined;
   };
 
   const handleEvent = createEmbeddedAgentSessionEventHandler(ctx);
   const sessionUnsubscribe = params.session.subscribe((event) => {
-    const pending = state.pendingEventChain;
-    const handled = handleEvent(event);
-    if (event.type !== "agent_end" || !pending || !params.onToolResult) {
-      return handled;
+    if (
+      event.type !== "agent_end" ||
+      !params.onToolResult ||
+      (!state.pendingEventChain && !state.approvalDelivery)
+    ) {
+      return handleEvent(event);
     }
+    const handled = handleEvent(event);
     return joinWithRunLivenessDeadline({
-      joinWork: () => pending,
+      joinWork: () => handled,
       runAbortSignal: params.runAbortSignal,
       onTimeout: () => {
         void interruptApprovalDelivery();
@@ -409,7 +413,10 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
 
   const getLastToolError = (): ToolErrorSummary | undefined => {
     const error = state.lastToolError;
-    if (state.approvalCutoff?.unconfirmed) {
+    if (
+      state.approvalCutoff?.unconfirmed ||
+      (state.unsubscribed && state.unreportedApprovalDelivery)
+    ) {
       return error
         ? { ...error, approvalDeliveryUnconfirmed: true }
         : { ...UNCONFIRMED_APPROVAL_DELIVERY };

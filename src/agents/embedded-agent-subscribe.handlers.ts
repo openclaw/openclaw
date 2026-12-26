@@ -33,9 +33,12 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
   let assistantSource: AgentAssistantSourceReceipt | undefined;
   let assistantReplyToId: string | undefined;
   const scheduleEvent = (evt: AgentSessionEvent, handler: () => unknown): void | Promise<void> => {
-    const run = () => {
+    const run = (): unknown => {
       if (ctx.state.unsubscribed && evt.type !== "tool_execution_end") {
         return undefined;
+      }
+      if (evt.type === "agent_end" && ctx.state.approvalDelivery) {
+        return ctx.state.approvalDelivery.settled.promise.then(run);
       }
       try {
         if (!ctx.state.unsubscribed && evt.type !== "message_update") {
