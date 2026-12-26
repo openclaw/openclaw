@@ -18,6 +18,8 @@ openclaw doctor --fix    # apply the recommended repairs
 
 Plain `openclaw doctor` can also update old config and state. Use `--lint` if nothing may change.
 
+On an install that has never been set up, plain `openclaw doctor` prints the `openclaw onboard` command and exits instead of checking anything when this hint appears. If you skipped setup, onboard for your selected profile before diagnosing. When the hint does not appear (a build without it, or an install that has a config), ordinary Doctor checks and repair prompts apply. On an unsupported Node, see [Fresh installs](/cli/doctor/running#fresh-installs) for the first-run conditions and [private Node recovery](/install/installer#private-node-recovery) for how the launcher looks for or offers a supported Node.
+
 Doctor also shows how much space old recovery copies use. See [recovery-copy disk usage](/cli/status#recovery-copy-disk-usage).
 
 ## Doctor pages
