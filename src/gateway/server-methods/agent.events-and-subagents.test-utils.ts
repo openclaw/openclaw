@@ -15,7 +15,10 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
+import { withPluginRuntimePluginScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { createInternalAgentTurnFacade } from "../agent-turn/internal-facade.js";
+import { dispatchTrustedPluginGatewayMethod } from "../server-plugins.js";
 import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { registerAgentOwnerPolicyCases } from "./agent.owner-policy.test-support.js";
 import { sessionParams, telegramFollowupParams } from "./agent.session-fixtures.test-support.js";
@@ -365,6 +368,42 @@ describe("gateway agent handler", () => {
         'promptMode="none" requires modelRun=true so the run cannot mutate a durable session.',
     });
     expect(mocks.agentCommand).not.toHaveBeenCalled();
+  });
+
+  it("accepts authored silence when an optional agent request omits deliver", async () => {
+    primeMainAgentRun();
+    const respond = await invokeAgent({
+      ...mainAgentParams("Check for updates", "optional-reply"),
+      replyExpectation: "optional",
+    });
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect((await waitForAgentCommandCall()).replyExpectation).toBe("allow-authored-silence");
+  });
+
+  it("allows authored silence only for non-delivered trusted plugin agent requests", async () => {
+    primeMainAgentRun();
+    const context = makeContext();
+    context.createAgentTurnFacade = (principal) =>
+      createInternalAgentTurnFacade({ ...principal, getContext: () => context });
+    for (const deliver of [true, false]) {
+      mocks.agentCommand.mockClear();
+      await withPluginRuntimePluginScope({ pluginId: "test-plugin", pluginOrigin: "bundled" }, () =>
+        dispatchTrustedPluginGatewayMethod(
+          "agent",
+          {
+            ...mainAgentParams("Check for updates", `plugin-optional-${deliver}`),
+            replyExpectation: "optional",
+            deliver,
+            ...(deliver && { replyChannel: "telegram", to: "123" }),
+          },
+          undefined,
+          () => context,
+        ),
+      );
+      expect((await waitForAgentCommandCall()).replyExpectation).toBe(
+        deliver ? undefined : "allow-authored-silence",
+      );
+    }
   });
 
   it("respects explicit bestEffortDeliver=false for main session runs", async () => {

@@ -609,6 +609,9 @@ export function createGatewaySubagentRuntime(
           sessionKey: params.sessionKey,
           message: params.message,
           deliver: params.deliver ?? false,
+          ...(params.replyExpectation === "optional" && !params.deliver && !pluginSubagentRequester
+            ? { replyExpectation: params.replyExpectation }
+            : {}),
           ...(allowOverride && params.provider && { provider: params.provider }),
           ...(allowOverride && params.model && { model: params.model }),
           ...(params.extraSystemPrompt && { extraSystemPrompt: params.extraSystemPrompt }),

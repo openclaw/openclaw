@@ -327,8 +327,6 @@ a bundled plugin loaded from a source checkout or override directory, reports
 
   </Accordion>
   <Accordion title="api.runtime.subagent">
-    Launch and manage background subagent runs.
-
     For a tool-free completion that needs no retained session or reply delivery,
     use `complete(...)`, which returns `{ text: string }`:
 
@@ -354,7 +352,6 @@ a bundled plugin loaded from a source checkout or override directory, reports
     Use `run(...)` when you need a session or an agent tool surface:
 
     ```typescript
-    // Start a subagent run
     const { runId, sessionKey } = await api.runtime.subagent.run({
       sessionKey: "agent:main:subagent:search-helper",
       message: "Expand this query into focused follow-up searches.",
@@ -366,16 +363,13 @@ a bundled plugin loaded from a source checkout or override directory, reports
       completionDelivery: "current-requester", // optional, before_dispatch hooks only
     });
 
-    // Wait for completion
     const result = await api.runtime.subagent.waitForRun({ runId, timeoutMs: 30000 });
 
-    // Read session messages
     const { messages } = await api.runtime.subagent.getSessionMessages({
       sessionKey: "agent:main:subagent:search-helper",
       limit: 10,
     });
 
-    // Delete a session
     await api.runtime.subagent.deleteSession({
       sessionKey: "agent:main:subagent:search-helper",
     });
@@ -383,13 +377,14 @@ a bundled plugin loaded from a source checkout or override directory, reports
 
     Gateway-backed runs return the accepted `sessionKey` with `runId`; custom runtimes may omit it.
 
-    | Run option                                | Behavior                                                                                                                                                                                                  |
-    | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-    | `toolsAlsoAllow`                          | Adds tools registered only by the calling plugin. Core tools and shared names are rejected; profiles and operator tool policies still apply.                                                             |
-    | `promptMode: "minimal"`                   | Shorter subagent prompt; the default is the full conversation prompt.                                                                                                                                     |
-    | `disableTools: true`                      | The run has no tools.                                                                                                                                                                                     |
-    | `completionDelivery: "current-requester"` | Delivers completion to the requester's session and route. Off by default; works only while a `before_dispatch` hook handles an authenticated inbound request. Plugins cannot set the destination.      |
-    | `assertCurrent`                           | Owner-authorized command launches pass their captured assertion; the Gateway checks it when the run starts. Managed `worktrees.create({ ..., commitGuard })` accepts the same assertion.                 |
+    | Run option                                | Behavior                                                                                                                                                                                          |
+    | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `replyExpectation: "optional"`            | Without delivery, `NO_REPLY` succeeds silently; empty output fails. Sessions with `subagent:` keys, spawned children and requester completions require results.                                   |
+    | `toolsAlsoAllow`                          | Adds tools registered only by the calling plugin. Core tools and shared names are rejected; profiles and operator tool policies still apply.                                                      |
+    | `promptMode: "minimal"`                   | Shorter subagent prompt; the default is the full conversation prompt.                                                                                                                             |
+    | `disableTools: true`                      | The run has no tools.                                                                                                                                                                             |
+    | `completionDelivery: "current-requester"` | Delivers completion to the requester's session and route. Off by default; works only while a `before_dispatch` hook handles an authenticated inbound request. Plugins cannot set the destination. |
+    | `assertCurrent`                           | Owner-authorized command launches pass their captured assertion; the Gateway checks it when the run starts. Managed `worktrees.create({ ..., commitGuard })` accepts the same assertion.          |
 
     <Warning>
     Outside an authorized Gateway request, model overrides require operator opt-in via `plugins.entries.<id>.subagent.allowModelOverride: true` in config. Plugins without that opt-in can use the configured model, but override requests are rejected.

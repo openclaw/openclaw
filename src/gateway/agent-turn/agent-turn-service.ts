@@ -576,7 +576,11 @@ export function createAgentTurnService(
             preparedOffloadedRefs = [];
           },
           privateCompletion,
-          replyExpectation,
+          replyExpectation:
+            replyExpectation ??
+            (request.replyExpectation === "optional" && !request.deliver
+              ? "allow-authored-silence"
+              : undefined),
           settleWakeReplay,
           subagentCompletions,
           acquireGatewayWorkAdmission: admissionController.acquire,

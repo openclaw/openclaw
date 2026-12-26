@@ -183,7 +183,7 @@ function mockAcpManager(params: {
 }
 
 async function withAcpSession(
-  fn: () => Promise<void>,
+  fn: (storePath: string) => Promise<void>,
   acpOverrides: AcpConfig = {},
   stale = false,
 ) {
@@ -199,7 +199,7 @@ async function withAcpSession(
         },
       });
       mockConfig(home, storePath, acpOverrides);
-      await fn();
+      await fn(storePath);
     },
     {
       prefix: "openclaw-agent-acp-",
@@ -379,6 +379,26 @@ it.each(["", "NO_REPLY", " \tNO_REPLY\n"])(
       );
     }),
 );
+
+it("accepts opted-in ACP silence only when no parent is owed a result", () =>
+  withAcpSession(async (storePath) => {
+    const sessionKey = "agent:codex:acp:child";
+    await writeSessionStoreSeed(storePath, {
+      [sessionKey]: { parentSessionKey: "agent:main:main" },
+    });
+    mockAcpManager({
+      runTurn: async ({ onEvent }) => {
+        await onEvent?.({ type: "text_delta", text: "NO_REPLY" });
+        await onEvent?.({ type: "done", stopReason: "stop" });
+      },
+    });
+    const opts = { replyExpectation: "allow-authored-silence" } as const;
+    expect((await runCommand(opts))?.meta.terminalReply).toEqual({ disposition: "silent" });
+    await expect(runCommand({ ...opts, sessionKey })).rejects.toMatchObject({
+      code: "ACP_TURN_FAILED",
+      message: expect.stringContaining("empty response"),
+    });
+  }));
 
 it("delivers a literal sentinel after stripping the leading control line", () =>
   withAcpSession(async () => {

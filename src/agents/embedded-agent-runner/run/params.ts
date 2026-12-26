@@ -32,7 +32,7 @@ import type { AgentInternalEvent } from "../../internal-events.js";
 import type { CurrentInboundPromptContext } from "../../internal-runtime-context.js";
 import type { PreparedModelThinkingCapability } from "../../model-catalog-lookup.js";
 import type { ModelFallbackAvailability } from "../../model-fallback.types.js";
-import type { ReplyDeliveryObserver } from "../../reply-completion.js";
+import type { ReplyDeliveryObserver, ReplyExpectation } from "../../reply-completion.js";
 import type { ResolvedToolPromptFinalizer } from "../../resolved-tool-prompt.types.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
@@ -65,6 +65,7 @@ export type RunEmbeddedAgentParams = Pick<
   | "suppressTranscriptOnlyAssistantPersistence"
   | "skillLibraryAuthoring"
 > & {
+  missingReplyNoticeExpectation?: ReplyExpectation;
   awaitSessionDiffBaseline?: () => Promise<void>;
   memoryAudience?: import("../../../plugins/memory-provider-types.js").MemoryAudience;
   sessionPersistence?: "durable" | "detached";

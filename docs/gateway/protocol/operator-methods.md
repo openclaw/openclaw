@@ -205,6 +205,7 @@ Without `version`, you get the latest release.
 
 ## Agent delivery fallback
 
+For background `agent` requests, set `replyExpectation: "optional"` and omit `deliver` or set it to `false` to allow `NO_REPLY` without accepting empty output.
 Set `deliver=true` on an `agent` request to send the reply to a channel.
 `bestEffortDeliver` decides what happens when no external destination can be resolved, for
 example in webchat sessions or when several channels match:
