@@ -597,10 +597,11 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           provider === resolvedModelSelection.provider
             ? resolvedModelSelection.configuredProfileId
             : undefined;
+        const subscriptionPin = resolveCronSubscriptionPin(input.job, provider, selectedProfileId);
         const jobProfileId =
           preflight.configuredFallbackProfileId ??
           (resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined) ??
-          resolveCronSubscriptionPin(input.job, provider, selectedProfileId);
+          subscriptionPin;
         const legacyProfileId = jobProfileId
           ? undefined
           : resolveCronLegacyPinnedProfileId(input.job, provider);
@@ -628,14 +629,13 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           ? undefined
           : await selectAuth(jobProfileId ?? legacyProfileId ?? selectedProfileId).catch(
               (error: unknown) => {
-                const backup = preflight.configuredFallbackProfileId;
-                if (
-                  backup &&
-                  preflight.modelFallbacksOverride?.length &&
-                  isMissingCronPinnedProfile(error, backup)
-                ) {
+                const canRetry = preflight.configuredFallbackProfileId
+                  ? preflight.modelFallbacksOverride?.length
+                  : input.job.inferenceBinding?.source === "auto" &&
+                    jobProfileId === subscriptionPin;
+                if (canRetry && jobProfileId && isMissingCronPinnedProfile(error, jobProfileId)) {
                   return {
-                    profileId: backup,
+                    profileId: jobProfileId,
                     source: "user" as const,
                     routeRequirement: undefined,
                   };

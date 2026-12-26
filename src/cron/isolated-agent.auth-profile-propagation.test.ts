@@ -167,6 +167,8 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     "removed",
     "replaced",
     "other subscription",
+    "deleted auto",
+    "sticky failure",
     "resumed renewal",
     "failed sign-in",
     "replaced pin",
@@ -176,7 +178,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   ];
   it.each(savedCases)("saved %s account", async (kind) => {
     const resumed = kind === "resumed renewal";
-    const retry = kind === "failed sign-in";
+    const sticky = kind === "sticky failure";
+    const retry = kind === "failed sign-in" || sticky;
+    const deleted = kind === "deleted auto";
     const renewal = kind === "renew" || kind === "overflow" || resumed;
     const replaced =
       kind === "replaced" || kind === "other subscription" || kind === "replaced pin" || resumed;
@@ -186,7 +190,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const subscription = retry ? failedRenewal(profileId) : oauth();
     await saveProfiles({
       [platformId]: apiKey(),
-      ...(kind === "removed" ? {} : { [subscriptionId]: replaced ? apiKey() : subscription }),
+      ...(kind === "removed" || deleted
+        ? {}
+        : { [subscriptionId]: replaced ? apiKey() : subscription }),
     });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
@@ -216,15 +222,17 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
 
     const cfg = config(kind === "user" ? `openai/gpt-4.1@${subscriptionId}` : undefined);
     const onFallbackStep = vi.fn();
-    if (replaced) {
-      if (kind !== "replaced") {
-        await saveProfiles({ [backupId]: oauth() });
-        cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
-        cfg.auth!.order!.openai = [backupId, subscriptionId, platformId];
-      }
+    if (deleted || (replaced && kind !== "replaced")) {
+      await saveProfiles({ [backupId]: oauth() });
+      cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
+      cfg.auth!.order!.openai = [backupId, subscriptionId, platformId];
+    }
+    if (deleted) {
+      delete cfg.auth!.profiles![subscriptionId];
+    } else if (replaced) {
       cfg.auth!.profiles![subscriptionId] = { provider: "openai", mode: "api_key" };
     }
-    if (renewal || replaced || retry) {
+    if (renewal || replaced || retry || deleted) {
       if (!retry) {
         await saveProfiles({ [claudeProfile]: { ...apiKey(), provider: "anthropic" } });
       }
@@ -247,9 +255,26 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
           },
         };
       }
+      const session = sticky
+        ? { sessionId: "recent-backup", stickySessionFallback: true }
+        : undefined;
+      if (session) {
+        await runWithModelFallback({
+          ...session,
+          cfg,
+          provider: "openai",
+          model: "gpt-4.1",
+          run: async (_, model) => {
+            if (model === "gpt-4.1") {
+              throw new FailoverError("Rate limited", { reason: "rate_limit" });
+            }
+            return "ok";
+          },
+        });
+      }
       h.runWithModelFallbackMock.mockImplementation(
         (params: Parameters<typeof runWithModelFallback>[0]) =>
-          runWithModelFallback({ ...params, onFallbackStep }),
+          runWithModelFallback({ ...params, ...session, onFallbackStep }),
       );
     }
     if (kind === "fallback" || kind === "overflow") {
@@ -312,7 +337,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledTimes(kind === "fallback" || resumed ? 2 : 1);
     for (const [request] of h.runEmbeddedAgentMock.mock.calls) {
       expect(request).toMatchObject({
-        authProfileId: kind === "other subscription" || resumed ? backupId : profileId,
+        authProfileId: kind === "other subscription" || resumed || deleted ? backupId : profileId,
         authProfileIdSource: "user",
         allowAuthProfileFallback: false,
       });

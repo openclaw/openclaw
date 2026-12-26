@@ -119,6 +119,9 @@ export function planModelFallback(
       };
     },
     orderByRateLimit(authStore: AuthProfileStore | null) {
+      if (stickyFallback?.attempts.length && requestedCandidate && authStore) {
+        params.resolveCandidatePin?.(requestedCandidate, { store: authStore, cfg: params.cfg });
+      }
       return prepareModelFallbackRateLimit(candidates, { ...params, authStore });
     },
   };

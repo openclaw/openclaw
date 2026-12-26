@@ -476,6 +476,13 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         ),
       });
     const selection = await selectAuth(configuredProfileId).catch((error: unknown) => {
+      if (
+        subscriptionPin &&
+        job?.inferenceBinding?.source === "auto" &&
+        isMissingCronPinnedProfile(error, subscriptionPin)
+      ) {
+        return { profileId: subscriptionPin, source: "user" as const, routeRequirement: undefined };
+      }
       if (isMissingCronPinnedProfile(error, legacyProfileId)) {
         logWarn(
           `[cron:${job?.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,

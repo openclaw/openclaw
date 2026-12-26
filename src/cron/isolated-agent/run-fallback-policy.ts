@@ -200,14 +200,13 @@ export async function resolveCronPreflight(
 
 export function resolveCronFallbackPolicy(
   job: CronStoredJob | undefined,
-  current: { provider: string; authProfileId?: string },
+  current: { provider: string; authProfileId?: string; resumedProfileId?: string },
 ):
   | Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "stopAfterAttempt">
   | undefined {
   if (!job || !resolveCronSubscriptionPin(job, undefined)) {
     return undefined;
   }
-  const initialProfileId = current.authProfileId;
   let substitute: string | undefined;
   return {
     stopAfterAttempt(attempt, error, pin) {
@@ -223,13 +222,12 @@ export function resolveCronFallbackPolicy(
     },
     resolveCandidatePin(candidate, auth) {
       const saved = resolveCronSubscriptionPin(job, candidate.provider);
-      const restoreSubscription =
-        candidate.routeOrigin === "configured-fallback" && saved === initialProfileId;
+      const resumed = candidate.routeOrigin === "requested" ? current.resumedProfileId : undefined;
       const pin = resolveCronFallbackAuth(
         job,
         current,
         candidate.provider,
-        candidate.configuredFallbackProfileId ?? (restoreSubscription ? saved : undefined),
+        resumed ?? candidate.configuredFallbackProfileId,
       )?.authProfileId;
       const selected =
         pin ?? (candidate.provider === current.provider ? current.authProfileId : undefined);
@@ -241,7 +239,7 @@ export function resolveCronFallbackPolicy(
           profileId: selected,
         });
       }
-      if (auth && saved && selected === saved && credential?.type === "api_key") {
+      if (auth && saved && selected === saved && (!credential || credential.type === "api_key")) {
         if (job.inferenceBinding?.source === "auto") {
           const { store } = auth;
           substitute = resolveAuthProfileOrder({

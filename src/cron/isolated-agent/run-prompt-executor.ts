@@ -95,7 +95,10 @@ export function createCronPromptExecutor(
   const cronFallbacksOverride =
     params.modelFallbacksOverride ??
     resolveCronFallbacksOverride({ ...params, selectedModel: params.liveSelection });
-  const fallbackPolicy = resolveCronFallbackPolicy(params.job, params.liveSelection);
+  const jobAuth: typeof params.liveSelection & { resumedProfileId?: string } = {
+    ...params.liveSelection,
+  };
+  const fallbackPolicy = resolveCronFallbackPolicy(params.job, jobAuth);
   const fastModeStartedAtMs = Date.now();
   const fastModeAutoProgressState: FastModeAutoProgressState = {
     offAnnounced: false,
@@ -154,14 +157,15 @@ export function createCronPromptExecutor(
   let sandboxPlacement: CronSandboxPlacement | undefined;
 
   const resolveLiveAuth = (provider: string, fallbackId?: string) => {
-    const auth = resolveCronFallbackAuth(params.job, params.liveSelection, provider, fallbackId);
+    const selection = fallbackPolicy ? jobAuth : params.liveSelection;
+    const auth = resolveCronFallbackAuth(params.job, selection, provider, fallbackId);
     if (auth) {
       return auth;
     }
     const scope = { config: params.cfgWithAgentDefaults };
     return resolveProviderIdForAuth(provider, scope) ===
-      resolveProviderIdForAuth(params.liveSelection.provider, scope)
-      ? params.liveSelection
+      resolveProviderIdForAuth(selection.provider, scope)
+      ? selection
       : undefined;
   };
   return async (
@@ -614,9 +618,10 @@ export function createCronPromptExecutor(
         const result = await runCronEmbeddedAgent(embeddedRunParams, params, (snapshot) => {
           currentContextSnapshot = snapshot;
         });
-        if (result.meta?.yielded && fallbackPolicy) {
-          params.liveSelection.authProfileId = embeddedRunParams.authProfileId;
-          params.liveSelection.authProfileIdSource = embeddedRunParams.authProfileIdSource;
+        if (fallbackPolicy) {
+          jobAuth.resumedProfileId = result.meta?.yielded
+            ? embeddedRunParams.authProfileId
+            : undefined;
         }
         bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
           result.meta?.systemPromptReport,
