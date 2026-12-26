@@ -279,6 +279,14 @@ describe("writeCliImages", () => {
     });
 
     expect(argv).toEqual(["--output-format", "json", "--prompt", prepared.prompt]);
+    expect(
+      buildCliArgs({
+        backend: geminiImages,
+        baseArgs: ["--output-format", "json", "--prompt", "{prompt}"],
+        modelId: "gemini-3.1-pro-preview",
+        useResume: false,
+      }),
+    ).toEqual(["--output-format", "json", "--prompt", ""]);
   });
 
   it("prefers explicit images over prompt refs through the helper seams", async () => {

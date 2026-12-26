@@ -525,16 +525,17 @@ export function buildCliArgs(params: {
     }
     args.push(params.backend.resumeAtArg, params.resumeAt);
   }
-  if (params.promptArg !== undefined) {
+  const promptArg = params.promptArg ?? (args.includes("{prompt}") ? "" : undefined);
+  if (promptArg !== undefined) {
     let replacedPromptPlaceholder = false;
     for (let i = 0; i < args.length; i += 1) {
       if (args[i] === "{prompt}") {
-        args[i] = params.promptArg;
+        args[i] = promptArg;
         replacedPromptPlaceholder = true;
       }
     }
     if (!replacedPromptPlaceholder) {
-      args.push(params.promptArg);
+      args.push(promptArg);
     }
   }
   const imageArg = params.backend.imageArg;

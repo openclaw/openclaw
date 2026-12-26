@@ -689,7 +689,7 @@ async function prepareCliRunContextWithinReadFence(
     promptBuildToolsAllow !== undefined &&
     !promptBuildToolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*");
   const autoReseedHistoryChars =
-    isClaudeCli || backendResolved.config.reseedFromRawTranscriptWhenUncompacted
+    isClaudeCli || backendResolved.config.maxPromptArgChars
       ? resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens)
       : undefined;
 

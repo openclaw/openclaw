@@ -172,6 +172,7 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
       ],
       output: "jsonl",
       input: "arg",
+      maxPromptArgChars: 24_000,
       jsonlDialect: "gemini-stream-json",
       imageArg: "@",
       imagePathScope: "workspace",

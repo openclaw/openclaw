@@ -258,6 +258,7 @@ function setCliBackendForPrepareTest(
     prepareExecution?: CliBackendPlugin["prepareExecution"];
     sessionMode?: "always" | "existing" | "none";
     reseedFromRawTranscriptWhenUncompacted?: boolean;
+    maxPromptArgChars?: number;
   } = {},
 ) {
   const id = params.id ?? "claude-cli";
@@ -283,6 +284,7 @@ function setCliBackendForPrepareTest(
           sessionMode: params.sessionMode ?? "existing",
           ...(params.modelAliases ? { modelAliases: params.modelAliases } : {}),
           ...(params.liveSession ? { liveSession: "claude-stdio" as const } : {}),
+          ...(params.maxPromptArgChars ? { maxPromptArgChars: params.maxPromptArgChars } : {}),
           ...(params.reseedFromRawTranscriptWhenUncompacted
             ? { reseedFromRawTranscriptWhenUncompacted: true }
             : {}),
@@ -4052,7 +4054,8 @@ describe("prepareCliRunContext", () => {
   it.each([
     { name: "a single-use session", singleUse: true, sessionId: "deleted-gemini-sid" },
     { name: "the turn after a single-use session", singleUse: false, sessionId: undefined },
-  ])("replays history for $name", async ({ singleUse, sessionId }) => {
+    { name: "recovery of a session it resumes", singleUse: false, sessionId: "live-gemini-sid" },
+  ])("prepares history for $name", async ({ singleUse, sessionId }) => {
     await withAuthenticatedHistory("google-gemini-cli", async (prepare) => {
       const { dir, sessionTarget } = fixture.session;
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
@@ -4067,6 +4070,7 @@ describe("prepareCliRunContext", () => {
         modelProvider: "google",
         sessionMode: "existing",
         reseedFromRawTranscriptWhenUncompacted: true,
+        maxPromptArgChars: 24_000,
         prepareExecution: async () => (singleUse ? { singleUseSession: true as const } : {}),
       });
 
@@ -4078,7 +4082,9 @@ describe("prepareCliRunContext", () => {
         cliSessionId: sessionId,
       });
 
-      expect(context.reusableCliSession).toEqual({ mode: "none" });
+      expect(context.reusableCliSession).toEqual(
+        sessionId && !singleUse ? { mode: "reuse", sessionId } : { mode: "none" },
+      );
       expect(context.preparedBackend.backend.sessionMode).toBe(singleUse ? "none" : "existing");
       expect(context.openClawHistoryPrompt).toContain("earlier limited context");
     });
