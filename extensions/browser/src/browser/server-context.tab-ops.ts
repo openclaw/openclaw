@@ -499,6 +499,11 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           }
           opts?.signal?.throwIfAborted();
         }
+        if (normalizedLabel !== undefined) {
+          throw new Error(
+            `Failed to assign label "${normalizedLabel}" to the new tab: the tab was not discovered with a committed navigation, so the open was aborted; the created tab is left to best-effort cleanup and may still be open if that cleanup fails. Check the tab list before retrying; if the created tab is still open, label or close it first.`,
+          );
+        }
         return await withTabOwnership(
           {
             targetId: createdViaCdp.targetId,
@@ -580,6 +585,11 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         },
         opts,
       );
+      if (!committedUrl && normalizedLabel !== undefined) {
+        throw new Error(
+          `Failed to assign label "${normalizedLabel}" to the new tab: the tab was not adopted because its committed navigation could not be confirmed, so the open was aborted; the created tab is left to best-effort cleanup and may still be open if that cleanup fails. Check the tab list before retrying; if the created tab is still open, label or close it first.`,
+        );
+      }
       return committedUrl ? adoptValidatedTab(opened, { ...opts, label: normalizedLabel }) : opened;
     } catch (openError) {
       if (closeCreatedPage) {
