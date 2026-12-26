@@ -429,7 +429,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
     }
     if (text && speak) {
       speak(text, !final);
-    } else if (text) {
+    } else if (text && final) {
       replies?.push(text);
     }
     broadcastToolResultToOwner(session, {

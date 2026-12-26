@@ -436,9 +436,6 @@ export function submitForcedTalkRealtimeRelayToolResult(
       }
     }
     return completeAfterToolResultSubmissions(session, submissions, () => {
-      if (text && submissions.length > 0) {
-        replies?.push(text);
-      }
       broadcastToolResultToOwner(session, {
         callId,
         turnId,

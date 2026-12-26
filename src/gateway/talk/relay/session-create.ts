@@ -283,6 +283,7 @@ export function createTalkRealtimeRelaySession(
         if (!outputTurnId) {
           return;
         }
+        outputOwnership.audioProduced();
         const outputAudioTargetMs = bridgeRef.current?.bridge.outputAudioTargetMs;
         for (let offset = 0; offset < audio.byteLength; offset += RELAY_OUTPUT_AUDIO_FRAME_BYTES) {
           const frame = audio.subarray(

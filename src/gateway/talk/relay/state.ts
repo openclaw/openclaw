@@ -119,6 +119,7 @@ export class TalkRealtimeRelayOutputOwnership {
   onReady?: () => void;
   private orderedSpeech = false;
   private speechPending = false;
+  private speechAudio = false;
   private outputInterrupted = false;
   private speechQueue: Array<{ send: () => void; isCurrent: () => boolean }> = [];
   private speechLost?: () => void;
@@ -143,6 +144,7 @@ export class TalkRealtimeRelayOutputOwnership {
   speak(send: () => void, isCurrent: () => boolean = () => true): void {
     if (!this.orderedSpeech) {
       this.speechPending = true;
+      this.speechAudio = false;
       send();
       return;
     }
@@ -181,6 +183,7 @@ export class TalkRealtimeRelayOutputOwnership {
     const next = this.speechQueue.shift();
     if (next) {
       this.speechPending = true;
+      this.speechAudio = false;
       try {
         next.send();
       } catch (error) {
@@ -190,7 +193,14 @@ export class TalkRealtimeRelayOutputOwnership {
     }
   }
 
+  audioProduced(): void {
+    this.speechAudio = true;
+  }
+
   private releaseSpeech(): void {
+    if (this.speechPending && !this.speechAudio) {
+      this.speechLost?.();
+    }
     this.speechLost = undefined;
     this.speechPending = false;
     this.outputInterrupted = false;
@@ -354,7 +364,9 @@ export class TalkRealtimeRelayOutputOwnership {
               return;
             }
             if (outcome.status === "failed" || outcome.status === "incomplete") {
-              this.speechLost?.();
+              const lost = this.speechLost;
+              this.speechLost = undefined;
+              lost?.();
             }
             request.onResponseDone?.(outcome);
           },
@@ -593,6 +605,7 @@ export function stopRelayToolCalls(session: RelaySession, keptQueued = false): v
       )
     : undefined;
   session.harness.forcedConsults.clearPending();
+  session.outputOwnership.discardQueuedSpeech();
   session.outputOwnership.stoppedResponse = session.outputOwnership.phase === "owned";
   session.toolCalls.markStopped(openRelayToolCallIds(session));
 }

@@ -1686,10 +1686,21 @@ describe("talk realtime gateway relay", () => {
           responseId?: string,
         ) => {
           if (speaking && status === "completed") {
+            request?.onAudio(Buffer.alloc(960));
             spoken.push(speaking);
           }
           speaking = undefined;
           request?.onResponseDone?.({ status, ...(responseId ? { responseId } : {}) });
+          await vi.advanceTimersByTimeAsync(0);
+        },
+        stayQuiet: async () => {
+          speaking = undefined;
+          request?.onResponseDone?.({ status: "completed" });
+          await vi.advanceTimersByTimeAsync(0);
+        },
+        failSpeaking: async () => {
+          speaking = undefined;
+          request?.onResponseDone?.({ status: "failed", message: "Speech failed" });
           await vi.advanceTimersByTimeAsync(0);
         },
         loseSpeech: () => {
@@ -1704,6 +1715,41 @@ describe("talk realtime gateway relay", () => {
           submitResult(fixture.session, callId, { result }),
       };
     }
+
+    it("keeps a progress line the voice stayed quiet on in the final answer", async () => {
+      const fixture = await createSteered("forced");
+      fixture.followUp();
+      fixture.reply("Checking the notes");
+      await fixture.finishSpeaking();
+      fixture.reply("One disk failed");
+      await fixture.stayQuiet();
+      await fixture.finalAnswer("Checking the notes\n\nOne disk failed\n\nStorage check done");
+      await fixture.finishSpeaking();
+      await fixture.finishSpeaking();
+      expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
+        expect.stringMatching(/internal routing\.\n\nOne disk failed\n\nStorage check done$/),
+      );
+    });
+
+    it.each([
+      { label: "in its chat", sessionKey: "agent:main:main", wholeChat: true, spoken: false },
+      { label: "for its run", sessionKey: "agent:main:main", wholeChat: false, spoken: false },
+      { label: "in another chat", sessionKey: "agent:main:other", wholeChat: true, spoken: true },
+    ])("drops an answer queued to be spoken after Stop $label", async (stop) => {
+      const fixture = await createSteered("forced");
+      fixture.followUp();
+      fixture.reply("Checking the notes");
+      fixture.reply("The guest Wi-Fi is Blue Pelican");
+      notifySessionRunStopped({
+        source: "client-session",
+        sessions: [{ agentId: "main", sessionKey: stop.sessionKey }],
+        runIds: ["run-1"],
+        wholeChat: stop.wholeChat,
+      });
+      await fixture.finishSpeaking();
+      await fixture.finishSpeaking();
+      expect(fixture.spoken.includes("The guest Wi-Fi is Blue Pelican")).toBe(stop.spoken);
+    });
 
     it.each(["forced", "native"] as const)(
       "asks the voice to speak a progress line only if it answers the question (%s)",
@@ -1954,7 +2000,11 @@ describe("talk realtime gateway relay", () => {
 
     it.each([
       { start: "forced", final: "Starting\n\nChecking\n\nAll done", last: "Starting\n\nAll done" },
-      { start: "native", final: "Starting\n\nChecking\n\nAll done", last: "Starting\n\nAll done" },
+      {
+        start: "native",
+        final: "Starting\n\nChecking\n\nAll done",
+        last: "Starting\n\nChecking\n\nAll done",
+      },
       { start: "forced", final: "Checking", last: "Checking" },
     ] as const)("speaks each reply once ($start, final=$final)", async ({ start, final, last }) => {
       const fixture = await createSteered(start);
@@ -1998,7 +2048,7 @@ describe("talk realtime gateway relay", () => {
           fixture.loseSpeech();
           fixture.request?.onReady?.();
         } else if (mode === "failed by the service") {
-          fixture.request?.onResponseDone?.({ status: "failed", message: "Speech failed" });
+          await fixture.failSpeaking();
         }
         await fixture.finishSpeaking();
         expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
