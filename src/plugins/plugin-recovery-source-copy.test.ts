@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { copyPluginRecoveryFiles } from "./plugin-recovery-source-copy.js";
 import { hashPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
 import type { PluginCapturedSourceFact } from "./plugin-source-verification.js";
@@ -34,40 +33,74 @@ it("recreates a directory link outside the plugin as a junction", () => {
   expect(fs.realpathSync(link)).toBe(fs.realpathSync(host));
 });
 
+const mount = (id: number, type: string, options: string, source = "srv:/x") =>
+  `${id} 25 0:${id} /sub /home/a\\040b rw,relatime shared:1 - ${type} ${source} rw,${options},hard`;
+
+function mockMounts(mounts: string | undefined) {
+  const readFile = fs.readFileSync;
+  const reads: string[] = [];
+  vi.spyOn(fs, "readFileSync").mockImplementation(((
+    ...args: Parameters<typeof fs.readFileSync>
+  ) => {
+    const file = String(args[0]);
+    if (!file.startsWith("/proc/self/")) {
+      return readFile(...args);
+    }
+    reads.push(file);
+    if (file.startsWith("/proc/self/fdinfo/")) {
+      return "pos:\t0\nflags:\t0100000\nmnt_id:\t36\nino:\t2\n";
+    }
+    if (mounts === undefined) {
+      throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+    }
+    return `${mounts}\n`;
+  }) as typeof fs.readFileSync);
+  return reads;
+}
+
 it.runIf(process.platform === "linux").each([
-  ["writes small files itself where the file system cannot share blocks", false],
-  ["leaves every file to the tree copy where the file system shares blocks", true],
-] as const)("%s", (_name, sharesBlocks) => {
+  ["NFSv4.1", true, mount(36, "nfs4", "vers=4.1")],
+  ["NFSv4.0", true, mount(36, "nfs4", "vers=4.0")],
+  ["NFSv3", true, mount(36, "nfs", "vers=3,mountvers=3")],
+  [
+    "NFSv4.1 above another mount",
+    true,
+    `${mount(36, "nfs4", "vers=4.1")}\n${mount(361, "ext4", "")}`,
+  ],
+  ["NFSv4.2", false, mount(36, "nfs4", "vers=4.2")],
+  ["a later NFS version", false, mount(36, "nfs4", "vers=4.10")],
+  [
+    "NFSv4.2 with an older version in its name",
+    false,
+    mount(36, "nfs4", "vers=4.2", "srv:/vers=4.1"),
+  ],
+  ["NFS of an unknown version", false, mount(36, "nfs4", "proto=tcp")],
+  ["SMB", false, mount(36, "cifs", "vers=3.0")],
+  ["FUSE", false, mount(36, "fuse.nfs", "vers=4.1")],
+  [
+    "a local disk below NFSv4.1",
+    false,
+    `${mount(136, "nfs4", "vers=4.1")}\n${mount(36, "ext4", "")}`,
+  ],
+  ["a mount missing from the table", false, mount(361, "nfs4", "vers=4.1")],
+  ["an unreadable mount table", false, undefined],
+] as const)("copies small files to %s (written directly: %s)", (_name, writes, mounts) => {
   const root = fs.realpathSync(temp.make("plugin-recovery-copy-files-"));
   const boundary = path.join(root, "plugin");
+  const destination = path.join(root, "copy");
   const files: Array<[string, number]> = [
     ["bin/run.js", 0o700],
-    ["bin/tool.js", sharesBlocks ? 0o2750 : 0o600],
+    ["bin/tool.js", writes ? 0o600 : 0o2750],
     ["index.js", 0o600],
   ];
   fs.mkdirSync(path.join(boundary, "bin"), { recursive: true });
+  fs.mkdirSync(destination);
   for (const [name, mode] of files) {
     fs.writeFileSync(path.join(boundary, name), name);
     fs.chmodSync(path.join(boundary, name), mode);
   }
   const fchmod = vi.spyOn(fs, "fchmodSync");
-  const copyFile = fs.copyFileSync;
-  let clones = 0;
-  vi.spyOn(fs, "copyFileSync").mockImplementation((from, to, mode = 0) => {
-    // Node's tree copy also calls this spy when its first use comes after the spy is set.
-    if (!(mode & fs.constants.COPYFILE_FICLONE_FORCE)) {
-      copyFile(from, to, mode);
-      return;
-    }
-    clones += 1;
-    if (!sharesBlocks) {
-      throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
-    }
-    copyFile(from, to, fs.constants.COPYFILE_EXCL);
-    // Linux clears special mode bits while it clones for an ordinary user.
-    fs.chmodSync(to, fs.statSync(from).mode & 0o777);
-  });
-  const destination = path.join(root, "copy");
+  const reads = mockMounts(mounts);
   const steps = copyPluginRecoveryFiles(
     { rootDir: boundary, boundaryRoot: boundary, measureBytes: false },
     destination,
@@ -89,46 +122,43 @@ it.runIf(process.platform === "linux").each([
   }
 
   const names = files.map(([name]) => name);
-  expect(leftToTreeCopy.toSorted()).toEqual(["", "bin", ...(sharesBlocks ? names : [])]);
-  expect(clones).toBe(1);
+  expect(leftToTreeCopy.toSorted()).toEqual(["", "bin", ...(writes ? [] : names)]);
   expect(fchmod).not.toHaveBeenCalled();
   for (const [name, mode] of files) {
     const copy = path.join(destination, name);
     expect(fs.readFileSync(copy, "utf8")).toBe(name);
     expect(fs.statSync(copy).mode & 0o7777).toBe(mode);
   }
+  expect(reads.filter((file) => file === "/proc/self/mountinfo")).toHaveLength(1);
 });
 
 it.each([
-  ["on macOS", "darwin", 0, 0],
-  ["on Windows", "win32", 0, 0],
-  ["when its group would change", "linux", 1, 0],
-  ["when it has special mode bits", "linux", 0, 0o2000],
-] as const)("leaves a file and the ones after it to the tree copy %s", (...row) => {
-  const [, platform, groupOffset, modeBits] = row;
+  ["its group would change", 1, 0],
+  ["it has special mode bits", 0, 0o2000],
+] as const)("leaves a file and the ones after it to the tree copy when %s", (...row) => {
+  const [, groupOffset, modeBits] = row;
   const root = temp.make("plugin-recovery-copy-tree-");
   const sources = ["asset.txt", "next.txt"].map((name) => path.join(root, name));
   for (const source of sources) {
     fs.writeFileSync(source, "asset", { mode: 0o600 });
   }
-  mockProcessPlatform(platform);
+  mockMounts(mount(36, "nfs4", "vers=4.1"));
   const step = copyPluginRecoveryFiles(
     { rootDir: root, boundaryRoot: root, measureBytes: false },
-    path.join(root, "copy"),
+    root,
   ).next();
-  vi.spyOn(fs, "copyFileSync").mockImplementation(() => {
-    throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
-  });
   const entry = fs.lstatSync(sources[0]!);
   entry.gid += groupOffset;
   entry.mode |= modeBits;
   vi.spyOn(fs, "lstatSync").mockReturnValueOnce(entry);
+  const open = vi.spyOn(fs, "openSync");
 
   for (const source of sources) {
     const target = `${source}.copy`;
     expect(!step.done && step.value[2]?.filter?.(source, target)).toBe(true);
     expect(fs.existsSync(target)).toBe(false);
   }
+  expect(open).toHaveBeenCalledWith(`${sources[0]}.copy`, "wx", 0o600);
 });
 
 it.runIf(process.platform !== "win32")(

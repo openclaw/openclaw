@@ -32,14 +32,28 @@ export type PluginRecoveryCaptureInput = PluginRecoveryCopyInput & {
   directory?: ReturnType<typeof pluginSourceCaptureDirectory.getStore>;
 };
 
-function canShareBlocks(from: string, to: string): boolean {
+/** NFS before 4.2 has no copy request, so the client sends the bytes in any case. */
+function lacksServerCopy(directory: string): boolean {
   try {
-    fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE);
+    const fd = fs.openSync(directory, "r");
+    try {
+      const mountId = /^mnt_id:\s+(\d+)$/mu.exec(
+        fs.readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"),
+      )?.[1];
+      return fs
+        .readFileSync("/proc/self/mountinfo", "utf8")
+        .split("\n")
+        .some(
+          (line) =>
+            line.startsWith(`${mountId} `) &&
+            / - nfs4? \S+ (?:\S*,)?vers=(?:3|4\.[01])(?:,|$)/u.test(line),
+        );
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return false;
   }
-  fs.unlinkSync(to);
-  return true;
 }
 
 function tryWriteFile(from: string, to: string, entry: fs.Stats): boolean {
@@ -73,7 +87,7 @@ export function* copyPluginRecoveryFiles(
   const { rootDir, boundaryRoot, references, namespaces } = input;
   const fileReferenceTargets = new Map<string, PluginNativeArtifactFact>();
   let copiedBytes = 0;
-  let writeSmall: boolean | undefined = process.platform === "linux" ? undefined : false;
+  let writeSmall = lacksServerCopy(directory);
   yield [
     boundaryRoot,
     directory,
@@ -105,8 +119,8 @@ export function* copyPluginRecoveryFiles(
               return false;
             }
           }
-          if (writeSmall !== false && entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
-            writeSmall = (writeSmall ?? !canShareBlocks(from, to)) && tryWriteFile(from, to, entry);
+          if (writeSmall && entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
+            writeSmall = tryWriteFile(from, to, entry);
             return !writeSmall;
           }
           return true;
