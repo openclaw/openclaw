@@ -142,7 +142,7 @@ export function buildOpenAIRealtimeVoiceProvider(
     }
     const fallback = normalizeOpenAIRealtimeVoice(configuredVoice) ?? OPENAI_REALTIME_DEFAULT_VOICE;
     if (requested) {
-      options?.logger?.warn(
+      (options?.logger ?? console).warn(
         `OpenAI Realtime voice: unsupported voice ${JSON.stringify(requested)}; using "${fallback}" instead.`,
       );
     }
