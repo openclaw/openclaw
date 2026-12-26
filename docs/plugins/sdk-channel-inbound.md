@@ -269,6 +269,13 @@ Return one result per payload. `finalization` is not a second send and must not 
 `reply_payload_sending` or `message_sending`. `onDelivered` receives the settled result,
 including suppressed results with `visibleReplySent: false`.
 
+If a native preview can outlive the last payload, implement `delivery.finalizePreview`.
+OpenClaw calls it after settling the turn's deliveries, including when dispatch fails.
+A turn deferred to an active run keeps its preview. Return `undefined` if a payload
+already reported the preview or nothing was sent. Otherwise return the accepted text
+and message ID with `visibleReplySent: true`. With `observeMessageSent` enabled, this
+reports the preview once without attaching it to a tool result.
+
 Set `record.sessionKey` only when a native command runs in one session but should update
 another. The default is `ctxPayload.SessionKey ?? route.sessionKey`. It affects inbound metadata
 and transcript context, not dispatch routing, and must be non-empty without surrounding

@@ -686,6 +686,27 @@ async function dispatchChannelTurnWithDeliveryOwner(
         } catch (error: unknown) {
           settlementError = error;
         }
+        // An idle tool queue can still receive a final. Only the turn owner can
+        // settle a preview left without a reply, including after a dispatch error.
+        if (delivery.finalizePreview && !dispatchResult?.deferredToActiveRun) {
+          try {
+            const preview = await delivery.finalizePreview();
+            if (preview?.visibleReplySent) {
+              if (dispatchResult) {
+                dispatchResult = { ...dispatchResult, observedReplyDelivery: true };
+              }
+              getMessageSentEmitter()?.emitMessageSent({
+                success: true,
+                content: preview.content ?? "",
+                messageId: resolveChannelDeliveryMessageId(preview),
+              });
+            }
+          } catch (error: unknown) {
+            if (dispatchError === undefined) {
+              settlementError ??= error;
+            }
+          }
+        }
         if (settlementError !== undefined && isChannelPartialDeliveryError(settlementError)) {
           throw toErrorObject(settlementError, "channel delivery settlement failed");
         }

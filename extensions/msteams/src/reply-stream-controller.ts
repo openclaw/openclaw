@@ -30,7 +30,6 @@ type MSTeamsNativeDeliveryFinalization = {
   content?: string;
   logicalContent?: string;
   messageId?: string;
-  previewMessageId?: string;
   fallbackPayload?: ReplyPayload;
   postNativePayloads?: ReplyPayload[];
 };
@@ -47,22 +46,28 @@ function retainedPrefix(text: string, previous: string): string | undefined {
   return text.startsWith(trimmed) ? trimmed : undefined;
 }
 
-function streamablePartialLineLength(line: string): number {
-  if (line.includes("|") || /^(?:[*_]+(?:\s|$)|[\s#>+~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line)) {
+const headingStart = /^ {0,3}#{1,6}[ \t]+(?=\S)/u;
+
+function streamablePartialLineLength(line: string, holdTables: boolean): number {
+  const heading = headingStart.exec(line)?.[0].length ?? 0;
+  if (
+    (holdTables && line.includes("|")) ||
+    (!heading && /^(?:[*_]+(?:\s|$)|[\s#>+~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line))
+  ) {
     return 0;
   }
   let safe = 0;
   let delimiter = "";
   let brackets = 0;
   let parens = 0;
-  for (let index = 0; index <= line.length; index += 1) {
+  for (let index = heading; index <= line.length; index += 1) {
     const char = line[index];
     if (!delimiter && brackets === 0 && parens === 0 && (char === " " || char === undefined)) {
       safe = index;
     }
     if (
       char === undefined ||
-      "|<>\\".includes(char) ||
+      "<>\\".includes(char) ||
       ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "[")
     ) {
       break;
@@ -87,16 +92,16 @@ function streamablePartialLineLength(line: string): number {
   return safe;
 }
 
-function streamableMarkdownLength(text: string): number {
+function streamableMarkdownLength(text: string, holdTables = true): number {
   const lineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
-  const end = lineStart + streamablePartialLineLength(text.slice(lineStart));
+  const end = lineStart + streamablePartialLineLength(text.slice(lineStart), holdTables);
   const preview = text.slice(0, end);
   const openFenceLine = /`{3}|~{3}/u.test(preview)
     ? markdownToIRWithMeta(preview, { autolink: false, linkify: false }).ir.blocks?.find(
         (block) => block.codeClosed === false,
       )?.sourceStartLine
     : undefined;
-  if (openFenceLine === undefined && !preview.includes("|")) {
+  if (openFenceLine === undefined && (!holdTables || !preview.includes("|"))) {
     return end;
   }
   let safeEnd = 0;
@@ -105,7 +110,7 @@ function streamableMarkdownLength(text: string): number {
     if (!match[0] || line === openFenceLine) {
       break;
     }
-    if (!match[0].includes("|")) {
+    if (!holdTables || !match[0].includes("|")) {
       safeEnd = match.index + match[0].length;
     }
     line += 1;
@@ -160,14 +165,22 @@ export function createTeamsReplyStreamController(params: {
   let replacementFinalPending = false;
   let replacementSettlementPending = false;
   let previewMessageIndex: number | undefined;
-  let settledPreview: { text: string; messageId?: string } | undefined;
+  let settledPreview: { text: string; content: string; messageId?: string } | undefined;
   let replacementTextAwaitingAcknowledgement: { text: string; logicalText: string } | undefined;
   let deferredReplacementEntries: { kind: "payload" | "replacement"; payload: ReplyPayload }[] = [];
   let queuedFinalActivity: ReturnType<typeof finalStreamActivity> | undefined;
   const streamEvents = (stream as { events?: TeamsStreamChunkEvents } | undefined)?.events;
   let streamChunkSubscription: number | undefined;
 
-  if (typeof streamEvents?.on === "function" && typeof streamEvents.off === "function") {
+  // A turn can be deferred or declined without any stream activity.
+  const observeStreamChunks = () => {
+    if (
+      streamChunkSubscription !== undefined ||
+      typeof streamEvents?.on !== "function" ||
+      typeof streamEvents.off !== "function"
+    ) {
+      return;
+    }
     streamChunkSubscription = streamEvents.on("chunk", (activity) => {
       const { text } = activity;
       if (
@@ -199,7 +212,7 @@ export function createTeamsReplyStreamController(params: {
       acknowledgedLogicalText =
         emittedRawText.slice(0, renderedSourceLengths.get(text.length) ?? 0) || text;
     });
-  }
+  };
 
   const wasCanceled = () => Boolean(stream?.canceled);
 
@@ -257,6 +270,7 @@ export function createTeamsReplyStreamController(params: {
   const queueFinalReplacement = (activeStream: NonNullable<typeof stream>, text: string) => {
     const activity = finalStreamActivity(text);
     replacementTextAwaitingAcknowledgement = { text: activity.text!, logicalText: text };
+    observeStreamChunks();
     activeStream.emit(activity);
     queuedFinalActivity = activity;
   };
@@ -285,26 +299,10 @@ export function createTeamsReplyStreamController(params: {
       return [{ ...entry.payload, text: text || undefined }];
     });
 
-  // A tool can drain the queue before the answer. Record the stream ID immediately,
-  // but keep its delivery receipt for the assistant payload that owns the preview.
-  const reservePreview = (text: string, messageId?: string): MSTeamsNativeDeliveryFinalization => {
-    settledPreview = { text, messageId };
-    return { visibleReplySent: false, previewMessageId: messageId };
-  };
-
   const finalizeWithoutReceipt = (
     logicalContent: string | undefined,
-    toolPreview: string | undefined,
     canceled = wasCanceled(),
   ): MSTeamsNativeDeliveryFinalization => {
-    if (
-      !canceled &&
-      toolPreview &&
-      !replacementTextAwaitingAcknowledgement &&
-      acknowledgedLogicalText === toolPreview
-    ) {
-      return reservePreview(toolPreview, acknowledgedStreamId);
-    }
     const fallback =
       pendingFinalPayload && !canceled
         ? fallbackPayloadAfterAcknowledgedText(pendingFinalPayload)
@@ -390,10 +388,17 @@ export function createTeamsReplyStreamController(params: {
         return;
       }
       const source = fullText.slice(0, streamableMarkdownLength(fullText));
-      const rendered = source ? renderStreamText(source) : "";
+      let rendered = source ? renderStreamText(source) : "";
+      // A growing ATX heading closes in bold. Keep its text appendable until
+      // the line ends, even if the eventual final carries only an attachment.
+      const line = source.slice(Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r")) + 1);
+      if (headingStart.test(line) && rendered.endsWith("**")) {
+        rendered = rendered.slice(0, -2);
+      }
       if (rendered.length <= emittedText.length || !rendered.startsWith(emittedText)) {
         return;
       }
+      observeStreamChunks();
       stream.emit(rendered.slice(emittedText.length));
       recordEmission(source, rendered);
       tokensEmitted = true;
@@ -423,15 +428,39 @@ export function createTeamsReplyStreamController(params: {
       if (!sameSegment) {
         return undefined;
       }
-      const { text, messageId } = settledPreview;
-      settledPreview = undefined;
+      const { text, content, messageId } = settledPreview;
       if (!retainedPrefix(payload.text, text)) {
         return undefined;
       }
+      settledPreview = undefined;
       return {
         remaining: fallbackPayloadAfterAcknowledgedText(payload, text),
-        receipt: { content: text, messageIds: messageId ? [messageId] : [] },
+        receipt: { content, messageIds: messageId ? [messageId] : [] },
       };
+    },
+
+    // A tool may need the stream closed before sending its image, but it
+    // cannot own the text. Keep only what Teams accepted for the assistant.
+    async settlePreview(): Promise<string | undefined> {
+      if (nativeDeliveryClaimed) {
+        return undefined;
+      }
+      nativeDeliveryClaimed = true;
+      const { content, messageId, visibleReplySent } = await this.finalize();
+      if (!visibleReplySent || !content) {
+        return undefined;
+      }
+      settledPreview = { text: acknowledgedLogicalText, content, messageId };
+      return messageId;
+    },
+
+    takeUnreportedPreview() {
+      if (!settledPreview) {
+        return undefined;
+      }
+      const { content, messageId } = settledPreview;
+      settledPreview = undefined;
+      return { visibleReplySent: true, content, messageIds: messageId ? [messageId] : [] };
     },
 
     preparePayload(payload: ReplyPayload): ReplyPayload | undefined {
@@ -500,7 +529,6 @@ export function createTeamsReplyStreamController(params: {
         return { visibleReplySent: false };
       }
       let logicalContent: string | undefined;
-      let toolPreview: string | undefined;
       try {
         if (wasCanceled() || (!streamFinalizationPending && !tokensEmitted)) {
           return acknowledgedNativeDelivery();
@@ -511,9 +539,19 @@ export function createTeamsReplyStreamController(params: {
           // HttpStream takes entities and feedback from the last input. Emitting
           // after an SDK close would open a second message.
           if (!("closed" in stream && stream.closed)) {
-            stream.emit({ ...finalStreamActivity(emittedRawText), text: undefined });
+            const activity = finalStreamActivity(emittedRawText);
+            const suffix = activity.text?.startsWith(emittedText)
+              ? activity.text.slice(emittedText.length)
+              : "";
+            if (suffix) {
+              recordEmission(emittedRawText, emittedText + suffix);
+            }
+            stream.emit({ ...activity, text: suffix || undefined });
           }
           const closed = await stream.close();
+          if (closed) {
+            acknowledgedLogicalText = emittedRawText;
+          }
           return closed
             ? {
                 visibleReplySent: true,
@@ -526,9 +564,7 @@ export function createTeamsReplyStreamController(params: {
           replacementFinalPending = false;
           // The reply queue can drain on a tool before the assistant finishes. Settle its
           // preview now, but only a real answer may fall back to a separate text message.
-          if (deferredReplacementEntries.length === 0) {
-            toolPreview = pendingFinalPayload.text;
-          } else {
+          if (deferredReplacementEntries.length > 0) {
             deferredReplacementEntries.push({
               kind: "replacement",
               payload: pendingFinalPayload,
@@ -540,8 +576,12 @@ export function createTeamsReplyStreamController(params: {
           ? deferredReplacementLogicalContent()
           : undefined;
         if (!replacementSettlementPending && !pendingFinalPayload?.text) {
-          logicalContent = lastPartialText.startsWith(emittedRawText.trimEnd())
-            ? lastPartialText
+          // A final attachment settles table layout, but does not complete
+          // unfinished inline markup or code in the assistant preview.
+          const end = streamableMarkdownLength(lastPartialText, false);
+          const complete = lastPartialText.slice(0, end);
+          logicalContent = complete.startsWith(emittedRawText.trimEnd())
+            ? complete
             : emittedRawText;
           pendingFinalPayload = { ...pendingFinalPayload, text: logicalContent };
         }
@@ -570,7 +610,7 @@ export function createTeamsReplyStreamController(params: {
           };
         }
         const content = finalActivity.text;
-        if (!toolPreview && content !== logicalText) {
+        if (content !== logicalText) {
           logicalContent ??= logicalText;
         }
         if (!queuedFinalActivity) {
@@ -588,12 +628,10 @@ export function createTeamsReplyStreamController(params: {
         }
         const result = await stream.close();
         if (!result) {
-          return finalizeWithoutReceipt(logicalContent, toolPreview);
+          return finalizeWithoutReceipt(logicalContent);
         }
         const messageId = extractMessageId(result) ?? acknowledgedStreamId;
-        if (toolPreview) {
-          return reservePreview(toolPreview, messageId);
-        }
+        acknowledgedLogicalText = logicalText ?? "";
         const postNativePayloads = replacementSettlementPending
           ? deferredReplacementPayloads(undefined)
           : pendingFinalPayload?.presentation
@@ -611,7 +649,7 @@ export function createTeamsReplyStreamController(params: {
           return acknowledgedNativeDelivery();
         }
         params.log?.warn?.(`msteams stream finalize failed: ${coerceErrorMessage(err)}`);
-        return finalizeWithoutReceipt(logicalContent, toolPreview);
+        return finalizeWithoutReceipt(logicalContent);
       } finally {
         tokensEmitted = false;
         pendingFinalPayload = undefined;

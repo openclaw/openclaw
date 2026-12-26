@@ -171,12 +171,8 @@ export function createMSTeamsReplyDispatcher(params: {
     }
   };
 
-  // Stop can leave a real preview receipt even though the stream is no longer
-  // active. The native delivery and the terminal hook share that one receipt.
-  let streamIdRecorded = false;
   const recordStreamId = (id: string | undefined) => {
-    if (id && !streamIdRecorded) {
-      streamIdRecorded = true;
+    if (id) {
       recordSentIds([id]);
     }
   };
@@ -353,6 +349,11 @@ export function createMSTeamsReplyDispatcher(params: {
   };
   const delivery: ChannelInboundTurnPlan["delivery"] = {
     observeMessageSent: true,
+    finalizePreview: async () => {
+      await pendingSettlement;
+      recordStreamId(await streamController.settlePreview());
+      return streamController.takeUnreportedPreview();
+    },
     deliver: async (payload, info) => {
       if (pendingSettlement) {
         await pendingSettlement;
@@ -379,10 +380,7 @@ export function createMSTeamsReplyDispatcher(params: {
         resolvedPayload = nativePayload ?? fallbackPayload;
       }
       const separateTool =
-        info.kind === "tool" &&
-        teamsStreamMode === "partial" &&
-        streamController.hasStream() &&
-        !streamController.wasCanceled();
+        info.kind === "tool" && teamsStreamMode === "partial" && streamController.hasStream();
       // A replacement can still discover Stop on close. Keep tools behind that decision,
       // without letting their captions take the place of the assistant's final text.
       const holdTool = separateTool && streamController.isReplacementPending();
@@ -457,17 +455,23 @@ export function createMSTeamsReplyDispatcher(params: {
       .then(async () => {
         await flushPendingMessages();
 
-        // Prefer an actual final from the same batch. If the producer is waiting for its
-        // tool before continuing, the first held tool must settle the native stream.
-        const waitingTool = pendingDeliveries.find(
-          (item) => item.waitForStream && !item.blockSettled,
-        );
-        const nativeDelivery =
-          findPendingNativeDelivery() ??
-          (waitingTool && streamController.claimNativeDelivery() ? waitingTool : undefined);
+        const nativeDelivery = findPendingNativeDelivery();
         if (!nativeDelivery) {
-          // Idle can mean an earlier batch drained while a tool is still running.
-          // Keep the preview and its acknowledgement listener for the eventual answer.
+          // A tool can be waiting on Stop. Close a pending replacement before
+          // sending it, but leave the accepted preview for the assistant.
+          const waitingTool = pendingDeliveries.find(
+            (item) => item.waitForStream && !item.blockSettled,
+          );
+          if (waitingTool) {
+            try {
+              recordStreamId(await streamController.settlePreview());
+            } catch (error) {
+              params.log.warn?.("failed to settle Teams preview", {
+                error: formatUnknownError(error),
+              });
+            }
+            await flushPendingMessages(true);
+          }
           return;
         }
         nativeDelivery.nativeSettled = false;
@@ -511,7 +515,7 @@ export function createMSTeamsReplyDispatcher(params: {
         nativeDelivery.nativeSettled = true;
         await flushPendingMessages(true);
         settlePendingDelivery(nativeDelivery);
-        recordStreamId(nativeResult.messageId ?? nativeResult.previewMessageId);
+        recordStreamId(nativeResult.messageId);
       })
       .finally(() => {
         pendingSettlement = undefined;
@@ -557,11 +561,6 @@ export function createMSTeamsReplyDispatcher(params: {
     : {};
 
   return {
-    finishStream: async () => {
-      await pendingSettlement;
-      const result = await streamController.finalize();
-      recordStreamId(result.messageId ?? result.previewMessageId);
-    },
     dispatcherOptions: {
       ...dispatcherOptions,
       onSettled: settleDelivery,

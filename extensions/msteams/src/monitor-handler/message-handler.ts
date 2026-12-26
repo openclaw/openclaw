@@ -603,13 +603,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             textForCommands: commandBody,
             raw: activity,
           }),
-          onFinalize: async (result) => {
-            // Admission can return before the SDK sees any text. Only the completed
-            // turn knows a final payload won't follow the last tool.
-            if (!result.dispatched || !result.dispatchResult.deferredToActiveRun) {
-              await teamsReply.finishStream();
-            }
-          },
           resolveTurn: () => ({
             cfg: currentCfg,
             channel: "msteams",

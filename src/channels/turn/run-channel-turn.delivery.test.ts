@@ -33,6 +33,7 @@ import {
   readAgentRunTerminalOutcome,
   recordAgentRunTerminalOutcome,
 } from "./agent-run-terminal-outcome.js";
+import { createChannelPartialDeliveryError } from "./delivery-result.js";
 import { hasVisibleChannelTurnDispatch } from "./dispatch-result.js";
 import { dispatchAssembledChannelTurn, dispatchRoutedChannelTurn } from "./lifecycle.js";
 import {
@@ -50,6 +51,7 @@ import {
 } from "./run-channel-turn.delivery.test-helpers.js";
 import {
   assembledTurn,
+  expectMessagesSent,
   finalDispatch,
   finalInfo,
   reply,
@@ -766,6 +768,71 @@ describe("channel turn delivery", () => {
       expect(deliver).not.toHaveBeenCalled();
     },
   );
+
+  it("observes a native preview separately when a tool was the last payload", async () => {
+    const onDelivered = vi.fn();
+    const result = await runAssembled({
+      dispatchReplyWithBufferedBlockDispatcher: async ({ dispatcherOptions }) => {
+        await dispatcherOptions.deliver(
+          { mediaUrl: "https://example.test/image.png" },
+          { kind: "tool" },
+        );
+        return { queuedFinal: false, counts: { tool: 1, block: 0, final: 0 } };
+      },
+      delivery: {
+        observeMessageSent: true,
+        deliver: async () => ({ visibleReplySent: true, messageIds: ["image"] }),
+        onDelivered,
+        finalizePreview: () => ({
+          visibleReplySent: true,
+          content: "Done",
+          messageIds: ["preview"],
+        }),
+      },
+    });
+    expectMessagesSent(["", "image"], ["Done", "preview"]);
+    expect(onDelivered).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      dispatched: true,
+      dispatchResult: { queuedFinal: false, observedReplyDelivery: true, counts: { final: 0 } },
+    });
+  });
+
+  it.each(["steer", "followup"] as const)(
+    "leaves the preview with the active %s turn",
+    async (deferredToActiveRun) => {
+      const finalizePreview = vi.fn();
+      await runAssembled({
+        dispatchReplyWithBufferedBlockDispatcher: async () => ({
+          queuedFinal: false,
+          counts: { tool: 0, block: 0, final: 0 },
+          deferredToActiveRun,
+        }),
+        delivery: { observeMessageSent: true, deliver: vi.fn(), finalizePreview },
+      });
+      expectNoCalls(finalizePreview, emitMessageSent);
+    },
+  );
+
+  it.each([
+    new Error("close failed"),
+    createChannelPartialDeliveryError(new Error("partial close"), { visibleReplySent: true }),
+  ])("preserves dispatch failure when preview cleanup throws %s", async (closeError) => {
+    const failure = new Error("dispatch failed");
+    const finalizePreview = vi.fn(async () => {
+      throw closeError;
+    });
+    await expect(
+      runAssembled({
+        dispatchReplyWithBufferedBlockDispatcher: async () => {
+          throw failure;
+        },
+        delivery: { observeMessageSent: true, deliver: vi.fn(), finalizePreview },
+      }),
+    ).rejects.toBe(failure);
+    expect(finalizePreview).toHaveBeenCalledOnce();
+    expect(emitMessageSent).not.toHaveBeenCalled();
+  });
 
   it("observes provider-finalized content and identity after deferred delivery settles", async () => {
     const events: string[] = [];

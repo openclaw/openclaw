@@ -307,6 +307,17 @@ describe("createMSTeamsReplyDispatcher", () => {
     expect(contextSendActivity).not.toHaveBeenCalled();
   });
 
+  it("cancels pending progress when a turn ends before the first update", async () => {
+    vi.useFakeTimers();
+    const dispatcher = createDispatcher("personal", {
+      streaming: { mode: "progress", progress: { label: "Working" } },
+    });
+    await startTool(dispatcher);
+    expect(await dispatcher.delivery.finalizePreview?.()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(dispatcher.stream().update).not.toHaveBeenCalled();
+  });
+
   it("keeps quiet Teams approvals visible without exposing tool failures", async () => {
     vi.useFakeTimers();
     const dispatcher = createDispatcher("personal", {
@@ -431,7 +442,12 @@ describe("createMSTeamsReplyDispatcher", () => {
     expect(stream.close).not.toHaveBeenCalled();
     producer.markComplete();
     await producer.waitForIdle();
-    await teams.finishStream();
+    expect(await teams.delivery.finalizePreview?.()).toEqual({
+      visibleReplySent: true,
+      content: "Done",
+      messageIds: ["stream-final"],
+    });
+    expect(await teams.delivery.finalizePreview?.()).toBeUndefined();
     expect(deliveries).toEqual([{ visibleReplySent: true, messageIds: ["image-id"] }]);
     expect(stream.emit.mock.calls).toEqual([
       ["Done"],
@@ -447,7 +463,11 @@ describe("createMSTeamsReplyDispatcher", () => {
     stream.acknowledge("Done");
     stream.canceled = true;
     await teams.dispatcherOptions.onSettled?.();
-    await teams.finishStream();
+    expect(await teams.delivery.finalizePreview?.()).toEqual({
+      visibleReplySent: true,
+      content: "Done",
+      messageIds: ["stream-acknowledged"],
+    });
     expect(record.mock.calls).toEqual([[["stream-acknowledged"]]]);
     expect(stream.close).not.toHaveBeenCalled();
     expect(sendMessagesMock).not.toHaveBeenCalled();
@@ -466,7 +486,7 @@ describe("createMSTeamsReplyDispatcher", () => {
     producer.markComplete();
     await producer.waitForIdle();
     await expectFinalization(deliveries[1], text, ["stream-final"]);
-    await teams.finishStream();
+    expect(await teams.delivery.finalizePreview?.()).toBeUndefined();
     expect(record.mock.calls).toEqual([[["image-id"]], [["stream-final"]]]);
     expect(stream.close).toHaveBeenCalledTimes(1);
     expect(sendMessagesMock).toHaveBeenCalledTimes(1);
@@ -497,17 +517,11 @@ describe("createMSTeamsReplyDispatcher", () => {
       const original = stopped || outcome === "failed";
       const streamId =
         original || outcome === "acknowledged" ? "stream-acknowledged" : "stream-final";
-      if (original) {
-        await expectFinalization(deliveries[0], "Done", [
-          streamId,
-          ...(stopped ? [] : ["image-id"]),
-        ]);
-      } else {
-        await expect(deliveries[0]?.finalization).resolves.toEqual({
-          visibleReplySent: true,
-          messageIds: ["image-id"],
-        });
-      }
+      await expect(deliveries[0]?.finalization).resolves.toEqual(
+        stopped
+          ? { visibleReplySent: false }
+          : { visibleReplySent: true, messageIds: ["image-id"] },
+      );
       if (!stopped) {
         expect(stream.close.mock.invocationCallOrder[0]).toBeLessThan(
           sendMessagesMock.mock.invocationCallOrder[0]!,
@@ -528,6 +542,10 @@ describe("createMSTeamsReplyDispatcher", () => {
         await expectFinalization(deliveries[1], answer, ids);
         expect(receipt).toMatchObject({ counts: { final: { delivered: 1 } } });
       }
+      expect(await teams.delivery.finalizePreview?.()).toEqual(
+        original ? { visibleReplySent: true, content: "Done", messageIds: [streamId] } : undefined,
+      );
+      expect(await teams.delivery.finalizePreview?.()).toBeUndefined();
       expect(record.mock.calls.flat(2).filter((id) => id === streamId)).toHaveLength(1);
       expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual(
         stopped ? [] : remaining ? [image, { text: remaining }] : [image],
@@ -697,6 +715,64 @@ describe("createMSTeamsReplyDispatcher", () => {
       );
       expect(teams.stream().close).toHaveBeenCalledTimes(1);
       expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual([image]);
+    },
+  );
+  it("delivers the complete heading once alongside an image-only final", async () => {
+    const teams = createImageDispatcher();
+    const image = { mediaUrl: "https://example.com/image.png" };
+    const text = "# Deployment complete";
+    teams.replyOptions.onPartialReply?.({ text: "# Deploy" });
+    teams.replyOptions.onPartialReply?.({ text });
+    const stream = teams.stream();
+    expect(stream.emit.mock.calls).toEqual([["**Deploy"], ["ment complete"]]);
+    stream.acknowledge("**Deployment complete");
+    const final = await teams.send(image);
+    await teams.dispatcherOptions.onSettled?.();
+    await expectFinalization(final, text, ["stream-final", "image-id"]);
+    expect(stream.emit).toHaveBeenLastCalledWith(expect.objectContaining({ text: "**" }));
+    expect(stream.close).toHaveBeenCalledTimes(1);
+    expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual([image]);
+    expect(await teams.delivery.finalizePreview?.()).toBeUndefined();
+  });
+
+  it.each(["media", "tool", "stop"])(
+    "keeps unfinished heading text out of a %s delivery",
+    async (kind) => {
+      const teams = createImageDispatcher();
+      const image = { mediaUrl: "https://example.com/image.png" };
+      teams.replyOptions.onPartialReply?.({ text: "# Done **still pending" });
+      const stream = teams.stream();
+      expect(stream.emit.mock.calls).toEqual([["**Done"]]);
+      stream.acknowledge("**Done");
+      if (kind === "stop") {
+        stream.canceled = true;
+      }
+      if (kind === "tool") {
+        expect(await teams.delivery.deliver(image, { kind: "tool" })).toEqual({
+          visibleReplySent: true,
+          messageIds: ["image-id"],
+        });
+        await teams.dispatcherOptions.onSettled?.();
+        expect(await teams.delivery.finalizePreview?.()).toEqual({
+          visibleReplySent: true,
+          content: "**Done**",
+          messageIds: ["stream-final"],
+        });
+      } else {
+        const final = await teams.send(image);
+        await teams.dispatcherOptions.onSettled?.();
+        await expectFinalization(
+          final,
+          kind === "stop" ? "**Done" : "# Done",
+          kind === "stop" ? ["stream-acknowledged"] : ["stream-final", "image-id"],
+        );
+      }
+      expect(stream.close).toHaveBeenCalledTimes(kind === "stop" ? 0 : 1);
+      expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual(
+        kind === "stop" ? [] : [image],
+      );
+      expect(JSON.stringify(stream.emit.mock.calls)).not.toContain("pending");
+      expect(await teams.delivery.finalizePreview?.()).toBeUndefined();
     },
   );
 

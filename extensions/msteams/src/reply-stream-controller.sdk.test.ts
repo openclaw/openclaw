@@ -396,6 +396,29 @@ describe("Microsoft Teams SDK acknowledged stream fallback", () => {
 });
 
 describe("Teams partial streams with formatted Markdown", () => {
+  it("extends a growing heading through a media-only final", async () => {
+    const scenario = "heading-media";
+    const { controller, firstAcknowledgement } = createLoopbackController(scenario);
+    controller.onPartialReply({ text: "# Deploy" });
+    await firstAcknowledgement;
+    controller.onPartialReply({ text: "# Deployment complete" });
+    const image = { mediaUrl: "https://example.test/image.png" };
+    expect(controller.preparePayload(image)).toEqual(image);
+    const result = await controller.finalize();
+    const content = "**Deployment complete**";
+    expect(result).toMatchObject({
+      ...receipt(scenario, content),
+      logicalContent: "# Deployment complete",
+    });
+    const sent = scenarioRequests(scenario);
+    expect(sent.every((entry) => entry.status === 201 && content.startsWith(entry.text))).toBe(
+      true,
+    );
+    expect(sent.filter(({ type }) => type === "message")).toEqual([
+      expect.objectContaining({ text: content }),
+    ]);
+  });
+
   it("streams the final message's formatting so Teams accepts every update", async () => {
     const scenario = "prefix-format";
     const reply =

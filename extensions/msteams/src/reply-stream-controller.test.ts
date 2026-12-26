@@ -63,7 +63,7 @@ describe("createTeamsReplyStreamController", () => {
     const ctrl = makeController(stream);
     ctrl.onPartialReply({ text: "# Sta" });
     ctrl.onPartialReply({ text: "# Status\n" });
-    expect(stream.emit.mock.calls).toEqual([["**Status**"]]);
+    expect(stream.emit.mock.calls).toEqual([["**Sta"], ["tus**"]]);
     stream.acknowledge("**Status**");
     stream.close.mockRejectedValueOnce(new Error("network failure"));
     expect(ctrl.preparePayload({ text: "# Status\nAll good" })).toBeUndefined();
@@ -236,12 +236,21 @@ describe("createTeamsReplyStreamController", () => {
     },
   );
 
+  it("closes only the emitted heading when a turn ends without another payload", async () => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "# Done **still pending" });
+    expect(stream.emit.mock.calls).toEqual([["**Done"]]);
+    await expect(ctrl.finalize()).resolves.toMatchObject({ content: "**Done**" });
+    expect(stream.emit).toHaveBeenLastCalledWith(expect.objectContaining({ text: "**" }));
+  });
+
   it("leaves the turn to block delivery when held text was never streamed", () => {
     const stream = makeStream();
     const ctrl = makeController(stream);
-    ctrl.onPartialReply({ text: "# Checking the logs now." });
-    expect(ctrl.preparePayload({ text: "# Checking the logs now." })).toEqual({
-      text: "# Checking the logs now.",
+    ctrl.onPartialReply({ text: "**Checking the logs now." });
+    expect(ctrl.preparePayload({ text: "**Checking the logs now." })).toEqual({
+      text: "**Checking the logs now.",
     });
     ctrl.onPartialReply({ text: "Here is what I found." });
     expect(ctrl.preparePayload({ text: "Here is what I found." })).toEqual({
@@ -253,11 +262,11 @@ describe("createTeamsReplyStreamController", () => {
   it("does not start the stream on a second segment while the first is held", () => {
     const stream = makeStream();
     const ctrl = makeController(stream);
-    ctrl.onPartialReply({ text: "# Checking the logs now." });
+    ctrl.onPartialReply({ text: "**Checking the logs now." });
     ctrl.onPartialReply({ text: "Here is what I found." });
     expect(stream.emit).not.toHaveBeenCalled();
-    expect(ctrl.preparePayload({ text: "# Checking the logs now." })).toEqual({
-      text: "# Checking the logs now.",
+    expect(ctrl.preparePayload({ text: "**Checking the logs now." })).toEqual({
+      text: "**Checking the logs now.",
     });
   });
 
