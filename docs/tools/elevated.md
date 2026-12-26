@@ -107,7 +107,7 @@ Allowlist entry formats:
 - **Separate from `/exec`**: the `/exec` directive adjusts per-session exec defaults (host, security, ask, node) for authorized senders and does not require elevated mode.
 
 <Note>
-  The `!` chat command (alias `/bash`) needs both `tools.elevated` and `tools.bash.enabled`. If you disable elevated, `!` stops working too.
+  The `!` chat command (alias `/bash`) needs both `tools.elevated` and `commands.bash: true` (see [Slash commands](/tools/slash-commands)). If you disable elevated, `!` stops working too.
 </Note>
 
 ## Related
