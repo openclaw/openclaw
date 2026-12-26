@@ -56,8 +56,7 @@ async function answers(
   const request = {
     url,
     init: { method: "HEAD" },
-    signal,
-    timeoutMs: ANSWER_TIMEOUT_MS,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(ANSWER_TIMEOUT_MS)]),
     maxRedirects: 0,
     policy: VPN_ADDRESSES,
     lookupFn,

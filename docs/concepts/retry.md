@@ -107,6 +107,7 @@ These keep the limits above and do not wait:
 
 - Models on this computer or your local network.
 - Providers with an `http://` address, because a sign-in page could answer in their place.
+- Certificate errors, including a sign-in page that answers in place of an `https://` provider.
 - Providers reached through their own `request.proxy` or `request.tls` settings, or through the debug proxy.
 - Runtimes that make their own model requests, such as Codex and CLI backends.
 

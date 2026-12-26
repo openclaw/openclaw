@@ -489,9 +489,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         return false;
       }
       const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
-      const connectionFailed =
-        !retry.providerAnswered &&
-        (retry.reason === "timeout" || retry.reason === "tls_certificate");
+      const connectionFailed = !retry.providerAnswered && retry.reason === "timeout";
       if (
         (!hasFallback ||
           (retry.failoverEligible === false && !retry.fallbackAfterRetry) ||

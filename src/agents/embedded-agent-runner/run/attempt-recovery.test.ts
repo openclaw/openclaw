@@ -834,7 +834,6 @@ describe("recoverEmbeddedRunAttempt", () => {
     it.each([
       ["a finished command", {}, false],
       ["a command that still runs", { asyncStarted: true }, true],
-      ["a certificate error", { errorCode: "CERT_HAS_EXPIRED" }, true],
       ["a command in a run without a model chain", { isFinalFallbackAttempt: undefined }, true],
       [
         "an HTTP 408 answer",
@@ -854,6 +853,18 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(recovery.action).toBe("retry");
       const statuses = onAgentEvent.mock.calls.map(([event]) => event.data.reason);
       expect(statuses).toEqual([waits ? "offline" : "timeout"]);
+    });
+
+    it("hands a certificate error to the fallback without checking the network", async () => {
+      vi.mocked(isNetworkOffline).mockResolvedValueOnce(true);
+      const { recovery } = await recoverAfterTransportDrop({
+        fallbackConfigured: true,
+        isFinalFallbackAttempt: false,
+        effectiveModel: { baseUrl: "https://models.example.test/v1" } as Model,
+        errorCode: "CERT_HAS_EXPIRED",
+      });
+      vi.mocked(isNetworkOffline).mockReset().mockResolvedValue(false);
+      expect(recovery.action).toBe("proceed");
     });
 
     it("leaves an offline turn to the first model when the fallback's window is too small", async () => {

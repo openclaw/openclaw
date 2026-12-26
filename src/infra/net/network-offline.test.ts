@@ -4,7 +4,9 @@ const network = vi.hoisted(() => ({
   dns: {} as Record<string, string>,
   hostsFile: {} as Record<string, string>,
   answering: [] as string[],
+  silent: false,
 }));
+const timeoutWarning = vi.hoisted(() => vi.fn());
 
 function resolveFrom(...tables: Record<string, string>[]) {
   return async (host: string) => {
@@ -29,6 +31,18 @@ vi.mock("node:dns/promises", async (importOriginal) => ({
   },
 }));
 
+// mock-isolation: observe fetch timeout warnings without a real log sink.
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (name: string) =>
+      name === "fetch-timeout"
+        ? { ...actual.createSubsystemLogger(name), warn: timeoutWarning }
+        : actual.createSubsystemLogger(name),
+  };
+});
+
 const { isNetworkOffline } = await import("./network-offline.js");
 
 const MODEL = "models.example.test";
@@ -36,8 +50,14 @@ const online = {
   dns: { [MODEL]: "44.0.0.10", "docs.openclaw.ai": "44.0.0.20", "github.com": "44.0.0.30" },
   hostsFile: {},
   answering: [MODEL, "docs.openclaw.ai", "github.com"],
+  silent: false,
 };
-const request = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+const request = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  if (network.silent) {
+    return await new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    });
+  }
   const { hostname } = new URL(input instanceof Request ? input.url : input);
   if (!network.answering.includes(hostname) && !network.answering.includes("*")) {
     throw new TypeError("fetch failed");
@@ -51,6 +71,7 @@ beforeEach(() => {
   }
   vi.stubGlobal("fetch", request);
   request.mockClear();
+  timeoutWarning.mockClear();
   Object.assign(network, structuredClone(online));
 });
 
@@ -100,6 +121,13 @@ it.each([
 ])("judges the network when %s", async (_name, state, offline) => {
   Object.assign(network, state);
   await expect(isNetworkOffline(`https://${MODEL}/v1`)).resolves.toBe(offline);
+});
+
+it("checks a silent network without a warning for each request", async () => {
+  network.silent = true;
+  await expect(isNetworkOffline(`https://${MODEL}/v1`)).resolves.toBe(true);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(timeoutWarning).not.toHaveBeenCalled();
 });
 
 it("asks only for headers and sends nothing about the model request", async () => {
