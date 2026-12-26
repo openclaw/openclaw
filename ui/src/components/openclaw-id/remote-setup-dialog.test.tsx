@@ -356,11 +356,11 @@ it("explains a refused cancellation and follows the Gateway into switching", asy
   await shows("Cancel setup in the original tab");
   expect(document.body.textContent).not.toContain("Private server diagnostic");
   h.emitEvent("openclawId.people.changed", {});
-  await vi.advanceTimersByTimeAsync(4_000);
-  await shows("Cancel setup in the original tab");
+  await vi.advanceTimersByTimeAsync(0);
   expect(request).toHaveBeenCalledTimes(3);
-  request.mockRejectedValueOnce(refusal("setup_refused"));
-  await click("Sign in to cancel");
+  await shows("Cancel setup in the original tab");
+  expect(document.body.textContent).toContain("Sign in to cancel");
+  await vi.advanceTimersByTimeAsync(2_000);
   await shows("Switching remote access");
   expect(document.body.textContent).not.toContain("Sign in to cancel");
   expect(document.body.textContent).not.toContain("Cancel setup in the original tab");
@@ -1023,9 +1023,30 @@ it("moves on by itself when this copy takes over the registration", async () => 
 it.each([
   { state: "unavailable" },
   { state: "running", relayOnline: false, relayDenied: "not authorized" },
-])("offers Refresh at once when the tunnel can't recover by itself: $state", async (tunnel) => {
-  open({ ...active, status: { state: "on", tunnel } });
+])("offers Refresh at once but keeps checking when the tunnel is $state", async (tunnel) => {
+  useWaitTimers();
+  const blocked: OpenClawIdStatusResult = { ...active, status: { state: "on", tunnel } };
+  const { request } = open(blocked);
   await shows("isn’t ready yet");
+  expect(refreshButton()).toBeDefined();
+  request.mockResolvedValueOnce(blocked);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("isn’t ready yet");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+
+it("stops checking a failed start after 90 seconds", async () => {
+  useWaitTimers();
+  const failed: OpenClawIdStatusResult = { ...active, status: { state: "failed" } };
+  const { request } = open(failed);
+  request.mockResolvedValue(failed);
+  await shows("isn’t ready yet");
+  await vi.advanceTimersByTimeAsync(92_000);
+  const reads = request.mock.calls.length;
+  expect(reads).toBeGreaterThan(40);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(request).toHaveBeenCalledTimes(reads);
   expect(refreshButton()).toBeDefined();
 });
 

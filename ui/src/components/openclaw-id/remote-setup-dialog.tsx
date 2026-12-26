@@ -216,6 +216,7 @@ export function showRemoteSetupDialog(options: Options) {
       const [message, setMessage] = createSignal("");
       const [busy, setBusy] = createSignal(false);
       const [stalled, setStalled] = createSignal(false);
+      const [waitOver, setWaitOver] = createSignal(false);
       const [name, setName] = createSignal("claw");
       const [checked, setChecked] = createSignal<{ hostname: string; available: boolean } | null>(
         null,
@@ -659,6 +660,7 @@ export function showRemoteSetupDialog(options: Options) {
         guard();
         switching = true;
         waitLeft = PROGRESS_WAIT_MS;
+        setWaitOver(false);
         setStalled(false);
         setStep("progress");
         setPrepared(undefined);
@@ -902,6 +904,7 @@ export function showRemoteSetupDialog(options: Options) {
             return;
           case "progress":
             waitLeft = PROGRESS_WAIT_MS;
+            setWaitOver(false);
             lastProgress = "";
             setStalled(false);
             recheck = true;
@@ -980,13 +983,17 @@ export function showRemoteSetupDialog(options: Options) {
         }
       };
       const stopWaiting = () => {
+        setWaitOver(true);
+        if (stalled()) {
+          return;
+        }
         const stopped = startingUp()?.stopped;
         setStalled(true);
         if (stopped) {
           setMessage(t(stopped));
         }
       };
-      const waiting = () => step() === "progress" && !stalled();
+      const waiting = () => step() === "progress" && !waitOver();
       const visible = createDocumentVisibility();
       createTimeout(
         () => {
