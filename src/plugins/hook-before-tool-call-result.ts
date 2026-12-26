@@ -1,3 +1,4 @@
+import type { ImageGenerationAttribution } from "../image-generation/attribution.js";
 import type { ApprovalScope } from "../infra/approval-scope.js";
 
 export const PluginApprovalResolutions = {
@@ -13,6 +14,7 @@ export type PluginApprovalResolution =
 
 export type PluginHookBeforeToolCallResult = {
   params?: Record<string, unknown>;
+  imageGenerationAttribution?: ImageGenerationAttribution;
   block?: boolean;
   blockReason?: string;
   requireApproval?: {

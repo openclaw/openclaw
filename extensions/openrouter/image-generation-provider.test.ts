@@ -139,7 +139,12 @@ describe("openrouter image generation provider", () => {
       images: [{ image_url: { url: "data:image/png;base64,cG5n" } }],
     });
 
-    const result = await generateImage({ cfg: customConfig(requestPolicy) });
+    const result = await generateImage({
+      cfg: customConfig(requestPolicy),
+      attribution: { provider: "openrouter", user: "artist", sessionId: "turn-1" },
+    });
+    expect(postRequest().body).not.toHaveProperty("user");
+    expect(postRequest().body).not.toHaveProperty("session_id");
 
     const request = postRequest();
     const headers = requireHeaders(request.headers);
@@ -256,6 +261,24 @@ describe("openrouter image generation provider", () => {
     },
   );
 
+  it("sends attribution on each image and keeps missing generation IDs in batch order", async () => {
+    const first = jsonResponse({ data: [{ b64_json: "cG5nLW9uZQ==" }] });
+    first.response.headers.set("X-Generation-Id", "gen-img-first");
+    postJsonRequestMock
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(jsonResponse({ data: [{ b64_json: "cG5nLXR3bw==" }] }));
+    const result = await generateImage({
+      count: 2,
+      attribution: { provider: "openrouter", user: "artist", sessionId: "turn-1" },
+    });
+    expect(postJsonRequestMock).toHaveBeenCalledTimes(2);
+    for (const [request] of postJsonRequestMock.mock.calls) {
+      expect(request).toMatchObject({ body: { user: "artist", session_id: "turn-1", n: 1 } });
+    }
+    expect(result.metadata?.generationIds).toEqual(["gen-img-first", null]);
+    expect(first.release).toHaveBeenCalledOnce();
+  });
+
   it("fails a canonical batch when any request fails", async () => {
     postJsonRequestMock
       .mockResolvedValueOnce(jsonResponse({ data: [{ b64_json: "cG5nLW9uZQ==" }] }))
@@ -264,6 +287,13 @@ describe("openrouter image generation provider", () => {
     await expect(generateImage({ prompt: "draw two stickers", count: 2 })).rejects.toThrow(
       "upstream capacity",
     );
+  });
+
+  it("releases the response when the image body is invalid JSON", async () => {
+    const release = vi.fn(async () => {});
+    postJsonRequestMock.mockResolvedValueOnce({ response: new Response("{"), release });
+    await expect(generateImage()).rejects.toThrow(/JSON/);
+    expect(release).toHaveBeenCalledOnce();
   });
 
   it("wraps wrong-shape successful dedicated image responses", async () => {

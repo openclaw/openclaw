@@ -219,6 +219,9 @@ async function runImageGeneration(
           inputImages: params.inputImages,
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           providerOptions: params.providerOptions,
+          ...(params.attribution?.provider === candidate.provider
+            ? { attribution: params.attribution }
+            : {}),
           ssrfPolicy: params.ssrfPolicy,
         });
         if (!Array.isArray(result.images) || result.images.length === 0) {
