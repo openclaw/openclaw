@@ -53,9 +53,10 @@ import {
   relaySessions,
   resolveRelayProviderToolCallId,
   retireRelayAgentRuns,
+  stopSteeredReplies,
   type RelaySession,
 } from "./state.js";
-import { currentSteeredReplies, SteeredReplyFollower } from "./steered-reply.js";
+import { SteeredReplyFollower } from "./steered-reply.js";
 import {
   captureRelayVoiceSessionSource,
   closeRelayVoiceSession,
@@ -192,6 +193,7 @@ function finishRelaySessionClose(
   session.harness.close();
   session.outputOwnership.drain?.resolve();
   relaySessions.delete(session.id);
+  stopSteeredReplies(session);
   drainingRelaySessions.add(session);
   forgetUnifiedTalkSession(session.id);
   clearTimeout(session.cleanupTimer);
@@ -316,7 +318,7 @@ export function submitTalkRealtimeRelayToolResult(
   params: RelayToolResult & { relaySessionId: string; connId: string },
 ): void | Promise<void> {
   const session = getAgentRelaySession(params.relaySessionId, params.connId);
-  const followers = currentSteeredReplies(session);
+  const followers = [...session.steeredReplies.values()];
   if (
     params.options?.willContinue === true ||
     session.toolCalls.hasCancelled(params.callId) ||
@@ -374,7 +376,6 @@ export function followSteeredTalkConsult(params: {
     if (session.connId !== params.connId || !callId) {
       continue;
     }
-    currentSteeredReplies(session);
     let follower = session.steeredReplies.get(params.steeredRunId);
     if (!follower) {
       follower = new SteeredReplyFollower(session, params.steeredRunId, (result) =>
@@ -732,6 +733,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     }
   }
   const terminalEpoch = ++session.toolResultEpoch;
+  stopSteeredReplies(session);
   session.forcedTerminalProviderResults.clear();
   if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {
     throw new Error("Realtime relay cancellation could not record tool state");

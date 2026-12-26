@@ -275,7 +275,6 @@ export type RelayAgentRunRegistration = {
 
 /** Follows the active run that one or more consults were steered into. */
 export type SteeredReplies = {
-  readonly isCurrent: boolean;
   add: (callId: string) => void;
   holds: (callId: string) => boolean;
   stop: () => void;
@@ -520,11 +519,19 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
   session.activeAgentToolCalls.clear();
 }
 
+/** Releases followers along with the turn, provider conversation, or call they speak into. */
+export function stopSteeredReplies(session: RelaySession): void {
+  for (const follower of session.steeredReplies.values()) {
+    follower.stop();
+  }
+}
+
 export function resetTalkRealtimeRelayContinuity(
   session: RelaySession,
   reason = "session.continuity.reset",
 ): TalkEvent | undefined {
   session.toolResultEpoch += 1;
+  stopSteeredReplies(session);
   const retiredCallIds = new Set<string>([
     ...session.activeAgentToolCalls.keys(),
     ...session.toolCalls.cancelledCallIds(),

@@ -22,6 +22,7 @@ import {
 import {
   cancelTalkRealtimeRelayTurn,
   followSteeredTalkConsult,
+  stopTalkRealtimeRelaySession,
   submitTalkRealtimeRelayToolResult,
 } from "./operations.js";
 import type { RelayAgentRunRegistration, RelaySession } from "./state.js";
@@ -262,9 +263,10 @@ describe("steered realtime relay consults", () => {
     steer("second");
     steer("third");
     reply("The answer");
+    await vi.advanceTimersByTimeAsync(0);
     expect(results()).toEqual([
-      ["second", delivered, silent],
       ["third", { result: "The answer" }],
+      ["second", delivered, silent],
     ]);
   });
 
@@ -425,21 +427,77 @@ describe("steered realtime relay consults", () => {
     ]);
   });
 
+  it.each([{ refused: false }, { refused: true }])(
+    "closes an older consult by what became of the shared answer (%j)",
+    async ({ refused }) => {
+      voiceBound(false);
+      steer("second");
+      steer("third");
+      if (refused) {
+        bridge.submitToolResult.mockImplementationOnce(() => {
+          throw new Error("provider rejected");
+        });
+      }
+      reply("The answer");
+      await playResponse();
+      await end();
+      expect(results().slice(1)).toEqual(
+        refused
+          ? [
+              ["second", unspoken(UNHEARD), silent],
+              ["third", UNHEARD],
+            ]
+          : [["second", delivered, silent]],
+      );
+    },
+  );
+
+  it.each([{ refused: false }, { refused: true }])(
+    "waits for a slow provider to take the shared answer before closing the rest (%j)",
+    async ({ refused }) => {
+      voiceBound(false);
+      steer("second");
+      steer("third");
+      const answer = Promise.withResolvers<void>();
+      bridge.submitToolResult.mockReturnValueOnce(answer.promise);
+      reply("The answer");
+      await end();
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(results()).toEqual([["third", { result: "The answer" }]]);
+      if (refused) {
+        answer.reject(new Error("provider rejected"));
+      } else {
+        answer.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(results().slice(1)).toEqual(
+        refused
+          ? [
+              ["second", unspoken(UNHEARD), silent],
+              ["third", UNHEARD],
+            ]
+          : [["second", delivered, silent]],
+      );
+    },
+  );
+
   describe("when closing an older consult fails", () => {
     function answerNewest(closeOlder: (error: Error) => void) {
       steer("second");
       steer("third");
-      bridge.submitToolResult.mockImplementationOnce(() => closeOlder(new Error("rejected")));
+      bridge.submitToolResult
+        .mockImplementationOnce(() => {})
+        .mockImplementationOnce(() => closeOlder(new Error("rejected")));
       reply("The answer");
       return vi.advanceTimersByTimeAsync(0);
     }
 
-    it("answers the newest one without an error, as Gemini reports a refusal it throws", async () => {
+    it("shows no error, as Gemini reports a refusal it throws", async () => {
       await answerNewest((error) => {
         request.onError?.(error);
         throw error;
       });
-      expect(results().slice(1)).toEqual([["third", { result: "The answer" }]]);
+      expect(results()[0]).toEqual(["third", { result: "The answer" }]);
       expect(relayErrors()).toEqual([]);
     });
 
@@ -455,25 +513,6 @@ describe("steered realtime relay consults", () => {
         expect(results().slice(2)).toEqual([["second", delivered, silent]]);
       },
     );
-
-    it("reports both once when the newest one is refused too", async () => {
-      voiceBound(false);
-      const refuse = (error: Error) => {
-        throw error;
-      };
-      steer("second");
-      steer("third");
-      bridge.submitToolResult
-        .mockImplementationOnce(() => refuse(new Error("rejected")))
-        .mockImplementationOnce(() => refuse(new Error("rejected")));
-      reply("The answer");
-      await vi.advanceTimersByTimeAsync(0);
-      await end();
-      expect(results().slice(2)).toEqual([
-        ["second", unspoken(UNHEARD), silent],
-        ["third", UNHEARD],
-      ]);
-    });
 
     it.each([
       ["another provider error", () => {}],
@@ -749,6 +788,39 @@ describe("steered realtime relay consults", () => {
     expect(results()).toHaveLength(1);
     expect(laterTexts()).toEqual([]);
     expect(relay.steeredReplies.size).toBe(0);
+  });
+
+  it.each<[string, () => unknown]>([
+    [
+      "the call ends",
+      () => stopTalkRealtimeRelaySession({ relaySessionId: relay.id, connId: relay.connId }),
+    ],
+    [
+      "the turn is cancelled",
+      () => cancelTalkRealtimeRelayTurn({ relaySessionId: relay.id, connId: relay.connId }),
+    ],
+    [
+      "the provider lost the conversation",
+      () => request.onEvent?.({ direction: "client", type: "session.continuity.reset" }),
+    ],
+  ])("releases the run it follows when %s", async (_name, retire) => {
+    steer("second");
+    const [follower] = relay.steeredReplies.values();
+    const observed = vi.fn();
+    const finished = vi.fn();
+    Object.assign(follower!, {
+      observe: observed,
+      observeSentReply: observed,
+      routeLaterTexts: observed,
+      finish: finished,
+    });
+    void retire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(finished).toHaveBeenCalledExactlyOnceWith(null);
+    expect(relay.steeredReplies.size).toBe(0);
+    emitSteeredUserInput(runId);
+    sendClosing("Never spoken");
+    expect(observed).not.toHaveBeenCalled();
   });
 
   it("joins replies that arrive faster than they can be spoken", async () => {

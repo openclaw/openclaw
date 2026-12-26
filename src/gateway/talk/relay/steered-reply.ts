@@ -10,7 +10,7 @@ import {
   onSessionTranscriptUpdate,
   type SessionTranscriptUpdate,
 } from "../../../sessions/transcript-events.js";
-import { runOutsideAsyncWorkScope } from "../../../shared/async-work-scope.js";
+import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../../shared/run-failure-notice.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
@@ -64,8 +64,10 @@ export class SteeredReplyFollower implements SteeredReplies {
   private waitingTexts: string[] | undefined;
   private readonly waitingAnswers = new Set<{ recipient?: string; callIds: string[] }>();
   private readonly unheardCallIds = new Set<string>();
-  /** Older consults closed in favor of a newer one, which may be refused and leave them open. */
-  private readonly supersededBy = new Map<string, string>();
+  /** Older consults whose newer one got the answer; the provider may refuse to close them. */
+  private readonly answeredCallIds = new Set<string>();
+  private readonly answering = new Set<Promise<void>>();
+  private readonly work = new AsyncWorkScope();
   private waitingLaterEntries = 0;
   private preambleOpen = false;
   /** Whether later texts answer a message that wasn't spoken here: the open one, and those after it. */
@@ -84,17 +86,17 @@ export class SteeredReplyFollower implements SteeredReplies {
       onAgentEventForRun(runId, (event) => this.observe(event)),
       onSessionTranscriptUpdate((update) => this.observeSentReply(update)),
       onSteeredUserInput((steeredRunId) => {
-        if (steeredRunId === runId && this.isCurrent) {
+        if (steeredRunId === runId) {
           this.routeLaterTexts(true);
         }
       }),
     ];
     void runOutsideAsyncWorkScope(() =>
-      waitForAgentJob({ runId, timeoutMs: RELAY_SESSION_TTL_MS }),
+      this.work.track(() => waitForAgentJob({ runId, timeoutMs: RELAY_SESSION_TTL_MS })),
     ).then((job) => this.finish(job));
   }
 
-  get isCurrent(): boolean {
+  private get isCurrent(): boolean {
     return (
       relaySessions.get(this.session.id) === this.session &&
       this.session.toolResultEpoch === this.epoch
@@ -124,6 +126,7 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   stop(): void {
     this.unsubscribe();
+    this.work.beginClose();
     if (this.session.steeredReplies.get(this.runId) === this) {
       this.session.steeredReplies.delete(this.runId);
     }
@@ -137,7 +140,7 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   /** The agent may answer with the `message` tool, which reaches the chat without assistant text. */
   private observeSentReply({ runId, message }: SessionTranscriptUpdate): void {
-    if (runId !== this.runId || !this.isCurrent) {
+    if (runId !== this.runId) {
       return;
     }
     const mirror = asOptionalRecord(asOptionalRecord(message)?.openclawDeliveryMirror);
@@ -150,10 +153,6 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   private observe({ stream, data }: AgentEventPayload): void {
-    if (!this.isCurrent) {
-      this.stop();
-      return;
-    }
     if (stream === "assistant") {
       this.observeText(data);
     } else if (stream === "item" && data.kind === "preamble") {
@@ -298,13 +297,13 @@ export class SteeredReplyFollower implements SteeredReplies {
     const open = this.stillOpen(callIds);
     const newest = open.at(-1);
     if (newest !== undefined) {
-      return open.map((callId) => {
-        if (callId === newest) {
-          return this.answer(callId, texts.join("\n\n"));
-        }
-        this.supersededBy.set(callId, newest);
-        return this.settleSilently(callId, buildAlreadyDeliveredToolResult());
-      });
+      const answer: Promise<void> = this.answer(
+        newest,
+        texts.join("\n\n"),
+        open.slice(0, -1),
+      ).finally(() => this.answering.delete(answer));
+      this.answering.add(answer);
+      return [answer];
     }
     const text = laterTexts.join("\n\n");
     return text
@@ -317,13 +316,26 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   /** A refused answer isn't repeated; the caller hears at the end of the run that it is in the chat. */
-  private async answer(callId: string, text: string): Promise<void> {
+  private async answer(callId: string, text: string, older: string[]): Promise<void> {
     try {
       await this.session.speech.speak(() => this.settle(callId, { result: text }));
     } catch (error) {
-      this.unheardCallIds.add(callId);
+      for (const unheard of [...older, callId]) {
+        this.unheardCallIds.add(unheard);
+      }
       throw error;
     }
+    if (!this.isCurrent) {
+      return;
+    }
+    for (const answered of older) {
+      this.answeredCallIds.add(answered);
+    }
+    await Promise.all(
+      this.stillOpen(older).map((answered) =>
+        this.settleSilently(answered, buildAlreadyDeliveredToolResult()),
+      ),
+    );
   }
 
   /** The caller misses nothing when this is refused, so it is logged and doesn't count as a Talk error. */
@@ -338,12 +350,11 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   private finish(job: Awaited<ReturnType<typeof waitForAgentJob>>): void {
-    this.unsubscribe();
-    this.ended = true;
-    if (!this.isCurrent) {
-      this.stop();
+    if (this.work.isClosing) {
       return;
     }
+    this.unsubscribe();
+    this.ended = true;
     const outcome = job
       ? classifyAgentRunTerminalOutcome(buildAgentRunTerminalOutcome(job))
       : "failure";
@@ -366,30 +377,40 @@ export class SteeredReplyFollower implements SteeredReplies {
         silent = true;
       }
     }
+    const settleOpen = () => {
+      const open = this.stillOpen(this.callIds);
+      const isAnswered = (callId: string) => this.answeredCallIds.has(callId);
+      const isUnheard = (callId: string) =>
+        outcome === "success" && this.unheardCallIds.has(callId);
+      const spoken =
+        open.findLast(isUnheard) ??
+        (silent ? undefined : open.findLast((callId) => !isAnswered(callId)));
+      return open.map((callId) => {
+        if (isAnswered(callId)) {
+          return this.settleSilently(callId, buildAlreadyDeliveredToolResult());
+        }
+        const error = isUnheard(callId) ? UNHEARD_TEXT : failure;
+        if (callId === spoken) {
+          return this.session.speech.speak(() => this.settle(callId, error ? { error } : result));
+        }
+        return this.settleSilently(callId, error ? buildUnspokenFailure(error) : result);
+      });
+    };
     this.session.speech.enqueue({
       owner: this,
       run: () => {
         this.stop();
-        const open = this.stillOpen(this.callIds);
-        const isRefused = (callId: string) =>
-          this.unheardCallIds.has(this.supersededBy.get(callId) ?? callId);
-        const isAnswered = (callId: string) => this.supersededBy.has(callId) && !isRefused(callId);
-        const isUnheard = (callId: string) => outcome === "success" && isRefused(callId);
-        const spoken =
-          open.findLast(isUnheard) ??
-          (silent ? undefined : open.findLast((callId) => !isAnswered(callId)));
-        return open.map((callId) => {
-          if (isAnswered(callId)) {
-            return this.settleSilently(callId, buildAlreadyDeliveredToolResult());
-          }
-          const error = isUnheard(callId) ? UNHEARD_TEXT : failure;
-          if (callId === spoken) {
-            return this.session.speech.speak(() => this.settle(callId, error ? { error } : result));
-          }
-          return this.settleSilently(callId, error ? buildUnspokenFailure(error) : result);
-        });
+        return this.answering.size > 0 ? [this.afterAnswers(settleOpen)] : settleOpen();
       },
     });
+  }
+
+  /** A slow provider may still accept or refuse an answer after the queue stopped waiting for it. */
+  private async afterAnswers(settleOpen: () => Array<Promise<void>>): Promise<void> {
+    await Promise.allSettled(this.answering);
+    if (this.isCurrent) {
+      await Promise.all(settleOpen());
+    }
   }
 
   private stillOpen(callIds: string[]): string[] {
@@ -411,15 +432,4 @@ export class SteeredReplyFollower implements SteeredReplies {
       : suppressedToolResultOptions(this.session);
     await this.submit({ callId, result, ...(silent && options ? { options } : {}) });
   }
-}
-
-/** Current followers; ones retired by a cancelled turn or continuity reset are removed. */
-export function currentSteeredReplies(session: RelaySession): SteeredReplies[] {
-  const followers = [...session.steeredReplies.values()];
-  return followers.filter((follower) => {
-    if (!follower.isCurrent) {
-      follower.stop();
-    }
-    return follower.isCurrent;
-  });
 }
