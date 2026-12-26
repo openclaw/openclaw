@@ -5,13 +5,13 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { tryResolveDefaultAgentId } from "../agents/agent-scope.js";
+import { resolveAgentWorkspaceDir, tryResolveDefaultAgentId } from "../agents/agent-scope.js";
 import {
   hasAnyAuthProfileStoreSource,
   hasAuthProfileStoreSourceForProvider,
   isConfiguredAwsSdkAuthProfileForProvider,
 } from "../agents/auth-profiles.js";
-import { resolveMemorySearchConfig } from "../agents/memory-search.js";
+import { isMemorySearchEnabled, resolveMemorySearchConfig } from "../agents/memory-search.js";
 import {
   resolveApiKeyForProviderCore,
   resolveEnvApiKey,
@@ -34,7 +34,10 @@ import {
   OPENAI_COMPATIBLE_MODEL_APIS,
 } from "../plugins/embedding-provider-config.js";
 import { isInstalledPluginEnabled } from "../plugins/installed-plugin-index.js";
-import { resolveManifestOwnerBasePolicyBlock } from "../plugins/manifest-owner-policy.js";
+import {
+  isActivatedManifestOwner,
+  resolveManifestOwnerBasePolicyBlock,
+} from "../plugins/manifest-owner-policy.js";
 import {
   getActiveMemoryProviderCore,
   resolveActiveMemoryBackendConfig,
@@ -46,7 +49,7 @@ import {
   listProviderPolicyOwners,
   loadProviderPolicyArtifactsAsync,
 } from "../plugins/provider-public-artifacts.js";
-import { defaultSlotIdForKey } from "../plugins/slots.js";
+import { defaultSlotIdForKey, hasKind } from "../plugins/slots.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
 import { resolveUserPath } from "../utils.js";
 import type { probeGatewayMemoryStatus } from "./doctor-gateway-health.js";
@@ -120,6 +123,26 @@ function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
     return false;
   }
   return entry.enabled === true || entry.config !== undefined;
+}
+
+export function usesWorkspaceMemorySystem(cfg: OpenClawConfig, agentId: string): boolean {
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  const memorySlot = plugins.slots.memory;
+  if (memorySlot === null || !isMemorySearchEnabled(cfg, agentId)) {
+    return false;
+  }
+  if (!memorySlot || memorySlot === defaultSlotIdForKey("memory")) {
+    return true;
+  }
+  const plugin = loadPluginManifestRegistryForPluginRegistry({
+    config: cfg,
+    workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+    includeDisabled: true,
+  }).plugins.find((entry) => entry.id === memorySlot);
+  if (!plugin || !hasKind(plugin.kind, "memory")) {
+    return true;
+  }
+  return !isActivatedManifestOwner({ plugin, normalizedConfig: plugins, rootConfig: cfg });
 }
 
 function resolveActiveMemoryConversationRecallSupport(

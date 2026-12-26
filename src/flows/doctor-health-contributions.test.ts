@@ -379,9 +379,11 @@ vi.mock("../commands/doctor-memory-recall.js", async (importOriginal) => ({
   maybeRepairMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
+// mock-isolation: Contribution fixtures own memory health results; isolate memory provider probes proved by their owner suite.
 vi.mock("../commands/doctor-memory-search.js", () => ({
   noteMemorySearchHealth: mocks.noteMemorySearchHealth,
   collectMemorySearchHealthFindings: mocks.collectMemorySearchHealthFindings,
+  usesWorkspaceMemorySystem: () => true,
 }));
 
 vi.mock("../commands/doctor-web-fetch-proxy.js", () => ({

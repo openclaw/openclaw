@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { createDoctorPrompter, type DoctorPrompter } from "./doctor-prompter.js";
 import { collectWorkspaceSuggestionNotes } from "./doctor-workspace-suggestions.js";
@@ -14,6 +15,7 @@ vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
 import {
   collectWorkspaceBackupTip,
   maybeRepairWorkspaceMemoryHealth,
+  MEMORY_SYSTEM_PROMPT,
   noteWorkspaceMemoryHealth,
   shouldSuggestMemorySystem,
 } from "./doctor-workspace.js";
@@ -31,8 +33,11 @@ it("only suggests memory setup for existing workspaces", async () => {
 
     const suggestions = async (workspace: string) => {
       const notes: string[] = [];
-      for await (const suggestion of collectWorkspaceSuggestionNotes(workspace)) {
-        if (suggestion.includes("Memory system not found in workspace.")) {
+      for await (const suggestion of collectWorkspaceSuggestionNotes(workspace, {
+        cfg: {},
+        agentId: "main",
+      })) {
+        if (suggestion === MEMORY_SYSTEM_PROMPT) {
           notes.push(suggestion);
         }
       }
@@ -394,4 +399,118 @@ describe("root memory repair", () => {
       await expect(fs.readFile(legacyPath, "utf8")).resolves.toBe(legacy);
     },
   );
+
+  const writeMemoryPlugin = async (dir: string, kind: string | null = "memory") => {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "openclaw.plugin.json"),
+      JSON.stringify({
+        id: "Basic-Memory",
+        ...(kind ? { kind } : {}),
+        configSchema: { type: "object" },
+      }),
+    );
+    await fs.writeFile(path.join(dir, "index.js"), "module.exports = { register() {} };\n");
+  };
+
+  const suggestsMemorySystem = async (cfg: OpenClawConfig) => {
+    const notes: string[] = [];
+    for await (const suggestion of collectWorkspaceSuggestionNotes(tmpDir, {
+      cfg,
+      agentId: "helper",
+    })) {
+      notes.push(suggestion);
+    }
+    return notes.includes(MEMORY_SYSTEM_PROMPT);
+  };
+
+  it.each([
+    ["the slot alone", {}, false],
+    ["an enabled entry", { entries: { "Basic-Memory": { enabled: true } } }, false],
+    ["a disabled entry", { entries: { "basic-memory": { enabled: false } } }, true],
+    ["a deny entry", { deny: ["basic-memory"] }, true],
+  ])("follows a slot-selected memory plugin with %s", async (_label, policy, expected) => {
+    const pluginDir = path.join(tmpDir, "installed", "basic-memory");
+    await writeMemoryPlugin(pluginDir);
+    const cfg = {
+      plugins: { load: { paths: [pluginDir] }, slots: { memory: "Basic-Memory" }, ...policy },
+    } as OpenClawConfig;
+    expect(await suggestsMemorySystem(cfg)).toBe(expected);
+  });
+
+  it.each([
+    ["the slot alone", {}, true],
+    ["an enabled entry", { entries: { "basic-memory": { enabled: true } } }, false],
+  ])("follows a workspace memory plugin with %s", async (_label, policy, expected) => {
+    await writeMemoryPlugin(path.join(tmpDir, ".openclaw", "extensions", "basic-memory"));
+    const cfg = {
+      agents: { entries: { helper: { workspace: tmpDir } } },
+      plugins: { slots: { memory: "Basic-Memory" }, ...policy },
+    } as OpenClawConfig;
+    expect(await suggestsMemorySystem(cfg)).toBe(expected);
+  });
+
+  it("keeps the suggestion for an agent that cannot see another agent's workspace plugin", async () => {
+    const otherWorkspace = path.join(tmpDir, "other");
+    await writeMemoryPlugin(path.join(otherWorkspace, ".openclaw", "extensions", "basic-memory"));
+    const cfg = {
+      agents: { entries: { helper: { workspace: tmpDir }, other: { workspace: otherWorkspace } } },
+      plugins: {
+        slots: { memory: "Basic-Memory" },
+        entries: { "basic-memory": { enabled: true } },
+      },
+    } as OpenClawConfig;
+    expect(await suggestsMemorySystem(cfg)).toBe(true);
+  });
+
+  it.each([
+    ["another kind", "context-engine"],
+    ["no kind", null],
+  ])("keeps the suggestion when the slot plugin declares %s", async (_label, kind) => {
+    const pluginDir = path.join(tmpDir, "installed", "basic-memory");
+    await writeMemoryPlugin(pluginDir, kind);
+    const cfg = {
+      plugins: { load: { paths: [pluginDir] }, slots: { memory: "Basic-Memory" } },
+    } as OpenClawConfig;
+    expect(await suggestsMemorySystem(cfg)).toBe(true);
+  });
+
+  it.each([
+    ["a slot that names no installed plugin", { plugins: { slots: { memory: "absent" } } }, true],
+    ["memory plugins turned off", { plugins: { slots: { memory: "none" } } }, false],
+    ["memory search turned off", { memory: { search: { enabled: false } } }, false],
+    [
+      "memory search turned off for this agent",
+      { agents: { entries: { helper: { memory: { search: { enabled: false } } } } } },
+      false,
+    ],
+    [
+      "memory search turned off for another agent",
+      { agents: { entries: { other: { memory: { search: { enabled: false } } } } } },
+      true,
+    ],
+  ])("suggests the memory system with %s", async (_label, cfg, expected) => {
+    expect(await suggestsMemorySystem(cfg as OpenClawConfig)).toBe(expected);
+  });
+
+  it("suggests the memory system only to the agent that turns memory search on when it is off by default", async () => {
+    const cfg = {
+      memory: { search: { enabled: false } },
+      agents: { entries: { reader: { memory: { search: { enabled: true } } } } },
+    } as OpenClawConfig;
+    const notesFor = async (agentId: string) => {
+      const workspaceDir = path.join(tmpDir, agentId);
+      await fs.mkdir(workspaceDir);
+      const notes: string[] = [];
+      for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir, {
+        cfg,
+        agentId,
+      })) {
+        notes.push(suggestion);
+      }
+      return notes;
+    };
+    expect(await notesFor("main")).toEqual([WORKSPACE_BACKUP_TIP]);
+    expect(await notesFor("reader")).toEqual([WORKSPACE_BACKUP_TIP, MEMORY_SYSTEM_PROMPT]);
+  });
 });

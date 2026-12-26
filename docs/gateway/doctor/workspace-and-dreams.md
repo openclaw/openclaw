@@ -12,7 +12,7 @@ read_when:
     Doctor saves its config changes and records in the config that it ran.
   </Accordion>
   <Accordion title="19. Workspace tips (backup + memory system)">
-    Doctor suggests a memory setup when the workspace has none, and a backup when the workspace is not in git. See [Agent workspace](/concepts/agent-workspace).
+    Doctor notes a missing optional `MEMORY.md`, and suggests a backup when the workspace is not in git. It skips the memory note for an agent with memory search off, when `plugins.slots.memory` is `none`, and when that slot selects another memory plugin whose manifest and enablement allow it to load. A load failure of that plugin is reported separately. See [Agent workspace](/concepts/agent-workspace).
 
     When both `MEMORY.md` and the older `memory.md` exist, `openclaw doctor --fix` can merge them. It first saves the originals under `.openclaw-repair/root-memory/`. If the merge fails, `MEMORY.md` stays unchanged. Restore the archived `memory.md` before you retry.
 
