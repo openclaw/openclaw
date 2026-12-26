@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
@@ -612,6 +613,54 @@ describe("CommandPalette search", () => {
       }
     },
   );
+
+  it("puts close matches first and fills remaining archive slots with message links", async () => {
+    const session = (id: string, title = id) => createSessionResult("agent:main:" + id, title);
+    const titles = session("ticket", "Night train tickets");
+    titles.sessions.push(...session("route", "Night train route").sessions);
+    const page = (a: string, b: string) => {
+      const roster = session(a);
+      roster.sessions.push(...session(b).sessions);
+      const first = transcriptResult(roster, "Take a train back late at night.");
+      const second = transcriptResult(session(b), "Board the night train.").results[0]!;
+      return {
+        ...first,
+        results: [
+          { ...first.results[0]!, role: "user", score: 1.1 },
+          { ...second, messageId: "weak", snippet: "Night came after the train left." },
+          second,
+        ],
+      };
+    };
+    const { palette, context, queryAll } = await mountSearch({
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        if (isRecord(params) && isRecord(params.scope) && params.scope.archived === true) {
+          const archived = page("Lisbon", "Paris");
+          for (const row of archived.sessions ?? []) {
+            row.archived = true;
+          }
+          return archived;
+        }
+        return page("Vienna", "Berlin");
+      },
+    });
+    context.sessions.list = async (options) =>
+      options?.archivedFilter === "archived" ? titles : { ...titles, sessions: [], count: 0 };
+    await searchPalette(palette, "night train");
+    const rows = [...queryAll(".cmd-palette__item--session")];
+    expect(rows.map((row) => row.querySelector(".cmd-palette__item-title")?.textContent)).toEqual([
+      "Night train tickets",
+      "Night train route",
+      "Berlin",
+      "Vienna",
+      "Paris",
+    ]);
+    expect(rows.at(-1)?.textContent).toContain("Archived");
+    expect(rows.at(-1)?.getAttribute("href")).toContain("?message=message&transcript=Paris");
+  });
 
   it.each(["success", "failure"] as const)(
     "keeps live results and the keyboard choice when archived search ends with %s",

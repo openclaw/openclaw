@@ -667,11 +667,13 @@ export class CommandPaletteState {
       }
     };
     let transcriptPending = true;
-    const messages = (query: string) =>
+    const messages = (query: string, archived = false) =>
       searchVisibleSessionTranscripts({
         client,
         query,
-        listOptions: SESSION_SEARCH_SCOPE,
+        listOptions: archived
+          ? { ...SESSION_SEARCH_SCOPE, archivedFilter: "archived" }
+          : SESSION_SEARCH_SCOPE,
         isCurrent,
       }).catch(() => null);
     const transcriptSearch = messages(search).finally(() => {
@@ -679,6 +681,9 @@ export class CommandPaletteState {
     });
     try {
       const reads = listCommandPaletteSessions(readSessionList, search);
+      const archivedSearch = reads.archived.then((archived) =>
+        archived ? messages(search, true) : null,
+      );
       const result = await reads.live;
       if (!isCurrent() || !result) {
         return;
@@ -704,12 +709,13 @@ export class CommandPaletteState {
       }
       let transcriptResult = await transcriptSearch;
       let archivedRows: typeof visibleRows | undefined;
-      const buildItems = () =>
+      const buildItems = (archivedMessages?: typeof transcriptResult) =>
         buildCommandPaletteSessionItems({
           ...live,
           transcriptResult,
           activeId: this.activeId,
           archivedRows,
+          archivedMessages,
         });
       void reads.archived.then((archived) => {
         if (isCurrent() && archived?.sessions.length) {
@@ -726,7 +732,7 @@ export class CommandPaletteState {
         !transcriptResult.indexing &&
         !transcriptResult.truncated
       ) {
-        const words = await searchPaletteWords(search, reads.titles, messages);
+        const words = await searchPaletteWords(search, reads.titles, (query) => messages(query));
         if (words) {
           live.visibleRows = words.visibleRows;
           live.visibleKeys = new Set(words.visibleRows.map((row) => row.key));
@@ -744,10 +750,12 @@ export class CommandPaletteState {
           : transcriptResult.results.length > 0
             ? "more"
             : "none-recent";
-      this.sessionItems =
-        listed && !transcriptResult?.results.length && !transcriptResult?.sessions?.length
-          ? listed
-          : buildItems();
+      this.sessionItems = buildItems();
+      this.changed();
+      const archivedMessages = await archivedSearch;
+      if (isCurrent() && archivedMessages?.results.length) {
+        this.sessionItems = buildItems(archivedMessages);
+      }
     } catch (error) {
       if (isCurrent()) {
         this.sessionSearchFailed = true;
