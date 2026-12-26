@@ -373,7 +373,10 @@ export async function setupGatewayDesktop(params: {
     effects.assertCurrent();
     if (!failure && binding && checked) {
       if (!(await gatewayAllowsComputer(current, checked))) {
-        await prompter.note(policyDenied, title);
+        await prompter.note(
+          "No supported computer action matches the agent’s Gateway policy. Review tools.gatewayPolicy in your config. No new OpenClaw approval was saved. Any OS permissions you granted still apply.",
+          title,
+        );
         return config;
       }
       effects.assertCurrent();

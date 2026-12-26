@@ -193,6 +193,12 @@ it.each([
         expect(saved).toMatchObject({ ...config, ...active });
       } else {
         expect(saved).toEqual(config);
+        expect(prompts.note).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /No supported computer action.*tools[.]gatewayPolicy.*No new OpenClaw approval was saved[.] .*OS permissions.*still apply/,
+          ),
+          expect.any(String),
+        );
       }
     });
   },
