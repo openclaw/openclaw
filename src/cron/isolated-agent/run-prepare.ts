@@ -598,6 +598,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             ? resolvedModelSelection.configuredProfileId
             : undefined;
         const jobProfileId =
+          preflight.configuredFallbackProfileId ??
           (resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined) ??
           resolveCronSubscriptionPin(input.job, provider, selectedProfileId);
         const legacyProfileId = jobProfileId

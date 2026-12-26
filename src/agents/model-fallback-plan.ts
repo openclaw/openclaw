@@ -33,6 +33,7 @@ type Selection = Pick<
   | "agentId"
   | "agentDir"
   | "resolveConfiguredAuthProfileId"
+  | "resolveCandidatePin"
   | "sessionKey"
   | "sessionId"
   | "provider"
@@ -78,7 +79,7 @@ export function planModelFallback(
       };
       const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
       const eligiblePin = [
-        params.userLockedAuthProfileId?.trim(),
+        params.resolveCandidatePin?.(candidate) ?? params.userLockedAuthProfileId?.trim(),
         candidate.configuredFallbackProfileId,
       ].find(
         (profileId) =>

@@ -39,7 +39,7 @@ import { deliveryContextFromSession } from "../../utils/delivery-context.read.js
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
-import { resolveCronFallbackAuth, resolveCronFallbackStop } from "../inference-binding.js";
+import { resolveCronFallbackAuth, resolveCronFallbackPolicy } from "../inference-binding.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
@@ -273,7 +273,7 @@ export function createCronPromptExecutor(
             ? params.liveSelection.authProfileId
             : undefined,
         fallbacksOverride: cronFallbacksOverride,
-        stopAfterAttempt: resolveCronFallbackStop(params.job),
+        ...resolveCronFallbackPolicy(params.job, params.liveSelection),
       },
       identity: {
         runId,

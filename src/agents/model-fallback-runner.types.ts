@@ -23,7 +23,8 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   stickySessionFallback?: boolean;
   stickyRefusalFallback?: boolean;
   userLockedAuthProfileId?: string;
-  stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown) => boolean;
+  resolveCandidatePin?: (candidate: ModelFallbackCandidate) => string | undefined;
+  stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown, pin?: string) => boolean;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
   lane?: string;

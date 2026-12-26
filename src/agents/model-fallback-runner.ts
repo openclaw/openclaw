@@ -149,6 +149,7 @@ async function runWithModelFallbackInternal<T>(
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
   let lastError: unknown;
+  let lastPin: string | undefined;
   let requestedModelMemoryNotice: typeof MODEL_MEMORY_FAILURE_NOTICE | undefined;
   let transcriptRejection:
     | { provider: string; model: string; error: TranscriptContinuationUnsupportedError }
@@ -211,14 +212,18 @@ async function runWithModelFallbackInternal<T>(
     fallbackConfigured: hasFallbackCandidates,
   };
 
-  for (let i = 0; i < candidates.length; i += 1) {
-    if (params.stopAfterAttempt) {
-      const previous = attempts.at(-1);
-      const cause = previous?.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : lastError;
-      if (previous && params.stopAfterAttempt(previous, cause)) {
-        break;
-      }
-    }
+  const shouldStop = () => {
+    const previous = attempts.at(-1);
+    return (
+      previous &&
+      params.stopAfterAttempt?.(
+        previous,
+        previous.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : lastError,
+        lastPin,
+      )
+    );
+  };
+  for (let i = 0; i < candidates.length && !shouldStop(); i += 1) {
     const candidate = candidates.at(i);
     if (!candidate) {
       throw new Error(`Missing model fallback candidate at index ${i}`);
@@ -313,6 +318,7 @@ async function runWithModelFallbackInternal<T>(
         profileIdsByCandidate.set(candidate, candidateAuthProfileIds);
       }
     }
+    lastPin = eligiblePin ?? candidate.configuredFallbackProfileId;
     const candidateAuthScope = resolveFallbackAuthScope({
       userLockedAuthProfileId: eligiblePin,
       profileIds: candidateAuthProfileIds,
@@ -651,7 +657,9 @@ async function runWithModelFallbackInternal<T>(
     }
   }
 
+  const stopped = shouldStop();
   if (
+    !stopped &&
     transcriptRejection &&
     !(exhaustionResult && attempts.some(isProviderRefusalFallbackAttempt))
   ) {
@@ -663,7 +671,7 @@ async function runWithModelFallbackInternal<T>(
     throw transcriptRejection.error;
   }
 
-  if (exhaustionResult) {
+  if (!stopped && exhaustionResult) {
     const selected =
       latestClassifiedResult && params.mergeExhaustedResult
         ? {

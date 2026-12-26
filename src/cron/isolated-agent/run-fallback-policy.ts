@@ -1,13 +1,15 @@
 import type { RunEntryModelResolve } from "../../agents/embedded-agent-runner/run-entry.types.js";
 import { resolveModelCandidateChain } from "../../agents/model-fallback-candidates.js";
-import type { ModelCandidate } from "../../agents/model-fallback.types.js";
+import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import { appendAuthProfileSuffix } from "../../agents/model-selection-config.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
-import type { CronJob } from "../types.js";
+import { resolveCronSubscriptionPin } from "../inference-binding.js";
+import type { CronJob, CronStoredJob } from "../types.js";
 import { resolveCurrentChannelTarget } from "./channel-output-policy.js";
 import {
   resolveEffectiveModelFallbacks,
@@ -106,14 +108,14 @@ export function resolveCronFallbacksOverride(params: {
 
 export function resolveCronPreflightCandidates(params: {
   cfg: OpenClawConfig;
-  job: CronJob;
+  job: CronStoredJob;
   agentId: string;
   provider: string;
   model: string;
   useSubagentFallbacks?: boolean;
   inheritDefaultFallbacksForAgentStringModel?: boolean;
   sessionModelOverrideSource?: "auto" | "user";
-}): ModelCandidate[] {
+}): ModelFallbackCandidate[] {
   const fallbacksOverride = resolveCronFallbacksOverride({
     ...params,
     selectedModel: { provider: params.provider, model: params.model },
@@ -149,7 +151,12 @@ export async function resolveCronPreflight(
       candidate.provider !== params.provider || candidate.model !== params.model
         ? preflightCandidates
             .slice(index + 1)
-            .map((remaining) => `${remaining.provider}/${remaining.model}`)
+            .map(({ provider, model, configuredFallbackProfileId }) =>
+              appendAuthProfileSuffix(
+                `${provider}/${model}`,
+                configuredFallbackProfileId ?? resolveCronSubscriptionPin(params.job, provider),
+              ),
+            )
         : undefined;
     if (modelFallbacksOverride && firstUnavailableReason !== undefined) {
       logWarn(
@@ -160,6 +167,7 @@ export async function resolveCronPreflight(
       ok: true as const,
       provider: candidate.provider,
       model: candidate.model,
+      configuredFallbackProfileId: candidate.configuredFallbackProfileId,
       modelFallbacksOverride,
       runtimePluginCandidates: preflightCandidates.slice(index),
     };

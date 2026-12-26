@@ -12,6 +12,7 @@ import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import type {
   FallbackAttempt,
   ModelFallbackAttemptProvenance,
+  ModelFallbackCandidate,
   ModelFallbackResultClassification,
   ModelFallbackRouteResolution,
 } from "../model-fallback.types.js";
@@ -90,7 +91,8 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     agentDir?: string;
     sessionEntry?: SessionEntry;
     userLockedAuthProfileId?: string;
-    stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown) => boolean;
+    resolveCandidatePin?: (candidate: ModelFallbackCandidate) => string | undefined;
+    stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown, pin?: string) => boolean;
     pinnedHarnessId?: string;
     resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
     cyberAccessProgram?: CyberAccessProgram;

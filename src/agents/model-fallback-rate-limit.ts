@@ -36,6 +36,7 @@ type RateLimitContext = {
   sessionId?: string;
   sessionKey?: string;
   userLockedAuthProfileId?: string;
+  resolveCandidatePin?: (candidate: ModelFallbackCandidate) => string | undefined;
   authStore: AuthProfileStore | null;
   resolveAgentHarnessRuntimeOverride?: (provider: string, model: string) => string | undefined;
 };
@@ -126,10 +127,13 @@ type FallbackAuthContext = RateLimitContext & {
 };
 
 export function resolveFallbackAuthProfileId(
-  params: Pick<FallbackAuthContext, "candidate" | "cfg" | "authStore" | "userLockedAuthProfileId">,
+  params: Pick<
+    FallbackAuthContext,
+    "candidate" | "cfg" | "authStore" | "userLockedAuthProfileId" | "resolveCandidatePin"
+  >,
 ) {
   const { candidate, cfg, authStore } = params;
-  const userProfileId = params.userLockedAuthProfileId;
+  const userProfileId = params.resolveCandidatePin?.(candidate) ?? params.userLockedAuthProfileId;
   const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
   return userProfileId &&
     (!userProfile ||
