@@ -209,5 +209,69 @@ export function registerGatewayTargetedServiceReloadTests({
         }
       },
     );
+
+    it.each([
+      { change: "adds a chat reader", readers: [["reader", "all"]], restarted: ["memory-index"] },
+      { change: "keeps the chat readers", readers: [], restarted: [] },
+    ] as const)(
+      "restarts transcript-reader services when a plugin reload $change",
+      async ({ readers, restarted }) => {
+        const memoryIndex = createServiceRegistration(
+          {
+            id: "memory-index",
+            start() {},
+            reload: { configPrefixes: [], memoryTranscriptReaders: true },
+          },
+          { pluginId: "memory" },
+        );
+        let registry = createTestRegistry([]);
+        registry.services.push(memoryIndex);
+        const next = createTestRegistry([]);
+        next.services.push(memoryIndex);
+        for (const [pluginId, agentIds] of readers) {
+          next.memoryTranscriptReaders.push({ pluginId, reader: { agentIds } });
+        }
+        const reloadPluginServices = vi.fn(async () => {});
+        const handlers = createGatewayReloadHandlers({
+          getPluginRegistry: () => registry,
+          reloadPluginServices,
+          reloadPlugins: async ({ commitRuntime, prepareConfigEffects }) => {
+            prepareConfigEffects({ pluginIds: new Set(["reader"]), channels: new Set() }).retire();
+            await commitRuntime();
+            registry = next;
+            return makePluginReloadResult();
+          },
+        });
+        const nextConfig: OpenClawConfig = { plugins: { entries: { reader: { enabled: true } } } };
+        try {
+          await handlers.applyHotReload(
+            createHotTailPlan({
+              changedPaths: ["plugins.entries.reader.enabled"],
+              reloadPlugins: true,
+              restartServices: new Set(),
+            }),
+            nextConfig,
+            {
+              sourceConfig: nextConfig,
+              isCurrent: () => true,
+              publish: async (commit) => {
+                setRuntimeConfigSnapshot(nextConfig, nextConfig);
+                await commit();
+              },
+            },
+          );
+          if (restarted.length) {
+            expect(reloadPluginServices).toHaveBeenCalledExactlyOnceWith(
+              nextConfig,
+              new Set(restarted),
+            );
+          } else {
+            expect(reloadPluginServices).not.toHaveBeenCalled();
+          }
+        } finally {
+          handlers.stopRestartRetries();
+        }
+      },
+    );
   });
 }

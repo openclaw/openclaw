@@ -418,14 +418,7 @@ export default definePluginEntry({
     api.registerService({
       id: "memory-core-index",
       reload: {
-        configPrefixes: [
-          "memory.search",
-          "agents",
-          "models.providers",
-          "plugins.enabled",
-          "plugins.allow",
-          "plugins.deny",
-        ],
+        configPrefixes: ["memory.search", "agents", "models.providers"],
         memoryTranscriptReaders: true,
       },
       start({ config, logger }) {

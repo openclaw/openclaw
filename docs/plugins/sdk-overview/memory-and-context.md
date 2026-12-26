@@ -170,9 +170,9 @@ when the full note is in scope.
 Memory indexes an agent's chats only while something reads them. A plugin that reads
 chats through memory search calls `api.registerMemoryTranscriptReader({ agentIds })`
 from `register(api)`, based on its own config: `"all"`, a list of agent IDs, or `[]`
-while its reader is off. Register `[]` rather than skipping the call, so a change to
-the plugin's config restarts indexing right away. A search that asks for `sessions`
-still starts chat indexing for that agent without a declaration.
+while its reader is off. When a config change, enable, disable or removal changes the
+declared readers, the Gateway restarts indexing right away. A search that asks for
+`sessions` still starts chat indexing for that agent without a declaration.
 
 ### Host consumers
 

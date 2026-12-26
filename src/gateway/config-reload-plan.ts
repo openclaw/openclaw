@@ -348,15 +348,9 @@ function getReloadPolicyCatalog() {
     return cachedCatalog;
   }
   const channelPlugins = listChannelPlugins();
-  const readerPrefixes = (registry?.memoryTranscriptReaders ?? []).map(
-    ({ pluginId }) => `plugins.entries.${pluginId}`,
-  );
   const servicePolicies = (registry?.services ?? []).map(({ id, service }) => ({
     id,
-    prefixes: [
-      ...(service.reload?.configPrefixes ?? []),
-      ...(service.reload?.memoryTranscriptReaders ? readerPrefixes : []),
-    ],
+    prefixes: service.reload?.configPrefixes ?? [],
   }));
   const channelPolicies = channelPlugins.flatMap((plugin): ReloadPolicy[] => [
     {

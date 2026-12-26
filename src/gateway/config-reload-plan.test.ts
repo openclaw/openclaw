@@ -182,10 +182,6 @@ describe("Gateway core reload policy", () => {
           },
         }),
       );
-      registry.memoryTranscriptReaders.push({
-        pluginId: "active-memory",
-        reader: { agentIds: [] },
-      });
       setActivePluginRegistry(registry);
       for (const path of [
         "models.providers.ollama.baseUrl",
@@ -202,21 +198,6 @@ describe("Gateway core reload policy", () => {
         );
       }
       expect(buildGatewayReloadPlan(["models.mode"]).restartServices).toEqual(new Set());
-      for (const path of [
-        "plugins.enabled",
-        "plugins.allow",
-        "plugins.deny",
-        "plugins.entries.active-memory.enabled",
-        "plugins.entries.active-memory.config.mode",
-      ]) {
-        expect(buildGatewayReloadPlan([path]).restartServices?.has("memory-core-index"), path).toBe(
-          memorySlot === "memory-core",
-        );
-      }
-      expect(
-        buildGatewayReloadPlan(["plugins.entries.voice-call.config.realtime.enabled"])
-          .restartServices,
-      ).toEqual(new Set());
     },
   );
 
