@@ -261,7 +261,7 @@ it("continues native Other on scroll only with grouping set to none", () => {
 it("retains off-page public chats when an Incognito checkout is on page one", () => {
   const publicRows = Array.from({ length: 30 }, (_, i) => sessionRow(`agent:main:public-${i}`));
   const privateRow = sessionRow("agent:main:private", { incognito: true, workSession: true });
-  const saved = snapshotSections(project([privateRow, ...publicRows]).sections, new Set());
+  const saved = snapshotSections(project([privateRow, ...publicRows]).sections);
   expect(saved.sections[0]?.rows).toHaveLength(14);
   expect(saved.sections[0]?.totalRowCount).toBe(30);
   expect(JSON.stringify(saved)).not.toContain("private");
@@ -272,7 +272,7 @@ it("counts only public chats in a saved page with an off-page Incognito checkout
   const hidden = sessionRow("agent:main:private", { incognito: true, workSession: true });
   const { sections } = project([...rows, hidden]);
   expect(sections[0]?.totalRowCount).toBe(16);
-  const saved = snapshotSections(sections, new Set());
+  const saved = snapshotSections(sections);
   expect(saved.sections[0]?.totalRowCount).toBe(15);
   expect(JSON.stringify(saved)).not.toContain("private");
   expect(JSON.stringify(saved)).not.toContain("hiddenIncognitoCount");

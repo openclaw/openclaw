@@ -534,7 +534,7 @@ describe("sidebar snapshot lifecycle", () => {
         test.snapshotOwner.capture();
       }
       expect(test.capture).not.toHaveBeenCalled();
-      const latest = { ...model, entries: ["route:agents"], collapsedSections: ["online"] };
+      const latest = { ...model, entries: ["route:agents"] };
       const saved = test.settle(latest);
       await vi.advanceTimersByTimeAsync(500);
       expect(test.capture).not.toHaveBeenCalled();

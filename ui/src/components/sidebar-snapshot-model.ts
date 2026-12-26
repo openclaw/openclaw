@@ -130,7 +130,6 @@ export function snapshotSessions(
 
 export function snapshotSections(
   source: SidebarVisibleSections["sections"],
-  collapsedSections: ReadonlySet<string>,
   presentation?: Parameters<typeof snapshotSessions>[1],
 ) {
   const sections = source.flatMap(
@@ -155,13 +154,7 @@ export function snapshotSections(
       ];
     },
   );
-  const retained = new Set<string>(sections.map((section) => section.id));
-  return {
-    sections,
-    collapsedSections: [...collapsedSections].filter(
-      (id) => id === "pinned" || id === "online" || retained.has(id),
-    ),
-  };
+  return { sections };
 }
 
 export function restoreSnapshotSession(row: SidebarSnapshotSession): SidebarRecentSession {
