@@ -38,7 +38,6 @@ let agentDefaults: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]
 let pluginDir = "";
 let measured = 1_000;
 let withEngine = false;
-let promptCacheKey = false;
 let route = { provider: "", model: "" };
 
 const write = (response: Parameters<typeof writeOpenAiResponsesText>[0], text: string) =>
@@ -72,12 +71,7 @@ const chat = createChatFixture("measured-chat-size", {
         providers: {
           [model.providerId]: {
             ...model.config,
-            models: [
-              {
-                ...buildOpenAiResponsesTestModel(model.modelId, WINDOW, 4_096),
-                ...(promptCacheKey ? { compat: { supportsPromptCacheKey: true } } : {}),
-              },
-            ],
+            models: [buildOpenAiResponsesTestModel(model.modelId, WINDOW, 4_096)],
           },
         },
       },
@@ -198,7 +192,6 @@ const writeAgentSettings = async () => {
 
 beforeEach(async () => {
   withEngine = false;
-  promptCacheKey = false;
   hooks.assemble = undefined;
   hooks.unavailable = false;
   requests.length = 0;
@@ -396,60 +389,6 @@ it.each([
   },
   180_000,
 );
-
-it("answers directly when old tool results are cleared after a restart", async () => {
-  promptCacheKey = true;
-  await start();
-  agentDefaults.contextPruning = { mode: "cache-ttl", ttl: "1s" };
-  await chat.restart();
-  const key = "agent:main:cleared-tool-results";
-  measured = 5_000;
-  await send(key, "First");
-  const scope = {
-    agentId: "main",
-    sessionId: stored(key)!.sessionId,
-    sessionKey: key,
-    storePath: storePath(),
-  };
-  for (let index = 0; index < 20; index++) {
-    const id = `call_${index}`;
-    await appendTranscriptMessage(scope, {
-      message: makeAgentAssistantMessage({
-        ...route,
-        content: [{ type: "toolCall", id, name: "read", arguments: { path: "notes.md" } }],
-        stopReason: "toolUse",
-        timestamp: Date.now(),
-      }),
-    });
-    await appendTranscriptMessage(scope, {
-      message: {
-        role: "toolResult",
-        toolCallId: id,
-        toolName: "read",
-        content: [{ type: "text", text: "record ".repeat(2_200) }],
-        isError: false,
-        timestamp: Date.now(),
-      },
-    });
-  }
-  const measuredAt = 172_000;
-  await seedHistory(key, 3, {
-    ...route,
-    usage: {
-      ...createZeroUsageFixture(),
-      input: measuredAt,
-      totalTokens: measuredAt,
-      contextUsage: { state: "available", promptTokens: measuredAt, totalTokens: measuredAt },
-    },
-  });
-  await waitForSessionMaintenance(key);
-  await chat.restart();
-  requests.length = 0;
-  await send(key, "Second");
-  expect(requests).toEqual(["answer"]);
-  expect(answers.at(-1)!.length).toBeLessThan(250_000);
-  expect(compactions(key)).toBe(0);
-}, 180_000);
 
 it.each([
   { change: "allows a tool with a large schema", deny: [], expected: ["summary", "answer"] },

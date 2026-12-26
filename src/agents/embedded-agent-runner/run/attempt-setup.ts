@@ -300,7 +300,6 @@ export function installEmbeddedAttemptContextGuards(input: {
         )
       : null,
   );
-  let clearedToolResults = false;
   if (cacheTtlSettings) {
     activeSession.agent.transformContext = async (messages, signal) => {
       const sourceMessages = previousCacheTtlTransform
@@ -316,7 +315,6 @@ export function installEmbeddedAttemptContextGuards(input: {
         projectionState: input.toolResultPromptProjectionState,
         pruneNewRounds: !input.getSkipsClientPruning(),
         onPruned: () => {
-          clearedToolResults = true;
           declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
           cacheTouch.recordCacheTouch(Date.now());
         },
@@ -481,7 +479,6 @@ export function installEmbeddedAttemptContextGuards(input: {
 
   return {
     engineRequestedCompaction: () => engineRequestedCompaction,
-    clearedToolResults: () => clearedToolResults,
     observeRequestPressure: async (
       request: Pick<
         Parameters<typeof estimateProjectedRequestTokenPressure>[0],
