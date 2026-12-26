@@ -54,6 +54,7 @@ import { withGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.
 import type { GatewaySessionEntryRead } from "../session-utils-store.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import {
+  prepareSessionWorkerPlacementMessageCutCheckAsync,
   readSessionWorkerPlacementAsync,
   resolveSessionWorkerPlacementMutationError,
 } from "../worker-environments/session-placement-lifecycle.js";
@@ -177,10 +178,12 @@ async function mutatePreparedSessionAtMessage({
   const reject = (message: string, code: ErrorCode = ErrorCodes.INVALID_REQUEST) =>
     respond(false, undefined, errorShape(code, message));
   const { sessionMutationCommitGuard, sessionMutationAuthorization } = options;
+  let assertPlacementCurrent: (() => void) | undefined;
   const assertMutationCurrent = () => {
     assertSourceCurrent();
     sessionMutationCommitGuard?.();
     sessionMutationAuthorization?.assertCurrent();
+    assertPlacementCurrent?.();
   };
   const sessionKey = params.sessionKey.trim();
   const entryId = ("leafEntryId" in params ? params.leafEntryId : params.entryId).trim();
@@ -340,6 +343,13 @@ async function mutatePreparedSessionAtMessage({
       if (placementError) {
         reject(placementError.message);
         return;
+      }
+      if (action === "rewind" || action === "switch") {
+        assertPlacementCurrent = await prepareSessionWorkerPlacementMessageCutCheckAsync({
+          context,
+          sessionId: current.entry.sessionId,
+        });
+        assertPlacementCurrent();
       }
       const targetKey =
         action === "fork"
