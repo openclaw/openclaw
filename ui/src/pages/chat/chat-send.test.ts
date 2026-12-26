@@ -931,7 +931,7 @@ describe("handleSendChat", () => {
         host.request,
         "chat.send",
         expect.objectContaining({ message, sessionKey: "agent:main" }),
-        input !== "stop",
+        false,
       );
       expect(host.request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
       expect(host.chatMessage).toBe("");

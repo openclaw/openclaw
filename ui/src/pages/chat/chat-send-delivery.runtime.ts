@@ -435,6 +435,7 @@ export async function sendPreparedChatQueueItem(
             : {}),
           ...((sendingItem.offlineTarget !== "guarded" || !options?.retryAbortedAttempt) &&
           !attachments.some((clip) => clip.recordedAudio && !clip.recordingRevision) &&
+          sendingItem.localCommandName !== "reset" &&
           (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)
             ? { resentOnReconnect: true }
             : {}),
