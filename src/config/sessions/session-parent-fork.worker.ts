@@ -100,20 +100,32 @@ export function readSharedParentFork(
   const { limit, ...request } = input;
   return runSqliteReadSnapshotSync(database.db, () => {
     const shared = prepareSharedSessionFork(database, request);
-    const source =
-      shared && limit
-        ? planSqliteParentForkSource(database, request.sessionId, request.forkFrom)
-        : undefined;
-    const decision =
-      source && limit
-        ? resolveParentForkLimitDecision(
-            { ...limit, enforceTokenLimit: true, forkFrom: request.forkFrom },
-            source,
-            (event) => hydrateSqliteParentForkEvent(database, request.sessionId, event),
-          )
-        : undefined;
+    const decision = shared && limit ? decideSharedForkLimit(database, request, limit) : undefined;
     return decision ? { decision } : shared;
   });
+}
+
+function decideSharedForkLimit(
+  database: OpenClawAgentDatabase,
+  { sessionId, forkFrom }: Omit<SharedParentForkRequest, "limit">,
+  limit: NonNullable<SharedParentForkRequest["limit"]>,
+) {
+  const tail = decideSqliteParentForkFromTail(database, limit.parentEntry, {
+    forkFrom,
+    maxTokens: limit.maxTokens,
+  });
+  if (tail) {
+    return tail.status === "skip" ? tail : undefined;
+  }
+  const source = planSqliteParentForkSource(database, sessionId, forkFrom);
+  return (
+    source &&
+    resolveParentForkLimitDecision(
+      { ...limit, enforceTokenLimit: true, forkFrom },
+      source,
+      (event) => hydrateSqliteParentForkEvent(database, sessionId, event),
+    )
+  );
 }
 
 export function commitParentFork(input: ParentForkCommit, context: AgentWorkerOperationContext) {
@@ -367,6 +379,20 @@ function forkSqliteParentTranscriptInTransaction(
     ensureTranscriptSessionRoot(database, targetScope, Date.now());
     return { status: "created", transcript };
   }
+  const shared =
+    newTranscriptStorage() === "v2"
+      ? prepareSharedSessionFork(database, {
+          sessionKey: normalizeStoreSessionKey(params.parentSessionKey),
+          sessionId: params.parentEntry.sessionId,
+          parentSessionFile,
+          targetSessionId: sessionId,
+          forkFrom: params.forkFrom,
+        })
+      : undefined;
+  if (shared && !params.enforceTokenLimit) {
+    commitSharedSessionFork(database, targetScope, shared.events, shared.sharedFork);
+    return { status: "created", transcript };
+  }
   const source =
     params.source === undefined
       ? planSqliteParentForkSource(database, params.parentEntry.sessionId, params.forkFrom)
@@ -380,16 +406,6 @@ function forkSqliteParentTranscriptInTransaction(
   if (limitDecision) {
     return { status: "too-large", decision: limitDecision };
   }
-  const shared =
-    newTranscriptStorage() === "v2"
-      ? prepareSharedSessionFork(database, {
-          sessionKey: normalizeStoreSessionKey(params.parentSessionKey),
-          sessionId: params.parentEntry.sessionId,
-          parentSessionFile,
-          targetSessionId: sessionId,
-          forkFrom: params.forkFrom,
-        })
-      : undefined;
   if (shared) {
     commitSharedSessionFork(database, targetScope, shared.events, shared.sharedFork);
     return { status: "created", transcript };

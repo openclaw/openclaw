@@ -1,4 +1,6 @@
 import { afterEach, expect, it } from "vitest";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -15,14 +17,24 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "./session-accessor.js";
+import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
 import { prepareSessionForkTranscript } from "./session-accessor.sqlite-parent-session.js";
-import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import {
+  appendTranscriptEventsInTransaction,
+  replaceSqliteTranscriptEventsInTransaction,
+} from "./session-accessor.sqlite-transcript-store.js";
 import {
   transcriptScope,
   withTranscriptDatabase,
 } from "./session-transcript-fixture.test-support.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
-import { hasTranscriptV2Storage, isTranscriptV2 } from "./transcript-v2-read.js";
+import { messageEvent } from "./transcript-message.test-support.js";
+import {
+  hasTranscriptV2Storage,
+  isTranscriptV2,
+  storesWholeTranscript,
+} from "./transcript-v2-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 afterEach(() => clearRuntimeConfigSnapshot());
 
@@ -141,6 +153,96 @@ it("shares history through every fork route once new chats use V2", () =>
     expect(forks.map((id) => [format(parent, id), owners(parent, id)])).toEqual(
       forks.map(() => ["v2", ["parent"]]),
     );
+  }));
+
+it("forks a long chat automatically without opening its older messages", () =>
+  withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
+    choose("v2");
+    await startChat(parent);
+    const messages = Array.from({ length: 80 }, (_, index) =>
+      messageEvent("later-" + index, index ? "later-" + (index - 1) : "parent-3", {
+        role: index % 2 ? "assistant" : "user",
+        content: "later " + index,
+        ...(index % 2 ? { usage: { input: 100, output: 10, totalTokens: 110 } } : {}),
+      }),
+    );
+    runOpenClawAgentWriteTransaction(
+      (writer) => appendTranscriptEventsInTransaction(writer, parent, messages),
+      { agentId: "main", path: parent.storePath },
+    );
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main", path: parent.storePath });
+    database.db
+      .prepare(
+        "UPDATE transcript_events SET event_json = 'unreadable', event_zstd = NULL WHERE session_id = 'parent' AND seq = 1",
+      )
+      .run();
+    const parentEntry = { sessionId: parent.sessionId, updatedAt: Date.now() };
+    const direct = await forkSessionFromParentTranscript({
+      agentId: "main",
+      parentEntry,
+      parentSessionKey: parent.sessionKey,
+      sessionKey: "agent:main:direct",
+      storePath: parent.storePath,
+    });
+    expect.assert(direct.status === "created");
+    const child = await forkSessionEntryFromParentTarget({
+      agentId: "main",
+      storePath: parent.storePath,
+      parentTarget: { canonicalKey: parent.sessionKey, storeKeys: [parent.sessionKey] },
+      sessionTarget: { canonicalKey: "agent:main:sub", storeKeys: ["agent:main:sub"] },
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+    });
+    expect.assert(child.status === "forked");
+    const limited = (maxTokens: number) =>
+      prepareSessionForkTranscript({
+        agentId: "main",
+        parentEntry,
+        parentSessionKey: parent.sessionKey,
+        sessionKey: "agent:main:limited",
+        storePath: parent.storePath,
+        enforceTokenLimit: true,
+        maxTokens,
+      });
+    expect(await limited(50)).toMatchObject({ status: "too-large" });
+    expect(await limited(5_000)).toMatchObject({
+      status: "prepared",
+      sharedFork: { sourceSessionId: "parent" },
+    });
+    for (const id of [direct.transcript.sessionId, child.fork.sessionId]) {
+      expect(owners(parent, id)).toEqual(["parent"]);
+    }
+  }));
+
+it("reads a reused session ID by the way its new chat is stored", () =>
+  withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
+    choose("v2");
+    await startChat(parent);
+    const reused = transcriptScope(parent.env, "reused", parent.storePath);
+    const count = () =>
+      executeSqliteQuerySync(
+        database.db,
+        getTranscriptKysely<DB>(database.db)
+          .selectFrom("transcript_events")
+          .select("seq")
+          .where("session_id", "=", "reused"),
+      ).rows.length;
+    await startChat(reused);
+    expect([storesWholeTranscript(database.db, "reused"), count()]).toEqual([true, 5]);
+    runOpenClawAgentWriteTransaction((writer) => deleteSqliteSessionStateRows(writer, "reused"), {
+      agentId: "main",
+      path: parent.storePath,
+    });
+    expect([storesWholeTranscript(database.db, "reused"), count()]).toEqual([false, 0]);
+    const fork = await forkSessionFromParentTranscript({
+      agentId: "main",
+      parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
+      parentSessionKey: parent.sessionKey,
+      sessionKey: reused.sessionKey,
+      storePath: parent.storePath,
+      targetSessionId: "reused",
+    });
+    expect(fork.status).toBe("created");
+    expect([storesWholeTranscript(database.db, "reused"), count()]).toEqual([false, 5]);
   }));
 
 it("shares the whole history with a side chat instead of copying its recent context", () =>

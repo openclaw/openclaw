@@ -1,5 +1,15 @@
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  createSqliteQueryCache,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../../infra/kysely-sync.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  sqliteSessionIdWriteScope,
+} from "../../infra/sqlite-database-admission.js";
+import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   TRANSCRIPT_V2_HEADS,
@@ -22,6 +32,48 @@ export function isTranscriptV2(database: EngineConnection, sessionId: string): b
         .where("session_id", "=", sessionId),
     ) !== undefined
   );
+}
+
+const MAX_WHOLE_CHATS = 512;
+const wholeChats = createSqliteQueryCache(() => new Map<string, string>());
+
+/**
+ * Whether a chat stores every row of its history itself, as all V1 chats do. Only a new chat can
+ * start out borrowing rows, so the answer holds until the chat is written again.
+ */
+export function storesWholeTranscript(database: EngineConnection, sessionId: string): boolean {
+  const known = wholeChats(database);
+  const token = readSqliteDatabaseScopedWriteToken(database, [
+    sqliteSessionIdWriteScope(sessionId),
+  ]);
+  if (token !== undefined && known.get(sessionId) === token) {
+    return true;
+  }
+  const whole =
+    executeSqliteQueryTakeFirstSync(
+      database,
+      getNodeSqliteKysely<TranscriptV2Database & Pick<DB, "transcript_events">>(database)
+        .selectFrom("transcript_events")
+        .select("seq")
+        .where("session_id", "=", sessionId)
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("transcript_v2_ranges as range")
+                .select("range.first_seq")
+                .where("range.session_id", "=", sessionId),
+            ),
+          ),
+        )
+        .limit(1),
+    ) !== undefined;
+  if (whole && token !== undefined && !hasUncommittedSqliteWrites(database)) {
+    known.delete(sessionId);
+    known.set(sessionId, token);
+    pruneMapToMaxSize(known, MAX_WHOLE_CHATS);
+  }
+  return whole;
 }
 
 export function assertTranscriptV2Coverage(database: EngineConnection, sessionId: string): void {
