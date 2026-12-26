@@ -16,6 +16,7 @@ import { SessionRouteChoices } from "./session-route-choices.tsx";
 registerEnglishCatalog(registerSessionNavigationEnglish);
 
 const CHAT_PAGE_OWNER_KEY = "chat-page";
+const SAVED_CHAT_PREVIEW_OWNER_KEY = "saved-chat-preview";
 
 function navigateTo(href: string) {
   window.history.pushState({}, "", href);
@@ -155,5 +156,9 @@ export function sessionRenderOwnerKey(
 ): string | undefined {
   // SAFETY: Both matches carry only this route's colocated ChatRouteData loader result.
   const data = (match.data ?? settled?.data) as ChatRouteData | undefined;
-  return data?.kind === "session" ? CHAT_PAGE_OWNER_KEY : undefined;
+  return data?.kind === "session"
+    ? CHAT_PAGE_OWNER_KEY
+    : data?.kind === "preview"
+      ? SAVED_CHAT_PREVIEW_OWNER_KEY
+      : undefined;
 }

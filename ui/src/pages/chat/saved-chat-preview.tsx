@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onSettled, Show } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 import { finishBootFrame } from "../../app/boot-composer.ts";
 import { LoadingSkeleton } from "../../components/solid/loading-skeleton.tsx";
 import { resetChatThreadState } from "./chat-thread.ts";
@@ -11,24 +11,23 @@ import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-e
 const PREVIEW_PANE_ID = "saved-chat-preview";
 
 export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "preview" }> }) {
-  const { cacheKey, sessionKey, snapshot } = props.data;
-  const [retired, setRetired] = createSignal(false);
+  const [retiredKey, setRetiredKey] = createSignal<string>();
   const transcript = createChatTranscript(() => PREVIEW_PANE_ID);
-  onCleanup(
-    subscribeSnapshotInvalidation((event) => {
+  onSettled(() => {
+    const stopInvalidation = subscribeSnapshotInvalidation((event) => {
+      const { cacheKey } = props.data;
       if (
         event.sessionKey === cacheKey ||
         (!event.sessionKey && (!event.scopePrefix || cacheKey.startsWith(event.scopePrefix)))
       ) {
-        setRetired(true);
+        setRetiredKey(cacheKey);
       }
-    }),
-  );
-  onSettled(() => {
+    });
     transcript.start();
     transcript.update();
     finishBootFrame("transcript");
     return () => {
+      stopInvalidation();
       transcript.dispose();
       resetChatThreadState(PREVIEW_PANE_ID);
     };
@@ -39,18 +38,20 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
         composer
         header={false}
         renderContent={() => (
-          <Show when={!retired()}>
+          <Show when={retiredKey() !== props.data.cacheKey}>
             <div class="chat saved-chat-preview" data-saved-chat-preview="">
               <ChatThread
                 transcript={transcript}
                 props={{
                   paneId: PREVIEW_PANE_ID,
-                  sessionKey,
+                  sessionKey: props.data.sessionKey,
                   selectedSession: undefined,
                   sessions: null,
+                  assistantName: "",
+                  assistantAvatar: null,
                   loading: false,
                   restoring: true,
-                  messages: snapshot.messages,
+                  messages: props.data.snapshot.messages,
                   toolMessages: [],
                   streamSegments: [],
                   stream: null,
@@ -59,10 +60,10 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
                   showThinking: false,
                   showToolCalls: true,
                   announceTranscript: false,
-                  transcriptMetadata: snapshot.transcriptMetadata,
-                  senderAgentAvatars: projectChatAvatarSources(snapshot.avatarSources),
-                  messageReactions: snapshot.messageReactions
-                    ? new Map(Object.entries(snapshot.messageReactions))
+                  transcriptMetadata: props.data.snapshot.transcriptMetadata,
+                  senderAgentAvatars: projectChatAvatarSources(props.data.snapshot.avatarSources),
+                  messageReactions: props.data.snapshot.messageReactions
+                    ? new Map(Object.entries(props.data.snapshot.messageReactions))
                     : undefined,
                 }}
               />

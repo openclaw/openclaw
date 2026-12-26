@@ -55,6 +55,9 @@ export async function loadFocusDashboard(
     ) {
       return { kind: "not-found" };
     }
+    if (result.kind === "preview") {
+      return { kind: "loading" };
+    }
     if (result.kind === "route-error") {
       return { kind: "error", message: result.message };
     }
