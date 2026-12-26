@@ -7,6 +7,48 @@ describe.each([false, true])("progress draft item labels (rich=%s)", (richMessag
     return renderPreview(snapshot, { richMessages, toolProgress: true, maxLines: 8, maxLineChars });
   }
 
+  it("shows the next plan steps and how many are omitted", () => {
+    const plan = Array.from({ length: 12 }, (_, index) => ({
+      step: `Step ${index + 1}`,
+      status:
+        index === 0
+          ? ("completed" as const)
+          : index === 1
+            ? ("in_progress" as const)
+            : ("pending" as const),
+    }));
+    const text = render({ lines: [], plan }, 120).text;
+    expect(text).toContain("Step 2");
+    expect(text).toContain("Step 3");
+    expect(text).toContain("Step 8");
+    expect(text).not.toContain("Step 9");
+    expect(text).toContain("4 more");
+    expect(text.indexOf("Step 2")).toBeLessThan(text.indexOf("Step 3"));
+    expect(text.indexOf("4 more")).toBeLessThan(text.indexOf("Step 2"));
+  });
+
+  it("keeps the omitted count in narrow plan summaries", () => {
+    const plan = Array.from({ length: 12 }, (_, index) => ({
+      step: `Step ${index + 1}`,
+      status:
+        index === 0
+          ? ("completed" as const)
+          : index === 1
+            ? ("in_progress" as const)
+            : ("pending" as const),
+    }));
+    const preview = renderPreview(
+      { lines: [], plan },
+      {
+        richMessages,
+        toolProgress: true,
+        maxLines: 3,
+        maxLineChars: 12,
+      },
+    );
+    expect(preview.text).toContain("9 more");
+  });
+
   it("renders plain notes as literal prose", () => {
     for (const label of [undefined, "Working"]) {
       const note = "**Check** <queue> & `jobs` https://example.test";

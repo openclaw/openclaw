@@ -844,16 +844,21 @@ export function selectPlanChecklistSteps(
   if (normalizedSteps.length <= options.maxLines) {
     return { steps: normalizedSteps };
   }
-  const availableSteps = Math.max(0, options.maxLines - 1);
   const pendingSteps = normalizedSteps.filter((entry) => entry.status !== "completed");
-  const activeStep =
-    availableSteps > 0 ? pendingSteps.find((entry) => entry.status === "in_progress") : undefined;
-  const pendingSlots = Math.max(0, availableSteps - (activeStep ? 1 : 0));
-  const pendingTail =
-    pendingSlots === 0
-      ? []
-      : pendingSteps.filter((entry) => entry !== activeStep).slice(-pendingSlots);
-  const visiblePending = [...(activeStep ? [activeStep] : []), ...pendingTail];
+  const availableSteps = Math.max(0, options.maxLines - 1);
+  const running = pendingSteps
+    .filter((entry) => entry.status === "in_progress")
+    .slice(0, availableSteps);
+  const activeStep = running[0];
+  const pendingSlots = Math.max(0, availableSteps - running.length);
+  const remainingPending = pendingSteps.filter((entry) => entry.status !== "in_progress");
+  const upcoming = activeStep
+    ? [
+        ...remainingPending.filter((entry) => entry.index > activeStep.index),
+        ...remainingPending.filter((entry) => entry.index < activeStep.index),
+      ]
+    : remainingPending;
+  const visiblePending = [...running, ...upcoming.slice(0, pendingSlots)];
   const completedSlots = Math.max(0, availableSteps - visiblePending.length);
   const recentCompleted =
     completedSlots > 0
@@ -863,7 +868,9 @@ export function selectPlanChecklistSteps(
     (a, b) => a.index - b.index,
   );
   const completedCount = normalizedSteps.length - pendingSteps.length;
-  return { steps: visibleSteps, summary: `${completedCount}/${normalizedSteps.length} done` };
+  const omitted = pendingSteps.length - visiblePending.length;
+  const summary = `${completedCount}/${normalizedSteps.length} done`;
+  return { steps: visibleSteps, summary: omitted ? `${omitted} more · ${summary}` : summary };
 }
 
 export function formatPlanChecklistLines(
@@ -1040,6 +1047,7 @@ type ChannelProgressDraftTextParams = {
   narrationFormat?: "plain";
   plan?: readonly AgentPlanStep[];
   diffStat?: ChannelProgressDraftDiffStat;
+  maxOutputChars?: number;
 };
 
 export function formatChannelProgressDraftText(params: ChannelProgressDraftTextParams): string {
@@ -1061,16 +1069,10 @@ function formatProgressDraftText(
     params.narration?.replace(/\s+/g, " ").trim() ?? "",
     PROGRESS_DRAFT_NARRATION_MAX_CHARS,
   );
-  const maxLines = resolveChannelProgressDraftMaxLines(params.entry);
+  let maxLines = resolveChannelProgressDraftMaxLines(params.entry);
   const maxLineChars = resolveChannelProgressDraftMaxLineChars(params.entry);
   const formatLine = params.formatLine ?? ((line: string) => line);
   const attention = params.lines.filter(isPriorityLine);
-  const planLines = formatPlanChecklistLines(params.plan ?? [], {
-    maxLines:
-      maxLines - Math.max(attention.length, reserveRollingLine && params.lines.length ? 1 : 0),
-    maxLineChars,
-    plain: params.presentation === "summary",
-  }).map(formatLine);
   const resolvedLabel = resolveChannelProgressDraftLabel({
     entry: params.entry,
     seed: params.seed,
@@ -1082,69 +1084,102 @@ function formatProgressDraftText(
       ? (params.formatPlainText ?? escapeMarkdownText)(narration)
       : formatLine(narration)
     : "";
-  const bullet = params.bullet ?? "•";
-  const toolLineBudget = planLines.length > 0 ? Math.max(0, maxLines - planLines.length) : maxLines;
-  const visibleLines = [...params.lines.filter((line) => !isPriorityLine(line)), ...attention];
-  const renderedToolLines = visibleLines
-    .map((line) => {
-      if (params.presentation === "summary") {
-        if (typeof line === "string") {
+  const maxOutputChars =
+    typeof params.maxOutputChars === "number" &&
+    Number.isFinite(params.maxOutputChars) &&
+    params.maxOutputChars >= 1
+      ? Math.floor(params.maxOutputChars)
+      : undefined;
+  if (maxOutputChars && params.plan?.length) {
+    maxLines = Math.min(maxLines, maxOutputChars, params.plan.length + params.lines.length + 1);
+    maxLines = Math.max(1, maxLines);
+  }
+  while (true) {
+    const planLines = formatPlanChecklistLines(params.plan ?? [], {
+      maxLines:
+        maxLines - Math.max(attention.length, reserveRollingLine && params.lines.length ? 1 : 0),
+      maxLineChars,
+      plain: params.presentation === "summary",
+    }).map(formatLine);
+    const bullet = params.bullet ?? "•";
+    const toolLineBudget =
+      planLines.length > 0 ? Math.max(0, maxLines - planLines.length) : maxLines;
+    const visibleLines = [...params.lines.filter((line) => !isPriorityLine(line)), ...attention];
+    const renderedToolLines = visibleLines
+      .map((line) => {
+        if (params.presentation === "summary") {
+          if (typeof line === "string") {
+            return undefined;
+          }
+          const text =
+            line.kind === "approval"
+              ? `Approval required: ${line.detail || line.label}`
+              : isChannelProgressAttentionLine(line)
+                ? [line.label, line.detail, line.status].filter(Boolean).join(" — ")
+                : line.id === "reasoning" || line.id?.startsWith("commentary:")
+                  ? line.text
+                  : undefined;
+          return text ? formatLine(compactChannelProgressDraftLine(text, maxLineChars)) : undefined;
+        }
+        const lineText = typeof line === "string" ? line : getProgressDraftLineText(line);
+        const text =
+          typeof line !== "string" &&
+          isShellToolDisplayName(line.toolName) &&
+          lineText.indexOf(": ") <= 0
+            ? repairCompactedProgressMarkdown(
+                compactProgressLineDetail(lineText.replace(/\s+/g, " ").trim(), maxLineChars),
+              )
+            : compactChannelProgressDraftLine(lineText, maxLineChars);
+        if (!text) {
           return undefined;
         }
-        const text =
-          line.kind === "approval"
-            ? `Approval required: ${line.detail || line.label}`
-            : isChannelProgressAttentionLine(line)
-              ? [line.label, line.detail, line.status].filter(Boolean).join(" — ")
-              : line.id === "reasoning" || line.id?.startsWith("commentary:")
-                ? line.text
-                : undefined;
-        return text ? formatLine(compactChannelProgressDraftLine(text, maxLineChars)) : undefined;
+        const prefix = typeof line === "object" && line !== null ? line.prefix !== false : true;
+        const formatted = formatLine(text);
+        return prefix && !EMOJI_PREFIX_RE.test(text) ? `${bullet} ${formatted}` : formatted;
+      })
+      .filter((line): line is string => Boolean(line));
+    const rollingLines = toolLineBudget === 0 ? [] : renderedToolLines.slice(-toolLineBudget);
+    const diffStat =
+      rollingLines.length + planLines.length < maxLines
+        ? formatChannelProgressDraftDiffStat(params.diffStat)
+        : undefined;
+    const labelBlock =
+      resolvedLabel && (planLines.length > 0 || rollingLines.length + (diffStat ? 1 : 0) < maxLines)
+        ? compactChannelProgressDraftLine(resolvedLabel, maxLineChars)
+        : undefined;
+    const rollingBlock = [
+      ...rollingLines,
+      ...planLines,
+      ...(diffStat ? [formatLine(compactChannelProgressDraftLine(diffStat, maxLineChars))] : []),
+    ].join("\n");
+    const blocks: Array<{ text: string; format: "plain" | "markdown" }> = [];
+    if (labelBlock) {
+      blocks.push({ text: labelBlock, format: "markdown" });
+    }
+    if (statusHeadline) {
+      blocks.push({
+        text: params.narrationFormat === "plain" ? narration : statusHeadline,
+        format: params.narrationFormat === "plain" ? "plain" : "markdown",
+      });
+    }
+    if (rollingBlock) {
+      blocks.push({ text: rollingBlock, format: "markdown" });
+    }
+    const text = [labelBlock, statusHeadline, rollingBlock].filter(Boolean).join("\n\n");
+    if (maxOutputChars && text.length > maxOutputChars && params.plan?.length) {
+      if (maxLines > 1) {
+        maxLines--;
+        continue;
       }
-      const lineText = typeof line === "string" ? line : getProgressDraftLineText(line);
-      const text =
-        typeof line !== "string" &&
-        isShellToolDisplayName(line.toolName) &&
-        lineText.indexOf(": ") <= 0
-          ? repairCompactedProgressMarkdown(
-              compactProgressLineDetail(lineText.replace(/\s+/g, " ").trim(), maxLineChars),
-            )
-          : compactChannelProgressDraftLine(lineText, maxLineChars);
-      if (!text) {
-        return undefined;
-      }
-      const prefix = typeof line === "object" && line !== null ? line.prefix !== false : true;
-      const formatted = formatLine(text);
-      return prefix && !EMOJI_PREFIX_RE.test(text) ? `${bullet} ${formatted}` : formatted;
-    })
-    .filter((line): line is string => Boolean(line));
-  const rollingLines = toolLineBudget === 0 ? [] : renderedToolLines.slice(-toolLineBudget);
-  const diffStat =
-    rollingLines.length + planLines.length < maxLines
-      ? formatChannelProgressDraftDiffStat(params.diffStat)
-      : undefined;
-  const labelBlock =
-    resolvedLabel && (planLines.length > 0 || rollingLines.length + (diffStat ? 1 : 0) < maxLines)
-      ? compactChannelProgressDraftLine(resolvedLabel, maxLineChars)
-      : undefined;
-  const rollingBlock = [
-    ...rollingLines,
-    ...planLines,
-    ...(diffStat ? [formatLine(compactChannelProgressDraftLine(diffStat, maxLineChars))] : []),
-  ].join("\n");
-  const blocks: Array<{ text: string; format: "plain" | "markdown" }> = [];
-  if (labelBlock) {
-    blocks.push({ text: labelBlock, format: "markdown" });
+      const bounded = sliceUtf16Safe(
+        compactChannelProgressDraftLine(text, maxOutputChars),
+        0,
+        maxOutputChars,
+      );
+      params.onPreparedBlocks?.([{ text: bounded, format: "markdown" }]);
+      return bounded;
+    }
+    params.onPreparedBlocks?.(blocks);
+    return text;
   }
-  if (statusHeadline) {
-    blocks.push({
-      text: params.narrationFormat === "plain" ? narration : statusHeadline,
-      format: params.narrationFormat === "plain" ? "plain" : "markdown",
-    });
-  }
-  if (rollingBlock) {
-    blocks.push({ text: rollingBlock, format: "markdown" });
-  }
-  params.onPreparedBlocks?.(blocks);
-  return [labelBlock, statusHeadline, rollingBlock].filter(Boolean).join("\n\n");
 }

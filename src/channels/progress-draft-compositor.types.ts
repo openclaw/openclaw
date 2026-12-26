@@ -35,6 +35,7 @@ export type ChannelProgressDraftCompositorParams = {
   mode: StreamingMode;
   active: boolean;
   seed: string;
+  maxOutputChars?: number;
   initialSnapshot?: ChannelProgressDraftCompositorSnapshot;
   update?: (
     text: string,

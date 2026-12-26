@@ -119,6 +119,38 @@ describe("buildSlackProgressCardBlocks", () => {
     expect(lines.every((line) => Array.from(line).length <= 20)).toBe(true);
   });
 
+  it("shows upcoming plan steps and the omitted count within the card budget", () => {
+    const blocks = card({
+      plan: Array.from({ length: 55 }, (_, index) => ({
+        step: `Step ${index}`,
+        status: index === 0 ? "completed" : index === 1 ? "in_progress" : "pending",
+      })),
+    });
+    const text = blocks[0]?.type === "section" && "text" in blocks[0] ? blocks[0].text?.text : "";
+    const lines = text?.split("\n") ?? [];
+    expect(lines).toHaveLength(50);
+    expect(lines.slice(0, 3)).toEqual(["5 more · 1/55 done", "▸ Step 1", "▢ Step 2"]);
+    expect(lines.at(-1)).toBe("▢ Step 49");
+  });
+
+  it("counts all unfinished rows omitted by the Slack section length limit", () => {
+    const plan = Array.from({ length: 55 }, (_, index) => ({
+      step: `Step ${index} ${"&".repeat(40)}`,
+      status:
+        index === 0
+          ? ("completed" as const)
+          : index === 1
+            ? ("in_progress" as const)
+            : ("pending" as const),
+    }));
+    const blocks = card({ plan });
+    const text = blocks[0]?.type === "section" && "text" in blocks[0] ? blocks[0].text?.text : "";
+    const lines = text?.split("\n") ?? [];
+    const shown = lines.filter((line) => line.startsWith("▸ ") || line.startsWith("▢ ")).length;
+    expect(text?.length).toBeLessThanOrEqual(1800);
+    expect(text).toContain(`${54 - shown} more`);
+  });
+
   it("retains independent approvals and failures in the card attention section", () => {
     const blocks = card({
       title: "Working",
