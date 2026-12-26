@@ -22,7 +22,6 @@ import {
   resolveChatModelEntry,
 } from "../../lib/chat/model-select-state.ts";
 import {
-  hasConfirmedThinkingLevels,
   normalizeThinkingOptionValue,
   resolveThinkingProfileForSession,
   type ChatThinkingTarget,
@@ -119,13 +118,15 @@ export function resolveDraftModelControls(params: {
   );
   const entry = selectedTarget?.entry ?? defaultTarget?.entry;
   const contextWindow = selection.contextWindow || entry?.contextWindowDefault;
-  const thinkingProfile = resolveThinkingProfileForSession(
-    resolveDraftThinkingTarget(
-      defaultTarget,
-      metadata.catalog,
-      policy?.restricted ? undefined : agent,
-    ),
+  const inherited = resolveDraftInheritedThinking(
+    defaultTarget,
+    metadata.catalog,
+    policy?.restricted ? undefined : agent,
     policy?.restricted ? undefined : defaults,
+  );
+  const thinkingProfile = resolveThinkingProfileForSession(
+    inherited.session,
+    inherited.defaults,
     metadata.catalog,
   );
   const modelCatalogState: ChatModelCatalogState = {
@@ -166,43 +167,62 @@ export function resolveDraftModelControls(params: {
       thinkingLevels: thinkingProfile?.thinkingLevels,
       thinkingDefault: thinkingProfile?.thinkingDefault,
     },
-    thinkingSession: resolveDraftThinkingTarget(
-      selectedTarget,
-      metadata.catalog,
-      undefined,
-      selection,
-    ),
+    thinkingSession: resolveDraftThinkingTarget(selectedTarget, undefined, selection),
   };
 }
 
 function resolveDraftThinkingTarget(
   target: DraftModelTarget | null,
-  catalog: ModelCatalogEntry[],
   agent?: GatewayAgentRow,
   selection?: { thinkingLevel?: string; agentRuntime?: string },
 ): ChatThinkingTarget {
   const runtimeEntry = selection?.agentRuntime ? target?.entry : undefined;
-  const identity = {
+  return {
     model: target?.model ?? agent?.model?.primary,
     modelProvider: target?.provider ?? undefined,
     agentRuntime: agent?.agentRuntime ?? target?.entry?.agentRuntime,
-  };
-  const catalogProfile = agent
-    ? resolveThinkingProfileForSession(identity, undefined, catalog)
-    : undefined;
-  const confirmedLevels = hasConfirmedThinkingLevels(catalogProfile?.thinkingLevels)
-    ? catalogProfile?.thinkingLevels
-    : undefined;
-  const rosterDefault =
-    !confirmedLevels || confirmedLevels.some((level) => level.id === agent?.thinkingDefault)
-      ? agent?.thinkingDefault
-      : catalogProfile?.thinkingDefault;
-  return {
-    ...identity,
-    thinkingLevels: confirmedLevels ?? agent?.thinkingLevels ?? runtimeEntry?.thinkingLevels,
+    thinkingLevels: agent?.thinkingLevels ?? runtimeEntry?.thinkingLevels,
     thinkingOptions: agent?.thinkingOptions,
-    thinkingDefault: rosterDefault ?? runtimeEntry?.thinkingDefault,
+    thinkingDefault: agent?.thinkingDefault ?? runtimeEntry?.thinkingDefault,
     thinkingLevel: selection?.thinkingLevel || undefined,
+  };
+}
+
+function resolveDraftInheritedThinking(
+  target: DraftModelTarget | null,
+  catalog: ModelCatalogEntry[],
+  agent?: GatewayAgentRow,
+  defaults?: SessionsListResult["defaults"],
+) {
+  const roster = resolveDraftThinkingTarget(target, agent);
+  const row = resolveThinkingProfileForSession(
+    {
+      model: roster.model,
+      modelProvider: roster.modelProvider,
+      agentRuntime: agent?.agentRuntime ?? defaults?.agentRuntime ?? target?.entry?.agentRuntime,
+    },
+    undefined,
+    catalog,
+  );
+  if (!row?.thinkingLevels) {
+    return { session: roster, defaults };
+  }
+  const rosterDefault =
+    agent?.thinkingDefault ??
+    (defaults?.model === roster.model && defaults?.modelProvider === roster.modelProvider
+      ? defaults?.thinkingDefault
+      : undefined);
+  const confirmed = row.thinkingLevels.some(
+    (level) => !level.fallback && level.id === rosterDefault,
+  );
+  return {
+    session: {
+      ...roster,
+      thinkingLevels: row.thinkingLevels,
+      thinkingOptions: undefined,
+      thinkingDefault: confirmed ? rosterDefault : row.thinkingDefault,
+    },
+    defaults: undefined,
   };
 }
 
@@ -404,14 +424,15 @@ export function reconcileDraftModelSelection(params: {
   if (!params.thinkingLevel) {
     return { ...selection, thinkingLevel: "", repaired };
   }
+  const inherited = selected
+    ? undefined
+    : resolveDraftInheritedThinking(defaultTarget, params.catalog, agent, defaults);
   const thinkingProfile = resolveThinkingProfileForSession(
-    resolveDraftThinkingTarget(
-      selectedTarget ?? defaultTarget,
-      params.catalog,
-      selected ? undefined : agent,
-      { agentRuntime: params.agentRuntime },
-    ),
-    selected ? undefined : defaults,
+    inherited?.session ??
+      resolveDraftThinkingTarget(selectedTarget, undefined, {
+        agentRuntime: params.agentRuntime,
+      }),
+    inherited?.defaults,
     params.catalog,
   );
   const authoritativeLevels = thinkingProfile?.thinkingLevels;

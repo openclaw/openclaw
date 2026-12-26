@@ -148,7 +148,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 modelSelectionPolicy: result.modelSelectionPolicy,
                 catalog: result.models,
               });
-              this.applyModelSelection(selection);
+              this.applyModelSelection({ ...selection, thinkingLevel: this.thinkingLevel });
             }
             this.reconcileCurrentThinking();
             this.restoringPreference = false;
@@ -526,7 +526,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private reconcileCurrentThinking() {
-    if (this.draftAccount || !this.metadataState.hasSnapshot || this.metadataState.retired) {
+    if (this.metadataState.retired) {
       return;
     }
     this.reconcileThinkingLevel({

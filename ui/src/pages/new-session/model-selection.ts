@@ -195,6 +195,9 @@ export abstract class NewSessionModelSelection {
     this.selected = selection.model;
     this.agentRuntime = selection.agentRuntime;
     this.thinkingLevel = selection.thinkingLevel;
+    if (selection.thinkingLevel) {
+      this.withheldThinkingLevel = "";
+    }
     this.fastMode = selection.fastMode;
     return changed;
   }
@@ -375,7 +378,6 @@ export abstract class NewSessionModelSelection {
     ) {
       return false;
     }
-    this.withheldThinkingLevel = "";
     const runtimeChanged = this.agentRuntime !== selection.agentRuntime;
     const target =
       resolveDraftModelTarget(
