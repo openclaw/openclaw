@@ -86,6 +86,8 @@ struct RootTabs: View {
     @State private var sidebarPresentation: RootSidebarPresentation
     @State private var initialSidebarVisibilityOverride: Bool?
     @State private var splitSidebarVisibility: Bool?
+    @State private var artifactStage = OpenClawChatArtifactStage()
+    @State private var fitsSidebarAndArtifact = false
     @State private var isSidebarDrawerLayout = UIDevice.current.userInterfaceIdiom == .phone
     @State private var didResolveSidebarLayout: Bool = false
     @State private var presentedSheet: PresentedSheet?
@@ -245,7 +247,12 @@ struct RootTabs: View {
             let isDrawerLayout = layoutMode == .drawer
             let sidebarWidth = Self.sidebarWidth(
                 containerWidth: proxy.size.width,
-                isDrawerLayout: isDrawerLayout)
+                isDrawerLayout: isDrawerLayout,
+                fillsWindow: self.hasVerticalToolbar)
+            let artifactLayout = RootArtifactLayout(
+                containerWidth: proxy.size.width,
+                sidebarWidth: sidebarWidth,
+                layoutMode: layoutMode)
             RootSidebarShell(
                 sidebarWidth: sidebarWidth,
                 isDrawerLayout: isDrawerLayout,
@@ -257,6 +264,15 @@ struct RootTabs: View {
                 onHide: self.hideSidebar,
                 sidebar: self.sidebarColumn(drawerSafeAreaInsets: isDrawerLayout ? proxy.safeAreaInsets : nil),
                 detail: self.sidebarDetailNavigationShell
+                    .environment(\.openClawChatArtifactStage, self.artifactStage)
+                    .modifier(RootArtifactPane(
+                        stage: self.artifactStage,
+                        presentation: self.sidebarPresentation,
+                        layout: artifactLayout,
+                        animation: self.sidebarAnimation,
+                        reduceMotion: self.reduceMotion,
+                        onOpen: { self.yieldSidebar(to: artifactLayout) },
+                        onClose: self.restoreSidebar))
                     .padding(
                         .trailing,
                         isDrawerLayout && self.selectedSidebarDestination == .chat
@@ -267,9 +283,18 @@ struct RootTabs: View {
                         isDrawerLayout: isDrawerLayout,
                         isRootCovered: self.presentedSheet != nil || self.showGatewayProblemDetails ||
                             self.showOnboarding || self.isSearchPresented)),
-                contentSafeAreaInsets: proxy.safeAreaInsets)
+                contentSafeAreaInsets: proxy.safeAreaInsets,
+                coveredHeaderAction: isDrawerLayout && self.hasVerticalToolbar &&
+                    self.selectedSidebarDestination.rootScreen.drawsOwnHeader
+                    ? self.sidebarHeaderAction(staysShown: true) : nil)
                 .onChange(of: layoutMode, initial: true) { _, mode in
                     self.updateSidebarLayout(mode)
+                    self.yieldSidebar(to: artifactLayout)
+                }
+                .onChange(of: self.fitsSidebar(beside: artifactLayout), initial: true) { _, fits in
+                    self.fitsSidebarAndArtifact = fits
+                    self.yieldSidebar(to: artifactLayout)
+                    if fits, self.artifactStage.isPresented { self.restoreSidebar() }
                 }
                 // Single refresh owner: Gateway or agent changes, scene activation,
                 // and the periodic attention refresh all land here.
@@ -463,6 +488,10 @@ struct RootTabs: View {
             } else {
                 NavigationStack(path: self.$sidebarNavigationPath) {
                     self.sidebarDetailShell
+                        .modifier(RootSidebarBarStrip(
+                            presentation: self.sidebarPresentation,
+                            isEnabled: self.isSidebarDrawerLayout && self.hasVerticalToolbar,
+                            animation: self.sidebarAnimation))
                         .background(SidebarNavigationMarginAnchor())
                         // Every page starts on the chat's background, not the system's black or white.
                         // Lists draw their own; they use `OpenClawPageList` to show this one.
@@ -494,6 +523,11 @@ struct RootTabs: View {
     /// In drawer mode it stays a constant Show item while the drawer covers the card.
     /// The button observes presentation itself so opening never restructures the toolbar.
     private var sidebarHeaderAction: OpenClawSidebarHeaderAction {
+        self.sidebarHeaderAction(
+            staysShown: self.hasVerticalToolbar && !self.selectedSidebarDestination.rootScreen.drawsOwnHeader)
+    }
+
+    private func sidebarHeaderAction(staysShown: Bool) -> OpenClawSidebarHeaderAction {
         let hidesSidebar = Self.sidebarHeaderControlHidesSidebar(
             isSidebarVisible: !self.isSidebarDrawerLayout && self.sidebarPresentation.isSettledPresented,
             layoutMode: self.isSidebarDrawerLayout ? .drawer : .split)
@@ -504,7 +538,7 @@ struct RootTabs: View {
                 ? Self.sidebarHideButtonAccessibilityIdentifier
                 : Self.sidebarShowButtonAccessibilityIdentifier,
             drawerPresentation: self.isSidebarDrawerLayout ? self.sidebarPresentation : nil,
-            staysShownBesideDrawer: self.hasVerticalToolbar,
+            staysShownBesideDrawer: staysShown,
             hasApprovalAttention: self.hasApprovalInAnotherSession,
             action: { self.sidebarPresentation.isPresented ? self.hideSidebar() : self.showSidebar() })
     }
@@ -897,6 +931,7 @@ extension RootTabs {
         }
         self.sidebarNavigationPath.removeAll()
         self.selectedSidebarDestination = destination
+        if destination != .chat { self.artifactStage.close() }
         guard self.isSidebarDrawerLayout else { return }
         self.hideSidebar()
     }
@@ -954,13 +989,36 @@ extension RootTabs {
     }
 
     private func showSidebar() {
-        if !self.isSidebarDrawerLayout { self.splitSidebarVisibility = true }
+        self.rememberSidebar(isVisible: true)
         self.setSidebarPresented(true)
     }
 
     private func hideSidebar() {
-        if !self.isSidebarDrawerLayout { self.splitSidebarVisibility = false }
+        self.rememberSidebar(isVisible: false)
         self.setSidebarPresented(false)
+    }
+
+    private func rememberSidebar(isVisible: Bool) {
+        guard !self.isSidebarDrawerLayout,
+              self.fitsSidebarAndArtifact || !self.artifactStage.isPresented else { return }
+        self.splitSidebarVisibility = isVisible
+    }
+
+    private func fitsSidebar(beside layout: RootArtifactLayout) -> Bool {
+        layout.fitsSidebarAndPane && !self.artifactStage.fillsWindow
+    }
+
+    private func yieldSidebar(to layout: RootArtifactLayout) {
+        guard self.artifactStage.isPresented, layout.opensBeside, !self.fitsSidebar(beside: layout),
+              self.sidebarPresentation.isPresented else { return }
+        self.setSidebarPresented(false)
+    }
+
+    private func restoreSidebar() {
+        guard !self.isSidebarDrawerLayout else { return }
+        let isVisible = Self.sidebarVisibility(layoutMode: .split, splitPreference: self.splitSidebarVisibility)
+        guard isVisible != self.sidebarPresentation.isPresented else { return }
+        self.setSidebarPresented(isVisible)
     }
 
     private func setSidebarPresented(_ isPresented: Bool) {
@@ -982,8 +1040,12 @@ extension RootTabs {
         let isVisible = initialVisibility ?? Self.sidebarVisibility(
             layoutMode: layoutMode,
             splitPreference: self.splitSidebarVisibility)
-        self.sidebarPresentation.isPresented = isVisible
-        self.sidebarPresentation.isSettledPresented = isVisible
+        var transaction = Transaction()
+        transaction.disablesAnimations = layoutMode == .drawer && self.hasVerticalToolbar
+        withTransaction(transaction) {
+            self.sidebarPresentation.isPresented = isVisible
+            self.sidebarPresentation.isSettledPresented = isVisible
+        }
     }
 
     private func gatewayProblemPrimaryActionTitle(_ problem: GatewayConnectionProblem) -> String? {
