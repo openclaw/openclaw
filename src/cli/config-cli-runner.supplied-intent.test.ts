@@ -159,6 +159,23 @@ beforeEach(() => {
   }));
 });
 
+it("tracks wide model parameter updates through a provider merge without overflowing the stack", async () => {
+  const existing = [{ id: "demo", name: "Demo", params: { top_p: 0.8 } }];
+  const params: Record<string, number> = {};
+  for (let i = 0; i < 200_000; i++) {
+    params[`k${i}`] = i;
+  }
+  const result = await apply(modelConfig(existing), [
+    op("merge", "models.providers.example", { models: [{ id: "demo", params }] }),
+  ]);
+  expect(result.paths).toHaveLength(200_001);
+  expect(result.paths[0]).toEqual(modelPath(0, "id"));
+  expect(result.paths.at(-1)).toEqual(modelPath(0, "params", "k199999"));
+  const saved = result.config.models?.providers?.example?.models[0]?.params;
+  expect(saved?.top_p).toBe(0.8);
+  expect(saved?.k199999).toBe(199_999);
+});
+
 describe("ordered runner supplied intent after deletion", () => {
   it.each([0, 1])(
     "keeps merge intent only on surviving models after deleting index %s",

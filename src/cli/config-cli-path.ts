@@ -323,6 +323,7 @@ function mergeModelArrays(
   existing: unknown[],
   patch: unknown[],
   path: PathSegment[],
+  command: ConfigMutationCommand,
 ): ConfigMergeResult {
   const merged = [...existing];
   const suppliedPaths: PathSegment[][] = [];
@@ -337,12 +338,15 @@ function mergeModelArrays(
       const id = entry.id.trim();
       const existingIndex = indexById.get(id);
       if (existingIndex !== undefined) {
-        const existingEntry = merged[existingIndex];
-        merged[existingIndex] = isPlainRecord(existingEntry)
-          ? { ...existingEntry, ...entry }
-          : entry;
-        for (const key of Object.keys(entry)) {
-          suppliedPaths.push([...path, String(existingIndex), key]);
+        const row = mergeConfigValue(
+          merged[existingIndex],
+          entry,
+          [...path, String(existingIndex)],
+          command,
+        );
+        merged[existingIndex] = row.value;
+        for (const suppliedPath of row.suppliedPaths) {
+          suppliedPaths.push(suppliedPath);
         }
         continue;
       }
@@ -392,7 +396,7 @@ function mergeConfigValue(
   command: ConfigMutationCommand,
 ): ConfigMergeResult {
   if (isProviderModelListPath(path) && Array.isArray(existing) && Array.isArray(patch)) {
-    return mergeModelArrays(existing, patch, path);
+    return mergeModelArrays(existing, patch, path, command);
   }
   if (isPlainRecord(existing) && isPlainRecord(patch)) {
     const next: Record<string, unknown> = { ...existing };
@@ -413,9 +417,11 @@ function mergeConfigValue(
           Array.isArray(current) &&
           Array.isArray(value)
         ) {
-          const merged = mergeModelArrays(current, value, mergePathSegments(childPath));
+          const merged = mergeModelArrays(current, value, mergePathSegments(childPath), command);
           frame.target[key] = merged.value;
-          suppliedPaths.push(...merged.suppliedPaths);
+          for (const suppliedPath of merged.suppliedPaths) {
+            suppliedPaths.push(suppliedPath);
+          }
         } else if (
           Object.hasOwn(frame.target, key) &&
           isPlainRecord(current) &&
