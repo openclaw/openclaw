@@ -25,10 +25,7 @@ import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
-import {
-  endsWithSilentReplyLine,
-  sanitizeAgentRunTerminalReply,
-} from "../../agent-run-terminal-reply.js";
+import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import {
   readAgentTerminalPayloadSnapshot,
   withAgentTerminalPayloadSnapshot,
@@ -45,7 +42,7 @@ import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
   isHostMissingReplyNoticeText,
-  isOptionalTopLevelSettleWake,
+  isQuietSettleWake,
   MISSING_REPLY_NOTICE_TEXT,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -91,6 +88,7 @@ import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { createTruncatedReplyNotice, isTruncatedPartialReply } from "./terminal-notices.js";
 import {
+  isEmbeddedRunRevisedDraftRejected,
   isEmbeddedRunTerminalAbort,
   isEmbeddedRunTerminalInterrupted,
   isEmbeddedRunTerminalTimeout,
@@ -197,9 +195,11 @@ export async function resolveEmbeddedRunTerminal(input: {
   const terminalPendingYield =
     !attempt.yieldDetected && settledBatch?.terminatedAtPendingYield === true;
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
-  const quietSettleWake =
-    isOptionalTopLevelSettleWake(runParams) &&
-    (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) || terminalPendingYield);
+  const quietSettleWake = isQuietSettleWake(
+    runParams,
+    input.prepared.finalAssistantRawText,
+    terminalPendingYield,
+  );
   const emptyAssistantReplyIsSilent =
     quietSettleWake ||
     shouldTreatEmptyAssistantReplyAsSilent({
@@ -211,11 +211,21 @@ export async function resolveEmbeddedRunTerminal(input: {
     replyExpectation === "result-required" &&
     !collectorResultRecorded &&
     classifyAssistantTurn(terminalFacts).silent;
+  const pendingFinalizeRevision =
+    !settledTurnFinalizationAttempted &&
+    !terminalInterrupted &&
+    !promptError &&
+    !attempt.clientToolCalls &&
+    !attempt.yieldDetected &&
+    !emptyAssistantReplyIsSilent
+      ? attempt.beforeAgentFinalizeRevisionReason
+      : undefined;
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
   const replyRecoverySuppressed =
     continuationPending ||
+    (authoredSilenceRequiresResult && Boolean(pendingFinalizeRevision)) ||
     input.prepared.replyDeliveryState !== "missing" ||
     collectorResultRecorded ||
     (!authoredSilenceRequiresResult &&
@@ -397,19 +407,10 @@ export async function resolveEmbeddedRunTerminal(input: {
     });
   }
 
-  const beforeFinalizeRevisionReason = attempt.beforeAgentFinalizeRevisionReason;
-  if (
-    beforeFinalizeRevisionReason &&
-    !settledTurnFinalizationAttempted &&
-    !terminalInterrupted &&
-    !promptError &&
-    !attempt.clientToolCalls &&
-    !attempt.yieldDetected &&
-    !emptyAssistantReplyIsSilent
-  ) {
+  if (pendingFinalizeRevision) {
     retryState.beforeFinalizeRevisionAttempts += 1;
     sessionPromptState.activateInternalPrompt(
-      `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`,
+      `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${pendingFinalizeRevision}`,
     );
     sessionPromptState.markOwnedTranscriptRetry();
     log.warn(
@@ -627,6 +628,11 @@ async function completeEmbeddedRun(
     input.settledTurnFinalizationOutcome === "not-attempted"
       ? input.attempt.agentTerminal
       : undefined;
+  const revisedDraftRejected = isEmbeddedRunRevisedDraftRejected(
+    input.attempt,
+    input.terminalState.outcome,
+  );
+  const keptPayloads = revisedDraftRejected ? undefined : input.payloadsForTerminalPath;
   let terminalPayloads = suppressMissingReplyNotice
     ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
     : incompleteText !== undefined
@@ -639,12 +645,12 @@ async function completeEmbeddedRun(
           ),
         ]
       : error
-        ? input.payloadsForTerminalPath
+        ? keptPayloads
         : input.emptyAssistantReplyIsSilent
           ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
-          : truncatedPartialReply && input.payloadsForTerminalPath?.length
-            ? [...input.payloadsForTerminalPath, createTruncatedReplyNotice(input.runParams)]
-            : input.payloadsForTerminalPath;
+          : truncatedPartialReply && keptPayloads?.length
+            ? [...keptPayloads, createTruncatedReplyNotice(input.runParams)]
+            : keptPayloads;
   if (
     providerRefusalMessage &&
     providerRefusalMessage !== providerRefusalText &&

@@ -31,6 +31,10 @@ const promptGateUrl = process.argv
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
 const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
 const antigravity = process.argv.slice(3).includes("--antigravity");
+const scriptedReply = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--reply-base64="))
+  ?.slice("--reply-base64=".length);
 const backendError = process.argv
   .slice(3)
   .find((value) => value.startsWith("--backend-error="))
@@ -40,6 +44,7 @@ let backendFailures = Number(backendError?.[0] ?? 0);
 const backendErrorOncePerSession = process.argv
   .slice(3)
   .includes("--backend-error-once-per-session");
+const reportEdit = process.argv.slice(3).includes("--report-edit");
 const receiptModule = process.argv
   .slice(3)
   .find((value) => value.startsWith("--receipt-module="))
@@ -251,13 +256,29 @@ agent()
       }
       return { stopReason: "end_turn" };
     }
+    if (reportEdit) {
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "edit-1",
+          title: "Edit note.txt",
+          kind: "edit",
+          status: "completed",
+        },
+      });
+    }
     await client.notify(methods.client.session.update, {
       sessionId,
       update: {
         sessionUpdate: "agent_message_chunk",
         content: {
           type: "text",
-          text: holdPromptReply ? "First chunk" : JSON.stringify({ sessionId, ...state }),
+          text: scriptedReply
+            ? Buffer.from(scriptedReply, "base64url").toString("utf8")
+            : holdPromptReply
+              ? "First chunk"
+              : JSON.stringify({ sessionId, ...state }),
         },
       },
     });

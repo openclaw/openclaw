@@ -11,6 +11,7 @@ import {
   onAgentEvent as subscribeAgentEvent,
   type setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -96,7 +97,7 @@ const toolsMock = { open: vi.fn(), close: vi.fn() };
 const loopback = (bearer = "b1") => ({
   url: "http://127.0.0.1:1/mcp",
   headers: { Authorization: `Bearer ${bearer}` },
-  toolNames: ["message"],
+  toolNames: ["message", "sessions_list"],
   close: toolsMock.close,
 });
 
@@ -5530,4 +5531,831 @@ describe("runAcpHarnessAttempt execution phases", () => {
       { phase: "assistant_output_started" },
     ]);
   });
+});
+
+describe("runAcpHarnessAttempt before_agent_finalize", () => {
+  function replyStream(text: string, terminalStatus: "completed" | "cancelled" = "completed") {
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text });
+        return { sawOutput: true, terminalStatus };
+      },
+    );
+  }
+
+  function installFinalizeHook(result: Record<string, unknown>) {
+    const beforeFinalize = vi.fn(async () => result);
+    const agentEnd = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_agent_finalize", handler: beforeFinalize },
+        { hookName: "agent_end", handler: agentEnd },
+      ]),
+    );
+    return { beforeFinalize, agentEnd };
+  }
+
+  it("holds back the draft and agent_end when a hook asks for a revision", async () => {
+    replyStream("Draft answer.");
+    const { beforeFinalize, agentEnd } = installFinalizeHook({
+      action: "revise",
+      reason: "Cite the command output.",
+    });
+
+    const onAgentEvent = vi.fn();
+    const onPartialReply = vi.fn();
+    const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.beforeAgentFinalizeRevisionReason).toBe("Cite the command output.");
+    expect(onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant")).toEqual([]);
+    expect(onPartialReply).not.toHaveBeenCalled();
+    expect(result.assistantTranscriptOwned).toBeUndefined();
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    expect(agentEnd).not.toHaveBeenCalled();
+    expect(beforeFinalize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "run-1",
+        sessionKey: "agent:agent-1:session-1",
+        lastAssistantMessage: "Draft answer.",
+        supportsFinalPresentation: true,
+      }),
+      expect.objectContaining({ agentId: "agent-1", sessionId: "session-1" }),
+    );
+  });
+
+  it("commits the reply with the hook's final presentation when it continues", async () => {
+    replyStream("Verified answer.");
+    const finalPresentation = { blocks: [{ type: "text", text: "Summary" }] };
+    const { agentEnd } = installFinalizeHook({ action: "continue", finalPresentation });
+
+    const result = await runAttempt(makeInput());
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.finalPresentation).toEqual(finalPresentation);
+    expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
+    expect(agentEnd).toHaveBeenCalledOnce();
+  });
+
+  it("delivers the candidate only after the hook accepts it", async () => {
+    replyStream("Verified answer.");
+    const onPartialReply = vi.fn();
+    const deliveredBeforeVerdict: number[] = [];
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_agent_finalize",
+          handler: () => {
+            deliveredBeforeVerdict.push(onPartialReply.mock.calls.length);
+            return { action: "continue" };
+          },
+        },
+      ]),
+    );
+
+    await runAttempt(makeInput({ onPartialReply }));
+
+    expect(deliveredBeforeVerdict).toEqual([0]);
+    expect(onPartialReply.mock.calls).toEqual([[{ text: "Verified answer." }]]);
+  });
+
+  it.each([
+    {
+      name: "commentary payloads",
+      callbacks: () => ({ onCommentaryText: vi.fn() }),
+    },
+    {
+      name: "block streaming",
+      callbacks: () => ({ onBlockReply: vi.fn(), onBlockReplyFlush: vi.fn() }),
+    },
+  ])(
+    "holds pre-tool text from $name until the hook accepts a turn that ends after the tool",
+    async ({ callbacks }) => {
+      streamMock.consume.mockImplementation(
+        async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+          await params.onOutputEvent({ type: "text_delta", stream: "output", text: "FIRST" });
+          await params.onOutputEvent({
+            type: "tool_call",
+            toolCallId: "call-1",
+            kind: "read",
+            title: "File note.txt",
+            text: "File note.txt (completed)",
+            status: "completed",
+          });
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      installFinalizeHook({ action: "revise", reason: "Cite the command output." });
+      const delivery = callbacks();
+
+      const result = await runAttempt(makeInput(delivery));
+
+      expect(result.beforeAgentFinalizeRevisionReason).toBe("Cite the command output.");
+      for (const callback of Object.values(delivery)) {
+        expect(callback).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("shows the hook this turn's tool results before it judges the answer", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "call-2",
+          kind: "read",
+          title: "File note.txt",
+          text: "File note.txt (completed)",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "1: TOOLMARK 2" } }],
+        });
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: "TOOLMARK 2" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const { beforeFinalize } = installFinalizeHook({ action: "continue" });
+
+    await runAttempt(makeInput());
+
+    const event = (beforeFinalize.mock.calls[0] as unknown as [{ messages: AgentMessage[] }])[0];
+    expect(JSON.stringify(event.messages)).toContain("1: TOOLMARK 2");
+    expect(event.messages.at(-1)).toMatchObject({ role: "assistant" });
+  });
+
+  it.each([
+    {
+      name: "the revision limit is reached",
+      text: "Answer.",
+      status: "completed" as const,
+      input: { beforeAgentFinalizeRevisionAttempts: 3, maxBeforeAgentFinalizeRevisions: 3 },
+    },
+    { name: "the turn was cancelled", text: "Partial", status: "cancelled" as const, input: {} },
+    {
+      name: "the reply is silent on a turn that only requires a reply",
+      text: "NO_REPLY",
+      status: "completed" as const,
+      input: { terminalReplyExpectation: "required" },
+    },
+    {
+      name: "the reply is tagged silent",
+      text: "<final>NO_REPLY</final>",
+      status: "completed" as const,
+      input: {},
+    },
+  ])("skips the hook when $name", async ({ text, status, input }) => {
+    replyStream(text, status);
+    const { beforeFinalize } = installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runAttempt(makeInput(input));
+
+    expect(beforeFinalize).not.toHaveBeenCalled();
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+  });
+
+  it.each(["NO_REPLY", "<final>NO_REPLY</final>"])(
+    "asks the hook about the silent reply %s when the turn requires a result",
+    async (text) => {
+      replyStream(text);
+      const { beforeFinalize } = installFinalizeHook({ action: "revise", reason: "Answer it." });
+
+      const result = await runAttempt(makeInput({ terminalReplyExpectation: "result-required" }));
+
+      expect(beforeFinalize).toHaveBeenCalledWith(
+        expect.objectContaining({ lastAssistantMessage: text }),
+        expect.anything(),
+      );
+      expect(result.beforeAgentFinalizeRevisionReason).toBe("Answer it.");
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a reply the message tool already delivered", async () => {
+    replyStream("Already sent.");
+    toolsMock.close.mockResolvedValue({ didDeliverSourceReplyViaMessageTool: true });
+    const { beforeFinalize, agentEnd } = installFinalizeHook({
+      action: "revise",
+      reason: "Revise.",
+    });
+
+    const result = await runToolsTurn();
+
+    expect(beforeFinalize).not.toHaveBeenCalled();
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
+    expect(agentEnd).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the reply instead of revising after a native question was answered", async () => {
+    const answer = { action: "accept", content: { q1: "2" } };
+    const handler = vi.fn(async () => answer);
+    streamMock.createElicitationHandler.mockReset().mockReturnValue(handler);
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onElicitation?: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        const response = await params.turn.onElicitation?.(
+          { sessionId: "native-session-1", mode: "form", message: "Which file?" },
+          { requestId: "1", signal: new AbortController().signal },
+        );
+        expect(response).toEqual(answer);
+        await params.onOutputEvent({
+          type: "text_delta",
+          stream: "output",
+          text: "Use file 2.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const { beforeFinalize, agentEnd } = installFinalizeHook({
+      action: "revise",
+      reason: "Ask again.",
+    });
+
+    const result = await runAttempt(makeInput());
+
+    expect(beforeFinalize).toHaveBeenCalledOnce();
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.assistantTexts).toEqual(["Use file 2."]);
+    expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
+    expect(agentEnd).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the reply after a native approval prompt was answered", async () => {
+    const input = makeInput();
+    const requestApproval = vi.fn(async () => ({ id: "approval-1" }));
+    const waitForApproval = vi.fn(async () => ({
+      decision: "allow-once" as const,
+      terminalReason: "user" as const,
+    }));
+    input.hostCapabilities = { ...input.hostCapabilities, requestApproval, waitForApproval };
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        const decision = await params.turn.onPermissionRequest(
+          {
+            sessionId: "native-session-1",
+            inferredKind: "read",
+            raw: {
+              sessionId: "native-session-1",
+              toolCall: { toolCallId: "tool-read", title: "Read notes.md", kind: "read" },
+              options: [
+                { optionId: "allow", kind: "allow_once", name: "Allow once" },
+                { optionId: "reject", kind: "reject_once", name: "Reject" },
+              ],
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        expect(decision).toEqual({ outcome: "selected", optionId: "allow" });
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "tool-read",
+          kind: "read",
+          title: "Read notes.md",
+          text: "Read notes.md (completed)",
+          status: "completed",
+        });
+        await params.onOutputEvent({
+          type: "text_delta",
+          stream: "output",
+          text: "Use file 2.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const { beforeFinalize, agentEnd } = installFinalizeHook({
+      action: "revise",
+      reason: "Ask again.",
+    });
+
+    const result = await runAttempt(input);
+
+    expect(beforeFinalize).toHaveBeenCalledOnce();
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(waitForApproval).toHaveBeenCalledTimes(1);
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.assistantTexts).toEqual(["Use file 2."]);
+    const committed = transcriptMock.appendStrict.mock.calls.map(([call]) => call.message);
+    expect(committed).toHaveLength(3);
+    expect(committed.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: "Use file 2." }],
+    });
+    expect(agentEnd).toHaveBeenCalledOnce();
+  });
+
+  it("still revises after an automatic permission decision", async () => {
+    const input = makeInput({ permissionMode: "full" });
+    const requestApproval = vi.fn();
+    input.hostCapabilities = { ...input.hostCapabilities, requestApproval };
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        const decision = await params.turn.onPermissionRequest(
+          {
+            sessionId: "native-session-1",
+            inferredKind: "read",
+            raw: {
+              sessionId: "native-session-1",
+              toolCall: { toolCallId: "tool-read", title: "Read notes.md", kind: "read" },
+              options: [
+                { optionId: "allow", kind: "allow_once", name: "Allow once" },
+                { optionId: "reject", kind: "reject_once", name: "Reject" },
+              ],
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        expect(decision).toEqual({ outcome: "allow_once" });
+        await params.onOutputEvent({
+          type: "text_delta",
+          stream: "output",
+          text: "Draft answer.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runAttempt(input);
+
+    expect(requestApproval).not.toHaveBeenCalled();
+    expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
+  });
+
+  const noEffects = {
+    didSendViaMessagingTool: false,
+    acceptedSessionSpawns: [],
+    successfulCronAdds: 0,
+    toolCallCount: 1,
+  };
+
+  it.each([
+    { effect: "sent a message elsewhere", facts: { didSendViaMessagingTool: true } },
+    {
+      effect: "spawned a session",
+      facts: { acceptedSessionSpawns: [{ runId: "child-run", childSessionKey: "child" }] },
+    },
+    { effect: "added an automation", facts: { successfulCronAdds: 1 } },
+    { effect: "ran a host tool that may write", facts: { hadPotentialSideEffects: true } },
+  ])("keeps the reply instead of revising after the turn $effect", async ({ facts }) => {
+    replyStream("Done.");
+    toolsMock.close.mockResolvedValue({ ...noEffects, ...facts });
+    const { agentEnd } = installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runToolsTurn();
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
+    expect(agentEnd).toHaveBeenCalledOnce();
+  });
+
+  it("still revises after a turn that only read", async () => {
+    replyStream("Draft answer.");
+    toolsMock.close.mockResolvedValue(noEffects);
+    installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runToolsTurn();
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
+  });
+
+  it.each([
+    { branch: "misses", entries: [] },
+    {
+      branch: "already holds",
+      entries: [{ type: "message", id: "user-entry-1" }],
+    },
+  ])(
+    "gives the first verdict the admitted user message once when the context $branch it",
+    async ({ entries }) => {
+      const admitted: AgentMessage = {
+        role: "user",
+        content: [
+          { type: "text", text: "Describe this picture." },
+          { type: "image", data: "aGk=", mimeType: "image/png" },
+        ],
+        timestamp: 2,
+      };
+      const history = entries.length ? [...snapshotMessages, admitted] : snapshotMessages;
+      sessionMock.openModelContext.mockImplementation(async () => ({
+        getBranch: () => entries.map((entry) => ({ ...entry, message: admitted })),
+        buildSessionContext: () => ({ messages: history }),
+      }));
+      const recorder = Object.assign(makeRecorder(), { getPersistedMessage: () => admitted });
+      replyStream("Draft answer.");
+      const { beforeFinalize } = installFinalizeHook({ action: "continue" });
+
+      await runAttempt(makeInput({ userTurnTranscriptRecorder: recorder }));
+
+      expect(beforeFinalize).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messages: [...snapshotMessages, admitted, expect.objectContaining({ role: "assistant" })],
+        }),
+        expect.anything(),
+      );
+    },
+  );
+
+  async function steerDuringTurn(
+    steered: AgentHarnessAttemptParamsV2["userTurnTranscriptRecorder"],
+    correctionText: string,
+  ) {
+    let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+    vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "setActiveEmbeddedRun",
+    ).mockImplementation((_sessionId, registered) => {
+      handle = registered;
+      return undefined as never;
+    });
+    const runtime = Object.assign(makeRuntime(), {
+      getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+      steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
+        request.assertActive?.();
+      }),
+    });
+    let outcome: unknown;
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted: () => void;
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted();
+        outcome = await handle?.messageInjectionV2
+          ?.queueMessageAsync?.(
+            correctionText,
+            { userTurnTranscriptRecorder: steered },
+            {
+              assertCurrent: () => {},
+              prepareCurrent: async () => {},
+              compatAssertCurrent: () => {},
+            },
+            "source-bound",
+          )
+          .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+        await params.onOutputEvent({
+          type: "text_delta",
+          stream: "output",
+          text: "Corrected answer.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    return { runtime, outcome: () => outcome };
+  }
+
+  it("adds a confirmed steer to the hook context once before the answer", async () => {
+    const admitted: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string } = {
+      role: "user",
+      content: "Initial request.",
+      timestamp: 2,
+      idempotencyKey: "run-1:user",
+    };
+    const correctionText = "CORRECTION use the short answer.";
+    const correction: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string } = {
+      role: "user",
+      content: correctionText,
+      timestamp: 3,
+      idempotencyKey: "steer-1:user",
+    };
+    const initialRecorder = Object.assign(makeRecorder(), {
+      getPersistedMessage: () => admitted,
+    });
+    const steered = Object.assign(makeRecorder(), {
+      getAdmissionReceipt: () => ({ entryId: "user-entry-2" }),
+      getPersistedMessage: () => correction,
+    });
+    const { runtime, outcome } = await steerDuringTurn(steered, correctionText);
+    const { beforeFinalize } = installFinalizeHook({ action: "continue" });
+
+    const result = await runAttempt(
+      makeInput({ userTurnTranscriptRecorder: initialRecorder }),
+      runtime,
+    );
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(outcome()).toBeUndefined();
+    expect(steered.persistApproved).toHaveBeenCalledOnce();
+    const event = (beforeFinalize.mock.calls[0] as unknown as [{ messages: AgentMessage[] }])[0];
+    expect(
+      event.messages.filter((message) => message.role === "user").map((m) => m.content),
+    ).toEqual(["hello", admitted.content, correction.content]);
+    expect(event.messages.at(-1)).toMatchObject({ role: "assistant" });
+  });
+
+  it("adds a confirmed steer once when the context already holds it", async () => {
+    const correctionText = "CORRECTION use the short answer.";
+    const correction: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string } = {
+      role: "user",
+      content: correctionText,
+      timestamp: 3,
+      idempotencyKey: "steer-1:user",
+    };
+    sessionMock.openModelContext.mockImplementation(async () => ({
+      getBranch: () => [],
+      buildSessionContext: () => ({
+        messages: [...snapshotMessages, { ...correction } as AgentMessage],
+      }),
+    }));
+    const steered = Object.assign(makeRecorder(), {
+      getAdmissionReceipt: () => ({ entryId: "user-entry-2" }),
+      getPersistedMessage: () => correction,
+    });
+    const { runtime } = await steerDuringTurn(steered, correctionText);
+    const { beforeFinalize } = installFinalizeHook({ action: "continue" });
+
+    const result = await runAttempt(makeInput(), runtime);
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    const event = (beforeFinalize.mock.calls[0] as unknown as [{ messages: AgentMessage[] }])[0];
+    expect(
+      event.messages.filter((message) => message.role === "user").map((message) => message.content),
+    ).toEqual(["hello", correction.content]);
+  });
+
+  it("omits an unconfirmed steer from the hook context", async () => {
+    const correctionText = "CORRECTION use the short answer.";
+    const correction: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string } = {
+      role: "user",
+      content: correctionText,
+      timestamp: 3,
+      idempotencyKey: "steer-1:user",
+    };
+    const steered = Object.assign(makeRecorder(), {
+      getAdmissionReceipt: () => ({ entryId: "user-entry-2" }),
+      getPersistedMessage: () => correction,
+      persistApproved: vi.fn(async () => {
+        throw new Error("transcript write failed");
+      }),
+    });
+    const { runtime, outcome } = await steerDuringTurn(steered, correctionText);
+    const { beforeFinalize } = installFinalizeHook({ action: "continue" });
+
+    const result = await runAttempt(makeInput(), runtime);
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(outcome()).toEqual(expect.objectContaining({ transcriptCommit: "unconfirmed" }));
+    const event = (beforeFinalize.mock.calls[0] as unknown as [{ messages: AgentMessage[] }])[0];
+    expect(
+      event.messages.filter((message) => message.role === "user").map((message) => message.content),
+    ).toEqual(["hello"]);
+  });
+
+  function toolThenReply(
+    tool: {
+      kind?: "edit" | "execute" | "read" | "other";
+      title: string;
+      rawInput?: Record<string, unknown>;
+    },
+    toolCallIds = ["call-1"],
+    // acpx fills the title an update omits with "tool call".
+    updateTitle = "tool call",
+  ) {
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        for (const toolCallId of toolCallIds) {
+          const call = { type: "tool_call" as const, toolCallId, text: tool.title };
+          await params.onOutputEvent({ ...call, ...tool, status: "in_progress" });
+          // Updates may omit the kind.
+          await params.onOutputEvent({ ...call, title: updateTitle, status: "completed" });
+        }
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: "Done." });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+  }
+
+  it.each([
+    { kind: "edit" as const, title: "Edit note.txt" },
+    { kind: "execute" as const, title: "echo line >> note.txt" },
+    { kind: "other" as const, title: "append_line" },
+    { kind: undefined, title: "append_line" },
+  ])("keeps the reply after a native $kind tool call: $title", async (tool) => {
+    toolThenReply(tool);
+    installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runAttempt(makeInput());
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.assistantTexts).toEqual(["Done."]);
+  });
+
+  const hostRan = (...executedToolCalls: Array<{ name: string; args: object }>) => ({
+    ...noEffects,
+    executedToolCalls,
+  });
+  const read = { action: "read" };
+  const envelope = {
+    kind: "execute" as const,
+    title: "call_mcp_tool",
+    rawInput: { ServerName: "openclaw", ToolName: "message", Arguments: read },
+  };
+  const eager = { kind: "other" as const, title: "openclaw_message", rawInput: read };
+  const listRan = [{ name: "sessions_list", args: {} }];
+  const listEager = { kind: "other" as const, title: "openclaw_sessions_list" };
+  const listEnvelope = {
+    kind: "execute" as const,
+    title: "call_mcp_tool",
+    rawInput: { ServerName: "openclaw", ToolName: "sessions_list" },
+  };
+
+  it.each([
+    { tool: { kind: "read" as const, title: "File note.txt" }, ran: [] },
+    { tool: eager, ran: [{ name: "message", args: read }] },
+    { tool: envelope, ran: [{ name: "message", args: read }] },
+    { tool: { ...listEager, rawInput: {} }, ran: listRan },
+    {
+      tool: { ...listEnvelope, rawInput: { ...listEnvelope.rawInput, Arguments: {} } },
+      ran: listRan,
+    },
+  ])("still revises after a $tool.kind tool call titled $tool.title", async ({ tool, ran }) => {
+    toolThenReply(tool);
+    toolsMock.close.mockResolvedValue(hostRan(...ran));
+    installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runToolsTurn();
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
+  });
+
+  it.each([
+    { case: "nothing", tool: eager, reports: ["call-1"], ran: [] },
+    {
+      case: "another tool",
+      tool: eager,
+      reports: ["call-1"],
+      ran: [{ name: "sessions_list", args: read }],
+    },
+    {
+      case: "one of two reports",
+      tool: eager,
+      reports: ["call-1", "call-2"],
+      ran: [{ name: "message", args: read }],
+    },
+    {
+      case: "the same tool with other arguments",
+      tool: { ...eager, rawInput: { action: "send", message: "hi" } },
+      reports: ["call-1"],
+      ran: [{ name: "message", args: read }],
+    },
+    { case: "nothing for an execute envelope", tool: envelope, reports: ["call-1"], ran: [] },
+    {
+      case: "a tool whose envelope arguments are absent",
+      tool: listEnvelope,
+      reports: ["call-1"],
+      ran: listRan,
+    },
+    {
+      case: "a tool whose eager-title arguments are absent",
+      tool: listEager,
+      reports: ["call-1"],
+      ran: listRan,
+    },
+  ])("keeps the reply when the host ran $case", async ({ tool, reports, ran }) => {
+    toolThenReply(tool, reports, tool.title);
+    toolsMock.close.mockResolvedValue(hostRan(...ran));
+    installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runToolsTurn();
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.assistantTexts).toEqual(["Done."]);
+  });
+
+  it.each([
+    { name: "no answer came back", final: undefined, input: {}, facts: undefined },
+    {
+      name: "a silent cron reply on a result-required turn was replaced",
+      final: "NO_REPLY",
+      input: { trigger: "cron", terminalReplyExpectation: "result-required" },
+      facts: { didSendViaMessagingTool: true },
+    },
+  ])(
+    "does not ask the hook to review the failed-tool notice when $name",
+    async ({ final, input, facts }) => {
+      toolsMock.close.mockResolvedValue(facts);
+      failedToolStream(final);
+      const { beforeFinalize } = installFinalizeHook({ action: "revise", reason: "Revise." });
+
+      const result = await runToolsTurn(makeInput(input));
+
+      expect(beforeFinalize).not.toHaveBeenCalled();
+      expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+      expect(result.assistantTexts).toEqual([
+        "Fixture ACP reported a failed tool operation and did not return an answer.",
+      ]);
+    },
+  );
+
+  async function stopDuringVerdict(input: Record<string, unknown> = {}) {
+    replyStream("Draft answer.");
+    const verdict = createDeferred<Record<string, unknown>>();
+    const beforeFinalize = vi
+      .fn(async (): Promise<Record<string, unknown>> => ({ action: "continue" }))
+      .mockImplementationOnce(() => verdict.promise);
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_agent_finalize", handler: beforeFinalize }]),
+    );
+    const controller = new AbortController();
+    const settled = vi.fn();
+    const attempt = runAttempt(makeInput({ ...input, abortSignal: controller.signal }));
+    void attempt.then(settled, settled);
+    await vi.waitFor(() => expect(beforeFinalize, "hook is pending").toHaveBeenCalled(), 30_000);
+    controller.abort();
+    return { attempt, settled, verdict };
+  }
+
+  it("ends a stopped turn without waiting for a pending verdict", async () => {
+    const { attempt, settled, verdict } = await stopDuringVerdict();
+    try {
+      await vi.waitFor(
+        () => expect(settled, "settles before the verdict").toHaveBeenCalled(),
+        5_000,
+      );
+      expect((await attempt).terminal).toEqual({ kind: "aborted", source: "external" });
+      expect((await runAttempt(makeInput({ runId: "run-2" }))).terminal).toEqual({ kind: "ok" });
+    } finally {
+      verdict.resolve({ action: "continue" });
+      await attempt;
+    }
+  });
+
+  it.each([
+    { action: "continue", finalPresentation: { blocks: [{ type: "text", text: "Late" }] } },
+    { action: "revise", reason: "Too late." },
+  ])("discards a $action verdict that arrives after a Stop", async (late) => {
+    const onAgentEvent = vi.fn();
+    const onPartialReply = vi.fn();
+    const { attempt, settled, verdict } = await stopDuringVerdict({
+      onAgentEvent,
+      onPartialReply,
+    });
+    try {
+      await vi.waitFor(
+        () => expect(settled, "settles before the verdict").toHaveBeenCalled(),
+        5_000,
+      );
+    } finally {
+      verdict.resolve(late);
+      await attempt;
+    }
+    const result = await attempt;
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+
+    expect(result.terminal.kind).toBe("aborted");
+    expect(result.assistantTexts).toEqual([]);
+    expect(result.lastAssistant).toBeUndefined();
+    expect(result.currentAttemptAssistant).toBeUndefined();
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.finalPresentation).toBeUndefined();
+    expect(result.assistantTranscriptOwned).toBeUndefined();
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    expect(onPartialReply).not.toHaveBeenCalled();
+    expect(onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant")).toEqual([]);
+  });
+
+  it.each([
+    { cause: "nothing", timeoutMs: 5_000, stop: false, kind: "ok", nextRuns: 1 },
+    { cause: "a Stop", timeoutMs: 5_000, stop: true, kind: "aborted", nextRuns: 0 },
+    { cause: "the run time limit", timeoutMs: 500, stop: false, kind: "timeout", nextRuns: 0 },
+  ])(
+    "starts the next finalize hook only while the attempt is active: $cause ends it",
+    async ({ timeoutMs, stop, kind, nextRuns }) => {
+      replyStream("Draft answer.");
+      const verdict = createDeferred<Record<string, unknown>>();
+      const first = vi.fn(() => verdict.promise);
+      const next = vi.fn(async () => ({ action: "continue" }));
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_agent_finalize", handler: first },
+          { hookName: "before_agent_finalize", handler: next },
+        ]),
+      );
+      const controller = new AbortController();
+      const attempt = runAttempt(makeInput({ timeoutMs, abortSignal: controller.signal }));
+      await vi.waitFor(() => expect(first, "hook is pending").toHaveBeenCalled(), 30_000);
+      if (stop) {
+        controller.abort();
+      }
+      if (nextRuns) {
+        verdict.resolve({ action: "continue" });
+      }
+      const result = await attempt;
+      verdict.resolve({ action: "continue" });
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+
+      expect(result.terminal.kind).toBe(kind);
+      expect(next).toHaveBeenCalledTimes(nextRuns);
+    },
+  );
 });

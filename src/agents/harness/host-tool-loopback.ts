@@ -58,6 +58,7 @@ import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agen
 import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
+import { isReplaySafeToolCall } from "../tool-mutation.js";
 import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
 import { copyToolGrant, isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
@@ -93,6 +94,8 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
     toolCallCount: number;
     acceptedSessionSpawns: AcceptedSessionSpawn[];
     successfulCronAdds: number;
+    hadPotentialSideEffects?: true;
+    executedToolCalls?: Array<{ name: string; args: Record<string, unknown> }>;
     sourceReplyDelivered?: true;
     didDeliverSourceReplyViaMessageTool?: true;
   };
@@ -422,6 +425,12 @@ export async function openHarnessToolLoopback(params: {
           resultContentSource,
           toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.(),
         });
+        if (call.outcome !== "blocked") {
+          (facts.executedToolCalls ??= []).push({ name: toolName, args });
+          if (!isReplaySafeToolCall(toolName, args)) {
+            facts.hadPotentialSideEffects = true;
+          }
+        }
         facts.latestMcpConnectAction = readMcpConnectAction(result) ?? facts.latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, args)) {
           const final = recordMessagingResult(
@@ -490,8 +499,11 @@ export async function openHarnessToolLoopback(params: {
             const idle = await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
               timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
             });
-            if (!idle && possibleSends > 0) {
-              facts.didSendViaMessagingTool = true;
+            if (!idle) {
+              facts.hadPotentialSideEffects = true;
+              if (possibleSends > 0) {
+                facts.didSendViaMessagingTool = true;
+              }
             }
           } finally {
             try {

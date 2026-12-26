@@ -1,6 +1,8 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
+  mockedBuildEmbeddedRunPayloads as payloadBuilder,
   mockedGlobalHookRunner as hooks,
   mockedRunEmbeddedAttempt as attempt,
   resetSharedRunIntegrationHarnessMocks,
@@ -10,6 +12,7 @@ import {
   createSharedRunIntegrationSession,
   loadSharedRunIntegrationHarness,
 } from "./run.shared-integration-harness.test-support.js";
+import { MAX_BEFORE_AGENT_FINALIZE_REVISIONS } from "./run/terminal-retry-state.js";
 import type { EmbeddedRunAttemptResult } from "./run/types.js";
 
 const REASONING_ONLY_RETRY_INSTRUCTION =
@@ -35,6 +38,42 @@ function finalAnswer(text: string, overrides?: Partial<EmbeddedRunAttemptResult>
 
 function runFinalize(runId: string) {
   return runEmbeddedAgent({ ...session.runParams, provider: "openai", model: "gpt-5.5", runId });
+}
+
+const SILENT_ROUTES = [
+  { provider: "acp-opencode", model: "test-model", api: "openai-responses" as const },
+  { provider: "anthropic", model: "test-model", api: "google-generative-ai" as const },
+] as const;
+type SilentRoute = (typeof SILENT_ROUTES)[number];
+
+function silentAnswer(route: SilentRoute, beforeAgentFinalizeRevisionReason?: string) {
+  const assistant = makeAssistantMessageFixture({
+    stopReason: "stop",
+    errorMessage: undefined,
+    ...route,
+    content: [{ type: "text", text: "NO_REPLY" }],
+  });
+  return session.makeAttemptResult({
+    assistantTexts: ["NO_REPLY"],
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    messagesSnapshot: [assistant],
+    beforeAgentFinalizeRevisionReason,
+  });
+}
+
+function runRequiredResultTurn({ provider, model, api }: SilentRoute) {
+  return runEmbeddedAgent({
+    ...session.runParams,
+    provider,
+    model,
+    runId: `run-before-finalize-silent-${provider}`,
+    terminalReplyExpectation: "result-required",
+    config: {
+      ...session.runParams.config,
+      models: { providers: { [provider]: { api, baseUrl: "https://model.test", models: [] } } },
+    },
+  });
 }
 
 describe("runEmbeddedAgent before_agent_finalize", () => {
@@ -85,6 +124,42 @@ describe("runEmbeddedAgent before_agent_finalize", () => {
     expect(prompts[2]).toContain("Tighten the recovered answer.");
   });
 
+  it.each(SILENT_ROUTES)(
+    "prefers a finalize revision over silent required-result recovery on $api",
+    async (route) => {
+      attempt
+        .mockResolvedValueOnce(silentAnswer(route, "Report the task result."))
+        .mockResolvedValue(finalAnswer("Task result."));
+
+      await runRequiredResultTurn(route);
+
+      expect(attempt).toHaveBeenCalledTimes(2);
+      expect(attempt.mock.calls[1]?.[0].prompt).toContain("Report the task result.");
+    },
+  );
+
+  it("ends once when the plugin keeps revising a silent required result", async () => {
+    attempt.mockImplementation(async (params) =>
+      silentAnswer(
+        SILENT_ROUTES[0],
+        (params.beforeAgentFinalizeRevisionAttempts ?? 0) <
+          (params.maxBeforeAgentFinalizeRevisions ?? 0)
+          ? "Report the task result."
+          : undefined,
+      ),
+    );
+
+    const result = await runRequiredResultTurn(SILENT_ROUTES[0]);
+
+    const revised = attempt.mock.calls.filter(([params]) =>
+      params.prompt.includes("Report the task result."),
+    );
+    expect(revised).toHaveLength(MAX_BEFORE_AGENT_FINALIZE_REVISIONS);
+    expect(attempt).toHaveBeenCalledTimes(MAX_BEFORE_AGENT_FINALIZE_REVISIONS + 2);
+    expect(result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+    expect(result.payloads).toBeUndefined();
+  });
+
   it("does not retry finalize revisions after a timed-out attempt", async () => {
     attempt.mockResolvedValueOnce(
       finalAnswer("Late answer.", {
@@ -103,5 +178,75 @@ describe("runEmbeddedAgent before_agent_finalize", () => {
     await runFinalize("run-before-finalize-timeout");
 
     expect(attempt).toHaveBeenCalledTimes(1);
+  });
+
+  describe.each([
+    ["ACPX", false],
+    ["built-in", true],
+  ] as const)("a rejected draft in an %s attempt result", (_shape, completedAnswer) => {
+    it.each<[string, Partial<EmbeddedRunAttemptResult>, { oneShotCliRun?: boolean }?]>([
+      ["an external abort", { terminal: { kind: "aborted", source: "external" } }],
+      [
+        "a failed prompt after a side effect",
+        {
+          terminal: { kind: "failed", source: "prompt", error: new Error("Provider failed") },
+          replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        },
+      ],
+      ["a prompt timeout", { terminal: { kind: "timeout", phase: "prompt", source: "runtime" } }],
+      [
+        "a final prompt timeout",
+        {
+          terminal: { kind: "timeout", phase: "prompt", source: "runtime" },
+          promptTimeoutOutcome: { message: "Request timed out.", replayInvalid: true },
+        },
+      ],
+      [
+        "a command timeout in a one-shot CLI run",
+        {
+          terminal: {
+            kind: "timeout",
+            phase: "tool_execution",
+            source: "run_budget",
+            aborted: true,
+          },
+          promptTimeoutOutcome: { replayInvalid: true },
+        },
+        { oneShotCliRun: true },
+      ],
+    ])("stays out of the whole run result after %s", async (_name, overrides, runParams) => {
+      const { buildEmbeddedRunPayloads } =
+        await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+      payloadBuilder.mockImplementation(buildEmbeddedRunPayloads);
+      const draft = "Rejected draft.";
+      const rejected = finalAnswer(draft, {
+        ...overrides,
+        beforeAgentFinalizeRevisionReason: "Rewrite the answer.",
+      });
+      attempt.mockResolvedValueOnce({
+        ...rejected,
+        currentAttemptAssistant: rejected.lastAssistant,
+        ...(completedAnswer
+          ? {
+              currentAttemptCompletedAssistant: rejected.lastAssistant,
+              preparedTerminalReply: prepareAgentRunTerminalReply({ rawText: draft }),
+            }
+          : {}),
+      });
+
+      const result = await runEmbeddedAgent({
+        ...session.runParams,
+        ...runParams,
+        provider: "openai",
+        model: "gpt-5.5",
+        runId: "run-before-finalize-rejected-draft",
+      });
+
+      expect(attempt).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(result)).not.toContain(draft);
+      expect(result.payloads?.map((payload) => payload.isError) ?? []).toEqual(
+        overrides.terminal?.kind === "timeout" ? [true] : [],
+      );
+    });
   });
 });

@@ -57,6 +57,17 @@ export function isEmbeddedRunTerminalInterrupted(outcome: AgentRunTerminalOutcom
   return isEmbeddedRunTerminalTimeout(outcome) || isEmbeddedRunTerminalAbort(outcome);
 }
 
+export function isEmbeddedRunRevisedDraftRejected(
+  attempt: Pick<EmbeddedRunAttemptResult, "beforeAgentFinalizeRevisionReason" | "terminal">,
+  outcome: AgentRunTerminalOutcome,
+): boolean {
+  return (
+    Boolean(attempt.beforeAgentFinalizeRevisionReason) &&
+    (isEmbeddedRunTerminalInterrupted(outcome) ||
+      Boolean(projectAgentRunAttemptTerminal(attempt.terminal).promptError))
+  );
+}
+
 export function resolveEmbeddedRunAttemptTerminalState(
   params: Parameters<typeof resolveEmbeddedRunAttemptTerminalOutcome>[0],
 ): EmbeddedRunTerminalState {

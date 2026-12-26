@@ -3,6 +3,7 @@ import { normalizeOptionalString as normalizeTrimmedString } from "@openclaw/nor
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { normalizeMessagePresentation } from "../../interactive/payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { BeforeAgentFinalizeResultWithRetryCandidates } from "../../plugins/hook-runner-types.js";
 import type {
@@ -108,7 +109,9 @@ type AgentHarnessBeforeAgentFinalizeOutcome =
     };
 
 export async function runAgentHarnessBeforeAgentFinalizeHook(
-  params: AgentHarnessHookParams<PluginHookBeforeAgentFinalizeEvent>,
+  params: AgentHarnessHookParams<PluginHookBeforeAgentFinalizeEvent> & {
+    assertActive?: () => void;
+  },
 ): Promise<AgentHarnessBeforeAgentFinalizeOutcome> {
   let loadMessages = takeHookMessageLoader(params.event);
   const hookRunner = params.hookRunner ?? getGlobalHookRunner();
@@ -125,7 +128,10 @@ export async function runAgentHarnessBeforeAgentFinalizeHook(
     return normalizeBeforeAgentFinalizeResult(
       await hookRunner.runBeforeAgentFinalize(
         eventForNormalization,
-        buildAgentHookContext(params.ctx),
+        withClaimingHookAdmission(
+          buildAgentHookContext(params.ctx),
+          params.assertActive ? { assertCurrent: params.assertActive } : undefined,
+        ),
       ),
       eventForNormalization,
     );

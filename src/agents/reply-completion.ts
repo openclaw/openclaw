@@ -17,6 +17,7 @@ import {
   isInternalNonDeliveryChannel,
 } from "../utils/message-channel-constants.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.js";
+import { endsWithSilentReplyLine } from "./agent-run-terminal-reply.js";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
 import { AGENT_LANE_SUBAGENT } from "./lanes.js";
 import type {
@@ -205,6 +206,14 @@ export function isOptionalTopLevelSettleWake(
     getSubagentDepth(params.sessionKey) === 0 &&
     resolveReplyExpectation(params) === "optional"
   );
+}
+
+export function isQuietSettleWake(
+  params: Parameters<typeof resolveReplyExpectation>[0],
+  rawText: string | undefined,
+  pendingYield = false,
+): boolean {
+  return isOptionalTopLevelSettleWake(params) && (pendingYield || endsWithSilentReplyLine(rawText));
 }
 
 export function shouldDeliverMissingReplyNotice(

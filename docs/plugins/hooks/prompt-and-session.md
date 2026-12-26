@@ -306,8 +306,8 @@ necessarily the raw provider request or complete history.
 
 ### Revise or finalize an answer
 
-`before_agent_finalize` runs when a harness is about to accept a natural final
-answer. It does not run on `/stop` or a user abort.
+`before_agent_finalize` runs before a harness accepts a natural final answer, never
+on `/stop` or user abort.
 
 | Return                            | Effect                                                       |
 | --------------------------------- | ------------------------------------------------------------ |
@@ -316,8 +316,11 @@ answer. It does not run on `/stop` or a user abort.
 | Nothing                           | Continues normally.                                          |
 
 Handlers have a 15s default budget; a timeout is logged and other handlers' decisions
-are kept. The embedded runner supports this hook, and Codex native `Stop` hooks are
-relayed into it. The Copilot harness does not dispatch it.
+are kept. The embedded runner and ACP (ACPX) turns support this hook, and Codex native
+`Stop` hooks are relayed into it; Copilot does not dispatch it. With this hook
+registered, ACPX replies do not stream live and wait for its acceptance. The run timeout
+covers that wait; a stopped or timed-out turn drops the candidate and starts no further
+handler.
 
 Add `retry` to bound repeated revision requests within a run:
 
@@ -330,27 +333,26 @@ type BeforeAgentFinalizeRetry = {
 ```
 
 `instruction` is appended to the revision reason. `idempotencyKey` counts retries
-across equivalent decisions; without it, the host hashes the instruction. Use a
-plugin-specific key so you do not share a budget with another plugin. `maxAttempts`
-defaults to one extra pass for that key. A harness can apply a tighter overall limit;
-the embedded runner allows at most three.
+across equivalent decisions (default: a hash of `instruction`). Use a plugin-specific
+key so plugins do not share a budget. `maxAttempts` defaults to one extra pass for that
+key. A harness can apply a tighter overall limit; the embedded runner allows at most
+three.
 
 #### Presentation on an accepted final
 
 When `event.supportsFinalPresentation === true`, a handler can return
 `{ finalPresentation: MessagePresentation }` with or without an action. OpenClaw
-attaches it to the accepted final reply; it does not send a message or force
-finalization. Compute it from this invocation's candidate answer, and do not use a
-session-keyed or run-keyed map, because a run can contain several attempts.
+attaches it to the accepted final reply without sending a message or forcing
+finalization. Compute it from this invocation's candidate answer, not a session-keyed
+or run-keyed map: a run can contain several attempts.
 
 - The first presentation in hook priority order wins.
-- A revision decision discards the candidate's presentation. An explicit `finalize`
-  that follows a revision can carry only its own presentation.
-- Only natural final answers in the embedded runner support this. It does not apply
-  to empty, silent, failed, canceled, or incomplete turns, explicit tool or approval
-  output, the native Codex relay, Copilot, or settled-tool finalization.
-- The flag does not say whether the destination renders cards.
-  `reply_payload_sending` hooks still apply before delivery.
+- A revision discards the candidate's presentation; an explicit `finalize` after it
+  carries only its own.
+- Only natural final answers in the embedded runner and ACPX support this; it skips
+  empty, silent, failed, canceled, or incomplete turns, explicit tool or approval
+  output, the native Codex relay, Copilot, and settled-tool finalization.
+- The flag does not guarantee card rendering; `reply_payload_sending` hooks still apply.
 
 Conversation access and prompt mutation have separate permission gates; see
 [Permissions and scope](/plugins/hooks#permissions-and-scope) before enabling these hooks.
