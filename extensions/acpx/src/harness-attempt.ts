@@ -594,6 +594,12 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
+  let toolStartCount = 0;
+  let textPhaseToolStartCount = 0;
+  let fallbackPhaseToolStartCount = 0;
+  let segmentFirstSubstantiveToolStartCount: number | undefined;
+  let segmentLastSubstantiveToolStartCount = 0;
+  let silentSegmentToolStartCount: number | undefined;
   let fallbackBoundary = false;
   let toolBoundaryPending = false;
   let preToolEmitted = false;
@@ -627,12 +633,22 @@ export async function runAcpHarnessAttempt(params: {
   const finishSegment = () => {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
+      if (!text.trim() && preToolFallbackText) {
+        silentSegmentToolStartCount = segmentFirstSubstantiveToolStartCount;
+      }
     } else if (segmentText.trim()) {
+      textPhaseToolStartCount = Math.max(
+        textPhaseToolStartCount,
+        segmentLastSubstantiveToolStartCount,
+      );
       text = joinedText();
+      silentSegmentToolStartCount = undefined;
     }
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
+    segmentFirstSubstantiveToolStartCount = undefined;
+    segmentLastSubstantiveToolStartCount = 0;
   };
   let assistantStarted = false;
   let reasoning = "";
@@ -1842,13 +1858,15 @@ export async function runAcpHarnessAttempt(params: {
             ) {
               finishSegment();
             }
-            if (toolBoundaryPending) {
+            if (toolBoundaryPending && !(sameIdentifiedSegment && !event.text.trim())) {
               toolBoundaryPending = false;
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
                 if (text.trim()) {
                   preToolFallbackText = text;
+                  fallbackPhaseToolStartCount = textPhaseToolStartCount;
                   text = "";
+                  textPhaseToolStartCount = toolStartCount;
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
@@ -1856,6 +1874,10 @@ export async function runAcpHarnessAttempt(params: {
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
+            if (event.text.trim()) {
+              segmentFirstSubstantiveToolStartCount ??= toolStartCount;
+              segmentLastSubstantiveToolStartCount = toolStartCount;
+            }
             segmentText += event.text;
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
@@ -1866,6 +1888,9 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           fallbackBoundary = true;
+          if (event.tag !== "tool_call_update") {
+            toolStartCount += 1;
+          }
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
@@ -1992,7 +2017,11 @@ export async function runAcpHarnessAttempt(params: {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
     }
-    if (!text && preToolFallbackText) {
+    const silentAfterLastToolStart =
+      silentSegmentToolStartCount !== undefined &&
+      silentSegmentToolStartCount > fallbackPhaseToolStartCount &&
+      silentSegmentToolStartCount === toolStartCount;
+    if (!text && preToolFallbackText && !silentAfterLastToolStart) {
       text = preToolFallbackText;
       pendingNewAssistantStream = false;
     }
