@@ -44,6 +44,7 @@ import { createCodeRegionResolver } from "../shared/text/code-regions.js";
 import { assertProviderStreamEvent } from "./provider-stream-event-normalization.js";
 export { stripReasoningReplayPayload } from "./provider-reasoning-replay.js";
 export { recordSuppressedReasoning } from "@openclaw/llm-core/diagnostics";
+export { copyAssistantEventTimes };
 export {
   applyOpenAICompletionsToolReasoning,
   resolveOpenAICompletionsResponseFormat,

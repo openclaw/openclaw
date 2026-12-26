@@ -355,6 +355,22 @@ describe("createOllamaStreamFn thinking events", () => {
     },
   );
 
+  it.each([true, false])("classifies output using the final request stream=%s", async (stream) => {
+    const events = await streamOllamaEvents(
+      [makeOllamaResponse({ thinking: "plan", content: "answer", done_reason: "stop" })],
+      { onPayload: (payload) => ({ ...(typeof payload === "object" && payload), stream }) },
+    );
+    expect(sentBody().stream).toBe(stream);
+    expect(
+      events
+        .filter((event) => event.type === "thinking_delta" || event.type === "text_delta")
+        .map((event) => [event.delta, event.buffered]),
+    ).toEqual([
+      ["plan", stream ? undefined : true],
+      ["answer", stream ? undefined : true],
+    ]);
+  });
+
   it("emits thinking_start, thinking_delta, and thinking_end events for thinking content", async () => {
     const thinkingChunks = [
       chunk({ content: "", thinking: "Step 1" }),

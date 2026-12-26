@@ -551,7 +551,9 @@ function createRawOllamaStreamFn(
           model,
           options as { requestTimeoutMs?: unknown; timeoutMs?: unknown } | undefined,
         );
-        const serializedBody = JSON.stringify(applyOllamaThinkingFloor(requestBody, model));
+        const payload = applyOllamaThinkingFloor(requestBody, model);
+        const buffered = isRecord(payload) && payload.stream === false;
+        const serializedBody = JSON.stringify(payload);
 
         const acquisitionDeadline = localService
           ? buildTimeoutAbortSignal({
@@ -739,7 +741,7 @@ function createRawOllamaStreamFn(
               type: "text_delta",
               contentIndex: textContentIndex(),
               delta,
-              ...(rawDelta === undefined || delta.length > rawDelta.length
+              ...(buffered || rawDelta === undefined || delta.length > rawDelta.length
                 ? { buffered: true }
                 : {}),
             });
@@ -771,6 +773,7 @@ function createRawOllamaStreamFn(
                 type: "thinking_delta",
                 contentIndex: 0,
                 delta: thinkingDelta,
+                ...(buffered ? { buffered: true } : {}),
                 partial: buildPartial(),
               });
             }
