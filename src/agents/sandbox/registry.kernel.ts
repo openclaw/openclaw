@@ -2,8 +2,9 @@ import { isDeepStrictEqual } from "node:util";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Insertable, Selectable, Updateable } from "kysely";
+import { jsonNativeFieldsValid, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
-import type { EngineConnection } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import type { SandboxPersistentExecWorkspaceBinding } from "./persistent-exec-store.types.js";
 import { sandboxRegistryPublication } from "./registry-publication.js";
@@ -454,6 +455,7 @@ function readRegistryRows(
   db: EngineConnection,
   kind: "container" | "browser",
   filter?: { backendId: string; scopeKey: string },
+  workspaceDir?: string,
 ): SandboxRegistryRow[] {
   let query = getNodeSqliteKysely<SandboxRegistryDatabase>(db)
     .selectFrom("sandbox_registry_entries")
@@ -463,6 +465,26 @@ function readRegistryRows(
     query = query
       .where("session_key", "=", filter.scopeKey)
       .where("backend_id", "=", filter.backendId);
+  }
+  if (
+    !isPostgresSqlConnection(db) &&
+    workspaceDir !== undefined &&
+    workspaceDir.isWellFormed() &&
+    !workspaceDir.includes("\0")
+  ) {
+    query = query.where((eb) => {
+      const entryJson = eb.ref("entry_json");
+      const valid = eb.and([
+        jsonNativeFieldsValid(db, entryJson),
+        eb(eb.fn<number>("instr", [entryJson, eb.val(String.raw`\u0000`)]), "=", 0),
+      ]);
+      return eb
+        .case()
+        .when(valid)
+        .then(eb(jsonPathValue(db, entryJson, eb.val("$.workspaceDir")), "=", workspaceDir))
+        .else(eb.lit(true))
+        .end();
+    });
   }
   return executeSqliteQuerySync(
     db,
@@ -503,7 +525,7 @@ function readSandboxRegistryRowInDatabase(
 export const sandboxRegistryReadOperations = {
   "sandboxRegistry.list": ({ workspaceDir }: { workspaceDir?: string }, db: EngineConnection) => ({
     type: "sandboxRegistry.list" as const,
-    entries: readRegistryRows(db, "container")
+    entries: readRegistryRows(db, "container", undefined, workspaceDir)
       .map((row) => rowToContainerEntry(row, workspaceDir))
       .filter((entry): entry is SandboxRegistryEntry => entry !== null),
   }),
@@ -526,7 +548,7 @@ export const sandboxRegistryReadOperations = {
     db: EngineConnection,
   ) => ({
     type: "sandboxRegistry.browsers" as const,
-    entries: readRegistryRows(db, "browser")
+    entries: readRegistryRows(db, "browser", undefined, workspaceDir)
       .map((row) => rowToBrowserEntry(row, workspaceDir))
       .filter((entry): entry is SandboxBrowserRegistryEntry => entry !== null),
   }),

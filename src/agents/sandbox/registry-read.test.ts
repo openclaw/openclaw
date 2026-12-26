@@ -43,7 +43,10 @@ import {
   updateBrowserRegistry,
   updateRegistry,
 } from "./registry.js";
-import { writeSandboxRegistryInDatabase } from "./registry.kernel.js";
+import {
+  sandboxRegistryReadOperations,
+  writeSandboxRegistryInDatabase,
+} from "./registry.kernel.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 
@@ -553,6 +556,45 @@ describe("registry race safety", () => {
       await expect(fs.access(`${fixture.root}/escape.json`)).rejects.toMatchObject({
         code: "ENOENT",
       });
+    },
+  );
+
+  it.each(["container", "browser"] as const)(
+    "filters %s registry rows by workspaceDir in SQL instead of parsing unrelated rows",
+    (kind) => {
+      const make = (containerName: string, workspaceDir?: string) =>
+        kind === "container"
+          ? containerEntry({ containerName, workspaceDir })
+          : browserEntry({ containerName, workspaceDir, cdpPort: 9222 });
+      const { db } = openOpenClawStateDatabase();
+      const insert = (containerName: string, entryJson: string) =>
+        execute(
+          db,
+          query<DB>(db).insertInto("sandbox_registry_entries").values({
+            registry_kind: kind,
+            container_name: containerName,
+            entry_json: entryJson,
+            updated_at: 1,
+          }),
+        );
+      insert("b-match", JSON.stringify(make("b-match", "/target")));
+      insert("a-match", JSON.stringify(make("a-match", "/target")));
+      insert("other-1", JSON.stringify(make("other-1", "/other")));
+      insert("other-2", JSON.stringify(make("other-2", "/elsewhere")));
+      insert("malformed", "{not-json");
+      insert("nul-dir", JSON.stringify(make("nul-dir", "/a\u0000b")));
+
+      const op =
+        kind === "container"
+          ? sandboxRegistryReadOperations["sandboxRegistry.list"]
+          : sandboxRegistryReadOperations["sandboxRegistry.browsers"];
+      const parseSpy = vi.spyOn(JSON, "parse");
+      const result = op({ workspaceDir: "/target" }, db);
+      const parsedCount = parseSpy.mock.calls.length;
+      parseSpy.mockRestore();
+
+      expect(result.entries.map((entry) => entry.containerName)).toEqual(["a-match", "b-match"]);
+      expect(parsedCount).toBe(4);
     },
   );
 
