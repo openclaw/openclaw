@@ -571,11 +571,31 @@ it("delivers turns another model answered to a reused host-seeded thread", async
 });
 
 it.each([
-  { setup: "default", hostSeed: false, why: "for new tools" },
-  { setup: "host-seeded", hostSeed: true, why: "for new tools" },
-  { setup: "default", hostSeed: false, why: "when the next message fills it" },
-  { setup: "default", hostSeed: false, why: "after its first history read failed" },
-])("skips compacted rows until a $setup thread is replaced $why", async ({ hostSeed, why }) => {
+  { setup: "default", hostSeed: false, why: "for new tools", by: "tools", readFails: false },
+  { setup: "host-seeded", hostSeed: true, why: "for new tools", by: "tools", readFails: false },
+  {
+    setup: "default",
+    hostSeed: false,
+    why: "when the next message fills it",
+    by: "full",
+    readFails: false,
+  },
+  {
+    setup: "default",
+    hostSeed: false,
+    why: "for a new proxy after a failed read",
+    by: "proxy",
+    readFails: true,
+  },
+  {
+    setup: "default",
+    hostSeed: false,
+    why: "when full after a failed read",
+    by: "full",
+    readFails: true,
+  },
+])("skips compacted rows until a $setup thread is replaced $why", async (row) => {
+  const { hostSeed, by, readFails } = row;
   const { params, previous } = hostSeedParams();
   params.contextTokenBudget = 200_000;
   if (!hostSeed) {
@@ -626,7 +646,7 @@ it.each([
   const muchLater = later + 120_000;
   await appendSqliteHistoryMessage(params, userMessage("LATER_QUESTION", muchLater));
   await appendSqliteHistoryMessage(params, previous("LATER_ANSWER", muchLater + 1));
-  if (why === "when the next message fills it") {
+  if (by === "full") {
     const rollout = path.join(
       params.agentDir!,
       "codex-home",
@@ -643,18 +663,22 @@ it.each([
     const binding = await readCodexAppServerBinding(params.sessionFile);
     await writeCodexAppServerBinding(
       params.sessionFile,
-      why === "after its first history read failed"
+      by === "proxy"
         ? { ...binding!, networkProxyConfigFingerprint: "retired-proxy" }
         : { ...binding!, dynamicToolsFingerprint: JSON.stringify([{ name: "retired-tool" }]) },
     );
   }
   replacing = true;
-  if (why === "after its first history read failed") {
+  params.prompt = `LATER_PROMPT ${"y".repeat(40_000)}`;
+  if (readFails) {
     fullRead.fails = true;
     await expect(
       runCodexAppServerAttempt({ ...params, runId: "codex-read-fails" }),
     ).rejects.toThrow("FULL_READ_FAILED");
     fullRead.fails = false;
+    expect((await readCodexAppServerBinding(params.sessionFile))?.threadId).toBe(
+      "thread-selected-1",
+    );
     const offset = harness.requests.length;
     const next = runCodexAppServerAttempt({ ...params, runId: "codex-after-failure" });
     await next.waitForTurnAccepted();
@@ -664,16 +688,14 @@ it.each([
     await harness.completeTurn("completed", typeof threadId === "string" ? threadId : "");
     await next;
     expect(JSON.stringify(sent)).toContain("ORIGINAL_GOAL");
-    expect(threadId).not.toBe("thread-selected-2");
     return;
   }
-  params.prompt = `LATER_PROMPT ${"y".repeat(40_000)}`;
   const replaced = await runTurn(params, harness, "codex-replaced", "thread-selected-2");
   const threadStart = replaced.find(({ method }) => method === "thread/start");
   expect(threadStart).toBeDefined();
   expect(JSON.stringify(replaced)).toContain("ORIGINAL_GOAL");
   expect(JSON.stringify(replaced)).toContain("LATER_ANSWER");
-  if (why === "when the next message fills it") {
+  if (by === "full") {
     expect(JSON.stringify(threadStart)).toContain("HOOK_SAW_GOAL");
   }
 });
