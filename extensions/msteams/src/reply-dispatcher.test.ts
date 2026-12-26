@@ -457,6 +457,29 @@ describe("createMSTeamsReplyDispatcher", () => {
     expect(record.mock.calls).toEqual([[["image-id"]], [["stream-final"]]]);
   });
 
+  it("keeps a required failure notice separate from the partial reply after a tool", async () => {
+    const { teams, stream, image, producer, deliveries } = makeImageQueue();
+    teams.replyOptions.onPartialReply?.({ text: "Checking **pending" });
+    stream.acknowledge("Checking");
+    expect(producer.sendToolResult(image)).toBe(true);
+    await producer.waitForIdle();
+    const notice = { text: "The reply was interrupted.", isError: true, isStatusNotice: true };
+    expect(producer.sendFinalReply(notice)).toBe(true);
+    producer.markComplete();
+    await producer.waitForIdle();
+    expect(deliveries.at(-1)).toEqual({
+      visibleReplySent: true,
+      content: notice.text,
+      messageIds: ["text-id"],
+    });
+    expect(await teams.delivery.finalizePreview?.()).toEqual({
+      visibleReplySent: true,
+      content: "Checking",
+      messageIds: ["stream-final"],
+    });
+    expect(stream.clearText).not.toHaveBeenCalled();
+  });
+
   it("records an acknowledged preview once when Stop ends the turn without a final", async () => {
     const { teams, stream, record } = makeImageQueue();
     teams.replyOptions.onPartialReply?.({ text: "Done" });

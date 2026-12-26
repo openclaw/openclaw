@@ -379,22 +379,23 @@ export function createMSTeamsReplyDispatcher(params: {
         );
         resolvedPayload = nativePayload ?? fallbackPayload;
       }
-      const separateTool =
-        info.kind === "tool" && teamsStreamMode === "partial" && streamController.hasStream();
-      // A replacement can still discover Stop on close. Keep tools behind that decision,
-      // without letting their captions take the place of the assistant's final text.
-      const holdTool = separateTool && streamController.isReplacementPending();
-      const preview =
-        info.kind !== "tool"
-          ? streamController.takeSettledPreview(resolvedPayload, info.assistantMessageIndex)
-          : undefined;
-      const preparedPayload = separateTool
+      // A tool caption or a required failure notice isn't the assistant's final
+      // text. Send it separately, after any replacement that can still reveal Stop.
+      const separate =
+        (info.kind === "tool" || (payload.isError === true && payload.isStatusNotice === true)) &&
+        teamsStreamMode === "partial" &&
+        streamController.hasStream();
+      const holdForStop = separate && streamController.isReplacementPending();
+      const preview = !separate
+        ? streamController.takeSettledPreview(resolvedPayload, info.assistantMessageIndex)
+        : undefined;
+      const preparedPayload = separate
         ? resolvedPayload
         : preview
           ? preview.remaining
           : streamController.preparePayload(resolvedPayload);
-      const native = !separateTool && streamController.claimNativeDelivery();
-      if (preparedPayload && !native && !holdTool && findPendingNativeDelivery()) {
+      const native = !separate && streamController.claimNativeDelivery();
+      if (preparedPayload && !native && !holdForStop && findPendingNativeDelivery()) {
         await settleDelivery();
       }
       const messages =
@@ -416,7 +417,7 @@ export function createMSTeamsReplyDispatcher(params: {
             ? preparedPayload?.text
             : payload.text,
         nativeResult: preview?.receipt,
-        waitForStream: native || holdTool,
+        waitForStream: native || holdForStop,
         blockResults: [],
         nativeSettled: !native,
         blockSettled: messages.length === 0,
@@ -425,11 +426,11 @@ export function createMSTeamsReplyDispatcher(params: {
       };
       pendingDeliveries.push(pending);
 
-      if (blockStreamingEnabled || separateTool) {
+      if (blockStreamingEnabled || separate) {
         await flushPendingMessages();
       }
       settlePendingDelivery(pending);
-      if (separateTool && !holdTool) {
+      if (separate && !holdForStop) {
         return pending.finalization.promise;
       }
       return {
@@ -457,12 +458,12 @@ export function createMSTeamsReplyDispatcher(params: {
 
         const nativeDelivery = findPendingNativeDelivery();
         if (!nativeDelivery) {
-          // A tool can be waiting on Stop. Close a pending replacement before
-          // sending it, but leave the accepted preview for the assistant.
-          const waitingTool = pendingDeliveries.find(
+          // Release waiting messages after Stop is known, keeping the
+          // accepted preview for its assistant segment.
+          const waitingMessage = pendingDeliveries.find(
             (item) => item.waitForStream && !item.blockSettled,
           );
-          if (waitingTool) {
+          if (waitingMessage) {
             try {
               recordStreamId(await streamController.settlePreview());
             } catch (error) {

@@ -419,6 +419,27 @@ describe("Teams partial streams with formatted Markdown", () => {
     ]);
   });
 
+  it("holds the whole table while a first cell can still widen earlier rows", async () => {
+    const scenario = "prefix-table-row";
+    const { controller, firstAcknowledgement } = createLoopbackController(scenario);
+    const table = "Totals:\n\n| Name | Age |\n| --- | --- |\nAda";
+    controller.onPartialReply({ text: table });
+    await firstAcknowledgement;
+    expect(scenarioRequests(scenario)[0]?.text).toBe("Totals:");
+    const rows = table + " | 42\nAlexandra | 105";
+    controller.onPartialReply({ text: rows });
+    const text = rows + "\n\nAll rows counted.";
+    controller.onPartialReply({ text });
+    expect(controller.preparePayload({ text })).toBeUndefined();
+    const expected = formatMSTeamsMarkdown(text, "code");
+    await expect(controller.finalize()).resolves.toMatchObject(receipt(scenario, expected));
+    const sent = scenarioRequests(scenario);
+    expect(sent.every((entry) => entry.status === 201 && expected.startsWith(entry.text))).toBe(
+      true,
+    );
+    expect(sent.at(-1)).toMatchObject({ type: "message", text: expected });
+  });
+
   it("streams the final message's formatting so Teams accepts every update", async () => {
     const scenario = "prefix-format";
     const reply =

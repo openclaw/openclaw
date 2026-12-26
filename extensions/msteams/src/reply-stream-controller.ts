@@ -3,6 +3,7 @@ import {
   resolveChannelPreviewStreamMode,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { getMarkdownTableSource } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
 import type { MarkdownTableMode, MSTeamsConfig, ReplyPayload } from "../runtime-api.js";
@@ -96,18 +97,26 @@ function streamableMarkdownLength(text: string, holdTables = true): number {
   const lineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
   const end = lineStart + streamablePartialLineLength(text.slice(lineStart), holdTables);
   const preview = text.slice(0, end);
-  const openFenceLine = /`{3}|~{3}/u.test(preview)
-    ? markdownToIRWithMeta(preview, { autolink: false, linkify: false }).ir.blocks?.find(
-        (block) => block.codeClosed === false,
-      )?.sourceStartLine
-    : undefined;
-  if (openFenceLine === undefined && (!holdTables || !preview.includes("|"))) {
+  const checkTables = holdTables && preview.includes("|");
+  if (!checkTables && !/`{3}|~{3}/u.test(preview)) {
     return end;
   }
+  const { ir, tables } = markdownToIRWithMeta(preview, {
+    autolink: false,
+    linkify: false,
+    tableMode: "block",
+  });
+  const openFenceLine = ir.blocks?.find((block) => block.codeClosed === false)?.sourceStartLine;
+  // GFM accepts a first cell without a pipe. Later cells can resize earlier
+  // columns, so keep the whole table out of the append-only preview until it ends.
+  const last = checkTables && tables.at(-1);
+  const table = last ? getMarkdownTableSource(last) : undefined;
+  const limit =
+    table && /^(?:\r\n?|\n)?[ \t]*$/u.test(preview.slice(table.end)) ? table.start : end;
   let safeEnd = 0;
   let line = 0;
   for (const match of preview.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/gu)) {
-    if (!match[0] || line === openFenceLine) {
+    if (!match[0] || line === openFenceLine || match.index + match[0].length > limit) {
       break;
     }
     if (!holdTables || !match[0].includes("|")) {
