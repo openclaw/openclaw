@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { RequesterOrigin } from "./requester-origin.js";
@@ -25,7 +26,10 @@ export function imageCompletionSteeringOrigin(run: {
   const scope = storage.getStore();
   return scope &&
     scope.sourceSessionKey === input.sourceSessionKey &&
-    scope.sessionId === run.sessionId &&
+    matchesSessionGeneration(
+      { exact: "transcript", sessionId: scope.sessionId },
+      { sessionId: run.sessionId },
+    ) &&
     scope.origin.sessionKey === run.sessionKey
     ? scope.origin
     : undefined;
