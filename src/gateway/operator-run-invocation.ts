@@ -13,6 +13,7 @@ import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 export function retainGatewayOperatorInvocation(
   captured: { authority: AdmittedRunOperatorAuthority; release: () => void },
   invocation: AdmittedRunInvocationAuthority | undefined,
+  held?: boolean,
 ) {
   if (!invocation) {
     return captured;
@@ -63,10 +64,8 @@ export function retainGatewayOperatorInvocation(
   );
   const authority = createAdmittedRunOperatorAuthority({
     ...source,
-    invocation,
     scopes,
     participationCeiling,
-    signal: AbortSignal.any(signals),
     get modelPolicy() {
       return invocation.participationAuthority
         ? intersectOperatorModelPolicy(
@@ -75,33 +74,17 @@ export function retainGatewayOperatorInvocation(
           )
         : captured.authority.modelPolicy;
     },
-    retain: () => {
-      assertCurrent();
-      references++;
-      return releaseHold();
-    },
+    ...(!held && {
+      invocation,
+      signal: AbortSignal.any(signals),
+      retain: () => {
+        assertCurrent();
+        references++;
+        return releaseHold();
+      },
+    }),
   });
   return { authority, release: releaseHold() };
-}
-
-export function bindOriginalOperatorInvocation(
-  checked: { authority: AdmittedRunOperatorAuthority; release: () => void },
-  original: AdmittedRunOperatorAuthority,
-  releaseOriginal: () => void,
-) {
-  const { invocation, signal, retain } = original;
-  return {
-    authority: createAdmittedRunOperatorAuthority({
-      ...checked.authority,
-      invocation,
-      signal,
-      retain,
-    }),
-    release: () => {
-      releaseOriginal();
-      checked.release();
-    },
-  };
 }
 
 export function deriveGatewayOperatorAuthorityForDelegation(

@@ -14,7 +14,6 @@ import {
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
-import { bindOriginalOperatorInvocation } from "../gateway/operator-run-invocation.js";
 import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -419,15 +418,19 @@ export async function captureOwedRequesterTarget(
     context,
     source: releaseHeld ? { kind: "unavailable", reason: "no-source" } : source,
     liveAuthority: releaseHeld || !requester?.retain ? requester : undefined,
+    held: releaseHeld !== undefined,
     assertCurrent,
   }).catch((error: unknown) => {
     releaseHeld?.();
     throw error;
   });
-  const admitted =
-    requester && releaseHeld
-      ? bindOriginalOperatorInvocation(checked, requester, releaseHeld)
-      : checked;
+  const admitted = {
+    authority: checked.authority,
+    release: () => {
+      releaseHeld?.();
+      checked.release();
+    },
+  };
   let assertAuthorized = () => {};
   let target: SessionEventTarget;
   try {
