@@ -65,7 +65,6 @@ import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
 } from "../service/execution-errors.js";
-import { inferCronJobName } from "../service/normalize.js";
 import { isCronOneShotContinuationJob } from "../service/one-shot-schedule.js";
 import type { CronAgentExecutionPhaseUpdate, CronRunErrorClassification } from "../types.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
@@ -214,11 +213,7 @@ async function runCronIsolatedAgentTurnInTrace(
     const snapshotBorrow = createPreparedModelRuntimeSnapshotBorrow(preparedRuntimeLease.snapshot);
     try {
       const runId = randomUUID();
-      const { job } = params;
-      const cronJob = {
-        id: job.id,
-        ...(job.name && job.name !== inferCronJobName(job) ? { name: job.name } : {}),
-      };
+      const cronJob = { id: params.job.id, name: params.job.displayName };
       const runTurn: typeof withPreparedModelRuntimePluginGenerationScope = (
         generation,
         run,

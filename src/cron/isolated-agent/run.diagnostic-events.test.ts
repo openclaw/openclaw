@@ -5,6 +5,7 @@ import * as diagnostics from "../../infra/diagnostic-events.js";
 import * as trace from "../../infra/diagnostic-trace-context.js";
 import { resetDiagnosticStateForTest } from "../../logging/diagnostic.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { inferCronJobName } from "../service/normalize.js";
 
 // mock-isolation: Cron diagnostics simulate missing auth sources without a credential-store owner.
 vi.mock("../../agents/auth-profiles/source-check.js", () => ({
@@ -143,17 +144,17 @@ describe("runCronIsolatedAgentTurn diagnostic events", () => {
   it.each([
     {
       sessionTarget: "isolated",
-      name: "Daily report",
+      displayName: "Daily report",
       expected: { id: "test-job", name: "Daily report" },
     },
     {
       sessionTarget: "session:agent:default:dashboard:reports",
-      name: "test",
+      displayName: undefined,
       expected: { id: "test-job" },
     },
   ])(
     "attributes only the scheduled harness and message to the $sessionTarget job",
-    async ({ sessionTarget, name, expected }) => {
+    async ({ sessionTarget, displayName, expected }) => {
       const jobs: unknown[] = [];
       const stop = diagnostics.onTrustedInternalDiagnosticEvent((event, _metadata, data) => {
         if (event.type === "harness.run.started" || event.type === "message.processed") {
@@ -172,10 +173,13 @@ describe("runCronIsolatedAgentTurn diagnostic events", () => {
           }
           return { payloads: [], meta: { agentMeta: {} } };
         });
+        const name = inferCronJobName({
+          payload: { kind: "agentTurn", message: "private previous prompt" },
+        });
         const result = await runWithEvents({
           ...makeParams(),
           ...(sessionTarget.startsWith("session:") ? { sessionKey: sessionTarget.slice(8) } : {}),
-          job: makeIsolatedAgentJobFixture({ sessionTarget, name }),
+          job: makeIsolatedAgentJobFixture({ sessionTarget, name, displayName }),
         });
         expect(result.error).toBeUndefined();
         expect(result.status).toBe("ok");

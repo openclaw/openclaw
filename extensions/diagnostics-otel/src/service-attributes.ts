@@ -48,7 +48,7 @@ export function cronJobSpanAttributes(job: DiagnosticEventPrivateData["cronJob"]
   }
   return {
     "openclaw.cron.job_id": normalizeDiagnosticValue(job.id),
-    ...(job.name && job.name.length <= 120 ? { "openclaw.cron.job_name": job.name } : {}),
+    ...(job.name && job.name.length <= 200 ? { "openclaw.cron.job_name": job.name } : {}),
   };
 }
 
