@@ -48,9 +48,9 @@ async function closeDatabases() {
   await closeStateDatabaseForTest();
 }
 
-it.each([false, true])(
+it.for([false, true])(
   "keeps serving main when b has a deferred custom agentDir store refusal (trial=%s)",
-  async (trial) => {
+  async (trial, { signal }) => {
     const env = { ...process.env };
     const agentDir = path.join(resolveStateDir(env), "agents", "b");
     testState.agentsConfig = {
@@ -172,6 +172,7 @@ it.each([false, true])(
           event.event === "chat" &&
           event.payload?.state === "final" &&
           event.payload?.runId === "agent-store-healthy-main",
+        signal,
       );
       expect(
         await rpcReq(started.ws, "chat.send", {
