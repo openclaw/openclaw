@@ -17,7 +17,11 @@ import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../..
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
-import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import {
+  isCronSessionKey,
+  isSubagentSessionKey,
+  parseAgentSessionKey,
+} from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
@@ -42,6 +46,7 @@ import {
   readCronToolJob,
   stripCronCreateNullClears,
 } from "./cron-tool-canonicalize.js";
+import { postChatAutomationChangeNotice } from "./cron-tool-change-notice.js";
 import {
   buildReminderContextLines,
   REMINDER_CONTEXT_MARKER,
@@ -602,34 +607,48 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 }
               }
               const update = async (expectedConfigRevision?: string) =>
-                mutationResult(
-                  await updateCronJobFromAgentTool({
-                    id,
-                    expectedConfigRevision,
-                    patch,
-                    assertCommandEdit,
-                    creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,
-                    creatorToolAllowlistCaptureRef: creatorOptions?.creatorToolAllowlistCaptureRef,
-                    resolveCreatorToolAuthority: creatorOptions?.resolveCreatorToolAuthority,
-                    withCreatorAuthorityProvenance,
-                    gatewayOpts,
-                    callGateway,
-                    operationSignal,
-                    creatorAuthorityUnavailableReason:
-                      creatorOptions?.creatorAuthorityUnavailableReason,
-                    prepareStreamExecAuthority: async (creatorTools) => {
-                      assertCronCreatorAuthorityResolutionAvailable({
-                        required: creatorOptions === undefined,
-                        creatorToolAllowlistCaptureRef: opts?.creatorToolAllowlistCaptureRef,
-                        unavailableReason: opts?.creatorAuthorityUnavailableReason,
-                      });
-                      await prepareStreamExecAuthority(creatorTools ?? opts?.creatorToolAllowlist);
-                    },
-                  }),
-                );
-              return patch.enabled === false
-                ? await update(await readTargetRevision(id))
-                : await update();
+                await updateCronJobFromAgentTool({
+                  id,
+                  expectedConfigRevision,
+                  patch,
+                  assertCommandEdit,
+                  creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,
+                  creatorToolAllowlistCaptureRef: creatorOptions?.creatorToolAllowlistCaptureRef,
+                  resolveCreatorToolAuthority: creatorOptions?.resolveCreatorToolAuthority,
+                  withCreatorAuthorityProvenance,
+                  gatewayOpts,
+                  callGateway,
+                  operationSignal,
+                  creatorAuthorityUnavailableReason:
+                    creatorOptions?.creatorAuthorityUnavailableReason,
+                  prepareStreamExecAuthority: async (creatorTools) => {
+                    assertCronCreatorAuthorityResolutionAvailable({
+                      required: creatorOptions === undefined,
+                      creatorToolAllowlistCaptureRef: opts?.creatorToolAllowlistCaptureRef,
+                      unavailableReason: opts?.creatorAuthorityUnavailableReason,
+                    });
+                    await prepareStreamExecAuthority(creatorTools ?? opts?.creatorToolAllowlist);
+                  },
+                });
+              const saved =
+                patch.enabled === false
+                  ? await update(await readTargetRevision(id))
+                  : await update();
+              if (
+                !activeRun &&
+                callerAgentId &&
+                callerSessionKey &&
+                !isCronSessionKey(callerSessionKey)
+              ) {
+                await postChatAutomationChangeNotice({
+                  config: runtimeConfig,
+                  agentId: callerAgentId,
+                  sessionKey: callerSessionKey,
+                  name: isRecord(saved) && typeof saved.name === "string" ? saved.name : id,
+                  turnedOff: patch.enabled === false,
+                });
+              }
+              return mutationResult(saved);
             }
             case "run": {
               const id = requireCronJobIdParam(params);

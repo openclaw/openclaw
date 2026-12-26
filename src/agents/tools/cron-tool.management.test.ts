@@ -6,6 +6,7 @@ import {
 } from "../../gateway/cron-creator-authority-grant.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import * as sessionNotice from "../../sessions/session-notice.js";
 import type { AnyAgentTool } from "./common.js";
 import { createCronTool } from "./cron-tool.js";
 import { withCronManagementCaller } from "./cron-tool.management.test-support.js";
@@ -265,6 +266,26 @@ it.each<
     },
     { config, creatorToolAllowlist: tools, creatorToolAllowlistCaptureRef: capture },
   );
+});
+
+it("tells the chat when it turns an automation off", async () => {
+  const generation = {
+    agentId: "main",
+    storePath: "/store",
+    sessionKey: "s",
+    sessionId: "id",
+    lifecycleRevision: null,
+  };
+  using _ = vi.spyOn(sessionNotice, "captureSessionGeneration").mockResolvedValue(generation);
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockResolvedValue({ status: "posted", delivered: false });
+  await withAdminTool("channel-owner", undefined, async (tool) => {
+    await tool.execute("update", { action: "update", jobId, job: { enabled: false } });
+  });
+  expect(post.mock.calls.map(([call]) => call.notice.text)).toEqual([
+    'Automation "existing-job" is finished and now off.\nTo start it again, ask here or turn it back on in Automations.',
+  ]);
 });
 
 it("limits management authority to its admitted actions", async () => {
