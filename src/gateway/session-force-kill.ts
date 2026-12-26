@@ -8,6 +8,7 @@ import {
 import { collectSessionSubagentTree } from "../agents/subagents/registry/subagent-session-tree.js";
 import { markSubagentsStopping } from "../agents/subagents/registry/subagent-stop-mark.js";
 import { enqueueStoppedSubagentsNotice } from "../agents/subagents/registry/subagent-stop-notice.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getSystemEventStorePath } from "../infra/system-event-ownership.js";
@@ -73,15 +74,24 @@ export function forceKillSession(params: {
       .filter((candidate) => candidate.aliases.has(sessionKey))
       .map((candidate) => candidate.storeScope),
   );
-  const storePath = rootStores.size > 1 ? getSystemEventStorePath(sessionKey, agentId) : undefined;
+  const currentStore =
+    rootStores.size > 1 ? getSystemEventStorePath(sessionKey, agentId) : undefined;
   const candidates =
     rootStores.size > 1
       ? matching.filter(
           (candidate) =>
             !candidate.aliases.has(sessionKey) ||
-            (storePath !== undefined && candidate.storeScope === storePath),
+            sameSessionTranscriptStorePath(
+              candidate.physicalStorePath ?? candidate.storeScope,
+              currentStore,
+            ),
         )
       : matching;
+  const storePath =
+    rootStores.size > 1
+      ? (candidates.find((candidate) => candidate.aliases.has(sessionKey))?.storeScope ??
+        currentStore)
+      : undefined;
   const commands = [...tree.liveKeys].map((key) =>
     captureExecRequestCancellation({
       sessionKey: key,

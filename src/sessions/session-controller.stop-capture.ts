@@ -306,6 +306,7 @@ export function captureSessionControllerStopCandidates(
     }
     return [...resources].map(([agentId, captured]) => ({
       storeScope: entry.target?.storeScope,
+      physicalStorePath: entry.target?.physicalStorePath,
       agentId,
       aliases: new Set(entry.aliases),
       capture: captureSessionControllerStop({

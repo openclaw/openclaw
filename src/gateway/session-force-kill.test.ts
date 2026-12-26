@@ -11,11 +11,12 @@ import { createReplyOperation } from "../sessions/session-controller.operation.j
 import { createDeferredCore } from "../shared/deferred.js";
 import { forceKillSession } from "./session-force-kill.js";
 
-function stuckSession(name: string, storeScope?: string) {
+function stuckSession(name: string, store?: string) {
   const sessionKey = `agent:main:${name}`;
   const sessionId = randomUUID();
   const target = captureSessionTarget({
-    storeScope: storeScope ?? "/synthetic/force-kill/" + sessionId,
+    storeScope: store ? `${store}/sessions.json` : "/synthetic/force-kill/" + sessionId,
+    ...(store ? { physicalStorePath: `${store}/sessions.sqlite` } : {}),
     sessionKey,
     incarnation: sessionId,
     agentId: "main",
@@ -68,9 +69,9 @@ it("leaves commands of a later turn alone during background cleanup", async () =
 });
 
 it("stops only the current store's turn when the key is active in two stores", async () => {
-  const current = stuckSession("force-kill-two-stores", "/stores/current.sqlite");
-  const other = stuckSession("force-kill-two-stores", "/stores/other.sqlite");
-  publishSystemEventStoreResolver(() => "/stores/current.sqlite");
+  const current = stuckSession("force-kill-two-stores", "/stores/current");
+  const other = stuckSession("force-kill-two-stores", "/stores/other");
+  publishSystemEventStoreResolver(() => "/stores/current/sessions.sqlite");
   onTestFinished(() => publishSystemEventStoreResolver(undefined));
 
   const { receipt, cleanup } = forceKillSession({
