@@ -2108,7 +2108,7 @@ class ChatComposerLayoutTest {
       }
     val viewModel = showChat(keyboardController = keyboard)
     val owner = viewModel.captureChatShareOwner()
-    val editor = composerEditor()
+    val editor = composeRule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("chat-composer-surface")))
     val rejected = "Fix this rejected draft"
     composeRule.runOnIdle {
       viewModel.chatComposerState.textDrafts[owner] = rejected
@@ -2123,19 +2123,55 @@ class ChatComposerLayoutTest {
     }
 
     val sendJob = AtomicReference<Job?>(null)
-    withChatSendRequests(onSendJob = sendJob::set) { sent ->
-      editor.performClick().performTextReplacement("Send and read the reply")
-      composeRule.onNodeWithContentDescription(nativeString("Send")).assertIsEnabled().performClick()
-      awaitChatSendSettlement(viewModel, owner, sendJob, sent)
-      editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
-      composeRule.runOnIdle { assertEquals("An accepted send hides the keyboard", 1, hides.get()) }
+
+    fun sendWhile(
+      text: String,
+      failure: Throwable? = null,
+      beforeSettlement: () -> Unit = {},
+    ) {
+      val gate = CompletableDeferred<Unit>()
+      withChatSendRequests(onSendJob = sendJob::set, responseGate = gate, sendFailure = failure) { sent ->
+        editor.performClick().performTextReplacement(text)
+        composeRule.onNodeWithContentDescription(nativeString("Send")).assertIsEnabled().performClick()
+        composeRule.waitUntil { composeRule.runOnIdle { sent.isNotEmpty() } }
+        beforeSettlement()
+        gate.complete(Unit)
+        awaitChatSendSettlement(viewModel, owner, sendJob, sent)
+      }
     }
+
+    sendWhile("Rejected by the Gateway", failure = GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "Synthetic rejection")))
+    editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+    composeRule.runOnIdle { assertEquals("A definitive send failure keeps the keyboard", 0, hides.get()) }
+
+    sendWhile("Start the next draft") { editor.performTextInput("\n") }
+    composeRule.runOnIdle { assertEquals("A newline starting the next draft keeps the keyboard", 0, hides.get()) }
+
+    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = listOf(otherAnswerPrompt()) }
+    val otherAnswer = composeRule.onNode(hasSetTextAction() and hasText(nativeString("Other answer")))
+    sendWhile("Answer the card next") { otherAnswer.performScrollTo().performClick().performTextInput("Synthetic answer") }
+    composeRule.runOnIdle { assertEquals("Another focused field keeps the keyboard", 0, hides.get()) }
+    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = emptyList() }
+
+    sendWhile("Send and read the reply")
+    editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+    composeRule.runOnIdle { assertEquals("An accepted send hides the keyboard", 1, hides.get()) }
   }
+
+  private fun otherAnswerPrompt(): ChatQuestionPrompt =
+    ChatQuestionPrompt(
+      Json.decodeFromString<QuestionRecord>(
+        """{"id":"keyboard-other-answer","sessionKey":"${controller.sessionKey.value}","agentId":"main","runId":"keyboard-run",
+          "createdAtMs":1,"expiresAtMs":9223372036854775807,"status":"pending",
+          "questions":[{"questionId":"note","header":"Note","question":"Add a note","options":[],"isOther":true}]}""",
+      ),
+    )
 
   private fun withChatSendRequests(
     onSendJob: (Job) -> Unit = {},
     responseGate: CompletableDeferred<Unit>? = null,
     onAbort: (JsonObject) -> Unit = {},
+    sendFailure: Throwable? = null,
     assertions: (ConcurrentLinkedQueue<JsonObject>) -> Unit,
   ) {
     val sent = ConcurrentLinkedQueue<JsonObject>()
@@ -2150,6 +2186,7 @@ class ChatComposerLayoutTest {
         onSendJob(currentCoroutineContext().job)
         sent.add(payload)
         responseGate?.await()
+        sendFailure?.let { throw it }
         buildJsonObject {
           put("runId", payload.getValue("idempotencyKey"))
           put("status", JsonPrimitive("started"))

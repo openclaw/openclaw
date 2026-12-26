@@ -221,6 +221,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -942,8 +943,13 @@ internal fun ChatScreen(
   }
 
   val keyboardController = LocalSoftwareKeyboardController.current
+  var composerFocused by remember { mutableStateOf(false) }
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
-    if (pendingSendAdmissionIds.isNotEmpty() && inputDrafts[composerOwner].isBlank() && composerState.attachments.value[composerOwner].isNullOrEmpty()) {
+    val delivered =
+      pendingSendAdmissionIds.any { id ->
+        viewModel.chatOutboxItems.value.none { it.id == id && it.status == ChatOutboxStatus.Failed }
+      }
+    if (delivered && composerFocused && inputDrafts[composerOwner].isEmpty() && composerState.attachments.value[composerOwner].isNullOrEmpty()) {
       keyboardController?.hide()
     }
     pendingSendAdmissionIds.forEach { admissionId ->
@@ -1248,6 +1254,7 @@ internal fun ChatScreen(
         sendCheckpointFull = false
         inputDrafts[composerOwner] = it
       },
+      onEditorFocusChanged = { composerFocused = it },
       attachments = attachments,
       thinkingLevel = effortPreview ?: thinkingLevel,
       thinkingOptions = thinkingLevelSelection.options,
@@ -3498,6 +3505,7 @@ private fun ChatComposer(
   progressCardPaused: Boolean,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
+  onEditorFocusChanged: (Boolean) -> Unit,
   attachments: List<PendingAttachment>,
   thinkingLevel: String,
   thinkingOptions: List<ChatThinkingLevelOption>,
@@ -3687,6 +3695,7 @@ private fun ChatComposer(
                   Modifier
                     .fillMaxWidth()
                     .semantics(mergeDescendants = true) {}
+                    .onFocusChanged { onEditorFocusChanged(it.isFocused) }
                     .onPreInterceptKeyBeforeSoftKeyboard { event ->
                       inputEnabled &&
                         hardwareEnterHandler.handle(
