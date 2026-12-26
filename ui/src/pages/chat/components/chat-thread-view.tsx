@@ -237,10 +237,7 @@ function ChatThreadContent(
   const mobile = useContext(ChatConversationMobile);
   const [templateIntent, setTemplateIntent] = createSignal<TemplateReference | null>(null);
   function requestToolIcons(event: Event) {
-    if (
-      event.target instanceof Element &&
-      event.target.closest(".chat-tool-msg-summary, .chat-activity-group__summary")
-    ) {
+    if (event.target instanceof Element && event.target.closest("[data-tool-artwork-intent]")) {
       input.props.pluginToolIcons?.activate?.();
     }
   }

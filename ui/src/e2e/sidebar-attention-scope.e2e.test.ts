@@ -13,6 +13,40 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it("shows a failed automation after Inbox closes during suspension and the same Gateway resumes", async () => {
+    await suite.withPage({ viewport: { width: 1180, height: 820 } }, async ({ page }) => {
+      const match = { agentId: "main" };
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          "cron.list": cronListResponseFixture([
+            {
+              match,
+              response: cronJobsListResponse(
+                [sidebarCronJob({ id: "digest", agentId: "main", name: "Digest" })],
+                { snapshotRevision: "failed" },
+              ),
+            },
+            { response: cronJobsListResponse([], { snapshotRevision: "no-session-jobs" }) },
+          ]),
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
+      const dot = page.locator(".sidebar-rail .sidebar-automations__failed");
+      await gateway.emitGatewayEvent("gateway.suspension", { phase: "draining" });
+      await page.locator(".sidebar-issues-button").click();
+      await page.locator("#sidebar-issues-panel").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator("#sidebar-issues-panel").waitFor({ state: "detached" });
+      expect(await gateway.getRequests("cron.list", match)).toHaveLength(0);
+      expect(await dot.count()).toBe(0);
+      await gateway.emitGatewayEvent("gateway.suspension", { phase: "accepting" });
+      await dot.waitFor();
+      expect(await gateway.getRequests("cron.list", match)).toHaveLength(1);
+      expect(await gateway.getRequests("connect")).toHaveLength(1);
+    });
+  });
+
   it("updates the Automations rail on return after a previously healthy job fails with Inbox closed", async () => {
     await suite.withPage({ viewport: { width: 1180, height: 820 } }, async ({ page }) => {
       const job = sidebarCronJob({

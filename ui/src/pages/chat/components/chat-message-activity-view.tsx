@@ -285,6 +285,8 @@ function prepareActivityGroup(
       );
     },
     groupSummaryLabel,
+    hasToolActivity:
+      cards.length > 0 || visibleActivity.some((item) => item.kind === "tool" && item.name),
     visibleActivity,
     reviewOutcome,
     approvalReviews,
@@ -349,6 +351,7 @@ function ActivityGroupBody(props: {
       <Show when={!exposed()}>
         <button
           class="chat-inline-disclosure chat-activity-group__summary"
+          data-tool-artwork-intent={state().hasToolActivity ? "" : undefined}
           type="button"
           aria-expanded={state().activityExpanded ? "true" : "false"}
           aria-controls={state().activityBodyId}

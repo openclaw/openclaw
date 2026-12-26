@@ -439,6 +439,7 @@ export function ToolCardRow(props: ToolCardProps) {
           [`chat-tool-row--${linkedRow()}`]: Boolean(linkedRow()),
         },
       ]}
+      data-tool-artwork-intent={hasSubagentAvatar() ? undefined : ""}
       type={linkedRow() ? undefined : "button"}
       aria-expanded={linkedRow() ? undefined : props.options.expanded ? "true" : "false"}
       onPointerEnter={syncOverflow}
@@ -516,6 +517,7 @@ function ToolMessageSummary(props: {
   return (
     <button
       class="chat-inline-disclosure chat-tool-msg-summary"
+      data-tool-artwork-intent={props.state.toolCards.length ? "" : undefined}
       type="button"
       aria-expanded={props.state.toolMessageExpanded ? "true" : "false"}
       onPointerEnter={syncOverflow}

@@ -576,11 +576,18 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const gateway = this.sources.gateway.snapshot;
     const client = gateway.client;
     if (
-      !isGatewayAvailable(gateway) ||
+      gateway.phase !== "connected" ||
       !client ||
       (gateway.selfUser === undefined && this.#dismissalKey !== null) ||
       !hasOperatorReadAccess(gateway.hello?.auth ?? null)
     ) {
+      return;
+    }
+    const refreshCron = requestCron && this.#needsAutomationInventory();
+    if (refreshCron) {
+      this.#cronInventoryRequested = true;
+    }
+    if (!isGatewayAvailable(gateway)) {
       return;
     }
     const owner = this.#owner();
@@ -595,12 +602,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.sources.gateway.snapshot.client === client &&
       this.#ownerEquals(owner, this.#owner()) &&
       this.sources.agentSelection.state.scopeId === agentScope.scopeId;
-    const refreshCron = requestCron && this.#needsAutomationInventory();
     if (refreshCron && this.#cronRefresh?.generation === generation) {
       this.#cronRefresh.requested = true;
     }
     if (refreshCron) {
-      this.#cronInventoryRequested = true;
       this.#cronRetryAt = undefined;
       this.#cronRefreshNeeded = document.visibilityState === "hidden";
     }

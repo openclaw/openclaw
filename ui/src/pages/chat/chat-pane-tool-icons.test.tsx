@@ -45,6 +45,18 @@ it.each(["history", "live", "bridge"] as const)(
                   { type: "toolCall", id: "example-call", name: "example_tool", arguments: {} },
                 ],
               },
+              { role: "assistant", content: "Meeting checked.", timestamp: 2, stopReason: "stop" },
+              {
+                role: "system",
+                timestamp: 3,
+                __openclaw: {
+                  id: "compact",
+                  seq: 3,
+                  kind: "compaction",
+                  tokensBefore: 80000,
+                  tokensAfter: 20000,
+                },
+              },
             ],
     });
     const fixture = createMountedPanes([], "main", undefined, {
@@ -154,13 +166,31 @@ it.each(["history", "live", "bridge"] as const)(
     }
     const summary = await waitForSolid(() =>
       expectDefined(
-        view.container.querySelector(".chat-tool-msg-summary, .chat-activity-group__summary"),
+        view.container.querySelector(
+          "button.chat-tool-msg-summary:enabled, button.chat-activity-group__summary:enabled",
+        ),
         "tool summary",
       ),
     );
     if (mode === "history") {
       await Promise.resolve();
       expect(artworkMethods()).toHaveLength(0);
+      const compact = await waitForSolid(() =>
+        expectDefined(
+          view.container.querySelector<HTMLElement>(".chat-compaction-activity > summary"),
+          "saved compaction",
+        ),
+      );
+      expect(compact).not.toBe(summary);
+      compact.focus();
+      compact.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      compact.click();
+      await waitForSolid(() =>
+        expect(view.container.textContent).toContain("saved 60k tokens (75%)"),
+      );
+      expect(artworkMethods()).toHaveLength(0);
+      expect(summary.isConnected).toBe(true);
+      expect(summary.matches(":disabled")).toBe(false);
       summary.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
       summary.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     }

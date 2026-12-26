@@ -525,6 +525,29 @@ describe("sidebar attention source publication", () => {
     },
   );
 
+  it.each(["same owner", "replaced user", "replaced client"] as const)(
+    "retains suspended Inbox demand only for the same connection (%s)",
+    async (owner) => {
+      const request = inventoryRequest(() => cronPage("incident"));
+      const harness = gateway(request, true);
+      store = createStore(harness.gateway);
+      store.activate(SidebarAttentionStoreOwner, false);
+      harness.update({ suspensionPhase: "draining" });
+      const close = store.observeAutomations();
+      close?.();
+      expectCalls(request, 0);
+      if (owner === "replaced user") {
+        harness.update({ selfUser: { id: "bob", name: "Bob" } });
+      } else if (owner === "replaced client") {
+        harness.update({ client: mockClient(request) });
+      }
+      harness.update({ suspensionPhase: "accepting" });
+      await settleRefresh();
+      expectCalls(request, owner === "same owner" ? 1 : 0);
+      expect(store.hasFailedAutomation).toBe(owner === "same owner");
+    },
+  );
+
   it("retries a first automation read that fails after Inbox closes", async () => {
     vi.useFakeTimers();
     const first = pending(cronPage());

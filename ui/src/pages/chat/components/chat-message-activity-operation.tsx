@@ -79,7 +79,12 @@ export function PreparedActivityRow(props: {
     props.activity.error || props.activity.summary || props.activity.progressText;
   return (
     <div class="chat-tool-msg-collapse">
-      <div class="chat-tool-msg-summary chat-tool-row">
+      <div
+        class="chat-tool-msg-summary chat-tool-row"
+        data-tool-artwork-intent={
+          props.activity.kind === "tool" && props.activity.name ? "" : undefined
+        }
+      >
         <span class="chat-tool-msg-summary__icon" aria-hidden="true">
           <ChatToolIcon
             name={
