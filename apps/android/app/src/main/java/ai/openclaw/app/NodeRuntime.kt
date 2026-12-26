@@ -5522,6 +5522,7 @@ class NodeRuntime internal constructor(
     chat.clearGatewayCache(stableId) {
       clientDatabases.commitGatewayRemoval(stableId, requireCacheRemoval = true)
       externalTranscriptCache?.clearGateway(stableId)
+      prefs.clearCollapsedSidebarGroups(stableId)
     }
   }
 
