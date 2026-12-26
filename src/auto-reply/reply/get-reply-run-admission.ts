@@ -410,9 +410,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const job = opts?.scheduledAutomation?.job;
     const payloadModel = job?.payload.kind === "agentTurn" ? job.payload.model : undefined;
     const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
+    const subscriptionPin = resolveCronSubscriptionPin(job, provider, params.configuredProfileId);
     const jobPin =
-      (payloadPin === params.configuredProfileId ? payloadPin : undefined) ??
-      resolveCronSubscriptionPin(job, provider, params.configuredProfileId);
+      (payloadPin === params.configuredProfileId ? payloadPin : undefined) ?? subscriptionPin;
     const legacyProfileId = jobPin ? undefined : resolveCronLegacyPinnedProfileId(job, provider);
     const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
     if (
@@ -434,9 +434,10 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       opts?.scheduledAutomation !== undefined ||
       modelState.operatorModelOverride === true;
     const authSessionKey = shouldUseEphemeralSession ? (sessionKey ?? sessionIdFinal) : sessionKey;
-    const authSessionEntry = preparedSessionState.sessionEntry
-      ? { ...preparedSessionState.sessionEntry }
-      : undefined;
+    const authSessionEntry =
+      !subscriptionPin && preparedSessionState.sessionEntry
+        ? { ...preparedSessionState.sessionEntry }
+        : undefined;
     if (params.autoFallbackPrimaryProbe && authSessionEntry) {
       clearAutoFallbackPrimaryProbeSelection(authSessionEntry);
     }

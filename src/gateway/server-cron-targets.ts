@@ -1127,7 +1127,13 @@ export function createGatewayCronTargetResolver(
       captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" }).then(
         enqueue,
       );
-    return plainOnly ? runWithGatewayDetachedWorkContinuation(post, "cron:failure-alert") : post();
+    if (!plainOnly) {
+      return post();
+    }
+    return runWithGatewayDetachedWorkContinuation(
+      () => (eventOpts.createIfMissing ? turns.enqueue(`notice:${sessionKey}`, post) : post()),
+      "cron:failure-alert",
+    );
   };
   return {
     resolveCronAgent,

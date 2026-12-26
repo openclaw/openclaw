@@ -14,6 +14,7 @@ import {
   resolveUsableCustomProviderApiKey,
 } from "./model-auth-provider-config.js";
 import { resolveFallbackRateLimitModel } from "./model-fallback-rate-limit-model.js";
+import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
@@ -36,7 +37,7 @@ type RateLimitContext = {
   sessionId?: string;
   sessionKey?: string;
   userLockedAuthProfileId?: string;
-  resolveCandidatePin?: (candidate: ModelFallbackCandidate) => string | undefined;
+  resolveCandidatePin?: RunWithModelFallbackParams<unknown>["resolveCandidatePin"];
   authStore: AuthProfileStore | null;
   resolveAgentHarnessRuntimeOverride?: (provider: string, model: string) => string | undefined;
 };
@@ -133,7 +134,9 @@ export function resolveFallbackAuthProfileId(
   >,
 ) {
   const { candidate, cfg, authStore } = params;
-  const userProfileId = params.resolveCandidatePin?.(candidate) ?? params.userLockedAuthProfileId;
+  const userProfileId =
+    params.resolveCandidatePin?.(candidate, authStore ? { store: authStore, cfg } : undefined) ??
+    params.userLockedAuthProfileId;
   const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
   return userProfileId &&
     (!userProfile ||
@@ -204,6 +207,7 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
     const { model, prepared } = auth;
     const authScope = prepared.plan.forwardedAuthProfileId;
     if (
+      !params.resolveCandidatePin &&
       candidate.routeOrigin !== "requested" &&
       params.sessionId &&
       isFallbackCandidateSkipped(

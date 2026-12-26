@@ -121,20 +121,24 @@ it("posts a scheduled job's sign-in notice to its owner without starting another
   expect(handoff).not.toHaveBeenCalled();
 });
 
-it("posts a plain notice in an unopened main chat without starting a turn", async () => {
+it("posts both plain notices in an unopened main chat without starting a turn", async () => {
   const { job, resolver } = await createNoticeFixture();
   using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
   const { pending } = await runWithGatewayDetachedWorkContinuation(async () => ({
-    pending: resolver.enqueueSessionEvent(NOTICE, {
-      agentId: "main",
-      jobId: job.id,
-      createIfMissing: true,
-      skipRepairAfterPost: true,
-      plainOnly: true,
-    }),
+    pending: Promise.all(
+      [NOTICE, NOTICE.replace("Health check", "Daily check")].map((text) =>
+        resolver.enqueueSessionEvent(text, {
+          agentId: "main",
+          jobId: job.id,
+          createIfMissing: true,
+          skipRepairAfterPost: true,
+          plainOnly: true,
+        }),
+      ),
+    ),
   }));
-  await expect(pending).resolves.toEqual({ ok: true });
-  expect(await shownNoticeRoles("agent:main:main")).toEqual(["assistant"]);
+  await expect(pending).resolves.toEqual([{ ok: true }, { ok: true }]);
+  expect(await shownNoticeRoles("agent:main:main")).toEqual(["assistant", "assistant"]);
   expect(handoff).not.toHaveBeenCalled();
 });
 

@@ -107,7 +107,9 @@ export function planModelFallback(
           });
       let profileIds = profileOrder?.profileIds ?? [];
       if (eligiblePin) {
-        profileIds = [...new Set([eligiblePin, ...profileIds])];
+        profileIds = params.resolveCandidatePin
+          ? [eligiblePin]
+          : [...new Set([eligiblePin, ...profileIds])];
       }
       return {
         authSelection,
