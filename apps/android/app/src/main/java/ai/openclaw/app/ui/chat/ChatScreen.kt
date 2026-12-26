@@ -17,6 +17,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatFastMode
+import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
@@ -405,6 +406,7 @@ internal fun ChatScreen(
   val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
+  val historyAccess by viewModel.chatHistoryAccess.collectAsState()
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
@@ -1120,7 +1122,9 @@ internal fun ChatScreen(
       },
     transcriptAnchor = transcriptAnchor,
     historyLoading = historyLoading,
+    historyAccess = historyAccess,
     historyPaging = historyPaging,
+    onRefresh = refreshChat,
     onLoadHistoryPage = { older ->
       if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(older)
     },
@@ -1898,7 +1902,9 @@ private fun ChatMessageList(
   onReact: ((String, String, Boolean) -> Unit)?,
   transcriptAnchor: ChatTranscriptAnchorState?,
   historyLoading: Boolean,
+  historyAccess: ChatHistoryAccess,
   historyPaging: ChatHistoryPaging,
+  onRefresh: () -> Unit,
   onLoadHistoryPage: (Boolean) -> Unit,
   localSendAdmission: String?,
   activeRunCount: Int,
@@ -2221,16 +2227,12 @@ private fun ChatMessageList(
             }
 
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
-              if (showChatLoadingPlaceholder(historyLoading = historyLoading, healthOk = healthOk, gatewayOffline = gatewayOffline)) {
-                ClawLoadingState(title = nativeString("Loading thread"), modifier = Modifier.align(Alignment.Center))
-              } else {
-                EmptyChatHint(
-                  healthOk = healthOk,
-                  gatewayOffline = gatewayOffline,
-                  onStarterPrompt = onStarterPrompt,
-                  modifier = Modifier.align(Alignment.Center),
-                )
-              }
+              EmptyChatBody(
+                state = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline),
+                onStarterPrompt = onStarterPrompt,
+                onRefresh = onRefresh,
+                modifier = Modifier.align(Alignment.Center),
+              )
             }
           }
         }
@@ -2311,24 +2313,55 @@ internal class ChatWorkingRunTracker(
   }
 }
 
-internal fun showChatLoadingPlaceholder(
+internal enum class EmptyChatState { Loading, Ready, HistoryUnavailable, GatewayOffline, NotReady }
+
+internal fun emptyChatState(
   historyLoading: Boolean,
+  historyAccess: ChatHistoryAccess,
   healthOk: Boolean,
   gatewayOffline: Boolean,
-): Boolean = historyLoading && !healthOk && !gatewayOffline
+): EmptyChatState =
+  when {
+    healthOk && historyAccess == ChatHistoryAccess.Loaded -> EmptyChatState.Ready
+    gatewayOffline -> EmptyChatState.GatewayOffline
+    historyLoading -> EmptyChatState.Loading
+    healthOk || historyAccess == ChatHistoryAccess.Refused -> EmptyChatState.HistoryUnavailable
+    else -> EmptyChatState.NotReady
+  }
 
 @Composable
-private fun EmptyChatHint(
-  healthOk: Boolean,
-  gatewayOffline: Boolean,
+private fun EmptyChatBody(
+  state: EmptyChatState,
   onStarterPrompt: (String) -> Unit,
+  onRefresh: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val (title, body) =
-    when {
-      healthOk -> nativeString("Ready when you are") to nativeString("Start with a prompt, or use voice.")
-      gatewayOffline -> nativeString("Gateway offline") to nativeString("Use the recovery options below to reconnect.")
-      else -> nativeString("Chat not ready") to nativeString("Use Refresh chat to check Gateway health.")
+    when (state) {
+      EmptyChatState.Loading -> {
+        ClawLoadingState(title = nativeString("Loading thread"), modifier = modifier)
+        return
+      }
+
+      EmptyChatState.HistoryUnavailable -> {
+        Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text(nativeString("Could not load messages. Try again."), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+          ClawSecondaryButton(text = nativeString("Refresh chat"), onClick = onRefresh)
+        }
+        return
+      }
+
+      EmptyChatState.Ready -> {
+        nativeString("Ready when you are") to nativeString("Start with a prompt, or use voice.")
+      }
+
+      EmptyChatState.GatewayOffline -> {
+        nativeString("Gateway offline") to nativeString("Use the recovery options below to reconnect.")
+      }
+
+      EmptyChatState.NotReady -> {
+        nativeString("Chat not ready") to nativeString("Use Refresh chat to check Gateway health.")
+      }
     }
   Column(
     modifier = modifier.fillMaxWidth().padding(horizontal = 2.dp),
@@ -2348,7 +2381,7 @@ private fun EmptyChatHint(
         textAlign = TextAlign.Center,
       )
     }
-    if (healthOk) {
+    if (state == EmptyChatState.Ready) {
       StarterPromptList(onStarterPrompt = onStarterPrompt)
     }
   }
