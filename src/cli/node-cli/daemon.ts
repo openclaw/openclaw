@@ -125,6 +125,32 @@ function formatNodeStateSelectors(
   ];
 }
 
+function formatNodeServiceConfigMismatch(
+  serviceEnv: NodeJS.ProcessEnv,
+): { message: string; hints: string[] } | undefined {
+  const serviceConfig = resolveConfigPath(serviceEnv);
+  const shellConfig = resolveConfigPath(process.env);
+  if (normalizePathForComparison(serviceConfig) === normalizePathForComparison(shellConfig)) {
+    return undefined;
+  }
+  return {
+    message: `The node service reads its config from ${serviceConfig}, but this shell uses ${shellConfig}. The service was not changed.`,
+    hints: [
+      `To keep the service's config, set OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)} and run the command again. Set it the same way when you change the node's settings, such as with ${formatCliCommand("openclaw config set")}.`,
+      `To use ${shellConfig} instead, run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
+    ],
+  };
+}
+
+export async function findNodeServiceConfigMismatch(): Promise<string | undefined> {
+  const command = await resolveNodeService().readCommand(process.env);
+  if (!resolveManagedGatewayServiceCommand(command)) {
+    return undefined;
+  }
+  const mismatch = formatNodeServiceConfigMismatch(mergeGatewayServiceEnv(process.env, command));
+  return mismatch ? [mismatch.message, ...mismatch.hints].join("\n") : undefined;
+}
+
 function classifyNodeRunLauncher(
   programArguments: readonly string[] | undefined,
 ): { launcher: string; kind: "standalone" | "wrapper" | "unidentified" } | undefined {
@@ -347,21 +373,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     );
     return;
   }
-  const serviceConfig = resolveConfigPath(serviceEnv);
-  const shellConfig = resolveConfigPath(process.env);
-  if (
-    existingManagedCommand &&
-    normalizePathForComparison(serviceConfig) !== normalizePathForComparison(shellConfig)
-  ) {
-    fail(
-      `The node service reads its config from ${serviceConfig}, but this shell uses ${shellConfig}. The service was not changed.`,
-      [
-        `To keep the service's config, reinstall the node with OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)} set. Set it the same way when you change the node's settings, such as with ${formatCliCommand("openclaw config set")}.`,
-        `To use ${shellConfig} instead, run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
-      ],
-    );
+  const configMismatch = existingManagedCommand
+    ? formatNodeServiceConfigMismatch(serviceEnv)
+    : undefined;
+  if (configMismatch) {
+    fail(configMismatch.message, configMismatch.hints);
     return;
   }
+  const shellConfig = resolveConfigPath(process.env);
 
   const recordedRuntime =
     opts.runtime === undefined &&

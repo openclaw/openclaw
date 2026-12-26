@@ -632,14 +632,14 @@ describe("runNodeDaemonInstall", () => {
       name: "stops when only the service has a config path",
       service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
       stops: true,
-      keep: `reinstall the node with OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} set`,
+      keep: `set OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} and run the command again`,
     },
     {
       name: "stops when the shell has another config path",
       service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
       shell: { OPENCLAW_CONFIG_PATH: "a/.openclaw/other.json" },
       stops: true,
-      keep: `reinstall the node with OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} set`,
+      keep: `set OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} and run the command again`,
     },
     {
       name: "accepts the service's config path from the shell",

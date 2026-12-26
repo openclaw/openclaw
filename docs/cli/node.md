@@ -193,11 +193,12 @@ and `--runtime-path`. To stop using it, reinstall with `OPENCLAW_WRAPPER` set to
 variable afterwards so a later Gateway install in the same window doesn't clear its wrapper too.
 
 If the node service reads its config from a file set with `OPENCLAW_CONFIG_PATH`, set the same
-path when you reinstall the node or change its settings. A reinstall from a shell that uses a
-different config file stops without changing the service and shows the command to run. To move the
-node to another config file, run `openclaw node uninstall`, then run `openclaw node install` with
-the new path, or without the variable for the default config. If the path is set in an environment
-file the service reads, such as `node.systemd.env` in the state directory, change it in that file.
+path when you reinstall the node or change its settings. A reinstall or `openclaw connect --service`
+from a shell that uses a different config file stops without changing the service and shows the
+command to run. To move the node to another config file, run `openclaw node uninstall`, then run
+`openclaw node install` with the new path, or without the variable for the default config. If the
+path is set in an environment file the service reads, such as `node.systemd.env` in the state
+directory, change it in that file.
 
 If an older node service starts through a file that is missing or can't be identified, the
 reinstall stops without changing the service. Set `OPENCLAW_WRAPPER` to the wrapper or to an
