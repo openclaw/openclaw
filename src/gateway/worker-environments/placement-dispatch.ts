@@ -157,6 +157,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     authorize?: WorkerPlacementAuthorization,
     signal?: AbortSignal,
     awaitRequestedHandoff?: (signal?: AbortSignal) => Promise<void>,
+    waitForLostDevice = true,
   ): Promise<WorkerActiveDispatchPlacement> => {
     const request = resolvePairedDeviceDispatch(selection);
     using diagnostics = startSlowRequestDiagnostics<string>(
@@ -406,6 +407,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         onTransition,
         authorize: assertCurrent,
         signal,
+        waitForLostDevice,
         ...(prepared ? { admittedNode: prepared.admittedNode } : {}),
       });
     } catch (error) {
@@ -675,7 +677,8 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     placements,
     environments,
     runMoveBarrier: options.runMoveBarrier,
-    dispatch,
+    dispatch: (request, onTransition, authorize, signal) =>
+      dispatch(request, onTransition, authorize, signal, undefined, false),
     reclaimSource: (request, intent, authorize, onTransition) =>
       reclaimOnce(
         request,

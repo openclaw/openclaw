@@ -375,6 +375,7 @@ export function createWorkerPlacementDispatchStartup(options: {
     admittedIntent?: WorkerProviderPreparedIntent;
     markPhase?: (phase: string) => void;
     retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
+    waitForLostDevice?: boolean;
   }): Promise<WorkerActiveDispatchPlacement> => {
     if (params.placement.state !== "provisioning") {
       throw new Error("Worker dispatch continuation requires a provisioning placement");
@@ -592,7 +593,7 @@ export function createWorkerPlacementDispatchStartup(options: {
             assertWorkspaceCurrent();
             return result;
           } catch (error) {
-            if (!admittedNode) {
+            if (!admittedNode || params.waitForLostDevice === false) {
               throw error;
             }
             admittedNode = await readmitReconnectedDevice({

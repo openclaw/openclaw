@@ -19,6 +19,7 @@ import type { PlacementStore } from "./placement-dispatch-test-fixtures.js";
 import { REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { placementSource } from "./placement-suite.test-support.js";
 import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 
@@ -490,6 +491,40 @@ describe("device worker placement dispatch", () => {
     expect(waitForDevice).toHaveBeenCalledTimes(scenario.waits);
     expect(harness.environments.createWithRequest).toHaveBeenCalledOnce();
     expect(harness.environments.attachSession).toHaveBeenCalledOnce();
+  });
+
+  it("fails a move to a device whose copy is interrupted without waiting for it", async () => {
+    let node: NodeWorkerSupervisorNodeProof | undefined = deviceProof();
+    const waitForDevice = vi.fn(async () => {});
+    const harness = await createHarness(database, placementStore, {
+      reconcileChanged: false,
+      reconcileCommitsManifest: false,
+      isCurrentNodePlacement: (proof) => proof.connId === node?.connId,
+      waitForDevice,
+    });
+    bindDeviceWorkerAvailability(harness.environments, async () =>
+      node ? { available: true, node } : { available: false, unavailableReason: "disconnected" },
+    );
+    const active = await harness.service.dispatch(REQUEST);
+    preparePairedDeviceDispatch(harness);
+    const startTunnel = vi.mocked(harness.environments.startTunnel).getMockImplementation()!;
+    vi.mocked(harness.environments.startTunnel).mockImplementation(async (tunnelRequest) =>
+      Object.assign(await startTunnel(tunnelRequest), {
+        syncWorkspace: async () => {
+          node = undefined;
+          throw new Error("copy interrupted");
+        },
+      }),
+    );
+
+    await expect(
+      harness.service.move({
+        ...REQUEST,
+        source: placementSource(active),
+        target: { kind: "device", deviceId: "device-1" },
+      }),
+    ).rejects.toThrow("copy interrupted");
+    expect(waitForDevice).not.toHaveBeenCalled();
   });
 
   it("activates non-device node remote-exec without a worker slot or worker child", async () => {
