@@ -685,7 +685,7 @@ it.each([
       await rpc("chat.send", { sessionKey, message: "Typed", idempotencyKey: randomUUID() });
       await vi.waitFor(() => expect(cli.writes()).toBe(2));
       const follower = [...relay.steeredReplies.values()][0];
-      await vi.waitFor(() => expect(follower).toMatchObject({ chatOnly: "now" }));
+      await vi.waitFor(() => expect(follower).toMatchObject({ nextInChat: true }));
       relay.speech.noteOutputCleared();
       const typed = "TYPED_INTERIM_REPLY";
       emitAgentEvent({ runId, stream: "assistant", data: { text: typed, delta: typed } });

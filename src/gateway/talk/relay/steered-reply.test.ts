@@ -561,6 +561,49 @@ describe("steered realtime relay consults", () => {
     expect(laterTexts().slice(2)).toEqual(["Almost done"]);
   });
 
+  it.each(["text", "preamble"])(
+    "keeps an open typed reply in the chat when a spoken question joins it (%s)",
+    async (kind) => {
+      const isText = kind === "text";
+      const write = (text: string, delta: string) =>
+        isText
+          ? emit("assistant", { text, delta, itemId: "typed" })
+          : emit("item", { kind, phase: "update", progressText: text });
+      steer("second");
+      reply("The answer");
+      await playResponse();
+      emitSteeredUserInput(runId);
+      write("Typed", "Typed");
+      emitSteeredUserInput(runId);
+      steer("third");
+      write("Typed answer", " answer");
+      emit(
+        "item",
+        isText ? { phase: "start" } : { kind, phase: "end", progressText: "Typed answer" },
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(laterTexts()).toEqual([]);
+
+      reply("The other answer");
+      reply("Almost done");
+      await playResponse();
+      expect(results().slice(1)).toEqual([["third", { result: "The other answer" }]]);
+      expect(laterTexts()).toEqual(["Almost done"]);
+    },
+  );
+
+  it("speaks nothing for a typed message after the provider lost the conversation", async () => {
+    steer("second");
+    reply("The answer");
+    await playResponse();
+    emit("assistant", { text: "Halfway", delta: "Halfway", itemId: "open" });
+    emit("assistant", { completedText: "Halfway done" });
+    request.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+    emitSteeredUserInput(runId);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(laterTexts()).toEqual([]);
+  });
+
   it("still answers a spoken question when a typed message follows it", async () => {
     steer("second");
     emit("item", { kind: "preamble", phase: "update", progressText: "Checking" });

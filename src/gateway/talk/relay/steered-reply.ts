@@ -66,8 +66,9 @@ export class SteeredReplyFollower implements SteeredReplies {
   private readonly unheardCallIds = new Set<string>();
   private waitingLaterEntries = 0;
   private preambleOpen = false;
-  /** Later texts answer a message that wasn't spoken here: from now on, or after the open text. */
-  private chatOnly: "now" | "next" | undefined;
+  /** Whether later texts answer a message that wasn't spoken here: the open one, and those after it. */
+  private openInChat = false;
+  private nextInChat = false;
   private ended = false;
 
   constructor(
@@ -81,8 +82,8 @@ export class SteeredReplyFollower implements SteeredReplies {
       onAgentEventForRun(runId, (event) => this.observe(event)),
       onSessionTranscriptUpdate((update) => this.observeSentReply(update)),
       onSteeredUserInput((steeredRunId) => {
-        if (steeredRunId === runId) {
-          this.leaveToChat();
+        if (steeredRunId === runId && this.isCurrent) {
+          this.routeLaterTexts(true);
         }
       }),
     ];
@@ -99,16 +100,16 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   add(callId: string): void {
-    this.speakCompleted();
+    this.routeLaterTexts(false);
     this.callIds.push(callId);
-    this.chatOnly = undefined;
     (this.isMidReply() ? this.joinedMidReply : this.unanswered).push(callId);
   }
 
   /** Runs for every accepted user message; `add` takes it back when the message is a consult of this call. */
-  private leaveToChat(): void {
+  private routeLaterTexts(inChat: boolean): void {
     this.speakCompleted();
-    this.chatOnly ??= this.isMidReply() ? "next" : "now";
+    this.nextInChat = inChat;
+    this.openInChat = this.isMidReply() ? this.openInChat : inChat;
   }
 
   private isMidReply(): boolean {
@@ -156,12 +157,11 @@ export class SteeredReplyFollower implements SteeredReplies {
     } else if (stream === "item" && data.kind === "preamble") {
       if (data.phase === "end" && typeof data.progressText === "string") {
         const joined = this.preambleOpen ? this.joinedMidReply.splice(0) : [];
-        const chatOnly = this.chatOnly;
-        const isLastSpoken = this.preambleOpen && chatOnly === "next";
+        const inChat = this.preambleOpen ? this.openInChat : this.nextInChat;
         this.flush();
-        this.chatOnly = isLastSpoken ? undefined : this.chatOnly;
+        this.openInChat = inChat;
         this.speak(data.progressText);
-        this.chatOnly = chatOnly && "now";
+        this.openInChat = this.nextInChat;
         this.unanswered.push(...joined);
       } else {
         this.preambleOpen = true;
@@ -232,7 +232,7 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   private admitJoined(): void {
     this.unanswered.push(...this.joinedMidReply.splice(0));
-    this.chatOnly &&= "now";
+    this.openInChat = this.nextInChat;
   }
 
   private restoreWithdrawn(): void {
@@ -248,7 +248,7 @@ export class SteeredReplyFollower implements SteeredReplies {
     this.restoreWithdrawn();
     const text = rawText.trim();
     const isLater = this.unanswered.length === 0;
-    const isUnwanted = isLater && (text === this.lastReply || this.chatOnly === "now");
+    const isUnwanted = isLater && (text === this.lastReply || this.openInChat);
     if (!text || isUnwanted || isSilentReplyText(text)) {
       return;
     }
