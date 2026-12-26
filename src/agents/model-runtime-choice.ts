@@ -4,8 +4,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
-import { resolveProviderConfigApiOwnerHint } from "../plugins/provider-config-owner.js";
-import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
 import {
@@ -37,6 +35,7 @@ import { resolveProviderModelMaterializationAuthMode } from "./provider-model-ro
 
 const loadPreparedModelCatalog = createLazyPromise(() => import("./prepared-model-catalog.js"));
 const loadModelResolver = createLazyPromise(() => import("./embedded-agent-runner/model.js"));
+const loadProviderRuntime = createLazyPromise(() => import("../plugins/provider-runtime.js"));
 const loadModelSelection = createLazyPromise(() => import("./model-selection.js"));
 const loadModelRefProfile = createLazyPromise(() => import("./model-ref-profile.js"));
 const loadModelCatalogDecisions = createLazyPromise(() => import("./model-catalog-decisions.js"));
@@ -627,24 +626,17 @@ export async function preparePublishedModelRuntimeChoice(params: {
           ? { authProfileId: selectedAuth.selectedProfileId }
           : {}),
       },
-    ).catch((error: unknown) => {
+    ).catch(async (error: unknown) => {
       const code = extractErrorCode(error);
-      if (!code || !owner.pluginRegistry || (isAbortError(error) && !isTimeoutError(error))) {
+      if (!code || (isAbortError(error) && !isTimeoutError(error))) {
         throw error;
       }
+      const { readDynamicModelRefusalOwner } = await loadProviderRuntime();
       decisions.assertCurrent();
-      const apiOwner = resolveProviderConfigApiOwnerHint({
-        provider: params.provider,
-        config: owner.config,
-      });
-      const registration = findProviderRuntimeRegistrationInRegistry({
-        registry: owner.pluginRegistry,
-        provider: params.provider,
-        ownerRefs: apiOwner ? [apiOwner] : [],
-      });
+      const provider = readDynamicModelRefusalOwner(error);
       const classification = normalizeProviderFailoverReason(
-        registration?.provider.classifyFailoverReason?.({
-          provider: registration.provider.id,
+        provider?.classifyFailoverReason?.({
+          provider: provider.id,
           modelId: params.model,
           code,
           errorMessage: "",

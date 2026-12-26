@@ -192,6 +192,13 @@ test.each(["fixture", "ollama"] as const)(
         },
       };
       const pluginRegistry = createEmptyPluginRegistry();
+      if (providerId === "ollama") {
+        pluginRegistry.providers.push({
+          pluginId: "unrelated",
+          source: "fixture",
+          provider: { id: "unrelated", label: "Unrelated", auth: [], hookAliases: ["ollama"] },
+        });
+      }
       pluginRegistry.providers.push({
         pluginId: providerId,
         source: "fixture",
@@ -219,7 +226,10 @@ test.each(["fixture", "ollama"] as const)(
         pluginRegistry,
         modelCatalog: { entries: [], routeVariants: [] },
         metadataSnapshot: createPluginMetadataSnapshotFixture({
-          plugins: [{ id: providerId, providers: [providerId] }],
+          plugins: [
+            { id: providerId, providers: [providerId] },
+            ...(providerId === "ollama" ? [{ id: "unrelated", providers: ["unrelated"] }] : []),
+          ],
         }),
       });
       using _ = vi
