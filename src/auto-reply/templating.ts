@@ -165,6 +165,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
     forwardedFromUsername?: string;
     forwardedDate?: number;
   }>;
+  ReplyToIsExternal?: boolean;
   ReplyToIsQuote?: boolean;
   ReplyToForwardedFrom?: string;
   ReplyToForwardedFromType?: string;
