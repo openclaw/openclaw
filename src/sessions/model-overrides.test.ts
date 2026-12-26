@@ -87,7 +87,6 @@ describe("applyModelOverrideToSessionEntry", () => {
   it("retries a declined Fast when the current model is chosen again", () => {
     const entry = makeEntry();
     applyModelOverrideToSessionEntry({ entry, selection: openai });
-    // Choosing the same model again changes nothing else.
     expect(applyModelOverrideToSessionEntry({ entry, selection: openai }).updated).toBe(false);
     entry._fastModeDeclined = { ...openai, runtime: "codex-cli", reason: "free" };
     expect(applyModelOverrideToSessionEntry({ entry, selection: openai }).updated).toBe(true);

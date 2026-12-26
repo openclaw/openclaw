@@ -153,8 +153,6 @@ export async function updateSessionStoreAfterAgentRun(params: {
       next.contextBudgetStatus = contextBudgetStatus;
     }
   }
-  // A confirmed Fast refusal is a runtime fact, not user-facing run state:
-  // approved exec continuations preserve the user's settings but still record it.
   const fastModeDeclined = recordFastModeDeclined({
     agentMeta: result.meta.agentMeta,
     provider: providerUsed,
@@ -237,7 +235,6 @@ export async function updateSessionStoreAfterAgentRun(params: {
         context.existingEntry &&
         isSameSessionLifecycleOwner(context.existingEntry, entry)
       ) {
-        // Bind the refusal to the session that ran the continuation, never its replacement.
         patch._fastModeDeclined = fastModeDeclined;
       }
       if (updatesContext) {

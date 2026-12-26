@@ -113,8 +113,6 @@ function sanitizeFreshCronSessionEntry(
   const next: Partial<SessionEntry> = {};
 
   copySessionFields(next, entry, FRESH_CRON_CARRIED_PREFERENCE_FIELDS);
-  // A confirmed Fast refusal names its provider, model and runtime, and the speed resolver applies
-  // it only there, so a fresh run keeps it instead of asking for Fast again on every run.
   const carriedFast: SessionFastModeFields = entry;
   if (carriedFast._fastModeDeclined) {
     const nextFast: SessionFastModeFields = next;

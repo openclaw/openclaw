@@ -197,8 +197,6 @@ it("keeps a partial snapshot once when the CLI process is killed by Stop", async
 
 it("reports a Fast refusal only for a run that launched with Fast", async () => {
   const session = await createSession("fast-refusal");
-  // Claude Code 2.1.340 result for `--fast-mode on` on an account without usage credits,
-  // trimmed to the fields OpenClaw reads.
   const declined = {
     ...result("native-fast", "one"),
     usage: { input_tokens: 2, output_tokens: 1, service_tier: "standard", speed: "standard" },
@@ -214,7 +212,6 @@ it("reports a Fast refusal only for a run that launched with Fast", async () => 
   });
   const withoutFast = await session.run(records, "exit", undefined, { fastMode: false });
   expect(withoutFast?.meta.agentMeta).not.toHaveProperty("fastModeDeclined");
-  // Auto past its Fast window launches at standard speed.
   const lateAuto = await session.run(records, "exit", undefined, {
     fastMode: "auto",
     fastModeStartedAtMs: 0,

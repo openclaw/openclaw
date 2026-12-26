@@ -21,6 +21,7 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { readSessionMembersInWorker } from "../../config/sessions/session-sharing-store.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
@@ -36,6 +37,7 @@ import {
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { dispatchGatewayMethodInProcess } from "../server-plugins.js";
+import { withAgentSessionModelPatchOrigin } from "../session-model-patch-origin.js";
 import { isSessionPermissionChangePending } from "../session-permission-change.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import {
@@ -279,6 +281,74 @@ describe("sessions.patch", () => {
       expect(entry?.fastMode).toBe(false);
       expect(entry?.modelFallback).toBeUndefined();
     }));
+
+  it.each(["rollback", "validated", "user-model", "user-speed"] as const)(
+    "settles a declined Fast with a provisional agent model switch (%s)",
+    (outcome) =>
+      withSessionMutationState(async (state) => {
+        const sessionKey = `agent:main:declined-fast-${outcome}`;
+        const scope = { agentId: "main", env: state.env, sessionKey };
+        const declined = {
+          provider: "anthropic",
+          model: "claude-sonnet-4-6",
+          runtime: "claude-cli",
+          reason: "extra_usage_disabled",
+        };
+        const seeded = {
+          sessionId: `declined-fast-${outcome}`,
+          updatedAt: 1,
+          providerOverride: declined.provider,
+          modelOverride: declined.model,
+          fastMode: true,
+          _fastModeDeclined: declined,
+        };
+        await upsertSessionEntryCore(scope, seeded);
+        const requestContext = context({});
+        requestContext.loadGatewayModelCatalogSnapshot = async () => ({
+          agentId: "main",
+          agentDir: state.agentDir("main"),
+          workspaceDir: state.workspaceDir,
+          config: requestContext.getRuntimeConfig(),
+          routeVariants: [],
+          entries: [
+            { provider: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet" },
+            { provider: "anthropic", id: "claude-opus-4-6", name: "Claude Opus" },
+            { provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku" },
+          ],
+        });
+        const patch = async (fields: Record<string, unknown>) =>
+          expectSuccess(
+            await mutate(
+              "sessions.patch",
+              { key: sessionKey, ...fields },
+              { context: requestContext },
+            ),
+            expect.any(Object),
+          );
+        await withAgentSessionModelPatchOrigin(() => patch({ model: "anthropic/claude-opus-4-6" }));
+        const guard = await createAgentPatchedSessionModelRunGuard({
+          cfg: {},
+          agentId: "main",
+          sessionKey,
+          storePath: resolveSessionStorePathCore(undefined, scope),
+        });
+        if (outcome === "user-model" || outcome === "user-speed") {
+          await patch(
+            outcome === "user-model" ? { model: "anthropic/claude-haiku-4-5" } : { fastMode: true },
+          );
+        }
+        if (outcome === "validated") {
+          await guard.finish(true);
+        } else {
+          await guard.fail(new Error("missing"), "model_not_found");
+        }
+        const entry: InternalSessionEntry | undefined = loadSessionEntry(scope);
+        expect(entry?._fastModeDeclined).toEqual(outcome === "rollback" ? declined : undefined);
+        if (outcome === "rollback") {
+          expect(entry).toMatchObject({ modelOverride: declined.model, fastMode: true });
+        }
+      }),
+  );
 
   it("persists preference clears with an agent model rollback marker", () =>
     withSessionMutationState(async (state) => {

@@ -417,7 +417,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       { kind: "activity", updatedAt: Date.now() },
     ]);
   }
-  // A refusal describes the route, not a user choice, so scheduled runs that reuse the session record it too.
   const fastModeDeclined = recordFastModeDeclined({
     agentMeta: runResult.meta?.agentMeta,
     provider: providerUsed,

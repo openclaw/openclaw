@@ -208,10 +208,8 @@ it("stops requesting Fast for the model whose provider declined it in this sessi
       agentRuntimeId,
     }).fastMode;
 
-  // Claude CLI receives `--fast-mode on` only for `fastMode === true`.
   expect(candidate("claude-opus-5-5", "claude-cli")).toBe(false);
   expect(candidate("claude-fable-5-2", "claude-cli")).toBe(true);
-  // The same model on an API route is a separate entitlement.
   expect(candidate("claude-opus-5-5")).toBe(true);
   expect(
     resolveFastModeState({

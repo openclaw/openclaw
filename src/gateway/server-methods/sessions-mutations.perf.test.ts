@@ -208,7 +208,6 @@ test.for([
         });
         expect(committed?.agentStatus).toBeUndefined();
         expect(committed?.fastMode).toBe(patch.fastMode === null ? undefined : true);
-        // Choosing a speed is the retry after a declined Fast; other field patches keep it.
         expect(committed?._fastModeDeclined).toEqual(
           patch.fastMode === undefined ? fastModeDeclined : undefined,
         );

@@ -267,7 +267,6 @@ export function switchChatSetting(
   }
   if (selection.kind === "fastMode") {
     const next = normalizeChatFastModeInput(selection.value);
-    // After a provider declined Fast, choosing the saved speed again is the retry.
     if (captured.settings.fastMode === next && !captured.settings.fastModeDeclinedReason) {
       return Promise.resolve(true);
     }
@@ -411,7 +410,6 @@ export async function switchChatModel(
         ? !isSessionRuntimePinned(activeRow?.agentRuntime)
         : isSessionRuntimePinned(activeRow?.agentRuntime) &&
           activeRow?.agentRuntime?.id === runtimeSelection));
-  // After a provider declined Fast, choosing the current model again is a retry too.
   if (currentOverride === nextModel && runtimeUnchanged && !activeRow?.fastModeDeclinedReason) {
     return true;
   }
