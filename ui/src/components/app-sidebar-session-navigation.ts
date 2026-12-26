@@ -71,6 +71,7 @@ import {
   findSidebarSessionInTree,
   projectSidebarVisibleMainSession,
   resolveSidebarMainSessionKey,
+  pageSnapshotNavigation,
   restoreSnapshotNavigation,
   type SidebarSessionNavigationState,
 } from "./app-sidebar-session-navigation-logic.ts";
@@ -560,18 +561,37 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   private readonly snapshotNavigation = new SidebarProjectionMemo<
     ReturnType<typeof restoreSnapshotNavigation>
   >();
+  private readonly snapshotPage = new SidebarProjectionMemo<
+    ReturnType<typeof restoreSnapshotNavigation>
+  >();
+  private readonly routedSnapshotPage = new SidebarProjectionMemo<
+    ReturnType<typeof restoreSnapshotNavigation>
+  >();
 
   private readSnapshotNavigation(model: SidebarSnapshotModel) {
-    // The route is not an input, so switching chats keeps the cached rows.
-    return this.snapshotNavigation.read(
-      () => [model, this.collapsedSessionSections],
-      () =>
-        restoreSnapshotNavigation(
-          model,
-          this.collapsedSessionSections,
-          this.sidebarRouteSelection(),
-        ),
+    const saved = this.snapshotNavigation.read(
+      () => [model],
+      () => restoreSnapshotNavigation(model),
     );
+    const collapsed = this.collapsedSessionSections;
+    const page = this.snapshotPage.read(
+      () => [saved, collapsed],
+      () => pageSnapshotNavigation(saved, collapsed),
+    );
+    if (page.visibleRows.length === saved.visibleRows.length) {
+      return page;
+    }
+    // Only a chat outside the page changes its rows; other route changes keep the same page.
+    const route = this.sidebarRouteSelection();
+    const routed = saved.visibleRows.find(
+      (row) => row.key === route.activeKey || sidebarRouteBelow(row, route),
+    );
+    return !routed || page.visibleRows.includes(routed)
+      ? page
+      : this.routedSnapshotPage.read(
+          () => [page, routed],
+          () => pageSnapshotNavigation(saved, collapsed, routed),
+        );
   }
 
   /**

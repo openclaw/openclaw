@@ -1,7 +1,6 @@
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { markSidebarRoute } from "../../components/app-sidebar-route-selection.ts";
 import { restoreSnapshotNavigation } from "../../components/app-sidebar-session-navigation-logic.ts";
 import { projectSidebarSession } from "../../components/app-sidebar-session-navigation.test-support.ts";
 import { sidebarPinnedSessionRows } from "../../components/app-sidebar-session-types.ts";
@@ -205,8 +204,7 @@ it("retires only legacy owner-scoped pins and restores the recaptured pin order"
   await putSidebar({ ...legacy, ownerId: null }, Date.now());
   const allOwners = await readSnapshot();
   assert(allOwners);
-  const route = markSidebarRoute(null, null);
-  const unfiltered = restoreSnapshotNavigation(allOwners, new Set(), route);
+  const unfiltered = restoreSnapshotNavigation(allOwners);
   expect(sidebarPinnedSessionRows(unfiltered.zone).map((row) => row.key)).toEqual(keys);
 
   const filtered = { ...legacy, ownerId: "profile-a" };
@@ -217,7 +215,7 @@ it("retires only legacy owner-scoped pins and restores the recaptured pin order"
   expect(await store.writeSidebar(key(scope), recaptured, parseSidebarSnapshot)).toBe(true);
   const cached = await readSnapshot();
   assert(cached);
-  const restored = restoreSnapshotNavigation(cached, new Set(), route);
+  const restored = restoreSnapshotNavigation(cached);
   expect(sidebarPinnedSessionRows(restored.zone).map((row) => row.key)).toEqual([last, first]);
   expect(restored.zone.sidebarEntries).toEqual(legacy.entries);
   expect(restored.zone.entries).toContainEqual({ type: "session", key: parent, rail: true });

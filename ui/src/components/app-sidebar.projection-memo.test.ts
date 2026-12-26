@@ -993,72 +993,26 @@ describe("sidebar projection memo", () => {
     expect(localStorage.getItem(storageKey)).toBe(saved);
   });
 
-  it("pages a snapshot group saved closed only once it is open", async () => {
-    localStorage.setItem(
-      "openclaw:sidebar:sessions:collapsed-sections",
-      JSON.stringify(["category:Alpha"]),
-    );
-    const rows = Array.from({ length: 20 }, (_, index) =>
-      session(`alpha-${index}`, { category: "Alpha" }),
-    );
-    const mounted = await mount(rows);
-    const { sidebar } = mounted;
-    const open = rows[19]!;
-    sidebar.sessionKey = open.key;
-    const owner = getAppSidebarOwner(sidebar.hostElement)!;
-    const navigation = sidebar.getSessionNavigationState();
-    const saved = snapshotSessions(rows.map((row) => navigation.toSidebarSession(row)));
-    saved[17] = { ...saved[17]!, state: { ...saved[17]!.state, attention: "error" } };
-    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
-    owner.restoreSidebarSnapshot({
-      ...sidebarBootSnapshot(captureBootRoster(mounted.sessions.sessions.state)),
-      mode: "chip",
-      grouping: "category",
-      sections: [
-        {
-          id: "category:Alpha",
-          category: "Alpha",
-          rows: saved,
-          totalRowCount: 20,
-          visibleRowCount: 0,
-          visibleLimit: 15,
-          collapsedVisibleRowCount: 15,
-          renderHeader: true,
-        },
-      ],
-    });
-    owner.invalidate();
-    await settleLitElement(sidebar);
-    const group = sidebar.querySelector('[data-session-section="category:Alpha"]')!;
-    const shown = () =>
-      [...group.querySelectorAll("[data-session-key]")].map((row) =>
-        row.getAttribute("data-session-key"),
-      );
-    expect(shown()).toEqual([]);
-    expect(group.querySelector(".sidebar-session-group-attention")).not.toBeNull();
-
-    group.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle")!.click();
-    await settleLitElement(sidebar);
-    expect(shown()).toEqual([...rows.slice(0, 14), open].map((row) => row.key));
-
-    await vi.waitFor(() =>
-      expect(group.querySelector('button[aria-label="Show more"]')).not.toBeNull(),
-    );
-    group.querySelector<HTMLButtonElement>('button[aria-label="Show more"]')!.click();
-    owner.releaseSidebarSnapshot();
-    owner.invalidate();
-    await vi.waitFor(() => expect(shown()).toHaveLength(20));
-  });
-
-  it("does not load more after showing less in a reopened snapshot group", async () => {
+  async function restoreClosedSection(
+    id: "category:Alpha" | "work",
+    options: { visibleLimit?: number; selected?: number; attention?: number } = {},
+  ) {
     const rows = Array.from({ length: 20 }, (_, index) =>
       session(`alpha-${index}`, { category: "Alpha" }),
     );
     const { sidebar, sessions } = await mount(rows);
     const result = sessions.sessions.state.result!;
     sessions.publishList({ result: { ...result, hasMore: true, nextOffset: 20 } });
+    if (options.selected !== undefined) {
+      await update(sidebar, { activeRouteId: "chat", sessionKey: rows[options.selected]!.key });
+    }
     const owner = getAppSidebarOwner(sidebar.hostElement)!;
     const navigation = sidebar.getSessionNavigationState();
+    const saved = snapshotSessions(rows.map((row) => navigation.toSidebarSession(row)));
+    if (options.attention !== undefined) {
+      const row = saved[options.attention]!;
+      saved[options.attention] = { ...row, state: { ...row.state, attention: "error" } };
+    }
     vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
     owner.restoreSidebarSnapshot({
       ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
@@ -1066,12 +1020,12 @@ describe("sidebar projection memo", () => {
       grouping: "category",
       sections: [
         {
-          id: "category:Alpha",
-          category: "Alpha",
-          rows: snapshotSessions(rows.map((row) => navigation.toSidebarSession(row))),
+          id,
+          ...(id === "work" ? { work: true } : { category: "Alpha" }),
+          rows: saved,
           totalRowCount: 20,
           visibleRowCount: 0,
-          visibleLimit: 30,
+          visibleLimit: options.visibleLimit ?? 15,
           collapsedVisibleRowCount: 15,
           renderHeader: true,
         },
@@ -1079,13 +1033,77 @@ describe("sidebar projection memo", () => {
     });
     owner.invalidate();
     await settleLitElement(sidebar);
-    const showLess = await vi.waitFor(() => {
-      const button = sidebar.querySelector<HTMLButtonElement>(
-        '[data-session-section="category:Alpha"] .sidebar-session-pagination__button',
-      );
-      expect(button).not.toBeNull();
-      return button!;
+    const group = sidebar.querySelector(`[data-session-section="${id}"]`)!;
+    return {
+      sidebar,
+      owner,
+      group,
+      keys: rows.map((row) => row.key),
+      shown: () =>
+        [...group.querySelectorAll("[data-session-key]")].map((row) =>
+          row.getAttribute("data-session-key"),
+        ),
+      pageButton: () =>
+        vi.waitFor(() => {
+          const button = group.querySelector<HTMLButtonElement>(
+            ".sidebar-session-pagination__button",
+          );
+          expect(button).not.toBeNull();
+          return button!;
+        }),
+    };
+  }
+
+  it("pages a snapshot group saved closed only once it is open", async () => {
+    localStorage.setItem(
+      "openclaw:sidebar:sessions:collapsed-sections",
+      JSON.stringify(["category:Alpha"]),
+    );
+    const { sidebar, owner, group, keys, shown, pageButton } = await restoreClosedSection(
+      "category:Alpha",
+      { selected: 19, attention: 17 },
+    );
+    expect(shown()).toEqual([]);
+    expect(group.querySelector(".sidebar-session-group-attention")).not.toBeNull();
+
+    group.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle")!.click();
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
+
+    (await pageButton()).click();
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await vi.waitFor(() => expect(shown()).toHaveLength(20));
+  });
+
+  it("shows an off-page chat in a reopened snapshot group once it is selected", async () => {
+    const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 0,
     });
+    const visibleRows = () => owner.selectedAgentSessionRows(sidebar.getSessionNavigationState());
+    expect(shown()).toEqual(keys.slice(0, 15));
+    const firstPage = visibleRows();
+
+    await update(sidebar, { sessionKey: keys[1]! });
+    expect(visibleRows()).toBe(firstPage);
+
+    await update(sidebar, { sessionKey: keys[19]! });
+    expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
+    expect(visibleRows()[0]).toBe(firstPage[0]);
+  });
+
+  it("keeps every saved row of a reopened Coding section", async () => {
+    localStorage.setItem("openclaw:sidebar:sessions:collapsed-sections", "[]");
+    const { group, keys, shown } = await restoreClosedSection("work");
+    expect(shown()).toEqual(keys);
+    expect(group.querySelector(".sidebar-session-pagination")).toBeNull();
+  });
+
+  it("does not load more after showing less in a reopened snapshot group", async () => {
+    const { owner, pageButton } = await restoreClosedSection("category:Alpha", {
+      visibleLimit: 30,
+    });
+    const showLess = await pageButton();
     const loadMore = vi.spyOn(owner, "loadMoreSidebarSessions");
     showLess.click();
     owner.releaseSidebarSnapshot();
