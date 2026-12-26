@@ -524,6 +524,43 @@ describe("Slack monitor context", () => {
     ]);
   });
 
+  it("settles a slow active write before the next turn's processing on the same thread", async () => {
+    const settled: string[] = [];
+    const slowActive = createDeferred<void>();
+    const apiCall = vi.fn(async (_method: string, args: { status: string; thread_ts: string }) => {
+      if (args.status === "active") {
+        await slowActive.promise;
+      }
+      settled.push(`${args.thread_ts}:${args.status}`);
+      return { ok: true };
+    });
+    const { ctx } = statusContext(apiCall);
+
+    // Separate dispatches share this context, so neither can order the other.
+    const finishing = ctx.setSlackSessionStatus({ ...statusUpdate, status: "active" });
+    const queuedTurn = ctx.setSlackSessionStatus(statusUpdate);
+    await ctx.setSlackSessionStatus({ ...statusUpdate, threadTs: "20.000" });
+    expect(settled).toEqual(["20.000:processing"]);
+
+    slowActive.resolve();
+    await Promise.all([finishing, queuedTurn]);
+    expect(settled).toEqual(["20.000:processing", "10.000:active", "10.000:processing"]);
+  });
+
+  it("still writes the next status after an earlier write on the thread fails", async () => {
+    const apiCall = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ ok: true });
+    const { ctx } = statusContext(apiCall);
+
+    const failed = ctx.setSlackSessionStatus({ ...statusUpdate, status: "active" });
+    const next = ctx.setSlackSessionStatus(statusUpdate);
+
+    expect(await failed).toBe(false);
+    expect(await next).toBe(true);
+  });
+
   it("evicts old title records without mixing threads or workspace clients", async () => {
     const apiCall = vi.fn().mockResolvedValue({ ok: true });
     const ctx = createTestContext();
