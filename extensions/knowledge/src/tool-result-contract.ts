@@ -161,6 +161,7 @@ export const LeanHit = Type.Object(
     hash: text(64),
     lifecycle: Type.Optional(text(20)),
     snippet: Type.Optional(text(COMPACT_SNIPPET_CHARS)),
+    semantic: Type.Optional(Type.Literal(true)),
     via: Type.Optional(Via),
     correctionRef: Type.Optional(CorrectionRef),
   },
@@ -171,6 +172,9 @@ export const LeanSearchOutput = Type.Object(
   {
     writeFences: SearchOutput.properties.writeFences,
     queryMode: Type.Optional(Type.Literal("any")),
+    semantic: Type.Optional(
+      Type.Union([Type.Literal("building"), Type.Literal("enabled"), Type.Literal("unavailable")]),
+    ),
     hits: Type.Array(LeanHit, { maxItems: 50 }),
     resultCount: Type.Integer(),
     total: Type.Union([Type.Integer(), Type.Null()]),

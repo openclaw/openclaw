@@ -19,8 +19,22 @@ export const StoresSection = Type.Record(Type.String({ pattern: STORE_KEY }), Na
 });
 export type StoresSection = Static<typeof StoresSection>;
 
+const SemanticSearch = Type.Record(
+  Type.String({ pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$" }),
+  Type.Object(
+    {
+      provider: Type.String({ pattern: "^[a-z0-9][a-z0-9_-]{0,63}$" }),
+      model: Type.String({ minLength: 1, maxLength: 200, pattern: "\\S" }),
+      minScore: Type.Number({ exclusiveMinimum: 0, maximum: 1 }),
+    },
+    { additionalProperties: false },
+  ),
+  { additionalProperties: false },
+);
+export type SemanticPolicy = Static<typeof SemanticSearch>[string];
 export const PluginConfig = Type.Object(
   {
+    semanticSearch: Type.Optional(SemanticSearch),
     operatorRead: Type.Optional(Type.Boolean({ default: true })),
     writesEnabled: Type.Optional(Type.Boolean({ default: true })),
     memoryImportId: Type.Optional(Type.String({ pattern: "^[a-f0-9-]{36}$" })),
@@ -79,6 +93,7 @@ type MaintenanceSettings = {
   timezone: string;
 };
 export type Policy = {
+  semanticSearch?: Static<typeof SemanticSearch>;
   operatorRead: boolean;
   writesEnabled: boolean;
   hubPercentile: number;
@@ -97,6 +112,7 @@ export function parsePolicy(config: Record<string, unknown> | undefined): Policy
   const maintenance = value.maintenance ?? {};
   const recallGate = parseRecallGate(value.recallGate);
   return {
+    ...(value.semanticSearch ? { semanticSearch: value.semanticSearch } : {}),
     operatorRead: value.operatorRead ?? true,
     writesEnabled: value.writesEnabled ?? true,
     hubPercentile: value.pageBudgets?.hubPercentile ?? DEFAULT_HUB_PERCENTILE,

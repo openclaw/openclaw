@@ -280,6 +280,7 @@ function leanHit(
       : {}),
     ...inactive(r.lifecycle),
     ...(withSnippet ? { snippet: snippet(hit) } : {}),
+    ...(hit.matches.includes("semantic") ? { semantic: true as const } : {}),
     ...(hit.via ? { via: { id: hit.via.id, revision: hit.via.revision } } : {}),
   };
 }
@@ -287,6 +288,7 @@ function leanHit(
 const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
   ...(o.writeFences ? { writeFences: o.writeFences } : {}),
   ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
+  ...(o.semantic ? { semantic: o.semantic } : {}),
   hits: o.hits.map((h) => leanHit(h, true, o.writeFences)),
   resultCount: o.resultCount,
   total: o.total,

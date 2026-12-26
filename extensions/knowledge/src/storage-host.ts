@@ -141,18 +141,22 @@ export const operations = {
     await s.initialize(a);
     return s.history(a, input);
   },
+  semanticDocuments: (s: Storage, a: Access, input: In<Storage["semanticDocuments"]>) =>
+    s.semanticDocuments(input, a),
   search: (
     s: Storage,
     a: Access,
     {
       minScore,
       includeMatchOffset,
+      semantic,
       ...input
     }: In<Storage["search"]> & {
       minScore?: number;
       includeMatchOffset?: boolean;
+      semantic?: import("./semantic-search.js").SemanticQuery;
     },
-  ) => s.search(input, a, minScore, includeMatchOffset),
+  ) => s.search(input, a, minScore, semantic, includeMatchOffset),
   lookup: (s: Storage, a: Access, input: In<Storage["lookup"]>) => s.lookup(input, a),
   evidenceRead: (
     s: Storage,

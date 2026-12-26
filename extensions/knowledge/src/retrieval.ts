@@ -30,6 +30,7 @@ import {
 } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { ScanResult } from "./scan-result.js";
+import type { SemanticQuery, SemanticVector } from "./semantic-search.js";
 import type { StorageTables } from "./storage-tables.js";
 import { temporalPredicate } from "./temporal-query.js";
 import { activeNow } from "./temporal.js";
@@ -549,6 +550,35 @@ function cachedTemporaryCorpus(
   return name;
 }
 
+function semanticPage(
+  lexical: string[],
+  complete: Set<string>,
+  related: Map<string, number>,
+  offset: number,
+  limit: number,
+) {
+  const scores = new Map<string, number>();
+  for (const [rank, id] of lexical.entries()) {
+    scores.set(id, 1 / (61 + rank));
+  }
+  const lexicalIds = new Set(lexical);
+  const isComplete = (id: string) => lexicalIds.has(id) && complete.has(id);
+  for (const [id, similarity] of related) {
+    scores.set(id, (scores.get(id) ?? 0) + similarity);
+  }
+  const ids = [...scores.keys()].toSorted(
+    (a, b) =>
+      Number(isComplete(b)) - Number(isComplete(a)) ||
+      scores.get(b)! - scores.get(a)! ||
+      (related.get(b) ?? 0) - (related.get(a) ?? 0),
+  );
+  return {
+    total: ids.length,
+    ids: ids.slice(offset, offset + limit),
+    lexicalIds,
+  };
+}
+
 export function keywordSearch(
   db: DatabaseSync,
   data: Snapshot,
@@ -557,6 +587,7 @@ export function keywordSearch(
   generation: string,
   withdrawn = new Set<string>(),
   minScore?: number,
+  semantic?: SemanticQuery & { entries: ReadonlyMap<string, SemanticVector> },
   includeMatchOffset = false,
 ): SearchOutput {
   const strictExpression = keywordExpression(input),
@@ -647,12 +678,78 @@ export function keywordSearch(
         if (minScore !== undefined) {
           total = Number(db.prepare(`SELECT count(*) AS n ${eligibleRows}`).get(...bindings)!.n);
         }
+        let building = false;
+        const related = new Map<string, number>();
+        if (semantic && current && (input.mode === undefined || input.mode === "any")) {
+          const floor = Math.max(semantic.minimum, minScore ?? 0);
+          for (const record of selected) {
+            const saved = semantic.entries.get(record.id);
+            if (
+              !saved ||
+              saved.revision !== record.revision ||
+              saved.hash !== record.hash ||
+              saved.vector.length !== semantic.vector.length
+            ) {
+              building = true;
+              continue;
+            }
+            let similarity = 0;
+            for (let i = 0; i < saved.vector.length; i++) {
+              similarity += saved.vector[i]! * semantic.vector[i]!;
+            }
+            if (similarity >= floor) {
+              related.set(record.id, Math.min(1, similarity));
+            }
+          }
+        }
+        if (related.size && minScore !== undefined) {
+          const excluded = db
+            .prepare(
+              `SELECT id ${matched} AND ${score} > ? AND id IN (SELECT value FROM json_each(?))`,
+            )
+            .all(expression, -minScore, JSON.stringify([...related.keys()]));
+          for (const row of excluded) {
+            related.delete(String(row.id));
+          }
+        }
+        if (related.size > 20) {
+          const top = [...related]
+            .toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+            .slice(0, 20);
+          related.clear();
+          for (const [id, value] of top) {
+            related.set(id, value);
+          }
+        }
+        const page = related.size
+          ? (() => {
+              const lexical = db
+                .prepare(
+                  `SELECT id ${eligibleRows} ORDER BY ${completeMatchOrder(corpus, preferAllTerms)}${score},id`,
+                )
+                .all(...bindings, ...(preferAllTerms ? [preferAllTerms] : []))
+                .map((row) => String(row.id));
+              const all = keywordExpression(input, "all");
+              const complete = new Set(
+                all === expression
+                  ? lexical
+                  : db
+                      .prepare(`SELECT id ${eligibleRows}`)
+                      .all(all, ...(minScore === undefined ? [] : [-minScore]))
+                      .map((row) => String(row.id)),
+              );
+              return semanticPage(lexical, complete, related, offset, limit);
+            })()
+          : undefined;
+        if (page) {
+          total = page.total;
+        }
         const rows = db
           .prepare(`SELECT id,${score} AS score,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},1,?,'') END AS title,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},2,?,'') END AS aliases,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},3,?,?) END AS body
-      ${eligibleRows}
+      ${eligibleRows}${page ? " AND id IN (SELECT value FROM json_each(?))" : ""}
       ORDER BY ${completeMatchOrder(corpus, preferAllTerms)}score,id LIMIT ? OFFSET ?`)
           .all(
             marker,
@@ -660,15 +757,16 @@ export function keywordSearch(
             marker,
             passageTerms.size > 1 ? marker : "",
             ...bindings,
+            ...(page ? [JSON.stringify(page.ids)] : []),
             ...(preferAllTerms ? [preferAllTerms] : []),
             limit,
-            offset,
+            page ? 0 : offset,
           );
         const byId = new Map(selected.map((r) => [r.id, r]));
         const columnMatch = db.prepare(
           `SELECT 1 FROM ${corpus} WHERE id=? AND ${corpus} MATCH ? LIMIT 1`,
         );
-        const hits = rows.map((row) => {
+        const lexicalHits = rows.map((row) => {
           if (row.body === null) {
             const fields = (["title", "aliases", "body"] as const).filter((field) =>
               columnMatch.get(row.id!, `${field} : (${fieldExpression})`),
@@ -705,6 +803,31 @@ export function keywordSearch(
           }
           return result;
         });
+        const hits = page
+          ? page.ids.map((id) => {
+              const lexical = lexicalHits.find((h) => h.record.id === id);
+              if (lexical) {
+                return lexical;
+              }
+              const record = byId.get(id)!;
+              const result: WorkerSearchHit = hit(
+                record,
+                "body",
+                0,
+                ["semantic"],
+                related.get(id)!,
+              );
+              result.snippet.matchLocated = false;
+              if (
+                includeMatchOffset &&
+                result.snippet.text.includes("<!--") &&
+                record.body.includes("-->", result.snippet.end - 2)
+              ) {
+                result.compactCommentContinues = true;
+              }
+              return result;
+            })
+          : lexicalHits;
         const followed =
           ranked.length && minScore === undefined
             ? followReplacements(
@@ -714,6 +837,9 @@ export function keywordSearch(
                 new Map(ranked.map((r) => [r.id, r])),
                 targets,
                 () => {
+                  if (page) {
+                    return new Set([...page.lexicalIds, ...related.keys()]);
+                  }
                   const ids = db.prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ?`);
                   return new Set(ids.all(expression).map((r) => String(r.id)));
                 },
@@ -736,6 +862,9 @@ export function keywordSearch(
         const combined = total + followed.length;
         return {
           ...base,
+          ...(semantic
+            ? { semantic: building ? ("building" as const) : ("enabled" as const) }
+            : {}),
           freshness: queryFreshness(data.checkedAt, indexedAt),
           hits,
           resultCount: hits.length,
@@ -744,9 +873,12 @@ export function keywordSearch(
           index: {
             state: "ready",
             lag: false,
-            snapshot,
-            message:
-              "Indexed from the current reconciled scope. Relaxed searches prefer matches on all non-stopwords, then rank by BM25. Compare scores only within this query and snapshot.",
+            snapshot: semantic
+              ? digest(snapshot + semantic.identity + JSON.stringify([...related]))
+              : snapshot,
+            message: page
+              ? "Keyword and semantic retrieval. Semantic-only results use cosine similarity and an opening excerpt."
+              : "Indexed from the current reconciled scope. Relaxed searches prefer matches on all non-stopwords, then rank by BM25. Compare scores only within this query and snapshot.",
           },
         };
       },
