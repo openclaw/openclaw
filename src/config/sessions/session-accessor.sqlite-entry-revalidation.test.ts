@@ -398,7 +398,7 @@ it("preserves parser values and last duplicate owner fields through native admis
   expect(observed).toEqual(expected);
 });
 
-it.each(["success", "abort", "replace"] as const)(
+it.each(["success", "abort", "replace", "cron"] as const)(
   "releases a queued shutdown lifecycle writer on %s",
   async (mode) => {
     const source = sourceFor(database);
@@ -407,7 +407,9 @@ it.each(["success", "abort", "replace"] as const)(
     const entered = createDeferredCore();
     const release = createDeferredCore();
     markGatewayRestartDraining();
-    beginGatewayShutdownCleanup();
+    if (mode === "abort" || mode === "replace") {
+      beginGatewayShutdownCleanup();
+    }
     const held = runExclusiveSqliteSessionWrite(
       { ...scope, path },
       async () => {
@@ -418,35 +420,40 @@ it.each(["success", "abort", "replace"] as const)(
     );
     await entered.promise;
     const controller = new AbortController();
-    const write = applySessionEntryTargetOperation(
-      {
-        env,
-        storePath: path,
-        readSource: source,
-        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
-      },
-      {
-        kind: "lifecycle",
-        lifecycle: {
-          event: { ts: 20, sessionId: initialEntry.sessionId, data: { phase: "error" } },
-          currentLifecycleGeneration: "current",
-          canonicalKey: sessionKey,
-          exactCronRun: false,
-          gatewayShutdown: true,
+    const enqueue = () =>
+      applySessionEntryTargetOperation(
+        {
+          env,
+          storePath: path,
+          readSource: source,
+          target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
         },
-      },
-      { signal: controller.signal, skipMaintenance: true },
-    );
+        {
+          kind: "lifecycle",
+          lifecycle: {
+            event: { ts: 20, sessionId: initialEntry.sessionId, data: { phase: "error" } },
+            currentLifecycleGeneration: "current",
+            canonicalKey: sessionKey,
+            exactCronRun: mode === "cron",
+            gatewayShutdown: mode === "cron" ? undefined : true,
+          },
+        },
+        { signal: controller.signal, skipMaintenance: true },
+      );
+    const writes = mode === "cron" ? [enqueue(), enqueue()] : [enqueue()];
+    const write = Promise.all(writes);
     try {
       expect(hasOpenClawAgentDatabaseAsyncResources({ path })).toBe(true);
-      if (mode === "abort") {
+      if (mode === "success" || mode === "cron") {
+        beginGatewayShutdownCleanup();
+      } else if (mode === "abort") {
         controller.abort(new Error("cancel queued lifecycle"));
       } else if (mode === "replace") {
         fs.renameSync(path, `${path}.original`);
         fs.copyFileSync(`${path}.original`, path);
       }
       release.resolve();
-      if (mode === "success") {
+      if (mode === "success" || mode === "cron") {
         await write;
       } else {
         await expect(write).rejects.toThrow(
@@ -457,7 +464,7 @@ it.each(["success", "abort", "replace"] as const)(
       expect(hasOpenClawAgentDatabaseAsyncResources({ path })).toBe(false);
     } finally {
       release.resolve();
-      await Promise.allSettled([held, write]);
+      await Promise.allSettled([held, write, ...writes]);
       resetGatewayWorkAdmission();
     }
   },
