@@ -780,4 +780,140 @@ describe("exec shell snapshots", () => {
     const dropped = await dropWrap("true");
     expect(dropped.wrapped).toBe("true");
   });
+
+  it("keeps plain zsh capture working when a printf wrapper strips newlines", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, wrap, run } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "alias short='echo alias-ok'",
+        "u() { echo fn-ok; }",
+        "export PNPM_HOME=/tmp/oc-printf-pnpm",
+        "printf() { builtin printf \"$@\" | tr -d '\\n'; }",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run('short; u; echo "$PNPM_HOME"')).toBe("alias-ok\nfn-ok\n/tmp/oc-printf-pnpm\n");
+    const { wrapped } = await wrap("true");
+    const stderrCheck = spawnSync(zsh, ["-c", wrapped], { encoding: "utf8" });
+    expect(stderrCheck.status).toBe(0);
+    expect(stderrCheck.stderr).toBe("");
+  });
+
+  it("skips the fallback enumeration when OpenClaw completion is not loaded", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    const markerFile = path.join(home, "fallback-ran");
+    writeRc(
+      home,
+      [
+        "alias short='echo alias-ok'",
+        "u() { echo fn-ok; }",
+        `trap '(( $+_openclaw_fn )) && : > ${JSON.stringify(markerFile)}' DEBUG`,
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run("short; u")).toBe("alias-ok\nfn-ok\n");
+    expect(fs.existsSync(markerFile)).toBe(false);
+  });
+
+  it("preserves aliases and heredocs containing legacy fallback marker text in zsh and bash", async () => {
+    const zsh = resolveZshForTest();
+    if (zsh) {
+      const { home, run } = setup(zsh);
+      writeRc(
+        home,
+        [
+          "alias short='echo __SHELL_SNAPSHOT_ZSH_FALLBACK_FAILED__'",
+          "u() {",
+          "  cat <<'EOF'",
+          "__SHELL_SNAPSHOT_ZSH_FALLBACK__",
+          "EOF",
+          "}",
+          "",
+        ],
+        ".zshrc",
+      );
+      expect(await run("short; u")).toBe(
+        "__SHELL_SNAPSHOT_ZSH_FALLBACK_FAILED__\n__SHELL_SNAPSHOT_ZSH_FALLBACK__\n",
+      );
+    }
+
+    const bash = resolveBashForTest();
+    if (bash) {
+      const { home, run } = setup(bash);
+      writeRc(
+        home,
+        [
+          "alias short='echo __SHELL_SNAPSHOT_ZSH_FALLBACK_FAILED__'",
+          "u() {",
+          "  cat <<'EOF'",
+          "__SHELL_SNAPSHOT_ZSH_FALLBACK__",
+          "EOF",
+          "}",
+          "",
+        ],
+        ".bashrc",
+      );
+      expect(await run("short; u")).toBe(
+        "__SHELL_SNAPSHOT_ZSH_FALLBACK_FAILED__\n__SHELL_SNAPSHOT_ZSH_FALLBACK__\n",
+      );
+    }
+  });
+
+  it("rejects the fallback snapshot when the fallback dump fails or is incomplete", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, wrap } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "alias short='echo alias-ok'",
+        "readonly _openclaw_fn=locked",
+        "_openclaw_root_completion() {",
+        "  _arguments -C \\",
+        '    "--password[Gateway password]:password:"',
+        "}",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    const { wrapped } = await wrap("true");
+    expect(wrapped).toBe("true");
+
+    // Partial / newline-stripped fallback output when completion is loaded also fails closed.
+    const { home: partialHome, wrap: partialWrap } = setup(zsh);
+    writeRc(
+      partialHome,
+      [
+        "alias short='echo alias-ok'",
+        "printf() { builtin printf \"$@\" | tr -d '\\n'; }",
+        "_openclaw_root_completion() {",
+        "  _arguments -C \\",
+        '    "--password[Gateway password]:password:"',
+        "}",
+        "",
+      ],
+      ".zshrc",
+    );
+    const partial = await partialWrap("true");
+    expect(partial.wrapped).toBe("true");
+  });
 });
