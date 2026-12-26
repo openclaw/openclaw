@@ -45,6 +45,7 @@ import type { TelegramContext } from "./bot/types.js";
 type TelegramDebounceLane = "default" | "forward";
 
 const FORWARD_BURST_QUIET_MS = 1_000;
+const FORWARD_BURST_MAX_WAIT_MS = FORWARD_BURST_QUIET_MS * 5;
 
 export type TelegramInboundMediaHydration =
   | { kind: "ready"; allMedia: TelegramMediaRef[] }
@@ -116,6 +117,8 @@ export function createTelegramInboundBuffers({
       ? Math.max(debounceMs, fragmentGapMs)
       : debounceMs;
   };
+  const sentWithinTextWindow = (text: Message, forward: Message) =>
+    (forward.date - text.date) * 1_000 < resolveDebounceMs() + 1_000;
   const shouldDebounceTelegramEntry = (entry: TelegramDebounceEntry): boolean => {
     const textParts = getTelegramTextParts(entry.msg);
     if (entry.debounceLane === "forward") {
@@ -155,14 +158,19 @@ export function createTelegramInboundBuffers({
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
-    maxWaitMs: (entry) => (entry.debounceLane === "forward" ? undefined : fragmentGapMs * 5),
+    maxWaitMs: (entry) =>
+      entry.debounceLane === "forward" ? FORWARD_BURST_MAX_WAIT_MS : fragmentGapMs * 5,
+    resolveAppendMaxWaitMs: (entry, pending) =>
+      entry.debounceLane === "forward" && pending.at(-1)?.debounceLane === "default"
+        ? FORWARD_BURST_MAX_WAIT_MS
+        : undefined,
     serializeImmediate: true,
     resolveDebounceMs: resolveTelegramDebounceEntryMs,
     buildKey: (entry) => entry.debounceKey,
     shouldDebounce: shouldDebounceTelegramEntry,
     shouldHoldFlush: async (entries) => {
       const first = entries[0];
-      if (first?.debounceLane !== "forward") {
+      if (!first || entries.at(-1)?.debounceLane !== "forward") {
         return false;
       }
       const participant = entries.findLast(
@@ -181,13 +189,25 @@ export function createTelegramInboundBuffers({
         );
       });
     },
-    canAppend: (entry, pending) =>
-      entry.debounceLane === pending[0]?.debounceLane &&
-      (entry.debounceLane === "forward" ||
-        (pending.length < 12 &&
-          pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
-            getTelegramTextParts(entry.msg).text.length <=
-            50_000)),
+    canAppend: (entry, pending) => {
+      const previous = pending.at(-1);
+      const followsForward = previous?.debounceLane === "forward";
+      if (entry.debounceLane === "forward") {
+        return (
+          followsForward ||
+          (!pending.some(isNearLimit) &&
+            previous !== undefined &&
+            sentWithinTextWindow(previous.msg, entry.msg))
+        );
+      }
+      return (
+        !followsForward &&
+        pending.length < 12 &&
+        pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
+          getTelegramTextParts(entry.msg).text.length <=
+          50_000
+      );
+    },
     onFlush: (bufferedEntries, createFlush) =>
       createFlush({
         dispatch: async (lifecycle) => {

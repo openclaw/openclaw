@@ -235,6 +235,26 @@ describe("createInboundDebouncer", () => {
     await tick(1, calls, [["first", "later"]]);
     await debouncer.drain();
   });
+  it("restarts the batch deadline for an appended item that asks for its own wait", async () => {
+    const { calls, debouncer } = createRecordingDebouncer<Message & { restart?: boolean }>({
+      debounceMs: 50,
+      maxWaitMs: 60,
+      resolveAppendMaxWaitMs: (item) => (item.restart ? 120 : undefined),
+    });
+
+    await debouncer.enqueue({ key: "a", id: "first" });
+    await vi.advanceTimersByTimeAsync(40);
+    await debouncer.enqueue({ key: "a", id: "restart", restart: true });
+    await vi.advanceTimersByTimeAsync(40);
+    await debouncer.enqueue({ key: "a", id: "later" });
+    await vi.advanceTimersByTimeAsync(40);
+    await debouncer.enqueue({ key: "a", id: "last" });
+    await tick(39, calls, []);
+
+    await tick(1, calls, [["first", "restart", "later", "last"]]);
+    await debouncer.drain();
+  });
+
   it("flushes sustained messages even when the system clock moves backward", async () => {
     const { calls, debouncer } = createRecordingDebouncer({});
 

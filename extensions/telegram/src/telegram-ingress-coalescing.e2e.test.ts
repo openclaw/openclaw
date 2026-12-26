@@ -974,6 +974,67 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("holds typed text joined by a forward while another forward is durably pending", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const quietTimers = holdTelegramMediaTimeouts(1_000);
+    const dispatched = captureNextDownstreamTurn();
+    const queue = openTelegramIngressQueue({ stateDir });
+    try {
+      monitor.start();
+      await monitor.admit(textUpdate({ updateId: 1_301, messageId: 1, text: "Typed comment" }));
+      await monitor.admit(
+        forwardedTextUpdate({ updateId: 1_302, messageId: 2, text: "Forwarded note" }),
+      );
+      await monitor.waitForIdle();
+      await monitor.pause();
+      await writeTelegramSpooledUpdate({
+        stateDir,
+        update: forwardedPhotoUpdate({ updateId: 1_303, messageId: 3 }),
+      });
+      expect(await queue.listPending({ limit: "all" })).toMatchObject([
+        { id: telegramQueueEventId(1_303) },
+      ]);
+
+      const held = createDeferred<void>();
+      const scheduleHeldTimer = quietTimers.getMockImplementation();
+      if (!scheduleHeldTimer) {
+        throw new Error("Expected the held quiet-timer implementation");
+      }
+      quietTimers.mockImplementation((callback, delay, ...args) => {
+        const timer = scheduleHeldTimer(callback, delay, ...args);
+        if (delay === 1_000) {
+          held.resolve();
+        }
+        return timer;
+      });
+      flushHeldQuietWindow(quietTimers, 1_000);
+      expect(
+        await Promise.race([held.promise.then(() => "held"), dispatched.then(() => "dispatched")]),
+      ).toBe("held");
+      quietTimers.mockImplementation(scheduleHeldTimer);
+      expect(downstreamTurns).not.toHaveBeenCalled();
+
+      monitor.start();
+      await monitor.waitForIdle();
+      flushHeldQuietWindow(quietTimers, 1_000);
+      const turn = await dispatched;
+      await monitor.waitForDeferredClaims();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      expect(turn.Body).toContain("Typed comment");
+      expect(turn.Body).toContain("Forwarded note");
+      expect(turn).toMatchObject({ media: [{ path: "/tmp/photo-1.jpg", kind: "image" }] });
+      await tombstones(1_301, 1_302, 1_303);
+    } finally {
+      quietTimers.mockRestore();
+    }
+  });
+
   it.each([
     {
       buffer: "album",
