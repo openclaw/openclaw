@@ -203,11 +203,19 @@ it("answers a message received while a typed /stop waits for its permission chec
       getFile: async () => ({}),
     });
   };
+  const createBuffers = vi.spyOn(
+    await import("./bot-handlers.inbound-buffer.js"),
+    "createTelegramInboundBuffers",
+  );
   await createTelegramBotCore({
     buildContext: buildChannelInboundEventContext,
     token: "tok",
     botInfo: telegramBotInfoForTest,
   });
+  const buffers = createBuffers.mock.results[0];
+  if (buffers?.type !== "return") {
+    throw new Error("Expected the bot's inbound buffers");
+  }
   const timers = vi.spyOn(globalThis, "setTimeout");
   try {
     getChatSpy.mockImplementationOnce(async () => {
@@ -222,9 +230,8 @@ it("answers a message received while a typed /stop waits for its permission chec
       ([, delay]) => Number(delay) > 39_000 && Number(delay) <= 40_000,
     )?.[0];
     (flush as () => void)();
-    await vi.waitFor(() =>
-      expect(dispatchedStops().map(({ text }) => text)).toEqual(["/stop", "sent after"]),
-    );
+    await buffers.value.inboundDebouncer.drain();
+    expect(dispatchedStops().map(({ text }) => text)).toEqual(["/stop", "sent after"]);
     expect(dispatchedStops()[0]).toEqual({ ...STOPPED, cancelled: 1 });
   } finally {
     timers.mockRestore();
