@@ -33,6 +33,9 @@ const UNCONFIRMED_ANSWER = {
   suppression: { reason: "adapter_returned_no_identity" },
 } as const;
 
+// A waiting request takes only finals, so the final must still carry what this reply holds.
+const WITHHELD_PROGRESS = { visibleReplySent: false } as const;
+
 async function prepareSessionEventDelivery(
   route: DeliveryContext,
   assertCurrent: () => void,
@@ -90,7 +93,7 @@ export function createSessionEventReplyDelivery(params: {
     deliver: (
       payload: ReplyPayload,
       kind: "tool" | "block" | "final",
-    ) => Promise<typeof UNCONFIRMED_ANSWER | undefined>;
+    ) => Promise<typeof UNCONFIRMED_ANSWER | typeof WITHHELD_PROGRESS | undefined>;
     confirmSources: () => Promise<void>;
   } = {
     delivered: false,
@@ -154,7 +157,7 @@ export function createSessionEventReplyDelivery(params: {
           // confirmSources records the delivery once the waiting task has stored the answer.
           return UNCONFIRMED_ANSWER;
         }
-        return undefined;
+        return WITHHELD_PROGRESS;
       }
       if (!route) {
         if (

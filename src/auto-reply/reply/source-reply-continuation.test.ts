@@ -10,6 +10,10 @@ import { createProcessSessionFixture } from "../../agents/bash-process-registry.
 import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
+import {
+  resolveReplyDispatchDeliveryOutcome,
+  shouldRetryReplyDispatch,
+} from "./reply-dispatch-outcome.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createMockFollowupRun } from "./test-helpers.js";
@@ -266,5 +270,37 @@ it("settles the wake when the delivery record cannot be written", async () => {
   vi.mocked(settleReplyPendingFinalDelivery).mockRejectedValueOnce(new Error("database is gone"));
   await expect(delivery.confirmSources()).resolves.toBeUndefined();
   expect(delivery.deliveryError).toBe("database is gone");
+  expect(onDelivered).toHaveBeenCalledOnce();
+});
+
+it("leaves a reply sent before the final to be carried by the final", async () => {
+  const onDelivered = vi.fn();
+  const source = { finals: [] as { text: string }[], deliver: vi.fn(), send: async () => true };
+  const delivery = createSessionEventReplyDelivery({
+    options: {
+      agentId: "main",
+      sessionKey,
+      source: "exec",
+      readYieldedSourceReplies: () => new Set([source]),
+    },
+    agentId: "main",
+    sessionKey,
+    signal: new AbortController().signal,
+    target: () => undefined,
+    route: () => undefined,
+    prepareCurrent: async () => {},
+    assertCurrent: () => {},
+    assertEffectCurrent: () => {},
+    sourceReplyDelivered: () => false,
+    onDelivered,
+  });
+  const answer = { text: "answer", mediaUrl: "chart.png" };
+  const early = await delivery.deliver(answer, "block");
+  // Any "delivered" outcome here makes the runner drop the final, and the text with it.
+  expect(shouldRetryReplyDispatch(resolveReplyDispatchDeliveryOutcome(early))).toBe(true);
+  expect(source.finals).toEqual([]);
+  await delivery.deliver(answer, "final");
+  await delivery.confirmSources();
+  expect(source.finals).toEqual([answer]);
   expect(onDelivered).toHaveBeenCalledOnce();
 });
