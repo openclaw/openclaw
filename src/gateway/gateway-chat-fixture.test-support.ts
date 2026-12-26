@@ -135,7 +135,7 @@ export function createChatFixture(
       };
       await launch();
     },
-    async restart(change?: Pick<OpenClawConfig, "channels" | "plugins">) {
+    async restart(change?: Pick<OpenClawConfig, "channels" | "plugins" | "tools">) {
       if (!gateway) {
         throw new Error("chat fixture has not started");
       }

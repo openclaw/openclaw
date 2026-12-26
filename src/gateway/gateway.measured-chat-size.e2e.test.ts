@@ -26,6 +26,7 @@ const CHECKPOINT = CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- carried-by
   "\n\n",
 );
 
+const LARGE_TOOL = "large_record_lookup";
 const requests: Array<"answer" | "summary"> = [];
 const answers: string[] = [];
 const hooks: {
@@ -125,10 +126,12 @@ const seedHistory = async (
   }
   return older.length;
 };
-const startWithEngine = async () => {
-  await chat.close();
-  pluginDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-short-view-"));
-  const id = "short-view";
+const start = async () => {
+  await chat.start();
+  await writeAgentSettings();
+};
+const writePlugin = async (id: string, manifest: object, source: string) => {
+  pluginDir = await fs.mkdtemp(path.join(os.tmpdir(), `openclaw-${id}-`));
   const files = {
     "package.json": JSON.stringify({
       name: id,
@@ -138,13 +141,23 @@ const startWithEngine = async () => {
     "openclaw.plugin.json": JSON.stringify({
       id,
       activation: { onStartup: true },
-      kind: "context-engine",
       configSchema: { type: "object" },
+      ...manifest,
     }),
-    "index.cjs": `module.exports = { id: "${id}", register(api) {
-        api.registerContextEngine("${id}", () => ({
+    "index.cjs": source,
+  };
+  for (const [name, content] of Object.entries(files)) {
+    await fs.writeFile(path.join(pluginDir, name), content);
+  }
+};
+const startWithEngine = async () => {
+  await writePlugin(
+    "short-view",
+    { kind: "context-engine" },
+    `module.exports = { id: "short-view", register(api) {
+        api.registerContextEngine("short-view", () => ({
           info: {
-            id: "${id}",
+            id: "short-view",
             name: "Short view",
             transcriptSemantics: {
               currentTurnFence: "before-current-turn-entry-v1",
@@ -160,14 +173,16 @@ const startWithEngine = async () => {
           compact: async () => ({ ok: true, compacted: false }),
         }));
     } };`,
-  };
-  for (const [name, content] of Object.entries(files)) {
-    await fs.writeFile(path.join(pluginDir, name), content);
-  }
+  );
   withEngine = true;
-  await chat.start();
-  await writeAgentSettings();
+  await start();
 };
+const plugins = (id: string): OpenClawConfig["plugins"] => ({
+  allow: [id],
+  load: { paths: [pluginDir] },
+  slots: { memory: "none" },
+  entries: { [id]: { enabled: true } },
+});
 const send = (sessionKey: string, text = "What is the state?") =>
   sendChatAndWait(chat.client, sessionKey, `${text} ${"detail ".repeat(1_200)}`);
 const writeAgentSettings = async () => {
@@ -185,8 +200,6 @@ beforeEach(async () => {
   hooks.assemble = undefined;
   requests.length = 0;
   answers.length = 0;
-  await chat.start();
-  await writeAgentSettings();
 }, 120_000);
 afterEach(async () => {
   await chat.close();
@@ -202,6 +215,7 @@ it.each([
 ])(
   "uses the measured size of a chat that $size after a restart",
   async ({ measuredAt, turns, expected }) => {
+    await start();
     const key = `agent:main:measured-${measuredAt}`;
     measured = 5_000;
     await send(key, "First");
@@ -235,6 +249,7 @@ it.each([
 ])(
   "measures the chat again when a restart ends the shortened view of $view",
   async ({ view, older, last }) => {
+    await start();
     const key = `agent:main:${view.replaceAll(" ", "-")}`;
     agentDefaults.contextHandoff = { maxBytes: 20_000 };
     await chat.restart();
@@ -261,6 +276,7 @@ it("measures the chat again when a restart brings older messages back", async ()
   const env = captureEnv(channelEnv);
   onTestFinished(() => env.restore());
   channelEnv.forEach((name) => setTestEnvValue(name, "0"));
+  await start();
   await chat.restart({ channels: { telegram: { enabled: false, dmHistoryLimit: 1 } } });
   measured = 5_000;
   await send(sessionKey, "First");
@@ -316,3 +332,48 @@ it("recovers a chat that a removed context engine had shortened", async () => {
   expect(answers.at(-1)).toContain("Third");
   expect(compactions(key)).toBe(1);
 }, 180_000);
+
+it.each([
+  { change: "allows a tool with a large schema", deny: [], expected: ["summary", "answer"] },
+  { change: "keeps the same tools", deny: [LARGE_TOOL], expected: ["answer"] },
+])(
+  "after a restart that $change",
+  async ({ deny, expected }) => {
+    await writePlugin(
+      "large-tool",
+      { contracts: { tools: [LARGE_TOOL] } },
+      `module.exports = { id: "large-tool", register(api) {
+        api.registerTool({
+          name: "${LARGE_TOOL}",
+          label: "Large tool",
+          description: "Looks up a record. " + "schema ".repeat(35_000),
+          parameters: { type: "object", properties: {} },
+          execute: async () => ({ content: [{ type: "text", text: "none" }] }),
+        });
+    } };`,
+    );
+    await start();
+    const tools = { toolSearch: false, deny: [LARGE_TOOL] };
+    await chat.restart({ plugins: plugins("large-tool"), tools });
+    const key = "agent:main:large-tool";
+    measured = 5_000;
+    await send(key, "First");
+    await seedHistory(key, 4, {
+      ...route,
+      usage: {
+        ...createZeroUsageFixture(),
+        input: 150_000,
+        totalTokens: 150_000,
+        contextUsage: { state: "available", promptTokens: 150_000, totalTokens: 150_000 },
+      },
+    });
+    await waitForSessionMaintenance(key);
+    expect(answers.at(-1)).not.toContain(LARGE_TOOL);
+    await chat.restart({ tools: { ...tools, deny } });
+    requests.length = 0;
+    await send(key, "Second");
+    expect(requests).toEqual(expected);
+    expect(answers.at(-1)!.includes(LARGE_TOOL)).toBe(deny.length === 0);
+  },
+  180_000,
+);
