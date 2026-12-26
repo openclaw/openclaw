@@ -1089,10 +1089,7 @@ test.each(["ambient", "stored", "legacy-token"] as const)(
   },
 );
 
-test("keeps a personal sign-in when the same browser signs in with the shared token", async () => {
-  await configureTailscale();
-  const login = "two-tabs@example.test";
-  testTailscaleWhois.value = { login, name: "Two Tabs" };
+function recordSavedWork() {
   let recorded: OperatorRunRecoverySnapshot | undefined;
   const handler: GatewayRequestHandler = async ({ client, context, respond }) => {
     const run = await prepareGatewayOperatorRunAuthority({ client, context });
@@ -1111,6 +1108,14 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
     }),
   );
   setTestPluginRegistry(registry);
+  return () => recorded;
+}
+
+test("keeps a personal sign-in when the same browser signs in with the shared token", async () => {
+  await configureTailscale();
+  const login = "two-tabs@example.test";
+  testTailscaleWhois.value = { login, name: "Two Tabs" };
+  const savedWork = recordSavedWork();
   const identityPath = deviceIdentityPath("shared-beside-personal");
   const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
   const options = { deviceIdentityPath: identityPath, scopes: UPGRADE_SCOPES };
@@ -1134,7 +1139,7 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
 
     const saveWork = async (ws: WebSocket) => {
       expect(await rpcReq(ws, "saved-work.start")).toMatchObject({ ok: true });
-      const snapshot = expectDefined(recorded, "recorded shared-token sign-in");
+      const snapshot = expectDefined(savedWork(), "recorded shared-token sign-in");
       return () =>
         restoreGatewayOperatorSource({
           snapshot,
@@ -1260,9 +1265,15 @@ test("saves an automation from a browser paired with a one-time link over Tailsc
   });
 });
 
-test.each(["trusted-proxy", "tailscale"])(
-  "keeps the saved level of a %s person's automation after their admin entry is removed",
-  async (method) => {
+test.each([
+  { method: "trusted-proxy", approved: READ_WRITE, asked: READ_WRITE, keepsAdmin: false },
+  { method: "tailscale", approved: READ_WRITE, asked: READ_WRITE, keepsAdmin: false },
+  { method: "trusted-proxy", approved: UPGRADE_SCOPES, asked: READ_WRITE, keepsAdmin: false },
+  { method: "trusted-proxy", approved: UPGRADE_SCOPES, asked: UPGRADE_SCOPES, keepsAdmin: true },
+])(
+  "limits a queued request but not an automation after a $method admin entry is removed (device $approved, asked $asked)",
+  async ({ method, approved, asked, keepsAdmin }) => {
+    const savedWork = recordSavedWork();
     const email = "saved-admin@example.test";
     const identityScopes = { [email]: ["operator.admin" as const] };
     if (method === "tailscale") {
@@ -1273,15 +1284,17 @@ test.each(["trusted-proxy", "tailscale"])(
     }
     await withIdentityServer(async ({ connect, tailscale }) => {
       const identityPath = deviceIdentityPath("saved-admin");
-      const signIn = (prePairDevice: boolean) => {
-        const options = { scopes: READ_WRITE, prePairDevice, deviceIdentityPath: identityPath };
+      const signIn = (scopes: string[], prePairDevice: boolean) => {
+        const options = { scopes, prePairDevice, deviceIdentityPath: identityPath };
         return method === "tailscale"
           ? tailscale(email, options)
           : connect(options, { ...TRUSTED_PROXY_HEADERS, "x-forwarded-user": email });
       };
-      expect((await signIn(true)).connected.ok).toBe(true);
-      const { ws, connected } = await signIn(false);
+      expect((await signIn(approved, true)).connected.ok).toBe(true);
+      const { ws, connected } = await signIn(asked, false);
       expect(responseAuth(connected)?.scopes).toContain("operator.admin");
+      expect(await rpcReq(ws, "saved-work.start")).toMatchObject({ ok: true });
+      const snapshot = expectDefined(savedWork(), "queued request sign-in");
       const added = await rpcReq<{ id: string }>(ws, "cron.add", {
         name: "Garden check",
         schedule: { kind: "every", everyMs: 3_600_000 },
@@ -1304,16 +1317,23 @@ test.each(["trusted-proxy", "tailscale"])(
       const admit = async (scopes: Record<string, OperatorScope[]> | undefined) => {
         const config = structuredClone(getRuntimeConfig());
         config.gateway!.auth!.identityScopes = scopes;
-        return await admitScheduledRequesterGrant(config, "main", requester);
+        const queued = await restoreGatewayOperatorSource({
+          snapshot,
+          context: { getRuntimeConfig: () => config },
+          assertCurrent() {},
+        });
+        queued.release();
+        const automation = await admitScheduledRequesterGrant(config, "main", requester);
+        return { queued: queued.authority.grant.owner, automation: automation?.grant.owner };
       };
-      expect((await admit(identityScopes))?.grant.owner).toBe(true);
+      expect(await admit(identityScopes)).toEqual({ queued: true, automation: true });
       const later: Array<Record<string, OperatorScope[]> | undefined> = [
         { [email]: READ_WRITE },
         { "other@example.test": READ_WRITE },
         undefined,
       ];
       for (const scopes of later) {
-        expect((await admit(scopes))?.grant.owner).toBe(true);
+        expect(await admit(scopes)).toEqual({ queued: keepsAdmin, automation: true });
       }
     });
   },
