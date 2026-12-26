@@ -151,36 +151,6 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.map(\.id) == [message.id])
     }
 
-    @Test func `a history page that no longer lists a held input lets it go`() throws {
-        let model = OpenClawChatViewModel(
-            sessionKey: "main", transport: TestChatTransport(historyResponses: [], sessionsResponses: []))
-        defer { model.detachTransport() }
-        let message = OpenClawChatMessage(
-            role: "user",
-            content: [.init(type: "text", text: "Check the logs")],
-            timestamp: 1,
-            idempotencyKey: "b:user")
-        model.appendMessage(message)
-        model.outboxStatesByMessageID = [message.id: .confirming]
-        model.outboxMessageIDsByCommandID["b"] = message.id
-        model.outboxCommandIDsByMessageID[message.id] = "b"
-        func apply(_ json: String) throws {
-            let payload = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(json.utf8))
-            _ = model.applyHistoryPayload(
-                payload,
-                for: model.beginHistoryRequest(),
-                preservingOptimisticLocalMessages: true,
-                decodedMessages: [])
-        }
-        try apply(#"{"sessionKey":"main","messages":[],"pendingInputs":{"items":[{"runId":"b","state":"queued"}]}}"#)
-        #expect(model.gatewayHeldInputRunIDs == ["b"])
-        try apply(#"{"sessionKey":"main","messages":[]}"#)
-        #expect(model.gatewayHeldInputRunIDs == ["b"])
-        try apply(#"{"sessionKey":"main","messages":[],"pendingInputs":{"items":[]}}"#)
-        #expect(model.gatewayHeldInputRunIDs.isEmpty)
-        #expect(!model.canWithdrawQueuedMessage(message.id))
-    }
-
     @Test func `a send still uploading waits until its chat request starts`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
@@ -453,6 +423,63 @@ struct ChatMessageQueueViewModelTests {
         model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
         #expect(model.messageQueue.transcript(model.messages).map(\.id) == order)
         #expect(model.gatewayHeldInputRunIDs.isEmpty)
+
+        let later = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "Keep the budget under 600 euros")],
+            timestamp: 4,
+            idempotencyKey: "c:user")
+        let laterAnswer = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: "Staying under 600 euros works.")],
+            timestamp: 5,
+            idempotencyKey: "c")
+        let gatewayOrder = [question, answer, followUp, later, laterAnswer]
+        model.replaceMessages(gatewayOrder)
+        model.outboxCommandIDsByMessageID[followUp.id] = "b"
+        model.outboxMessageIDsByCommandID["b"] = followUp.id
+        model.outboxStatesByMessageID = [followUp.id: .confirming]
+        model.outboxSendContextByMessageID[followUp.id] = (mode: .followup, waitsForReply: true)
+        model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
+        #expect(model.messages.map(\.id) == gatewayOrder.map(\.id))
+    }
+
+    @Test func `a collect turn that takes two waiting messages lets both go`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        await transport.state.update { $0.staleHistoryRows = [] }
+        model.load()
+        await model.bootstrapTask?.value
+        await waitForObservedState { model.hasRestoredOutboxMessages && model.healthOK }
+        model.updateActiveSessionRunWithoutChatSnapshot(true)
+        let now = Date().timeIntervalSince1970
+        #expect(await store.enqueueCommand(outboxTestCommand(id: "first", text: "Add a day trip", createdAt: now)))
+        #expect(await store.enqueueCommand(outboxTestCommand(
+            id: "second",
+            text: "Under 600 euros",
+            createdAt: now + 1)))
+        model.flushOutboxIfNeeded()
+        await model.outboxFlushTask?.value
+        await model.outboxConfirmationTask?.value
+        #expect(await store.loadCommands().map(\.status) == [.awaitingConfirmation, .awaitingConfirmation])
+
+        let history = Data(#"""
+        {"sessionKey":"agent:main:main","messages":[],
+         "inputReceipts":[{"runId":"first","state":"consumed","consumedByEventId":"batch"},
+           {"runId":"second","state":"consumed","consumedByEventId":"batch"}]}
+        """#.utf8)
+        await transport.state.update { $0.historyForRequestedInput = ("first", history) }
+        _ = await model.refreshHistoryAfterRun()
+        #expect(await transport.state.historyForRequestedInput == nil)
+        try await waitForOutboxState { model.outboxStatesByMessageID.isEmpty }
+        #expect(model.messageQueue.held.isEmpty)
+        #expect(await store.loadCommands().isEmpty)
     }
 
     @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {

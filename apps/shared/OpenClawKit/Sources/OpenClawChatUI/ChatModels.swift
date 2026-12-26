@@ -1447,9 +1447,9 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         return ids
     }
 
-    /// The page carries the Gateway's pending inputs, so an input missing from it is no longer queued.
-    var listsPendingInputs: Bool {
-        self.pendingInputs != nil
+    /// Inputs a turn already took, alone or merged with others into one transcript row.
+    var consumedInputRunIDs: Set<String> {
+        Set((self.inputReceipts ?? []).compactMap { $0.state == "consumed" ? $0.runId : nil })
     }
 
     func hasInputReceipt(for runID: String) -> Bool {

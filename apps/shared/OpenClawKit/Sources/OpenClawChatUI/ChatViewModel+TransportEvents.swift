@@ -1586,7 +1586,8 @@ extension OpenClawChatViewModel {
                             self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                             await self.confirmOutboxCommandsNow(
                                 in: incoming,
-                                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
+                                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
+                                consumedRunIDs: payload.consumedInputRunIDs.intersection(inputRunIDs))
                             return (payload, incoming)
                         })
                     if result.cancelled { return }
@@ -1600,7 +1601,8 @@ extension OpenClawChatViewModel {
                     self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                     await confirmOutboxCommandsNow(
                         in: incoming,
-                        cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
+                        cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
+                        consumedRunIDs: payload.consumedInputRunIDs.intersection(inputRunIDs))
                 }
             } catch is CancellationError {
                 // The gateway route changed during confirmation. Keep every
