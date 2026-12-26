@@ -1,5 +1,9 @@
 import { spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { devNull } from "node:os";
+import { pipeline } from "node:stream/promises";
 import { runReleaseAgentTurn } from "./agent.ts";
 import type {
   CommandResult,
@@ -64,9 +68,72 @@ export async function runOnboard(params: LaneCommandParams & { providerConfig: P
   });
 }
 
-export async function exerciseManagedGatewayLifecycle(
-  params: Pick<LaneCommandParams, "lane" | "env"> & { cliPath: string; logPrefix: string },
-) {
+type ManagedGatewayParams = Pick<LaneCommandParams, "lane" | "env"> & {
+  cliPath: string;
+  logPrefix: string;
+  candidateTgz: string;
+};
+
+async function captureWindowsRestartEvidence(params: ManagedGatewayParams) {
+  const inspect = async (args: string[]) => {
+    const result = await runInstalledCli({
+      cliPath: params.cliPath,
+      args: ["gateway", ...args],
+      env: params.env,
+      cwd: params.lane.homeDir,
+      logPath: devNull,
+      timeoutMs: 15_000,
+    });
+    return JSON.parse(result.stdout) as {
+      service?: {
+        runtime?: { pid?: number; state?: string; status?: string; lastRunResult?: string };
+      };
+      holders?: string[];
+    };
+  };
+  const hash = createHash("sha256");
+  const [status, locks, candidateSha256] = await Promise.all([
+    inspect(["status", "--json", "--no-probe"]).catch(() => null),
+    inspect(["recover-lock", "--json"]).catch(() => null),
+    pipeline(createReadStream(params.candidateTgz), hash).then(
+      () => hash.digest("hex"),
+      () => null,
+    ),
+  ]);
+  const runtime = status?.service?.runtime;
+  const holders =
+    Array.isArray(locks?.holders) && locks.holders.every((holder) => typeof holder === "string")
+      ? locks.holders.map((holder) => {
+          const pid = /: holder (\d+) at /u.exec(holder)?.[1];
+          const age = /last renewed (\d+) s ago/u.exec(holder)?.[1];
+          return {
+            ageSeconds: age ? Number(age) : null,
+            kind: holder.includes("Gateway owner lease:") ? "lease" : "lock",
+            pid: pid ? Number(pid) : null,
+          };
+        })
+      : null;
+  const service = runtime
+    ? {
+        pid: Number.isSafeInteger(runtime.pid) ? runtime.pid : null,
+        status: ["running", "stopped", "unknown"].includes(runtime.status ?? "")
+          ? runtime.status
+          : null,
+        state: ["Unknown", "Disabled", "Queued", "Ready", "Running"].includes(runtime.state ?? "")
+          ? runtime.state
+          : null,
+        lastRunResult: /^-?\d+$/u.test(runtime.lastRunResult ?? "")
+          ? Number(runtime.lastRunResult)
+          : null,
+      }
+    : null;
+  await writeFile(
+    `${params.logPrefix}-restart-evidence.json`,
+    JSON.stringify({ candidateSha256, service, holders }),
+  );
+}
+
+export async function exerciseManagedGatewayLifecycle(params: ManagedGatewayParams) {
   logLanePhase(params.lane, "gateway-ready");
   await ensureManagedGatewayReady({
     lane: params.lane,
@@ -76,14 +143,23 @@ export async function exerciseManagedGatewayLifecycle(
   });
 
   logLanePhase(params.lane, "gateway-restart");
-  await runInstalledCli({
-    cliPath: params.cliPath,
-    args: ["gateway", "restart"],
-    env: params.env,
-    cwd: params.lane.homeDir,
-    logPath: `${params.logPrefix}-restart.log`,
-    timeoutMs: managedGatewayStartupCommandTimeoutMs(),
-  });
+  try {
+    await runInstalledCli({
+      cliPath: params.cliPath,
+      args: ["gateway", "restart"],
+      env: params.env,
+      cwd: params.lane.homeDir,
+      logPath: `${params.logPrefix}-restart.log`,
+      timeoutMs: managedGatewayStartupCommandTimeoutMs(),
+    });
+  } catch (error) {
+    if (process.platform === "win32") {
+      await captureWindowsRestartEvidence(params).catch(() => {
+        console.warn("[release-checks] Windows restart evidence unavailable");
+      });
+    }
+    throw error;
+  }
   await ensureManagedGatewayReady({
     lane: params.lane,
     cliPath: params.cliPath,
