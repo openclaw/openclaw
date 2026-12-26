@@ -91,12 +91,12 @@ function skillRows(
         skill: true,
         checked: skill.enabled,
         disabled: unavailable || skill.learned || menu.mutationBlockedReason !== null,
-        title: skill.missingDeps
-          ? t("chat.composer.menu.depsMissing")
-          : skill.blocked
-            ? t("chat.composer.menu.skillBlocked")
-            : unavailable
-              ? t("common.disabled")
+        title: !skill.baseEnabled
+          ? t("common.disabled")
+          : skill.missingDeps
+            ? t("chat.composer.menu.depsMissing")
+            : skill.blocked
+              ? t("chat.composer.menu.skillBlocked")
               : (learnedNote ?? menu.mutationBlockedReason),
       });
       groupRows.push({
@@ -175,7 +175,7 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
       continue;
     }
     const skill = menu.skills.find((entry) => entry.key === key);
-    if (skill?.learned) {
+    if (skill?.learned && !isComposerSkillUnavailable(skill)) {
       settings.push(
         menuSection(`skill-setting:${key}`, skill.name),
         renderCapabilityMenuState(`learned-skill:${key}`, t("agents.skillsPanel.learnedAlwaysOn")),

@@ -270,8 +270,8 @@ it("retains the focused capability row and management link through catalog refre
         onOpenToolAccess: vi.fn(),
         skills: [
           { key: "focused", name: "Focused skill", enabled: true, baseEnabled: true },
-          { key: "broken", name: "Broken", enabled: false, baseEnabled: false, missingDeps: true },
-          { key: "private", name: "Private", enabled: false, baseEnabled: false, blocked: true },
+          { key: "broken", name: "Broken", enabled: false, baseEnabled: true, missingDeps: true },
+          { key: "private", name: "Private", enabled: false, baseEnabled: true, blocked: true },
         ],
         onNavigate,
       }),
@@ -973,7 +973,7 @@ it("does not offer a skill turned off in config as switchable for one chat", asy
     disabled,
     blockedByAllowlist: false,
     blockedByAgentFilter: false,
-    missing: { anyBins: [], bins: [], env: [], config: [], os: [] },
+    missing: { anyBins: [], bins: disabled ? ["diff"] : [], env: [], config: [], os: [] },
   });
   const client = {
     request: async () => ({ skills: [skill("diffs", true), skill("team-notes", false)] }),
