@@ -10,6 +10,7 @@ import type { ExecElevatedDefaults } from "../agents/bash-tools.exec-types.js";
 import type { DelegationCapability } from "../agents/delegation-capability.js";
 import type { ExecPolicyOverrides, ExecSessionDefaults } from "../agents/exec-defaults.js";
 import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
+import { bindImageCompletionSteering } from "../agents/image-completion-steering.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
@@ -167,6 +168,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   admittedRunContext?: AdmittedRunContext;
   personalToolParticipants?: ReplyTurnParticipants;
   withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
+  withImageSteering?: ReturnType<typeof bindImageCompletionSteering>;
   withGroupThreadTurn?: <T>(run: () => Promise<T>) => Promise<T>;
   requestScope?: PluginRuntimeGatewayRequestScope;
   messageActionTurnCapability?: string;
@@ -289,6 +291,7 @@ export function mintMcpLoopbackClientGrant(
     | "toolPolicyConfig"
     | "withExecRequestTurn"
     | "withGroupThreadTurn"
+    | "withImageSteering"
     | "skillsSnapshot"
     | "skillEnv"
   > & { toolPolicyConfig?: OpenClawConfig },
@@ -317,6 +320,7 @@ export function mintMcpLoopbackClientGrant(
     requestScope: getPluginRuntimeGatewayRequestScope(),
     withExecRequestTurn: bindExecRequestTurn(params.context),
     withGroupThreadTurn: bindGroupThreadTurn(),
+    withImageSteering: bindImageCompletionSteering(),
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
     memoryAudience: params.memoryAudience,
     observeMemoryImport: params.observeMemoryImport,
@@ -543,6 +547,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       requestScope?: PluginRuntimeGatewayRequestScope;
       withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
       withGroupThreadTurn?: <T>(run: () => Promise<T>) => Promise<T>;
+      withImageSteering?: ReturnType<typeof bindImageCompletionSteering>;
       messageActionTurnCapability?: string;
       memoryAudience?: MemoryAudience;
       observeMemoryImport?: MemoryScribeWork["observe"];
@@ -606,6 +611,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     personalToolParticipants: grant.personalToolParticipants,
     requestScope: grant.requestScope,
     withGroupThreadTurn: grant.withGroupThreadTurn,
+    withImageSteering: grant.withImageSteering,
     withExecRequestTurn: grant.withExecRequestTurn
       ? <T>(run: () => Promise<T>): Promise<T> => {
           if (!isCurrent()) {

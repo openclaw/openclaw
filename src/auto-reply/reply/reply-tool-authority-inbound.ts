@@ -206,7 +206,10 @@ export function captureReplyToolAuthorityContinuation({
       ? false
       : undefined;
   return {
-    continuationKind,
+    continuationKind:
+      completionRequester && provenance?.sourceTool === "image_generate"
+        ? "image-requester"
+        : continuationKind,
     allowPendingUserInputAnswer,
     assertCurrent: () => {
       assertIssuedOperatorAuthority(backgroundOwner);

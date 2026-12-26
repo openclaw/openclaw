@@ -28,6 +28,8 @@ import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabi
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
 import { runStructuredInput } from "../harness/structured-input-execution.js";
 import { compileStructuredInputQuestions } from "../harness/structured-input.js";
+import { imageCompletionSteeringOrigin } from "../image-completion-steering.js";
+import { resolveRequesterPrincipalKey } from "../requester-origin.js";
 import {
   restartCliLiveSession,
   createCliLiveSessionCapability,
@@ -360,6 +362,7 @@ export async function executePluginOwnedProcess(params: {
 
   let messageInjection: CliBackendMessageInjection | undefined;
   let turnStatus: ReplyBackendTurnStatus | undefined;
+  const imageOrigin = imageCompletionSteeringOrigin(run);
   const detachReplyBackend = attachCliReplyBackend(
     run,
     () => {
@@ -379,13 +382,14 @@ export async function executePluginOwnedProcess(params: {
         signal,
         context: params.context,
         onInputSubmitted: (recorder) => {
-          if (run.senderIsOwner) {
-            recordCliSubmittedInput(
-              run.admittedRunContext.operationalRunInstance,
-              run.replyOperation?.requesterPrincipalKey,
-              recorder && getUserTurnTranscriptAdmissionOwner(recorder),
-            );
-          }
+          recordCliSubmittedInput(
+            run.admittedRunContext.operationalRunInstance,
+            imageOrigin
+              ? resolveRequesterPrincipalKey({ requesterOrigin: imageOrigin })
+              : run.replyOperation?.requesterPrincipalKey,
+            recorder && getUserTurnTranscriptAdmissionOwner(recorder),
+            run.senderIsOwner === true,
+          );
           params.mcpCapture?.onInputSubmitted?.(recorder);
         },
       }),

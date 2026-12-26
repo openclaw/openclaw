@@ -8,6 +8,7 @@ export function recordCliSubmittedInput(
   run: OperationalRunInstanceRef,
   opener: string | undefined,
   input: ReturnType<typeof getUserTurnTranscriptAdmissionOwner>,
+  owner: boolean,
 ): void {
   if (mixedInputs.has(run)) {
     return;
@@ -15,7 +16,7 @@ export function recordCliSubmittedInput(
   if (
     !opener ||
     input?.inputProvenance?.kind !== "external_user" ||
-    !input.inputSenderIsOwner ||
+    (owner && !input.inputSenderIsOwner) ||
     resolveRequesterPrincipalKey({ requesterOrigin: input.requesterOrigin() }) !== opener
   ) {
     mixedInputs.add(run);

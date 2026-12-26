@@ -615,13 +615,14 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     : undefined,
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
+              const imageGrant =
+                calledTool === "image_generate" &&
+                !boundClientGrant?.sessionEventSteerNarrowed &&
+                !hasMixedCliInput(boundClientGrant?.admittedRunContext.operationalRunInstance)
+                  ? boundClientGrant
+                  : undefined;
               if (callerIdentity) {
-                if (
-                  calledTool === "image_generate" &&
-                  boundClientGrant?.sessionEventSteerEligible &&
-                  !boundClientGrant.sessionEventSteerNarrowed &&
-                  !mixedInput
-                ) {
+                if (imageGrant?.sessionEventSteerEligible) {
                   callerIdentity.sessionEventSteerEligible = true;
                 }
                 callerIdentity.assertToolAllowed = (toolName: string) => {
@@ -632,6 +633,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   }
                 };
               }
+              const withImageSteering = imageGrant?.withImageSteering;
               const runRequestScope = boundClientGrant?.requestScope;
               const handleAsCaller = () =>
                 withGatewayToolCallerIdentity(callerIdentity, () =>
@@ -641,7 +643,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                       work.signal,
                       ...(boundClientGrant?.abortSignal ? [boundClientGrant.abortSignal] : []),
                     ]),
-                    handleRequest,
+                    withImageSteering
+                      ? (signal) => withImageSteering(() => handleRequest(signal))
+                      : handleRequest,
                   ),
                 );
               const handleInGroupThread = () =>

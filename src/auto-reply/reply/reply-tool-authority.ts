@@ -636,10 +636,7 @@ export function prepareReplyToolAuthority(
     assertCurrent();
     return {
       assertCurrent,
-      continuationKind:
-        imageOrigin && continuationKind === "completion-requester"
-          ? "image-requester"
-          : continuationKind,
+      continuationKind,
       allowPendingUserInputAnswer,
       joinObservation: capturedJoinObservation,
       prepare: async () => {

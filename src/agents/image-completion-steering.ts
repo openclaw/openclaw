@@ -14,6 +14,11 @@ export function withImageCompletionSteering<T>(scope: ImageSteering, run: () => 
   return storage.run(scope, run);
 }
 
+export function bindImageCompletionSteering() {
+  const scope = storage.getStore();
+  return scope ? <T>(run: () => T) => storage.run(scope, run) : undefined;
+}
+
 export function imageCompletionSteeringOrigin(run: {
   sessionKey?: string;
   sessionId: string;
