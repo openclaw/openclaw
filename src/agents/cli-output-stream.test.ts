@@ -3,6 +3,7 @@ import type * as Cli from "./cli-output-contracts.js";
 import { transformCliResultText } from "./cli-output-results.js";
 import { parseCliOutput } from "./cli-output.js";
 import {
+  claudeBlockStart,
   createClaudeParser,
   createPluginParser,
   joinJsonlFrames,
@@ -685,6 +686,36 @@ it.each([false, true])(
     ]);
   },
 );
+
+it.each([
+  {
+    name: "after a tool call",
+    open: [toolStart("search"), claudeBlockStart({ type: "text", text: "" }, 1)],
+  },
+  {
+    name: "after another text block",
+    open: [" two", claudeBlockStart({ type: "text", text: "" }, 1)],
+  },
+])("reports a late reply that is the last block of its message ($name)", ({ open }) => {
+  const completed: Array<string | undefined> = [];
+  const parser = createClaudeParser({
+    onCompletedReply: (_text, _index, streamedText) => completed.push(streamedText),
+  });
+  finishFrames(
+    parser,
+    init("late-block"),
+    ...message("Disk one"),
+    ...open,
+    "Done.",
+    messageStop,
+    ...message("Disk two: Fine."),
+    result("Done.", { openclaw_interim_result: true }),
+    result("Fine.", { openclaw_interim_result: true }),
+    messageStop,
+    result("All done"),
+  );
+  expect(completed).toEqual([expect.stringMatching(/^Disk one[^:]*Done\.$/), undefined]);
+});
 
 it.each(["Checking.\n\n", "MEDIA:/tmp/chart.png\n\n"])(
   "does not redeliver a bare repeat of an answer that followed %j",

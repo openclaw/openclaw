@@ -285,9 +285,10 @@ describe("steered realtime relay consults", () => {
     steer("third");
     reply("The answer");
     await vi.advanceTimersByTimeAsync(0);
+    expect(laterTexts()).toEqual(["The answer"]);
     expect(results()).toEqual([
-      ["third", { result: "The answer" }],
       ["second", delivered, silent],
+      ["third", { ...ALREADY_DELIVERED, result: "The answer" }, silent],
     ]);
   });
 
@@ -408,9 +409,13 @@ describe("steered realtime relay consults", () => {
     },
   );
 
-  it.each([false, true])(
-    "keeps an open CLI reply whole when one that was never streamed completes (joined: %s)",
-    async (joined) => {
+  it.each([
+    { joined: false, finished: "Disk one is fine" },
+    { joined: true, finished: "Disk one is fine" },
+    { joined: false, finished: "Blue" },
+  ])(
+    "keeps an open CLI reply whole when one that was never streamed completes (%j)",
+    async ({ joined, finished }) => {
       voiceBound(false);
       speaksEveryResult();
       const push = streamCli();
@@ -419,8 +424,8 @@ describe("steered realtime relay consults", () => {
       if (joined) {
         steer("third");
       }
-      push(interimResult("Disk one is fine"), claudeTextDelta(" Pelican"));
-      expect(results()).toEqual([["second", { result: "Disk one is fine" }]]);
+      push(interimResult(finished), claudeTextDelta(" Pelican"));
+      expect(results()).toEqual([["second", { result: finished }]]);
       emit("tool", { phase: "start", name: "Bash" });
       await playResponse();
       expect(laterTexts()).toEqual(["Blue Pelican"]);
@@ -616,6 +621,7 @@ describe("steered realtime relay consults", () => {
     "closes an older consult by what became of the shared answer (%j)",
     async ({ refused }) => {
       voiceBound(false);
+      speaksEveryResult();
       steer("second");
       steer("third");
       if (refused) {
@@ -629,10 +635,10 @@ describe("steered realtime relay consults", () => {
       expect(results().slice(1)).toEqual(
         refused
           ? [
-              ["second", unspoken(UNHEARD), silent],
+              ["second", unspoken(UNHEARD)],
               ["third", UNHEARD],
             ]
-          : [["second", delivered, silent]],
+          : [["second", delivered]],
       );
     },
   );
@@ -641,6 +647,7 @@ describe("steered realtime relay consults", () => {
     "waits for a slow provider to take the shared answer before closing the rest (%j)",
     async ({ refused }) => {
       voiceBound(false);
+      speaksEveryResult();
       steer("second");
       steer("third");
       const answer = Promise.withResolvers<void>();
@@ -658,10 +665,10 @@ describe("steered realtime relay consults", () => {
       expect(results().slice(1)).toEqual(
         refused
           ? [
-              ["second", unspoken(UNHEARD), silent],
+              ["second", unspoken(UNHEARD)],
               ["third", UNHEARD],
             ]
-          : [["second", delivered, silent]],
+          : [["second", delivered]],
       );
     },
   );
@@ -860,6 +867,7 @@ describe("steered realtime relay consults", () => {
 
   describe("when closing an older consult fails", () => {
     function answerNewest(closeOlder: (error: Error) => void) {
+      speaksEveryResult();
       steer("second");
       steer("third");
       bridge.submitToolResult
@@ -887,9 +895,39 @@ describe("steered realtime relay consults", () => {
         });
         await playResponse();
         await end(ending);
-        expect(results().slice(2)).toEqual([["second", delivered, silent]]);
+        expect(results().slice(2)).toEqual([["second", delivered]]);
       },
     );
+
+    it("still speaks how the run ended", async () => {
+      voiceBound(false);
+      steer("second");
+      steer("third");
+      bridge.submitToolResult.mockImplementationOnce(() => {
+        throw new Error("rejected");
+      });
+      await end({ phase: "error", error: "boom", executionSettled: true });
+      expect(laterTexts()).toEqual([FAILED.error]);
+      expect(results()).toEqual([
+        ["second", unspoken(FAILED), silent],
+        ["third", unspoken(FAILED), silent],
+      ]);
+    });
+
+    it("still speaks an answer the provider would hold back until then", async () => {
+      voiceBound(false);
+      steer("second");
+      steer("third");
+      bridge.submitToolResult.mockImplementationOnce(() => {
+        throw new Error("rejected");
+      });
+      reply("The answer");
+      await playResponse();
+      await end();
+      expect(laterTexts()).toEqual(["The answer"]);
+      expect(relayErrors()).toEqual([]);
+      expect(results().slice(2)).toEqual([["second", delivered, silent]]);
+    });
 
     it.each([
       ["another provider error", () => {}],

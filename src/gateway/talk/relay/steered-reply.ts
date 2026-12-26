@@ -309,7 +309,7 @@ export class SteeredReplyFollower implements SteeredReplies {
 
   /** A refused answer isn't repeated; the caller hears at the end of the run that it is in the chat. */
   private async answer(callId: string, text: string, older: string[]): Promise<void> {
-    const isHeldBack = this.isResultHeldBack(callId, older);
+    const isHeldBack = this.isResultHeldBack(callId);
     try {
       await (isHeldBack
         ? this.speakAsMessage(text)
@@ -342,14 +342,12 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   /** Some providers speak no tool result while another call is open, but do speak a message. */
-  private isResultHeldBack(callId: string, closing: string[]): boolean {
+  private isResultHeldBack(callId: string): boolean {
     return (
       this.canSpeakMessages &&
       !this.isForced(callId) &&
       suppressedToolResultOptions(this.session) !== undefined &&
-      [...this.session.activeAgentToolCalls.keys()].some(
-        (id) => id !== callId && !closing.includes(id),
-      )
+      [...this.session.activeAgentToolCalls.keys()].some((id) => id !== callId)
     );
   }
 
@@ -360,13 +358,8 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   /** Speaks how the run ended for a consult that got no answer, and closes it. */
-  private async settleAloud(
-    callId: string,
-    text: string,
-    isFailure: boolean,
-    closing: string[],
-  ): Promise<void> {
-    if (!this.isResultHeldBack(callId, closing)) {
+  private async settleAloud(callId: string, text: string, isFailure: boolean): Promise<void> {
+    if (!this.isResultHeldBack(callId)) {
       await this.session.speech.speak(() =>
         this.settle(callId, isFailure ? { error: text } : { result: text }),
       );
@@ -437,7 +430,7 @@ export class SteeredReplyFollower implements SteeredReplies {
         }
         const error = isUnheard(callId) ? UNHEARD_TEXT : failure;
         if (callId === spoken) {
-          return this.settleAloud(callId, error || NO_TEXT, Boolean(error), open);
+          return this.settleAloud(callId, error || NO_TEXT, Boolean(error));
         }
         return this.settleSilently(callId, error ? buildUnspokenFailure(error) : result);
       });
