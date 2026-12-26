@@ -1,11 +1,11 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { formatFencedCodeBlock } from "../../../../src/shared/markdown-code.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
 import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { recoveredCommandOutputMarkdown } from "./recovered-command-output.ts";
 
 registerChatNoticeContentEnglish();
 
@@ -114,23 +114,16 @@ function skippedFileNames(text: string) {
   return files.map(({ path, name }) => (byName.get(name)?.length === 1 ? name : path)).join("\n");
 }
 
-function recoveredCommandOutput(text: string): Notice {
-  const split = text.startsWith("Command output recovered after restart.")
-    ? text.indexOf("\n\n")
-    : -1;
-  const output = formatFencedCodeBlock(split < 0 ? text : text.slice(split + 2), "text");
-  return {
-    icon: "terminal",
-    label: t("chat.systemNotice.recoveredOutput"),
-    text: split < 0 ? output : `${text.slice(0, split)}\n\n${output}`,
-    collapsedBody: true,
-  };
-}
-
 export function customNotice(raw: Record<string, unknown>, text: string, key: unknown): Notice {
   const details = asRecord(raw.details);
-  if (typeof raw.customType === "string" && raw.customType.startsWith("legacy-owed-exec-result:")) {
-    return recoveredCommandOutput(text);
+  const recoveredOutput = recoveredCommandOutputMarkdown(raw.customType, text);
+  if (recoveredOutput !== undefined) {
+    return {
+      icon: "terminal",
+      label: t("chat.systemNotice.recoveredOutput"),
+      text: recoveredOutput,
+      collapsedBody: true,
+    };
   }
   switch (raw.customType) {
     case "session-snooze-failed":
