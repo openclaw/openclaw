@@ -299,7 +299,7 @@ it.each(["ENOENT", "ESRCH"])(
   },
 );
 
-it.each(["before rollup", "before task discovery"])(
+it.each(["before rollup", "before task discovery", "after task enumeration"])(
   "does not stop a command for a child that exits %s",
   async (exit) => {
     const files: Record<string, string> = {
@@ -319,18 +319,26 @@ it.each(["before rollup", "before task discovery"])(
       },
       "ESRCH",
     );
+    let enumerated = false;
     procfs.readdir.mockImplementation(async (dir) => {
       if (dir === "/proc/100/task") {
         return ["100"];
       }
-      if (exit === "before task discovery") {
+      if (exit === "before task discovery" || enumerated) {
         throw Object.assign(new Error("gone"), { code: "ENOENT" });
+      }
+      if (exit === "after task enumeration") {
+        enumerated = true;
+        return ["200"];
       }
       return [];
     });
     const { onLimit, onDiagnostic } = watch();
     await vi.advanceTimersByTimeAsync(1000);
     expect(procfs.readFile).toHaveBeenCalledWith("/proc/200/smaps_rollup");
+    if (exit === "after task enumeration") {
+      expect(procfs.readFile).toHaveBeenCalledWith("/proc/200/task/200/children");
+    }
     expect(onLimit).not.toHaveBeenCalled();
     expect(onDiagnostic).not.toHaveBeenCalled();
 
@@ -340,6 +348,19 @@ it.each(["before rollup", "before task discovery"])(
     expect(onLimit).toHaveBeenCalledOnce();
   },
 );
+
+it("still charges a live command when its last listed worker thread disappears", async () => {
+  mockFiles({
+    "/proc/100/status": "VmRSS: 144 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 144 kB\n",
+    "/proc/100/task/100/children": "",
+  });
+  procfs.readdir.mockResolvedValueOnce(["100", "101"]).mockResolvedValue(["100"]);
+  const { onLimit } = watch();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(procfs.readFile).toHaveBeenCalledWith("/proc/100/task/101/children");
+  expect(onLimit).toHaveBeenCalledOnce();
+});
 
 it("deduplicates overlapping roots and shares procfs reads without scanning unrelated processes", async () => {
   const files = {

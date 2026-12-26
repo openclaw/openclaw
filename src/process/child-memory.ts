@@ -219,6 +219,10 @@ async function readChildren(pid: number): Promise<number[]> {
           reject(error);
           return;
         }
+        if (index === tids.length) {
+          void readdir(taskDirectory).then(() => resolve(pids), reject);
+          return;
+        }
       } else {
         let childPid = 0;
         for (let offset = 0; offset <= children.length; offset++) {
