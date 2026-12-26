@@ -113,28 +113,33 @@
             s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
           }
           if (!s) s = readSettings(bootScope);
-          var bootRecord = "openclaw.control.bootRecord.v1:" + bootScope;
           if (
-            bootRoute === "chat" &&
-            (window.navigation?.activation?.navigationType === "reload" ||
-              performance.navigation?.type === 1) &&
-            (localStorage.getItem(bootRecord) || localStorage.getItem(bootRecord + "#token"))
+            window.navigation?.activation?.navigationType === "reload" ||
+            performance.navigation?.type === 1
           ) {
-            var warmFrame = "data-openclaw-warm-frame";
-            var warmDeadline = performance.now() + 450;
-            root.setAttribute(warmFrame, "holding");
-            requestAnimationFrame(function expireWarmFrame() {
-              if (!root.hasAttribute(warmFrame)) return;
-              if (performance.now() < warmDeadline) requestAnimationFrame(expireWarmFrame);
-              else root.setAttribute(warmFrame, "fallback");
-            });
+            root.toggleAttribute("data-openclaw-boot-reload", true);
+            var bootRecord = "openclaw.control.bootRecord.v1:" + bootScope;
+            if (
+              bootRoute === "chat" &&
+              (localStorage.getItem(bootRecord) || localStorage.getItem(bootRecord + "#token"))
+            ) {
+              var warmFrame = "data-openclaw-warm-frame";
+              var warmDeadline = performance.now() + 450;
+              root.setAttribute(warmFrame, "holding");
+              requestAnimationFrame(function expireWarmFrame() {
+                if (!root.hasAttribute(warmFrame)) return;
+                if (performance.now() < warmDeadline) requestAnimationFrame(expireWarmFrame);
+                else root.setAttribute(warmFrame, "fallback");
+              });
+            }
           }
-          if (s && typeof s.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
+          if (typeof s?.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
             root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");
           }
-          if (s && s.chatSendShortcut === "modifier-enter") {
-            root.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
-          }
+          root.toggleAttribute(
+            "data-openclaw-boot-modifier",
+            s?.chatSendShortcut === "modifier-enter",
+          );
         } catch (e) {
           if (!nativeIOS) return;
         }
@@ -1574,7 +1579,7 @@
         var touch =
           /iPad|iPhone|iPod|Android/.test(nav.userAgent) ||
           (nav.platform === "MacIntel" && nav.maxTouchPoints > 1);
-        var modifier = root.hasAttribute("data-openclaw-boot-send-shortcut");
+        var modifier = root.hasAttribute("data-openclaw-boot-modifier");
         var composedAt = -1;
         input.addEventListener("compositionend", function (event) {
           composedAt = event.timeStamp;

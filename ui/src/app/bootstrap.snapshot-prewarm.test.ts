@@ -5,6 +5,7 @@ import * as prewarm from "../pages/chat/chat-snapshot-prewarm.ts";
 import { readSidebarBootSnapshot } from "../pages/chat/session-snapshot-prewarm.ts";
 import { restoreMocksAndGlobals } from "../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
+import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import { makeBootRecord as bootRecord, makeBootRoster } from "./bootstrap.test-support.ts";
 import { bootstrapApplication } from "./bootstrap.ts";
 import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
@@ -103,6 +104,30 @@ it.each([
     await readSidebarBootSnapshot(runtime.context.gateway);
   }
 });
+
+it.each([true, false])(
+  "uses the selected Gateway's saved chat without a page record (reload: %s)",
+  (reload) => {
+    const root = document.documentElement;
+    root.toggleAttribute("data-openclaw-boot-reload", reload);
+    onTestFinished(() => root.removeAttribute("data-openclaw-boot-reload"));
+    window.history.replaceState({}, "", "/chat/main/~key/notes");
+    const settings = configure({ gatewayUrl: "wss://selected.example.test" });
+    const scope = gatewayCredentialScope(settings.gatewayUrl);
+    const record = bootRecord(scope, { recoveryScope: "account-a" });
+    localStorage.setItem(BOOT_RECORD_PREFIX + scope, JSON.stringify(record));
+    const read = spyPrewarm();
+    const startup = prepareApplicationStartup();
+    expect(startup.bootRecord?.scope).toBe(scope);
+    expect(root.hasAttribute("data-openclaw-warm-frame")).toBe(false);
+    startup.prewarmChatSnapshot();
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      'scope:["wss://selected.example.test","account-a"]\u0000agent:main:notes',
+      { joinDetails: reload },
+    );
+  },
+);
+
 it.each([
   { authMethod: "token", token: "changed-token", warm: false, retained: true },
   { authMethod: "token", token: "", warm: false, retained: true },

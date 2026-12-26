@@ -73,7 +73,7 @@ function prewarmBootChat(
     {
       joinDetails:
         target?.namespace === "dashboard" ||
-        document.documentElement.hasAttribute("data-openclaw-warm-frame"),
+        document.documentElement.hasAttribute("data-openclaw-boot-reload"),
     },
   );
 }

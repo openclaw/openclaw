@@ -2,9 +2,13 @@ import { webkit, type Browser, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
+import { cachedRoute, openCachedRoute } from "./chat-snapshot-route.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
+  holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
 
 // Opening a chat from its stored snapshot must not blank, replace or move what is on screen
@@ -287,6 +291,95 @@ async function openStaleCachedChat(page: Page) {
 }
 
 suite.define(() => {
+  it("shows the composer on a fresh WebKit open and keeps the draft through cached sync", async () => {
+    const context = await webkitBrowser.newContext(createControlUiE2eContextOptions());
+    try {
+      const { sessionKey, transcript, row } = cachedRoute;
+      const first = await context.newPage();
+      await openCachedRoute(first, suite.server.baseUrl);
+      const url = first.url();
+      await first.close();
+
+      const page = await context.newPage();
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        authMethod: "trusted-proxy",
+        authMode: "trusted-proxy",
+        sessions: [row],
+        heldMethods: ["connect", "chat.startup"],
+        historyMessages: [
+          { role: "assistant", content: transcript },
+          { role: "user", content: "New question" },
+          { role: "assistant", content: "Live answer" },
+        ],
+      });
+      const entry = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
+      );
+      const draft = "Keep typing before sync";
+      try {
+        await page.addInitScript(() => {
+          const sample = () => {
+            const field = document.getElementById("openclaw-boot-composer");
+            if (!field) {
+              requestAnimationFrame(sample);
+              return;
+            }
+            Reflect.set(
+              window,
+              "firstComposerVisible",
+              field.checkVisibility({
+                checkOpacity: true,
+                checkVisibilityCSS: true,
+              }),
+            );
+          };
+          requestAnimationFrame(sample);
+        });
+        await page.goto(url, { waitUntil: "commit" });
+        await entry.request;
+        await page.waitForFunction(() => Reflect.has(window, "firstComposerVisible"));
+        expect(await page.evaluate(() => Reflect.get(window, "firstComposerVisible"))).toBe(true);
+        await page.locator("#openclaw-boot-composer").fill(draft);
+      } finally {
+        entry.release();
+      }
+      await gateway.waitForRequest("connect");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const rows = () =>
+        pane
+          .locator(".chat-thread .chat-text:visible")
+          .evaluateAll((texts) => texts.map((text) => text.textContent.trim()));
+      const composer = pane.locator(".agent-chat__composer-combobox textarea");
+      const expectDraft = async (text: string) => {
+        expect(await composer.inputValue()).toBe(text);
+        expect(await composer.isEditable()).toBe(true);
+        expect(
+          await page
+            .locator(
+              ".gateway-connection-view:visible, .connect-splash__status:visible, .agent-chat__composer-status-text:visible, .chat-pane__connection-state:visible",
+            )
+            .count(),
+        ).toBe(0);
+      };
+      await expect.poll(rows).toEqual([transcript]);
+      await expectDraft(draft);
+      const edited = "Draft edited with the cached chat open";
+      await composer.fill(edited);
+      await gateway.resolveDeferred("connect");
+      await expect.poll(() => getInitialHistoryRequests(gateway, sessionKey)).toHaveLength(1);
+      expect(await rows()).toEqual([transcript]);
+      await expectDraft(edited);
+      await gateway.resolveDeferred("chat.startup");
+      await expect.poll(rows).toEqual([transcript, "New question", "Live answer"]);
+      await expectDraft(edited);
+      expect(await gateway.getRequests("chat.send")).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("paints the stored thread once and keeps it in place while rotated history catches up", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       await openStaleCachedChat(page);
