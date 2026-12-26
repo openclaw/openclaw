@@ -64,7 +64,7 @@ it("admits a session patch and cross-store cold history between page-reclamation
         .spyOn(pageReclamation, "withSqliteSessionPageReclamation")
         .mockImplementation(<T>(...args: Parameters<typeof withPages<T>>) => {
           const [input, run] = args;
-          return withPages(input, (reclaim, ...context) =>
+          return withPages(input, (reclaim, assertCurrent, options, archives, copyLog) =>
             run(
               async (maxPages) => {
                 const result = await reclaim(maxPages);
@@ -83,7 +83,10 @@ it("admits a session patch and cross-store cold history between page-reclamation
                 }
                 return result;
               },
-              ...context,
+              assertCurrent,
+              options,
+              archives,
+              copyLog,
             ),
           );
         });
