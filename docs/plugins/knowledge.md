@@ -50,21 +50,20 @@ an agent uses conversation search, or its memory includes non-text files. It imp
 as Memory Core, including configured extra paths, even when memory search is off.
 File exclusions still apply. Profile instructions in `USER.md` still load separately at the start of a session.
 
-Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
-runs in a new conversation for each agent, using its default model. Each agent reads
-its own `MEMORY.md` and notes from its memory folders, including daily and reset notes.
-Saved LanceDB memories are copied directly.
-Each import goes to the agent's configured Knowledge store. If agents share a
-store, they can see memories copied into it.
+Knowledge starts searching immediately. [Learn from Memory](/plugins/knowledge/scribes)
+copies each agent’s notes in the background using that agent’s default model.
+You can close the page. If OpenClaw restarts, the import resumes and skips
+unchanged notes it already copied.
 
-Done means every selected note was verified as imported or reviewed with nothing to save.
-If a note cannot be read or confirmed, the import stays incomplete.
+Each agent reads its own `MEMORY.md` and notes from its memory folders, including
+daily and reset notes. OpenClaw copies saved LanceDB memories directly. Agents
+that share a Knowledge store can see memories copied into it.
 
-If an import fails, OpenClaw tries to restore Memory Core without overwriting
-newer settings. Original files and any facts already imported stay in place.
-Retry the switch to pick up unfinished work. If the browser closes or loses
-its connection, check each agent under **Knowledge → Scribes**. Run **Learn
-from Memory** there to finish an import.
+Check each agent’s progress in **Settings → Memory → Overview** or **Knowledge**.
+If an import fails, the other agents continue. Knowledge stays on and may
+have only some of your memories. Your original files stay in place.
+Choose **Retry** to finish the failed imports or **Switch back to Memory Core**
+to search the originals again. Switching back keeps the facts already copied.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 
@@ -207,7 +206,9 @@ Windows, a power failure can lose a save that was already confirmed.
 ## Writes and authority
 
 - Agents save records immediately. There is no approval step.
-- The Control UI is read-only. **Ask** sends a change request to the agent in a new chat.
+- In the Control UI, **Restore** brings back an
+  [earlier version of a page](/plugins/knowledge/control-ui). **Ask** sends any other change
+  request to the agent in a new chat.
 - Page bodies have a [size budget](/plugins/knowledge/tools#page-budgets). A write that
   exceeds it saves nothing and explains how to split the page. Claims are not limited.
 

@@ -146,7 +146,9 @@ Each installation needs its own namespace: 1 to 128 letters, digits, `.`, `_`, o
 
 ### Offsite retention
 
-After a successful upload, older backups in the namespace are deleted according to `--keep-daily`, `--keep-weekly`, and `--keep-monthly`. Each keeps the newest backup of that many days, weeks, or months (UTC) that have one. The newest backup always stays. Without these flags, nothing is deleted.
+After a successful upload, OpenClaw applies `--keep-daily`, `--keep-weekly`, and `--keep-monthly` to that namespace. Each keeps the newest backup of that many days, weeks, or months (UTC) that have one. Without these flags, OpenClaw keeps all backups.
+
+The newest backup always stays. For backups from the same second, the current upload takes priority over earlier uploads. Overlapping uploads can both survive until the next retention run.
 
 ### List and verify remote archives
 
@@ -155,7 +157,7 @@ openclaw backup list --from offsite --namespace gateway --json
 openclaw backup verify --from offsite --namespace gateway latest
 ```
 
-`list` requires `--from`. `verify` and `restore` accept a key from the list or `latest`. These commands change nothing at the location and work from any machine.
+`list` requires `--from`. `verify` and `restore` accept a key from the list or `latest`. `latest` picks the first entry in the list, even when timestamps tie. These commands change nothing at the location and work from any machine.
 
 ## Restore a full archive
 

@@ -88,7 +88,7 @@ curl "https://api.telegram.org/bot<bot_token>/getUpdates"
 }
 ```
 
-    Test from the group with `@<bot_username> ping`. Plain group messages do not trigger the bot while `requireMention: true`.
+    Test from the group with `/status@<bot_username>`, then `@<bot_username> ping`. If only the command gets a reply, check [privacy mode](/channels/telegram/setup#privacy-mode-and-group-visibility). Plain group messages do not trigger the bot while `requireMention: true`.
 
     Allow any member in one specific group:
 

@@ -88,6 +88,61 @@ it("retains both descriptors when a synchronous lookup races database creation",
   }
 });
 
+it.for(["creation", "read"] as const)(
+  "reopens the database when its descriptor retires during %s admission",
+  async (operation, { signal }) => {
+    const directory = directories.make("admission-retired-");
+    const location = path.join(directory, "source.sqlite");
+    if (operation === "read") {
+      new DatabaseSync(location).close();
+    }
+    const inspecting = createEnteredGate();
+    const inspect = workerIdentity.inspectDatabasePathIdentity;
+    let inspections = 0;
+    using inspection = vi.spyOn(workerIdentity, "inspectDatabasePathIdentity");
+    inspection.mockImplementation(async (...args) => {
+      const observed = await inspect(...args);
+      if (++inspections === 2) {
+        await inspecting.wait();
+      }
+      return observed;
+    });
+    const created = vi.fn();
+    const preparation = databaseAdmission.prepareSqliteDatabaseAdmissionAsync({
+      location,
+      assertCurrent() {},
+      ...(operation === "creation" ? { create: { authorize() {}, created } } : {}),
+    });
+    let reused: number | undefined;
+    try {
+      await waitForGate(inspecting.entered, preparation, "Expected an open descriptor", signal);
+      databaseAdmission.retireSqliteDatabaseAdmissionForPath(location);
+      reused = nativeFs.openSync(path.join(directory, "other"), "w+");
+      inspecting.release();
+      const identity = await withinTest(preparation, signal);
+      const [admission] = databaseAdmission.captureSqliteDatabaseAdmissions(undefined, {
+        location,
+      });
+      assert(admission);
+      expect(fstatSync(admission.descriptor, { bigint: true }).ino).toBe(
+        nativeFs.statSync(location, { bigint: true }).ino,
+      );
+      expect(created.mock.calls).toEqual(operation === "creation" ? [[identity]] : []);
+      databaseAdmission.retireSqliteDatabaseAdmissionForPath(location);
+      expect(() => fstatSync(admission.descriptor)).toThrow(
+        expect.objectContaining({ code: "EBADF" }),
+      );
+      expect(fstatSync(reused).isFile()).toBe(true);
+    } finally {
+      inspecting.release();
+      await Promise.allSettled([preparation]);
+      if (reused !== undefined) {
+        nativeFs.closeSync(reused);
+      }
+    }
+  },
+);
+
 it.for(["event", "pump"] as const)(
   "nested broker creation performs no main-thread Sync FS through %s delivery and cleanup",
   async (mode, { signal }) => {

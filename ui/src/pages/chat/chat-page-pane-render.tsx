@@ -8,6 +8,7 @@ import type { GatewayStatusProps } from "../../components/gateway-status.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { projectSource } from "../../lib/reactive/projection.ts";
 import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
@@ -177,10 +178,29 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
     active()
       ? routeDraft(props.options.data, props.options.consumedDraftData, props.sessionKey)
       : undefined;
-  const pending = () =>
-    props.options.context &&
-    (routeData()?.creation?.admitted === false ||
-      readDeletedSessionStartup(props.options.context, props.sessionKey));
+  const creations = createMemo(() => {
+    const context = props.options.context;
+    return (
+      context &&
+      projectSource(context.chatSubmissions, {
+        read: (owner) => owner,
+        subscribe: (owner, notify) => owner.subscribeCreate(notify),
+        equality: "revision",
+      })
+    );
+  });
+  const pending = () => {
+    const context = props.options.context;
+    if (!context) {
+      return false;
+    }
+    creations()?.read();
+    return (
+      routeData()?.creation?.admitted === false ||
+      context.chatSubmissions.creationFor(props.sessionKey)?.admitted === false ||
+      Boolean(readDeletedSessionStartup(context, props.sessionKey))
+    );
+  };
   const className = () => [
     "chat-pane-cache__pane",
     {

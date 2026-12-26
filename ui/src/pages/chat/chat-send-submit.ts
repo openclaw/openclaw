@@ -3,6 +3,7 @@ import {
   captureChatWorkContext,
   formatChatWorkContext,
 } from "../../../../src/chat/work-context.js";
+import { captureChatSend } from "../../api/gateway-request-trace.ts";
 import {
   classifyControlUiErrorOutcome,
   getControlUiSendTiming,
@@ -121,6 +122,22 @@ export async function handleSendChat(
   opts: ChatSendSubmitOptions = {},
   submissionAction?: Event,
 ) {
+  const sendRunId = opts.recoveryRunId ? `retry:${opts.recoveryRunId}` : generateUUID();
+  const releaseTrace = captureChatSend(sendRunId);
+  try {
+    return await submitChat(host, messageOverride, opts, submissionAction, sendRunId);
+  } finally {
+    releaseTrace?.();
+  }
+}
+
+async function submitChat(
+  host: ChatHost,
+  messageOverride: string | undefined,
+  opts: ChatSendSubmitOptions,
+  submissionAction: Event | undefined,
+  sendRunId: string,
+) {
   const submitStartedAtMs = performance.now();
   if (host.isRouteSessionPending?.()) {
     return undefined;
@@ -177,7 +194,10 @@ export async function handleSendChat(
       recordNonTranscriptInputHistory(host, userMessage);
     }
   };
-  const clearComposer = (retainAttachments: ChatComposerRetention = "references") =>
+  const clearComposer = (
+    retainAttachments: ChatComposerRetention = "references",
+    sentReplyTarget = false,
+  ) =>
     fromComposer
       ? clearSubmittedComposerState(
           host,
@@ -186,6 +206,7 @@ export async function handleSendChat(
           previousMentions,
           previousReplyTarget,
           retainAttachments,
+          sentReplyTarget,
         )
       : {};
   const hasAttachments = draft.attachments.length > 0;
@@ -625,7 +646,6 @@ export async function handleSendChat(
     }
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
-    const sendRunId = recoveryRunId ? `retry:${recoveryRunId}` : generateUUID();
     const offlineTarget =
       inlineEdit?.source.offlineTarget === "captured"
         ? inlineEdit.source
@@ -696,7 +716,10 @@ export async function handleSendChat(
     }
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const recovery = {
-      ...clearComposer(rawParsedCommand ? "annotations" : keepsReference ? "references" : "none"),
+      ...clearComposer(
+        rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
+        Boolean(replyTarget),
+      ),
       previousGoalDraftMode,
     };
     recordHistory();

@@ -1,13 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { installedPluginRoot } from "../plugin-sdk/test-helpers/bundled-plugin-paths.js";
 import { recordInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
+import * as mcpAuthStatus from "../plugins/mcp-auth-status.js";
 import type { PluginRecord } from "../plugins/registry.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { captureEnv } from "../test-utils/env.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
+import { createPluginCliConfigSnapshot } from "./plugins-cli-config.test-support.js";
 import * as cli from "./plugins-cli-test-helpers.js";
 import { expectInstallRecordsWrittenWithLease } from "./plugins-cli.update.test-support.js";
 
@@ -24,7 +25,7 @@ let alphaInstallPath: string;
 let actual: typeof import("../plugins/uninstall.js");
 let readInstallRecords: (typeof import("../plugins/installed-plugin-index-record-reader.js"))["loadInstalledPluginIndexInstallRecordsSync"];
 const originalEnv = captureEnv(["OPENCLAW_NIX_MODE"]);
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 const uninstall = (...args: string[]) => cli.runPluginCli("uninstall", ...args);
 
 function setPluginSnapshot(
@@ -88,6 +89,11 @@ function indexEntry(pluginId: string, rootDir: string, enabled = true) {
 
 beforeEach(async () => {
   cli.resetPluginsCliTestState();
+  const configPath = path.join(tempDirs.make("openclaw-cli-uninstall-config-"), "openclaw.json");
+  cli.readConfigFileSnapshotMock.mockImplementation(async () => ({
+    ...createPluginCliConfigSnapshot(cli.pluginCliConfigMock()),
+    path: configPath,
+  }));
   ({ loadInstalledPluginIndexInstallRecordsSync: readInstallRecords } =
     await import("../plugins/installed-plugin-index-record-reader.js"));
   alphaInstallPath = installedPluginRoot(tempDirs.make("openclaw-cli-uninstall-owned-"), "alpha");
@@ -105,7 +111,6 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
   originalEnv.restore();
 });
 
@@ -126,6 +131,25 @@ it("shows uninstall dry-run preview without mutating config or acquiring write m
   expectRuntimeLogIncludes("Dry run, no changes made.");
   expectRuntimeLogIncludes("context engine slot");
 });
+
+it.each([false, true])(
+  "previews saved MCP sign-in removal when declared (%s)",
+  async (declared) => {
+    configureAlphaInstall();
+    const endpoints = vi
+      .spyOn(mcpAuthStatus, "listPluginMcpOAuthEndpoints")
+      .mockReturnValue(declared ? [{ serverName: "docs", url: "http://127.0.0.1:1/mcp" }] : []);
+    try {
+      await uninstall("alpha", "--dry-run");
+
+      expect(cli.pluginsCliRuntimeLogs.join("\n").includes("saved sign-ins")).toBe(declared);
+      expectNoCalls(cli.configWriteMock, cli.refreshPluginRegistryMock);
+      await expectFilesKept();
+    } finally {
+      endpoints.mockRestore();
+    }
+  },
+);
 
 it("escapes terminal controls from the installed manifest name in the preview", async () => {
   configureAlphaInstall();

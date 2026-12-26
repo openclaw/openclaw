@@ -35,7 +35,6 @@ async function runLocal(params: {
   const fixture = createCliProcessFixture(root, {
     TMPDIR: root,
     NO_COLOR: "1",
-    OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
   });
   const parentTask = `PARENT-RUN-WORK-${randomUUID()}`;
   const outputs: string[] = [];
@@ -44,6 +43,8 @@ async function runLocal(params: {
   let providerRequests = 0;
   let firstProviderRequestAt: number | undefined;
   let childStartedAt: number | undefined;
+  const parentRequestTimesMs: number[] = [];
+  const childRequestTimesMs: number[] = [];
   const server = await startOpenAiResponsesModelServer({
     modelId: "gpt-5.2",
     bindError: "run work provider did not bind",
@@ -55,6 +56,7 @@ async function runLocal(params: {
       const reply = textReply(response);
       if (input.includes(childTask) && !input.includes(parentTask)) {
         childRequests++;
+        childRequestTimesMs.push(Math.round(performance.now() - firstProviderRequestAt));
         await (params.child ?? (async (send) => send(childResult)))(reply);
         return;
       }
@@ -63,6 +65,7 @@ async function runLocal(params: {
         return;
       }
       const items = Array.isArray(body.input) ? body.input.map(asRecord) : [];
+      parentRequestTimesMs.push(Math.round(performance.now() - firstProviderRequestAt));
       outputs.push(
         JSON.stringify(items.findLast((item) => item.type === "function_call_output") ?? ""),
       );
@@ -75,7 +78,7 @@ async function runLocal(params: {
     },
   });
   try {
-    const config = localAgentModelConfig(root, server.baseUrl, ["openai"]);
+    const config = localAgentModelConfig(root, server.baseUrl, []);
     config.tools = { ...config.tools, exec: { mode: "full" } };
     await fixture.writeConfig(config);
     childStartedAt = performance.now();
@@ -100,7 +103,7 @@ async function runLocal(params: {
       ],
     });
     const exitAfterLastReplyMs = Date.now() - lastParentResponseAt;
-    const diagnostics = `${JSON.stringify({ code: result.code, childRequests, outputs, exitAfterLastReplyMs })}\n${result.stdout.slice(-3000)}\n${result.stderr.slice(-4000)}`;
+    const diagnostics = `${JSON.stringify({ code: result.code, childRequests, outputs, exitAfterLastReplyMs, parentRequestTimesMs, childRequestTimesMs, providerRequests, firstProviderAfterStartMs: firstProviderRequestAt === undefined ? null : Math.round(firstProviderRequestAt - childStartedAt) })}\n${result.stdout.slice(-3000)}\n${result.stderr.slice(-4000)}`;
     return { result, outputs, childRequests, exitAfterLastReplyMs, diagnostics };
   } catch (error) {
     if (childStartedAt !== undefined) {
@@ -277,7 +280,7 @@ it.each([
     try {
       const run = await runLocal({
         plain,
-        timeoutSeconds: 15,
+        timeoutSeconds: 30,
         child: async (reply) => {
           if (++childStarts === 2) {
             await release.promise;

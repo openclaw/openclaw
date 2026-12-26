@@ -18,6 +18,7 @@ import {
   isDeliverySuspended,
   isSubagentDeliveryClosed,
   isSubagentRetirementSettled,
+  keepsUndeliveredSubagentResult,
 } from "./subagent-delivery-state.js";
 import { safeRemoveAttachmentsDir } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleCleanupContext } from "./subagent-registry-lifecycle-context.js";
@@ -273,7 +274,9 @@ export function createSubagentSweepContext(
     }
     if (
       isSessionCleanupDeferred(entry) ||
-      (!entry.archiveAtMs && entry.cleanup === "keep" && entry.spawnMode !== "session")
+      (!entry.archiveAtMs &&
+        ((entry.cleanup === "keep" && entry.spawnMode !== "session") ||
+          keepsUndeliveredSubagentResult(entry)))
     ) {
       return;
     }
@@ -558,17 +561,22 @@ function hasUnfinishedDeleteCleanup(entry: SubagentRunRecord): boolean {
     entry.execution.status === "terminal" &&
     entry.cleanup === "delete" &&
     entry.cleanupCompletedAt === undefined &&
-    isSubagentDeliveryClosed(entry)
+    isSubagentDeliveryClosed(entry) &&
+    !keepsUndeliveredSubagentResult(entry)
   );
 }
 
 function hasSettledCleanupObligations(entry: SubagentRunRecord): boolean {
+  const authority = getRecordedSubagentChildAuthority(entry);
   return (
-    getRecordedSubagentChildAuthority(entry).status !== "mismatch" &&
+    authority.status !== "mismatch" &&
     typeof entry.execution.endedAt === "number" &&
     (entry.retireAfterSettle !== true || isSubagentRetirementSettled(entry)) &&
     (subagentRuns.isCompletionAuthorityRetired(entry) ||
       (!entry.killIntent && !entry.killReconciliation && !entry.requesterSettleWake)) &&
+    (!entry.requesterSettleWake?.requesterYieldBatch ||
+      (authority.requesterAgentId !== undefined &&
+        !listAgentIds(getRuntimeConfig()).includes(authority.requesterAgentId))) &&
     !isDeliverySuspended(entry)
   );
 }

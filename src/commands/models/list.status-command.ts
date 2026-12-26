@@ -43,6 +43,7 @@ import {
   resolveProviderEnvAuthLookupMaps,
 } from "../../agents/model-auth-env-vars.js";
 import { resolveEnvApiKey } from "../../agents/model-auth.js";
+import { resolveIndependentFallbackRoutes } from "../../agents/model-fallback-routes.js";
 import { resolveNativeCommandAuthRoute } from "../../agents/model-native-command-auth.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
@@ -317,11 +318,16 @@ async function runModelsStatusCommand(
         opts.check && !agentId && !rawModel && !resolved
           ? resolveConfiguredModelRef({ ...modelOptions, agentId: workspaceAgentId })
           : undefined;
-      const textModelRefs = [
-        ...(defaultLabel ? [defaultLabel] : []),
-        ...(implicitDefault ? [implicitDefault] : []),
-        ...fallbacks,
-      ];
+      const textModelRefs = implicitDefault
+        ? [
+            implicitDefault,
+            ...resolveIndependentFallbackRoutes({
+              cfg,
+              agentId: workspaceAgentId,
+              ...DISPLAY_MODEL_PARSE_OPTIONS,
+            }),
+          ]
+        : [...(defaultLabel ? [defaultLabel] : []), ...fallbacks];
       const imageModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.imageModel) ?? "";
       const imageFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.imageModel);
       const utility = resolveStatusUtilityModel({ cfg, agentId: workspaceAgentId, gatewayCatalog });

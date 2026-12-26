@@ -24,7 +24,7 @@ import {
 import { loadPluginCohortRecovery } from "../infra/update-run-recovery-store.js";
 import { beginUpdatePluginCohort } from "../plugins/update-cohort-recovery.js";
 import * as exec from "../process/exec.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveRuntimeServiceVersion } from "../version.js";
 import { finalizeRestartUpdateRun } from "./server-restart-update-run.js";
@@ -69,13 +69,12 @@ function prepareManagedRestore(
   });
 }
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
+afterEach(async () => {
+  await closeStateDatabaseForTest();
   clearRuntimeConfigSnapshot();
   vi.unstubAllEnvs();
   runtimeBuildId = null;
   directories.cleanup();
-  clearRuntimeConfigSnapshot();
 });
 
 describe("update restart verification ownership", () => {

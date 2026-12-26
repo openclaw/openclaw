@@ -57,6 +57,7 @@ type DispatchScenario = {
   outcome?: "completed" | "failed-retryable";
   turnAdoptionLifecycle?: DispatchParams["turnAdoptionLifecycle"];
   suppressFailureFallback?: boolean;
+  preserveSendTyping?: boolean;
 };
 
 const BOT_TOKEN = "123456:telegram-progress-http-fixture";
@@ -218,6 +219,8 @@ export function createTelegramDispatchHttpFixture() {
           visibleMessages.set(messageId, text);
           if (fields.reply_markup !== undefined) {
             visibleMarkup.set(messageId, fields.reply_markup);
+          } else {
+            visibleMarkup.delete(messageId);
           }
           respondJson(response, {
             message_id: messageId,
@@ -468,10 +471,12 @@ export function createTelegramDispatchHttpFixture() {
       scenario?.onDispatch?.(cfg);
       const errors: string[] = [];
       const context = scenario?.context ?? createContext();
-      context.sendTyping = () => {
-        typingSend = bot.api.sendChatAction(context.chatId, "typing").then(() => undefined);
-        return typingSend;
-      };
+      if (!scenario?.preserveSendTyping) {
+        context.sendTyping = () => {
+          typingSend = bot.api.sendChatAction(context.chatId, "typing").then(() => undefined);
+          return typingSend;
+        };
+      }
       if (scenario?.accountId) {
         context.accountId = scenario.accountId;
         context.route.accountId = scenario.accountId;

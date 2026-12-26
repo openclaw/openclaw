@@ -10,7 +10,7 @@ export type DeferredShellOutcome =
   | { kind: "exited"; exitCode: number };
 export type RecordDeferredShellOutcome = (
   outcome: DeferredShellOutcome,
-  options?: { requireAdmittingWriter: true },
+  options?: { requireAdmittingWriter: true; noticeStored?: boolean },
 ) => Promise<void>;
 export type ShellCallReceipt = {
   runId: string;

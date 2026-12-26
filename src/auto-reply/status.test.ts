@@ -35,7 +35,7 @@ import {
 
 const { listPluginCommands } = vi.hoisted(() => ({
   listPluginCommands: vi.fn(
-    (): Array<{ name: string; description: string; pluginId: string }> => [],
+    (_channel?: string): Array<{ name: string; description: string; pluginId: string }> => [],
   ),
 }));
 
@@ -329,8 +329,8 @@ it("lists commands with aliases and hints", () => {
   expect(text).toContain("ℹ️ Slash commands");
   expect(text).toContain("Status");
   expect(text).toContain("/demo_skill - Demo skill");
-  expect(text).toContain("/commands - List all slash commands.");
-  expect(text).toContain("/skill - Run a skill by name.");
+  expect(text).toContain("/commands - List or search all commands.");
+  expect(text).toContain("/skill - List or run skills.");
   expect(text).toContain("/think (/thinking, /t) - Set thinking level.");
   expect(text).toContain("/compact - Compact the session context.");
   expect(text).toMatch(/\/models - \S/);
@@ -356,6 +356,20 @@ it("includes plugin commands in the paginated list", () => {
   const pluginPage = pages.find((page) => page.text.includes("/plugin_cmd (demo-plugin)"));
   expect(pluginPage?.text).toContain("Plugins");
   expect(pluginPage?.text).toContain("/plugin_cmd (demo-plugin) - Plugin command");
+});
+
+it("searches commands by every word and says when nothing matches", () => {
+  listPluginCommands.mockReturnValue([
+    { name: "plugin_cmd", description: "Plugin command", pluginId: "demo-plugin" },
+  ]);
+  const search = (query: string) =>
+    buildCommandsMessagePaginated(commandConfig, undefined, { surface: "telegram", query });
+  const found = search("Plugin CMD");
+  expect(listPluginCommands).toHaveBeenLastCalledWith("telegram");
+  expect(found.text).toContain("Commands matching “Plugin CMD” (1)");
+  expect(found.text).toContain("/plugin_cmd (demo-plugin) - Plugin command");
+  expect(found.text).not.toContain("/stop");
+  expect(search("nothing-like-this").text).toContain("No commands match “nothing-like-this”");
 });
 
 const tool = (id: string, label: string, description: string, pluginId?: string) => ({

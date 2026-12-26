@@ -21,6 +21,7 @@ import {
   toolGrantNames,
 } from "../../shared/tool-grant.js";
 import { formatAgentRuntimeName } from "../../status/agent-runtime-label.js";
+import { readRunExecutionGrant } from "../admitted-run-context.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
@@ -55,7 +56,7 @@ import {
   resolveWebSearchToolPolicy,
   type WebSearchToolPolicyParams,
 } from "../web-search-tool-policy.js";
-import { AgentHarnessPreflightError } from "./errors.js";
+import { AgentHarnessPreflightError, recordAgentHarnessPreflightOwner } from "./errors.js";
 import {
   collectHarnessSafeDeniedToolNames,
   policyDeniesAllTools,
@@ -239,7 +240,8 @@ type ExecutionEnvironmentParams = Pick<
   | "swarmCollector"
   | "senderIsOwner"
   | "scheduledToolPolicy"
-> & { toolsAllow?: ToolGrant };
+> &
+  Parameters<typeof readRunExecutionGrant>[0] & { toolsAllow?: ToolGrant };
 
 /**
  * `consented`: the turn may use the runtime's own permissions (remembered or per-chat
@@ -394,10 +396,17 @@ function assertPreparedAgentHarnessExecutionEnvironment(
         : params.permissionMode,
   });
   if (restriction) {
-    throw new AgentHarnessPreflightError(restriction.message, {
+    const message =
+      restriction.reason === "permission-mode" &&
+      readRunExecutionGrant(params)?.scheduledOwnerReadOnly
+        ? `${harness.label} requires Full access, but the scheduling conversation is Read only. If no fallback can run, choose a model that supports Read only for this job: openclaw automations edit <jobId> --model <provider/model>`
+        : restriction.message;
+    const error = new AgentHarnessPreflightError(message, {
       scope: "harness",
-      userMessage: restriction.message,
+      userMessage: message,
     });
+    recordAgentHarnessPreflightOwner(error, harness.id);
+    throw error;
   }
   const consented = nativeRuntimeConsent === harness.id;
   return {
