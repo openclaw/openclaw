@@ -28,6 +28,7 @@ const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"),
 });
 
 const MICROPHONE_HOVER_DELAY_MS = 250;
+const STOP_AFTER_SEND_GUARD_MS = 700;
 const microphoneHoverStyle = {
   "--chat-microphone-reveal-delay": `${MICROPHONE_HOVER_DELAY_MS}ms`,
 };
@@ -235,7 +236,9 @@ export function ComposerDictationSendAction(props: {
 }
 
 export function renderChatAbortActionSolid(
-  props: Pick<ChatRunControlsProps, "canStop" | "onAbort">,
+  props: Pick<ChatRunControlsProps, "canStop" | "onAbort"> & {
+    shouldIgnoreClick?: (event: MouseEvent) => boolean;
+  },
 ) {
   const label = () => t("chat.runControls.stop");
   return (
@@ -247,7 +250,11 @@ export function renderChatAbortActionSolid(
           </span>
           <button
             class="chat-send-btn chat-send-btn--stop"
-            onClick={() => props.onAbort?.()}
+            onClick={(event: MouseEvent) => {
+              if (!props.shouldIgnoreClick?.(event)) {
+                props.onAbort?.();
+              }
+            }}
             disabled={!props.onAbort}
             aria-label={label()}
           >
@@ -320,6 +327,13 @@ export function renderChatPrimaryActionsSolid(
   const voiceErrored = () => props.voiceStatus === "error";
   const cameraLabel = () =>
     t(props.voiceVideoEnabled ? "chat.composer.turnCameraOff" : "chat.composer.turnCameraOn");
+  let pointerSentAt = -Infinity;
+  const noteSendClick = (event: MouseEvent) => {
+    pointerSentAt = event.detail > 0 ? performance.now() : -Infinity;
+  };
+  const ignoreStopAfterPointerSend = (event: MouseEvent) =>
+    event.detail > 0 && performance.now() - pointerSentAt < STOP_AFTER_SEND_GUARD_MS;
+
   const sendDisabledReason = () =>
     props.canSend && canSubmitBeforeChatHistory(props.draft) ? null : props.submitDisabledReason;
   const sendBusy = () => props.sending || Boolean(sendDisabledReason() && props.submitPending);
@@ -371,7 +385,10 @@ export function renderChatPrimaryActionsSolid(
       </Show>
       <button
         class={["chat-send-btn chat-send-btn--send", { "chat-send-btn--sending": props.sending }]}
-        onClick={(event) => props.onSend(event)}
+        onClick={(event) => {
+          noteSendClick(event);
+          props.onSend(event);
+        }}
         disabled={props.recalling || !hasSendableContent()}
         aria-label={sendStatus() ?? description()}
         aria-busy={
@@ -434,7 +451,7 @@ export function renderChatPrimaryActionsSolid(
           <SendAction />
         )
       ) : props.canStop && !hasSendableContent() ? (
-        <AbortAction {...props} />
+        <AbortAction {...props} shouldIgnoreClick={ignoreStopAfterPointerSend} />
       ) : showIdleTalk() ? (
         <ComposerTalkStartButton onStart={() => props.onToggleVoice?.()} />
       ) : (
