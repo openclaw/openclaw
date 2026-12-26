@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
@@ -21,6 +22,7 @@ import { describeR2Target, type R2Settings } from "./settings.js";
 const PART_BYTES = 64 * 1024 * 1024;
 const MAX_PARTS = 10_000;
 const DOWNLOAD_RETRIES_PER_PART = 8;
+const UPLOAD_TOKEN = "openclaw-upload";
 
 class R2StorageError extends Error {}
 
@@ -148,13 +150,39 @@ export function createR2Backend(
     return joined;
   };
 
+  async function publishedByThisUpload(
+    Key: string,
+    token: string,
+    sizeBytes: number,
+    error: unknown,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const code = error instanceof S3ServiceException ? error.$metadata.httpStatusCode : undefined;
+    if (code !== 409 && code !== 412) {
+      return false;
+    }
+    try {
+      const head = await client.send(new HeadObjectCommand({ Bucket: settings.bucket, Key }), {
+        abortSignal: signal,
+      });
+      return head.ContentLength === sizeBytes && head.Metadata?.[UPLOAD_TOKEN] === token;
+    } catch {
+      return false;
+    }
+  }
+
   async function multipart(
     Key: string,
     body: AsyncIterable<Uint8Array>,
     opts: { sizeBytes?: number; signal?: AbortSignal },
   ): Promise<{ sizeBytes: number }> {
+    const token = randomUUID();
     const { UploadId } = await client.send(
-      new CreateMultipartUploadCommand({ Bucket: settings.bucket, Key }),
+      new CreateMultipartUploadCommand({
+        Bucket: settings.bucket,
+        Key,
+        Metadata: { [UPLOAD_TOKEN]: token },
+      }),
       { abortSignal: opts.signal },
     );
     if (!UploadId) {
@@ -212,14 +240,20 @@ export function createR2Backend(
         await sendPart();
       }
       opts.signal?.throwIfAborted();
-      await client.send(
-        new CompleteMultipartUploadCommand({
-          ...upload,
-          MultipartUpload: { Parts: parts },
-          IfNoneMatch: "*",
-        }),
-        { abortSignal: opts.signal },
-      );
+      try {
+        await client.send(
+          new CompleteMultipartUploadCommand({
+            ...upload,
+            MultipartUpload: { Parts: parts },
+            IfNoneMatch: "*",
+          }),
+          { abortSignal: opts.signal },
+        );
+      } catch (error) {
+        if (!(await publishedByThisUpload(Key, token, sizeBytes, error, opts.signal))) {
+          throw error;
+        }
+      }
       return { sizeBytes };
     } catch (error) {
       try {
@@ -272,16 +306,24 @@ export function createR2Backend(
         }
         assertSize(opts.sizeBytes, sizeBytes);
         opts.signal?.throwIfAborted();
-        await client.send(
-          new PutObjectCommand({
-            Bucket: settings.bucket,
-            Key,
-            Body: buffer,
-            ContentLength: sizeBytes,
-            IfNoneMatch: "*",
-          }),
-          { abortSignal: opts.signal },
-        );
+        const token = randomUUID();
+        try {
+          await client.send(
+            new PutObjectCommand({
+              Bucket: settings.bucket,
+              Key,
+              Body: buffer,
+              ContentLength: sizeBytes,
+              IfNoneMatch: "*",
+              Metadata: { [UPLOAD_TOKEN]: token },
+            }),
+            { abortSignal: opts.signal },
+          );
+        } catch (error) {
+          if (!(await publishedByThisUpload(Key, token, sizeBytes, error, opts.signal))) {
+            throw error;
+          }
+        }
         return { sizeBytes };
       } catch (error) {
         throw storageError(error, settings, "upload");
