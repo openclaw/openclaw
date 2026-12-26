@@ -58,51 +58,56 @@ export function registerVoiceCall(
   let cli: Parameters<OpenClawPluginApi["registerCli"]>[0] | undefined;
   const methods = new Map<string, Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1]>();
   const methodScopes = new Map<string, string | undefined>();
+  let gatewayStart: Parameters<typeof api.on<"gateway_start">>[1] | undefined;
   let transcriptReader:
     | Parameters<OpenClawPluginApi["registerMemoryTranscriptReader"]>[0]
     | undefined;
-  plugin.register(
-    createTestPluginApi({
-      id: "voice-call",
-      name: "Voice Call",
-      description: "test",
-      version: "0",
-      registrationMode: params.registrationMode ?? "full",
-      pluginConfig: params.config ?? { provider: "mock" },
-      config: params.coreConfig ?? {},
-      runtime: {
-        tts: { textToSpeechTelephony: vi.fn() },
-        config: { current: () => ({}) },
-        agent: { session: createMockSessionRuntime(params.sessionStore ?? {}) },
-      } as unknown as OpenClawPluginApi["runtime"],
-      logger: params.logger ?? createVoiceCallLogger(),
-      registerGatewayMethod: (method, handler, options) => {
-        methods.set(method, handler);
-        methodScopes.set(method, options?.scope);
-      },
-      registerTool: (registration) => {
-        toolFactory =
-          typeof registration === "function"
-            ? (registration as unknown as ToolFactory)
-            : () => registration as unknown as VoiceCallTestTool;
-      },
-      registerCli: (registrar) => {
-        cli = registrar;
-      },
-      registerMemoryTranscriptReader: (reader) => {
-        transcriptReader = reader;
-      },
-      registerService: (registered) => {
-        service = registered;
-        if (params.startOnRegistration) {
-          if (registered.apiVersion !== 2) {
-            throw new Error("Expected scheduler-owned voice-call service");
-          }
-          void registered.start(params.startOnRegistration);
+  const api = createTestPluginApi({
+    id: "voice-call",
+    name: "Voice Call",
+    description: "test",
+    version: "0",
+    registrationMode: params.registrationMode ?? "full",
+    pluginConfig: params.config ?? { provider: "mock" },
+    config: params.coreConfig ?? {},
+    runtime: {
+      tts: { textToSpeechTelephony: vi.fn() },
+      config: { current: () => ({}) },
+      agent: { session: createMockSessionRuntime(params.sessionStore ?? {}) },
+    } as unknown as OpenClawPluginApi["runtime"],
+    logger: params.logger ?? createVoiceCallLogger(),
+    registerGatewayMethod: (method, handler, options) => {
+      methods.set(method, handler);
+      methodScopes.set(method, options?.scope);
+    },
+    registerTool: (registration) => {
+      toolFactory =
+        typeof registration === "function"
+          ? (registration as unknown as ToolFactory)
+          : () => registration as unknown as VoiceCallTestTool;
+    },
+    registerCli: (registrar) => {
+      cli = registrar;
+    },
+    registerMemoryTranscriptReader: (reader) => {
+      transcriptReader = reader;
+    },
+    on: (hookName, handler) => {
+      if (hookName === "gateway_start") {
+        gatewayStart = handler as typeof gatewayStart;
+      }
+    },
+    registerService: (registered) => {
+      service = registered;
+      if (params.startOnRegistration) {
+        if (registered.apiVersion !== 2) {
+          throw new Error("Expected scheduler-owned voice-call service");
         }
-      },
-    }),
-  );
+        void registered.start(params.startOnRegistration);
+      }
+    },
+  });
+  plugin.register(api);
   if (service?.apiVersion !== 2 || !toolFactory || !cli) {
     throw new Error("Missing voice-call registration");
   }
@@ -115,5 +120,6 @@ export function registerVoiceCall(
     methodScopes,
     transcriptReader,
     tool: () => factory({}),
+    gatewayStart: () => void gatewayStart?.({ port: 0 }, { port: 0 }),
   };
 }
