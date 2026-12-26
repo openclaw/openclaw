@@ -217,7 +217,10 @@ describe("downloads that finish on the browser's own filesystem", () => {
     const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-remote-download-"));
     onTestFinished(async () => await fs.rm(rootDir, { recursive: true, force: true }));
     const browser = { files: [browserPath], streamOpen: false, openPages: [] as object[] };
-    const newCDPSession = async () => {
+    const newCDPSession = async (reader: { isClosed: () => boolean }) => {
+      if (reader.isClosed()) {
+        throw new Error("Target page, context or browser has been closed");
+      }
       let selected = "";
       let attached = true;
       let offset = 0;
@@ -225,6 +228,9 @@ describe("downloads that finish on the browser's own filesystem", () => {
         selected = params?.files?.[0] ?? selected;
         if (!attached || (method === "IO.read" && !browser.files.includes(selected))) {
           throw new Error(attached ? "Protocol error (IO.read): Read failed" : "Session closed");
+        }
+        if (method === "Runtime.callFunctionOn" && params && "returnByValue" in params) {
+          return { result: { value: browser.files.includes(selected) ? contents.length : 0 } };
         }
         browser.streamOpen = method === "IO.read" || (browser.streamOpen && method !== "IO.close");
         if (method === "IO.read") {
@@ -278,6 +284,24 @@ describe("downloads that finish on the browser's own filesystem", () => {
       }
       expect(state.unreportedDownloads).toEqual([]);
     }
+  });
+
+  it("keeps a late download for the next wait after a read that fails in passing", async () => {
+    let failing = false;
+    const { state, emit, rootDir } = await openRemotePage(async () => {
+      if (failing) {
+        failing = false;
+        throw new Error("Protocol error (IO.read): Read failed");
+      }
+    });
+    emit();
+    await fs.rm((await state.unreportedDownloads![0]!.saved).path);
+    failing = true;
+    const output = path.join(rootDir, "a.bin");
+    const wait = () => waitForDownloadViaPlaywright({ ...target, rootDir, path: output });
+    await expect(wait()).rejects.toThrow("Read failed");
+    await wait();
+    await expect(fs.readFile(output)).resolves.toEqual(contents);
   });
 
   it.each([{ closes: "before" }, { closes: "during" }])(

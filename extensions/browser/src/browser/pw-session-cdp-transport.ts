@@ -1,11 +1,9 @@
 import type { lookup as dnsLookupCb } from "node:dns";
-import fs from "node:fs";
 import path from "node:path";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { Browser, ConnectOverCDPTransport } from "playwright-core";
@@ -67,7 +65,15 @@ type CdpTransportOptions = {
   preparedTransport?: ConnectOverCDPTransport;
   engine?: BrowserEngineId;
   noDefaults?: boolean;
+  downloadDir?: string;
 };
+
+const remoteDownloadDirs = new WeakMap<Browser, string>();
+
+export function browserSidePath(browser: Browser | null, file: string): string {
+  const dir = browser ? remoteDownloadDirs.get(browser) : undefined;
+  return dir ? path.posix.join(dir, path.basename(file)) : file;
+}
 
 async function openCdpTransportSocket(
   connectionUrl: string,
@@ -120,15 +126,6 @@ async function openCdpTransportSocket(
   return wire;
 }
 
-const posixDownloads = new WeakSet<Browser>();
-const posixDownloadPath = (dir: string) => path.posix.join("/tmp/openclaw", path.basename(dir));
-
-export function browserSidePath(browser: Browser | null, file: string): string {
-  return browser && posixDownloads.has(browser)
-    ? path.posix.join(posixDownloadPath(path.dirname(file)), path.basename(file))
-    : file;
-}
-
 export async function connectOverCdpTransport(
   connectionUrl: string,
   opts: CdpTransportOptions,
@@ -139,13 +136,8 @@ export async function connectOverCdpTransport(
   const translateLocalDownloads =
     !opts.preparedTransport && isWSL2Sync() && isLoopbackHost(new URL(connectionUrl).hostname);
   const wire = opts.preparedTransport ?? (await openCdpTransportSocket(connectionUrl, opts));
-  let artifactsDir: string | undefined;
-  const removeArtifacts = () =>
-    artifactsDir && fs.promises.rm(artifactsDir, { recursive: true, force: true }).catch(() => {});
   let versionCommandId: number | undefined;
   let windowsBrowser = false;
-  let posixDownloadDir = false;
-  const windowsHost = process.platform === "win32";
   const pageTargetIdsBySession = new Map<string, string>();
   const pendingTargetCommands = new Map<number, string>();
   let trackInitializationCommands = true;
@@ -165,7 +157,6 @@ export async function connectOverCdpTransport(
         return;
       }
       transportClosed = true;
-      void removeArtifacts();
       networkLog.clear();
       observationSources.clear();
       normalizer?.clear();
@@ -239,23 +230,15 @@ export async function connectOverCdpTransport(
           pendingTargetCommands.set(id, sessionId);
         }
         const method = readStringField(command, "method");
-        if (
-          (translateLocalDownloads || windowsHost) &&
-          method === "Browser.getVersion" &&
-          typeof id === "number"
-        ) {
+        if (translateLocalDownloads && method === "Browser.getVersion" && typeof id === "number") {
           versionCommandId = id;
         }
         let outgoing = message;
-        if (posixDownloadDir && method === "Browser.setDownloadBehavior") {
-          const params = asOptionalRecord(command?.params);
-          const downloadPath = readStringField(params, "downloadPath");
-          if (downloadPath) {
-            const next = { ...params, downloadPath: posixDownloadPath(downloadPath) };
-            outgoing = { ...command, params: next };
-          }
+        if (opts.downloadDir && method === "Browser.setDownloadBehavior") {
+          const params = { ...asOptionalRecord(command?.params), downloadPath: opts.downloadDir };
+          outgoing = { ...command, params };
         }
-        if (translateLocalDownloads && windowsBrowser && method === "Browser.setDownloadBehavior") {
+        if (windowsBrowser && method === "Browser.setDownloadBehavior") {
           const params = asOptionalRecord(command?.params);
           const downloadPath = readStringField(params, "downloadPath");
           if (downloadPath) {
@@ -339,7 +322,6 @@ export async function connectOverCdpTransport(
               versionCommandId = undefined;
               const userAgent = readStringField(asOptionalRecord(parsed.result), "userAgent");
               windowsBrowser = userAgent?.includes("Windows NT") ?? false;
-              posixDownloadDir = windowsHost && (userAgent?.includes("Linux") ?? false);
             }
             if (typeof id === "number") {
               pendingTargetCommands.delete(id);
@@ -385,22 +367,19 @@ export async function connectOverCdpTransport(
       onclose: (reason?: string) =>
         scheduleTransportClosed(closingReason ?? reason ?? "CDP socket closed"),
     });
-    artifactsDir = fs.mkdtempSync(path.join(resolvePreferredOpenClawTmpDir(), "playwright-"));
     const browser = await getPlaywrightCore().chromium.connectOverCDP(transport, {
-      artifactsDir,
       timeout: opts.timeout,
       noDefaults: opts.noDefaults,
     });
     cdpNetworkLogs.set(browser, networkLog);
-    if (posixDownloadDir) {
-      posixDownloads.add(browser);
+    if (opts.downloadDir) {
+      remoteDownloadDirs.set(browser, opts.downloadDir);
     }
     trackInitializationCommands = false;
     pageTargetIdsBySession.clear();
     pendingTargetCommands.clear();
     return browser;
   } catch (error) {
-    void removeArtifacts();
     networkLog.clear();
     observationSources.clear();
     normalizer?.clear();

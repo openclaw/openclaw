@@ -14,6 +14,8 @@ import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
 
 export class DownloadGoneError extends Error {}
 class DownloadOpenError extends Error {}
+const OPEN_FAILED = "Could not open the download. Close any dialog, then try again.";
+const SETUP_TIMEOUT_MS = 5_000;
 
 type BrowserDownloadCaptureState = {
   downloadWaiterDepth: number;
@@ -51,7 +53,7 @@ function buildManagedDownloadPath(rootDir: string, fileName: string): string {
   return path.join(rootDir, `${id}-${safeName}`);
 }
 
-async function openBrowserFile(send: CDPSession["send"], browserPath: string): Promise<string> {
+async function openBrowserFile(send: CDPSession["send"], browserPath: string) {
   const { frameTree } = await send("Page.getFrameTree");
   const frameId = frameTree.frame.id;
   const { executionContextId } = await send("Page.createIsolatedWorld", { frameId });
@@ -65,21 +67,33 @@ async function openBrowserFile(send: CDPSession["send"], browserPath: string): P
   const functionDeclaration = "function() { return this.files[0]; }";
   const { result } = await send("Runtime.callFunctionOn", { objectId, functionDeclaration });
   const { uuid } = await send("IO.resolveBlob", { objectId: result.objectId ?? "" });
-  return `blob:${uuid}`;
+  return { handle: `blob:${uuid}`, objectId };
+}
+
+async function isBrowserFileGone(
+  send: CDPSession["send"],
+  objectId: string | undefined,
+  browserPath: string,
+) {
+  await send("DOM.setFileInputFiles", { objectId, files: [browserPath] });
+  const functionDeclaration = "function() { return this.files[0].size; }";
+  const request = { objectId, functionDeclaration, returnByValue: true };
+  return (await send("Runtime.callFunctionOn", request)).result.value === 0;
 }
 
 async function* readBrowserFile(send: CDPSession["send"], file: string, signal?: AbortSignal) {
   const open = () => openBrowserFile(send, file);
-  const handle = await withTimeout(open().catch(open), 5_000).catch((cause: unknown) => {
-    throw new DownloadOpenError("Could not open the download. Close any dialog, then try again.", {
-      cause,
-    });
-  });
+  const { handle, objectId } = await withTimeout(open().catch(open), 5_000).catch(
+    (cause: unknown) => {
+      throw new DownloadOpenError(OPEN_FAILED, { cause });
+    },
+  );
   try {
     for (let eof = false; !eof;) {
       const read = withTimeout(send("IO.read", { handle, size: 1024 * 1024 }), 30_000);
-      const chunk = await racePromiseWithAbortSignal(read, signal).catch((cause: unknown) => {
-        if (cause instanceof Error && cause.message.includes("Protocol error")) {
+      const chunk = await racePromiseWithAbortSignal(read, signal).catch(async (cause: unknown) => {
+        const gone = () => withTimeout(isBrowserFileGone(send, objectId, file), 5_000);
+        if (!signal?.aborted && (await gone().catch(() => false))) {
           throw new DownloadGoneError("The browser lost the file. Download it again.", { cause });
         }
         throw cause;
@@ -95,12 +109,25 @@ async function* readBrowserFile(send: CDPSession["send"], file: string, signal?:
 async function copyFromBrowser(page: Page, file: string, target: string, signal?: AbortSignal) {
   const context = page.context();
   const source = browserSidePath(context.browser(), file);
-  const copy = async (reader: Page) =>
-    await withPageScopedCdpClient({
-      page: reader,
-      fn: async (send) =>
-        await fs.writeFile(target, readBrowserFile(send, source, signal), { signal }),
-    });
+  const copy = async (reader: Page) => {
+    const setup = new AbortController();
+    const timer = setTimeout(() => setup.abort(), SETUP_TIMEOUT_MS);
+    try {
+      await withPageScopedCdpClient({
+        page: reader,
+        signal: setup.signal,
+        fn: async (send) => {
+          clearTimeout(timer);
+          await fs.writeFile(target, readBrowserFile(send, source, signal), { signal });
+        },
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw setup.signal.aborted ? new DownloadOpenError(OPEN_FAILED, { cause: error }) : error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const open = [page, ...context.pages().filter((other) => other !== page)];
   for (const reader of open.filter((candidate) => !candidate.isClosed()).slice(0, 2)) {
     try {
@@ -112,7 +139,14 @@ async function copyFromBrowser(page: Page, file: string, target: string, signal?
       }
     }
   }
-  const spare = await context.newPage();
+  const opening = context.newPage();
+  const spare = await withTimeout(
+    racePromiseWithAbortSignal(opening, signal),
+    SETUP_TIMEOUT_MS,
+  ).catch((error: unknown) => {
+    void opening.then((late) => late.close()).catch(() => {});
+    throw error;
+  });
   try {
     await copy(spare);
   } finally {

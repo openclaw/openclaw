@@ -14,7 +14,9 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { deleteBridgeAuthForPort, setBridgeAuthForPort } from "./bridge-auth-registry.js";
 import type { ResolvedBrowserConfig } from "./config.js";
 import { listenBrowserHttpServer } from "./http-listen.js";
+import { normalizeCdpUrl } from "./pw-session-state.js";
 import { stopBrowserBridgeRuntime } from "./runtime-lifecycle.js";
+import { sandboxDownloadDirs } from "./sandbox-downloads.js";
 import type { BrowserServerState, ProfileContext } from "./server-context.js";
 import {
   hasVerifiedBrowserAuth,
@@ -175,6 +177,13 @@ export async function startBrowserBridgeServer(params: {
   state.port = resolvedPort;
   state.resolved.controlPort = resolvedPort;
   bridgeStates.set(server, state);
+  if (params.resolveSandboxNoVncToken) {
+    for (const { cdpUrl } of Object.values(state.resolved.profiles)) {
+      if (cdpUrl) {
+        sandboxDownloadDirs.set(normalizeCdpUrl(cdpUrl), "/tmp/openclaw-downloads");
+      }
+    }
+  }
 
   setBridgeAuthForPort(resolvedPort, { token: authToken, password: authPassword });
 
@@ -212,6 +221,11 @@ async function stopBrowserBridgeServerOnce(server: Server): Promise<void> {
   );
   if (failed) {
     throw failed.reason;
+  }
+  for (const { cdpUrl } of Object.values(state.resolved.profiles)) {
+    if (cdpUrl) {
+      sandboxDownloadDirs.delete(normalizeCdpUrl(cdpUrl));
+    }
   }
   bridgeStates.delete(server);
 }
