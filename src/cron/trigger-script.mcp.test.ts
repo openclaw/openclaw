@@ -5,10 +5,16 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  readMcpFixtureMessage,
+  replyMcpFixtureResult,
+  startMcpHttpFixture,
+} from "../agents/agent-bundle-mcp-lifecycle.test-support.js";
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
 import * as agentTools from "../agents/agent-tools.async.js";
 import * as mcpClientLifecycle from "../agents/mcp-client-lifecycle.js";
+import * as monotonicTime from "../shared/monotonic-time.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -159,4 +165,145 @@ it.each(["evaluated", "aborted"] as const)("returns %s before MCP retirement", a
   expect(result.kind === "error" ? result.code : result.kind).toBe(outcome);
   expect(socket.destroyed).toBe(false);
   await closed;
+});
+
+it("recovers the requested MCP server after startup backoff without waiting for unused grants", async ({
+  onTestFinished,
+}) => {
+  let ready = false;
+  let requests = 0;
+  let calls = 0;
+  let unused = 0;
+  const server = await startMcpHttpFixture(async (request, response) => {
+    if (request.url === "/unused") {
+      unused++;
+      response.writeHead(503).end();
+      return;
+    }
+    if (request.method !== "POST") {
+      response.writeHead(405).end();
+      return;
+    }
+    requests++;
+    if (!ready) {
+      response.writeHead(503).end();
+      return;
+    }
+    const message = await readMcpFixtureMessage(request);
+    if (message.method === "initialize") {
+      replyMcpFixtureResult(response, message, {
+        protocolVersion: message.params?.protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: { name: "target", version: "1" },
+      });
+    } else if (message.method === "tools/list") {
+      replyMcpFixtureResult(response, message, {
+        tools: [{ name: "ping", inputSchema: { type: "object" } }],
+      });
+    } else if (message.method === "tools/call") {
+      calls++;
+      replyMcpFixtureResult(response, message, {
+        content: [{ type: "text", text: "pong" }],
+        structuredContent: { pong: true },
+      });
+    } else {
+      response.writeHead(message.method === "server/discover" ? 400 : 202).end();
+    }
+  });
+  onTestFinished(server.close);
+  const workspace = tempDirs.make("openclaw-cron-retry-");
+  const endpoint = (route: string) => ({
+    transport: "streamable-http" as const,
+    url: server.url + route,
+  });
+  const runtime = createCronScriptRuntime({
+    config: {
+      agents: { defaults: { workspace, skipBootstrap: true } },
+      plugins: { enabled: false },
+      mcp: { servers: { target: endpoint("/target"), unused: endpoint("/unused") } },
+    },
+  });
+  const evaluate = () =>
+    runtime.evaluateTrigger({
+      jobId: "mcp-recovery",
+      state: null,
+      script:
+        "return { fire: false, state: { replies: [(await MCP.target.ping({})).structuredContent.pong] } };",
+      toolsAllow: ["target__ping", "unused__*"],
+    });
+  const unavailable = {
+    kind: "error",
+    error: expect.stringContaining('MCP server "target" is unavailable'),
+  };
+  await expect(evaluate()).resolves.toMatchObject(unavailable);
+  const failures = requests;
+  expect(failures).toBeGreaterThan(0);
+  ready = true;
+  await expect(evaluate()).resolves.toMatchObject(unavailable);
+  expect(requests).toBe(failures);
+  vi.spyOn(monotonicTime, "monotonicNow").mockImplementation(() => performance.now() + 31_000);
+  await expect(evaluate()).resolves.toMatchObject({
+    kind: "evaluated",
+    fire: false,
+    state: { replies: [true] },
+  });
+  expect(calls).toBe(1);
+  expect(unused).toBe(0);
+});
+
+it.each([
+  "(await MCP.$api()).servers.length",
+  "[MCP.sources, MCP[trigger.state]].filter(Boolean).length",
+  "[MCP.sources, MCP.teamSources].filter(Boolean).length",
+])("keeps the full granted catalog for %s", async (expression) => {
+  const fixture = createMcpFixture();
+  await expect(
+    fixture.evaluate({
+      toolsAllow: ["sources__list_sources", "team__sources__list_sources"],
+      script: `return {fire:false,state:${expression}};`,
+      state: "teamSources",
+    }),
+  ).resolves.toMatchObject({ kind: "evaluated", state: 2 });
+});
+
+it.each(["Boolean(MCP.broken)", "Boolean(await MCP.broken?.ping({}))"])(
+  "keeps the namespace available when probing %s",
+  async (probe) => {
+    const fixture = createMcpFixture();
+    await expect(
+      fixture.evaluate({
+        toolsAllow: ["sources__list_sources", "broken__*"],
+        script: `return { fire: ${probe} };`,
+      }),
+    ).resolves.toMatchObject({ kind: "evaluated", fire: false });
+  },
+);
+
+it("keeps other grants visible through the script's global this", async () => {
+  const fixture = createMcpFixture();
+  await expect(
+    fixture.evaluate({
+      toolsAllow: ["sources__list_sources", "team__list_sources"],
+      script: `
+        await MCP.sources.listSources({});
+        const other = await this.MCP.team.listSources({ since: "next" });
+        return { fire: false, state: other.structuredContent.since };
+      `,
+    }),
+  ).resolves.toMatchObject({ kind: "evaluated", fire: false, state: "next" });
+});
+
+it("keeps normal discovery for a skipped destructuring default", async () => {
+  const fixture = createMcpFixture();
+  await expect(
+    fixture.evaluate({
+      toolsAllow: ["sources__list_sources", "team__list_sources"],
+      state: { cached: "saved" },
+      script: `
+        const { cached = await MCP.sources.listSources({}) } = trigger.state;
+        return { fire: false, state: cached };
+      `,
+    }),
+  ).resolves.toMatchObject({ kind: "evaluated", fire: false, state: "saved" });
+  expect(fixture.prefixStarted()).toBe(true);
 });

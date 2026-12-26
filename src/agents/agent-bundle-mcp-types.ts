@@ -99,7 +99,7 @@ export type SessionMcpRuntime = {
   activeLeases?: number;
   acquireLease?: () => () => void;
   readonly retiredCatalog?: McpToolCatalog;
-  getCatalog: () => Promise<McpToolCatalog>;
+  getCatalog: (options?: { awaitStartupRetry?: boolean }) => Promise<McpToolCatalog>;
   peekCatalog: () => McpToolCatalog | null;
   getServerRequestTimeoutMs?: (serverName: string) => number | undefined;
   markUsed: () => void;

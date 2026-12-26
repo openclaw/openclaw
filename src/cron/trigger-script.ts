@@ -129,6 +129,7 @@ type PreparedTriggerRuntime = {
   ) => Promise<AnyAgentTool[]>;
   acquireMcpTools?: (
     admitted: AdmittedRunContext,
+    script: string,
     reservedToolNames: readonly string[],
     authority?: ScriptToolAuthority,
   ) => Promise<CronScriptMcpTools | undefined>;
@@ -332,12 +333,14 @@ async function prepareTriggerRuntime(
       };
       const acquireMcpTools: PreparedTriggerRuntime["acquireMcpTools"] = async (
         admitted,
+        script,
         reservedToolNames,
         authority,
       ) => {
         const runId = admitted.operationalRunInstance.runId;
         return acquireCronScriptMcpTools({
           sessionId: runId,
+          script,
           sessionKey,
           agentId,
           config,
@@ -611,7 +614,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       if (cronScriptReferencesMcp(script)) {
         const reservedToolNames = tools.map((tool) => tool.name);
         mcp = await withPluginRuntimeRegistryScope(runtime.pluginRegistry, () =>
-          runtime.acquireMcpTools?.(admitted, reservedToolNames, toolAuthority),
+          runtime.acquireMcpTools?.(admitted, script, reservedToolNames, toolAuthority),
         );
       }
       let mcpUnavailable: string | undefined;

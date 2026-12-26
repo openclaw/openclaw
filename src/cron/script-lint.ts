@@ -1,6 +1,7 @@
 import type { Program } from "acorn";
 import { TOOL_NAME_SEPARATOR } from "../agents/agent-bundle-mcp-names.js";
 import { CODE_MODE_RESERVED_GLOBAL_NAMES } from "../agents/code-mode-catalog.js";
+import { parseCodeModeScriptSyntax } from "../agents/code-mode-script-syntax.js";
 import { CORE_TOOL_DEFINITIONS, CORE_TOOL_GROUPS } from "../agents/core-tool-facts.js";
 import { createRuntimeToolMatcher } from "../agents/tool-policy-match.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy-shared.js";
@@ -91,6 +92,72 @@ function mayNotRun(parent: AnyNode, child: AnyNode): boolean {
     default:
       return false;
   }
+}
+
+const INDIRECT_MCP_ACCESS = new Set(
+  "MCP globalThis ALL_TOOLS API tools catalog namespaces eval Function".split(" "),
+);
+
+const DIRECT_MCP_CONTAINERS = new Set([
+  "BlockStatement",
+  "VariableDeclaration",
+  "ExpressionStatement",
+  "ReturnStatement",
+  "AwaitExpression",
+  "ObjectExpression",
+  "ArrayExpression",
+]);
+
+export function singleCronMcpServer(script: string): string | undefined {
+  const parsed = parseCodeModeScriptSyntax(script);
+  if (!parsed.ok) {
+    return undefined;
+  }
+  let server: string | undefined;
+  const visit = (node: AnyNode, direct: boolean, callee = false): boolean => {
+    if (node.type === "MemberExpression" && identifierName(node.object) === "MCP") {
+      const name = node.computed
+        ? isNode(node.property) && node.property.type === "Literal" && node.property.value
+        : identifierName(node.property);
+      if (
+        !callee ||
+        !direct ||
+        typeof name !== "string" ||
+        (server !== undefined && name !== server)
+      ) {
+        return false;
+      }
+      server = name;
+      return true;
+    }
+    const name = identifierName(node);
+    if (node.type === "ThisExpression" || (name && INDIRECT_MCP_ACCESS.has(name))) {
+      return false;
+    }
+    for (const child of children(node)) {
+      if (!node.computed && (child === node.property || (child === node.key && !node.shorthand))) {
+        continue;
+      }
+      const called =
+        (node.type === "CallExpression" && child === node.callee) ||
+        (callee && child === node.object);
+      const straightLine =
+        called ||
+        DIRECT_MCP_CONTAINERS.has(node.type) ||
+        (node.type === "MemberExpression" && child === node.object) ||
+        (node.type === "Property" && child === node.value) ||
+        (node.type === "VariableDeclarator" && child === node.init);
+      if (!visit(child, direct && straightLine, called)) {
+        return false;
+      }
+    }
+    return (
+      server !== undefined || (node.type !== "ReturnStatement" && node.type !== "ThrowStatement")
+    );
+  };
+  const [wrapper] = nodesOf(parsed.program.body);
+  const scriptBody = isNode(wrapper?.expression) ? wrapper.expression.body : undefined;
+  return isNode(scriptBody) && visit(scriptBody, true) ? server : undefined;
 }
 
 export function findCronScriptDefect(
