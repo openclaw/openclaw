@@ -80,11 +80,12 @@ describe("Codex app inventory across physical process restart", () => {
   });
 
   async function fixture(
-    scheduled: boolean,
+    initiallyScheduled: boolean,
     configuredPlugins: CodexPluginConfig = pluginConfig,
     nativeApps: JsonObject = {},
     manifestId = appId,
   ) {
+    let scheduled = initiallyScheduled;
     const workspaceDir = path.join(tempDir, "workspace");
     const agentDir = path.join(tempDir, "agent");
     const params = createParams(
@@ -457,6 +458,12 @@ describe("Codex app inventory across physical process restart", () => {
       nativeApp,
       nativeLinkPolicy,
       readBinding: () => bindingStore.read(identity),
+      useCalendarSchedule: () => {
+        scheduled = true;
+        params.trigger = "cron";
+        params.scheduledRuntimeAuthority = authority;
+        params.pluginHarnessToolPolicyRestricted = true;
+      },
       recordHistory: (threadId: string) =>
         bindingStore.mutate(identity, {
           kind: "patch",
@@ -965,6 +972,65 @@ describe("Codex app inventory across physical process restart", () => {
     expect(f.readBinding()?.pluginAppsFingerprint).toBe(original);
     expect(f.readBinding()?.pluginAppPolicyContext?.apps[appId]).toBeDefined();
     expect(f.calls.slice(boundary).some(({ method }) => method === "thread/start")).toBe(false);
+  });
+
+  it("keeps a resumed thread when fresh noncallable metadata only adds the connector alias", async () => {
+    const f = await continuation(
+      false,
+      "cold",
+      pluginConfig,
+      {},
+      "asdk_app_0123456789abcdef0123456789abcdef",
+    );
+    f.process.faults.missingAccountInventory = true;
+    f.process.faults.missingInventoryThreadId = f.first.threadId;
+    f.revokeAccount();
+    const recovery = vi.fn(async () => {
+      f.process.faults.missingAccountInventory = false;
+    });
+    f.process.faults.beforeInventory = async () => {
+      f.process.faults.beforeAccountRefresh = recovery;
+    };
+    const boundary = f.calls.length;
+    const second = await f.process.run();
+    expect(recovery).toHaveBeenCalledOnce();
+    expect(second.threadId).toBe(f.first.threadId);
+    expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(true);
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
+    expect(
+      f.calls
+        .slice(boundary)
+        .some(({ method }) => method === "thread/start" || method === "thread/unsubscribe"),
+    ).toBe(false);
+  });
+
+  it("does not recover predecessor Mail after verifying the Calendar-only scheduled policy", async () => {
+    const f = await fixture(false, codexPluginConfig({ allow_all_plugins: true }), {
+      [mailId]: { enabled: true },
+    });
+    const chat = await f.createProcess();
+    const first = await chat.run();
+    expect(Object.keys(first.pluginAppPolicyContext?.apps ?? {}).toSorted()).toEqual(
+      [appId, mailId].toSorted(),
+    );
+    chat.close();
+    f.restartStore();
+    f.useCalendarSchedule();
+    const next = await f.createProcess(first.threadId);
+    const extra = createDeferred<void>();
+    const refresh = vi
+      .fn(async () => {})
+      .mockResolvedValueOnce(undefined)
+      .mockImplementation(() => extra.promise);
+    next.faults.beforeAccountRefresh = refresh;
+    f.appServer.requestTimeoutMs = 400;
+    const second = await next.run().finally(() => extra.resolve());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(Object.keys(second.pluginAppPolicyContext?.apps ?? {})).toEqual([appId]);
+    expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([appId]);
+    expect(next.loadedThreads.get(second.threadId)?.apps).not.toMatchObject({
+      [mailId]: { enabled: true },
+    });
   });
 
   it("preserves a cold denial across equivalent manifest and connector ownership", async () => {

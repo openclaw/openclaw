@@ -432,9 +432,13 @@ export async function startOrResumeThread(
     let rotatedContextEngineBinding = false;
     let prebuiltPluginThreadConfig: CodexPluginThreadConfig | undefined;
     let refreshedPluginThreadConfig: CodexPluginThreadConfig | undefined;
+    const scheduled = Boolean(
+      params.params.scheduledRuntimeAuthority || params.params.trigger === "cron",
+    );
     const recoverLostApps = async (previous: CodexAppServerThreadBinding | undefined) => {
       const provider = params.pluginThreadConfig;
       if (
+        !scheduled &&
         provider?.enabled &&
         prebuiltPluginThreadConfig &&
         lostAdmittedApps(
@@ -452,7 +456,6 @@ export async function startOrResumeThread(
         } catch (error) {
           throwIfAborted();
           if (
-            params.params.scheduledRuntimeAuthority ||
             !(error instanceof Error) ||
             !(error.cause instanceof CodexAppServerRpcError) ||
             error.cause.method !== "config/read"
@@ -467,7 +470,7 @@ export async function startOrResumeThread(
         ).some((app) => app.source !== "account");
         const unavailable = refreshedPluginThreadConfig.diagnostics.some(
           ({ code }) =>
-            (!params.params.scheduledRuntimeAuthority && code === "plugin_config_timeout") ||
+            code === "plugin_config_timeout" ||
             code === "account_app_inventory_unavailable" ||
             (needsPluginInventory &&
               (code === "app_inventory_missing" || code === "app_inventory_stale")),
@@ -505,18 +508,17 @@ export async function startOrResumeThread(
         return undefined;
       }
       throwIfAborted();
-      if (!appliedConfig || !prebuiltPluginThreadConfig) {
+      if (scheduled || !appliedConfig || !prebuiltPluginThreadConfig) {
         return prebuiltPluginThreadConfig;
       }
-      if (
-        prebuiltPluginThreadConfig.fingerprint !== appliedConfig.fingerprint &&
-        (params.params.scheduledRuntimeAuthority ||
-          !differsOnlyByCodexAppOwnershipAlias(appliedConfig, prebuiltPluginThreadConfig))
-      ) {
+      const matchesApplied = (loaded: CodexPluginThreadConfig) =>
+        loaded.fingerprint === appliedConfig.fingerprint ||
+        differsOnlyByCodexAppOwnershipAlias(appliedConfig, loaded);
+      if (!matchesApplied(prebuiltPluginThreadConfig)) {
         return prebuiltPluginThreadConfig;
       }
       const recovered = await recoverLostApps(current);
-      return recovered === prebuiltPluginThreadConfig ? appliedConfig : recovered;
+      return recovered && matchesApplied(recovered) ? appliedConfig : recovered;
     };
     const webSearchBindingChanged =
       binding?.threadId &&
