@@ -110,31 +110,63 @@ export function reconcileQueuedInputs(
   return retained;
 }
 
+export function pageOrderedQueuedInputs(
+  view: ChatPendingInputView,
+): ChatPendingInputView["queuedInputs"] {
+  if (!view.queuedInputPageBounds) {
+    return view.queuedInputs;
+  }
+  const byId = new Map(view.queuedInputs.map((input) => [input.id, input]));
+  return [...view.queuedInputPageBounds.keys()].flatMap((id) => byId.get(id) ?? []);
+}
+
 export function setQueuedInputs(
   view: ChatPendingInputView,
   queuedInputs: ChatPendingInputView["queuedInputs"],
   page?: ChatPendingInputsPage,
-  before?: number,
+  source?: Pick<PendingInputRequest, "before" | "kind"> | "delta",
 ) {
   const ids = new Set(queuedInputs.map((input) => input.id));
-  const order = view.queuedInputPageOrder.filter((id) => ids.has(id));
-  if (page && isCompletePendingInputPage(page)) {
-    view.queuedInputPageOrder = [...ids];
-  } else if (page) {
-    const pageIds = new Set(page.items.map((input) => input.id).filter((id) => ids.has(id)));
-    let at = before === undefined ? order.length : order.findLastIndex((id) => pageIds.has(id)) + 1;
-    for (const id of [...pageIds].toReversed()) {
-      const anchor = order.indexOf(id);
-      if (anchor < 0) {
-        order.splice(at, 0, id);
-      } else {
-        at = anchor;
+  const bounds = view.queuedInputPageBounds;
+  let order = [...(bounds?.keys() ?? view.queuedInputs.map((input) => input.id))].filter((id) =>
+    ids.has(id),
+  );
+  const pageIds = new Set(
+    page?.items.filter((input) => input.queued && ids.has(input.id)).map((input) => input.id),
+  );
+  if (page && source !== "delta") {
+    if (isCompletePendingInputPage(page)) {
+      order = [...ids];
+    } else {
+      let at = order.length;
+      const before = source?.before;
+      if (before !== undefined) {
+        const shared = order.findLastIndex((id) => pageIds.has(id));
+        if (shared >= 0) {
+          at = shared + 1;
+        } else if (source?.kind === "discovery") {
+          const newer = order.findIndex((id) => (bounds?.get(id) ?? 0) >= before);
+          if (newer >= 0) {
+            at = newer;
+          }
+        }
+      }
+      for (const id of [...pageIds].toReversed()) {
+        const anchor = order.indexOf(id);
+        if (anchor < 0) {
+          order.splice(at, 0, id);
+        } else {
+          at = anchor;
+        }
       }
     }
-    view.queuedInputPageOrder = order;
-  } else {
-    view.queuedInputPageOrder = [...new Set([...order, ...ids])];
   }
+  view.queuedInputPageBounds = new Map(
+    [...order, ...ids].map((id) => [
+      id,
+      Math.max(bounds?.get(id) ?? 0, pageIds.has(id) ? (page?.nextBefore ?? 0) : 0),
+    ]),
+  );
   view.queuedInputs = queuedInputs;
 }
 
@@ -288,11 +320,9 @@ export function createPendingInputView(
     page: displayPage,
     revision: pendingInputRevision,
     queuedInputs,
-    queuedInputPageOrder: queuedInputs.map((input) => input.id),
-    get pageOrderedQueuedInputs() {
-      const byId = new Map(this.queuedInputs.map((input) => [input.id, input]));
-      return this.queuedInputPageOrder.flatMap((id) => byId.get(id) ?? []);
-    },
+    queuedInputPageBounds: new Map(
+      queuedInputs.map((input) => [input.id, displayPage.nextBefore ?? 0]),
+    ),
     receiptRunIds: [],
     queuedCount: displayPage.queuedCount ?? 0,
     queueBefore: displayPage.nextBefore,

@@ -103,6 +103,64 @@ async function queueText(host: Parameters<typeof loadChatHistory>[0]) {
   return Array.from(container.querySelectorAll(".chat-queue__text"), (row) => row.textContent);
 }
 
+function makeQueueShelfHost(pendingPage: (before?: number) => ChatPendingInputsPage) {
+  return makeChatHost({
+    sessionKey,
+    currentSessionId: sessionId,
+    chatRunId: "active-run",
+    chatStream: "Working",
+    requestHandlers: {
+      "chat.history": (params: { pendingBefore?: number; inputRunIds?: string[] }) => ({
+        sessionId,
+        pendingInputs: pendingPage(params.pendingBefore),
+        inputReceipts: params.inputRunIds?.map((runId) => ({
+          runId,
+          state: "pending",
+          queued: true,
+        })),
+      }),
+      "chat.steerNow": { status: "queued", reason: "busy" },
+    },
+  });
+}
+
+async function expectQueueShelfAndEmptyEnter(
+  host: ReturnType<typeof makeQueueShelfHost>,
+  expectedIds: string[],
+  expectedRunId: string,
+) {
+  const steers: Promise<void>[] = [];
+  const onSend = vi.fn();
+  const pane = renderChatView({
+    sessionKey,
+    currentSessionId: sessionId,
+    historyState: host,
+    runActive: true,
+    runId: host.chatRunId,
+    stream: host.chatStream,
+    canAbort: true,
+    canSteerNow: true,
+    mobileComposer: false,
+    onQueueSteer: (id) => {
+      steers.push(steerQueuedChatMessage(host, id));
+    },
+    onSend,
+  });
+  await vi.dynamicImportSettled();
+  flush();
+  const rows = pane.querySelectorAll("[data-chat-queue-item]");
+  expect
+    .soft(Array.from(rows, (row) => row.getAttribute("data-chat-queue-item")))
+    .toEqual(expectedIds.map((id) => `pending-input:${id}`));
+  expect(keydownComposer(pane, "Enter").defaultPrevented).toBe(true);
+  await Promise.all(steers);
+  expect(onSend).not.toHaveBeenCalled();
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  expect(requestCalls(host.request, "chat.steerNow").map(([, params]) => params)).toEqual([
+    expect.objectContaining({ sessionKey, sessionId, runId: expectedRunId, retryQueued: true }),
+  ]);
+}
+
 function expectPage(
   host: Parameters<typeof getChatPendingInputs>[0],
   expected: ChatPendingInputsPage,
@@ -421,28 +479,11 @@ describe("server-owned pending input pagination", () => {
     const first = queuedInput("z-first", 1000, "pending:z-first", "run-A");
     const second = queuedInput("a-second", secondAt, "pending:a-second", "run-B");
     const latest = split ? { items: [second], nextBefore: 2 } : { items: [first, second] };
-    const host = makeChatHost({
-      sessionKey,
-      currentSessionId: sessionId,
-      chatRunId: "active-run",
-      chatStream: "Working",
-      requestHandlers: {
-        "chat.history": (params: { pendingBefore?: number; inputRunIds?: string[] }) => ({
-          sessionId,
-          pendingInputs: {
-            ...(params.pendingBefore === 2 ? { items: [first] } : latest),
-            total: 2,
-            queuedCount: 2,
-          },
-          inputReceipts: params.inputRunIds?.map((runId) => ({
-            runId,
-            state: "pending",
-            queued: true,
-          })),
-        }),
-        "chat.steerNow": { status: "queued", reason: "busy" },
-      },
-    });
+    const host = makeQueueShelfHost((before) => ({
+      ...(before === 2 ? { items: [first] } : latest),
+      total: 2,
+      queuedCount: 2,
+    }));
     applyChatPendingInputs(host, { items: [], total: 0, queuedCount: 0 });
     await loadChatPendingInputs(host);
     const reads = requestCalls(host.request, "chat.history");
@@ -452,36 +493,44 @@ describe("server-owned pending input pagination", () => {
       expect(reads[1]?.[1]).toMatchObject({ pendingBefore: 2, inputRunIds: ["run-B"] });
     }
 
-    const steers: Promise<void>[] = [];
-    const onSend = vi.fn();
-    const pane = renderChatView({
-      sessionKey,
-      currentSessionId: sessionId,
-      historyState: host,
-      runActive: true,
-      runId: host.chatRunId,
-      stream: host.chatStream,
-      canAbort: true,
-      canSteerNow: true,
-      mobileComposer: false,
-      onQueueSteer: (id) => {
-        steers.push(steerQueuedChatMessage(host, id));
-      },
-      onSend,
-    });
-    await vi.dynamicImportSettled();
-    flush();
-    const rows = pane.querySelectorAll("[data-chat-queue-item]");
-    expect
-      .soft(Array.from(rows, (row) => row.getAttribute("data-chat-queue-item")))
-      .toEqual(["pending-input:z-first", "pending-input:a-second"]);
-    expect(keydownComposer(pane, "Enter").defaultPrevented).toBe(true);
-    await Promise.all(steers);
-    expect(onSend).not.toHaveBeenCalled();
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-    expect(requestCalls(host.request, "chat.steerNow").map(([, params]) => params)).toEqual([
-      expect.objectContaining({ sessionKey, sessionId, runId: "run-A", retryQueued: true }),
+    await expectQueueShelfAndEmptyEnter(host, ["z-first", "a-second"], "run-A");
+  });
+
+  it("keeps a receipt-backed tied input first on a disjoint Earlier page", async () => {
+    const held = queuedInput("z-held", 1000, "pending:z-held", "run-A");
+    const later = queuedInput("a-later", 1000, "pending:a-later", "run-B");
+    const host = makeQueueShelfHost(() => ({ items: [later], total: 21, queuedCount: 2 }));
+    applyChatPendingInputs(host, { items: [held], total: 21, nextBefore: 21, queuedCount: 1 });
+    await loadChatPendingInputs(host, 21);
+
+    expect(requestCalls(host.request, "chat.history").map(([, params]) => params)).toEqual([
+      expect.objectContaining({ pendingBefore: 21, inputRunIds: ["run-A"] }),
     ]);
+    await expectQueueShelfAndEmptyEnter(host, ["z-held", "a-later"], "run-A");
+  });
+
+  it("inserts a discovered tie before its newer page but after an older held row", async () => {
+    const held = queuedInput("z-held", 1000, "pending:z-held", "run-A");
+    const missing = queuedInput("m-missing", 1000, "pending:m-missing", "run-B");
+    const newest = queuedInput("a-newest", 1000, "pending:a-newest", "run-C");
+    const host = makeQueueShelfHost((before) => {
+      if (before === undefined) {
+        return { items: [newest], nextBefore: 4, total: 4, queuedCount: 3 };
+      }
+      if (before === 4) {
+        return { items: [input], nextBefore: 3, total: 4, queuedCount: 3 };
+      }
+      return { items: [missing], nextBefore: 2, total: 4, queuedCount: 3 };
+    });
+    applyChatPendingInputs(host, { items: [held], total: 1, queuedCount: 1 });
+    await loadChatPendingInputs(host);
+
+    const reads = requestCalls(host.request, "chat.history");
+    expect(reads).toHaveLength(3);
+    expect(reads[0]?.[1]).not.toHaveProperty("pendingBefore");
+    expect(reads[1]?.[1]).toMatchObject({ pendingBefore: 4 });
+    expect(reads[2]?.[1]).toMatchObject({ pendingBefore: 3 });
+    await expectQueueShelfAndEmptyEnter(host, ["z-held", "m-missing", "a-newest"], "run-A");
   });
 
   it("merges an overlapping earlier page in place and appends a tied latest arrival", async () => {

@@ -309,7 +309,7 @@ function mergePendingInputs(
       page?.queuedCount ?? view.queuedCount - view.queuedInputs.length + queuedInputs.length,
     );
     view.queueBefore = page?.nextBefore ?? view.queueBefore;
-    setQueuedInputs(view, queuedInputs);
+    setQueuedInputs(view, queuedInputs, page, "delta");
   }
   publishPendingInputs(state, view ?? createPendingInputView(state, displayPage, queuedInputs));
 }
@@ -561,7 +561,7 @@ export async function fetchPendingInputPage(
         receipts,
         inputRunIds,
       );
-      setQueuedInputs(view, queuedInputs, page, request.before);
+      setQueuedInputs(view, queuedInputs, page, request);
       view.queuedCount = page.queuedCount ?? view.queuedCount;
       recordPendingInputUpdate(state, view, inputRunIds);
       if (request.kind === "discovery" || request.before === undefined) {
