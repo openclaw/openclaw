@@ -12,10 +12,21 @@ const reason = {
   failed: "This message could not be started.",
 };
 
+const heldReason = {
+  revoked:
+    "An update from a background job was held back because permission to deliver it here couldn’t be confirmed.",
+  "policy-refused":
+    "An update from a background job was held back because command notifications are off.",
+};
+const checkFirst =
+  "If you still need it, ask the agent to check what the job did before running it again.";
+
 const catalog = {
   chat: {
     recovery: {
-      tryAt: "Try at {time}",
+      claudeFiveHourLimit: "Claude Code’s 5-hour limit reached",
+      claudeRateLimit: "Claude Code rate limit reached",
+      tryAt: "Try again at {time}",
       tryingAt: "Trying again at {time}",
       limitResetsAt: "limit resets at {time}",
     },
@@ -28,6 +39,11 @@ const catalog = {
       steerUnconfirmed:
         "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
       reason,
+      heldReason,
+      heldResult: {
+        revoked: `${heldReason.revoked} ${checkFirst}`,
+        "policy-refused": `${heldReason["policy-refused"]} ${checkFirst}`,
+      },
       endCause: {
         ...reason,
         reset: `${reason.reset} Send it again if needed.`,

@@ -25,6 +25,7 @@ export type TelegramPendingInboundTarget = {
   chatId: number;
   threadSpec: TelegramThreadSpec;
   senderId: string;
+  stopUpdateId: number | undefined;
 };
 
 type TelegramMessageProcessorTurnContext = {
@@ -112,5 +113,6 @@ export type TelegramInboundDisposition =
   | { kind: "processed" };
 
 export interface TelegramInboundPipeline {
+  cancelPending: (target: TelegramPendingInboundTarget) => number;
   handle: (ctx: Context) => Promise<TelegramInboundDisposition>;
 }

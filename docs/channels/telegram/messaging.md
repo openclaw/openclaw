@@ -54,6 +54,8 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
     | `partial`, `block`   | Answer text appears in a preview message, which becomes the final reply                        |
     | `progress` (default) | One silent status draft while the agent works, then the answer as a normal message             |
 
+    While the agent works, the live message has a **⏹ Stop** button that does the same as `/stop`, for people allowed to use that command. It disappears when the task ends. There is no button when streaming is `off`, before the first live message appears, or when `capabilities.inlineButtons` turns buttons off for the chat.
+
     By default the progress draft shows a status headline, plan steps, and approval requests. Failed tool calls along the way are hidden; errors that end the task are still reported.
 
     | Key under `channels.telegram.streaming`       | Default  | Description                                                       |
@@ -114,6 +116,17 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
   <Accordion title="Native commands and custom commands">
     OpenClaw registers the Telegram command menu when the account starts. `commands.native: "auto"` enables native commands for Telegram.
 
+    The `/` menu stays short: your custom commands, then `/new`, `/stop`, `/status`, `/model`, `/skill`, `/commands` and `/help`. Every other built-in, plugin and skill command still works when you type it.
+
+    - `/commands` lists everything, a page at a time. `/commands <word>` searches it.
+    - `/skill` lists your skills as buttons; tap one to run it. `/skill <name> <request>` runs one with a request. If no skill has that name, `/skill <word>` searches instead. Where [inline buttons](/channels/telegram/rich-messages-and-media#inline-buttons) are off, both lists arrive as text.
+
+    If private chats still show a menu another app set, clear that menu once, then reopen the chat:
+
+    ```bash
+    curl "https://api.telegram.org/bot<token>/deleteMyCommands" -d 'scope={"type":"all_private_chats"}'
+    ```
+
     In groups, end a command with the bot's mention to address it. For example, `/goal read me @your_bot` saves `read me`.
 
     Add custom command menu entries:
@@ -133,11 +146,11 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
 
     Rules: names are normalized (strip leading `/`, lowercase); valid pattern `a-z`, `0-9`, `_`, length 1-32; custom commands cannot override native commands; conflicts/duplicates are skipped and logged.
 
-    Custom commands are menu entries only; they add no behavior. Plugin and skill commands work when typed even if the menu has no room for them.
+    Custom commands are menu entries only; they add no behavior. To put a plugin command or a skill in the menu, add a custom command with the name `/commands` shows for it, including any number at the end, such as `export_session_2`. If several names differ only in hyphens, underscores or capitals, only one of them can be in the menu.
 
     Common setup failures:
 
-    - `setMyCommands failed` with `BOT_COMMANDS_TOO_MUCH` means the menu has too many entries; reduce plugin/skill/custom commands or disable `channels.telegram.commands.native`.
+    - `setMyCommands failed` with `BOT_COMMANDS_TOO_MUCH` means the menu has too many entries; reduce custom commands or disable `channels.telegram.commands.native`.
     - `apiRoot must be the Bot API root` means `channels.telegram.apiRoot` includes a full `/bot<TOKEN>` endpoint. Run `openclaw doctor --fix` to remove that suffix.
     - `getMe returned 401` means Telegram rejected the configured bot token. Update `botToken`, `tokenFile`, or `TELEGRAM_BOT_TOKEN` with the current BotFather token.
     - `setMyCommands failed` with network/fetch errors usually means outbound DNS/HTTPS to `api.telegram.org` is blocked.

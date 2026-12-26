@@ -16,16 +16,11 @@ description: Benchmark, diagnose, and optimize OpenClaw test and plugin-suite ru
      `src/channels/plugins/contracts/test-helpers/AGENTS.md` for shared contract
      helpers.
    - `src/infra/outbound/AGENTS.md` for outbound/media/action tests.
-2. Establish a `pnpm test` or plugin baseline before changing code:
-   - Prefer `pnpm test:perf:groups --full-suite --allow-failures --output <file>`
-     for full-suite ranking.
-   - For bundled plugin breadth, run the smallest relevant `pnpm
-     test:extensions:batch <plugin[,plugin...]>` or plugin-inspector command
-     before jumping to the full extension sweep.
-   - For a scoped hotspot use:
-     `/usr/bin/time -l pnpm test <file-or-files> --maxWorkers=1 --reporter=verbose`
-   - For import-heavy suspicion add:
-     `OPENCLAW_VITEST_IMPORT_DURATIONS=1 OPENCLAW_VITEST_PRINT_IMPORT_BREAKDOWN=1`.
+2. Establish a baseline for the affected scope before editing:
+   - File: `/usr/bin/time -l pnpm test <file-or-files> --maxWorkers=1 --reporter=verbose`.
+   - Imports: add `OPENCLAW_VITEST_IMPORT_DURATIONS=1 OPENCLAW_VITEST_PRINT_IMPORT_BREAKDOWN=1`.
+   - Plugins: start with `pnpm test:extensions:batch <plugin[,plugin...]>` or the relevant plugin inspector.
+   - Full-suite ranking only: `pnpm test:perf:groups --full-suite --allow-failures --output <file>`.
 3. Compare body, import, Vitest and wall times plus max RSS. Rerun noisy files. If grouped execution fails despite passing JSON, report the discrepancy and inspect lane exit and logs. A passing file cannot explain it.
 4. Prioritize dominant files and shared runtime loads. Start with static metadata, parsing, fixtures and setup before changing protocols, providers or memory behavior.
 5. Share lightweight metadata and pure parsers. Load plugin runtimes only for execution. Prefer injected fixtures and loaded plugins over broad mocks. Reuse servers unless handshakes matter. Disable background loops unless testing scheduling.
@@ -152,10 +147,7 @@ pnpm test:perf:groups --report <vitest-json> \
 
 ## Verification
 
-- Always run the targeted test surface that proves the change.
-- Follow [OpenClaw testing](../openclaw-testing/SKILL.md) for focused tests,
-  required builds, proof routing, and publication timing.
-- For test-only changes, run the exact edited tests through that owner's supported command.
+- Follow [OpenClaw testing](../openclaw-testing/SKILL.md#proof-policy) for checks, builds and publication. For test-only edits, run the changed tests with the owner’s command.
 - For plugin SDK/barrel/runtime changes, compare exact commits with
   `pnpm plugin-sdk:api:diff -- --base <base-sha> --head <head-sha>` when the
   public API surface may drift. For PR-local proof, use the branch merge base

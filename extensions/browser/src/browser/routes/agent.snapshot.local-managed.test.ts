@@ -221,6 +221,7 @@ describe("local-managed browser snapshot routes", () => {
         limit: 3,
         timeoutMs: 2_147_483_647,
         options: { interactive: undefined, compact: undefined, maxDepth: 2 },
+        assignRef: expect.any(Function),
       }),
     );
     expect(pw.storeSnapshotRefsViaPlaywright).toHaveBeenCalledWith({
@@ -301,6 +302,7 @@ describe("local-managed browser snapshot routes", () => {
       timeoutMs: undefined,
       urls: undefined,
       delta: undefined,
+      assignRef: expect.any(Function),
       ...expected,
     });
   });

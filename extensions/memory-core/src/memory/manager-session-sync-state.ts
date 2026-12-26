@@ -10,6 +10,8 @@ import {
 import { isActiveMemoryRecallSession } from "../active-memory-recall-session.js";
 import type { MemorySourceFileStateRow } from "./manager-source-state.js";
 
+const CRON_SESSION_KEY = /^agent:[^:]+:cron:/i;
+
 export type MemorySessionStartupFileState =
   | SessionFileState
   | Pick<SessionFileState, "absPath" | "path">;
@@ -41,6 +43,29 @@ export function isMemorySessionIndexable(
       entry.lineOriginClasses.length > 0 &&
       entry.lineOriginClasses.every((originClass) => originClass === "system"))
   );
+}
+
+export function selectRetainedChatWindows(
+  entries: readonly SessionTranscriptCorpusEntry[],
+): SessionTranscriptCorpusEntry[] {
+  const liveSessionKeys = new Set(
+    entries.flatMap((entry) =>
+      entry.artifactKind === "active-session" && entry.sessionKey ? [entry.sessionKey] : [],
+    ),
+  );
+  return entries.flatMap((entry) => {
+    if (entry.artifactKind !== "retained-session") {
+      return [entry];
+    }
+    if (
+      !entry.sessionKey ||
+      !liveSessionKeys.has(entry.sessionKey) ||
+      CRON_SESSION_KEY.test(entry.sessionKey)
+    ) {
+      return [];
+    }
+    return [{ ...entry, sessionFile: `${entry.sessionFile}#${entry.sessionId}` }];
+  });
 }
 
 export function resolveMemorySessionStartupState(params: {

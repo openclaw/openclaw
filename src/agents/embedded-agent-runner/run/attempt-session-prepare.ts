@@ -118,7 +118,11 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
       sessionId: attempt.sessionId,
       sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,
       runId: attempt.runId,
-      memoryScribe: attempt.completionCheck?.memoryScribe,
+      formatScribeReport:
+        attempt.completionCheck?.memoryScribe?.formatReport ??
+        (attempt.toolBindings?.knowledge_scribe === "conversations"
+          ? (text) => attempt.completionCheck?.conversationScribe?.formatReport(text)
+          : undefined),
     }),
   });
   await resourceLoader.reload();
@@ -342,7 +346,17 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           orphanProvenance?.kind === "inter_session" &&
           orphanProvenance.sourceTool === "subagent_settle";
         const foreignOrphan = candidate && foreignInputs?.ownsEntry(candidate.messageEntry.id);
-        if (reconciledCurrentUser || preserveUnansweredUser || resumeChildResult || foreignOrphan) {
+        // An internal continuation reads saved session mail in place; merging would repeat it.
+        const savedMail =
+          attempt.skipPreparedUserTurnMessage === true &&
+          orphanProvenance?.sourceTool === "sessions_send";
+        if (
+          reconciledCurrentUser ||
+          preserveUnansweredUser ||
+          resumeChildResult ||
+          foreignOrphan ||
+          savedMail
+        ) {
           return undefined;
         }
         if (candidate?.removeLeaf) {

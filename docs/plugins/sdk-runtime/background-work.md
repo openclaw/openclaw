@@ -423,6 +423,12 @@ a bundled plugin loaded from a source checkout or override directory, reports
     Missing sessions and sessions owned by another plugin return `null`.
     Older records return `generation` `0`.
 
+    **Reading.** With Gateway roles enabled, a local plugin's background
+    `getSessionMessages(...)` calls can read background sessions created by that same
+    plugin. This does not grant access to people's chats or other plugins'
+    sessions. Calls inside a Gateway request keep the requester's session
+    permissions. Bundled and trusted official plugins keep their existing access.
+
     **Input receipts.** `getSessionMessages({ sessionKey, limit, inputRunIds })`
     also returns `inputReceipts` for 1–50 unique run IDs in the current session
     (`sessionId`). A receipt has `runId` and either `state: "pending"` (with

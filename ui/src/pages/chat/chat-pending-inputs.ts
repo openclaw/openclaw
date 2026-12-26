@@ -1,3 +1,4 @@
+import { lazyModule } from "solid-js";
 import {
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
   CHAT_INPUT_RUN_ID_MAX_CHARS,
@@ -9,6 +10,7 @@ import type {
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
@@ -16,6 +18,8 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type {
   ChatPendingInputAction,
   ChatPendingInputView,
+  CommitOwnInputs,
+  PendingInputHistory,
   PendingInputRequest,
 } from "./chat-pending-inputs.types.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
@@ -27,40 +31,78 @@ import {
   readChatSessionProjectionScope,
   reconcileChatInputCustody,
 } from "./history-merge.ts";
+import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 export type { PendingSteer } from "./chat-pending-input-display.ts";
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
+
+function importPendingInputRuntime() {
+  return import("./chat-pending-inputs.runtime.ts");
+}
+
+export const loadPendingInputRuntime = lazyModule(importPendingInputRuntime);
+
+let pendingInputRevision = 0;
+
+export function currentPendingInputRevision(): number {
+  return pendingInputRevision;
+}
 
 export function isPendingInputDismissHidden(view: ChatPendingInputView, id: string): boolean {
   return Boolean(view.dismissing?.has(id) || view.dismissed?.has(id));
 }
 
 export function reconcileQueuedInputs(
-  queued: ChatPendingInputsPage["items"],
+  state: ChatState,
+  queued: ChatPendingInputView["queuedInputs"],
   page: ChatPendingInputsPage,
   receipts?: ChatInputReceipts,
   queriedRunIds: readonly string[] = [],
-): ChatPendingInputsPage["items"] {
-  if (page.queuedCount === 0) {
+  merge = false,
+): ChatPendingInputView["queuedInputs"] {
+  if (!merge && page.queuedCount === 0) {
     return [];
   }
-  const completePage = page.nextBefore === undefined && page.items.length === page.total;
-  const observed = new Map(receipts?.map((receipt) => [receipt.runId, receipt]));
-  const queried = new Set(receipts === undefined ? [] : queriedRunIds);
+  const completePage = !merge && page.nextBefore === undefined && page.items.length === page.total;
+  const inactive = new Set(receipts && queriedRunIds);
+  for (const receipt of receipts ?? []) {
+    if (receipt.state === "pending" && receipt.queued) {
+      inactive.delete(receipt.runId);
+    } else {
+      inactive.add(receipt.runId);
+    }
+  }
   const current = new Map((completePage ? [] : queued).map((input) => [input.id, input]));
+  let updateWaitingFor = !merge;
   for (const input of page.items) {
     if (input.queued) {
+      updateWaitingFor = true;
       current.set(input.id, input);
     } else {
       current.delete(input.id);
     }
   }
-  return [...current.values()].filter((input) => {
-    const receipt = input.runId ? observed.get(input.runId) : undefined;
-    return receipt
-      ? receipt.state === "pending" && receipt.queued
-      : !input.runId || !queried.has(input.runId);
-  });
+  const retained: ChatPendingInputView["queuedInputs"] = [];
+  for (const input of current.values()) {
+    if (input.runId && inactive.has(input.runId)) {
+      continue;
+    }
+    retained.push(
+      !updateWaitingFor || input.waitingFor === page.waitingFor
+        ? input
+        : { ...input, waitingFor: page.waitingFor },
+    );
+  }
+  const localRunId = state.chatRunId;
+  if (
+    localRunId &&
+    !state.chatStream &&
+    page.waitingFor &&
+    retained.some((input) => input.runId === localRunId)
+  ) {
+    reconcileChatRunLifecycle(state, { runId: localRunId, clearLocalRun: true });
+  }
+  return retained;
 }
 
 export function getChatPendingInputs(state: ChatState): ChatPendingInputView | undefined {
@@ -110,18 +152,28 @@ function collectChatInputRunIds(state: ChatState): string[] {
     state,
     readChatSessionProjectionScope(state, { agentId: resolveUiSelectedSessionAgentId(state) }),
   );
-  const runIds = [
-    getChatPendingInputs(state)?.steerFeedback?.runId,
-    ...(getChatPendingInputs(state)?.queuedInputs.map((input) => input.runId) ?? []),
-    ...projection.entries
-      .filter((entry) => entry.pending && entry.identity?.role === "user")
-      .map((entry) => entry.pendingRunId),
-    ...state.chatQueue.filter((item) => (item.sendAttempts ?? 0) > 0).map((item) => item.sendRunId),
-  ];
-  const current = new Set(
-    runIds.filter((id): id is string => Boolean(id && id.length <= CHAT_INPUT_RUN_ID_MAX_CHARS)),
-  );
-  const retained = getChatPendingInputs(state)?.receiptRunIds.filter((id) => current.delete(id));
+  const view = getChatPendingInputs(state);
+  const current = new Set<string>();
+  const add = (id: string | null | undefined) => {
+    if (id && id.length <= CHAT_INPUT_RUN_ID_MAX_CHARS) {
+      current.add(id);
+    }
+  };
+  add(view?.steerFeedback?.runId);
+  for (const input of view?.queuedInputs ?? []) {
+    add(input.runId);
+  }
+  for (const entry of projection.entries) {
+    if (entry.pending && entry.identity?.role === "user") {
+      add(entry.pendingRunId);
+    }
+  }
+  for (const item of state.chatQueue) {
+    if ((item.sendAttempts ?? 0) > 0) {
+      add(item.sendRunId);
+    }
+  }
+  const retained = view?.receiptRunIds.filter((id) => current.delete(id));
   return [...(retained ?? []), ...current];
 }
 
@@ -129,14 +181,24 @@ export function readChatInputRunIds(state: ChatState): string[] {
   return collectChatInputRunIds(state).slice(0, CHAT_INPUT_RECEIPT_MAX_RUN_IDS).toSorted();
 }
 
-export function rotateInputReceipts(
+export function recordPendingInputUpdate(
   state: ChatState,
   view: ChatPendingInputView,
   queriedRunIds: readonly string[] = [],
 ): void {
+  view.revision = ++pendingInputRevision;
   const observed = new Set(queriedRunIds);
   view.receiptRunIds = collectChatInputRunIds(state).toSorted(
     (left, right) => Number(observed.has(left)) - Number(observed.has(right)),
+  );
+}
+
+export function confirmedInputReceipts(
+  receipts: ChatInputReceipts | undefined,
+  ids: readonly string[],
+) {
+  return receipts?.filter(
+    (input) => (input.state === "consumed" || input.cancelled) && ids.includes(input.runId),
   );
 }
 
@@ -144,6 +206,7 @@ export function reconcilePendingInputPage(
   state: ChatState,
   page: ChatPendingInputsPage | undefined,
   receipts?: ChatInputReceipts,
+  queriedRunIds?: readonly string[],
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
   const view = getChatPendingInputs(state);
@@ -161,11 +224,22 @@ export function reconcilePendingInputPage(
       clearQueuedSteerFeedback(state, view);
     }
   }
-  const stopped = new Set(
-    receipts
-      ?.filter((receipt) => receipt.state === "pending" && receipt.cancelled)
-      .map((receipt) => receipt.runId),
-  );
+  const stopped = new Set<string>();
+  for (const receipt of receipts ?? []) {
+    if (receipt.state === "pending" && receipt.cancelled) {
+      stopped.add(receipt.runId);
+      if (view?.ownCancellationRuns && (!queriedRunIds || queriedRunIds.includes(receipt.runId))) {
+        const queued =
+          view.queuedInputs.find((input) => input.runId === receipt.runId) ??
+          view.ownCancellationRuns.get(receipt.runId);
+        if (queued && !view.dismissed?.has(queued.id)) {
+          view.ownCancellationRuns.set(receipt.runId, { id: queued.id, confirmed: true });
+        }
+      }
+    } else if (receipt.state === "consumed") {
+      view?.ownCancellationRuns?.delete(receipt.runId);
+    }
+  }
   for (const input of displayPage.items) {
     if (input.runId && input.state !== "queued") {
       stopped.add(input.runId);
@@ -213,40 +287,69 @@ function ownsPendingInputRequest(
   );
 }
 
+export function createPendingInputView(
+  state: ChatState,
+  displayPage: ChatPendingInputsPage,
+  queuedInputs: ChatPendingInputView["queuedInputs"],
+) {
+  const view: ChatPendingInputView = {
+    sessionKey: state.sessionKey,
+    sessionId: state.currentSessionId ?? null,
+    agentId: resolveUiSelectedSessionAgentId(state),
+    page: displayPage,
+    revision: pendingInputRevision,
+    queuedInputs,
+    receiptRunIds: [],
+    queuedCount: displayPage.queuedCount ?? 0,
+    queueBefore: displayPage.nextBefore,
+    get loading() {
+      return this.request?.kind === "navigation";
+    },
+  };
+  clearQueuedSteerFeedback(state, state.chatPendingInputs);
+  state.chatPendingInputs = view;
+  return view;
+}
+
+export function isRevokedUserInput(input: ChatPendingInputsPage["items"][number]): boolean {
+  return input.endCause === "revoked" && isRealUserInput(input.message);
+}
+
 export function applyChatPendingInputs(
   state: ChatState,
   page: ChatPendingInputsPage | undefined,
-  options: { receipts?: ChatInputReceipts; queriedRunIds?: readonly string[] } = {},
+  options: {
+    receipts?: ChatInputReceipts;
+    queriedRunIds?: readonly string[];
+  } = {},
 ): void {
-  const displayPage = reconcilePendingInputPage(state, page, options.receipts);
   let view = getChatPendingInputs(state);
+  const ids = options.queriedRunIds ?? [];
+  const runtime = loadPendingInputRuntime.peek();
+  const update =
+    view && !view.ownOnly && runtime && view.page.items.some(isRevokedUserInput)
+      ? runtime.preparePendingInputPage(state, view, { page, receipts: options.receipts }, ids)
+      : { page, receipts: options.receipts };
+  if (!update) {
+    return;
+  }
+  const { receipts } = update;
+  const displayPage = reconcilePendingInputPage(state, update.page, receipts, ids);
   if (view?.ownOnly) {
     view.ownOnly = undefined;
     view.request = undefined;
     view.before = undefined;
   }
   const queuedInputs = reconcileQueuedInputs(
+    state,
     view?.queuedInputs ?? [],
     displayPage,
-    options.receipts,
+    receipts,
     options.queriedRunIds,
   );
+  view?.request?.observeHistory?.(displayPage, { receipts, queriedRunIds: ids }, queuedInputs);
   if (!view) {
-    clearQueuedSteerFeedback(state, state.chatPendingInputs);
-    view = {
-      sessionKey: state.sessionKey,
-      sessionId: state.currentSessionId ?? null,
-      agentId: resolveUiSelectedSessionAgentId(state),
-      page: displayPage,
-      queuedInputs,
-      receiptRunIds: [],
-      queuedCount: displayPage.queuedCount ?? 0,
-      queueBefore: displayPage.nextBefore,
-      get loading() {
-        return this.request?.kind === "navigation";
-      },
-    };
-    state.chatPendingInputs = view;
+    view = createPendingInputView(state, displayPage, queuedInputs);
   } else {
     view.queuedInputs = queuedInputs;
     view.queuedCount = displayPage.queuedCount ?? 0;
@@ -255,14 +358,27 @@ export function applyChatPendingInputs(
       view.request = undefined;
     }
     if (view.before === undefined) {
+      if (view.request?.kind === "refresh") {
+        view.request = undefined;
+      }
       view.page = displayPage;
       view.error = undefined;
-    }
-    if (view.before !== undefined && !view.request) {
-      void requestPendingInputPage(state, view.before, "refresh");
+    } else if (!view.request) {
+      void requestPendingInputPage(state, view.before, "refresh", {
+        page: displayPage,
+        receipts: confirmedInputReceipts(receipts, options.queriedRunIds ?? []),
+      });
     }
   }
-  rotateInputReceipts(state, view, options.queriedRunIds);
+  publishPendingInputs(state, view, options.queriedRunIds);
+}
+
+export function publishPendingInputs(
+  state: ChatState,
+  view: ChatPendingInputView,
+  queriedRunIds?: readonly string[],
+) {
+  recordPendingInputUpdate(state, view, queriedRunIds);
   if (
     !view.request &&
     view.queuedInputs.length < view.queuedCount &&
@@ -276,37 +392,53 @@ export function applyChatPendingInputs(
 export async function requestPendingInputPage(
   state: ChatState,
   before: number | undefined,
-  kind: PendingInputRequest["kind"],
+  kind: PendingInputRequest["kind"] | "after-steer",
+  history?: PendingInputHistory,
 ): Promise<void> {
   const view = getChatPendingInputs(state);
   const client = state.client;
   if (!view || !client || !state.connected) {
     return;
   }
+  const active = view.request;
+  const replacesBackground = kind === "navigation" || kind === "after-steer";
   if (
-    view.request &&
-    ownsPendingInputRequest(state, view, view.request) &&
-    (kind !== "navigation" || view.request.kind === "navigation")
+    active &&
+    ownsPendingInputRequest(state, view, active) &&
+    (active.kind === "navigation" || !replacesBackground)
   ) {
+    if (kind === "after-steer" || (kind === "refresh" && active.kind === "discovery")) {
+      active.refreshAfterRequest = true;
+    }
     return;
   }
-  const request = { before, kind, client, connectionEpoch: state.connectionEpoch };
+  const request: PendingInputRequest = {
+    before,
+    kind: kind === "after-steer" ? "refresh" : kind,
+    client,
+    connectionEpoch: state.connectionEpoch,
+  };
   view.request = request;
+  view.revision = ++pendingInputRevision;
   view.error = undefined;
   if (kind === "navigation") {
     chatRunPresentation(state).publish();
   }
   const current = () => ownsPendingInputRequest(state, view, request);
   try {
-    const { fetchPendingInputPage } = await import("./chat-pending-inputs.runtime.ts");
-    await fetchPendingInputPage(state, view, request, current);
+    const { fetchPendingInputPage } = await loadPendingInputRuntime();
+    await fetchPendingInputPage(state, view, request, current, history);
   } catch (error) {
     if (current()) {
       view.error = formatUiError(error);
     }
   } finally {
     if (view.request === request) {
+      const refresh = request.refreshAfterRequest && current();
       view.request = undefined;
+      if (refresh) {
+        void requestPendingInputPage(state, view.before, "refresh");
+      }
       if (getChatPendingInputs(state) === view) {
         chatRunPresentation(state).publish();
       }
@@ -336,9 +468,7 @@ export async function mutateChatPendingInput(
     chatRunPresentation(state).publish();
   }
   try {
-    const { executePendingInputAction } = await retryControlUiImport(
-      () => import("./chat-pending-inputs.runtime.ts"),
-    );
+    const { executePendingInputAction } = await retryControlUiImport(importPendingInputRuntime);
     if (current()) {
       await executePendingInputAction(
         { state, view, client, sessionId, current, connectionIsCurrent },
@@ -371,27 +501,46 @@ export function mayRestoreOwnCancelledInputs(state: ChatState): boolean {
   );
 }
 
+export function observeOwnCancellationRuns(view: ChatPendingInputView) {
+  view.ownCancellationRuns ??= new Map();
+  for (const { runId, id } of view.queuedInputs) {
+    if (runId && !view.dismissed?.has(id) && view.ownCancellationRuns.get(runId)?.id !== id) {
+      view.ownCancellationRuns.set(runId, { id });
+    }
+  }
+  return view.ownCancellationRuns;
+}
+
 export async function loadOwnCancelledInputs(
   state: ChatState,
   ownsRequest = () => true,
+  commit?: CommitOwnInputs,
+  queued?: ChatPendingInputView["queuedInputs"],
 ): Promise<void> {
   if (!state.client || !state.connected) {
     return;
   }
-  const connectionIsCurrent = captureChatConnectionOwner(state);
-  const sessionKey = state.sessionKey;
-  const sessionId = state.currentSessionId;
+  const connection = captureChatConnectionOwner(state);
+  const { sessionKey, currentSessionId } = state;
   const agentId = resolveUiSelectedSessionAgentId(state);
-  const current = () =>
-    ownsRequest() &&
-    connectionIsCurrent() &&
-    state.sessionKey === sessionKey &&
-    state.currentSessionId === sessionId &&
-    resolveUiSelectedSessionAgentId(state) === agentId;
+  const view = queued && getChatPendingInputs(state);
+  const observed = view && observeOwnCancellationRuns(view);
+  const candidates = observed && new Map(observed);
   try {
-    const { restoreOwnCancelledInputs } = await import("./chat-pending-inputs.runtime.ts");
-    if (current()) {
-      await restoreOwnCancelledInputs(state, current);
+    const { restoreOwnCancelledInputs } = await loadPendingInputRuntime();
+    await restoreOwnCancelledInputs(
+      state,
+      () => ownsRequest() && connection(),
+      sessionKey,
+      currentSessionId,
+      agentId,
+      commit,
+      candidates,
+    );
+  } catch {
+  } finally {
+    if (view && view.ownCancellationRuns === observed) {
+      delete view.ownCancellationRuns;
     }
-  } catch {}
+  }
 }

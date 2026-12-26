@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionMembersInWorker } from "../config/sessions/session-sharing-store.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { registerRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -110,6 +113,56 @@ describe("session sharing policy", () => {
       expect(() => admitted.authorization?.assertCurrent()).toThrow(
         SessionMutationAuthorizationChangedError,
       );
+    });
+  });
+
+  it("only lets people with chat access advance a pending restart resume", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cfg = rolePolicyConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const owner = roleClient("write", "restart-wait-owner");
+      const outsider = roleClient("write", "restart-wait-outsider");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const sessionKey = "agent:main:restart-wait";
+      const ownerId = owner.authenticatedUserProfile?.profileId;
+      assert(ownerId, "expected verified owner");
+      await seedSharedProfileSession(sessionKey, "restart-wait", ownerId);
+      await upsertSessionEntryCore({ agentId: "main", sessionKey }, { visibility: "draft" });
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      const send = { sessionKey, message: "Hello", idempotencyKey: "restart-wait" };
+      const authorize = (requestClient: GatewayClient, requestParams: unknown = send) =>
+        captureMutationAuthorization({
+          client: requestClient,
+          method: "chat.send",
+          requestParams,
+          context,
+        });
+      const refusal = (await authorize(outsider)).error;
+      expect(refusal).not.toBeNull();
+      const recovery = createAgentDatabaseStartupObservation(
+        new Map(),
+        new AbortController().signal,
+      );
+      const unavailable = new GatewayOperatorAccessUnavailableError();
+      const prioritize = vi.fn();
+      const settled = new Promise<void>(() => {});
+      const resume = Object.assign(
+        vi.fn(() => Promise.reject(unavailable)),
+        { settled },
+      );
+      recovery.registerInputRecovery("main", {
+        sessions: new Map([[sessionKey, Promise.resolve()]]),
+        completion: new Promise(() => {}),
+        prioritize,
+        deferred: new Map([[sessionKey, resume]]),
+      });
+      context.agentDatabaseStartup = recovery;
+      expect((await authorize(outsider)).error).toEqual(refusal);
+      expect.soft(prioritize).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+      expect((await authorize(owner, { sessionKey })).error).toBeNull();
+      await expect(authorize(owner)).rejects.toBe(unavailable);
+      expect(resume).toHaveBeenCalledOnce();
     });
   });
 

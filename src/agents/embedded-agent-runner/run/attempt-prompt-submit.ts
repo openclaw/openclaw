@@ -524,13 +524,27 @@ type EmbeddedAttemptPromptErrorOutcome = {
   };
 };
 
+/** Saves accepted messages the closing attempt withdrew, in order, for the next attempt to read. */
+export async function saveWithdrawnMail(
+  session: AgentSession,
+  mail: readonly UserMessage[] = [],
+  signal?: AbortSignal,
+): Promise<void> {
+  for (const message of mail) {
+    signal?.throwIfAborted();
+    if (await session.sessionManager.appendMessageAsync(message)) {
+      session.messages.push(message);
+    }
+  }
+}
+
 export async function handleEmbeddedAttemptPromptError(input: {
   activeSession: AgentSession;
   attempt: PromptErrorAttempt;
   error: unknown;
   markYieldAborted: () => void;
   withOwnedTranscriptWrite: WithOwnedTranscriptWrite;
-  withdrawnYieldMail?: readonly UserMessage[];
+  withdrawnMail?: readonly UserMessage[];
   yieldAbortSettled: Promise<void> | null;
   yieldDetected: boolean;
   yieldMessage: string | null;
@@ -551,12 +565,11 @@ export async function handleEmbeddedAttemptPromptError(input: {
         input.activeSession.sessionManager,
         async () => {
           const rewritten = await stripSessionsYieldArtifacts(input.activeSession);
-          for (const message of input.withdrawnYieldMail ?? []) {
-            input.attempt.abortSignal?.throwIfAborted();
-            if (await input.activeSession.sessionManager.appendMessageAsync(message)) {
-              input.activeSession.messages.push(message);
-            }
-          }
+          await saveWithdrawnMail(
+            input.activeSession,
+            input.withdrawnMail,
+            input.attempt.abortSignal,
+          );
           return rewritten;
         },
       );

@@ -157,8 +157,10 @@ suite.define(() => {
           ],
         },
       });
-      const alert = page.locator("openclaw-labs-page").getByRole("alert");
-      await alert.waitFor();
+      const failure = page
+        .getByRole("status")
+        .filter({ hasText: "Synthetic settings write refused" });
+      await failure.waitFor();
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         const artifacts = createControlUiE2eArtifactDir("labs-save-readiness-review");
         const frame = await takeControlUiScreenshotFrame(page, row, [row], {
@@ -171,9 +173,8 @@ suite.define(() => {
       expect(await row.textContent()).not.toContain("Couldn’t load this setting");
       await expect.poll(() => toggle.isChecked()).toBe(true);
       await gateway.deferNext("config.patch");
-      await toggle.uncheck();
+      await failure.getByRole("button", { name: "Retry" }).click();
       await gateway.waitForRequest("config.patch", { after: 1 });
-      await expect.poll(() => alert.count()).toBe(0);
       const updated = configSnapshot(
         { agents: { defaults: { experimental: { decisionAssistance: false } } } },
         "labs-review-2",
@@ -182,6 +183,8 @@ suite.define(() => {
       await gateway.resolveDeferred("config.patch", { ok: true, ...updated });
       await expect.poll(() => toggle.isChecked()).toBe(false);
       await expect.poll(() => toggle.getAttribute("aria-disabled")).not.toBe("true");
+      await failure.waitFor({ state: "hidden" });
+      expect(await page.locator("openclaw-labs-page").getByRole("alert").count()).toBe(0);
       expect(await gateway.getRequests("config.patch")).toHaveLength(2);
     });
   });

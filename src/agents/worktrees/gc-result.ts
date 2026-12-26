@@ -31,7 +31,7 @@ export function formatWorktreeGcResult(
       ...preserved,
       `pruned ${result.snapshotsPruned} snapshots`,
       result.scratch &&
-        `scratch (24 h): removed ${result.scratch.entriesRemoved} entries / ${result.scratch.bytesRemoved} bytes, skipped-live ${result.scratch.skippedLive}, deferred ${result.scratch.deferred}`,
+        `scratch (24 h) and saved output (30 days): removed ${result.scratch.entriesRemoved} entries / ${result.scratch.bytesRemoved} bytes, skipped-live ${result.scratch.skippedLive}, deferred ${result.scratch.deferred}`,
       ...(result.scratch?.errors ?? []).map((error) => `scratch cleanup deferred: ${error}`),
       result.scratchDeferred === "io-pressure" &&
         "scratch cleanup deferred: host IO pressure or Btrfs metadata reservations",
@@ -64,6 +64,9 @@ export function formatWorktreeGcResult(
 
 export const retainedCreationIssues = new WeakSet<ManagedWorktreeGcResult["issues"][number]>();
 
+// The Gateway monitors the original result. Keep this uncapped count off the wire.
+export const gitMaintenanceDeferrals = new WeakMap<ManagedWorktreeGcResult, number>();
+
 const STALL_PASSES = 2;
 const LIVE_PROTECTIONS = ["owner is active", "run lease is active", "live-refused"];
 const LIVE_ISSUE = /owner is active|run lease is active|has an active run/;
@@ -78,9 +81,7 @@ export function createWorktreeGcStallMonitor(onBacklogGrowth?: (message: string)
       (total, reason) => total + (result.protectionReasons[reason] ?? 0),
       0,
     );
-    const skipped = result.issues.filter(
-      (issue) => issue.stage === "git-maintenance" && issue.outcome === "deferred",
-    ).length;
+    const skipped = gitMaintenanceDeferrals.get(result) ?? 0;
     const noProgress =
       result.removed.length + result.orphansDeleted + result.snapshotsPruned === 0 &&
       result.failedCount + result.deferredCount - live - skipped > 0;
