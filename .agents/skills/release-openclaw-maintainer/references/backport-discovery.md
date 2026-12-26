@@ -343,5 +343,17 @@ Integrate worker results by exact commit SHA, not by moving branch tips.
 Report late corrections separately and recheck overlapping changes before
 integration.
 
+After committing the assembled batch and before FRV, run the destination's changed-file
+checks in an approved isolated, clean candidate checkout with frozen dependencies:
+
+```bash
+pnpm release:prepare -- --version "$version" --check --source-base "$pre_batch_sha"
+```
+
+Use the full release tip SHA from before integration, not the source branch. Verify the
+manifest's source head against the frozen candidate. Resolve failures and repeat after
+repairs. On older targets without this option, run `pnpm check:changed --base "$pre_batch_sha" --head "$candidate_sha"`
+in that same checkout. This is an early check, not hosted qualification evidence.
+
 Reuse the lead checkout's dependencies instead of a fresh install per lane when
 the lockfile matches.

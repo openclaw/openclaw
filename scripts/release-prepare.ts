@@ -17,13 +17,14 @@ type ReleasePrepareArgs = {
   manifestPath: string | null;
   mode: ReleasePrepareMode;
   rootDir: string;
+  sourceBase?: string;
   version: string | null;
 };
 
 type ReleasePrepareStep = {
   args: string[];
   command: string;
-  id: "generated-version-metadata" | "release-version";
+  id: "generated-version-metadata" | "release-version" | "destination-source";
   name: string;
 };
 
@@ -60,6 +61,7 @@ export function parseReleasePrepareArgs(argv: string[]): ReleasePrepareArgs {
       versionValueFlag("--manifest", "manifestPath", path.resolve),
       versionValueFlag("--root", "rootDir", path.resolve),
       versionValueFlag("--version", "version"),
+      versionValueFlag("--source-base", "sourceBase"),
     ],
     {
       onUnhandledArg(arg) {
@@ -78,7 +80,8 @@ export function parseReleasePrepareArgs(argv: string[]): ReleasePrepareArgs {
 }
 
 export function createReleasePrepareSteps(
-  args: Pick<ReleasePrepareArgs, "jobs" | "mode" | "rootDir" | "version">,
+  args: Pick<ReleasePrepareArgs, "jobs" | "mode" | "rootDir" | "sourceBase" | "version">,
+  candidate?: Pick<WorktreeState, "head" | "status">,
 ): ReleasePrepareStep[] {
   if (!args.version) {
     throw new Error("Missing required --version.");
@@ -116,7 +119,7 @@ export function createReleasePrepareSteps(
     String(args.jobs),
   ];
 
-  return [
+  const steps: ReleasePrepareStep[] = [
     {
       args: versionArgs,
       command: process.execPath,
@@ -130,6 +133,32 @@ export function createReleasePrepareSteps(
       name: "version-owned generated metadata",
     },
   ];
+  if (args.sourceBase !== undefined) {
+    if (args.mode !== "check") {
+      throw new Error(
+        "Use --source-base only with --check after committing the assembled candidate.",
+      );
+    }
+    const base = args.sourceBase;
+    const { head, status } = expectDefined(candidate, "destination checkout state");
+    if (
+      !/^[0-9a-f]{40}$/u.test(base) ||
+      base === head ||
+      git(args.rootDir, ["merge-base", base, head]) !== base
+    ) {
+      throw new Error("--source-base must be a full ancestor SHA before the destination changes.");
+    }
+    if (status) {
+      throw new Error("Destination source checks require a clean candidate checkout.");
+    }
+    steps.push({
+      id: "destination-source",
+      name: "destination source checks",
+      command: process.execPath,
+      args: ["scripts/check-changed.mjs", "--base", base, "--head", head],
+    });
+  }
+  return steps;
 }
 
 export function runReleasePrepareSteps(params: {
@@ -204,8 +233,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     printUsage();
     return 0;
   }
-  const steps = createReleasePrepareSteps(args);
   const before = await readWorktreeState(args.rootDir);
+  const steps = createReleasePrepareSteps(args, before);
   const results = runReleasePrepareSteps({
     cwd: args.rootDir,
     json: args.json,
@@ -213,6 +242,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     steps,
   });
   const after = await readWorktreeState(args.rootDir);
+  if (args.sourceBase && before.fingerprint !== after.fingerprint) {
+    throw new Error(
+      "Candidate changed during destination source checks; repeat on a clean checkout.",
+    );
+  }
   const manifest = buildReleasePreparationManifest({
     after,
     before,
@@ -347,6 +381,7 @@ function printUsage(): void {
       "",
       "Options:",
       "  --jobs <count>    preflight concurrency, 1 through 16 (default: 4)",
+      "  --source-base <sha> with --check, run destination checks from the committed pre-batch tip",
       "  --manifest <path> override the git-local candidate manifest path",
       "  --json            emit machine-readable output",
       "",
