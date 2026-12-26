@@ -11,6 +11,7 @@ import * as loginData from "./login-providers.ts";
 import {
   appendPage,
   createApiKeyProviderData,
+  createAuthStatus,
   createHarness,
   createPage,
   mountPage,
@@ -283,3 +284,70 @@ it.each(["settle", "retire"] as const)(
     }
   },
 );
+
+it.each([
+  { name: "no direct login", expected: "Ready" },
+  { name: "a direct login the page cannot list", expected: "Ready", unlisted: true },
+  { name: "a missing direct login", expected: "A credential needs attention", auth: "missing" },
+  { name: "an expired direct login", expected: "Ready", auth: "expired" },
+  { name: "a refreshing model list", expected: "Ready", auth: "expired", pending: true },
+  { name: "an expiring CLI login", expected: "Expiring", auth: "expired", cli: "expiring" },
+  { name: "a model on the direct route", expected: "Expired", auth: "expired", direct: true },
+  { name: "a failed model list", expected: "Expired", auth: "expired", catalog: "unavailable" },
+  { name: "an unconfirmed model list", expected: "Expired", auth: "expired", catalog: null },
+] as const)("shows $expected on a native route with $name", async (state) => {
+  const { expected, auth, cli = "ok", catalog = "ready", direct, pending, unlisted } = state;
+  const { context, request, setUsageStatus } = createHarness("main");
+  if (auth === "expired") {
+    setUsageStatus({
+      updatedAt: 1,
+      providers: [
+        { provider: "anthropic", displayName: "Anthropic", windows: [], error: "expired" },
+      ],
+    });
+  }
+  const login = (provider: string, status: "ok" | "missing" | "expired" | "expiring") => ({
+    provider,
+    status,
+    profiles:
+      status === "expired" || status === "expiring"
+        ? [{ profileId: `${provider}:saved`, type: "token" as const, status }]
+        : [],
+  });
+  const original = request.getMockImplementation()!;
+  const model = { provider: "anthropic", name: "Model" };
+  request.mockImplementation(async (method) => {
+    if (method === "models.list") {
+      return {
+        models: [
+          { ...model, id: "native", available: true, agentRuntime: { id: "claude-cli" } },
+          ...(direct
+            ? [{ ...model, id: "direct", available: true, agentRuntime: { id: "openclaw" } }]
+            : []),
+        ],
+        providerOutcomes: [
+          ...(catalog ? [{ provider: "claude-cli", status: catalog }] : []),
+          ...(unlisted ? [{ provider: "anthropic", status: "ready" }] : []),
+        ],
+        ...(pending ? { pendingProviders: ["anthropic"] } : {}),
+      };
+    }
+    if (method === "models.authStatus") {
+      return createAuthStatus([
+        ...(auth ? [login("anthropic", auth)] : []),
+        login("claude-cli", cli),
+      ]);
+    }
+    return original(method);
+  });
+  const page = appendPage(context);
+  await waitForProviders(page);
+  const row = await expandProvider(page, "anthropic");
+  expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(expected);
+  expect(row.querySelector(".provider-row__footer")?.textContent?.includes("Test access")).toBe(
+    auth === "expired" || unlisted === true,
+  );
+  if (auth === "expired" && expected !== "Expired") {
+    expect(row.querySelector(".model-providers__profile-status")?.textContent).toContain("Expired");
+  }
+});
