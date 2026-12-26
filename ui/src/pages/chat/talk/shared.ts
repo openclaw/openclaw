@@ -1,3 +1,4 @@
+import { recoverTerminalReply } from "@openclaw/gateway-client/browser";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TalkClientToolCallResult } from "../../../../../packages/gateway-protocol/src/schema/channels.js";
 import type { AgentWaitResult as GatewayAgentWaitResult } from "../../../../../src/agents/run-wait.types.js";
@@ -113,6 +114,7 @@ type AgentWaitResult = Omit<Partial<GatewayAgentWaitResult>, "status" | "timeout
 };
 
 const EMPTY_FINAL_FALLBACK_GRACE_MS = 500;
+const FULL_REPLY_TIMEOUT_MS = 10_000;
 
 function extractTextFromMessage(message: unknown): string {
   const record = asOptionalObjectRecord(message);
@@ -162,9 +164,35 @@ function getTerminalAgentWaitError(result: AgentWaitResult | undefined): Error |
     : undefined;
 }
 
+/** `agent.wait` cuts a long reply and ends it with "…"; the transcript has the rest. */
+async function readTerminalReply(
+  params: { client: GatewayBrowserClient; runId: string; sessionKey: string; agentId?: string },
+  result: AgentWaitResult | undefined,
+  signal: AbortSignal,
+): Promise<string> {
+  const reply = result?.terminalReply;
+  const text = reply?.disposition === "visible" ? reply.text.trim() : "";
+  if (!text.endsWith("…")) {
+    return text;
+  }
+  const { outputText = "" } = await recoverTerminalReply({
+    runId: params.runId,
+    scope: { sessionKey: params.sessionKey, agentId: params.agentId },
+    result,
+    request: (method, request, requestSignal) =>
+      params.client.request(method, request, { signal: requestSignal }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(FULL_REPLY_TIMEOUT_MS)]),
+  }).catch((): { outputText?: string } => ({}));
+  // The transcript also holds what the agent said before its answer.
+  const start = outputText.indexOf(text.slice(0, -1));
+  return start === -1 ? text : outputText.slice(start).trim();
+}
+
 export function waitForChatResult(params: {
   client: GatewayBrowserClient;
   runId: string;
+  sessionKey: string;
+  agentId?: string;
   timeoutMs: number;
   timeoutMessage?: string;
   signal?: AbortSignal;
@@ -181,6 +209,7 @@ export function waitForChatResult(params: {
     let settled = false;
     let emptyFinalWaitStarted = false;
     let emptyFinalFallbackTimer: number | undefined;
+    const settledSignal = new AbortController();
     const onAbort = () => {
       settle(new DOMException("OpenClaw tool call aborted", "AbortError"));
     };
@@ -191,6 +220,7 @@ export function waitForChatResult(params: {
         return;
       }
       settled = true;
+      settledSignal.abort();
       window.clearTimeout(timer);
       if (emptyFinalFallbackTimer !== undefined) {
         window.clearTimeout(emptyFinalFallbackTimer);
@@ -225,10 +255,9 @@ export function waitForChatResult(params: {
           if (result?.status === "timeout") {
             return;
           }
-          const reply = result?.terminalReply;
-          const text = reply?.disposition === "visible" ? reply.text.trim() : "";
+          const reply = readTerminalReply(params, result, settledSignal.signal);
           emptyFinalFallbackTimer = window.setTimeout(() => {
-            settle(text || "OpenClaw finished with no text.");
+            void reply.then((text) => settle(text || "OpenClaw finished with no text."));
           }, EMPTY_FINAL_FALLBACK_GRACE_MS);
         })
         .catch((error: unknown) => {
@@ -423,6 +452,8 @@ export async function submitRealtimeTalkConsult(params: {
     const result = await waitForChatResult({
       client: ctx.client,
       runId: run.runId,
+      sessionKey: run.agentSessionKey,
+      agentId: run.agentId,
       timeoutMs: 120_000,
       signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
     });

@@ -212,6 +212,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     const waiting = {
       client: this.client,
       runId,
+      sessionKey: this.sessionKey,
       timeoutMs: 120_000,
       timeoutMessage: t("chat.voice.replyTimedOut"),
       signal: controller.signal,
