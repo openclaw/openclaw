@@ -4055,7 +4055,7 @@ describe("prepareCliRunContext", () => {
 
   it.each([
     { name: "a single-use session", singleUse: true, sessionId: "deleted-gemini-sid" },
-    { name: "a long message", singleUse: true, sessionId: undefined, padding: 20_000 },
+    { name: "a long message", singleUse: true, sessionId: undefined, padding: 37_000 },
     { name: "the turn after a single-use session", singleUse: false, sessionId: undefined },
     { name: "recovery of a session it resumes", singleUse: false, sessionId: "live-gemini-sid" },
   ])("prepares history for $name", async ({ singleUse, sessionId, padding = 0 }) => {
@@ -4089,7 +4089,7 @@ describe("prepareCliRunContext", () => {
       const context = await prepare({
         toolAuthorityFingerprint: "turn-authority",
         sessionKey: "agent:main:main",
-        prompt: `limited follow-up on @current.txt${"x".repeat(padding)}`,
+        prompt: `limited follow-up on @current.txt${"文".repeat(padding)}`,
         provider: "google-gemini-cli",
         model: "gemini-3.1-pro-preview",
         cliSessionId: sessionId,
@@ -4110,10 +4110,14 @@ describe("prepareCliRunContext", () => {
         expect.any(Object),
       );
       expect(context.openClawHistoryPrompt).toContain(
-        "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
+        padding
+          ? "long note long note"
+          : "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
       );
       expect(context.openClawHistoryPrompt).toContain("limited follow-up on @current.txt");
-      expect(context.openClawHistoryPrompt?.length).toBeLessThan(39_000);
+      expect(Buffer.byteLength(context.openClawHistoryPrompt ?? "")).toBeLessThan(
+        padding ? 116_000 : 39_000,
+      );
     });
   });
 

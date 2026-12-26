@@ -688,13 +688,9 @@ async function prepareCliRunContextWithinReadFence(
   const promptBuildRestrictsTools =
     promptBuildToolsAllow !== undefined &&
     !promptBuildToolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*");
-  const modelHistoryChars = resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens);
   const autoReseedHistoryChars = isClaudeCli
-    ? modelHistoryChars
-    : backendResolved.config.reseedFromRawTranscriptWhenUncompacted &&
-        backendResolved.config.maxPromptArgChars
-      ? Math.min(Math.max(8_000, 38_000 - params.prompt.length), modelHistoryChars)
-      : undefined;
+    ? resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens)
+    : undefined;
 
   const sessionLabel = params.sessionKey ?? params.sessionId;
   const canonicalWorkspace = resolveUserPath(
@@ -1730,11 +1726,15 @@ async function prepareCliRunContextWithinReadFence(
         promptForHooks = current.renderPrompt(promptForHooks, preferResumableText);
       }
     }
+    const room = Math.floor((114_000 - Buffer.byteLength(historyPromptCurrentTurn)) / 3);
     const historyInput = shouldPrepareOpenClawHistoryPrompt
       ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],
           prompt: historyPromptCurrentTurn,
-          maxHistoryChars: autoReseedHistoryChars,
+          maxHistoryChars:
+            backendResolved.id === "google-gemini-cli"
+              ? Math.min(resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens), room)
+              : autoReseedHistoryChars,
           escapeFileReferences: backendResolved.config.imageArg === "@",
           workspaceDir,
           config: runConfig,
