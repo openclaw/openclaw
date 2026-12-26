@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +41,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.awaitCancellation
@@ -308,6 +310,50 @@ class ChatMessageMediaLayoutTest {
     assertEquals(1, pauses)
     composeRule.onNodeWithContentDescription("Garden 5", useUnmergedTree = true).assertIsDisplayed()
     capture("assistant-gallery-next-page")
+  }
+
+  @Test
+  fun returningToASeenImageKeepsTheFollowingTextInPlaceDuringReload() {
+    val bytes = fixtureImage(480, 320)
+    val requests = mutableListOf<String>()
+    val caption = "Use the plan above for the front garden."
+    composeRule.setContent {
+      ClawDesignTheme {
+        LazyColumn(
+          Modifier
+            .fillMaxSize()
+            .background(ClawTheme.colors.canvas)
+            .testTag("transcript")
+            .padding(16.dp),
+        ) {
+          item(key = "plan") {
+            Message(listOf(image(1), ChatMessageContent(text = caption)), "assistant") { id ->
+              requests += id
+              bytes
+            }
+          }
+          items(48) { index ->
+            Message(listOf(ChatMessageContent(text = "Garden notes for plot ${index + 1}")), "assistant") { bytes }
+          }
+        }
+      }
+    }
+
+    fun captionTop() = composeRule.onNodeWithText(caption, useUnmergedTree = true).getUnclippedBoundsInRoot().top
+    awaitImages(1)
+    val loaded = captionTop()
+    capture("garden-loaded")
+    val list = composeRule.onNodeWithTag("transcript")
+    list.performScrollToIndex(36)
+    composeRule.onAllNodesWithContentDescription("Garden 1", useUnmergedTree = true).assertCountEquals(0)
+    list.performScrollToIndex(0)
+    composeRule.onNodeWithText("Loading image…", useUnmergedTree = true).assertIsDisplayed()
+    val loading = captionTop()
+    capture("garden-reloading")
+    awaitImages(1)
+    assertEquals(listOf("garden-1", "garden-1"), requests)
+    assertEquals(loaded, captionTop())
+    assertEquals(loaded, loading)
   }
 
   private fun show(

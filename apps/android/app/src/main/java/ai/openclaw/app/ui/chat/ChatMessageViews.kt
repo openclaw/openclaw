@@ -633,6 +633,8 @@ internal fun ChatManagedImage(
   loadImage: suspend (String) -> GatewayLoadedImage?,
 ) {
   var image by remember(artifactId) { mutableStateOf<ImageBitmap?>(null) }
+  var pixelWidth by rememberSaveable(artifactId) { mutableIntStateOf(0) }
+  var pixelHeight by rememberSaveable(artifactId) { mutableIntStateOf(0) }
   var failed by remember(artifactId) { mutableStateOf(false) }
   var retryGeneration by rememberSaveable(artifactId) { mutableStateOf(0) }
   val decodeDispatcher = LocalChatImageDecodeDispatcher.current
@@ -653,6 +655,10 @@ internal fun ChatManagedImage(
       loaded?.let { value ->
         withContext(decodeDispatcher) { decodeImageBytes(value.bytes)?.asImageBitmap() }
       }
+    image?.let { decoded ->
+      pixelWidth = decoded.width
+      pixelHeight = decoded.height
+    }
     failed = image == null
   }
 
@@ -674,7 +680,10 @@ internal fun ChatManagedImage(
     }
 
     else -> {
-      ChatImageStatus(nativeString("Loading image…"))
+      val size = if (pixelWidth > 0 && pixelHeight > 0) Modifier.chatImageSize(pixelWidth, pixelHeight, compact) else Modifier
+      Box(size, contentAlignment = Alignment.Center) {
+        ChatImageStatus(nativeString("Loading image…"))
+      }
     }
   }
 }
@@ -683,6 +692,24 @@ internal fun ChatManagedImage(
 private fun ChatImageStatus(text: String) {
   Text(text, modifier = Modifier.padding(12.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
 }
+
+private fun Modifier.chatImageSize(
+  pixelWidth: Int,
+  pixelHeight: Int,
+  compact: Boolean,
+): Modifier =
+  this
+    .widthIn(min = 48.dp, max = if (compact) 136.dp else 360.dp)
+    .heightIn(min = 48.dp, max = if (compact) 144.dp else 320.dp)
+    .layout { measurable, constraints ->
+      // aspectRatio can discard bounds when an extreme ratio rounds one edge
+      // to zero. Fit explicitly and keep the preview target operable.
+      val scale = minOf(constraints.maxWidth.toFloat() / pixelWidth, constraints.maxHeight.toFloat() / pixelHeight)
+      val width = (pixelWidth * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
+      val height = (pixelHeight * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+      val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = height, maxHeight = height))
+      layout(width, height) { placeable.placeRelative(0, 0) }
+    }
 
 @Composable
 private fun ChatImagePreview(
@@ -699,17 +726,8 @@ private fun ChatImagePreview(
     color = ClawTheme.colors.surfaceRaised,
     modifier =
       Modifier
-        .widthIn(min = 48.dp, max = if (compact) 136.dp else 360.dp)
-        .heightIn(min = 48.dp, max = if (compact) 144.dp else 320.dp)
-        .layout { measurable, constraints ->
-          // aspectRatio can discard bounds when an extreme ratio rounds one edge
-          // to zero. Fit explicitly and keep the preview target operable.
-          val scale = minOf(constraints.maxWidth.toFloat() / image.width, constraints.maxHeight.toFloat() / image.height)
-          val width = (image.width * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
-          val height = (image.height * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
-          val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = height, maxHeight = height))
-          layout(width, height) { placeable.placeRelative(0, 0) }
-        }.clickable(role = Role.Button, onClickLabel = nativeString("Open image preview")) { previewVisible = true },
+        .chatImageSize(image.width, image.height, compact)
+        .clickable(role = Role.Button, onClickLabel = nativeString("Open image preview")) { previewVisible = true },
   ) {
     Box {
       Image(
