@@ -6,6 +6,7 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { redactSensitiveArgv } from "../config/redact-argv.js";
 import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
+import { mergeProcessEnv } from "../infra/process-env.js";
 import { resolveWindowsExecutablePath } from "../plugin-sdk/windows-spawn.js";
 import { toMcpEnvRecord } from "./mcp-config-shared.js";
 import { parseMcpDockerCommand } from "./mcp-docker-command.js";
@@ -86,7 +87,9 @@ export function mcpStdioTraceTarget(
       path.isAbsolute(directory) ? directory : process.cwd() + path.sep + directory,
     );
     const { command } = launch;
-    const env = launchEnv ?? { PATH: process.env.PATH, ...launch.env };
+    const env =
+      launchEnv ??
+      mergeProcessEnv([{ PATH: process.env.PATH, PATHEXT: process.env.PATHEXT }, launch.env]);
     let executable: string | undefined;
     if (process.platform === "win32") {
       executable = resolveWindowsExecutablePath(command, env);

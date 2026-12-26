@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { logWarn } from "../logger.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { mcpStdioTraceTarget } from "./mcp-stdio.js";
 import { resolveMcpTraceTarget, resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
@@ -57,6 +58,33 @@ describe("resolveMcpTransportConfig", () => {
     };
     expect(afterRestart(approved.args[0]!)).toBeDefined();
     expect(afterRestart("replacement.mjs")).toBeUndefined();
+  });
+
+  it("matches a Windows Path override when printing and using a stdio trace target", () => {
+    const inherited = dirs.make("mcp-inherited-");
+    const configured = dirs.make("mcp-configured-");
+    for (const dir of [inherited, configured]) {
+      fs.writeFileSync(path.join(dir, "server.exe"), "", { mode: 0o755 });
+    }
+    const probe = { command: "server.exe", env: { Path: configured } };
+    try {
+      vi.stubEnv("PATH", inherited);
+      withMockedWindowsPlatform(() => {
+        const target = mcpStdioTraceTarget("probe", probe);
+        if (!target) {
+          throw new Error("Expected an executable launch");
+        }
+        const mcp = { servers: { probe }, traceContextTargets: { probe: target } };
+        expect
+          .soft(resolveMcpTraceTarget(mcp, "probe", probe, { Path: configured })?.target)
+          .toBe("stdio");
+        expect
+          .soft(resolveMcpTraceTarget(mcp, "probe", probe, { PATH: inherited }))
+          .toBeUndefined();
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.skipIf(process.platform === "win32")(
