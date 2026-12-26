@@ -7,7 +7,9 @@ import { formatIsoDate } from "./helpers.ts";
 import { usageState } from "./view-render.test-support.ts";
 import { renderUsage } from "./view.tsx";
 
-const today = formatIsoDate(new Date(), "local");
+const today = "2026-05-14";
+const now = new Date(`${today}T12:00:00`);
+const utcToday = formatIsoDate(now, "utc");
 const todayRange = { startDate: today, endDate: today };
 
 function mountPhoneUsage(filters: Parameters<typeof usageState>[0] = {}) {
@@ -22,6 +24,7 @@ const trigger = (root: ParentNode) =>
 
 describe("Usage at phone width", () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now });
     vi.spyOn(window, "matchMedia").mockImplementation((query) =>
       createMediaQueryList(query, query === "(max-width: 640px)"),
     );
@@ -29,13 +32,16 @@ describe("Usage at phone width", () => {
 
   afterEach(() => {
     cleanupSolid();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
   it.each([
     ["a preset range", {}, false],
+    ["All", { startDate: "1970-01-01" }, false],
+    ["an earlier end date after All", { startDate: "1970-01-01", endDate: "2026-05-13" }, true],
     ["a custom range", { startDate: "2020-01-01", endDate: "2020-01-02" }, true],
-    ["UTC", { timeZone: "utc" as const }, false],
+    ["UTC", { timeZone: "utc" as const, startDate: utcToday, endDate: utcToday }, false],
     ["an identity", { creatorKey: "creator" }, true],
     ["the instance scope", { scope: "instance" as const }, false],
     ["a query", { query: "model:a", queryDraft: "model:a" }, true],
