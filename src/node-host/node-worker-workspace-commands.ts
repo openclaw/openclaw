@@ -14,10 +14,7 @@ import {
   computeWorkspaceManifest,
   decodeWorkspaceManifest,
 } from "../gateway/worker-environments/workspace-manifest-worker.js";
-import {
-  createRemoteWorkspaceManifestScript,
-  REMOTE_WORKSPACE_MANIFEST_JS,
-} from "../gateway/worker-environments/workspace-sync-scripts.js";
+import { parseRemoteWorkspaceManifestScript } from "../gateway/worker-environments/workspace-sync-scripts.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { executeGitCommandBuffered, executeGitCommandBytes } from "../infra/git-exec.js";
 import { gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
@@ -27,7 +24,6 @@ import {
 } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
-  NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES,
   projectNodeWorkerWorkspaceExecResult,
   type NodeWorkerWorkspaceExecInput,
   type NodeWorkerWorkspaceExecResult,
@@ -51,16 +47,14 @@ import type { NodeWorkerWorkspaceProcesses } from "./node-worker-workspace-proce
 import type { NodeWorkerWorkspaceQuiescence } from "./node-worker-workspace-quiescence.js";
 
 export const TRANSFER_TIMEOUT_MS = 10 * 60_000;
-const NODE_MANIFEST_MEMO_BYTES = NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES - 4096;
-const boundedManifestScript = createRemoteWorkspaceManifestScript(NODE_MANIFEST_MEMO_BYTES);
 
 function nodeWorkspaceManifestCapture(argv: readonly string[], workspaceDir: string) {
-  if (
-    argv[0] !== "node" ||
-    argv[1] !== "-e" ||
-    (argv[2] !== REMOTE_WORKSPACE_MANIFEST_JS && argv[2] !== boundedManifestScript) ||
-    argv[3] !== workspaceDir
-  ) {
+  if (argv[0] !== "node" || argv[1] !== "-e" || argv[3] !== workspaceDir) {
+    return undefined;
+  }
+  const script = argv[2];
+  const maxHashMemoBytes = script === undefined ? null : parseRemoteWorkspaceManifestScript(script);
+  if (maxHashMemoBytes === null) {
     return undefined;
   }
   const baseCommit = argv[4] || null;
@@ -79,8 +73,7 @@ function nodeWorkspaceManifestCapture(argv: readonly string[], workspaceDir: str
   }
   return {
     argv: argv.slice(3),
-    maxHashMemoBytes:
-      argv[2] === boundedManifestScript ? NODE_MANIFEST_MEMO_BYTES : MAX_WORKSPACE_HASH_MEMO_BYTES,
+    maxHashMemoBytes,
   };
 }
 
@@ -414,19 +407,45 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
       }
     });
   }
-  const capture = input.process
-    ? undefined
-    : nodeWorkspaceManifestCapture(input.argv, workspaceDir);
+  // Container-isolated commands keep host Node and the workspace environment.
+  const capture =
+    input.process || internal ? undefined : nodeWorkspaceManifestCapture(input.argv, workspaceDir);
   if (capture) {
-    const stdout = await runNodeWorkspaceManifestCapture({
-      ...capture,
-      home: homeDir,
-      memo: input.input,
-      env,
-      isolation,
-      signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]),
-    });
-    return projectWorkspaceOperationResult(workspaceDir, stdout, input.argv);
+    const captureSignal = AbortSignal.any([
+      ...(signal ? [signal] : []),
+      AbortSignal.timeout(timeoutMs),
+    ]);
+    try {
+      const stdout = await withNodeWorkerFilesystemCommands(
+        { isolation, workspaceDir, homeDir, env: commandEnv, signal: captureSignal },
+        () =>
+          runNodeWorkspaceManifestCapture({
+            ...capture,
+            home: homeDir,
+            memo: input.input,
+            env: commandEnv,
+            isolation,
+            signal: captureSignal,
+          }),
+      );
+      return projectWorkspaceOperationResult(workspaceDir, stdout, input.argv);
+    } catch (error) {
+      if (
+        hasCommandProcessCleanupError(error) ||
+        readCommandProcessFailure(error)?.cleanup === "uncertain"
+      ) {
+        throw error;
+      }
+      captureSignal.throwIfAborted();
+      return projectNodeWorkerWorkspaceExecResult(workspaceDir, {
+        stdout: "",
+        stderr: error instanceof Error ? error.message : String(error),
+        code: 1,
+        signal: null,
+        killed: false,
+        termination: "exit",
+      });
+    }
   }
   const command = internal
     ? workspaceInternalCommand(trustedArgv ?? input.argv, commandEnv)

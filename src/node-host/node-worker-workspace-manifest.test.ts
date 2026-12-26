@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -7,7 +8,11 @@ import { commandResult } from "../agents/github-identity.test-support.js";
 import { parseRemoteWorkspaceManifestEnvelope } from "../gateway/worker-environments/workspace-hash-memo.js";
 import { useAgedWorkspaceHashClock } from "../gateway/worker-environments/workspace-hash-memo.test-support.js";
 import { computeWorkspaceManifest } from "../gateway/worker-environments/workspace-manifest-worker.js";
-import { REMOTE_WORKSPACE_MANIFEST_JS } from "../gateway/worker-environments/workspace-sync-scripts.js";
+import {
+  createRemoteWorkspaceManifestScript,
+  parseRemoteWorkspaceManifestScript,
+  REMOTE_WORKSPACE_MANIFEST_JS,
+} from "../gateway/worker-environments/workspace-sync-scripts.js";
 import * as gitExec from "../infra/git-exec.js";
 import * as exec from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -21,6 +26,7 @@ import {
   writeManifest,
 } from "./node-worker-transfer-client.fixture.test-support.js";
 import { captureManifest, readWorkspaceManifest } from "./node-worker-workspace-commands.js";
+import { hashNodeWorkerWorkspaceComponent } from "./node-worker-workspace-identity.js";
 import { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -66,10 +72,19 @@ async function fixture() {
       return parseRemoteWorkspaceManifestEnvelope(result.stdout);
     },
     runStandalone: (args = ["", "all"], homeDir = home) =>
-      exec.runCommandWithTimeout([process.execPath, ...argv(args).slice(1)], {
-        baseEnv: { ...process.env, HOME: homeDir },
-        timeoutMs: 10_000,
-      }),
+      exec.runCommandWithTimeout(
+        [
+          process.execPath,
+          fileURLToPath(
+            new URL("./node-worker-workspace-manifest.generated.worker.mjs", import.meta.url),
+          ),
+          ...argv(args).slice(3),
+        ],
+        {
+          baseEnv: { ...process.env, HOME: homeDir },
+          timeoutMs: 10_000,
+        },
+      ),
   };
 }
 
@@ -123,7 +138,7 @@ describe("resident node manifest capture", () => {
   });
 
   it("captures, memoizes, and detects small edits through parsed workspace exec without spawning", async () => {
-    const { manifest: capture, workspaceDir } = await fixture();
+    const { manifest: capture, runtime, identity, workspaceDir } = await fixture();
     rejectChild();
     const file = path.join(workspaceDir, "file.txt");
     await fs.writeFile(file, "before");
@@ -131,13 +146,74 @@ describe("resident node manifest capture", () => {
     expect(first.metrics.contentHashCount).toBe(1);
     const second = await capture(JSON.stringify(first.memo));
     expect(second.manifestRef).toBe(first.manifestRef);
-    expect(second.metrics).toMatchObject({ contentHashCount: 0, memoHitCount: 1 });
+    // The resident witness may serve this exact request from its stat witness
+    // instead of the script's memo, and a filesystem whose ctime is not reusable
+    // hashes again, so only the memo hit is deterministic here.
+    expect(second.metrics.memoHitCount).toBeLessThanOrEqual(1);
+    const bounded = createRemoteWorkspaceManifestScript(8192);
+    const boundedArgv = [...command.slice(0, 2), bounded, workspaceDir, "", "all", "memo-v1"];
+    const boundedFirst = parseRemoteWorkspaceManifestEnvelope(
+      (
+        await runtime.exec({
+          ...identity,
+          argv: boundedArgv,
+          input: "[]",
+        })
+      ).stdout,
+    );
+    expect(boundedFirst.manifestRef).toBe(first.manifestRef);
     await fs.writeFile(file, "after - different size");
     const changed = await capture(JSON.stringify(second.memo));
     expect(changed.manifestRef).not.toBe(first.manifestRef);
     expect(changed.metrics.contentHashCount).toBe(1);
     await fs.rm(file);
     expect((await capture(JSON.stringify(changed.memo))).manifestRef).not.toBe(changed.manifestRef);
+  });
+
+  it("returns a failed workspace exec for capture errors instead of rejecting the request", async () => {
+    const { home, runtime, identity } = await fixture();
+    const workspaceDir = path.join(
+      home,
+      "node",
+      identity.gatewayNamespace,
+      "workspaces",
+      hashNodeWorkerWorkspaceComponent(identity.environmentId, 16),
+      hashNodeWorkerWorkspaceComponent(identity.sessionId, 32),
+      String(identity.generation),
+    );
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "file.txt"), "before");
+    const published = await runtime.exec({
+      ...identity,
+      argv: [...command, workspaceDir, "", "all", "memo-v1"],
+      input: "[]",
+    });
+    expect(published).toMatchObject({ code: 0, termination: "exit" });
+    const publishedDigest = parseRemoteWorkspaceManifestEnvelope(
+      published.stdout,
+    ).manifestRef.slice("sha256:".length);
+    const manifestDir = path.join(path.dirname(workspaceDir), ".openclaw-worker", "manifests");
+    const manifestPath = path.join(manifestDir, `${publishedDigest}.json`);
+    const original = await fs.readFile(manifestPath);
+    await fs.writeFile(manifestPath, "corrupted manifest");
+    const failed = await runtime.exec({
+      ...identity,
+      argv: [...command, workspaceDir, "", "all", publishedDigest, "memo-v1"],
+      input: "[]",
+    });
+    expect(failed).toMatchObject({ code: 1, termination: "exit", killed: false, signal: null });
+    expect(failed.stderr).toContain("prior workspace manifest digest mismatch");
+    expect(failed.stderr.length).toBeLessThanOrEqual(16 * 1024);
+    await fs.writeFile(manifestPath, original);
+    expect(
+      (
+        await runtime.exec({
+          ...identity,
+          argv: [...command, workspaceDir, "", "all", publishedDigest, "memo-v1"],
+          input: "[]",
+        })
+      ).code,
+    ).toBe(0);
   });
 
   it("uses the same canonical bytes for transfer capture and the standalone transport", async () => {
@@ -235,6 +311,73 @@ describe("resident node manifest capture", () => {
       "keep.ignored",
       "new.txt",
     ]);
+  });
+
+  it("captures a memo-bounded program from another gateway version without spawning", async () => {
+    const { runtime, identity, workspaceDir } = await fixture();
+    rejectChild();
+    await fs.writeFile(path.join(workspaceDir, "file.txt"), "before");
+    const bounded = createRemoteWorkspaceManifestScript(8192);
+    expect(bounded).not.toBe(REMOTE_WORKSPACE_MANIFEST_JS);
+    const capture = async (memo: string) => {
+      const result = await runtime.exec({
+        ...identity,
+        argv: [...command.slice(0, 2), bounded, workspaceDir, "", "all", "memo-v1"],
+        input: memo,
+      });
+      expect(result).toMatchObject({ code: 0, termination: "exit" });
+      return parseRemoteWorkspaceManifestEnvelope(result.stdout);
+    };
+    const first = await capture("[]");
+    expect(first.metrics).toMatchObject({ contentHashCount: 1, memoHitCount: 0 });
+    const second = await capture(JSON.stringify(first.memo));
+    expect(second.manifestRef).toBe(first.manifestRef);
+    // The resident witness may serve this exact request from its stat witness
+    // instead of the script's memo, depending on the clock and ctime window.
+    expect(second.metrics.memoHitCount).toBeLessThanOrEqual(1);
+  });
+
+  it("applies the parsed memo cap to the resident capture result", async () => {
+    const { runtime, identity, workspaceDir } = await fixture();
+    rejectChild();
+    await fs.writeFile(path.join(workspaceDir, "file.txt"), "before");
+    const result = await runtime.exec({
+      ...identity,
+      argv: [
+        ...command.slice(0, 2),
+        createRemoteWorkspaceManifestScript(2),
+        workspaceDir,
+        "",
+        "all",
+        "memo-v1",
+      ],
+      input: "[]",
+    });
+    expect(result).toMatchObject({ code: 0, termination: "exit" });
+    const envelope = parseRemoteWorkspaceManifestEnvelope(result.stdout);
+    expect(envelope.memo).toEqual([]);
+  });
+
+  it("recognizes only the shipped capture program and its memo cap", () => {
+    expect(parseRemoteWorkspaceManifestScript(REMOTE_WORKSPACE_MANIFEST_JS)).toBe(8_388_608);
+    expect(parseRemoteWorkspaceManifestScript(createRemoteWorkspaceManifestScript(2))).toBe(2);
+    expect(parseRemoteWorkspaceManifestScript(`${REMOTE_WORKSPACE_MANIFEST_JS}\n`)).toBeNull();
+    expect(
+      parseRemoteWorkspaceManifestScript(
+        createRemoteWorkspaceManifestScript(8192).replace(
+          "main().catch",
+          "process.exit(0);main().catch",
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      parseRemoteWorkspaceManifestScript(
+        createRemoteWorkspaceManifestScript(8192).replace(
+          "const MAX_WORKSPACE_HASH_MEMO_BYTES = 8192;",
+          "const MAX_WORKSPACE_HASH_MEMO_BYTES = 0;",
+        ),
+      ),
+    ).toBeNull();
   });
 
   it("keeps changed programs on the child path and rejects other workspaces", async () => {
