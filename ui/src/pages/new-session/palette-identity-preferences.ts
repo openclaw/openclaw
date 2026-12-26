@@ -1,5 +1,5 @@
 import type { ApplicationContext } from "../../app/context.ts";
-import { saveUserPreferences } from "../../app/user-prefs-cache.ts";
+import { invalidateUserPreferences, saveUserPreferences } from "../../app/user-prefs-cache.ts";
 import {
   decodePalettePreference,
   PALETTE_PREFERENCE_KEY,
@@ -45,12 +45,13 @@ export class PaletteIdentityPreferences {
   private readonly loading: Promise<void>;
   private writing: Promise<void> = Promise.resolve();
   private pendingWrites = 0;
+  private loadRevision = 0;
 
   constructor(
     private readonly owner: Owner,
     private readonly release: () => void,
   ) {
-    this.loading = this.load();
+    this.loading = this.load(++this.loadRevision);
   }
 
   subscribe(listener: (event: PreferenceEvent) => void, isCurrent: () => boolean) {
@@ -90,6 +91,7 @@ export class PaletteIdentityPreferences {
         if (result.status !== "ok") {
           return false;
         }
+        this.loadRevision += 1;
         this.palettePreference = preference;
         this.publish("changed");
         return true;
@@ -117,14 +119,42 @@ export class PaletteIdentityPreferences {
     }
   }
 
-  private async load() {
+  async refresh(options?: { invalidate?: boolean }): Promise<void> {
+    await this.loading;
+    await this.writing;
+    if (!this.hasCurrentBinding() || this.mode !== "remote") {
+      return;
+    }
+    const revision = ++this.loadRevision;
+    if (options?.invalidate !== false) {
+      invalidateUserPreferences(this.owner.client);
+    }
     try {
       const { loadUserPreferences } = await import("../../app/user-prefs-request.ts");
-      if (!this.hasCurrentBinding()) {
+      if (!this.hasCurrentBinding() || revision !== this.loadRevision) {
         return;
       }
       const result = await loadUserPreferences(this.owner.client, this.owner.profileId);
-      if (!this.hasCurrentBinding()) {
+      if (!this.hasCurrentBinding() || revision !== this.loadRevision || result.status !== "ok") {
+        return;
+      }
+      const next = decodePalettePreference(result.entries[PALETTE_PREFERENCE_KEY]);
+      if (JSON.stringify(next) === JSON.stringify(this.palettePreference)) {
+        return;
+      }
+      this.palettePreference = next;
+      this.publish("changed");
+    } catch {}
+  }
+
+  private async load(revision: number) {
+    try {
+      const { loadUserPreferences } = await import("../../app/user-prefs-request.ts");
+      if (!this.hasCurrentBinding() || revision !== this.loadRevision) {
+        return;
+      }
+      const result = await loadUserPreferences(this.owner.client, this.owner.profileId);
+      if (!this.hasCurrentBinding() || revision !== this.loadRevision) {
         return;
       }
       if (result.status !== "ok") {

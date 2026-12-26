@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
+import {
+  getCanonicalUserPreferences,
+  getUserPreferenceValues,
+  setCanonicalUserPreferences,
+} from "../state/user-preferences.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { overbroadBootstrapProfile } from "./device-bootstrap-profile.test-support.js";
@@ -25,10 +31,15 @@ import {
   verifyDeviceToken,
 } from "./device-pairing-tokens.js";
 import {
+  executeDevicePairingMutation,
+  onDevicePairingPreferenceChanges,
+} from "./device-pairing-worker.js";
+import {
   getPairedDevice,
   hasPairedCardRenderer,
   listEffectivePairedDeviceRoles,
   listDevicePairing,
+  pruneSupersededSilentPairedDevices,
   removePairedDevice,
   requestDevicePairing,
   resolveNodePairingGeneration,
@@ -858,5 +869,127 @@ describe("device pairing tokens", () => {
     await expect(getPairedDevice("device-1", baseDir)).resolves.toBeNull();
     await expect(loadApnsRegistration("device-1", baseDir)).resolves.toBeNull();
     await expect(removePairedDevice("device-1", baseDir)).resolves.toBeNull();
+  });
+
+  test("device deletion, node-role removal, and silent pruning reset new-session preferences to local", async () => {
+    const stateOptions = { env: { ...process.env, OPENCLAW_STATE_DIR: baseDir } };
+    const profileId = ensureProfileForEmail("alice@example.test", stateOptions).id;
+    await pairDevice([], { deviceId: "deleted-mac", publicKey: "pk-deleted", role: "node" });
+    await pairDevice(["operator.read"], {
+      deviceId: "mixed-mac",
+      publicKey: "pk-mixed",
+      role: "operator",
+      roles: ["operator", "node"],
+    });
+    await pairDevice(["operator.read"], {
+      deviceId: "mixed-keep-operator",
+      publicKey: "pk-mixed-op",
+      role: "operator",
+      roles: ["operator", "node"],
+    });
+    for (const deviceId of ["silent-old", "silent-new"]) {
+      const req = await requestPairing({
+        deviceId,
+        publicKey: `pk-${deviceId}`,
+        role: "node",
+        silent: true,
+        displayName: "Silent Runner",
+        platform: "darwin",
+        clientId: "openclaw-node",
+        clientMode: "node",
+      });
+      await approveDevicePairing(
+        req.request.requestId,
+        { callerScopes: [], approvedVia: "silent" },
+        baseDir,
+      );
+    }
+
+    await expect(
+      setCanonicalUserPreferences(
+        profileId,
+        {
+          "new-session.v1:main": { where: { kind: "device", id: "deleted-mac" } },
+          "new-session.v1:mixed": { where: { kind: "device", id: "mixed-mac" } },
+          "new-session.v1:mixed-keep-operator": {
+            where: { kind: "device", id: "mixed-keep-operator" },
+          },
+          "new-session.v1:silent": { where: { kind: "device", id: "silent-old" } },
+        },
+        stateOptions,
+      ),
+    ).resolves.toMatchObject({ ok: true });
+
+    const beforeRead = await getUserPreferenceValues(
+      [profileId],
+      "new-session.v1:main",
+      stateOptions,
+    );
+    expect(beforeRead.isCurrent()).toBe(true);
+
+    const emitted: Array<Array<{ profileId: string; keys: string[] }>> = [];
+    const unsubscribe = onDevicePairingPreferenceChanges((event) => {
+      emitted.push(event.changes);
+    });
+    try {
+      await expect(removePairedDevice("deleted-mac", baseDir)).resolves.toEqual({
+        deviceId: "deleted-mac",
+      });
+      expect(beforeRead.isCurrent()).toBe(false);
+
+      const removeRole = (deviceId: string, role: string) =>
+        executeDevicePairingMutation(
+          { type: "devicePairing.removeRole", input: { deviceId, role, nowMs: Date.now() } },
+          { baseDir },
+        );
+      await expect(removeRole("mixed-mac", "operator")).resolves.toEqual({
+        deviceId: "mixed-mac",
+        role: "operator",
+        removedDevice: false,
+      });
+      await expect(
+        getCanonicalUserPreferences(profileId, ["new-session.v1:mixed"], stateOptions),
+      ).resolves.toEqual({
+        profileId,
+        entries: { "new-session.v1:mixed": { where: { kind: "device", id: "mixed-mac" } } },
+      });
+
+      await expect(removeRole("mixed-keep-operator", "node")).resolves.toEqual({
+        deviceId: "mixed-keep-operator",
+        role: "node",
+        removedDevice: false,
+      });
+      await expect(removeRole("mixed-mac", "node")).resolves.toEqual({
+        deviceId: "mixed-mac",
+        role: "node",
+        removedDevice: true,
+      });
+      await expect(
+        pruneSupersededSilentPairedDevices({
+          deviceId: "silent-new",
+          baseDir,
+          nowMs: Date.now() + 120_000,
+        }),
+      ).resolves.toMatchObject([{ deviceId: "silent-old" }]);
+
+      expect(emitted).toEqual([
+        [{ profileId, keys: ["new-session.v1:main"] }],
+        [{ profileId, keys: ["new-session.v1:mixed-keep-operator"] }],
+        [{ profileId, keys: ["new-session.v1:mixed"] }],
+        [{ profileId, keys: ["new-session.v1:silent"] }],
+      ]);
+    } finally {
+      unsubscribe();
+    }
+
+    await expect(getCanonicalUserPreferences(profileId, undefined, stateOptions)).resolves.toEqual({
+      profileId,
+      entries: {
+        "new-session.v1:main": { where: { kind: "local", keepLocal: true } },
+        "new-session.v1:mixed": { where: { kind: "local", keepLocal: true } },
+        "new-session.v1:mixed-keep-operator": { where: { kind: "local", keepLocal: true } },
+        "new-session.v1:silent": { where: { kind: "local", keepLocal: true } },
+      },
+    });
   });
 });

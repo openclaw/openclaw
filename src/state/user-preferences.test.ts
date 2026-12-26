@@ -9,7 +9,11 @@ import {
   getUserPreferenceValues,
   setCanonicalUserPreferences,
 } from "./user-preferences.js";
-import { ensureUserPreferencesSchema, mergeUserPreferences } from "./user-preferences.store.js";
+import {
+  ensureUserPreferencesSchema,
+  mergeUserPreferences,
+  resetNewSessionDevicePreferences,
+} from "./user-preferences.store.js";
 import { getUserPreferences, setUserPreferences } from "./user-preferences.test-support.js";
 import { ensureProfileForEmail } from "./user-profiles.js";
 import { fillUserPreferences, useUserStateFixture } from "./user-state.test-support.js";
@@ -292,4 +296,103 @@ describe("user preferences", () => {
       expect(source.get()).toEqual({});
     },
   );
+
+  it("resets saved new-session and palette preferences for removed devices while keeping sibling devices and settings", () => {
+    const options = stateOptions();
+    const profileA = preferences(options, "profile-a");
+    const profileB = preferences(options, "profile-b");
+    expect(
+      profileA.set({
+        "new-session.v1:main": {
+          workspace: "/ws",
+          folder: "/ws",
+          where: { kind: "device", id: "deleted-mac" },
+          worktree: true,
+          freshWorkspace: true,
+          thinkingLevel: "high",
+          model: "anthropic/claude-opus-4-6",
+        },
+        "new-session.v1:other": {
+          workspace: "/other",
+          where: { kind: "device", id: "active-mac" },
+          worktree: true,
+        },
+        "new-session.palette.v1": {
+          agentId: "main",
+          selection: {
+            where: { kind: "device", id: "deleted-mac" },
+            folder: "/ws",
+            worktree: true,
+          },
+        },
+        "ui.unrelated": {
+          where: { kind: "device", id: "deleted-mac" },
+        },
+      }),
+    ).toEqual(success);
+    expect(
+      profileB.set({
+        "new-session.v1:ops": {
+          folder: "/ops",
+          where: { kind: "device", id: "deleted-mac" },
+        },
+      }),
+    ).toEqual(success);
+
+    const { db } = openOpenClawStateDatabase(options);
+    db.prepare(
+      "INSERT INTO user_preferences (profile_id, pref_key, value_json, updated_at_ms) VALUES (?, ?, ?, ?)",
+    ).run("profile-b", "new-session.v1:corrupt", "{not-json", Date.now());
+
+    expect(resetNewSessionDevicePreferences(db, [" deleted-mac "])).toEqual([
+      {
+        profileId: "profile-a",
+        keys: ["new-session.palette.v1", "new-session.v1:main"],
+      },
+      {
+        profileId: "profile-b",
+        keys: ["new-session.v1:ops"],
+      },
+    ]);
+
+    expect(profileA.get()).toEqual({
+      "new-session.v1:main": {
+        workspace: "/ws",
+        folder: "/ws",
+        where: { kind: "local", keepLocal: true },
+        worktree: true,
+        freshWorkspace: true,
+        thinkingLevel: "high",
+        model: "anthropic/claude-opus-4-6",
+      },
+      "new-session.v1:other": {
+        workspace: "/other",
+        where: { kind: "device", id: "active-mac" },
+        worktree: true,
+      },
+      "new-session.palette.v1": {
+        agentId: "main",
+        selection: {
+          where: { kind: "local", keepLocal: true },
+          folder: "/ws",
+          worktree: true,
+        },
+      },
+      "ui.unrelated": {
+        where: { kind: "device", id: "deleted-mac" },
+      },
+    });
+    expect(profileB.get(["new-session.v1:ops"])).toEqual({
+      "new-session.v1:ops": {
+        folder: "/ops",
+        where: { kind: "local", keepLocal: true },
+      },
+    });
+  });
+
+  it("ignores missing user_preferences table when resetting removed device preferences", () => {
+    const { db } = openWithoutFeatureSchemas();
+    expect(resetNewSessionDevicePreferences(db, ["deleted-mac"])).toEqual([]);
+    expect(tableExists(db, "user_preferences")).toBe(false);
+  });
 });

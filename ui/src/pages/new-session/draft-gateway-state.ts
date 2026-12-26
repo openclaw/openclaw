@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type {
   EnvironmentsListResult,
@@ -8,7 +9,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
 import * as catalog from "./catalog-target.ts";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
@@ -26,7 +27,12 @@ import {
   acquirePaletteIdentityPreferences,
   type PaletteIdentityPreferences,
 } from "./palette-identity-preferences.ts";
-import type { NewSessionPreference, PaletteSessionPreference } from "./preferences.ts";
+import {
+  IDENTITY_KEY_PREFIX,
+  PALETTE_PREFERENCE_KEY,
+  type NewSessionPreference,
+  type PaletteSessionPreference,
+} from "./preferences.ts";
 import {
   resolveSubmissionOutcomeReason,
   type SubmissionOutcomeReason,
@@ -48,12 +54,14 @@ export class DraftGatewayState {
     () => {
       const [client, _epoch, canWrite, isAdmin, _scope, runtimeId, policy] =
         this.#cloudProfileInput();
+      const snapshot = this.read().context?.gateway.snapshot;
       return {
         client: client && policy ? client : null,
         runtimeId,
         agentId: this.read().agentId,
         isAdmin,
         skip: Boolean(policy?.requiredProfile) || !canWrite,
+        canVerifyPairedDevice: canCallGatewayMethod(snapshot, "node.list", "operator.read"),
       };
     },
     () => this.callbacks.changed(),
@@ -366,6 +374,20 @@ export class DraftGatewayState {
   refreshCloudProfiles(): Promise<void> {
     void this.inventory.refresh();
     return this.#refreshCloudProfiles();
+  }
+
+  handlePreferencesChanged(payload: unknown): void {
+    const keys =
+      isRecord(payload) && Array.isArray(payload.keys)
+        ? payload.keys.filter((key): key is string => typeof key === "string")
+        : null;
+    const invalidated =
+      !keys || keys.some((key) => key.startsWith(IDENTITY_KEY_PREFIX))
+        ? this.#preferences.refreshRemote()
+        : false;
+    if (!keys || keys.includes(PALETTE_PREFERENCE_KEY)) {
+      void this.#identityPreferences?.refresh({ invalidate: !invalidated });
+    }
   }
 
   #refreshCloudProfiles(): Promise<void> {

@@ -1,4 +1,5 @@
 import type { ApplicationContext } from "../../app/context.ts";
+import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import type { NewSessionDraft } from "./draft.ts";
 import type { PaletteIdentityPreferences } from "./palette-identity-preferences.ts";
 import type { PaletteSessionPreference } from "./preferences.ts";
@@ -30,6 +31,7 @@ export class PaletteSessionPreferences {
     private readonly read: () => {
       draft: NewSessionDraft | undefined;
       context: ApplicationContext | undefined;
+      hasPrompt: boolean;
     },
     private readonly restore: (preference: PaletteSessionPreference | null) => void,
     private readonly notify: () => void,
@@ -54,7 +56,7 @@ export class PaletteSessionPreferences {
   }
 
   synchronize() {
-    const { draft, context } = this.read();
+    const { draft, context, hasPrompt } = this.read();
     if (!draft || !context) {
       return;
     }
@@ -85,7 +87,6 @@ export class PaletteSessionPreferences {
       this.retirePresentation();
       const interrupted = this.saving;
       this.binding = binding;
-      this.observed = undefined;
       this.generation += 1;
       this.saving = false;
       if (interrupted) {
@@ -98,13 +99,37 @@ export class PaletteSessionPreferences {
     if (this.observed === preference || binding?.mode === "loading" || !draft.agentsReady()) {
       return;
     }
+    const preserveDraft = this.edited || (hasPrompt && this.observed !== undefined);
     this.observed = preference;
     if (
-      this.edited ||
       draft.submission.submitting ||
       draft.submission.pendingPlacement.sessionKey ||
       draft.submission.submissionOutcomeUnknown
     ) {
+      return;
+    }
+    if (preserveDraft) {
+      if (
+        this.remember &&
+        !this.saving &&
+        !this.failed &&
+        this.selection &&
+        preference &&
+        normalizeAgentId(this.selection.agentId) === normalizeAgentId(preference.agentId) &&
+        normalizeAgentId(draft.place.agentId) === normalizeAgentId(preference.agentId) &&
+        JSON.stringify(this.selection.selection.where) !==
+          JSON.stringify(preference.selection.where) &&
+        draft.place.reconcileExternalPreferences(hasPrompt, preference.selection)
+      ) {
+        this.selection = {
+          ...this.selection,
+          selection: {
+            ...this.selection.selection,
+            where: preference.selection.where,
+          },
+        };
+        this.notify();
+      }
       return;
     }
     this.selection = preference;
@@ -115,7 +140,8 @@ export class PaletteSessionPreferences {
 
   changed() {
     this.edited = true;
-    this.selection = this.capture();
+    const active = this.remember || ((this.saving || this.failed) && this.pending !== null);
+    this.selection = active ? this.capture() : null;
     if (this.failed && this.pending) {
       this.pending = this.selection;
     }
