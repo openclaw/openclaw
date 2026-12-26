@@ -4055,19 +4055,20 @@ describe("prepareCliRunContext", () => {
 
   it.each([
     { name: "a single-use session", singleUse: true, sessionId: "deleted-gemini-sid" },
+    { name: "a long message", singleUse: true, sessionId: undefined, padding: 20_000 },
     { name: "the turn after a single-use session", singleUse: false, sessionId: undefined },
     { name: "recovery of a session it resumes", singleUse: false, sessionId: "live-gemini-sid" },
-  ])("prepares history for $name", async ({ singleUse, sessionId }) => {
+  ])("prepares history for $name", async ({ singleUse, sessionId, padding = 0 }) => {
     await withAuthenticatedHistory("google-gemini-cli", async (prepare) => {
       const { dir, sessionTarget } = fixture.session;
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
-        makeUserMessage("old note ".repeat(2_000), 1),
+        makeUserMessage("old note ".repeat(4_000), 1),
       );
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
         makeUserMessage("earlier limited context in @notes.txt and @\u202fsecret.txt", 2),
       );
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
-        makeUserMessage("long note ".repeat(2_000), 3),
+        makeUserMessage("long note ".repeat(1_000), 3),
       );
       setCliBackendForPrepareTest({
         id: "google-gemini-cli",
@@ -4082,7 +4083,7 @@ describe("prepareCliRunContext", () => {
 
       const context = await prepare({
         sessionKey: "agent:main:main",
-        prompt: "limited follow-up on @current.txt",
+        prompt: `limited follow-up on @current.txt${"x".repeat(padding)}`,
         provider: "google-gemini-cli",
         model: "gemini-3.1-pro-preview",
         cliSessionId: sessionId,
@@ -4096,7 +4097,7 @@ describe("prepareCliRunContext", () => {
         "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
       );
       expect(context.openClawHistoryPrompt).toContain("limited follow-up on @current.txt");
-      expect(context.openClawHistoryPrompt?.length).toBeLessThan(33_000);
+      expect(context.openClawHistoryPrompt?.length).toBeLessThan(39_000);
     });
   });
 

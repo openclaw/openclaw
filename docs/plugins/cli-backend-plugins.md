@@ -208,7 +208,8 @@ Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
 - Undefined or `"replace-binding"`: clear the persisted binding and retry with a
   fresh session when the failure is eligible for recovery.
 - `"invalidated-only"`: replace the session only when it is proven dead
-  (`session_expired`). The bundled Anthropic backend uses this.
+  (`session_expired`). The bundled Anthropic and
+  Google backends use this.
 
 ## Advanced backend hooks
 

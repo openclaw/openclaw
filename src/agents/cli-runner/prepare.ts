@@ -688,11 +688,12 @@ async function prepareCliRunContextWithinReadFence(
   const promptBuildRestrictsTools =
     promptBuildToolsAllow !== undefined &&
     !promptBuildToolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*");
+  const modelHistoryChars = resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens);
   const autoReseedHistoryChars = isClaudeCli
-    ? resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens)
+    ? modelHistoryChars
     : backendResolved.config.reseedFromRawTranscriptWhenUncompacted &&
         backendResolved.config.maxPromptArgChars
-      ? Math.min(32_000, resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens))
+      ? Math.min(Math.max(8_000, 38_000 - params.prompt.length), modelHistoryChars)
       : undefined;
 
   const sessionLabel = params.sessionKey ?? params.sessionId;

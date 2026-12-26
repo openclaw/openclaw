@@ -181,6 +181,7 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
       sessionMode: "existing",
       sessionIdFields: ["session_id", "sessionId"],
       reseedFromRawTranscriptWhenUncompacted: true,
+      freshSessionRecovery: "invalidated-only",
       serialize: true,
     },
   };
