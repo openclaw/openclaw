@@ -17,6 +17,7 @@ import {
   resolveConfigPath,
   resolveStateDir,
 } from "../../config/paths.js";
+import { readStateDirDotEnvFromStateDir } from "../../config/state-dir-dotenv.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -147,11 +148,14 @@ function formatNodeServiceConfigMismatch(
   serviceEnv: NodeJS.ProcessEnv,
   workingDirectory: string | undefined,
 ): { message: string; hints: string[] } | undefined {
-  const selector = serviceEnv.OPENCLAW_CONFIG_PATH?.trim();
+  const selector = (
+    serviceEnv.OPENCLAW_CONFIG_PATH ??
+    readStateDirDotEnvFromStateDir(resolveStateDir(serviceEnv)).entries.OPENCLAW_CONFIG_PATH
+  )?.trim();
   const serviceConfig =
     selector && workingDirectory && !path.isAbsolute(selector) && !selector.startsWith("~")
       ? path.resolve(workingDirectory, selector)
-      : resolveConfigPath(serviceEnv);
+      : resolveConfigPath({ ...serviceEnv, OPENCLAW_CONFIG_PATH: selector });
   const shellConfig = resolveConfigPath(process.env);
   if (normalizePathForComparison(serviceConfig) === normalizePathForComparison(shellConfig)) {
     return undefined;
@@ -160,7 +164,7 @@ function formatNodeServiceConfigMismatch(
     message: `The node service reads its config from ${serviceConfig}, but this shell uses ${shellConfig}. The service was not changed.`,
     hints: [
       `To keep the service's config, set OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)} and run the command again. Set it the same way when you change the node's settings, such as with ${formatCliCommand("openclaw config set")}.`,
-      `To use ${shellConfig} instead, run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
+      `To use ${shellConfig} instead, run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}. If OPENCLAW_CONFIG_PATH is set in a file the service reads, such as node.systemd.env or .env in the state directory, change it there first.`,
     ],
   };
 }

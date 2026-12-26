@@ -375,6 +375,20 @@ describe("runNodeDaemonInstall", () => {
     );
   });
 
+  it("accepts a config path the service reads from the state directory's .env", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=/srv/node/openclaw.json\n");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: { OPENCLAW_STATE_DIR: stateDir },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+  });
+
   it("reads a relative service config path from the service's working directory", async () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.resolve("/home/pi/node.json"));
     mocks.service.isLoaded.mockResolvedValue(true);
