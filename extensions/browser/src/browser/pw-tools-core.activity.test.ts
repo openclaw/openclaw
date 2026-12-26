@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS, DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
+import { BrowserActionError } from "./errors.js";
 import { heldAction } from "./pw-tools-core.guard-test-support.js";
 import * as harness from "./pw-tools-core.test-harness.js";
 
@@ -36,8 +37,9 @@ it.each(["cancel", "timeout"])("settles a stalled selector probe on %s", async (
   installTextPage({}, { count: probe.run, innerText });
   const controller = new AbortController();
   const pending = readText({ ...target, signal: controller.signal });
+  const outcome = pending.catch((error: unknown) => error);
   const rejected = expect(pending).rejects.toThrow(
-    reason === "cancel" ? "cancel text" : /timed out/i,
+    reason === "cancel" ? "cancel text" : /Page text extraction timed out/i,
   );
   try {
     await probe.started;
@@ -48,6 +50,12 @@ it.each(["cancel", "timeout"])("settles a stalled selector probe on %s", async (
     }
     await vi.advanceTimersByTimeAsync(0);
     await rejected;
+    if (reason === "timeout") {
+      expect(await outcome).toMatchObject({
+        code: "ACT_OPERATION_FAILED",
+      });
+      expect(await outcome).toBeInstanceOf(BrowserActionError);
+    }
   } finally {
     probe.resolve(1);
     await pending.catch(() => {});

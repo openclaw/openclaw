@@ -2,6 +2,7 @@ import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe, withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS, DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
+import { BrowserActionError } from "./errors.js";
 import { withPageDocumentRead } from "./pw-document-policy.js";
 import {
   filterBrowserObservations,
@@ -73,7 +74,11 @@ export async function getPageTextViaPlaywright(
   };
   const text = await withTimeout(awaitActionWithAbort(read(), signal), timeout, {
     createError: () => {
-      const error = new Error(`Page text extraction timed out after ${timeout}ms`);
+      const error = new BrowserActionError(
+        `Page text extraction timed out after ${timeout}ms${
+          opts.selector ? ` waiting for selector ${JSON.stringify(opts.selector)}` : ""
+        }`,
+      );
       controller.abort(error);
       return error;
     },

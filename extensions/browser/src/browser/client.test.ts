@@ -126,6 +126,7 @@ describe("browser client", () => {
       ["/set/device", { profile }],
       ["/errors", { targetId: "tab & one", clear: "false", profile }],
     ]);
+    expect(calls[1]!.init?.timeoutMs).toBe(25000);
     expect(calls[2]!.init?.method).toBe("POST");
     const deviceBody = calls[2]!.init?.body;
     if (typeof deviceBody !== "string") {
