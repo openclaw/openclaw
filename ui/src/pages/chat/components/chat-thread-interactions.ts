@@ -32,7 +32,7 @@ import type {
   ChatRunError,
 } from "../../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
-import { isRealUserInput, resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
+import { isRealUserInput } from "../../../lib/chat/message-normalizer.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { ModelProviderSettingsAction } from "../../model-providers/settings-action.ts";
@@ -85,7 +85,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   talkHistory?: {
     saved: readonly unknown[];
     displayed: readonly unknown[];
-    visible: ReadonlyMap<string, string>;
+    groups: readonly MessageGroup[];
   };
   talkCaptionAnchors?: Map<string, string | null>;
   lastPlacedTalkConsult?: string;
@@ -571,13 +571,20 @@ function savedCutPreview(paneId: string, entryId: string) {
   if (!history) {
     return undefined;
   }
+  // Grouping can render a text reply as an assistant turn even when the
+  // same message also carries a tool call. Use the role Chat actually shows.
+  const visible = new Set<string>();
+  for (const group of history.groups) {
+    for (const { message } of group.messages) {
+      const id = persistedMessageEntryId(message);
+      if (id && (group.role === "assistant" || isRealUserInput(message))) {
+        visible.add(id);
+      }
+    }
+  }
   const visibleTurn = (row: unknown) => {
     const id = persistedMessageEntryId(row);
-    return (
-      id &&
-      history.visible.has(id) &&
-      (isRealUserInput(row) || resolveMessageRole(row) === "assistant")
-    );
+    return id && visible.has(id);
   };
   const saved = history.saved.filter(visibleTurn);
   const cut = saved.findIndex((row) => persistedMessageEntryId(row) === entryId);

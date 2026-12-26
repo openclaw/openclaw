@@ -613,6 +613,73 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
+  it.each(["pending", "active"])(
+    "keeps an empty unkeyed final from clearing the interruption while the forecast is %s",
+    async (phase) => {
+      const { call, itemId } = await startHoursReadback();
+      emit(call.peer, { type: "turn.created", turn: { role: "assistant", id: "hours" } });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Open" } });
+      emit(call.peer, { type: "turn.created", turn: { role: "user", id: "stop" } });
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+      const forecast = { role: "assistant", id: "forecast" };
+      const startForecast = () => {
+        emit(call.peer, { type: "turn.created", turn: forecast });
+        emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+      };
+      if (phase === "active") {
+        startForecast();
+      }
+      emit(call.peer, { type: "turn.done", turn: { role: "assistant" } });
+      emit(call.peer, {
+        type: "turn.done",
+        turn: { role: "assistant", transcript: "Open on Sundays." },
+      });
+      if (phase === "pending") {
+        startForecast();
+      }
+      emit(call.peer, { type: "turn.done", turn: { ...forecast, transcript: "Sunny tomorrow." } });
+      await call.session.stop();
+      expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+        ["Open", itemId],
+        ["Open on Sundays.", undefined],
+        ["Sunny tomorrow.", "weather"],
+      ]);
+    },
+  );
+
+  it.each([8000, 9100])(
+    "attaches an unkeyed completion after %i streamed characters without comparing display markers",
+    async (length) => {
+      const common = "Sunny" + "x".repeat(300);
+      const previous = common + " yesterday " + "a".repeat(8100);
+      const forecast = (common + " today ").padEnd(length, "b");
+      const { call, itemId, binding } = await startInterruptedForecast(previous);
+      emit(call.peer, {
+        type: "output_transcript.added",
+        item: { text: forecast.slice("Sunny".length) },
+      });
+      emit(call.peer, {
+        type: "turn.done",
+        turn: { role: "assistant", transcript: forecast + " and tomorrow." },
+      });
+      emit(call.peer, {
+        type: "turn.done",
+        turn: { role: "assistant", id: "hours", transcript: previous },
+      });
+      await call.session.stop();
+      expect(call.writes().map(({ params }) => params.delegationItemId)).toEqual([
+        itemId,
+        "weather",
+      ]);
+      expect(call.transcripts.at(-1)?.consultDelivery).toEqual(binding);
+      const saved = String(call.saved()[1]);
+      expect(saved.length).toBeLessThanOrEqual(8000);
+      expect(saved).toContain("\n…\n");
+      expect(saved.endsWith(" and tomorrow.")).toBe(true);
+      expect(call.texts()).toEqual(call.saved());
+    },
+  );
+
   it("keeps the unkeyed forecast completion attached before the old named final", async () => {
     const { call, itemId, binding } = await startInterruptedForecast();
     emit(call.peer, {
@@ -736,6 +803,156 @@ describe("browser Talk provider item ordering", () => {
       await call.session.stop();
       expect(call.saved()).toEqual(["Let me check."]);
       expect(call.entryStates()).toMatchObject([{ text: "Let me check.", isStreaming: false }]);
+    },
+  );
+
+  it.each(["Let me check.", undefined])(
+    "keeps the named acknowledgement continuation across an append (final %j)",
+    async (transcript) => {
+      const call = await start(undefined, "gpt-live-test");
+      const ack = { id: "ack", role: "assistant" };
+      emit(call.peer, { type: "turn.created", turn: ack });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Let me" } });
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+      emit(call.peer, { type: "output_transcript.added", item: { text: " check." } });
+      emit(call.peer, { type: "turn.done", turn: { ...ack, transcript } });
+      const turn = { role: "assistant", id: "forecast" };
+      emit(call.peer, { type: "turn.created", turn });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+      emit(call.peer, { type: "turn.done", turn });
+      await call.session.stop();
+      expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+        ["Let me check.", undefined],
+        ["Sunny", "weather"],
+      ]);
+      expect(call.texts()).toEqual(call.saved());
+    },
+  );
+
+  it("matches a long readback that starts streaming before its turn ID", async () => {
+    const call = await start(undefined, "gpt-live-test");
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Checking." } });
+    emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+    const text = "Sunny".padEnd(8200, "x");
+    emit(call.peer, { type: "output_transcript.added", item: { text } });
+    emit(call.peer, { type: "turn.created", turn: { role: "assistant", id: "forecast" } });
+    emit(call.peer, {
+      type: "turn.done",
+      turn: { role: "assistant", transcript: text + " tomorrow." },
+    });
+    await call.session.stop();
+    expect(call.writes().map(({ params }) => params.delegationItemId)).toEqual([
+      undefined,
+      "weather",
+    ]);
+    expect(String(call.saved()[1]).endsWith(" tomorrow.")).toBe(true);
+  });
+
+  it("does not replay the forecast on an acknowledgement with no words", async () => {
+    const call = await start(undefined, "gpt-live-test");
+    emit(call.peer, { type: "turn.created", turn: { role: "assistant", id: "ack" } });
+    emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+    const turn = { role: "assistant", id: "forecast" };
+    emit(call.peer, { type: "turn.created", turn });
+    emit(call.peer, { type: "turn.done", turn });
+    await call.session.stop();
+    expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+      ["Sunny", "weather"],
+    ]);
+  });
+
+  it("drains unresolved words separately when stopped between an append and the next turn", async () => {
+    const call = await start(undefined, "gpt-live-test");
+    emit(call.peer, { type: "turn.created", turn: { role: "assistant", id: "ack" } });
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Let me check." } });
+    emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+    await call.session.stop();
+    expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+      ["Let me check.", undefined],
+      ["Sunny", undefined],
+    ]);
+    expect(call.requests.at(-1)?.method).toBe("talk.client.close");
+  });
+
+  it("waits for visible speech before claiming a pending readback and keeps interword spaces", async () => {
+    const { call, itemId } = await startHoursReadback();
+    emit(call.peer, { type: "output_transcript.added", item: { text: " " } });
+    emit(call.peer, { type: "turn.done", turn: { role: "assistant" } });
+    expect(call.entryStates()).toEqual([]);
+    const turn = { role: "assistant", id: "hours" };
+    emit(call.peer, { type: "turn.created", turn });
+    for (const text of ["Open", " ", "today."]) {
+      emit(call.peer, { type: "output_transcript.added", item: { text } });
+    }
+    emit(call.peer, { type: "turn.done", turn });
+    await call.session.stop();
+    expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+      ["Open today.", itemId],
+    ]);
+  });
+
+  it.each(["created", "delta"])(
+    "keeps the forecast after blank-only speech when its %s arrives first",
+    async (first) => {
+      const call = await start(undefined, "gpt-live-test");
+      emit(call.peer, { type: "output_transcript.added", item: { text: " " } });
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+      const created = { type: "turn.created", turn: { role: "assistant", id: "forecast" } };
+      if (first === "created") {
+        emit(call.peer, created);
+      }
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+      if (first === "delta") {
+        emit(call.peer, created);
+      }
+      emit(call.peer, {
+        type: "turn.done",
+        turn: { role: "assistant", transcript: "Sunny tomorrow." },
+      });
+      await call.session.stop();
+      expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+        ["Sunny tomorrow.", "weather"],
+      ]);
+    },
+  );
+
+  it.each(["unnamed", "late ID", "late snapshot", "delta first", "named delta first"])(
+    "separates an acknowledgement (%s) when a delegation precedes the forecast turn",
+    async (phase) => {
+      const call = await start(undefined, "gpt-live-test");
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Let me check" } });
+      const firstId = call.entryStates()[0]?.id;
+      if (phase === "late ID" || phase === "named delta first") {
+        emit(call.peer, { type: "turn.created", turn: { role: "assistant", id: "ack" } });
+      }
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "weather" });
+      if (phase === "late snapshot") {
+        const ack = { role: "assistant", id: "ack", transcript: "Let me check" };
+        emit(call.peer, { type: "turn.created", turn: ack });
+        emit(call.peer, { type: "turn.done", turn: ack });
+      }
+      const turn = { role: "assistant", id: "forecast", transcript: "Sunny" };
+      const deltaFirst = phase.endsWith("delta first");
+      if (!deltaFirst) {
+        emit(call.peer, { type: "turn.created", turn });
+      }
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny" } });
+      if (deltaFirst) {
+        expect(call.texts()).toEqual(["Let me check"]);
+        emit(call.peer, { type: "turn.created", turn });
+      }
+      expect(call.entryStates()).toMatchObject([
+        { id: firstId, text: "Let me check", isStreaming: false },
+        { text: "Sunny", isStreaming: true },
+      ]);
+      emit(call.peer, { type: "turn.done", turn: { ...turn, transcript: "Sunny tomorrow." } });
+      await call.session.stop();
+      expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+        ["Let me check", undefined],
+        ["Sunny tomorrow.", "weather"],
+      ]);
     },
   );
 
