@@ -90,9 +90,10 @@ export type AgentDatabasePathIdentity = { lexicalPath: string } & (
 
 const missingSuffixAliasCache = new Map<string, boolean>();
 
+const hasNonAscii = (value: string) =>
+  value.split("").some((character) => character.charCodeAt(0) > 0x7f);
+
 function shouldProbeUnicodeCaseVariants(left: string, right: string): boolean {
-  const hasNonAscii = (value: string) =>
-    value.split("").some((character) => character.charCodeAt(0) > 0x7f);
   if (!hasNonAscii(left) && !hasNonAscii(right)) {
     return false;
   }
@@ -156,6 +157,63 @@ function areMissingSuffixAliases(params: {
   }
   missingSuffixAliasCache.set(cacheKey, aliases);
   return aliases;
+}
+
+// Two all-ASCII missing suffixes alias only when they are equal ignoring ASCII
+// case. Otherwise they differ in segment count, or some segment pair differs in
+// more than ASCII case, where probePathSuffixAliasesSync answers false without
+// probing (shouldProbeUnicodeCaseVariants is false for two ASCII names). The
+// index buckets such suffixes by this key so N missing siblings cost N
+// comparisons, not N*N/2.
+//
+// A suffix gets no key, and is compared with every group under its parent as
+// before, when it has a non-ASCII character or when fs-safe would refuse it.
+// fs-safe validates both suffixes of every equal-depth pair before comparing
+// them (reserved Windows device names, ":" and dot-only segments on Windows,
+// NUL, over-long suffixes) and the comparison surfaces that error. Asking it
+// to compare the suffix with itself runs that same validator once, without
+// touching the disk, so an unsupported suffix is still rejected by its first
+// equal-depth comparison instead of being skipped by a bucket.
+function missingSuffixAsciiKey(suffix: string, parentRealPath: string): string | undefined {
+  if (hasNonAscii(suffix)) {
+    return undefined;
+  }
+  try {
+    probePathSuffixAliasesSync({
+      directory: parentRealPath,
+      left: suffix,
+      right: suffix,
+      maxDepth: suffix.split(path.sep).length,
+    });
+  } catch {
+    return undefined;
+  }
+  return suffix.toLowerCase();
+}
+
+type MissingParentGroups = {
+  all: number[];
+  nonAscii: number[];
+  byAsciiKey: Map<string, number[]>;
+};
+
+// Both lists hold group indexes in creation order; keep that order so the
+// first matching group is the one a scan of every group would find.
+function mergeGroupIndexes(left: readonly number[], right: readonly number[]): number[] {
+  const merged: number[] = [];
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length || rightIndex < right.length) {
+    if (
+      rightIndex >= right.length ||
+      (leftIndex < left.length && left[leftIndex]! < right[rightIndex]!)
+    ) {
+      merged.push(left[leftIndex++]!);
+    } else {
+      merged.push(right[rightIndex++]!);
+    }
+  }
+  return merged;
 }
 
 function anchorDatabasePathWithoutNormalizing(pathname: string): string {
@@ -271,7 +329,7 @@ export function createOpenClawAgentDatabasePathMatcher(
         const groups: AgentDatabasePathIdentity[] = [];
         const fileGroups = new Map<string, number>();
         const realPathGroups = new Map<string, number>();
-        const missingParentGroups = new Map<string, number[]>();
+        const missingParentGroups = new Map<string, MissingParentGroups>();
         return (pathname: string) => {
           const identity = resolveIdentity(pathname);
           const cached = keys.get(identity.lexicalPath);
@@ -296,14 +354,35 @@ export function createOpenClawAgentDatabasePathMatcher(
             }
           } else {
             const parentKey = `${identity.parentDevice}:${identity.parentInode}`;
-            const candidates = missingParentGroups.get(parentKey) ?? [];
+            let parent = missingParentGroups.get(parentKey);
+            if (!parent) {
+              parent = { all: [], nonAscii: [], byAsciiKey: new Map() };
+              missingParentGroups.set(parentKey, parent);
+            }
+            const asciiKey = missingSuffixAsciiKey(
+              identity.unresolvedSuffix,
+              identity.parentRealPath,
+            );
+            const candidates =
+              asciiKey === undefined
+                ? parent.all
+                : mergeGroupIndexes(parent.byAsciiKey.get(asciiKey) ?? [], parent.nonAscii);
             group = candidates.find((index) =>
               areSameAgentDatabasePathIdentities(groups[index]!, identity),
             );
             if (group === undefined) {
               group = groups.push(identity) - 1;
-              candidates.push(group);
-              missingParentGroups.set(parentKey, candidates);
+              parent.all.push(group);
+              if (asciiKey === undefined) {
+                parent.nonAscii.push(group);
+              } else {
+                const keyed = parent.byAsciiKey.get(asciiKey);
+                if (keyed) {
+                  keyed.push(group);
+                } else {
+                  parent.byAsciiKey.set(asciiKey, [group]);
+                }
+              }
             }
           }
           const key = groups[group]!.lexicalPath;
