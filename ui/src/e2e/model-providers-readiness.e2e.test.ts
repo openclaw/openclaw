@@ -17,6 +17,7 @@ import {
 } from "./model-catalog-fixtures.test-support.ts";
 import {
   localPrepareOptions,
+  localSetupFeatures,
   makeDetection,
   setupRpc,
 } from "./model-setup-fixtures.test-support.ts";
@@ -88,10 +89,7 @@ suite.define(() => {
               const gateway = await installSetupGateway(page, {
                 agentModel: model,
                 featureMethods: [
-                  ...defaultControlUiFeatureMethods,
-                  options,
-                  setupRpc.detect,
-                  setupRpc.prepare,
+                  ...new Set([...defaultControlUiFeatureMethods, ...localSetupFeatures, options]),
                 ],
                 methodResponses: {
                   "config.get": sourceConfigSnapshot({ agents: { defaults: { model } } }),

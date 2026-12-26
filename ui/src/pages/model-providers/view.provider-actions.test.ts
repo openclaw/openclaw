@@ -158,15 +158,29 @@ it("keeps llama.cpp Manage focused and managed setup available through external 
     Array.from(container.querySelectorAll("button")).find((button) =>
       text(button).startsWith("Manage:"),
     );
-  expect(text(action("llama-cpp"))).toBe("Set up model");
-  expect(text(action("llama-cpp-existing-server"))).toBe("Connect server");
+  const expectChoices = () => {
+    expect(text(action("llama-cpp"))).toBe("Set up model");
+    expect(text(action("llama-cpp-existing-server"))).toBe("Connect server");
+    expect(
+      text(
+        container.querySelector(
+          ".model-providers__catalog-heading .model-providers__catalog-connected",
+        ),
+      ),
+    ).toBe("1 connected");
+  };
+  expectChoices();
   const manage = manageBrand()!;
+  manage.click();
+  expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
+  onManage.mockClear();
   manage.focus();
   expect(document.activeElement).toBe(manage);
   setPrepared(true);
   flush();
   expect(manageBrand()).toBe(manage);
   expect(document.activeElement).toBe(manage);
+  expectChoices();
   expect(text(action("llama-cpp-existing-server").closest("article")!)).toContain("Connected");
   expect(text(action("llama-cpp").closest("article")!)).not.toContain("Connected");
   manage.click();
