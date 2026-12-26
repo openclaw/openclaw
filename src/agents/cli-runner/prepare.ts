@@ -1568,9 +1568,7 @@ async function prepareCliRunContextWithinReadFence(
       : builtSystemPrompt;
     const freshFork = !reusableCliSessionId && sessionEntryForkedFromParent(params.sessionEntry);
     const allowRawTranscriptReseed =
-      backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true ||
-      preparedExecution?.singleUseSession === true ||
-      freshFork;
+      backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true || freshFork;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
     const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
     const forkSource =

@@ -179,6 +179,7 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
       modelAliases: GEMINI_MODEL_ALIASES,
       sessionMode: "existing",
       sessionIdFields: ["session_id", "sessionId"],
+      reseedFromRawTranscriptWhenUncompacted: true,
       serialize: true,
     },
   };

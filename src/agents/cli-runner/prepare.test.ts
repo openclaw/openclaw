@@ -4049,20 +4049,22 @@ describe("prepareCliRunContext", () => {
     );
   });
 
-  it.each([true, undefined])("replays history when singleUseSession is %s", async (singleUse) => {
+  it.each([
+    { name: "a single-use session", singleUse: true, sessionId: "deleted-gemini-sid" },
+    { name: "the turn after a single-use session", singleUse: false, sessionId: undefined },
+  ])("replays history for $name", async ({ singleUse, sessionId }) => {
     await withAuthenticatedHistory("google-gemini-cli", async (prepare) => {
-      fixture.appendTranscript({
-        id: "msg-single-use-1",
-        parentId: null,
-        timestamp: new Date(1).toISOString(),
-        message: makeUserMessage("earlier limited context", 1),
-      });
+      const { dir, sessionTarget } = fixture.session;
+      await SessionManager.open(sessionTarget, dir).appendMessageAsync(
+        makeUserMessage("earlier limited context", 1),
+      );
       setCliBackendForPrepareTest({
         id: "google-gemini-cli",
         pluginId: "google",
         modelProvider: "google",
         sessionMode: "existing",
-        prepareExecution: async () => ({ singleUseSession: singleUse }),
+        reseedFromRawTranscriptWhenUncompacted: true,
+        prepareExecution: async () => (singleUse ? { singleUseSession: true as const } : {}),
       });
 
       const context = await prepare({
@@ -4070,20 +4072,12 @@ describe("prepareCliRunContext", () => {
         prompt: "limited follow-up",
         provider: "google-gemini-cli",
         model: "gemini-3.1-pro-preview",
-        cliSessionId: "deleted-gemini-sid",
+        cliSessionId: sessionId,
       });
 
-      if (singleUse) {
-        expect(context.reusableCliSession).toEqual({ mode: "none" });
-        expect(context.preparedBackend.backend.sessionMode).toBe("none");
-        expect(context.openClawHistoryPrompt).toContain("earlier limited context");
-      } else {
-        expect(context.reusableCliSession).toEqual({
-          mode: "reuse",
-          sessionId: "deleted-gemini-sid",
-        });
-        expect(context.openClawHistoryPrompt).toBeUndefined();
-      }
+      expect(context.reusableCliSession).toEqual({ mode: "none" });
+      expect(context.preparedBackend.backend.sessionMode).toBe(singleUse ? "none" : "existing");
+      expect(context.openClawHistoryPrompt).toContain("earlier limited context");
     });
   });
 
