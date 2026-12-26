@@ -65,7 +65,7 @@ If your config already has an agent with a reserved ID, move it to another ID an
 
 The **New agent** dialog and the setup assistant offer the same choices:
 
-- **Restricted** starts ready to chat without first-run setup. It uses the minimal OpenClaw tool profile without fleet additions, denies file reads and commands, and starts operator chats in Read only. This does not sandbox native tools in external runtimes.
+- **Restricted** starts ready to chat without first-run setup. It uses the minimal OpenClaw tool profile without fleet additions, denies file reads and commands, and starts operator chats in Read only. An external runtime has to turn off its own file and command tools, or it refuses to start. Some runtimes can still start if you allow their own permissions.
 - **Same as Main** copies the saved tools, sandbox and new-chat permission mode of agent `main` once. This can include credentials, mounts and automatic approvals. It does not copy the workspace or sign-ins. When another agent requests this choice, you must approve it.
 
 When the local Gateway creates the agent, a relative `--workspace` resolves from the Gateway’s working directory. For offline creation, it resolves from the directory where you run the command. Use an absolute path to select the same workspace in either case.

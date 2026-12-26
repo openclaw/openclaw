@@ -269,7 +269,13 @@ export function resolveAgentCreationAccess(
 ): Pick<AgentEntryConfig, "tools" | "sandbox" | "newSessionPermissionMode"> {
   if (preset === "restricted") {
     return {
-      tools: { profile: "minimal", alsoAllow: [], deny: ["read", "exec"] },
+      // workspaceOnly makes CLI runtimes drop their own file and command tools, or refuse to start.
+      tools: {
+        profile: "minimal",
+        alsoAllow: [],
+        deny: ["read", "exec"],
+        fs: { workspaceOnly: true },
+      },
       newSessionPermissionMode: "read-only",
     };
   }

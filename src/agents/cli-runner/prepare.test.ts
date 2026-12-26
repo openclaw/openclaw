@@ -80,6 +80,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { connectUserModelAccount } from "../../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { prepareTemplateInstallSchemaVersions } from "../../templates/provenance-runtime-read.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import {
@@ -90,6 +91,7 @@ import {
   withTestRunAdmission,
   wrapRunWithTestPreparedAdmission,
 } from "../admitted-run-context.test-support.js";
+import { resolveAgentCreationAccess } from "../agent-create.js";
 import { markAgentToolExecutionUnavailable } from "../agent-tool-availability.js";
 import {
   createApiKeyCredential,
@@ -1088,6 +1090,36 @@ describe("prepareCliRunContext", () => {
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({ authProfileId: testCase.expectedAuthProfileId }),
     );
+  });
+
+  it("disables native Gemini CLI tools for a Restricted chat without a permission mode", async () => {
+    setRawCliBackendForPrepareTest({
+      id: "google-gemini-cli",
+      pluginId: "google",
+      bundleMcp: true,
+      bundleMcpMode: "gemini-system-settings",
+      nativeToolMode: "selectable",
+      toolAvailabilityEnforcement: "prepare-execution",
+      prepareExecution: async () => ({ toolAvailabilityEnforced: true }),
+      config: createArgBackendConfig("gemini", ["--prompt", "{prompt}"], "json"),
+    });
+    setCliRunnerPrepareTestDeps({ getActiveMcpLoopbackRuntime: createLoopbackRuntime });
+    const { sessionTarget } = fixture.session;
+    (await prepareTemplateInstallSchemaVersions({ artifactPreservingReadOnly: false })).publish();
+    const { tools } = resolveAgentCreationAccess({}, "restricted");
+    const context = await prepareGemini({
+      messageProvider: "telegram",
+      config: {
+        session: { store: sessionTarget.storePath },
+        agents: { entries: { main: { tools } } },
+      },
+    });
+    try {
+      expect(context.params.sessionEntry?.permissionMode).toBeUndefined();
+      expect(context.params.cliToolAvailability?.native).toEqual([]);
+    } finally {
+      await context.preparedBackend.cleanup?.();
+    }
   });
 
   it("launches Gemini CLI with the system settings its preparation selected plus the capture header", async () => {

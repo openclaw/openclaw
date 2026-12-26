@@ -132,6 +132,7 @@ it("creates a ready Restricted agent and refuses to change its access through ad
   const cfg = await readConfig();
   const entry = cfg.agents?.entries?.finch;
   expect(entry?.newSessionPermissionMode).toBe("read-only");
+  expect(entry?.tools?.fs).toEqual({ workspaceOnly: true });
   const policies = resolveConfiguredToolPolicies({ cfg, agentTools: entry?.tools });
   expect(
     ["read", "write", "exec", "session_status"].filter((name) =>
