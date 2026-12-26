@@ -350,6 +350,16 @@ describe("convertResponsesMessages", () => {
         convert(target, context, testAllowedToolCallProviders, options);
       const first = build();
       expect(JSON.stringify(first)).toBe(golden);
+      context.tools = [
+        {
+          get name(): never {
+            throw new Error("unreadable tool name");
+          },
+          description: "",
+          parameters: {},
+        },
+      ];
+      expect(JSON.stringify(build())).toBe(golden);
       for (const [target, options] of [
         [model, { ...reasoningReplayIdentity, sessionId: "other" }],
         [{ ...model, baseUrl: "https://other.invalid/v1" }, reasoningReplayIdentity],

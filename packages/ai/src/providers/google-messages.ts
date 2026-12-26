@@ -10,6 +10,7 @@ import {
   type ProviderModel,
   type VideoContent,
 } from "../provider-types.js";
+import { replayName } from "../tool-arguments-replay.js";
 import {
   coerceTransportToolCallArguments,
   sanitizeTransportPayloadText,
@@ -93,6 +94,7 @@ export function projectGoogleMessages(params: {
   const contents: GoogleContent[] = [];
   const pendingToolResultImageTurns: GoogleContent[] = [];
   const sameRouteToolCallIds = new Set<string>();
+  const callNames = new Map<string, string>();
   let activeToolResultParts: GoogleContentPart[] | undefined;
   const flushToolResultRun = (): void => {
     contents.push(...pendingToolResultImageTurns);
@@ -207,9 +209,10 @@ export function projectGoogleMessages(params: {
               ? GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP
               : undefined);
           sawFunctionCall = true;
+          callNames.set(block.id, block.name);
           const part: GoogleContentPart = {
             functionCall: {
-              name: block.name,
+              name: replayName(block.name, params.tools),
               args,
               ...((managed ? isSameProviderAndModel : sameRouteToolCallIds.has(block.id)) ||
               requiresCallId
@@ -260,7 +263,7 @@ export function projectGoogleMessages(params: {
       const includeId = sameRouteToolCallIds.has(msg.toolCallId) || requiresCallId;
       const functionResponsePart: GoogleContentPart = {
         functionResponse: {
-          name: msg.toolName,
+          name: replayName(msg.toolName || callNames.get(msg.toolCallId), params.tools),
           response: msg.isError ? { error: responseValue } : { output: responseValue },
           ...(hasImages && modelSupportsMultimodalFunctionResponse && { parts: imageParts }),
           ...(includeId ? { id: msg.toolCallId } : {}),

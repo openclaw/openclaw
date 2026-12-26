@@ -8,6 +8,7 @@ import {
   type ProviderModel,
   type ProviderStreamOptions,
 } from "../provider-types.js";
+import { replayName } from "../tool-arguments-replay.js";
 import type { Model, ModelRequestHeaders } from "../types.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -152,7 +153,7 @@ function convertMessages<T extends GoogleApiType>(
       steps.push({
         type: "function_result",
         call_id: message.toolCallId,
-        name: message.toolName || "tool",
+        name: replayName(message.toolName || "tool", context.tools),
         result: message.content.map((item) =>
           item.type === "image"
             ? { type: "image", mime_type: item.mimeType, data: item.data }
@@ -218,7 +219,7 @@ function convertMessages<T extends GoogleApiType>(
       steps.push({
         type: "function_call",
         id: block.id,
-        name: block.name,
+        name: replayName(block.name || "tool", context.tools),
         arguments: mapGoogleToolArguments(context.tools, block.name, block.arguments, "encode"),
       });
     }
