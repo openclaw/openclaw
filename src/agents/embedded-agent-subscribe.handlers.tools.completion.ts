@@ -104,7 +104,7 @@ export async function prepareToolExecutionEnd(
   ctx: ToolHandlerContext,
   evt: Extract<AgentEvent, { type: "tool_execution_end" }>,
   readResult: () => unknown,
-  nestedTool?: { args: unknown; parentToolCallId?: string; toolUsageId?: string },
+  nestedToolUsageId?: string | null,
 ) {
   const toolName = normalizeToolPolicyName(evt.toolName);
   const toolCallId = evt.toolCallId;
@@ -148,10 +148,8 @@ export async function prepareToolExecutionEnd(
   toolStartData.delete(toolStartKey);
   ctx.state.execLiveUpdateStateById?.delete(toolCallId);
   const initialCallSummary = ctx.state.toolMetaById.get(toolCallId);
-  const initialArgs = asRecord(
-    startData?.args ?? nestedTool?.args ?? initialCallSummary?.messageArgs,
-  );
-  const parentToolCallId = startData?.parentToolCallId ?? nestedTool?.parentToolCallId;
+  const initialArgs = asRecord(startData?.args ?? initialCallSummary?.args);
+  const parentToolCallId = startData?.parentToolCallId ?? initialCallSummary?.parentToolCallId;
   const adjustedArgs = consumeAdjustedParamsForToolCall(toolCallId, runId);
   const trackedExecutionStarted = consumeTrackedToolExecutionStarted(toolCallId, runId);
   const executionPrevented = consumePreExecutionBlockedToolCall(toolCallId, runId);
@@ -256,7 +254,7 @@ export async function prepareToolExecutionEnd(
   if (terminal.effectReceipt.state === "read_completed") {
     terminalMeta.replaySafe = true;
   }
-  const toolUsageId = nestedTool ? nestedTool.toolUsageId : startData?.toolUsageId;
+  const toolUsageId = nestedToolUsageId === undefined ? startData?.toolUsageId : nestedToolUsageId;
   if (
     ctx.params.toolUsageRecorder &&
     toolUsageId &&
@@ -644,7 +642,7 @@ export async function prepareToolExecutionEnd(
     if (!planUpdate) {
       const output = await emitToolResultOutput({
         ctx,
-        nested: nestedTool !== undefined,
+        nested: nestedToolUsageId !== undefined,
         toolName,
         rawToolName: evt.toolName,
         meta,

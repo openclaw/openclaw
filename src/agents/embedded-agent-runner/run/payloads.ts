@@ -62,7 +62,10 @@ import {
   hasVisibleCommittedMessagingToolDeliveryEvidence,
 } from "../delivery-evidence.js";
 import { buildSourceReplyPayloadState } from "./source-reply-payloads.js";
-import { createToolFailureWarningPayload } from "./tool-error-warning.js";
+import {
+  createToolFailureWarningPayload,
+  createUnconfirmedApprovalNotice,
+} from "./tool-error-warning.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 function renderNativeAssistantReply(
@@ -485,6 +488,9 @@ export function buildEmbeddedRunPayloads(params: {
       keptAnswer: segment.keptAnswer,
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
     });
+    if (segment.approvalDeliveryUnconfirmed) {
+      replyItems.push(createUnconfirmedApprovalNotice());
+    }
     for (const reply of replyItems.slice(replyStart)) {
       setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
     }
@@ -513,9 +519,13 @@ export function buildEmbeddedRunPayloads(params: {
     });
     if (warning?.text) {
       const normalizedWarning = normalizeTextForComparison(warning.text);
+      const inputScoped = params.lastToolError.approvalDeliveryUnconfirmed;
       const duplicateWarning = normalizedWarning
         ? replyItems.some(
-            (item) => item.text && normalizeTextForComparison(item.text) === normalizedWarning,
+            (item) =>
+              item.text &&
+              (!inputScoped || !getReplyPayloadMetadata(item)?.precedingInputAnswer) &&
+              normalizeTextForComparison(item.text) === normalizedWarning,
           )
         : false;
       if (!duplicateWarning) {

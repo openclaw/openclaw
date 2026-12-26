@@ -91,6 +91,8 @@ export function handleMessageEnd(
 ): void | Promise<void> {
   const msg = evt.message;
   if (msg.role === "user" && ctx.state.lastAssistant) {
+    const reportedApproval =
+      ctx.state.unconfirmedApproval && !ctx.state.approvalLifecycleWarningPending;
     ctx.state.answerSegments.push({
       textEnd: ctx.state.assistantTexts.length,
       messageEnd: ctx.state.assistantMessageIndex,
@@ -98,7 +100,11 @@ export function handleMessageEnd(
       lastAssistant: ctx.state.lastAssistant,
       keptAnswer: ctx.state.keptAnswer,
       sourceReplyDeliveryState: ctx.state.sourceReplyDeliveryState,
+      ...(reportedApproval ? { approvalDeliveryUnconfirmed: true } : {}),
     });
+    if (reportedApproval) {
+      ctx.state.unconfirmedApproval = undefined;
+    }
     ctx.state.inputAnswer = undefined;
     ctx.state.keptAnswer = undefined;
     ctx.state.sourceReplyDeliveryState = "missing";

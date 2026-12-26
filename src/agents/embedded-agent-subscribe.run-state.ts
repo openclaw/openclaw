@@ -33,7 +33,6 @@ import type { ToolErrorSummary } from "./tool-error-summary.js";
 
 export type ToolCallSummary = {
   meta?: string;
-  messageArgs?: unknown;
   commandBearing: boolean;
   instanceReplaySafe: boolean;
   replaySafe: boolean;
@@ -100,6 +99,7 @@ export class EmbeddedAgentSubscribeState {
     lastAssistant: AssistantHistoryMessage;
     keptAnswer?: CompletedAssistantAnswer;
     sourceReplyDeliveryState?: ReplyDeliveryState;
+    approvalDeliveryUnconfirmed?: true;
   }> = [];
   declare inputAnswer?: CompletedAssistantAnswer;
   declare keptAnswer?: CompletedAssistantAnswer;
@@ -110,7 +110,7 @@ export class EmbeddedAgentSubscribeState {
     }
   > = [];
   acceptedSessionSpawns: AcceptedSessionSpawn[] = [];
-  toolMetaById = new Map<string, ToolCallSummary>();
+  toolMetaById = new Map<string, ToolCallSummary & { args: unknown; parentToolCallId?: string }>();
   toolSummaryById = new Set<string>();
   toolActivityPresentation = new ToolActivityPresentation();
   declare execLiveUpdateStateById?: Map<

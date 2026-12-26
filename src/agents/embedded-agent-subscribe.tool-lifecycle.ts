@@ -96,7 +96,7 @@ export function createEmbeddedToolLifecycleRunner(
         ctx,
         endEvent,
         readSanitizedResult,
-        toolParams,
+        toolParams.toolUsageId ?? null,
       );
       const accepted = await record("activity", () =>
         toolParams.onTerminal?.({

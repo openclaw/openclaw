@@ -108,6 +108,13 @@ function buildFailureWarning(params: {
   return `⚠️ ${toolSummary} ${failureVerb}${errorSuffix}`;
 }
 
+export function createUnconfirmedApprovalNotice(): ReplyPayload {
+  return setReplyPayloadMetadata(
+    { text: "⚠️ " + UNCONFIRMED_APPROVAL_DELIVERY.error },
+    { hostNotice: true },
+  );
+}
+
 /** The run's tool-failure warning payload, unless a user-facing reply already answered it. */
 export function createToolFailureWarningPayload(params: {
   lastToolError: ToolErrorSummary;
@@ -138,9 +145,7 @@ export function createToolFailureWarningPayload(params: {
           useMarkdown: params.useMarkdown,
         });
   if (!warning) {
-    return approval
-      ? setReplyPayloadMetadata({ text: "⚠️ " + approval }, { hostNotice: true })
-      : undefined;
+    return approval ? createUnconfirmedApprovalNotice() : undefined;
   }
   return setReplyPayloadMetadata(
     { text: approval ? [warning, approval].join("\n") : warning, isError: true },

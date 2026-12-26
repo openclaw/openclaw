@@ -7,6 +7,7 @@ import {
   type AgentActivityItem,
 } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { projectAgentHistoryActivity } from "../infra/agent-activity-events.js";
 import { onAgentEvent as subscribeToAgentEvents } from "../infra/agent-events.js";
 import { summarizeAgentActivity } from "./agent-activity-presentation.js";
@@ -899,6 +900,57 @@ describe("tool result ordering", () => {
     }
   });
 
+  it.each(["answer", "write failure"])(
+    "keeps a reported approval notice with its earlier input before a later %s",
+    async (later) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { h, entered, notice } = holdApproval();
+      try {
+        h.start("exec", "previous");
+        h.end("exec", "previous", { details: unavailableApproval });
+        await entered.promise;
+        const first = h.finish("First answer.");
+        await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+        await first;
+        h.emit({ type: "agent_start" });
+        const message = { role: "user", content: "Next question", timestamp: 2 };
+        h.emit({ type: "message_start", message });
+        h.emit({ type: "message_end", message });
+        if (later === "write failure") {
+          h.start("write", "second", { path: "note.txt", content: "update" });
+          h.end("write", "second", { error: "disk full" }, true);
+        }
+        await h.finish(later === "answer" ? "Next answer." : "");
+        h.subscription.unsubscribe();
+        const lastToolError = h.subscription.getLastToolError();
+        expect.soft(lastToolError?.approvalDeliveryUnconfirmed).toBeUndefined();
+        expect.soft(lastToolError?.toolName).toBe(later === "answer" ? undefined : "write");
+        const payloads = buildEmbeddedRunPayloads({
+          assistantTexts: h.subscription.assistantTexts,
+          answerSegments: h.subscription.answerSegments,
+          lastAssistant: h.subscription.getCurrentAttemptAssistant(),
+          sessionKey: "agent:main:ordering",
+          lastToolError,
+        });
+        expect(payloads.map((payload) => payload.text)).toEqual([
+          "First answer.",
+          "⚠️ Approval message delivery is unconfirmed. The message may still arrive.",
+          later === "answer" ? "Next answer." : "⚠️ Write failed",
+        ]);
+        expect(
+          getReplyPayloadMetadata(expectDefined(payloads[1], "approval status")),
+        ).toMatchObject({
+          hostNotice: true,
+          precedingInputAnswer: true,
+        });
+      } finally {
+        notice.resolve();
+        vi.useRealTimers();
+        await h.subscription.waitForPendingEvents();
+      }
+    },
+  );
+
   it.each(["confirmed", "stalled"])(
     "starts the live approval deadline at handoff after a slow ordinary boundary (%s)",
     async (outcome) => {
@@ -1047,13 +1099,17 @@ describe("tool result ordering", () => {
     async (phase) => {
       const ordinary = createEnteredGate();
       const h = deliveryHarness({ onToolStreamBoundary: ordinary.hold, messageChannel: "slack" });
-      const start = () =>
+      const start = () => {
         h.start("message", "progress", {
           action: "send",
           final: false,
           target: "channel:source",
           message: "Working.",
         });
+        h.start("exec", "schedule", {
+          command: "openclaw cron add --at +1h --message 'follow up'",
+        });
+      };
       h.start("read", "first", { path: "notes.txt" });
       if (phase === "started") {
         start();
@@ -1077,6 +1133,7 @@ describe("tool result ordering", () => {
         true,
       );
       h.end("message", "progress", { content: [] });
+      h.end("exec", "schedule", { details: { status: "completed", exitCode: 0 } });
       const events = h.onAgentEvent.mock.calls.length;
       h.subscription.unsubscribe();
       ordinary.release();
@@ -1084,6 +1141,7 @@ describe("tool result ordering", () => {
       expect(h.subscription.getSourceReplyDelivered()).toBe(true);
       expect.soft(h.subscription.getSourceReplyDeliveryState()).toBe("missing");
       expect.soft(h.subscription.getMessagingToolSentTexts()).toEqual(["Working."]);
+      expect(h.subscription.getSuccessfulCronAdds()).toBe(1);
       expect(h.onAgentEvent).toHaveBeenCalledTimes(events);
       expect(countActiveToolExecutions("tool-ordering")).toBe(0);
     },

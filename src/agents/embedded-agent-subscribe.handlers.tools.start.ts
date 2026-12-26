@@ -95,7 +95,6 @@ export function buildToolCallSummary(
   const mutation = buildToolMutationState(toolName, args, ownerKey ? { ownerKey } : undefined);
   return {
     meta,
-    ...(toolName === "message" ? { messageArgs: args } : {}),
     commandBearing: isCommandBearingToolCall(toolName, args),
     instanceReplaySafe,
     ...(ownerKey ? { ownerKey } : {}),
@@ -236,16 +235,28 @@ export function handleToolExecutionStart(
   },
 ): void | Promise<void> {
   const startToolName = normalizeToolPolicyName(evt.toolName);
-  const retainClosedMessageStart = () => {
-    if (startToolName === "message") {
-      ctx.state.toolMetaById.set(
-        evt.toolCallId,
-        buildToolCallSummary(startToolName, evt.args, undefined, false, undefined, false),
-      );
-    }
+  const recordStart = (meta?: string) => {
+    const instanceReplaySafe =
+      evt.replaySafe === true ||
+      ctx.params.replaySafeToolNames?.has(evt.toolName) === true ||
+      ctx.params.replaySafeToolNames?.has(startToolName) === true;
+    const summary = buildToolCallSummary(
+      startToolName,
+      evt.args,
+      meta,
+      instanceReplaySafe,
+      ctx.params.sideEffectToolOwners?.get(startToolName),
+      false,
+    );
+    ctx.state.toolMetaById.set(evt.toolCallId, {
+      ...summary,
+      args: evt.args,
+      parentToolCallId: evt.parentToolCallId,
+    });
+    return summary;
   };
   if (ctx.state.unsubscribed) {
-    retainClosedMessageStart();
+    recordStart();
     return;
   }
   ctx.state.liveEditDiffStateById.delete(evt.toolCallId);
@@ -302,11 +313,10 @@ export function handleToolExecutionStart(
   const continueToolExecutionStart = (): void | Promise<void> => {
     if (ctx.state.unsubscribed) {
       cancelQuestionPromptReservation();
-      retainClosedMessageStart();
+      recordStart();
       return;
     }
-    const rawToolName = evt.toolName;
-    const toolName = normalizeToolPolicyName(rawToolName);
+    const toolName = startToolName;
     const toolCallId = evt.toolCallId;
     const args = evt.args;
     const runId = ctx.params.runId;
@@ -327,7 +337,7 @@ export function handleToolExecutionStart(
     toolStartData.set(buildToolStartKey(runId, toolCallId), {
       startTime: startedAt,
       ...(ctx.params.toolUsageRecorder
-        ? { toolUsageId: ctx.params.toolUsageIdsByName?.get(rawToolName) }
+        ? { toolUsageId: ctx.params.toolUsageIdsByName?.get(evt.toolName) }
         : {}),
       args,
       hideFromChannelProgress: evt.hideFromChannelProgress,
@@ -391,19 +401,7 @@ export function handleToolExecutionStart(
         detailMode: ctx.params.toolProgressDetail ?? "explain",
       }),
     );
-    const instanceReplaySafe =
-      evt.replaySafe === true ||
-      ctx.params.replaySafeToolNames?.has(rawToolName) === true ||
-      ctx.params.replaySafeToolNames?.has(toolName) === true;
-    const callSummary = buildToolCallSummary(
-      toolName,
-      args,
-      meta,
-      instanceReplaySafe,
-      ctx.params.sideEffectToolOwners?.get(toolName),
-      false,
-    );
-    ctx.state.toolMetaById.set(toolCallId, callSummary);
+    const callSummary = recordStart(meta);
     ctx.state.toolActivityPresentation.start(toolCallId, evt.parentToolCallId);
 
     const shouldEmitToolEvents = ctx.shouldEmitToolResult();
