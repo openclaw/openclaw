@@ -1,5 +1,6 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { bootComposerElement, finishBootFrame } from "../../app/boot-composer.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { LoadingSkeleton } from "../../components/solid/loading-skeleton.tsx";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -18,31 +19,33 @@ const PREVIEW_PANE_ID = "saved-chat-preview";
 export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "preview" }> }) {
   const application = useApplication();
   const gateway = projectGateway(application.gateway);
+  const sameAccount = (client: ApplicationGatewaySnapshot["client"]) =>
+    props.data.cacheKey.startsWith(
+      `${resolveChatSnapshotScopeKey({ settings: application.gateway.connection, client })}\u0000`,
+    );
   const retired = createMemo<boolean>((previous) => {
     const { lastErrorAuthReason, client } = gateway.read().snapshot;
-    const { cacheKey } = props.data;
-    return (
-      previous === true ||
-      Boolean(lastErrorAuthReason) ||
-      !cacheKey.startsWith(
-        `${resolveChatSnapshotScopeKey({ settings: application.gateway.connection, client })}\u0000`,
-      )
-    );
+    return previous === true || Boolean(lastErrorAuthReason) || !sameAccount(client);
   });
   const [retiredKey, setRetiredKey] = createSignal<string>();
   const transcript = createChatTranscript(() => PREVIEW_PANE_ID);
   onSettled(() => {
+    let savedChatsCleared = false;
+    const clear = (cacheKey: string) => {
+      savedChatsCleared = true;
+      setRetiredKey(cacheKey);
+    };
     const stopInvalidation = subscribeSnapshotInvalidation((event) => {
       const { cacheKey } = props.data;
       if (
         event.sessionKey === cacheKey ||
         (!event.sessionKey && (!event.scopePrefix || cacheKey.startsWith(event.scopePrefix)))
       ) {
-        setRetiredKey(cacheKey);
+        clear(cacheKey);
       }
     });
     if (peekPrewarmedChatSnapshot()?.cacheKey !== props.data.cacheKey) {
-      setRetiredKey(props.data.cacheKey);
+      clear(props.data.cacheKey);
     }
     const composer = bootComposerElement();
     const unqueue = () => composer?.removeAttribute("data-submit-queued");
@@ -54,6 +57,10 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
     return () => {
       stopInvalidation();
       stopUnqueue?.();
+      if (composer && (savedChatsCleared || !sameAccount(application.gateway.snapshot.client))) {
+        composer.value = "";
+        unqueue();
+      }
       transcript.dispose();
       resetThreadPresentation(PREVIEW_PANE_ID);
     };

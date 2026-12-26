@@ -1,7 +1,10 @@
-// @vitest-environment jsdom
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import {
+  adoptBootComposer,
+  retireBootComposer,
+  takeBootComposer,
+} from "../../app/boot-composer.ts";
 import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
 import { disposeSidebarContextLifecycles } from "../../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createSessions } from "../../test-helpers/app-sidebar.ts";
@@ -15,12 +18,13 @@ import { resolveChatSnapshotScopeKey } from "./session-snapshot-key.ts";
 
 const sessionKey = "agent:main:chat:12345678-90ab-cdef-1234-567890abcdef";
 
-beforeEach(() => vi.stubGlobal("indexedDB", new IDBFactory()));
-afterEach(() => {
+afterEach(async () => {
   cleanupSolid();
   disposeSidebarContextLifecycles();
   discardPrewarmedChatSnapshot();
-  vi.unstubAllGlobals();
+  retireBootComposer();
+  document.documentElement.removeAttribute("data-openclaw-boot-chat");
+  await clearStoredChatSnapshots();
 });
 
 function accountClient(scope: string) {
@@ -28,6 +32,10 @@ function accountClient(scope: string) {
 }
 
 function showPreview() {
+  document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+  const composer = document.body.appendChild(document.createElement("textarea"));
+  composer.id = "openclaw-boot-composer";
+  adoptBootComposer(true);
   const harness = createGatewayHarness(accountClient("account-a"), false);
   const scope = resolveChatSnapshotScopeKey({
     settings: harness.gateway.connection,
@@ -55,7 +63,7 @@ function showPreview() {
     { wrapper: createSolidApplicationContextProvider(context).wrapper },
   );
   const preview = () => view.container.querySelector("[data-saved-chat-preview]");
-  return { harness, scope, preview };
+  return { harness, scope, preview, composer, view };
 }
 
 it("removes the preview for good once the Gateway refuses the sign-in", async () => {
@@ -67,16 +75,30 @@ it("removes the preview for good once the Gateway refuses the sign-in", async ()
   await waitForSolid(() => expect(preview()).toBeNull());
 });
 
-it("removes the preview when the connection signs in as another account", async () => {
-  const { harness, preview } = showPreview();
+it("removes the preview and the text typed under it when another account signs in", async () => {
+  const { harness, preview, composer, view } = showPreview();
   await waitForSolid(() => expect(preview()).not.toBeNull());
+  composer.value = "A reply to the saved chat";
   harness.update({ client: accountClient("account-b"), phase: "connected" });
   await waitForSolid(() => expect(preview()).toBeNull());
+  view.unmount();
+  expect(takeBootComposer()?.text).toBe("");
 });
 
-it("removes the preview when that account's saved chats are cleared", async () => {
-  const { scope, preview } = showPreview();
+it("keeps the text typed under the preview for the same account's chat", async () => {
+  const { preview, composer, view } = showPreview();
   await waitForSolid(() => expect(preview()).not.toBeNull());
+  composer.value = "A reply to the saved chat";
+  view.unmount();
+  expect(takeBootComposer()?.text).toBe("A reply to the saved chat");
+});
+
+it("removes the preview and the text typed under it when that account's saved chats are cleared", async () => {
+  const { scope, preview, composer, view } = showPreview();
+  await waitForSolid(() => expect(preview()).not.toBeNull());
+  composer.value = "A reply to the saved chat";
   await clearStoredChatSnapshots(`${scope}\u0000`);
   await waitForSolid(() => expect(preview()).toBeNull());
+  view.unmount();
+  expect(takeBootComposer()?.text).toBe("");
 });
