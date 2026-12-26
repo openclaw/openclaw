@@ -1,6 +1,7 @@
 import type { JsonObject, JsonValue } from "./protocol-json.js";
 
 type Span = { start: number; end: number };
+export type CodexInferenceInputInsertion = { offset: number; value: string };
 
 const ENVELOPE_FIELDS = [
   "model",
@@ -111,6 +112,7 @@ type RequestWire = {
   fields: ReadonlyMap<string, Span>;
   close: number;
   inputTools?: Span;
+  inputCount: number;
 };
 
 export function projectCodexInferenceRequest(bytes: Buffer) {
@@ -118,7 +120,9 @@ export function projectCodexInferenceRequest(bytes: Buffer) {
   const scanner = createJsonScanner(text);
   const fields = new Map<string, Span>();
   let inputTools: Span | undefined;
+  let inputCount = 0;
   const readInputItem = () => {
+    inputCount += 1;
     const start = scanner.offset();
     if (inputTools || text[start] !== "{") {
       scanner.readValue();
@@ -157,6 +161,11 @@ export function projectCodexInferenceRequest(bytes: Buffer) {
         (text.includes('"additional_tools"', start) || text.includes("\\u", start))
       ) {
         scanner.readArray(readInputItem);
+      } else if (name === "input" && text[start] === "[") {
+        scanner.readArray(() => {
+          inputCount += 1;
+          scanner.readValue();
+        });
       } else {
         scanner.readValue();
       }
@@ -177,7 +186,7 @@ export function projectCodexInferenceRequest(bytes: Buffer) {
       body[name] = decode(bytes, span);
     }
   }
-  const wire: RequestWire = { fields, close, inputTools };
+  const wire: RequestWire = { fields, close, inputTools, inputCount };
   return { body, wire };
 }
 
@@ -186,12 +195,18 @@ export function rewriteCodexInferenceRequest(
   wire: RequestWire,
   original: JsonObject,
   prepared: JsonObject,
+  insertion?: CodexInferenceInputInsertion,
 ): Buffer {
-  if (prepared === original) {
+  if (prepared === original && !insertion) {
     return bytes;
   }
   const patches: Array<Span & { value: string }> = [];
   const added: string[] = [];
+  const input = wire.fields.get("input");
+  if (input && insertion) {
+    const start = input.start + insertion.offset;
+    patches.push({ start, end: start, value: insertion.value });
+  }
   for (const [key, value] of Object.entries(prepared)) {
     if (Object.is(original[key], value)) {
       continue;

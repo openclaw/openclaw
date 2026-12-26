@@ -188,6 +188,12 @@ async function fixture(
   return { proxy, controller, registration, body };
 }
 
+const personaMessage = {
+  type: "message",
+  role: "developer",
+  content: [{ type: "input_text", text: "synthetic persona" }],
+};
+
 const providerDnsCases = [
   { address: "198.18.0.42", family: 4, allowed: true },
   { address: "fc00::42", family: 6, allowed: true },
@@ -486,7 +492,10 @@ describe("private inference HTTP relay", () => {
     transport.fetch.mockImplementation(async (args) => {
       args.beforeRequest();
       const bytes = await new Response(args.init.body).text();
-      expect(JSON.parse(bytes).instructions).toBe("native base\n\nsynthetic persona");
+      expect(JSON.parse(bytes)).toMatchObject({
+        instructions: "native base",
+        input: [...body.input, personaMessage],
+      });
       const first = args.init.headers.authorization === "Bearer synthetic-access";
       expect(args.init.headers).not.toHaveProperty("chatgpt-account-id");
       expect(args.init.headers).not.toHaveProperty("openai-organization");
@@ -768,7 +777,8 @@ describe("private inference WebSocket relay", () => {
         "x-reasoning-included": "true",
         "openai-model": "fixture-model",
       });
-      for (const input of [body.input, []]) {
+      const frames = [{ input: body.input }, { input: [], previous_response_id: "previous" }];
+      for (const frame of frames) {
         const response = Promise.race([
           once(socket, "message"),
           once(socket, "close").then(() => {
@@ -779,8 +789,7 @@ describe("private inference WebSocket relay", () => {
           {
             ...body,
             type: "response.create",
-            input,
-            previous_response_id: "previous",
+            ...frame,
           },
           null,
           2,
@@ -794,13 +803,11 @@ describe("private inference WebSocket relay", () => {
           compose.mockRestore();
         }
       }
-      const expected = {
-        ...body,
-        instructions: withInstructions ? "native base\n\nsynthetic persona" : "synthetic persona",
-        type: "response.create",
-        previous_response_id: "previous",
-      };
-      expect(received).toEqual([expected, { ...expected, input: [] }]);
+      const expected = { ...body, type: "response.create" };
+      expect(received).toEqual([
+        { ...expected, input: [...body.input, personaMessage] },
+        { ...expected, ...frames[1] },
+      ]);
       expect(transport.dials).toEqual(["wss://api.openai.com/v1/responses"]);
       expect(transport.resolve).toHaveBeenCalledTimes(proxied ? 0 : 1);
       if (proxied) {
@@ -814,6 +821,47 @@ describe("private inference WebSocket relay", () => {
       }
     },
   );
+});
+
+it("asks native compaction to replay in full instead of continuing a chain with context", async () => {
+  const final = '{"type":"response.completed","response":{"id":"synthetic-response"}}';
+  const received = await upstreamFixture(final);
+  const { proxy, body } = await fixture();
+  const frame = (kind: string, extra: object) => {
+    const metadata = JSON.parse(body.client_metadata["x-codex-turn-metadata"]);
+    return JSON.stringify({
+      ...body,
+      ...extra,
+      type: "response.create",
+      client_metadata: {
+        ...body.client_metadata,
+        "x-codex-turn-metadata": JSON.stringify({ ...metadata, request_kind: kind }),
+      },
+    });
+  };
+  const exchange = async (socket: WebSocket, wire: string) => {
+    const response = once(socket, "message");
+    socket.send(wire);
+    return JSON.parse(String((await response)[0]));
+  };
+  const active = connect(proxy);
+  await once(active, "open");
+  await exchange(active, frame("turn", {}));
+  const closed = once(active, "close");
+  const continued = { previous_response_id: "synthetic-response", input: [] };
+  expect(await exchange(active, frame("compaction", continued))).toMatchObject({
+    type: "error",
+    error: { code: "previous_response_not_found" },
+  });
+  await closed;
+  expect(received).toHaveLength(1);
+  expect(JSON.stringify(received[0])).toContain("synthetic persona");
+
+  const replay = connect(proxy);
+  await once(replay, "open");
+  expect(await exchange(replay, frame("compaction", {}))).toEqual(JSON.parse(final));
+  expect(received).toHaveLength(2);
+  expect(JSON.stringify(received[1])).not.toContain("synthetic persona");
 });
 
 it("preserves WebSocket connection error headers and body for native auth recovery", async () => {

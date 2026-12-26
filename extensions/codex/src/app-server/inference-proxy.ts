@@ -40,7 +40,11 @@ import {
   logInferenceTransportFailure,
   type CodexInferenceTransportStage,
 } from "./inference-proxy-http.js";
-import { CODEX_INFERENCE_TRANSPORT_FAILURE as FAILURE } from "./inference-transport.js";
+import {
+  CODEX_INFERENCE_REPLAY_BODY,
+  CODEX_INFERENCE_TRANSPORT_FAILURE as FAILURE,
+  CodexInferenceReplayError,
+} from "./inference-transport.js";
 import {
   createUploadAdmission,
   MAX_BODY_BYTES,
@@ -621,7 +625,10 @@ export async function createCodexInferenceProxy(
                     await forward(frame);
                   } catch (error) {
                     prepared?.release();
-                    const refused = authorizationFailure(error) ?? requestTooLargeFailure(error);
+                    const refused =
+                      error instanceof CodexInferenceReplayError
+                        ? CODEX_INFERENCE_REPLAY_BODY
+                        : (authorizationFailure(error) ?? requestTooLargeFailure(error));
                     if (refused && accepted.readyState === WebSocket.OPEN) {
                       accepted.send(refused, { binary: false }, close);
                     } else {
