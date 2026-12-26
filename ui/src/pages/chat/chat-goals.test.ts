@@ -186,7 +186,7 @@ describe("Goal control requests", () => {
     expect(chatGoalPending(host)).toBeUndefined();
   });
 
-  it("rejects an oversized edit without blocking a corrected edit", async () => {
+  it("rejects an oversized edit on the click without blocking a corrected edit", async () => {
     const host = goalHost({
       "sessions.goal.update": (params: unknown) => {
         if (!Value.Check(SessionsGoalUpdateParamsSchema, params)) {
@@ -203,16 +203,17 @@ describe("Goal control requests", () => {
         };
       },
     });
-    expect(
-      await mutateChatGoal(host, {
-        action: "edit",
-        goalId: goal.id,
-        objective: "x".repeat(16_001),
-      }),
-    ).toBe(false);
-    expect.soft(host.request).not.toHaveBeenCalled();
+    const rejected = mutateChatGoal(host, {
+      action: "edit",
+      goalId: goal.id,
+      objective: "x".repeat(16_001),
+    });
     expect.soft(chatGoalPending(host)).toBeUndefined();
-    expect.soft(host.chatError).toBeTruthy();
+    expect
+      .soft(host.chatError)
+      .toBe("Couldn’t update the goal. Check the objective and try again.");
+    expect(await rejected).toBe(false);
+    expect.soft(host.request).not.toHaveBeenCalled();
 
     const objective = "x".repeat(16_000);
     expect(await mutateChatGoal(host, { action: "edit", goalId: goal.id, objective })).toBe(true);

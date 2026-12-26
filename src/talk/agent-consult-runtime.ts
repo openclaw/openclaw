@@ -536,6 +536,7 @@ async function runRealtimeVoiceAgentConsult(
             agentId,
             config: cfg,
             sessionKey,
+            signal: lifecycleAbortController.signal,
             fallbackEntry: {
               ...creationStamp,
               sessionId: "",

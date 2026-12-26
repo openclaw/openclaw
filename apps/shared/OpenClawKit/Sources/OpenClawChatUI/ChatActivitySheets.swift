@@ -711,6 +711,9 @@ private struct ChatActivityProgressPage: View {
                 .accessibilityIdentifier("chat-activity-progress-empty")
             }
         }
+        #if os(iOS)
+        .modifier(ChatBlockReaderPresenter())
+        #endif
         .navigationTitle(Text("Task progress"))
         .modifier(ChatActivityProgressSubtitle(text: plan.flatMap(Self.count)))
         // The Goal sheet's floating actions: the destructive one alone on the leading side, the rest trailing.

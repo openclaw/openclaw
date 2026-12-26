@@ -22,6 +22,7 @@ import {
 } from "./gateway-owner-lease.read.js";
 import type { GatewayOwnerLeaseIdentity } from "./gateway-owner-lease.types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import { runPostgresReadSnapshotSync } from "./postgres-sync/transaction.js";
 import {
   isPostgresSqlConnection,
   type EngineConnection,
@@ -82,33 +83,29 @@ function inspectPostgresGatewayOwnerLease(
         openSqlite: () => {},
       });
       db = connection;
-      return connection.runTransaction(
-        () => {
-          const metadata = connection
-            .prepare(
-              `SELECT version, store_id FROM ${quoteSqliteIdentifier(namespace)}.openclaw_schema_meta WHERE store = 'state' LIMIT 2`,
-            )
-            .all();
-          if (
-            metadata.length !== 1 ||
-            metadata[0]?.store_id !== storeId ||
-            typeof metadata[0]?.version !== "number" ||
-            !Number.isInteger(metadata[0].version) ||
-            metadata[0].version < 1
-          ) {
-            throw new Error(
-              "PostgreSQL state identity could not be verified for Gateway owner lease inspection",
-            );
-          }
-          assertGatewayOwnerLeaseColumns(
-            connection.prepare(GATEWAY_OWNER_LEASE_COLUMNS_SQL).all(namespace),
+      return runPostgresReadSnapshotSync(connection, () => {
+        const metadata = connection
+          .prepare(
+            `SELECT version, store_id FROM ${quoteSqliteIdentifier(namespace)}.openclaw_schema_meta WHERE store = 'state' LIMIT 2`,
+          )
+          .all();
+        if (
+          metadata.length !== 1 ||
+          metadata[0]?.store_id !== storeId ||
+          typeof metadata[0]?.version !== "number" ||
+          !Number.isInteger(metadata[0].version) ||
+          metadata[0].version < 1
+        ) {
+          throw new Error(
+            "PostgreSQL state identity could not be verified for Gateway owner lease inspection",
           );
-          onAdmitted();
-          return readGatewayOwnerLeaseRows(connection, namespace);
-        },
-        undefined,
-        true,
-      );
+        }
+        assertGatewayOwnerLeaseColumns(
+          connection.prepare(GATEWAY_OWNER_LEASE_COLUMNS_SQL).all(namespace),
+        );
+        onAdmitted();
+        return readGatewayOwnerLeaseRows(connection, namespace);
+      });
     },
   );
 }

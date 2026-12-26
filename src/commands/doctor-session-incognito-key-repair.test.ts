@@ -16,6 +16,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase as openStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { listSessionKeyColumns } from "./doctor-session-incognito-key-repair-state.js";
 import { repairReservedIncognitoSessionKeys as repairKeys } from "./doctor-session-incognito-key-repair.js";
 import { sessionSqlFixture } from "./doctor-session-sqlite.sql.test-support.js";
 
@@ -90,12 +91,22 @@ describe("doctor reserved incognito session key repair", () => {
     sql`INSERT INTO heartbeat_outcomes (session_key, run_session_key, outcome, summary, occurred_at, updated_at) VALUES (${oldKey}, ${oldKey}, 'done', 'done', 1, 1)`.run();
     sql`INSERT INTO board_tabs (session_key, tab_id, title, position, created_by, revision) VALUES (${oldKey}, 'tab-1', 'Tab', 0, 'user', 0)`.run();
     sql`INSERT INTO board_widgets (session_key, name, tab_id, content_kind, html, sha256, view_generation, revision, size_w, size_h, position, created_by, created_at, updated_at) VALUES (${oldKey}, 'widget-1', 'tab-1', 'html', X'00', 'sha', 'view-1', 1, 1, 1, 0, 'user', 1, 1)`.run();
-    sql`INSERT INTO session_members (session_key, identity_id, added_by, added_at) VALUES (${oldKey}, 'member-1', 'owner-1', 1)`.run();
+    sql`INSERT INTO session_members (session_key, identity_id, added_by, added_at, access) VALUES (${oldKey}, 'member-1', 'owner-1', 1, 'read')`.run();
+    sql`INSERT INTO session_participants (session_key, identity_namespace, actor_id, contribution_count) VALUES (${oldKey}, '{"type":"profile"}', 'actor-1', 1)`.run();
+    sql`INSERT INTO session_suggestions (id, session_key, author_id, text, created_at, state) VALUES ('suggestion-1', ${oldKey}, 'author-1', 'Hi', 1, 'pending')`.run();
+    sql`INSERT INTO session_reactions (session_key, session_id, message_id, emoji, identity_id, created_at) VALUES (${oldKey}, 'session-1', 'message-1', '+1', 'identity-1', 1)`.run();
+    sql`INSERT INTO session_progress_cards (session_key, revision, created_at, updated_at) VALUES (${oldKey}, 1, 1, 1)`.run();
     for (const agentId of ["main", "work"]) {
       listEntries({ agentId, clone: false, env });
     }
     expect(await repairKeys({ apply: false, cfg: {}, env })).toEqual({ found: 1, repaired: 0 });
+    const people = () => [
+      sql`SELECT identity_id, added_by, added_at, access FROM session_members`.all(),
+      sql`SELECT identity_namespace, actor_id, contribution_count FROM session_participants`.all(),
+    ];
+    const peopleBefore = people();
     expect(await repairKeys({ apply: true, cfg: {}, env })).toEqual({ found: 1, repaired: 1 });
+    expect(people()).toEqual(peopleBefore);
     expect(listEntries({ agentId: "main", clone: false, env })[0]?.sessionKey).toBe(newKey);
     expect(listEntries({ agentId: "work", clone: false, env })[0]?.entry).toMatchObject({
       parentSessionKey: newKey,
@@ -115,6 +126,10 @@ describe("doctor reserved incognito session key repair", () => {
       [database, "board_tabs", "session_key"],
       [database, "board_widgets", "session_key"],
       [database, "session_members", "session_key"],
+      [database, "session_participants", "session_key"],
+      [database, "session_suggestions", "session_key"],
+      [database, "session_reactions", "session_key"],
+      [database, "session_progress_cards", "session_key"],
       [stateDatabase, "session_state_heads", "session_key"],
       [stateDatabase, "session_watch_cursors", "watcher_session_key, target_session_key"],
       [secondaryDatabase, "session_windows", "parent_session_key, spawned_by"],
@@ -171,6 +186,48 @@ describe("doctor reserved incognito session key repair", () => {
     expect(
       stateSql`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
     ).toBeUndefined();
+  });
+
+  it("leaves archives and leftover operation rows under their own keys", async () => {
+    const { env } = createState("openclaw-doctor-incognito-archive-");
+    const sql = sessionSqlFixture(openAgentDatabase({ agentId: "main", env }).db);
+    const oldKey = "agent:main:dashboard:incognito-archive";
+    sql`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${oldKey}, 'current', ${JSON.stringify({ sessionId: "current", updatedAt: 1 })}, 1)`.run();
+    sql`INSERT INTO session_windows (session_id, session_key, session_scope, created_at, updated_at) VALUES ('current', ${oldKey}, 'conversation', 1, 1)`.run();
+    sql`UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ${oldKey}`.run();
+    for (const [id, key] of [
+      ["current", oldKey],
+      ["unrelated", "agent:main:dashboard:incognito-unrelated"],
+    ] as const) {
+      sql`INSERT INTO session_transcript_archives (session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at) VALUES (${id}, '1', ${key}, 'reset', 'identity', X'00', ${"a".repeat(64)}, ${id}, 1)`.run();
+    }
+    const newKey = "agent:main:dashboard:legacy-incognito-archive";
+    for (const key of [oldKey, newKey]) {
+      sql`INSERT INTO session_goal_operations (session_key, operation_id, session_id, request_fingerprint, result_json, expires_at) VALUES (${key}, 'operation-1', 'current', 'fingerprint', '{}', 1)`.run();
+      sql`INSERT OR IGNORE INTO session_canonical_validation_pending (session_key) VALUES (${key})`.run();
+    }
+    const unrenamed = () => [
+      sql`SELECT session_id, session_key FROM session_transcript_archives ORDER BY session_id`.all(),
+      sql`SELECT session_key, operation_id FROM session_goal_operations ORDER BY session_key`.all(),
+    ];
+    const before = unrenamed();
+
+    expect(await repairKeys({ apply: true, cfg: {}, env })).toEqual({ found: 1, repaired: 1 });
+    expect(sql`SELECT session_key FROM session_nodes`.all()).toEqual([{ session_key: newKey }]);
+    expect(unrenamed()).toEqual(before);
+  });
+
+  it("covers every foreign key to a session key in the agent schema", () => {
+    const { env } = createState("openclaw-doctor-incognito-foreign-keys-");
+    const { db } = openAgentDatabase({ agentId: "main", env });
+    const foreignKeys = sessionSqlFixture(db)`
+      SELECT tables.name || '.' || keys."from" AS name
+      FROM sqlite_schema AS tables, pragma_foreign_key_list(tables.name) AS keys
+      WHERE tables.type = 'table' AND keys."to" = 'session_key'`.all() as Array<{ name: string }>;
+    const covered = listSessionKeyColumns(db).map(({ table, column }) => `${table}.${column}`);
+
+    expect(foreignKeys.length).toBeGreaterThan(0);
+    expect(covered).toEqual(expect.arrayContaining(foreignKeys.map(({ name }) => name)));
   });
 
   it("settles readers before returning a repair of a previously closed database", async () => {
