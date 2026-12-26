@@ -503,6 +503,7 @@ export async function runEmbeddedAttemptPromptPhase(
             attempt,
             promptContext.contextTokenBudget,
             runAbortController.signal,
+            sessionRuntime.transport.webSearchAllowed,
           )
         : undefined;
       await submitEmbeddedAttemptPrompt({

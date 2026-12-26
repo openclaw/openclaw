@@ -135,7 +135,7 @@ export function createRequestBoundaryCompaction(params: {
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
-  beforeBoundaryCompaction?: () => Promise<string>;
+  beforeBoundaryCompaction?: (reusePrompt: boolean) => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -538,27 +538,31 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
-    // The warm request may differ only outside the cached prefix. Where the protocol keeps
-    // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
-    const memoryCheckpoint = params.beforeBoundaryCompaction;
-    await runCompactionMemoryCheckpoint({
-      ...(memoryCheckpoint
-        ? {
-            checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => memoryCheckpoint()),
-          }
-        : {}),
-      assertActive,
-    });
-    const summaryOptions = isToolChoiceCacheNeutral(model.api)
-      ? { ...requestOptions, toolChoice: "none" as const }
-      : requestOptions;
     const summaryOutputTokens = mutable
       ? maxOutputTokens
       : transport.outputClamp
         ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
         : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
+    const keepsRequest = !historyGuard.shouldCompact && !overWindow && !params.projectedHistory;
+    const memoryCheckpoint = params.beforeBoundaryCompaction;
+    await runCompactionMemoryCheckpoint({
+      ...(memoryCheckpoint
+        ? {
+            checkpoint: () =>
+              runWithoutOwnedSessionTranscriptWrites(() =>
+                memoryCheckpoint(keepsRequest && promptTokens + summaryOutputTokens <= window),
+              ),
+          }
+        : {}),
+      assertActive,
+    });
+    // The warm request may differ only outside the cached prefix. Where the protocol keeps
+    // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
+    const summaryOptions = isToolChoiceCacheNeutral(model.api)
+      ? { ...requestOptions, toolChoice: "none" as const }
+      : requestOptions;
     const compactionError = await compact(
-      historyGuard.shouldCompact || overWindow || params.projectedHistory
+      !keepsRequest
         ? undefined
         : async (instructions, signal, onProgress) => {
             const instruction = {

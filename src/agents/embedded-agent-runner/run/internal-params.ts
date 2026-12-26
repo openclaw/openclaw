@@ -64,10 +64,15 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     authProfileId?: string;
     authProfileIdSource: "auto" | "user";
     contextTokenBudget: number;
+    sessionUserProfileId?: string;
+    toolOverrides?: RunEmbeddedAgentParams["toolOverrides"];
+    reusePrompt?: boolean;
     signal?: AbortSignal;
   }) => Promise<string>;
   disableCompactionRecovery?: true;
+  freshMemoryFlushPrompt?: true;
   onMemoryFlushModelProgress?: () => void;
+  onMemoryFlushPromptReused?: (reused: boolean) => void;
   joinObservation?: ReplyMessageJoinObservation;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
@@ -120,6 +125,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "runCleanupSettlement"
     | "joinObservation"
     | "onMemoryFlushModelProgress"
+    | "onMemoryFlushPromptReused"
     | "beforeRecoveryCompaction"
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;

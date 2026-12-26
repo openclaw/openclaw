@@ -6,6 +6,7 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { combineMemoryCheckpointSignal } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
+import { isLikelyContextOverflowError } from "../../agents/failover/context-overflow.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
 import {
   resolveCompatibleAgentRuntimeForProvider,
@@ -17,6 +18,7 @@ import {
 } from "../../config/sessions.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isMemoryFlushPlanNativeProviderOwned } from "../../plugins/memory-state.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -211,6 +213,7 @@ export async function runMemoryFlushIfNeeded(
         : undefined),
   );
   let persistenceToolCallSucceeded = false;
+  let promptReused = false;
   let preparedAttempt: Awaited<
     ReturnType<typeof import("./memory-flush-prepare.js").prepareMemoryFlushAttempt>
   >;
@@ -331,6 +334,7 @@ export async function runMemoryFlushIfNeeded(
       abortSignal: deferredLifecycle.signal,
       runCandidate: async (provider, model, runOptions) => {
         stallGuard?.setModel(provider, model);
+        promptReused = false;
         const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
         const keepPin =
           !sessionRuntimeOverride ||
@@ -357,6 +361,9 @@ export async function runMemoryFlushIfNeeded(
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
           ...stallGuard?.runObservers(deferredLifecycle.signal),
+          onMemoryFlushPromptReused: (reused) => {
+            promptReused = reused;
+          },
           agentHarnessId: keepPin
             ? resolveCompatibleAgentRuntimeForProvider({
                 provider,
@@ -396,6 +403,9 @@ export async function runMemoryFlushIfNeeded(
           onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
         });
         visibleErrorPayloads = resolveVisibleMemoryFlushErrorPayloads(result.payloads);
+        if (!memoryFlushTools && result.meta?.hadPotentialSideEffects) {
+          persistenceToolCallSucceeded = true;
+        }
         bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
           result.meta?.systemPromptReport,
         );
@@ -430,7 +440,15 @@ export async function runMemoryFlushIfNeeded(
       memoryFlushLog.debug(error.message);
       return { sessionEntry: entry, outcome: "skipped" };
     }
-    return await recordFailure(stallGuard?.stall ?? error);
+    const outgrewSessionPrompt =
+      params.reusePrompt === true &&
+      promptReused &&
+      !persistenceToolCallSucceeded &&
+      !deferredLifecycle.signal.aborted &&
+      isLikelyContextOverflowError(formatErrorMessage(error));
+    if (!outgrewSessionPrompt) {
+      return await recordFailure(stallGuard?.stall ?? error);
+    }
   } finally {
     stallGuard?.stop();
     stopHeartbeat?.();
@@ -454,4 +472,5 @@ export async function runMemoryFlushIfNeeded(
     preparedRunAdmission.close();
     preparedAttempt.release();
   }
+  return await runMemoryFlushIfNeeded({ ...params, reusePrompt: false });
 }

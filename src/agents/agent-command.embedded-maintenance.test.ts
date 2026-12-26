@@ -12,6 +12,7 @@ import {
   COMPACTION_ERROR,
 } from "./agent-command.compaction.test-support.js";
 import { runAgentAttempt } from "./command/attempt-execution.js";
+import { buildAttemptMemoryCheckpoint } from "./embedded-agent-runner/run/memory-checkpoint.js";
 import * as embeddedAgent from "./embedded-agent.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import * as sessionMaintenance from "./session-maintenance/run.js";
@@ -30,7 +31,7 @@ describe("agentCommand embedded maintenance", () => {
     { spawnedBy: "agent:main:parent", profile: "selected-human" },
     { spawnedBy: undefined, profile: undefined },
   ])(
-    "hands the successful foreground prompt profile to maintenance (spawnedBy=$spawnedBy)",
+    "hands the foreground prompt profile to maintenance (spawnedBy=$spawnedBy)",
     async ({ spawnedBy, profile }) => {
       const sessionId = "maintenance-profile";
       const sessionKey = `agent:main:explicit:${sessionId}`;
@@ -47,6 +48,12 @@ describe("agentCommand embedded maintenance", () => {
       using foreground = vi
         .spyOn(embeddedAgent, "runEmbeddedAgent")
         .mockImplementationOnce(async (run) => {
+          await buildAttemptMemoryCheckpoint(
+            { ...run, provider: "openai", modelId: "gpt-5.5" },
+            64_000,
+            undefined,
+            false,
+          )?.(true);
           run.onSuccessfulAuthProfile?.("openai:successful");
           return makeResult({
             sessionId,
@@ -64,6 +71,12 @@ describe("agentCommand embedded maintenance", () => {
       expect(foreground.mock.calls[0]?.[0]).toMatchObject({
         bootstrapUserProfileId: undefined,
         sessionUserProfileId: profile,
+      });
+      expect(state.runMemoryFlushIfNeededMock.mock.calls[0]?.[0]).toMatchObject({
+        reusePrompt: true,
+        followupRun: {
+          run: { sessionUserProfileId: profile, toolOverrides: { webSearch: false } },
+        },
       });
       expect(schedule.mock.calls[0]?.[0].followupRun.run).toMatchObject({
         authProfileId: "openai:successful",

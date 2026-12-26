@@ -14,6 +14,7 @@ import type {
   EmbeddedAgentParams,
 } from "./agent-runner-execution.test-support.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
+import * as agentRunnerMemory from "./agent-runner-memory.js";
 
 const state = await setupAgentRunnerExecutionTestState();
 
@@ -129,6 +130,34 @@ describe("executeAgentTurn: compaction events", () => {
     mockCompaction({ backend: "codex-app-server" }, { backend: "codex-app-server" });
     expect((await executeTestTurn({ opts: { onBlockReply } })).kind).toBe("success");
     expect(onBlockReply).not.toHaveBeenCalled();
+  });
+
+  it("hands the prompt profile and its reuse to the memory flush before compaction", async () => {
+    using flush = vi
+      .spyOn(agentRunnerMemory, "runMemoryFlushIfNeeded")
+      .mockResolvedValueOnce({ outcome: "completed" });
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await params.beforeRecoveryCompaction?.({
+        sessionId: "session",
+        provider: "openai",
+        model: "gpt-5.5",
+        authProfileIdSource: "auto",
+        contextTokenBudget: 64_000,
+        sessionUserProfileId: "selected-human",
+        toolOverrides: { webSearch: false },
+        reusePrompt: true,
+      });
+      return { payloads: [{ text: "final" }], meta: {} };
+    });
+    await executeTestTurn(undefined, {
+      getActiveSessionEntry: () => ({ sessionId: "session", updatedAt: 1 }),
+    });
+    expect(flush.mock.calls[0]?.[0]).toMatchObject({
+      reusePrompt: true,
+      followupRun: {
+        run: { sessionUserProfileId: "selected-human", toolOverrides: { webSearch: false } },
+      },
+    });
   });
 
   it("carries committed compaction into a later CLI fallback failure", async () => {

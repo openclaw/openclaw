@@ -446,6 +446,38 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it.each([
+    { reused: true, wroteNote: false, outcome: "completed" },
+    { reused: true, wroteNote: true, outcome: "failed" },
+    { reused: false, wroteNote: false, outcome: "failed" },
+  ])(
+    "retries an overflowing flush only when it reused the session prompt and wrote nothing (reused $reused, wrote $wroteNote)",
+    async ({ reused, wroteNote, outcome }) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry();
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      runEmbeddedAgentMock.mockImplementationOnce(async (params) => {
+        params.onMemoryFlushPromptReused?.(true);
+        params.onMemoryFlushPromptReused?.(reused);
+        return {
+          payloads: [
+            { text: "This model's maximum context length is 32768 tokens.", isError: true },
+          ],
+          meta: { durationMs: 1, ...(wroteNote ? { hadPotentialSideEffects: true } : {}) },
+        };
+      });
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        storePath,
+        recoveryContextTokenBudget: 32_768,
+        reusePrompt: true,
+      });
+      expect(result.outcome).toBe(outcome);
+      expect(
+        runEmbeddedAgentMock.mock.calls.map(([params]) => params.freshMemoryFlushPrompt),
+      ).toEqual(outcome === "completed" ? [undefined, true] : [undefined]);
+    },
+  );
+
   it("restores the running phase when the flush ends", async () => {
     const storePath = path.join(rootDir, "sessions.json");
     const sessionEntry = createFlushSessionEntry({ totalTokens: 20_000 });

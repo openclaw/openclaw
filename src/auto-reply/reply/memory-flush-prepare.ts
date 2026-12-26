@@ -45,6 +45,7 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  reusePrompt?: boolean;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
   resolution: MemoryFlushPlanForRunResolution;
@@ -73,8 +74,12 @@ export async function prepareMemoryFlushAttempt(params: {
     model: selection.model,
     auth: followupRun.run,
   }).run;
-  if (params.recoveryContextTokenBudget !== undefined) {
+  const freshPrompt = params.recoveryContextTokenBudget !== undefined && !params.reusePrompt;
+  if (freshPrompt) {
     maintenanceRun.sessionUserProfileId = undefined;
+  }
+  if (followupRun.run.toolOverrides?.webSearch === false) {
+    maintenanceRun.toolOverrides = { webSearch: false };
   }
   const context = buildEmbeddedRunContext({
     run: maintenanceRun,
@@ -238,6 +243,7 @@ export async function prepareMemoryFlushAttempt(params: {
         ...(params.recoveryContextTokenBudget !== undefined
           ? { disableCompactionRecovery: true as const }
           : {}),
+        ...(freshPrompt ? { freshMemoryFlushPrompt: true as const } : {}),
       },
       memoryAudience: delegated?.audience,
       memoryFlushTools,

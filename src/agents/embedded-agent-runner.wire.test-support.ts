@@ -74,20 +74,21 @@ export function providerResponse(params: {
   messageId: string;
   text: string;
   calls: ToolCall[];
+  inputTokens?: number;
   cacheRead?: number;
   completedToolStatus?: boolean;
   completionModel?: boolean;
   done?: boolean;
   failure?: { text: string; code: string; message: string };
 }): { response: Response; output: WireRecord[] } {
-  const { api, model, id, text, calls, cacheRead, failure } = params;
+  const { api, model, id, text, calls, inputTokens = 1000, cacheRead, failure } = params;
   const tool = calls.length > 0;
   const cached = (key: string) =>
     cacheRead === undefined ? {} : { [key]: { cached_tokens: cacheRead } };
   const usage = (input: string, outputTokens: string, details: string) => ({
-    [input]: 1000,
+    [input]: inputTokens,
     [outputTokens]: 2,
-    total_tokens: 1002,
+    total_tokens: inputTokens + 2,
     ...cached(details),
   });
   const message = (value: string) => ({
@@ -112,7 +113,7 @@ export function providerResponse(params: {
           model,
           content: [],
           usage: {
-            input_tokens: 1000,
+            input_tokens: inputTokens,
             output_tokens: 0,
             ...(cacheRead === undefined ? {} : { cache_read_input_tokens: cacheRead }),
           },

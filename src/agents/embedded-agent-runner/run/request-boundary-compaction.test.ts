@@ -406,7 +406,7 @@ async function fixture(
     recorder?: UserTurnTranscriptRecorder;
     persistToolResultProjections?: () => Promise<void>;
     replayCurrentTranscript?: true | "with_tool_failure_instruction";
-    beforeBoundaryCompaction?: () => Promise<string>;
+    beforeBoundaryCompaction?: (reusePrompt: boolean) => Promise<string>;
     projectedHistory?: true;
   } = {},
 ) {
@@ -1609,13 +1609,13 @@ describe("warm text compaction at the request boundary", () => {
   it("checkpoints memory once before the cold summary when the request carries a switch view", async () => {
     replies = ["summary"];
     const order: string[] = [];
-    const checkpoint = vi.fn(async () => {
+    const checkpoint = vi.fn(async (_reusePrompt: boolean) => {
       order.push(`checkpoint:${requests.length}`);
       return "flushed";
     });
     const f = await fixture({ projectedHistory: true, beforeBoundaryCompaction: checkpoint });
     await f.submit();
-    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(false);
     expect(order).toEqual(["checkpoint:0"]);
     expect(requests.map(isSummaryRequest)).toEqual([true]);
     expect(completedCompactions(f.events)).toHaveLength(1);
@@ -2281,40 +2281,48 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
-  it("checkpoints memory before a threshold boundary compaction", async () => {
-    const f = await fixture({ history: SessionManager.inMemory() });
-    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
-    const checkpoint = vi.fn(async () => "flushed");
-    const messages = [{ role: "user" as const, content: "near the limit", timestamp: 1 }];
-    const send = (contextTokens: number) =>
-      createRequestBoundaryCompaction({
-        session: f.session,
-        runId: "threshold-memory-flush",
-        contextTokenBudget: 8_000,
-        reserveTokens: 2_000,
-        isToolBoundarySafe: () => true,
-        timeoutMs: 30_000,
-        beforeBoundaryCompaction: checkpoint,
-        assertActive: () => {},
-        withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
-        onCompacted: () => {},
-      })(
-        f.session.agent.streamFn,
-        model,
-        { messages },
-        { maxTokens: 512 },
-        { requestIndex: 1, messageCount: messages.length, contextTokens },
+  it.each([
+    { contextWindow: model.contextWindow, reusePrompt: true },
+    { contextWindow: 7_200, reusePrompt: false },
+  ])(
+    "checkpoints memory before a threshold boundary compaction (reuses the prompt: $reusePrompt)",
+    async ({ contextWindow, reusePrompt }) => {
+      const f = await fixture({ history: SessionManager.inMemory() });
+      const compact = vi
+        .spyOn(f.session, agentSessionRunWarmCompaction)
+        .mockResolvedValue(undefined);
+      const checkpoint = vi.fn(async (_reusePrompt: boolean) => "flushed");
+      const messages = [{ role: "user" as const, content: "near the limit", timestamp: 1 }];
+      const send = (contextTokens: number) =>
+        createRequestBoundaryCompaction({
+          session: f.session,
+          runId: "threshold-memory-flush",
+          contextTokenBudget: 8_000,
+          reserveTokens: 2_000,
+          isToolBoundarySafe: () => true,
+          timeoutMs: 30_000,
+          beforeBoundaryCompaction: checkpoint,
+          assertActive: () => {},
+          withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+          onCompacted: () => {},
+        })(
+          f.session.agent.streamFn,
+          { ...model, contextWindow },
+          { messages },
+          { maxTokens: 512 },
+          { requestIndex: 1, messageCount: messages.length, contextTokens },
+        );
+      await expect(send(1_000)).resolves.toBeUndefined();
+      expect(checkpoint).not.toHaveBeenCalled();
+      expect(compact).not.toHaveBeenCalled();
+      await expect(send(6_988)).resolves.toBeUndefined();
+      expect(checkpoint).toHaveBeenCalledExactlyOnceWith(reusePrompt);
+      expect(compact).toHaveBeenCalledOnce();
+      expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan(
+        compact.mock.invocationCallOrder[0]!,
       );
-    await expect(send(1_000)).resolves.toBeUndefined();
-    expect(checkpoint).not.toHaveBeenCalled();
-    expect(compact).not.toHaveBeenCalled();
-    await expect(send(6_988)).resolves.toBeUndefined();
-    expect(checkpoint).toHaveBeenCalledOnce();
-    expect(compact).toHaveBeenCalledOnce();
-    expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan(
-      compact.mock.invocationCallOrder[0]!,
-    );
-  });
+    },
+  );
 
   it("warns and still compacts when the memory checkpoint fails", async () => {
     const f = await fixture({ history: SessionManager.inMemory() });
