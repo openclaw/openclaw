@@ -15,6 +15,7 @@ import type { AgentRouteBinding } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listPluginContributionIds } from "../plugins/plugin-registry.js";
 import {
+  DEFAULT_ACCOUNT_ID,
   normalizeAccountId,
   normalizeAgentId,
   normalizeOptionalAccountId,
@@ -54,6 +55,8 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
   const updated: AgentRouteBinding[] = [];
   const skipped: AgentRouteBinding[] = [];
   const conflicts: Array<{ binding: AgentRouteBinding; existingAgentId: string }> = [];
+  // A saved rule whose scope this batch also requests must stay put, whatever the selector order.
+  const requestedKeys = new Set(bindings.map((binding) => bindingMatchKey(binding.match)));
 
   for (const binding of bindings) {
     const agentId = normalizeAgentId(binding.agentId);
@@ -72,6 +75,7 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
       ? existingRoutes.findIndex(
           (candidate) =>
             !normalizeOptionalString(candidate.match.accountId) &&
+            !requestedKeys.has(bindingMatchKey(candidate.match)) &&
             normalizeAgentId(candidate.agentId) === agentId &&
             bindingMatchIdentityKey(candidate.match) === bindingMatchIdentityKey(binding.match),
         )
@@ -117,7 +121,22 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
   };
 }
 
-export function removeAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBinding[]) {
+function routeMatchesBinding(current: AgentRouteBinding, binding: AgentRouteBinding) {
+  if (!normalizeOptionalString(binding.match.accountId)) {
+    // A bare fallback stands for a rule saved without an account, not for an explicit `default`.
+    return (
+      !normalizeOptionalString(current.match.accountId) &&
+      bindingMatchIdentityKey(current.match) === bindingMatchIdentityKey(binding.match)
+    );
+  }
+  return bindingMatchKey(current.match) === bindingMatchKey(binding.match);
+}
+
+export function removeAgentBindings(
+  cfg: OpenClawConfig,
+  bindings: AgentRouteBinding[],
+  options?: { fallbacks?: ReadonlyArray<readonly AgentRouteBinding[] | undefined> },
+) {
   const existingRoutes = listRouteBindings(cfg);
   const nonRouteBindings = (cfg.bindings ?? []).filter((binding) => !isRouteBinding(binding));
   const removeIndexes = new Set<number>();
@@ -125,7 +144,7 @@ export function removeAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBin
   const missing: AgentRouteBinding[] = [];
   const conflicts: Array<{ binding: AgentRouteBinding; existingAgentId: string }> = [];
 
-  for (const binding of bindings) {
+  for (const [bindingIndex, binding] of bindings.entries()) {
     const desiredAgentId = normalizeAgentId(binding.agentId);
     const key = bindingMatchKey(binding.match);
     let matchedIndex = -1;
@@ -143,6 +162,25 @@ export function removeAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBin
         break;
       }
       conflictingAgentId = currentAgentId;
+    }
+    // Bare selectors also reach the rule an older CLI saved for the same request, but only
+    // when the inferred rule was not saved at all, so batch order cannot widen the removal.
+    const inferredRuleSaved = existingRoutes.some(
+      (current) =>
+        normalizeAgentId(current.agentId) === desiredAgentId &&
+        bindingMatchKey(current.match) === key,
+    );
+    const fallbacks = inferredRuleSaved ? [] : (options?.fallbacks?.[bindingIndex] ?? []);
+    for (const fallback of matchedIndex < 0 ? fallbacks : []) {
+      matchedIndex = existingRoutes.findIndex(
+        (current, i) =>
+          !removeIndexes.has(i) &&
+          normalizeAgentId(current.agentId) === desiredAgentId &&
+          routeMatchesBinding(current, fallback),
+      );
+      if (matchedIndex >= 0) {
+        break;
+      }
     }
     if (matchedIndex >= 0) {
       const matched = existingRoutes[matchedIndex];
@@ -176,13 +214,25 @@ export function removeAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBin
   };
 }
 
+type BindingAccountSource = "explicit" | "plugin" | "all-accounts" | "default-account" | "none";
+
 function buildChannelBinding(params: {
   channel: ChannelId;
   config: OpenClawConfig;
   agentId: string;
   explicitAccountId?: string;
 }): AgentRouteBinding {
+  return resolveChannelBinding(params).binding;
+}
+
+function resolveChannelBinding(params: {
+  channel: ChannelId;
+  config: OpenClawConfig;
+  agentId: string;
+  explicitAccountId?: string;
+}): { binding: AgentRouteBinding; source: BindingAccountSource } {
   let accountId = params.explicitAccountId?.trim();
+  let source: BindingAccountSource = accountId ? "explicit" : "none";
   if (!accountId) {
     const plugin =
       getLoadedChannelPlugin(params.channel) ?? getBundledChannelSetupPlugin(params.channel);
@@ -194,17 +244,28 @@ function buildChannelBinding(params: {
     });
     if (pluginAccountId?.trim()) {
       accountId = pluginAccountId.trim();
+      source = "plugin";
     } else if (plugin && plugin.config.listAccountIds(params.config).length > 1) {
       accountId = "*";
-    } else if (plugin?.meta.forceAccountBinding) {
-      accountId = resolveChannelDefaultAccountId({ plugin, cfg: params.config });
+      source = "all-accounts";
+    } else if (plugin) {
+      // A binding without an account matches only the literal `default` account,
+      // so pin it when the channel's default account has another id.
+      const defaultAccountId = resolveChannelDefaultAccountId({ plugin, cfg: params.config });
+      if (
+        plugin.meta.forceAccountBinding ||
+        normalizeAccountId(defaultAccountId) !== DEFAULT_ACCOUNT_ID
+      ) {
+        accountId = defaultAccountId;
+        source = "default-account";
+      }
     }
   }
   const match: AgentRouteBinding["match"] = { channel: params.channel };
   if (accountId) {
     match.accountId = accountId;
   }
-  return { type: "route", agentId: params.agentId, match };
+  return { binding: { type: "route", agentId: params.agentId, match }, source };
 }
 
 export function buildChannelBindings(params: {
@@ -228,9 +289,15 @@ export function parseBindingSpecs(params: {
   agentId: string;
   specs?: string[];
   config: OpenClawConfig;
-}): { bindings: AgentRouteBinding[]; errors: string[] } {
+}): {
+  bindings: AgentRouteBinding[];
+  errors: string[];
+  /** Per binding: older rules that the same bare selector may have saved, for unbind. */
+  removalFallbacks: AgentRouteBinding[][];
+} {
   const bindings: AgentRouteBinding[] = [];
   const errors: string[] = [];
+  const removalFallbacks: AgentRouteBinding[][] = [];
   const specs = params.specs ?? [];
   const agentId = normalizeAgentId(params.agentId);
   let manifestChannelIds: Set<string> | undefined;
@@ -282,14 +349,50 @@ export function parseBindingSpecs(params: {
       );
       continue;
     }
-    bindings.push(
-      buildChannelBinding({
-        channel,
-        config: params.config,
-        agentId,
-        explicitAccountId: accountId,
-      }),
+    const built = buildChannelBinding({
+      channel,
+      config: params.config,
+      agentId,
+      explicitAccountId: accountId,
+    });
+    bindings.push(built);
+    removalFallbacks.push(
+      accountId
+        ? []
+        : buildBareSelectorFallbacks({ built, channel, config: params.config, agentId }),
     );
   }
-  return { bindings, errors };
+  return { bindings, errors, removalFallbacks };
+}
+
+function buildBareSelectorFallbacks(params: {
+  built: AgentRouteBinding;
+  channel: ChannelId;
+  config: OpenClawConfig;
+  agentId: string;
+}): AgentRouteBinding[] {
+  if (!normalizeOptionalString(params.built.match.accountId)) {
+    return [];
+  }
+  // Some channels count accounts named only by saved bindings; infer as a bind on a
+  // binding-free config would, so a bare unbind still finds the rule a bare bind saved.
+  const { binding: withoutRoutes, source } = resolveChannelBinding({
+    channel: params.channel,
+    config: {
+      ...params.config,
+      bindings: (params.config.bindings ?? []).filter((binding) => !isRouteBinding(binding)),
+    },
+    agentId: params.agentId,
+  });
+  // Older CLIs saved a bare rule only where this one pins the sole named default account.
+  if (source !== "default-account") {
+    return [];
+  }
+  const fallbacks: AgentRouteBinding[] = [];
+  if (bindingMatchKey(withoutRoutes.match) !== bindingMatchKey(params.built.match)) {
+    fallbacks.push(withoutRoutes);
+  }
+  // Rules saved without an account by CLIs that did not infer one.
+  fallbacks.push({ type: "route", agentId: params.agentId, match: { channel: params.channel } });
+  return fallbacks;
 }
