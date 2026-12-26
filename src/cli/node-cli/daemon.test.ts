@@ -351,6 +351,30 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
+    ["keeps the installed config path", undefined, "inline", "/srv/node/openclaw.json", undefined],
+    ["keeps a config path from the env file", undefined, "file", "/srv/node/openclaw.json", "file"],
+    [
+      "uses the shell's config path",
+      "/home/pi/other.json",
+      "inline",
+      "/home/pi/other.json",
+      undefined,
+    ],
+    ["adds no config path", undefined, undefined, undefined, undefined],
+  ] as const)("%s on reinstall", async (_case, shell, source, expected, expectedSource) => {
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", shell);
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: source ? { OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json" } : {},
+      ...(source ? { environmentValueSources: { OPENCLAW_CONFIG_PATH: source } } : {}),
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(expected);
+    expect(installedPlan().environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe(expectedSource);
+  });
+
+  it.each([
     ["keeps a wrapper", "wrapper", {}],
     ["keeps a wrapper under an explicit runtime", "wrapper", { runtime: "node" as const }],
     ["does not save a standalone build", "standalone", {}],
