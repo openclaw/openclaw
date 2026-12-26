@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { subscribe } from "node:diagnostics_channel";
-import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { stopChild } from "../lib/gateway-bench-child.ts";
 import { getFreePort } from "../lib/gateway-bench-probes.ts";
 import {
   BASE_GATEWAY_BENCH_CONFIG,
@@ -17,10 +17,19 @@ import {
   summarizeNumbers,
 } from "../lib/gateway-bench-runtime.ts";
 
+const lifetime = new AbortController();
+const year = new Date().getUTCFullYear() + 1;
+const secondSundayOfMarch = 8 + ((7 - new Date(Date.UTC(year, 2, 8)).getUTCDay()) % 7);
+const utc = (month, day, hour, minute) =>
+  new Date(Date.UTC(year, month - 1, day, hour, minute, 17)).toISOString();
 const scenarios = [
-  { name: "after-hours", slot: "2026-12-14T23:02:17Z", pickup: "2026-12-15T14:00:17Z" },
-  { name: "in-window", slot: "2026-12-14T15:02:17Z", pickup: "2026-12-14T15:02:17Z" },
-  { name: "spring-forward", slot: "2026-03-07T23:02:17Z", pickup: "2026-03-08T13:00:17Z" },
+  { name: "after-hours", slot: utc(12, 14, 23, 2), pickup: utc(12, 15, 14, 0) },
+  { name: "in-window", slot: utc(12, 14, 15, 2), pickup: utc(12, 14, 15, 2) },
+  {
+    name: "spring-forward",
+    slot: utc(3, secondSundayOfMarch - 1, 23, 2),
+    pickup: utc(3, secondSundayOfMarch, 13, 0),
+  },
 ];
 const warmups = 2;
 const samples = 17;
@@ -30,9 +39,6 @@ const profilePrefix = "wake-measure-";
 const timezone = "America/New_York";
 
 function installProbe() {
-  const now = Date.now;
-  const offset = Number(process.env.WAKE_BENCH_EPOCH) - now();
-  Date.now = () => now() + offset;
   subscribe("http.server.request.start", ({ request, response }) => {
     if (request.url === "/readyz") {
       response.setHeader("x-wake-profile", process.env.OPENCLAW_PROFILE);
@@ -83,13 +89,14 @@ async function fixture(stage, scenario) {
     await source("cron/store/paths.ts");
   const storePath = resolveDefaultCronStorePath(process.env);
   const nextRunAtMs = Date.parse(scenario.slot);
+  const createdAtMs = Date.now() - 86_400_000;
   const jobs = Array.from({ length: 100 }, (_, i) => ({
     id: "job-" + String(99 - i).padStart(3, "0"),
     name: "Synthetic receiver",
     enabled: true,
     agentId: "main",
-    createdAtMs: nextRunAtMs - 86_400_000,
-    updatedAtMs: nextRunAtMs - 86_400_000,
+    createdAtMs,
+    updatedAtMs: createdAtMs,
     schedule: { kind: "every", everyMs: 60_000, anchorMs: nextRunAtMs },
     activeHours: { start: "09:00", end: "17:00", timezone },
     sessionTarget: "main",
@@ -139,6 +146,7 @@ function runFixture(gateway, stage) {
 
 async function start(root, cwd, version, scenario, gateways) {
   const port = await getFreePort();
+  lifetime.signal.throwIfAborted();
   const profile = profilePrefix + randomUUID().slice(0, 12);
   const home = path.join(root, profile);
   const workspace = path.join(home, "workspace");
@@ -189,44 +197,31 @@ async function start(root, cwd, version, scenario, gateways) {
   gateway.started = performance.now();
   gateway.child = spawn(process.execPath, args, {
     cwd: home,
-    env: { ...env, WAKE_BENCH_EPOCH: String(Date.parse(scenario.slot) - 77_000) },
+    env: { ...env, WAKE_BENCH_PROBE: "1" },
     stdio: "ignore",
   });
   gateways.push(gateway);
   while (performance.now() - gateway.started < 30_000) {
+    lifetime.signal.throwIfAborted();
     assert(
       gateway.child.exitCode === null && gateway.child.signalCode === null,
       version + " Gateway exited before readiness",
     );
-    const ready = await fetch(url + "/readyz", { signal: AbortSignal.timeout(500) }).catch(
-      () => null,
-    );
+    const ready = await fetch(url + "/readyz", {
+      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(500)]),
+    }).catch(() => null);
     await ready?.body?.cancel();
     if (ready?.ok) {
       assert.equal(ready.headers.get("x-wake-profile"), profile);
       return;
     }
-    await delay(100);
+    await delay(100, undefined, { signal: lifetime.signal });
   }
   throw new Error(version + " Gateway readiness timed out");
 }
 
-async function stop({ child }) {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return;
-  }
-  const closed = once(child, "close");
-  child.kill("SIGTERM");
-  const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
-  try {
-    await closed;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function admit(gateway, index) {
-  assert(performance.now() - gateway.started < 60_000, "Too close to the first scheduled turn");
+  lifetime.signal.throwIfAborted();
   const count = index === expectedNotices - 1;
   const request = {
     method: "POST",
@@ -236,7 +231,7 @@ async function admit(gateway, index) {
       ...(count && { "x-count-formats": "1" }),
     },
     body: JSON.stringify({ mode: "next-heartbeat", text: "Synthetic wake " + index }),
-    signal: AbortSignal.timeout(5_000),
+    signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]),
   };
   const started = performance.now();
   const response = await fetch(gateway.url + "/hooks/wake", request);
@@ -246,6 +241,17 @@ async function admit(gateway, index) {
   assert(receipt.ok && receipt.mode === "next-heartbeat" && receipt.eventOutcome === "queued");
   if (index >= warmups && !count) {
     gateway.times.push(elapsed);
+  }
+}
+
+async function stopGateways(gateways) {
+  const results = await Promise.allSettled(
+    gateways.map(({ child }) => stopChild(child, { teardownGraceMs: 10_000 })),
+  );
+  for (const result of results) {
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
   }
 }
 
@@ -259,23 +265,25 @@ async function compare(scenario, versions) {
         await start(root, cwd, version, scenario, gateways);
       }
       for (let i = 0; i < expectedNotices; i++) {
-        for (const gateway of gateways) {
+        for (const gateway of i % 2 === 0 ? gateways : gateways.toReversed()) {
           await admit(gateway, i);
         }
       }
     } finally {
-      await Promise.all(gateways.map(stop));
+      await stopGateways(gateways);
     }
     const report = {
       ...scenario,
       timezone,
       hostLoad,
+      order: "AB/BA",
       receiver,
       notices: expectedNotices,
       warmups,
       samples,
     };
     for (const gateway of gateways) {
+      lifetime.signal.throwIfAborted();
       assert.equal(gateway.child.exitCode, 0, gateway.version + " Gateway shutdown");
       runFixture(gateway, "verify");
       const formats = Number(readFileSync(path.join(gateway.env.HOME, "formats"), "utf8"));
@@ -283,7 +291,11 @@ async function compare(scenario, versions) {
       if (scenario.name === "spring-forward") {
         assert(formats > 80_000, "Expected the clock-change scan across all 100 jobs");
       }
-      report[gateway.version] = { formats, ms: summarizeNumbers(gateway.times) };
+      report[gateway.version] = {
+        formats,
+        ms: summarizeNumbers(gateway.times),
+        samplesMs: gateway.times,
+      };
     }
     report.medianSpeedup = report.baseline.ms.p50 / report.candidate.ms.p50;
     console.log(JSON.stringify(report));
@@ -292,7 +304,7 @@ async function compare(scenario, versions) {
   }
 }
 
-if (process.env.WAKE_BENCH_EPOCH) {
+if (process.env.WAKE_BENCH_PROBE) {
   installProbe();
 } else if (process.env.WAKE_BENCH_STAGE) {
   await fixture(
@@ -314,7 +326,20 @@ if (process.env.WAKE_BENCH_EPOCH) {
   console.log(
     JSON.stringify({ node: process.version, arch: process.arch, platform: process.platform }),
   );
-  for (const scenario of scenarios) {
-    await compare(scenario, versions);
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.on(signal, () => {
+      process.exitCode = signal === "SIGINT" ? 130 : 143;
+      lifetime.abort();
+    });
+  }
+  try {
+    for (const scenario of scenarios) {
+      lifetime.signal.throwIfAborted();
+      await compare(scenario, versions);
+    }
+  } catch (error) {
+    if (!lifetime.signal.aborted) {
+      throw error;
+    }
   }
 }
