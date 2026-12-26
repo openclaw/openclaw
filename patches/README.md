@@ -306,22 +306,6 @@ listener, confirms successful copies and preserves committed text input, with
 failure, pending-copy and disposal cases; a copy-request callback is not the same
 contract as clipboard completion.
 
-`@shinyoshiaki/binary-data@0.6.1` uses ordinary closures for its finite numeric,
-stream, transaction, and BufferList methods instead of compiling functions at
-module initialization. This keeps the existing codec API and endian, byte-count,
-fragmented-read, and transactional-consumption behavior while allowing the
-OpenAI realtime WebRTC transport to load with JavaScript string compilation
-disabled. No runtime globals or werift call sites are patched.
-
-The patch SHA-256 is
-`231e04c1ca6a2f66dda30dfe23c1178d2df9fbc2161d9eac7689e3a751a85a9b`.
-Remove this patch and its registration when an upstream dependency release
-passes `extensions/openai/realtime-binary-codecs.test.ts` unmodified. The test
-covers all numeric codec wire bytes and fragmented transactional reads, plus a
-real werift DTLS handshake and encrypted application-data exchange over an
-in-memory datagram transport, with string compilation disabled throughout.
-
-The owning plugin manifests bundle these patched runtime dependencies. Selected-plugin distributions carry those bundle declarations and their installed dependency closures into Docker and node artifacts; the default core package does not gain optional media or QA dependencies.
 `playwright-core@1.66.0` has an approved syntax-only normalizer patch. Acorn
 parses serialized callbacks in the same function-body grammar instead of
 constructing a host Function. Execution remains in the target browser; ordinary
