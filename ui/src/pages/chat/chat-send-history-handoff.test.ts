@@ -90,6 +90,46 @@ it.each(["in progress", "superseding", "starting at admission"] as const)(
   },
 );
 
+it("sends two turns before a slow terminal refresh and keeps the newer reply", async () => {
+  const initial = idleChatHistory();
+  initial.sessionInfo.sessionId = "conversation";
+  initial.sessionInfo.activeLeafEntryId = "displayed";
+  const held = createDeferred<ChatHistoryResult>();
+  const messages = ["First question", "First answer", "Next question", "Next answer"].map(
+    (content, index) => ({ role: index % 2 ? "assistant" : "user", content }),
+  );
+  const history = vi
+    .fn()
+    .mockResolvedValueOnce(initial)
+    .mockReturnValueOnce(held.promise)
+    .mockResolvedValue({ ...initial, messages });
+  const host = makeChatHost({
+    requestHandlers: { "chat.history": history, "chat.send": { status: "ok", messageSeq: 2 } },
+  });
+  const sends = () =>
+    requestCalls(host.request, "chat.send").map(([, params]) => requireRecord(params, "send"));
+  await loadChatHistory(host, { deferBranches: true });
+  vi.useFakeTimers();
+  await handleSendChat(host, "First question");
+  await vi.advanceTimersByTimeAsync(31_000);
+  const sending = handleSendChat(host, "Next question");
+  try {
+    await vi.dynamicImportSettled();
+    expect(host.chatLoading).toBe(true);
+    expect(sends().map((p) => p.message)).toEqual(["First question", "Next question"]);
+    expect(history).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+    held.resolve({ ...initial, messages: messages.slice(0, 2) });
+    await sending;
+    await vi.dynamicImportSettled();
+    host.sessions.dispose();
+  }
+  expect(history).toHaveBeenCalledTimes(3);
+  expect(sends()).toHaveLength(2);
+  expect(host.chatMessages).toMatchObject(messages);
+});
+
 it("observes a completed turn after a routine refresh sampled the old history", async () => {
   const initial = idleChatHistory();
   initial.sessionInfo.sessionId = "conversation";

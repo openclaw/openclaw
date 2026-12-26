@@ -59,6 +59,7 @@ export function captureChatHistoryRun(
 export const CHAT_HISTORY_OLDER_PAGE_LIMIT = 1000;
 const CHAT_HISTORY_OLDER_PAGE_MAX_BYTES = 3 * 1024 * 1024;
 const COMPACT_FILL_TIMEOUT_MS = 18_000;
+const HISTORY_REFRESH_TIMEOUT_MS = 40_000;
 
 export type ChatHistoryRecovery = Promise<
   ChatHistoryResponse & { observation?: ChatHistoryObservation }
@@ -218,7 +219,11 @@ export function requestSharedHistory(
           ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
           : await client.request<ChatHistoryResponse>(method, params, {
               signal: retain ? controller.signal : signal,
-              timeoutMs: retain ? CHAT_HISTORY_RETRY_WINDOW_MS : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+              timeoutMs: retain
+                ? CHAT_HISTORY_RETRY_WINDOW_MS
+                : method === "chat.history"
+                  ? HISTORY_REFRESH_TIMEOUT_MS
+                  : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
             }),
       );
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {

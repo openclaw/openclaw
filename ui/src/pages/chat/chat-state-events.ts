@@ -72,6 +72,7 @@ function refreshChatEventHistory(
 ): void {
   void loadChatHistory(state, {
     deferBranches: !presented,
+    automatic: true,
     supersedeInFlight,
     reconcileBeforeSend,
   });
@@ -84,7 +85,7 @@ export function reconcileChatRunAfterSessionPublication(
   const runId = state.chatRunId;
   const reconciled = reconcileChatRunAfterSessionStatePublication(state);
   if (runId && reconciled) {
-    refreshChatEventHistory(state, presented, true);
+    refreshChatEventHistory(state, presented, true, false);
   }
   return reconciled;
 }
@@ -127,7 +128,8 @@ function finishSessionMessageRunReconcile(
   void loadChatHistory(state, {
     deferBranches: !presentation(),
     supersedeInFlight: needsRunObservation,
-    reconcileBeforeSend: true,
+    automatic: true,
+    reconcileBeforeSend: needsRunObservation,
   })
     .finally(() => {
       if (!areUiSessionKeysEquivalent(state.sessionKey, sessionKey)) {
@@ -243,10 +245,19 @@ function handleSessionMessageEvent(
     event.sessionId &&
     event.sessionId === state.currentSessionId,
   );
+  const sameConversationAppend =
+    idleAppend ||
+    Boolean(
+      message?.id &&
+      !message.isImported &&
+      event.sessionId &&
+      event.sessionId === state.currentSessionId &&
+      (event.clientRunId || event.runId),
+    );
   if (matchesChat) {
     invalidateChatBranches(state);
     if (load?.phase === "in-flight") {
-      refreshChatEventHistory(state, presentation(), "append", !idleAppend);
+      refreshChatEventHistory(state, presentation(), "append", !sameConversationAppend);
     }
     applySessionMessagePayload(state, payload, event.hasActiveRun ?? undefined, {
       kind: "live",
@@ -274,7 +285,7 @@ function handleSessionMessageEvent(
     state.pendingSessionMessageReloadSessionKey = event.key;
     if (event.hasActiveRun === true) {
       if (message?.role === "user" && !reconcileProjectedInput(state, event, message)) {
-        refreshChatEventHistory(state, presentation(), true);
+        refreshChatEventHistory(state, presentation(), true, !sameConversationAppend);
       }
       return true;
     }
@@ -302,7 +313,7 @@ function handleSessionMessageEvent(
   }
   if (matchesChat) {
     state.pendingSessionMessageReloadSessionKey = null;
-    refreshChatEventHistory(state, presentation(), undefined, !idleAppend);
+    refreshChatEventHistory(state, presentation(), undefined, !sameConversationAppend);
     if (idleAppend && message?.sequence) {
       const current = getChatHistoryLoadState(state);
       if (current.phase === "in-flight") {
@@ -408,7 +419,7 @@ function handleSessionsChangedEvent(
     PENDING_INPUT_REASONS.has(source.reason) &&
     !(source.reason === "agent.run.started" && event && reconcileProjectedInput(state, event))
   ) {
-    refreshChatEventHistory(state, presented, true);
+    refreshChatEventHistory(state, presented, true, event?.sessionId !== state.currentSessionId);
   }
   if (result.applied && event && runIdBeforeApply && matchesChat) {
     finishSessionMessageRunReconcile(

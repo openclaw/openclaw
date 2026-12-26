@@ -482,7 +482,7 @@ describe("terminal reply recovery", () => {
             knownState: {},
             ...historyBudget(80),
           },
-          { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+          { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
         ),
       );
       await vi.waitFor(() => expect(state.chatLoading).toBe(false));

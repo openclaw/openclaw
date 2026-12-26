@@ -1413,7 +1413,7 @@ describe("loadChatHistory filtering", () => {
     expect(request).toHaveBeenCalledWith(
       "chat.history",
       expect.not.objectContaining({ agentId: expect.anything() }),
-      { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+      { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
     );
   });
 
@@ -1440,7 +1440,7 @@ describe("loadChatHistory filtering", () => {
     expect(request).toHaveBeenCalledWith(
       "chat.history",
       expect.objectContaining({ sessionKey: "global", agentId: "ops" }),
-      { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+      { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
     );
   });
 

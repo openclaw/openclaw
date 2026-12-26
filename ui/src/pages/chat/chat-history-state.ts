@@ -119,6 +119,7 @@ type ChatHistoryPaneRequests = {
   compactOpeningSessionKey?: string;
   compactOpeningMs?: number;
   historyRead?: AbortController;
+  historyBackoff?: ChatHistoryConnection & { key: string; until: number; failures: number };
   ownInputLookup?: {
     current: () => boolean;
     resume: (isCurrent: () => boolean, commit: CommitOwnInputs) => Promise<void>;
@@ -576,6 +577,7 @@ export function resetChatHistoryProjection(
   delete requests.compactOpeningMs;
   delete requests.windowReset;
   delete requests.sendTarget;
+  delete requests.historyBackoff;
   requests.acceptedHistory = undefined;
   requests.retireOlderPages?.();
   state.chatHistoryPagination = { hasMore: false };

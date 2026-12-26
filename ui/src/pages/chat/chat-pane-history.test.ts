@@ -1405,7 +1405,7 @@ it.each([
         2,
         "chat.history",
         expect.objectContaining({ sessionKey: state.sessionKey, limit: 80, maxBytes: 256 * 1024 }),
-        { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+        { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
       );
       expect(state.currentSessionId).toBe("session-current");
     } else if (reset) {
@@ -1415,7 +1415,7 @@ it.each([
       expect(request).toHaveBeenLastCalledWith(
         "chat.history",
         expect.objectContaining({ cursor: "cursor-current" }),
-        { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+        { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
       );
     }
   },

@@ -841,7 +841,7 @@ describe("canonical session message recovery", () => {
         expect(request).toHaveBeenCalledWith(
           "chat.history",
           { sessionKey: state.sessionKey, knownState: {}, ...historyBudget(80) },
-          { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+          { signal: expect.any(AbortSignal), timeoutMs: 40_000 },
         ),
       );
       expect(state.chatRunId).toBe("active-run");
