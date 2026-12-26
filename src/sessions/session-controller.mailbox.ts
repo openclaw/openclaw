@@ -26,6 +26,7 @@ import {
   bindSessionControllerSource,
   retireSessionControllerInput,
   settleSessionControllerSourceInjectionOrder,
+  wakeSessionControllerMailbox,
 } from "./session-controller.mailbox-source.js";
 import {
   claimSessionControllerTask,
@@ -368,6 +369,9 @@ function reserveOrJoinSessionControllerSource(
     abort();
   } else {
     signal.addEventListener("abort", abort, { once: true });
+  }
+  if (mailbox.stalled) {
+    wakeSessionControllerMailbox(mailbox);
   }
   return { input, created: true };
 }
