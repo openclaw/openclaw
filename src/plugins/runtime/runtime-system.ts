@@ -1,6 +1,10 @@
 import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
 import { formatNativeDependencyHint } from "./native-deps.js";
-import { captureSessionEventTarget, createSessionEventEnqueuer } from "./runtime-session-events.js";
+import {
+  capturePinnedSessionEventTargetV1,
+  captureSessionEventTarget,
+  createSessionEventEnqueuer,
+} from "./runtime-session-events.js";
 import {
   capturePluginSessionGeneration,
   postPluginSessionNotice,
@@ -13,6 +17,7 @@ export function createRuntimeSystem(
 ): PluginRuntime["system"] {
   return {
     captureSessionEventTarget,
+    capturePinnedSessionEventTargetV1,
     enqueueSessionEvent: createSessionEventEnqueuer(enqueueForHost),
     enqueueSystemEvent: enqueueSystemEventFromSdk,
     captureSessionGeneration: capturePluginSessionGeneration,

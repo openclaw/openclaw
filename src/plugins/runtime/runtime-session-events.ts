@@ -20,7 +20,15 @@ export type ChannelInteractionOwner = Pick<
 
 const targets = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginSessionEventTargets"),
-  () => new WeakMap<SessionEventTarget, { target: HostTarget; owner?: ChannelInteractionOwner }>(),
+  () =>
+    new WeakMap<
+      SessionEventTarget,
+      {
+        target: HostTarget;
+        owner?: ChannelInteractionOwner;
+        pin?: Pick<HostTarget, "sessionId" | "lifecycleRevision">;
+      }
+    >(),
 );
 
 const loadCaptureSessionEventTarget = createLazyRuntimeNamedExport(
@@ -56,6 +64,17 @@ export function captureSessionEventTarget(
   return captureTarget(agentId, sessionKey);
 }
 
+export function capturePinnedSessionEventTargetV1(
+  agentId: string,
+  sessionKey: string,
+  sessionId: string,
+): Promise<SessionEventTarget> {
+  if (!sessionId?.trim()) {
+    throw new Error("Pinned events require an existing requesting session");
+  }
+  return captureTarget(agentId, sessionKey, undefined, sessionId);
+}
+
 export type ChannelInteractionBindingV1 = {
   canReportChannelInteractionRefusalV1: (
     destination: Pick<SessionEventInteraction, "bindingPluginId">,
@@ -84,6 +103,7 @@ async function captureTarget(
   agentId: string,
   sessionKey: string,
   binding?: { interaction: SessionEventInteraction; owner: ChannelInteractionOwner },
+  pinnedSessionId?: string,
 ): Promise<SessionEventTarget> {
   const assertSystemCurrent = getPluginRuntimeGatewayRequestScope()?.assertSystemOwnerCurrent;
   const assertCurrent = binding
@@ -98,11 +118,18 @@ async function captureTarget(
   const target = await captureSessionEventTargetForHost(agentId, sessionKey, {
     assertCurrent,
     interaction: binding?.interaction,
+    ...(pinnedSessionId ? { pinnedSessionId } : {}),
   });
   assertCurrent?.();
   // SAFETY: This mint registers the fresh handle in the private WeakMap; redemption rejects copies and validates the host-captured target.
   const handle = Object.freeze({}) as SessionEventTarget;
-  targets.set(handle, { target, owner: binding?.owner });
+  targets.set(handle, {
+    target,
+    owner: binding?.owner,
+    pin: pinnedSessionId
+      ? { sessionId: pinnedSessionId, lifecycleRevision: target.lifecycleRevision }
+      : undefined,
+  });
   return handle;
 }
 
@@ -138,6 +165,10 @@ function enqueueSessionEvent(
     throw new Error(
       "Session event target was not captured by this runtime; capture it before asynchronous work",
     );
+  }
+  const transcriptPin = captured?.pin;
+  if (transcriptPin && options.createIfMissing) {
+    throw new Error("Pinned events require a captured existing session without creation");
   }
   let sourceTurnId: string | undefined;
   if (options.idempotencyKey !== undefined) {
@@ -175,6 +206,7 @@ function enqueueSessionEvent(
     groupChannel: options.groupChannel,
     abortSignal: options.abortSignal,
     expectedTarget,
+    ...(transcriptPin ? { transcriptPin } : {}),
     createIfMissing: options.createIfMissing,
     ...(assertCurrent ? { assertCurrent } : {}),
   });

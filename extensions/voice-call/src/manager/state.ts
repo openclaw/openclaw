@@ -1,4 +1,14 @@
-import { TerminalStates, type CallRecord, type CallState } from "../types.js";
+import {
+  TerminalStates,
+  type CallRecord,
+  type CallState,
+  type OutboundCallOptions,
+} from "../types.js";
+
+export const callResultTargets = new WeakMap<
+  CallRecord,
+  NonNullable<OutboundCallOptions["resultTarget"]>
+>();
 
 const ConversationStates = new Set<CallState>(["speaking", "listening"]);
 

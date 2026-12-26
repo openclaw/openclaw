@@ -339,6 +339,9 @@ export function enqueueSessionEventForHost(
   const prepareCurrent = async (mode?: "rotation-only") => {
     assertOwnerCurrent();
     if (operation && preparedBinding && operation.sessionId !== preparedBinding.sessionId) {
+      if (options.transcriptPin) {
+        throw new Error("Pinned session event cannot follow a rotated transcript");
+      }
       const replacement = await captureSessionEventTargetForHost(agentId, sessionKey, {
         env,
         assertCurrent: assertOwnerCurrent,
@@ -649,6 +652,7 @@ export function enqueueSessionEventForHost(
     }
     generationLease = await prepareSessionEventTargetForHost(target, {
       createIfMissing: options.createIfMissing,
+      transcriptPin: options.transcriptPin,
       assertAcceptanceCurrent: assertOwnerCurrent,
       recoveringScriptWake: recovery ? true : undefined,
       recoveryGrant: recovery?.origin.gatewayAccessGrant,
@@ -1062,6 +1066,9 @@ export function enqueueSessionEventForHost(
               (leaseTarget?.sessionId !== preparedBinding.sessionId ||
                 leaseTarget?.lifecycleRevision !== preparedBinding.lifecycleRevision)
             ) {
+              if (options.transcriptPin) {
+                throw new Error("Pinned session event cannot adopt a replacement transcript");
+              }
               generationLease?.release();
               generationLease = undefined;
               generationLease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }));

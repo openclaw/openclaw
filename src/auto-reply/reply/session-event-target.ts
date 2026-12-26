@@ -33,6 +33,7 @@ import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { isSessionDeliveryGenerationUnavailableError } from "../../config/sessions/session-delivery-generation-errors.js";
+import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -45,6 +46,10 @@ import {
   decideChannelOwnerPrincipal,
   prepareChannelSenderAdmission,
 } from "../../gateway/operator-admission.js";
+import {
+  captureAmbientGatewayOperatorAuthority,
+  type CapturedGatewayOperatorAuthority,
+} from "../../gateway/operator-invocation-authority.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import type {
@@ -57,6 +62,7 @@ import {
   restoreScheduledAutomationOperator,
   type RestoredGatewayOperatorAuthority,
 } from "../../gateway/operator-run-recovery.js";
+import { readOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
@@ -194,6 +200,7 @@ export async function captureSessionEventTargetForHost(
     runtimePolicySessionKey?: string;
     assertCurrent?: () => void;
     assertCaptureCurrent?: () => void;
+    pinnedSessionId?: string;
     requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
     operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -248,6 +255,13 @@ export async function captureSessionEventTargetForHost(
   const generation = getAgentEventLifecycleGeneration();
   const caller = getGatewayToolCallerIdentity();
   const callerAgentMatches = caller?.agentId === agentId;
+  let capturedDirect: CapturedGatewayOperatorAuthority | undefined;
+  if (
+    options.pinnedSessionId &&
+    (!callerAgentMatches || resolveSessionEventKey(agentId, caller.sessionKey) !== sessionKey)
+  ) {
+    throw new Error("Pinned results require the invoking tool's own session");
+  }
   const callerRunId = callerAgentMatches ? caller.operationalRunInstance?.runId : undefined;
   const callerRun = callerRunId ? getAgentRunContext(callerRunId) : undefined;
   if (callerAgentMatches) {
@@ -299,6 +313,9 @@ export async function captureSessionEventTargetForHost(
         return read.value;
       },
     );
+    if (options.pinnedSessionId && !selectBySessionId(entry, options.pinnedSessionId)) {
+      throw new Error("The requesting session is missing or has changed; start a fresh request.");
+    }
     let toolsAllow: ToolGrant | undefined;
     if (caller && callerAgentMatches) {
       assertCaptureCurrent();
@@ -352,10 +369,30 @@ export async function captureSessionEventTargetForHost(
     assertCaptureCurrent();
     const inheritCallerRequester =
       callerAgentMatches && !interaction && !options.scheduledRequester;
-    const requesterAuthority =
-      inheritCallerRequester && !operatorAuthority && !options.operatorSource
-        ? resolveGatewayToolOperatorSelection().operatorAuthority
-        : undefined;
+    const inheritOperator = inheritCallerRequester && !operatorAuthority && !options.operatorSource;
+    const direct =
+      options.pinnedSessionId && inheritOperator ? readOperatorToolGatewayAuthority() : undefined;
+    if (direct) {
+      if (direct.directHttpInvocation) {
+        throw new Error(
+          "Pinned session results require an agent turn or authenticated Gateway WebSocket, not HTTP tools.invoke.",
+        );
+      }
+      direct.signal.throwIfAborted();
+      direct.assertCurrent?.();
+      capturedDirect = await captureAmbientGatewayOperatorAuthority({
+        missingBindingError: () => new GatewayOperatorAccessUnavailableError(),
+      });
+      assertCaptureCurrent();
+      capturedDirect.assertInvocationCurrent?.();
+      if (!capturedDirect.authority) {
+        throw new GatewayOperatorAccessUnavailableError();
+      }
+      toolsAllow = intersectSessionEventToolsAllow(toolsAllow, direct.sessionEventToolsAllow);
+    }
+    const requesterAuthority = inheritOperator
+      ? (resolveGatewayToolOperatorSelection().operatorAuthority ?? capturedDirect?.authority)
+      : undefined;
     const queuedRequester = requesterAuthority
       ? {
           source: captureQueuedOperatorRecoverySource(requesterAuthority) ?? {
@@ -364,6 +401,11 @@ export async function captureSessionEventTargetForHost(
           liveAuthority: requesterAuthority,
         }
       : undefined;
+    if (options.pinnedSessionId && !queuedRequester) {
+      throw new Error(
+        "Pinned results require an authenticated requester whose access can be checked again.",
+      );
+    }
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
@@ -463,6 +505,7 @@ export async function captureSessionEventTargetForHost(
     }
     return target;
   } finally {
+    capturedDirect?.release?.();
     preparedCaller?.release();
   }
 }
@@ -492,6 +535,7 @@ export async function prepareSessionEventTargetForHost(
   target: SessionEventTarget,
   options: {
     createIfMissing?: true;
+    transcriptPin?: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision">;
     assertAcceptanceCurrent?: () => void;
     recoveringScriptWake?: true;
     recoveryGrant?: import("../../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
@@ -501,7 +545,8 @@ export async function prepareSessionEventTargetForHost(
   if (!target.agentId || !target.sessionKey || !target.storePath) {
     throw new Error("Session event target has no captured destination");
   }
-  const { prepareChatLease } = await import("../../config/sessions/session-delivery-generation.js");
+  const { prepareChatLease, prepareLeaseFacts } =
+    await import("../../config/sessions/session-delivery-generation.js");
   const scope = targetScopes.get(target);
   const env = scope?.env;
   const assertAcceptance = () => {
@@ -535,16 +580,19 @@ export async function prepareSessionEventTargetForHost(
   }
   let lease: Awaited<ReturnType<typeof prepareChatLease>> | undefined;
   let restored: RestoredGatewayOperatorAuthority | undefined;
+  let assertSessionWrite: (() => void) | undefined;
   try {
     try {
       const prepared = await preparation?.preparations[0];
       assertAcceptance();
       prepared?.assertCurrent();
       const { agentId, storePath, sessionKey } = target;
-      lease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }), {
-        env,
-        ...(target.sessionId ? {} : { absent: true }),
-      }).catch((error: unknown) => {
+      const chat = chatRef({ agentId, storePath, sessionKey });
+      lease = await (
+        options.transcriptPin
+          ? prepareLeaseFacts({ ...chat, env, ...options.transcriptPin, exact: "transcript" })
+          : prepareChatLease(chat, { env, ...(target.sessionId ? {} : { absent: true }) })
+      ).catch((error: unknown) => {
         if (
           options.recoveringScriptWake &&
           isSessionDeliveryGenerationUnavailableError(error) &&
@@ -590,6 +638,27 @@ export async function prepareSessionEventTargetForHost(
         context,
         assertCurrent: assertAcceptance,
       });
+      if (options.transcriptPin && scope.queuedRequester) {
+        const { prepareSessionPrincipalRunAuthority } =
+          await import("../../gateway/session-sharing-authorization-async.js");
+        const admitted = restored;
+        restored = undefined;
+        const authorized = await prepareSessionPrincipalRunAuthority({
+          context,
+          agentId: target.agentId,
+          sessionKey: target.sessionKey,
+          sessionId: options.transcriptPin.sessionId,
+          storePath: target.storePath,
+          profileId: admitted.authority.profileId,
+          preserveRecordedSource: true,
+          requireCurrentSessionAccess: true,
+          participationCeiling: admitted.authority.participationCeiling,
+          restored: admitted,
+          assertCurrent: assertAcceptance,
+        });
+        restored = authorized;
+        assertSessionWrite = authorized.assertCurrent;
+      }
       scope.operatorAuthority = restored.authority;
     }
     if (scope?.scheduledRequester) {
@@ -639,6 +708,7 @@ export async function prepareSessionEventTargetForHost(
     const retained = lease;
     const assertTargetCurrent = () => {
       assertSessionEventTargetCurrent(target);
+      assertSessionWrite?.();
     };
     const assertCurrent = () => {
       assertTargetCurrent();
@@ -697,6 +767,9 @@ export async function prepareSessionEventTargetForHost(
     };
   } catch (error) {
     lease?.release();
+    if (scope && restored && scope.operatorAuthority === restored.authority) {
+      scope.operatorAuthority = undefined;
+    }
     restored?.release();
     throw error;
   }

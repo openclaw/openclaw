@@ -349,7 +349,11 @@ export async function loadActiveCallsFromStore(
       rememberManagerReplayKey(processedEventIds, eventId);
     }
     if (
-      [call.metadata?.callReport, call.metadata?.liveTranscriptDelivery].some(
+      [
+        call.metadata?.callReport,
+        call.metadata?.liveTranscriptDelivery,
+        call.metadata?.requesterContinuation,
+      ].some(
         (status) =>
           status !== null &&
           typeof status === "object" &&

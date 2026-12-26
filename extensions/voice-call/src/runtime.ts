@@ -35,6 +35,7 @@ import {
   resolveTwilioAuthToken,
 } from "./config.js";
 import { CallManager } from "./manager.js";
+import { callResultTargets } from "./manager/state.js";
 import type { VoiceCallProvider } from "./providers/base.js";
 import type { TwilioProvider } from "./providers/twilio.js";
 import { buildRealtimeVoiceInstructions } from "./realtime-agent-context.js";
@@ -220,7 +221,7 @@ export async function createVoiceCallRuntime(params: {
   stateRuntime?: VoiceCallStateRuntime["state"];
   ttsRuntime?: TelephonyTtsRuntime;
   logger?: PluginLogger;
-  deliveryRuntime?: Pick<OpenClawPluginApi["runtime"], "gateway" | "subagent">;
+  deliveryRuntime?: Pick<OpenClawPluginApi["runtime"], "gateway" | "subagent" | "system">;
   runInServiceContext?: <T>(run: () => T) => T;
   whenPublished?: () => Promise<void>;
 }): Promise<VoiceCallRuntime> {
@@ -485,15 +486,20 @@ export async function createVoiceCallRuntime(params: {
     manager.playRealtimeVoicemail = (callId, instructions) =>
       realtimeHandler.playVoicemail(callId, instructions);
     manager.beforeCarrierPlayback = (callId) => realtimeHandler.prepareCarrierPlayback(callId);
-    if (config.reports.enabled || config.live.transcript || config.voicemail.detection !== "off") {
-      manager.beforeCallEnd = (call) => realtimeHandler.drainCall(call.callId);
-    }
+    manager.beforeCallEnd = async (call) => {
+      if (
+        config.reports.enabled ||
+        config.live.transcript ||
+        config.voicemail.detection !== "off" ||
+        callResultTargets.has(call)
+      ) {
+        await realtimeHandler.drainCall(call.callId);
+      }
+    };
     webhookServer.setRealtimeHandler(realtimeHandler);
   }
   const delivery =
-    (config.reports.enabled || config.live.transcript) &&
-    params.deliveryRuntime &&
-    params.runInServiceContext
+    params.deliveryRuntime && params.runInServiceContext
       ? createCallDeliveryRuntime({
           config,
           coreConfig: cfg,

@@ -485,6 +485,9 @@ export default definePluginEntry({
                 sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),
               };
             };
+            if ("resumeOnEnd" in rawParams && rawParams.action !== "initiate_call") {
+              throw new VoiceCallCommandInputError("resumeOnEnd requires action initiate_call");
+            }
             const { mode } = rawParams;
             if ("action" in rawParams) {
               if (typeof rawParams.action !== "string") {
@@ -498,7 +501,37 @@ export default definePluginEntry({
                   if (mode !== undefined && mode !== "notify" && mode !== "conversation") {
                     throw new VoiceCallCommandInputError("mode must be notify or conversation");
                   }
-                  return json(await commands.initiate({ ...(await placeCall()), mode }));
+                  if (
+                    rawParams.resumeOnEnd !== undefined &&
+                    typeof rawParams.resumeOnEnd !== "boolean"
+                  ) {
+                    throw new VoiceCallCommandInputError("resumeOnEnd must be a boolean");
+                  }
+                  if (!rawParams.resumeOnEnd) {
+                    return json(await commands.initiate({ ...(await placeCall()), mode }));
+                  }
+                  if (!requesterSessionKey || !agentId || !toolContext.sessionId) {
+                    throw new VoiceCallCommandInputError(
+                      "Call not placed: resumeOnEnd requires a requesting session. Retry from a signed-in agent turn or authenticated Gateway WebSocket session.",
+                    );
+                  }
+                  let resultTarget;
+                  try {
+                    // Bundled Voice Call ships with the matching host; the SDK also types older hosts.
+                    resultTarget = await api.runtime.system.capturePinnedSessionEventTargetV1!(
+                      agentId,
+                      requesterSessionKey,
+                      toolContext.sessionId,
+                    );
+                  } catch {
+                    throw new VoiceCallCommandInputError(
+                      "Requesting session unavailable for continuation; call not placed. Retry from a signed-in agent turn or an authenticated Gateway WebSocket session.",
+                    );
+                  }
+                  const options = await placeCall();
+                  toolContext.assertInvocationCurrent?.();
+                  signal?.throwIfAborted();
+                  return json(await commands.initiate({ ...options, mode, resultTarget }));
                 }
                 case "steer_call":
                   if (mode !== undefined && mode !== "say" && mode !== "guidance") {
@@ -549,7 +582,7 @@ export default definePluginEntry({
                   if (!callId) {
                     throw new VoiceCallCommandInputError("callId required");
                   }
-                  return json(await commands.status(callId));
+                  return json(await commands.status(callId, requesterSessionKey));
                 }
                 default:
                   throw new VoiceCallCommandInputError(

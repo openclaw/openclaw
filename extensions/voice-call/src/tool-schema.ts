@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { Type, type TProperties } from "typebox";
 
 const VoiceCallBriefToolSchema = Type.Object(
   {
@@ -33,44 +33,53 @@ const legacyIntro = {
   message: Type.Optional(Type.String({ description: "Optional intro message" })),
   dtmfSequence: Type.Optional(Type.String({ description: "DTMF digits to play before connect" })),
 };
-const withoutAction = { not: { required: ["action"] } };
+const existingCallAction = <T extends TProperties>(fields: T) =>
+  Type.Object(fields, { not: { required: ["resumeOnEnd"] } });
+const explicitOnly = ["action", "resumeOnEnd"];
+const withoutAction = { not: { anyOf: explicitOnly.map((key) => ({ required: [key] })) } };
 export const voiceCallOperationFields = ["sid", "callId", "digits"] as const;
 
 export const VoiceCallToolSchema = Type.Union([
   Type.Object({
     action: Type.Literal("initiate_call"),
     brief: Type.Optional(VoiceCallBriefToolSchema),
+    resumeOnEnd: Type.Optional(
+      Type.Boolean({
+        description:
+          "Continue this task with the call outcome and available final speech when the call ends. No polling needed.",
+      }),
+    ),
     to: Type.Optional(callTarget),
     message: Type.String({ description: "Verbatim opening; put the ongoing task in brief.task." }),
     mode: Type.Optional(Type.Union([Type.Literal("notify"), Type.Literal("conversation")])),
     dtmfSequence: Type.Optional(Type.String({ description: "DTMF digits to play before connect" })),
   }),
-  Type.Object({
+  existingCallAction({
     action: Type.Literal("steer_call"),
     callId: Type.String({ description: "Exact active call ID" }),
     message: Type.String({ maxLength: 500, description: "Owner instruction for the live call" }),
     mode: Type.Optional(Type.Union([Type.Literal("say"), Type.Literal("guidance")])),
   }),
-  Type.Object({
+  existingCallAction({
     action: Type.Literal("continue_call"),
     callId: Type.String({ description: "Call ID" }),
     message: Type.String({ description: "Follow-up message" }),
   }),
-  Type.Object({
+  existingCallAction({
     action: Type.Literal("speak_to_user"),
     callId: Type.String({ description: "Call ID" }),
     message: Type.String({ description: "Message to speak" }),
   }),
-  Type.Object({
+  existingCallAction({
     action: Type.Literal("send_dtmf"),
     callId: Type.String({ description: "Call ID" }),
     digits: Type.String({ description: "DTMF digits to send" }),
   }),
-  Type.Object({
+  existingCallAction({
     action: Type.Literal("end_call"),
     callId: Type.String({ description: "Call ID" }),
   }),
-  Type.Object({
+  existingCallAction({
     action: Type.Literal("get_status"),
     callId: Type.String({ description: "Call ID" }),
   }),
@@ -82,7 +91,9 @@ export const VoiceCallToolSchema = Type.Union([
     { to: callTarget, ...legacyIntro },
     {
       not: {
-        anyOf: ["action", "mode", ...voiceCallOperationFields].map((key) => ({ required: [key] })),
+        anyOf: [...explicitOnly, "mode", ...voiceCallOperationFields].map((key) => ({
+          required: [key],
+        })),
       },
     },
   ),
