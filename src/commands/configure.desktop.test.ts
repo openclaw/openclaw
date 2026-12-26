@@ -951,6 +951,35 @@ it("refuses to publish Off if local revocation fails and allows a retry", async 
   });
 });
 
+it.each(["OPENCLAW_CONFIG_READONLY", "OPENCLAW_NIX_MODE"])(
+  "only tests an already approved desktop under %s",
+  async (mode) => {
+    await fixture(vision, async ({ attempt, read, check, restore }) => {
+      check.mockResolvedValue(checked);
+      vi.stubEnv(mode, "1");
+      await attempt(["skip"]);
+      await expect(attempt(["allow"])).rejects.toThrow(mode);
+      expect(check).not.toHaveBeenCalled();
+      expect(await read()).toEqual(vision);
+
+      vi.stubEnv(mode, undefined);
+      await attempt(["allow"]);
+      const approved = await read();
+      vi.stubEnv(mode, "1");
+      await attempt(["test"]);
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(await read()).toEqual(approved);
+
+      await restore({ ...approved, desktop: { computer: "off" } });
+      await attempt(["off"]);
+      await restore(approved);
+      await expect(attempt(["test"])).rejects.toThrow(mode);
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(false);
+    });
+  },
+);
+
 it("can finish a previously interrupted Off without a desktop check", async () => {
   await fixture(activeVision, async ({ attempt, read, check, restore }) => {
     check.mockResolvedValueOnce(checked);

@@ -1,5 +1,7 @@
 import { hostname } from "node:os";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
+import { resolveIsConfigReadOnly } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
 import { hasManagedComputerOverride } from "../gateway/desktop/computer-target.js";
@@ -377,7 +379,12 @@ export async function setupGatewayDesktop(params: {
     return config;
   }
   const { resolveBundledDesktopProvider } = await import("../gateway/desktop/computer-provider.js");
+  const isApproved = () =>
+    managing && selection && hasComputerConsent(selection, params.configPath);
   for (;;) {
+    if (resolveIsConfigReadOnly() && !(await isApproved())) {
+      assertConfigWriteAllowedInCurrentMode({ configPath: params.configPath });
+    }
     if (!(await resolveBundledDesktopProvider(plugin.config))) {
       await prompter.note(
         "Desktop setup requires the bundled cua-computer provider. Check plugin load paths and installed overrides before retrying.",
@@ -428,8 +435,7 @@ export async function setupGatewayDesktop(params: {
         return config;
       }
       effects.assertCurrent();
-      const confirmed =
-        managing && selection && (await hasComputerConsent(selection, params.configPath));
+      const confirmed = await isApproved();
       effects.assertCurrent();
       const saved = confirmed ? current : await save(plugin.config, binding);
       await prompter.note(
