@@ -246,6 +246,7 @@ The Wear OS companion uses the paired phone's Gateway connection; the watch neve
 - Messages stay with the chat where you started them. If that Gateway is unavailable, the text stays as a draft.
 - **Reply not sent** or an unconfirmed message offers **Send again**. The first copy may still arrive, so check the chat first. If the chat confirms a failure, edit the draft and tap **Send**.
 - If a reply still shows as running after it ended elsewhere, refresh the chat.
+- Leaving the watch app ends Live unless **Background Live** is on in the watch's Controls. The call then continues with the display off behind an ongoing notification, and **End Live** on that notification ends it. If you block OpenClaw notifications or the Background Live category on the watch, or dismiss the notification, a call running in the background ends, and Controls shows **Needs notifications** until they are allowed again.
 
 ## Assistant entrypoints
 

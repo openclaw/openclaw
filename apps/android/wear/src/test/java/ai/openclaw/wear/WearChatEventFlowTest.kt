@@ -1278,7 +1278,7 @@ class WearChatEventFlowTest {
           flow.abortAccepted = false
           flow.vm.abort()
         } else {
-          flow.scrollAppTo(8)
+          flow.scrollAppTo(9)
           assertFalse(
             "Refresh must remain available to reconcile a missing terminal",
             SemanticsProperties.Disabled in flow.appAction("Refresh").config,

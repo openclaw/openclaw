@@ -18,6 +18,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -491,6 +493,8 @@ internal class WearViewModel(
   }
 
   private val realtimeTalkClient = WearRealtimeTalkClient(app, repository)
+  private val settings = WearSettingsStore(app)
+  private val endBackgroundTalk: () -> Unit = ::endRealtimeTalk
   private val mutableState = MutableStateFlow(WearUiState())
   private val eventSequenceTracker = WearEventSequenceTracker()
   private val eventSourceTracker = WearEventSourceTracker()
@@ -559,6 +563,19 @@ internal class WearViewModel(
       realtimeTalkClient.mouthLevel.collect { level ->
         mutableState.update { it.copy(realtimeMouthLevel = level) }
       }
+    }
+    app.backgroundTalk.attach(endBackgroundTalk)
+    viewModelScope.launch {
+      mutableState
+        .map { it.talkBusy || it.realtimeTalk.active || it.realtimeCapturing }
+        .distinctUntilChanged()
+        .collect { live ->
+          if (!live) {
+            app.backgroundTalk.stopMicrophoneService()
+          } else if (settings.read().backgroundTalk) {
+            app.backgroundTalk.startMicrophoneService()
+          }
+        }
     }
     refresh()
   }
@@ -694,7 +711,36 @@ internal class WearViewModel(
 
   fun suspendRealtimeTalk() {
     cancelPendingRealtimeTalkStart()
-    if (!mutableState.value.talkStopping && (mutableState.value.realtimeTalk.active || mutableState.value.realtimeCapturing)) {
+    val retain =
+      retainBackgroundTalk(
+        enabled = settings.read().backgroundTalk,
+        talkRunning = realtimeTalkRunning(),
+        microphoneServiceReady = app.backgroundTalk.canRetainTalk(),
+      )
+    if (!retain) endRealtimeTalk()
+  }
+
+  val backgroundTalkReady: StateFlow<Boolean>
+    get() = app.backgroundTalk.microphoneServiceReady
+
+  fun backgroundTalkNotificationVisible(): Boolean = app.backgroundTalk.notificationVisible()
+
+  fun backgroundTalkChanged(enabled: Boolean) {
+    if (!enabled) {
+      app.backgroundTalk.stopMicrophoneService()
+    } else if (realtimeTalkRunning()) {
+      app.backgroundTalk.startMicrophoneService()
+    }
+  }
+
+  private fun realtimeTalkRunning(): Boolean {
+    val current = mutableState.value
+    return !current.talkStopping && (current.realtimeTalk.active || current.realtimeCapturing)
+  }
+
+  private fun endRealtimeTalk() {
+    cancelPendingRealtimeTalkStart()
+    if (realtimeTalkRunning()) {
       stopRealtimeTalk()
     } else {
       realtimeTalkClient.disconnectLocal()
@@ -2182,6 +2228,7 @@ internal class WearViewModel(
     agentPulsePollJob = null
     talkStartJob?.cancel()
     realtimeTalkClient.shutdown()
+    app.backgroundTalk.detach(endBackgroundTalk)
   }
 }
 

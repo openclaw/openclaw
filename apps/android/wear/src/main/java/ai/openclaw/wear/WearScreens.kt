@@ -152,6 +152,9 @@ internal fun OpenClawWearScreens(
   onDraftChange: (String) -> Unit = {},
   onSendDraft: () -> Unit = {},
   voiceSwipeHintEnabled: Boolean = true,
+  backgroundTalk: Boolean = false,
+  backgroundTalkBlocked: Boolean = false,
+  onBackgroundTalkChange: (Boolean) -> Unit = {},
   speechFailed: Boolean = false,
   realtimeStopping: Boolean = false,
   microphonePermissionRequired: Boolean = false,
@@ -389,11 +392,14 @@ internal fun OpenClawWearScreens(
               snapshot = snapshot,
               themeMode = themeMode,
               autoSpeak = autoSpeak,
+              backgroundTalk = backgroundTalk,
+              backgroundTalkBlocked = backgroundTalkBlocked,
               notificationsGranted = notificationsGranted,
               actionBusy = actionBusy,
               refreshEnabled = refreshEnabled,
               onThemeModeChange = onThemeModeChange,
               onAutoSpeakChange = onAutoSpeakChange,
+              onBackgroundTalkChange = onBackgroundTalkChange,
               onRequestNotifications = onRequestNotifications,
               onOpenNotificationSettings = onOpenNotificationSettings,
               onRefresh = onRefresh,
@@ -1170,11 +1176,14 @@ private fun ControlsPage(
   snapshot: WearConversationSnapshot,
   themeMode: WearThemeMode,
   autoSpeak: Boolean,
+  backgroundTalk: Boolean,
+  backgroundTalkBlocked: Boolean,
   notificationsGranted: Boolean,
   actionBusy: Boolean,
   refreshEnabled: Boolean,
   onThemeModeChange: (WearThemeMode) -> Unit,
   onAutoSpeakChange: (Boolean) -> Unit,
+  onBackgroundTalkChange: (Boolean) -> Unit,
   onRequestNotifications: () -> Unit,
   onOpenNotificationSettings: () -> Unit,
   onRefresh: () -> Unit,
@@ -1237,6 +1246,31 @@ private fun ControlsPage(
         enabled = !actionBusy,
         onClick = { onAutoSpeakChange(!autoSpeak) },
       )
+    }
+    item {
+      SelectionButton(
+        title = stringResource(R.string.background_live),
+        detail =
+          stringResource(
+            when {
+              !backgroundTalk -> R.string.off
+              backgroundTalkBlocked -> R.string.background_live_needs_notifications
+              else -> R.string.on
+            },
+          ),
+        selected = backgroundTalk && !backgroundTalkBlocked,
+        enabled = !actionBusy,
+        onClick = { onBackgroundTalkChange(!backgroundTalk) },
+      )
+    }
+    if (backgroundTalk && backgroundTalkBlocked && notificationsGranted) {
+      item {
+        SecondaryButton(
+          label = stringResource(R.string.open_notification_settings),
+          enabled = !actionBusy,
+          onClick = onOpenNotificationSettings,
+        )
+      }
     }
     item {
       PhoneBoundaryPanel()
