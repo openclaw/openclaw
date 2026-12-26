@@ -35,6 +35,8 @@ export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "scripts/lib/typecheck-inert.mts",
   "scripts/lib/native-typescript.mts",
   "scripts/lib/ts-guard-utils.mts",
+  "src/infra/database-engine/postgres-schema-fragment.ts",
+  "src/state/openclaw-agent-transcript-v2-schema.ts",
 ];
 
 export const SCHEMA_READER_FLOOR_ALLOWLIST_FILES = {

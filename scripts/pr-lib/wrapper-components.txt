@@ -476,11 +476,16 @@ src/agents/worktrees/run-end-lifecycle.ts
 src/agents/sandbox/registry-lifecycle.ts
 src/agents/sandbox/registry-publication.ts
 src/config/cron-default-destinations.ts
+src/config/sessions/transcript-storage-policy.ts
+src/config/sessions/transcript-v2-ranges.ts
+src/config/sessions/transcript-v2-read.ts
+src/config/sessions/transcript-v2-reads.ts
 src/config/zod-schema.database.ts
 src/gateway/session-request-agent.ts
 src/gateway/session-request-error.ts
 src/gateway/session-store-key.ts
 src/gateway/session-subscription-keys.ts
+src/infra/database-engine/postgres-schema-fragment.ts
 src/infra/directory-walk.ts
 src/infra/database-engine/adapters.ts
 src/infra/database-engine/admission-scope.ts
@@ -543,6 +548,8 @@ src/config/sessions/session-actor-executor.ts
 src/config/sessions/session-actor-sqlite.ts
 src/config/sessions/session-actor-transaction.ts
 src/infra/sqlite-database-write-receipts.ts
+src/state/openclaw-agent-db-schema-extension.worker.ts
+src/state/openclaw-agent-transcript-v2-schema.ts
 src/talk/client-voice-session-lifecycle.ts
 src/talk/client-voice-session-source.ts
 src/agents/worktrees/run-lease-owner.ts

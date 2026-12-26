@@ -16,6 +16,7 @@ import {
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-payload.js";
 import { logicalTranscriptRowsSql } from "../../config/sessions/transcript-v2-reads.js";
 import { SESSION_USAGE_TABLES } from "../../state/openclaw-agent-session-usage-schema.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import type { PortEndpoint, PortRow } from "./port-types.js";
 
@@ -62,13 +63,16 @@ async function readPortRows(
 }
 
 async function readForkSessions(target: PortEndpoint): Promise<ReadonlySet<string> | undefined> {
-  const present = await readPortRows(
-    target,
-    target.engine === "postgres"
-      ? "SELECT 1 AS present WHERE to_regclass('transcript_v2_ranges') IS NOT NULL"
-      : "SELECT 1 AS present FROM sqlite_schema WHERE name = 'transcript_v2_ranges'",
-  );
-  if (!present.length) {
+  const present =
+    target.engine === "sqlite"
+      ? tableExists(target.db, "transcript_v2_ranges")
+      : (
+          await readPortRows(
+            target,
+            "SELECT 1 AS present WHERE to_regclass('transcript_v2_ranges') IS NOT NULL",
+          )
+        ).length > 0;
+  if (!present) {
     return undefined;
   }
   const rows = await readPortRows(target, "SELECT DISTINCT session_id FROM transcript_v2_ranges");
@@ -79,11 +83,11 @@ async function readForkSessions(target: PortEndpoint): Promise<ReadonlySet<strin
 async function readForkIndexOwners(
   target: PortEndpoint,
   sessionId: string,
-): Promise<ReadonlyMap<string, string>> {
+): Promise<ReadonlyMap<string, { owner: string; archived: boolean }>> {
   const rows = await readPortRows(
     target,
-    "SELECT event_id, session_id FROM transcript_event_identities WHERE session_id = $1 " +
-      "UNION ALL SELECT identity.event_id, identity.session_id FROM transcript_v2_ranges AS shared " +
+    "SELECT event_id, session_id, 0 AS archived FROM transcript_event_identities WHERE session_id = $1 " +
+      "UNION ALL SELECT identity.event_id, identity.session_id, 1 AS archived FROM transcript_v2_ranges AS shared " +
       "JOIN transcript_event_identities AS identity ON identity.session_id = shared.owner_id " +
       "AND identity.seq >= shared.first_seq AND identity.seq < shared.end_seq " +
       "WHERE shared.session_id = $1 AND EXISTS (SELECT 1 FROM session_transcript_cold_archives AS archive " +
@@ -91,8 +95,10 @@ async function readForkIndexOwners(
     [sessionId],
   );
   return new Map(
-    rows.flatMap(({ event_id: message, session_id: owner }) =>
-      typeof message === "string" && typeof owner === "string" ? [[message, owner] as const] : [],
+    rows.flatMap(({ event_id: message, session_id: owner, archived }) =>
+      typeof message === "string" && typeof owner === "string"
+        ? [[message, { owner, archived: Number(archived) === 1 }] as const]
+        : [],
     ),
   );
 }
@@ -201,11 +207,12 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
       await target.db.query(write.sql, [...write.parameters]);
     };
     for (const row of plan.ftsRows) {
-      const owner = owners ? owners.get(row.messageId) : sessionId;
-      if (owner === undefined) {
+      const stored = owners ? owners.get(row.messageId) : { owner: sessionId, archived: false };
+      if (!stored) {
         continue;
       }
-      if (owner !== sessionId) {
+      const { owner } = stored;
+      if (stored.archived) {
         const key = JSON.stringify([owner, row.messageId]);
         if (indexedForArchived.has(key)) {
           continue;

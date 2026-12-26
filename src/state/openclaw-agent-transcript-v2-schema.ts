@@ -37,8 +37,8 @@ const TRANSCRIPT_V2_TABLES = [
 
 export const TRANSCRIPT_V2_SQLITE_SQL = `
 CREATE TABLE IF NOT EXISTS transcript_v2_heads (
-  session_id TEXT PRIMARY KEY REFERENCES session_windows(session_id) ON DELETE CASCADE
-) STRICT, WITHOUT ROWID;
+  session_id TEXT NOT NULL PRIMARY KEY REFERENCES session_windows(session_id) ON DELETE CASCADE
+) STRICT;
 CREATE TABLE IF NOT EXISTS transcript_v2_ranges (
   session_id TEXT NOT NULL REFERENCES session_windows(session_id) ON DELETE CASCADE,
   first_seq INTEGER NOT NULL CHECK(first_seq > 0),
@@ -48,13 +48,13 @@ CREATE TABLE IF NOT EXISTS transcript_v2_ranges (
   last_active INTEGER,
   PRIMARY KEY(session_id, first_seq),
   CHECK(owner_id != session_id)
-) STRICT, WITHOUT ROWID;
+) STRICT;
 CREATE TABLE IF NOT EXISTS transcript_v2_gaps (
   session_id TEXT NOT NULL REFERENCES session_windows(session_id) ON DELETE CASCADE,
   first_seq INTEGER NOT NULL CHECK(first_seq > 0),
   end_seq INTEGER NOT NULL CHECK(end_seq > first_seq),
   PRIMARY KEY(session_id, first_seq)
-) STRICT, WITHOUT ROWID;
+) STRICT;
 CREATE INDEX IF NOT EXISTS idx_transcript_v2_range_owner
   ON transcript_v2_ranges(owner_id, first_seq, end_seq);
 `;

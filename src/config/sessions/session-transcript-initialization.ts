@@ -9,13 +9,8 @@ import {
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import { prepareSessionSourceEffect } from "./session-source-authority.js";
 import { parseSessionTranscriptAuthorityReceipts } from "./session-transcript-authority.js";
+import type { TranscriptInitialization } from "./session-transcript-initialization.types.js";
 import { throwSessionWorkerOutcomeUnknown } from "./session-worker-receipt.js";
-
-export type TranscriptInitialization = {
-  sessionKey: string;
-  sessionId: string;
-  cwd?: string;
-};
 
 export async function initializeSessionTranscriptInWorker(
   options: OpenClawAgentDatabaseOptions & { path: string },

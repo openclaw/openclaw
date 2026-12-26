@@ -65,7 +65,7 @@ import {
   composeSessionSourceAssertion,
   prepareSessionSourceEffect,
 } from "./session-source-authority.js";
-import type { TranscriptInitialization } from "./session-transcript-initialization.js";
+import type { TranscriptInitialization } from "./session-transcript-initialization.types.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";

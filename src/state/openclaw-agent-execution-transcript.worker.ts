@@ -5,7 +5,7 @@ import type {
   SessionTranscriptExecutionReadInputs,
   SessionTranscriptExecutionReadResult,
 } from "../config/sessions/session-transcript-execution-read.types.js";
-import type { TranscriptInitialization } from "../config/sessions/session-transcript-initialization.js";
+import type { TranscriptInitialization } from "../config/sessions/session-transcript-initialization.types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";

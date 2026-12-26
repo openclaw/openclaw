@@ -458,16 +458,18 @@ function resolveLookups(node: SelectQueryNode): SelectQueryNode {
     ...where.filter((term) => !resolved.has(term)).map((term) => substitution.substitute(term)),
   ];
   const { joins: _joins, where: _where, from, ...rest } = node;
+  const substituteClause = (clause: unknown) => {
+    if (Array.isArray(clause)) {
+      return clause.map((entry: OperationNode) => substitution.substitute(entry));
+    }
+    if (typeof clause !== "object" || clause === null) {
+      return clause;
+    }
+    // SAFETY: every object-valued select clause is an operation node.
+    return substitution.substitute(clause as OperationNode);
+  };
   const clauses = Object.fromEntries(
-    Object.entries(rest).map(([name, clause]) => [
-      name,
-      Array.isArray(clause)
-        ? clause.map((entry: OperationNode) => substitution.substitute(entry))
-        : typeof clause === "object" && clause !== null
-          ? // SAFETY: every object-valued select clause is an operation node.
-            substitution.substitute(clause as OperationNode)
-          : clause,
-    ]),
+    Object.entries(rest).map(([name, clause]) => [name, substituteClause(clause)]),
   );
   return {
     ...node,
