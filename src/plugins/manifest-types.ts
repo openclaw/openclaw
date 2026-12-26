@@ -125,6 +125,7 @@ export type PluginManifestProviderRequestProvider = {
   modelParamsSchema?: JsonSchemaObject;
   openAICompletions?: {
     supportsStreamingUsage?: boolean;
+    honorConfiguredStreamingUsage?: boolean;
   };
 };
 

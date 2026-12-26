@@ -6,6 +6,15 @@
   },
   "enabledByDefault": true,
   "providers": ["litellm"],
+  "providerRequest": {
+    "providers": {
+      "litellm": {
+        "openAICompletions": {
+          "honorConfiguredStreamingUsage": true
+        }
+      }
+    }
+  },
   "providerNames": {
     "litellm": "LiteLLM"
   },

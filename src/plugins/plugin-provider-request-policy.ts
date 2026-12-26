@@ -12,16 +12,19 @@ export function normalizeManifestProviderRequestProvider(
   const family = normalizeOptionalString(value.family);
   const compatibilityFamily =
     normalizeOptionalString(value.compatibilityFamily) === "moonshot" ? "moonshot" : undefined;
-  const supportsStreamingUsage = isRecord(value.openAICompletions)
-    ? value.openAICompletions.supportsStreamingUsage
-    : undefined;
-  const openAICompletions =
-    typeof supportsStreamingUsage === "boolean" ? { supportsStreamingUsage } : undefined;
+  const completions = isRecord(value.openAICompletions) ? value.openAICompletions : {};
+  const { supportsStreamingUsage, honorConfiguredStreamingUsage } = completions;
+  const openAICompletions = {
+    ...(typeof supportsStreamingUsage === "boolean" ? { supportsStreamingUsage } : {}),
+    ...(typeof honorConfiguredStreamingUsage === "boolean"
+      ? { honorConfiguredStreamingUsage }
+      : {}),
+  };
   const providerRequest = {
     ...(family ? { family } : {}),
     ...(compatibilityFamily ? { compatibilityFamily } : {}),
     ...(isRecord(value.modelParamsSchema) ? { modelParamsSchema: value.modelParamsSchema } : {}),
-    ...(openAICompletions ? { openAICompletions } : {}),
+    ...(Object.keys(openAICompletions).length > 0 ? { openAICompletions } : {}),
   } satisfies PluginManifestProviderRequestProvider;
   return Object.keys(providerRequest).length > 0 ? providerRequest : undefined;
 }
