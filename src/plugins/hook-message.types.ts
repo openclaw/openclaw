@@ -154,7 +154,10 @@ export type PluginHookMessageSendingEvent = {
 
 type PluginHookMessageSendingResult = {
   content?: string;
-  /** Replaces `event.presentation` for this recipient. Ignored when the event had none. */
+  /**
+   * Replaces `event.presentation` for this recipient. Ignored when the event had none.
+   * A card with no title and no blocks removes the card; omit the field to keep it.
+   */
   presentation?: MessagePresentation;
   cancel?: boolean;
   cancelReason?: string;

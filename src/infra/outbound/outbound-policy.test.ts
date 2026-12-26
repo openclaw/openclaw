@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import type { MessagePresentation } from "../../interactive/payload.js";
 
 let applyCrossContextDecoration: typeof import("./outbound-policy.js").applyCrossContextDecoration;
 let buildCrossContextDecoration: typeof import("./outbound-policy.js").buildCrossContextDecoration;
@@ -187,5 +188,34 @@ describe("outbound policy helpers", () => {
     expect(applied.presentation?.blocks.length).toBeGreaterThan(0);
     expect(applied.message).toBe("hello");
     expect(applied.originBlocks).toEqual([{ type: "context", text: expect.any(String) }]);
+  });
+
+  const context = (text: string) => ({ type: "context" as const, text });
+  const text = (value: string) => ({ type: "text" as const, text: value });
+  it.each<[string, string, MessagePresentation, MessagePresentation["blocks"]]>([
+    [
+      "its own block",
+      "hello",
+      { blocks: [text("hello"), context("Via #ops")] },
+      [context("Via #ops")],
+    ],
+    [
+      "its own block when the message names the origin too",
+      "see #ops",
+      { blocks: [text("see #ops"), context("Via #ops")] },
+      [context("Via #ops")],
+    ],
+    ["the title", "hello", { title: "Via #ops", blocks: [text("hello")] }, [context("From #ops")]],
+    ["the message block", "hello", { blocks: [text("#ops: hello")] }, [context("From #ops")]],
+  ])("builds the card once and records an origin in %s", (_name, message, card, originBlocks) => {
+    const presentationBuilder = vi.fn(() => card);
+    const applied = applyCrossContextDecoration({
+      message,
+      decoration: { prefix: "", suffix: "", originLabel: "#ops", presentationBuilder },
+      preferPresentation: true,
+    });
+
+    expect(presentationBuilder.mock.calls).toEqual([[message]]);
+    expect(applied).toEqual({ message, presentation: card, originBlocks });
   });
 });

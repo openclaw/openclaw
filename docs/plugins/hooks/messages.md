@@ -167,6 +167,8 @@ broadcast differently for each target.
 
 - Return the new card. Each handler gets its own copy, so changing
   `event.presentation` in place does nothing.
+- To remove the card, return one with no title and no blocks: `{ blocks: [] }`. The message
+  text is still sent. To keep the card, leave `presentation` out of the result.
 - You cannot add a card: a returned `presentation` is ignored when the event had none.
 - If the host adds a "From ..." origin marker to a cross-context message, the event
   leaves it out and the host keeps it on the new card.

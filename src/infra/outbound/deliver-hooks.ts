@@ -18,7 +18,10 @@ import {
   resolveInboundReplyHookTarget,
   toPluginMessageContext,
 } from "../../hooks/message-hook-mappers.js";
-import type { MessagePresentation } from "../../interactive/payload.js";
+import {
+  hasMessagePresentationBlocks,
+  type MessagePresentation,
+} from "../../interactive/payload.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
@@ -135,7 +138,10 @@ export function buildProjectedInboundMessageSendingBeforeDeliver(
   });
 }
 
-/** Splits off the host's "From ..." blocks so a hook sees and replaces only the rest of the card. */
+/**
+ * Splits off the host's "From ..." blocks so a hook sees and replaces only the rest of the card.
+ * A block that is not in the card as such stays in `originBlocks`, so a replacement still gets it.
+ */
 function splitCrossContextOrigin(payload: ReplyPayload): {
   editable?: MessagePresentation;
   originBlocks: MessagePresentation["blocks"];
@@ -161,7 +167,7 @@ function splitCrossContextOrigin(payload: ReplyPayload): {
   });
   return {
     editable: presentation.title || blocks.length > 0 ? { ...presentation, blocks } : undefined,
-    originBlocks,
+    originBlocks: [...originBlocks, ...pending],
     originIndex,
   };
 }
@@ -225,11 +231,7 @@ export async function applyMessageSendingHook(params: {
       };
     }
     const replacement = editable && sendingResult?.presentation;
-    const presentation = replacement && {
-      ...replacement,
-      blocks: replacement.blocks.toSpliced(originIndex, 0, ...originBlocks),
-    };
-    if (sendingResult?.content == null && !presentation) {
+    if (sendingResult?.content == null && !replacement) {
       return unchanged();
     }
     const spokenOnly = params.payloadSummary.hookContent && !params.payloadSummary.text;
@@ -238,8 +240,21 @@ export async function applyMessageSendingHook(params: {
       ...(sendingResult?.content == null
         ? {}
         : { [spokenOnly ? "spokenText" : "text"]: sendingResult.content }),
-      ...(presentation ? { presentation } : {}),
     });
+    if (replacement) {
+      const presentation = {
+        ...replacement,
+        blocks: replacement.blocks.toSpliced(originIndex, 0, ...originBlocks),
+      };
+      delete payload.presentation;
+      // The origin marker alone is not a message: add it only when something is left to send.
+      if (
+        hasMessagePresentationBlocks(replacement) ||
+        (originBlocks.length > 0 && normalizeEmptyPayloadForDelivery(payload))
+      ) {
+        payload.presentation = presentation;
+      }
+    }
     return {
       cancelled: false,
       changed: true,

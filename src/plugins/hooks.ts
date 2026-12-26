@@ -1088,8 +1088,11 @@ export function createHookRunner(
         mergeResults: (acc, next) => ({
           content: next.content ?? acc?.content,
           // Snapshot it: the handler may keep a reference and change the card later.
+          // A returned card with nothing in it removes the card; it is not the same as no answer.
           presentation:
-            structuredClone(normalizeMessagePresentation(next.presentation)) ?? acc?.presentation,
+            next.presentation == null
+              ? acc?.presentation
+              : structuredClone(normalizeMessagePresentation(next.presentation) ?? { blocks: [] }),
           cancel: stickyTrue(acc?.cancel, next.cancel),
           cancelReason: next.cancelReason ?? acc?.cancelReason,
           metadata: next.metadata ?? acc?.metadata,

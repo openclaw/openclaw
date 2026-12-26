@@ -290,7 +290,7 @@ export type ReplyPayloadMetadata = {
   replyToIdExplicit?: boolean;
   replyTargetSuppressed?: true;
   replyDelivery?: ReplyDeliveryContext;
-  /** Host-owned "From ..." card blocks that message_sending hooks can neither see nor replace. */
+  /** Host-owned "From ..." card blocks that a card replaced by a message_sending hook must keep. */
   crossContextOriginBlocks?: MessagePresentation["blocks"];
   replyDeliverySource?: {
     channel: string;

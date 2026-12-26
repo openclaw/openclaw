@@ -22,6 +22,7 @@ import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.j
 export type CrossContextDecoration = {
   prefix: string;
   suffix: string;
+  originLabel: string;
   presentationBuilder?: (message: string) => MessagePresentation;
 };
 
@@ -275,11 +276,30 @@ export async function buildCrossContextDecoration(params: {
         })
     : undefined;
 
-  return { prefix, suffix, presentationBuilder };
+  return { prefix, suffix, originLabel, presentationBuilder };
 }
 
 export function shouldApplyCrossContextMarker(action: ChannelMessageActionName): boolean {
   return resolveChannelMessageActionFacts(action)?.crossContext === "marker";
+}
+
+/**
+ * Finds the blocks that name the origin and hold none of the message text. An adapter can also put
+ * the origin in the title or next to the message; then a plain marker stands in for it.
+ */
+function resolveOriginBlocks(
+  presentation: MessagePresentation,
+  message: string,
+  originLabel: string,
+): MessagePresentation["blocks"] {
+  const body = message.trim();
+  const blocks = normalizeMessagePresentation(presentation)?.blocks.filter(
+    (block) =>
+      (block.type === "text" || block.type === "context") &&
+      block.text.includes(originLabel) &&
+      !(body && (block.text.includes(body) || body.includes(block.text))),
+  );
+  return blocks?.length ? blocks : [{ type: "context", text: `From ${originLabel}` }];
 }
 
 export function applyCrossContextDecoration(params: {
@@ -289,15 +309,20 @@ export function applyCrossContextDecoration(params: {
 }): {
   message: string;
   presentation?: MessagePresentation;
-  /** The presentation's blocks that name the origin, without the message text. */
+  /** Blocks that name the origin, to keep when a hook replaces the presentation. */
   originBlocks?: MessagePresentation["blocks"];
 } {
   const buildPresentation = params.decoration.presentationBuilder;
   if (params.preferPresentation && buildPresentation) {
+    const presentation = buildPresentation(params.message);
     return {
       message: params.message,
-      presentation: buildPresentation(params.message),
-      originBlocks: normalizeMessagePresentation(buildPresentation(""))?.blocks,
+      presentation,
+      originBlocks: resolveOriginBlocks(
+        presentation,
+        params.message,
+        params.decoration.originLabel,
+      ),
     };
   }
   return { message: `${params.decoration.prefix}${params.message}${params.decoration.suffix}` };

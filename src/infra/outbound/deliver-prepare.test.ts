@@ -35,7 +35,7 @@ describe("message_sending presentation", () => {
   type HookHandler = Parameters<typeof addTestHook>[0]["handler"];
   type CardEvent = { presentation?: MessagePresentation };
 
-  async function prepareFor(
+  async function prepareEntry(
     to: string,
     handlers: HookHandler | HookHandler[],
     input: ReplyPayload = structuredClone(original),
@@ -60,7 +60,11 @@ describe("message_sending presentation", () => {
     );
     expect(input).toEqual(before);
     expect(send).not.toHaveBeenCalled();
-    const entry = batch.entries[0];
+    return batch.entries[0];
+  }
+
+  async function prepareFor(...args: Parameters<typeof prepareEntry>) {
+    const entry = await prepareEntry(...args);
     assert(entry?.status === "accepted", "Expected one accepted payload");
     return entry;
   }
@@ -140,6 +144,28 @@ describe("message_sending presentation", () => {
     });
   });
 
+  it("removes the card and keeps the text when a hook returns an empty card", async () => {
+    const card: MessagePresentation = {
+      blocks: [
+        { type: "buttons", buttons: [{ label: "Open", url: "https://tracker.example/issue/42" }] },
+      ],
+    };
+    const entry = await prepareFor("anyone", (() => ({ presentation: { blocks: [] } })) as never, {
+      text: "Status update",
+      presentation: card,
+    });
+    expect(entry.messageHookChanged).toBe(true);
+    expect(entry.payload).toEqual({ text: "Status update" });
+  });
+
+  it("keeps an earlier handler's empty card when a later handler returns no card", async () => {
+    const entry = await prepareFor("anyone", [
+      (() => ({ presentation: { blocks: [] } })) as never,
+      (() => ({ content: "Rewritten" })) as never,
+    ]);
+    expect(entry.payload).toEqual({ text: "Rewritten" });
+  });
+
   describe("with a host origin marker", () => {
     const origin = { type: "context" as const, text: "From #general" };
     const mark = (presentation: MessagePresentation): ReplyPayload =>
@@ -175,6 +201,45 @@ describe("message_sending presentation", () => {
         (() => ({ presentation: { title: "short", blocks: [] } })) as never,
         mark({ blocks: [body!, origin, buttons!] }),
       );
+      expect(entry.payload.presentation).toEqual({ title: "short", blocks: [origin] });
+    });
+
+    it("keeps the text and the marker when a hook returns an empty card", async () => {
+      const entry = await prepareFor(
+        "anyone",
+        (() => ({ presentation: { blocks: [] } })) as never,
+        mark({ blocks: [body!, origin, buttons!] }),
+      );
+      expect(entry.payload).toEqual({
+        text: "Status update",
+        presentation: { blocks: [origin] },
+      });
+    });
+
+    it("sends nothing when a hook empties both the text and the card", async () => {
+      const entry = await prepareEntry(
+        "anyone",
+        (() => ({ content: "", presentation: { blocks: [] } })) as never,
+        mark({ blocks: [body!, origin, buttons!] }),
+      );
+      expect(entry).toMatchObject({
+        status: "suppressed",
+        reason: "empty_after_message_sending_hook",
+      });
+    });
+
+    it("adds a marker that is not a block of its own to a replaced card", async () => {
+      const seen: unknown[] = [];
+      const card: MessagePresentation = { title: "From #general", blocks: [buttons!] };
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => {
+          seen.push(event.presentation);
+          return { presentation: { title: "short", blocks: [] } };
+        }) as never,
+        mark(card),
+      );
+      expect(seen).toEqual([card]);
       expect(entry.payload.presentation).toEqual({ title: "short", blocks: [origin] });
     });
 
