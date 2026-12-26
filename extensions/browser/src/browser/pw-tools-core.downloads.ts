@@ -7,7 +7,7 @@ import {
 } from "openclaw/plugin-sdk/security-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
-import type { Frame, Page } from "playwright-core";
+import type { ElementHandle, FileChooser, Frame, Page } from "playwright-core";
 import { DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS } from "./constants.js";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import {
@@ -54,6 +54,51 @@ import {
 
 async function dismissFileChooser(page: Page): Promise<void> {
   await page.keyboard.press("Escape").catch(() => {});
+}
+
+// Origin a frame's document runs in, as the browser reports it. about:blank and srcdoc
+// frames take their origin from the document that created them.
+function frameWebOrigin(frame: Frame): string | undefined {
+  for (let current: Frame | null = frame; current; current = current.parentFrame()) {
+    const url = current.url();
+    const parsed = URL.parse(url);
+    if (parsed?.protocol === "http:" || parsed?.protocol === "https:") {
+      return parsed.origin;
+    }
+    if (url !== "about:blank" && url !== "about:srcdoc") {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+async function chooserOpenedFrom(
+  fileChooser: FileChooser,
+  clicked: ElementHandle,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const input = fileChooser.element();
+  const [inputFrame, clickedFrame] = await awaitActionWithAbort(
+    Promise.all([input.ownerFrame(), clicked.ownerFrame()]),
+    signal,
+  );
+  if (!inputFrame || !clickedFrame) {
+    return false;
+  }
+  if (inputFrame !== clickedFrame) {
+    // A control may open a file input inside a same-origin frame it can script.
+    const origin = frameWebOrigin(clickedFrame);
+    return origin !== undefined && origin === frameWebOrigin(inputFrame);
+  }
+  try {
+    return await awaitActionWithAbort(
+      input.evaluate((node, other) => node.ownerDocument === other.ownerDocument, clicked),
+      signal,
+    );
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
 }
 
 type ActiveUpload = {
@@ -171,8 +216,17 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
       const completionOptions = atomic ? opts : { ...opts, assertCurrent: undefined };
       armed.resolve();
       let chooserAcquired = false;
+      let clicked: ElementHandle | undefined;
       try {
         if (atomic) {
+          restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
+          clicked = await awaitActionWithAbort(
+            refLocator(page, opts.ref!).elementHandle({
+              timeout: Math.max(1, deadline - performance.now()),
+            }),
+            signal,
+          );
+          signal.throwIfAborted();
           await clickViaPlaywright({
             ...opts,
             ref: opts.ref!,
@@ -184,6 +238,10 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
         const fileChooser = await chooser;
         chooserAcquired = true;
         signal.throwIfAborted();
+        if (clicked && !(await chooserOpenedFrom(fileChooser, clicked, signal))) {
+          await dismissFileChooser(page);
+          throw new Error("File chooser did not open from the clicked element's page");
+        }
         let paths = opts.paths ?? [];
         if (!atomic) {
           const resolved = await awaitActionWithAbort(
@@ -221,6 +279,8 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
         throw error;
       } finally {
         await chooser.catch(() => {});
+        // Never let releasing the handle hold the upload queue on a frozen page.
+        void clicked?.dispose().catch(() => {});
       }
     });
     const active = {
