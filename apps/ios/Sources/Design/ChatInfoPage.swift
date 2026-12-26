@@ -96,7 +96,9 @@ struct ChatInfoPage: View {
                 } action: { _, collapsed in self.scrolled = collapsed }
                 .onScrollGeometryChange(for: CGFloat.self) {
                     // Past its own height the avatar is gone, so further scrolling has nothing to update.
-                    min($0.contentOffset.y + $0.contentInsets.top, ChatInfoAvatarMotion.size)
+                    self.visit.isProfile
+                        ? min($0.contentOffset.y + $0.contentInsets.top, ChatInfoAvatarMotion.size)
+                        : 0
                 } action: { _, offset in self.avatarScroll.offset = offset }
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 .overlay {

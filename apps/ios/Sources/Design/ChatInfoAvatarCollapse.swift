@@ -39,9 +39,10 @@ struct ChatInfoAvatarMotion: Equatable {
             self.diameter = 26 + (Self.size - 26) * pow(1 - progress, 1.8)
             self.opacity = progress < 1 ? 1 : 0
         } else if reduceMotion {
-            self.center = -offset
+            // It fades where it is, clear of the cutout, before the name reaches it.
+            self.center = max(-offset, 0)
             self.diameter = Self.size
-            self.opacity = 1 - Self.ease(progress, from: 0, to: 0.5)
+            self.opacity = 1 - Self.ease(offset, from: 0, to: 24)
         } else {
             // The top stays below the status bar while the bottom follows the finger.
             self.center = offset < 0 ? -offset : end * progress / 2

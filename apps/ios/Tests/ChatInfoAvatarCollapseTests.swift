@@ -41,7 +41,7 @@ struct ChatInfoAvatarCollapseTests {
         }
     }
 
-    @Test func `without an Island the avatar shrinks and with Reduce Motion it only fades`() {
+    @Test func `without an Island the avatar shrinks below the status bar`() {
         for inset: CGFloat in [0, 20, 24, 32, 47, 50] {
             let motion = Self.motion(50, inset: inset)
             #expect(motion.islandEdge == nil)
@@ -49,10 +49,19 @@ struct ChatInfoAvatarCollapseTests {
             #expect(motion.center - motion.diameter / 2 == Self.motion(0, inset: inset).center - 52)
             #expect(Self.motion(102, inset: inset).opacity == 0)
         }
-        let reduced = Self.motion(50, inset: 62, reduceMotion: true)
-        #expect(reduced.islandEdge == nil)
-        #expect(reduced.diameter == ChatInfoAvatarMotion.size)
-        #expect(reduced.opacity < 1)
+    }
+
+    @Test func `with Reduce Motion the avatar fades in place`() {
+        for inset: CGFloat in [20, 47, 62] {
+            let rest = Self.motion(0, inset: inset, reduceMotion: true)
+            let fading = Self.motion(12, inset: inset, reduceMotion: true)
+            #expect(rest.opacity == 1)
+            #expect(fading.opacity > 0.2 && fading.opacity < 0.8)
+            #expect(fading.center == rest.center)
+            #expect(fading.diameter == ChatInfoAvatarMotion.size)
+            #expect(fading.islandEdge == nil)
+            #expect(Self.motion(24, inset: inset, reduceMotion: true).opacity == 0)
+        }
     }
 
     @Test func `pulling the page down moves the avatar without shrinking it`() {
