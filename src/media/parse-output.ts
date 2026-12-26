@@ -382,10 +382,21 @@ function stripSerializedJsonArrayWrapper(payload: string): string {
   return trimmed.slice(1, -1);
 }
 
+function findMediaOutputCodeRegions(
+  text: string,
+  checkMediaTokens: boolean,
+  filenameTicks?: Set<number>,
+) {
+  return checkMediaTokens && text.includes("`")
+    ? findMediaCodeRegions(text, filenameTicks)
+    : findCodeRegions(text);
+}
+
 function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
-  const payload = stripSerializedJsonArrayWrapper(rawPayload);
+  const payload = stripSerializedJsonArrayWrapper(rawPayload).trimEnd();
   const tokens: string[] = [];
   let index = 0;
+  let sawUnquoted = false;
   while (index < payload.length) {
     const char = payload.charAt(index);
     if (MEDIA_DIRECTIVE_SPACE_RE.test(char) || char === ",") {
@@ -399,10 +410,28 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
         index = end + 1;
         continue;
       }
+      return null;
     }
-    return null;
+    if (tokens.length === 0 || payload.at(-1) !== tokens[0]?.charAt(0)) {
+      return null;
+    }
+    let end = index;
+    while (end < payload.length && !MEDIA_DIRECTIVE_SPACE_RE.test(payload.charAt(end))) {
+      end += 1;
+    }
+    const rawToken = payload.slice(index, end).replace(/,+$/, "");
+    if (!rawToken || [...QUOTE_CHARS].some((quote) => rawToken.includes(quote))) {
+      return null;
+    }
+    tokens.push(rawToken);
+    sawUnquoted = true;
+    index = end;
   }
-  return tokens.length >= 2 ? tokens : null;
+  return tokens.length >= 2 &&
+    (!sawUnquoted ||
+      tokens.some((token) => QUOTE_CHARS.has(token.charAt(0)) && token !== tokens[0]))
+    ? tokens
+    : null;
 }
 
 function splitMediaDirectiveParts(payload: string): string[] {
@@ -448,6 +477,8 @@ function parseMediaReferences(
   const payloadValue = unwrapped ?? payload;
   const parts = quotedList ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload));
   const media: string[] = [];
+  const rawReferences: Array<{ url: string; raw: string; quoted: boolean }> = [];
+  const orderedTokens: Array<{ url?: string; raw: string }> = [];
   let rejected = 0;
   let cursor = 0;
   const invalidParts: string[] = [];
@@ -455,12 +486,20 @@ function parseMediaReferences(
     const quotedPart = unwrapped === undefined ? unwrapQuoted(part) : undefined;
     const candidate = unwrapped ?? quotedPart ?? cleanCandidate(part);
     if (isValidMedia(candidate, { allowSpaces: true, allowBareFilename: quotedList !== null })) {
+      const raw = unwrapped !== undefined ? payload.trim() : part;
       media.push(candidate);
+      rawReferences.push({
+        url: candidate,
+        raw,
+        quoted: unwrapped !== undefined || quotedPart !== undefined,
+      });
+      orderedTokens.push({ url: candidate, raw });
     } else if (beginsIndependentMediaSource(candidate) || looksLikeLocalFilePath(candidate)) {
       rejected++;
     } else {
       if (!/\s/.test(part) || !hasTraversalOrUnsupportedHomeDirPrefix(candidate)) {
         invalidParts.push(part);
+        orderedTokens.push({ raw: part });
       }
       continue;
     }
@@ -490,6 +529,9 @@ function parseMediaReferences(
     const fallback = cleanCandidate(payloadValue);
     if (isValidMedia(fallback, { allowSpaces: true })) {
       media[0] = fallback;
+      rawReferences[0] = { url: fallback, raw: fallback, quoted: false };
+      orderedTokens.length = 0;
+      orderedTokens.push({ url: fallback, raw: fallback });
       onReference?.(fallback, payload.indexOf(fallback), false);
       invalidParts.length = 0;
     }
@@ -498,12 +540,20 @@ function parseMediaReferences(
   if (quotedList === null && media.length === 0) {
     const fallback = unwrapped ?? cleanCandidate(payloadValue);
     if (isValidMedia(fallback, { allowSpaces: true, allowBareFilename: true })) {
+      const raw = unwrapped !== undefined ? payload.trim() : fallback;
       media.push(fallback);
+      rawReferences.push({
+        url: fallback,
+        raw,
+        quoted: unwrapped !== undefined,
+      });
+      orderedTokens.length = 0;
+      orderedTokens.push({ url: fallback, raw });
       onReference?.(fallback, payload.indexOf(fallback), unwrapped !== undefined);
       invalidParts.length = 0;
     }
   }
-  return { media, rejected, invalidParts, looksLikeLocalPath };
+  return { media, rawReferences, orderedTokens, rejected, invalidParts, looksLikeLocalPath };
 }
 
 function cleanLineText(
@@ -786,10 +836,11 @@ export function splitMediaOutput(
   };
 
   const lines = trimmedRaw.split(/(\r\n|\r|\n)/);
-  const codeRegions =
-    extractMediaDirectives !== "redact-plain" && mayContainMediaToken && trimmedRaw.includes("`")
-      ? findMediaCodeRegions(trimmedRaw, inlineExtraction?.filenameTicks)
-      : findCodeRegions(trimmedRaw);
+  const codeRegions = findMediaOutputCodeRegions(
+    trimmedRaw,
+    extractMediaDirectives !== "redact-plain" && mayContainMediaToken,
+    inlineExtraction?.filenameTicks,
+  );
   const keptLines: string[] = [];
   let keptSeparator = "";
   const keepLine = (text: string) => {
@@ -901,5 +952,122 @@ export function splitMediaOutput(
     ...(rejectedMediaCount > 0 ? { rejectedMediaCount } : {}),
     segments: segments.length > 0 ? segments : [{ type: "text", text: cleanedText }],
     ...(hasAudioAsVoice ? { audioAsVoice: true } : {}),
+  };
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
+function formatSurvivingMediaTokens(
+  orderedTokens: ReadonlyArray<{ url?: string; raw: string }>,
+  survivingRefs: ReadonlyArray<{ url: string; raw: string; quoted: boolean }>,
+  invalidParts: readonly string[],
+  leadingWhitespace: string,
+  lineSeparator: string,
+): string {
+  if (orderedTokens.length === 0) {
+    return "";
+  }
+  const tokens = orderedTokens.map((entry) => entry.raw);
+  const combined = tokens.join(" ");
+  const reparsed = parseMediaReferences(combined);
+  if (
+    sameStringList(
+      reparsed.media,
+      survivingRefs.map((ref) => ref.url),
+    ) &&
+    sameStringList(reparsed.invalidParts, invalidParts) &&
+    sameStringList(
+      reparsed.rawReferences.map((ref) => ref.raw),
+      survivingRefs.map((ref) => ref.raw),
+    )
+  ) {
+    return `${leadingWhitespace}MEDIA:${combined}`;
+  }
+  const eol = lineSeparator || "\n";
+  return orderedTokens
+    .map((entry) =>
+      entry.url !== undefined
+        ? `${leadingWhitespace}MEDIA:${entry.raw}`
+        : `${leadingWhitespace}${entry.raw}`,
+    )
+    .join(eol);
+}
+
+export function stripMatchingMediaDirectives(
+  raw: string,
+  shouldStrip: (url: string) => boolean,
+): { text: string; stripped: boolean } {
+  if (!raw || !/media:/i.test(raw)) {
+    return { text: raw, stripped: false };
+  }
+  const lines = raw.split(/(\r\n|\r|\n)/);
+  const codeRegions = findMediaOutputCodeRegions(raw, true);
+  const keptLines: string[] = [];
+  let keptSeparator = "";
+  let lineOffset = 0;
+  let regionIndex = 0;
+  let stripped = false;
+  let removedTrailing = false;
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 2) {
+    const line = expectDefined(lines[lineIndex], "media output line");
+    const lineSeparator = lines[lineIndex + 1] ?? "";
+    const lineEnd = lineOffset + line.length;
+    let region = codeRegions[regionIndex];
+    while (region && lineOffset >= region.end) {
+      region = codeRegions[++regionIndex];
+    }
+    const directive = mediaDirectiveLine(line, lineOffset, region, true);
+    const match =
+      directive && !(region?.block && lineEnd > region.start)
+        ? MEDIA_TOKEN_RE.exec(directive)
+        : null;
+    if (!match) {
+      keptLines.push(keptSeparator, line);
+      keptSeparator = lineSeparator;
+      removedTrailing = false;
+      lineOffset += line.length + lineSeparator.length;
+      continue;
+    }
+    const references = parseMediaReferences(expectDefined(match[1], "parse regex capture 1"));
+    const survivingTokens = references.orderedTokens.filter(
+      (entry) => entry.url === undefined || !shouldStrip(entry.url),
+    );
+    const survivingRefs = references.rawReferences.filter((ref) => !shouldStrip(ref.url));
+    if (survivingRefs.length === references.rawReferences.length) {
+      keptLines.push(keptSeparator, line);
+      keptSeparator = lineSeparator;
+      removedTrailing = false;
+      lineOffset += line.length + lineSeparator.length;
+      continue;
+    }
+    stripped = true;
+    const indent = line.slice(0, line.length - line.trimStart().length);
+    const replacement = formatSurvivingMediaTokens(
+      survivingTokens,
+      survivingRefs,
+      references.invalidParts,
+      indent,
+      lineSeparator,
+    );
+    if (replacement) {
+      keptLines.push(keptSeparator, replacement);
+      keptSeparator = lineSeparator;
+      removedTrailing = false;
+    } else {
+      removedTrailing = true;
+    }
+    lineOffset += line.length + lineSeparator.length;
+  }
+
+  if (!stripped) {
+    return { text: raw, stripped: false };
+  }
+  const joined = keptLines.join("");
+  return {
+    text: removedTrailing ? joined.replace(/(?:[ \t]*(?:\r\n|\r|\n))+$/, "") : joined,
+    stripped: true,
   };
 }

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
+import { stripMatchingMediaDirectives } from "./parse-output.js";
 import { splitMediaFromOutput } from "./parse.js";
 
 type SplitMediaFromOutputOptions = NonNullable<Parameters<typeof splitMediaFromOutput>[1]>;
@@ -1392,4 +1393,66 @@ it("lets a Markdown file link own its nested image without overlapping extractio
   );
   expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip"]);
   expect(parsed.text).toBe("");
+});
+
+describe("stripMatchingMediaDirectives", () => {
+  it("strips only matched MEDIA references and preserves quoting, punctuation, and fenced code", () => {
+    const fenced = "```text\nMEDIA:/tmp/chart.png\n```";
+    const input = `Intro\n${fenced}\nMEDIA:"/tmp/chart.png" "https://example.com/other.png?sig=abc,"`;
+    const result = stripMatchingMediaDirectives(input, (url) => url === "/tmp/chart.png");
+    expect(result).toEqual({
+      text: `Intro\n${fenced}\nMEDIA:"https://example.com/other.png?sig=abc,"`,
+      stripped: true,
+    });
+    expect(splitMediaFromOutput(result.text, { extractAudioDirectives: false }).mediaUrls).toEqual([
+      "https://example.com/other.png?sig=abc,",
+    ]);
+  });
+
+  it("keeps extensionless, relative, and quoted URL entries separate in mixed lists", () => {
+    const line =
+      'MEDIA:"/tmp/chart.png" README images/a.png "https://example.com/other.png?sig=abc,"';
+    const result = stripMatchingMediaDirectives(line, (url) => url === "/tmp/chart.png");
+    expect(result).toEqual({
+      text: 'MEDIA:README images/a.png "https://example.com/other.png?sig=abc,"',
+      stripped: true,
+    });
+  });
+
+  it("drops a standalone matched directive without leaving a trailing newline", () => {
+    expect(
+      stripMatchingMediaDirectives(
+        "Final C\nMEDIA:/tmp/chart.png",
+        (url) => url === "/tmp/chart.png",
+      ),
+    ).toEqual({ text: "Final C", stripped: true });
+    expect(
+      stripMatchingMediaDirectives(
+        "Final C\nMEDIA:/tmp/other.png",
+        (url) => url === "/tmp/chart.png",
+      ),
+    ).toEqual({ text: "Final C\nMEDIA:/tmp/other.png", stripped: false });
+  });
+
+  it("keeps non-media tokens as plain text when managed links are stripped", () => {
+    expect(
+      stripMatchingMediaDirectives(
+        "MEDIA:images/chart.png images/detail.png notes.txt",
+        (url) => url === "images/chart.png" || url === "images/detail.png",
+      ),
+    ).toEqual({ text: "notes.txt", stripped: true });
+  });
+
+  it.each(["**", "*", "_", "`"])(
+    "strips standalone %s-wrapped MEDIA directives while preserving fenced code",
+    (marker) => {
+      const fenced = "```text\n**MEDIA:/tmp/chart.png**\n```";
+      expect(
+        stripMatchingMediaDirectives(
+          `Final C\n${fenced}\n${marker}MEDIA:/tmp/chart.png${marker}`,
+          (url) => url === "/tmp/chart.png",
+        ),
+      ).toEqual({ text: `Final C\n${fenced}`, stripped: true });
+    },
+  );
 });
