@@ -194,7 +194,10 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
   const [GATEWAY, MODEL, PROBE] = [0, 1, 2].map((offset) => Number(portArg) + offset);
   const token = randomBytes(18).toString("hex");
   const run = path.join(root, "gateway");
-  const report = path.join(run, "workspace/report.txt");
+  // Pad the path to a fixed length modulo 24. Otherwise the temp path length decides where the
+  // 24-character chunks cut the table, and some cuts cost about 40 times more scans on any build.
+  const reportAt = (pad) => path.join(run, "workspace", `r${"x".repeat(pad)}`, "report.txt");
+  const report = reportAt(23 - (pathToFileURL(reportAt(0)).href.length % 24));
 
   const id = (i) => String(i).padStart(4, "0");
   const table = (rowCount, cite) =>
@@ -238,6 +241,7 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
     throw new Error("Invalid cases");
   }
   const lastByteAt = new Map();
+  const liveMedia = new Map();
   const event = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
   const model = http.createServer(async (req, res) => {
     if (req.headers["x-api-key"] !== "synthetic") {
@@ -424,6 +428,9 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
       final.message?.openclawDisplayContent ?? final.message?.content,
     );
     const storedAttachments = attachmentsOf(stored?.content);
+    const liveAttachments = [...(liveMedia.get(runId) ?? [])].map((url) =>
+      url === report || url === pathToFileURL(report).href ? "attachment:report.txt" : "other",
+    );
     const row = {
       build,
       round,
@@ -440,9 +447,11 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
       storedText: textOf(stored).trimEnd() === text,
       storedSha: sha(textOf(stored)),
       finalAttachments,
+      liveAttachments,
       attachments: storedAttachments,
-      attachmentsOk:
-        storedAttachments.length === attachments && !storedAttachments.includes("other"),
+      attachmentsOk: [liveAttachments, storedAttachments].every(
+        (found) => found.length === attachments && !found.includes("other"),
+      ),
       load1: round1(load1),
     };
     if (!row.finalText || !row.storedText || !row.attachmentsOk) {
@@ -454,6 +463,7 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
           stored: mismatch(text, textOf(stored).trimEnd()),
           expectedAttachments: attachments,
           finalAttachments: finalAttachments.length,
+          liveAttachments: liveAttachments.length,
           actualAttachments: row.attachments.length,
         }),
         exclusive,
@@ -474,6 +484,7 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
     for (const dir of ["home", "tmp", "state", "workspace"]) {
       mkdirSync(path.join(run, dir), { recursive: true, mode: 0o700 });
     }
+    mkdirSync(path.dirname(report), { mode: 0o700 });
     writeFileSync(report, "synthetic report\n", exclusive);
     const config = path.join(run, "state/openclaw.json");
     const [primary, live] = ["claude-opus-5-5", "claude-opus-4-6"].map(
@@ -596,6 +607,11 @@ async function measure(baseline, candidate, out, root, mode, rounds, warm, portA
           onHelloOk: resolve,
           onConnectError: reject,
           onEvent: ({ event: type, payload }) => {
+            if (type === "agent" && payload?.stream === "assistant") {
+              const urls = liveMedia.get(payload.runId) ?? new Set();
+              payload.data?.mediaUrls?.forEach((url) => urls.add(url));
+              liveMedia.set(payload.runId, urls);
+            }
             if (type === "chat" && ["final", "error", "aborted"].includes(payload?.state)) {
               finals.get(payload.runId)?.({ ...payload, at: performance.now() });
             }

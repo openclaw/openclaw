@@ -27,7 +27,11 @@ reply in 24-character chunks, waiting 2 ms between chunks.
 - `citations` has 150 rows of inline file links. `plain` has no links.
 - `attachment` delivers a short reply with a standalone report link.
   `linkFirst` puts that link above the citation table. Run it both alone and
-  after citations to check the effect of earlier turns.
+  after citations to check the effect of earlier turns. Its cost depends on
+  where the 24-character chunks cut the table: a chunk ending right after a
+  `[` makes later chunks parse the whole reply again, about 860 scans instead
+  of about 20 on either build. The script pads the report path so that the
+  temp folder does not change the cuts, and measures the cheap variant.
 - Other cases are `citationsLive` (live deltas), `mixed` (report last),
   `citations25k` and `citations70k` (one warm pass each). Omitting the list
   selects all cases except the 70 KB count run, which can time out.
@@ -53,7 +57,9 @@ Gateway logs or message bodies.
 
 Require matching final and stored text and the expected stored attachments.
 The summary also lists the attachments in the final event. They must be the
-same on both builds. A local attachment is currently only in the history.
+same on both builds. That event currently carries no local attachment. The
+attachment must arrive live, as `mediaUrls` on an `agent` assistant event,
+and be in the history.
 Look for zero Markdown scans on citations, unchanged scan counts on the
 standalone attachment, and lower warm citation median CPU and last-byte
 latency. Flag any median or p95 more than 20% worse, including controls.
