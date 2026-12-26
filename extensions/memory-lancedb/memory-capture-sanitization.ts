@@ -102,6 +102,10 @@ export function looksLikeEnvelopeSludge(text: string): boolean {
 
 const LEADING_TIMESTAMP_PREFIX_RE = /^\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]]*\] */;
 
+export function stripLeadingTimestampPrefix(text: string): string {
+  return text.replace(LEADING_TIMESTAMP_PREFIX_RE, "");
+}
+
 function stripEnvelopeBodySenderPrefix(body: string, headerInside: string): string {
   const match = body.match(ENVELOPE_BODY_SENDER_PREFIX_RE);
   if (!match) {
