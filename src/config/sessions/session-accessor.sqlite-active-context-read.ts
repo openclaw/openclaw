@@ -559,7 +559,11 @@ export function createSessionTranscriptActiveContextReader(
     }
     const settings: Array<{ seq: number; serialized_bytes: number; active_position?: number }> = [];
     if (limits || forkFrom) {
-      for (const type of ["model_change", "thinking_level_change"]) {
+      for (const type of [
+        "model_change",
+        "thinking_level_change",
+        ...(options.carryCustomEntries ? ["session_info"] : []),
+      ]) {
         const rows =
           forkFrom && projection.hasUnindexedPrefix
             ? iterateUnindexedForkRows(projection, type, fence?.beforeRawSeq)

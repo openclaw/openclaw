@@ -349,6 +349,17 @@ it.each<{ name: string; after: Row[]; labels: Record<string, string>; unindexed?
     labels: {},
   },
   {
+    name: "removed and set again on deselected branches",
+    after: [
+      branch("b"),
+      mark("m1", "b", "e2", "keep"),
+      mark("m2", "last", "e2"),
+      { ...mark("m3", "last", "e2", "keep"), timestamp: "2026-09-15T01:00:00Z" },
+      { ...branch("d"), parentId: "m1" },
+    ],
+    labels: { e2: "keep" },
+  },
+  {
     name: "changed on the selected branch afterwards",
     after: [mark("m1", "last", "e2", "old"), branch("b"), mark("m2", "b", "e2", "new")],
     labels: { e2: "new" },
@@ -367,6 +378,12 @@ it.each<{ name: string; after: Row[]; labels: Record<string, string>; unindexed?
 ])("gives a thread the bookmarks of a full copy when one was $name", async (test) => {
   const { full, recent, parent } = await fork([], test.after, true, [], {}, test.unindexed);
   const copied = new Set(recent.map(({ id }) => id));
+  const times = (entries: SessionEntry[]) => {
+    const latest = entries.findLast(
+      (entry) => entry.type === "label" && entry.targetId === "e2" && entry.label,
+    );
+    return latest?.timestamp;
+  };
   const labels = (entries: SessionEntry[]) => {
     const current = new Map<string, string>();
     for (const entry of entries) {
@@ -383,9 +400,40 @@ it.each<{ name: string; after: Row[]; labels: Record<string, string>; unindexed?
   const ordinary = await forkOrdinary(parent);
   expect(copied).toContain("e2");
   expect(labels(recent)).toEqual(test.labels);
-  expect(labels(readEntries(ordinary.sessionId, parent.storePath))).toEqual(test.labels);
+  const complete = readEntries(ordinary.sessionId, parent.storePath);
+  expect(labels(complete)).toEqual(test.labels);
+  if (test.labels.e2) {
+    const parentMarks = test.after.filter((row) => row.type === "label" && row.label);
+    expect(times(recent)).toBe(parentMarks.at(-1)?.timestamp);
+    expect(times(complete)).toBe(times(recent));
+  }
   expect(copied.has("e0")).toBe(Boolean(test.unindexed));
   expect(full.map(({ id }) => id)).toContain("e0");
+});
+
+it.each([
+  { name: "saved twice", names: ["First name", "Last name"], expected: "Last name" },
+  { name: "cleared", names: ["First name", ""], expected: "" },
+  {
+    name: "saved on a deselected branch",
+    names: ["First name"],
+    detached: "Other name",
+    expected: "First name",
+  },
+])("gives a thread the chat name of a full copy when it was $name", async (test) => {
+  const { full, recent } = await fork(
+    test.names.map((name) => ({ type: "session_info", name })),
+    test.detached
+      ? [
+          { type: "session_info", id: "n", parentId: "last", timestamp, name: test.detached },
+          branch("b"),
+        ]
+      : [],
+  );
+  const names = (entries: SessionEntry[]) =>
+    entries.flatMap((entry) => (entry.type === "session_info" ? [entry.name] : []));
+  expect(names(full)).toEqual(test.names);
+  expect(names(recent)).toEqual([test.expected]);
 });
 
 it("copies a chat that was never compacted exactly as before", async () => {

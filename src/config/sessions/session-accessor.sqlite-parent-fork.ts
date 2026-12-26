@@ -315,7 +315,6 @@ export function resolveParentForkSourceTranscript(
 
 function selectForkLabels(entries: Iterable<TranscriptEvent>, copiedIds: ReadonlySet<string>) {
   const latest = new Map<string, ParentForkSourceTranscript["labelsToWrite"][number]>();
-  const copied = new Map<string, string | undefined>();
   for (const entry of entries) {
     if (
       isRecord(entry) &&
@@ -327,13 +326,14 @@ function selectForkLabels(entries: Iterable<TranscriptEvent>, copiedIds: Readonl
     ) {
       const { targetId, timestamp } = entry;
       const label = typeof entry.label === "string" && entry.label ? entry.label : undefined;
-      latest.set(targetId, { targetId, label, timestamp });
       if (copiedIds.has(entry.id)) {
-        copied.set(targetId, label);
+        latest.delete(targetId);
+      } else {
+        latest.set(targetId, { targetId, label, timestamp });
       }
     }
   }
-  return [...latest.values()].filter(({ targetId, label }) => copied.get(targetId) !== label);
+  return [...latest.values()];
 }
 
 function readForkContextEvents(
