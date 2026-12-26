@@ -43,6 +43,7 @@ export const SessionsSearchParamsSchema = Object.assign(
           "projectId",
           "workspaceDir",
           "group",
+          "environmentId",
           "pinned",
           "boardFace",
           "hasBoard",

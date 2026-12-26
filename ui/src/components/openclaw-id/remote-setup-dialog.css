@@ -33,6 +33,11 @@
 .remote-setup__later {
   margin: 14px 0 0;
 }
+.remote-setup__progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 .remote-setup__address {
   color: var(--text-strong);
   font-size: 1.13em;

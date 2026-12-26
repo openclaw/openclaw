@@ -99,6 +99,7 @@ it("preserves a near-limit callback brief when supplying the receptionist task",
 });
 
 it("carries task, approvals and owner steering without changing the opening message", () => {
+  const emojiInstruction = "a".repeat(499) + "\ud83d\ude00";
   const instructions = buildCallBriefInstructions(
     call(
       {
@@ -108,7 +109,7 @@ it("carries task, approvals and owner steering without changing the opening mess
         disclosures: ["First name: Alex"],
         approvals: "20 EUR",
       },
-      { initialMessage: "Hello plumber", ownerInstructions: ["Ask before noon"] },
+      { initialMessage: "Hello plumber", ownerInstructions: ["Ask before noon", emojiInstruction] },
     ),
   );
   expect(instructions).toContain("Arrange a plumber visit");
@@ -119,6 +120,8 @@ it("carries task, approvals and owner steering without changing the opening mess
   expect(instructions).toContain("Ask before noon");
   expect(instructions).toContain("verbatim");
   expect(instructions).not.toContain("Hello plumber");
+  expect(instructions).toContain("a".repeat(499));
+  expect(instructions.isWellFormed()).toBe(true);
   expect(buildCallBriefInstructions(call())).toBe("");
 });
 

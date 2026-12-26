@@ -24,7 +24,7 @@ OpenClaw fixes the tool list and definitions at the first request of a session, 
 - Limits such as `toolsAllow`, group `tools`, and `toolsBySender` refuse calls instead of removing tools.
 - MCP servers and tools that appear later reach the model as an added prompt update.
 - An invited participant sees the owner's tool list. Calls outside the participant's limits are refused. Code Mode is the exception: under its default `node` executor, participants see a different list, so switching between people loses the cache.
-- An isolated cron run starts its own list with only the tools allowed for that run. `/btw` and Side chat reuse the session's list.
+- An isolated cron run, and a [phone notification](/platforms/android#notification-forwarding) under Tool Search or Code Mode, starts its own list with only the allowed tools. `/btw` and Side chat reuse the session's list.
 
 Changed tool definitions apply after compaction, `/new`, `/reset`, a model change, or a tool policy change.
 
@@ -83,10 +83,10 @@ When a session with a last prompt of at least 150,000 tokens stays idle, OpenCla
 
 At your next message:
 
-- **The cache has expired:** OpenClaw compacts the session with that summary and logs `Idle compaction applied`.
+- **The cache has expired:** OpenClaw compacts the session with that summary and logs `Idle compaction applied`. The Control UI marks that turn `Idle compacted` with the size before and after.
 - **The cache is still warm:** OpenClaw discards the summary and uses the full history.
 
-If no summary is available, a large session that returns after its cache expired can get a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history. The Control UI marks that turn `Idle compacted` with the size before and after. The full transcript is kept, and the model can still look up earlier messages.
+If no summary is available, a large session that returns after its cache expired can get a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. The full transcript is kept, and the model can still look up earlier messages.
 
 Idle summaries are also off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). Direct chats skip them while a memory plugin with its own provider, such as Knowledge, is active.
 

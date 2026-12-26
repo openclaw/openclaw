@@ -230,7 +230,18 @@ type EnglishCatalog = TranslationMap & {
     failureGuidance: TranslationMap;
   };
   newSession: TranslationMap &
-    Record<"title" | "placementReloadBlocked" | "discardUnsavedAndReload", string>;
+    Record<
+      | "title"
+      | "placementReloadBlocked"
+      | "discardUnsavedAndReload"
+      | "starting"
+      | "followUpsPaused"
+      | "followUpsAdmissionFailed"
+      | "createFailed"
+      | "preferenceSaveUnconfirmed"
+      | "worktreeNameClearUnconfirmed",
+      string
+    >;
   commandPalette: TranslationMap;
   palette: TranslationMap & {
     placeholder: string;
@@ -298,7 +309,6 @@ type EnglishCatalog = TranslationMap & {
       | "showChildSessions"
       | "hideChildSessions"
       | "childSessions"
-      | "showMoreChildren"
       | "archived"
       | "unread"
       | "incognito"
@@ -344,6 +354,7 @@ const startupEnglish = {
     socketTimeout: "gateway websocket opening timed out after {milliseconds}ms",
   },
   pluginUi: {
+    messageActions: "More answer actions",
     retryView: "Retry plugin view",
     inlineLoading: "Loading plugin view…",
     inlineUnavailable:
@@ -616,6 +627,16 @@ const startupEnglish = {
     title: "New session",
     placementReloadBlocked: "Page not reloaded. Reloading would discard an unsaved session start.",
     discardUnsavedAndReload: "Discard unsaved starts and reload",
+    starting: "Starting",
+    followUpsPaused:
+      "The first message was not sent. Review it before retrying these follow-up messages.",
+    followUpsAdmissionFailed:
+      "Your follow-up messages are held. Retry them after checking browser storage.",
+    createFailed: "OpenClaw couldn’t confirm the session was created.",
+    preferenceSaveUnconfirmed:
+      "OpenClaw couldn’t confirm it saved your new session choices. Check your choices before starting a session.",
+    worktreeNameClearUnconfirmed:
+      "OpenClaw couldn’t confirm it cleared the saved worktree name. Check Name before creating another worktree.",
   },
   dashboardsPage: {},
   dashboardDocument: {
@@ -683,7 +704,6 @@ const startupEnglish = {
     showChildSessions: "Show {count} child sessions for {session}",
     hideChildSessions: "Hide {count} child sessions for {session}",
     childSessions: "Child sessions",
-    showMoreChildren: "Show {count} more",
     archived: "Archived",
     unread: "Unread",
     incognito: "Incognito session",
@@ -753,7 +773,9 @@ const startupEnglish = {
       addFallback: {},
     },
     toolCatalog: {},
-    skillsPanel: {},
+    skillsPanel: {
+      learnedAlwaysOn: "Learned skill — archive in Workshop to hide",
+    },
     channels: {},
     cronPanel: {},
     files: {},
@@ -1224,13 +1246,18 @@ const startupEnglish = {
         "The website blocked access. Sign in again so images and files can load. Your chat and draft stay open.",
       action: "Sign in",
       dismiss: "Not now",
-      returnHint: {},
-      checkAgain: {},
-      checking: {},
-      stillRequired: {},
-      unavailable: {},
+      returnHint:
+        "Finish signing in in the new tab, then return here. Visible attachments will retry automatically.",
+      checkAgain: "Check again",
+      checking: "Checking access…",
+      stillRequired: "Sign-in is still required. Finish signing in, then check again.",
+      unavailable: "Couldn’t verify access. Check your connection and try again.",
+      gatewayAuthorizationUnavailable:
+        "Update the Gateway to use HTTP resources through this proxy login.",
+      gatewayAuthorizationRejected:
+        "HTTP authentication failed for this request. Check your Gateway secret and make sure the proxy forwards X-OpenClaw-Gateway-Authorization on every Gateway route.",
     },
-    connecting: "Connecting…",
+    connecting: "Connecting",
     starting: "Starting…",
     restoring: "Restoring…",
     "reload-required": "Refresh required",
@@ -1287,14 +1314,10 @@ const startupEnglish = {
     offlineChangesDiscarded: "OpenClaw discarded unsent changes ({count}).",
     offlineChangesReloadBlocked:
       "Reload blocked to keep your unsent changes. Wait for them to be sent, then reload.",
-    sessionMoveRefreshFailed:
-      "Couldn’t refresh sessions after the move. The move was saved. Try again. {error}",
-    sessionMoveUncertain:
-      "Couldn’t confirm the session move. Refresh and check its group before retrying. {error}",
-    sessionOperationCompletedPreviousConnection:
-      "The session operation completed on the previous connection. Check the current session list before continuing.",
-    sessionOperationCompletedPreviousConnectionWithRefreshError:
-      "Couldn’t refresh sessions. The operation completed on the previous connection. Try again. {error}",
+    sessionMoveRefreshFailed: {},
+    sessionMoveUncertain: {},
+    sessionOperationCompletedPreviousConnection: {},
+    sessionOperationCompletedPreviousConnectionWithRefreshError: {},
     scopeUpgrade: {},
     access: {},
     switchGateway: {},

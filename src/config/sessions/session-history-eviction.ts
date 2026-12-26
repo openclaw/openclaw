@@ -3,6 +3,7 @@ import {
   buildProjectedAgentRunIndex,
   resolveProjectedAgentRunProgressState,
 } from "../../infra/agent-run-registry.js";
+import { readProcessClockNs } from "../../infra/process-clock.js";
 import { sqliteReaderDatabasePathKey } from "../../infra/sqlite-reader-lifecycle.js";
 import {
   assertDatabasePathIdentity,
@@ -24,6 +25,8 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../../state/openclaw-agent-db.paths.js";
 import { preparePersonalSessionPins } from "../../state/user-preferences-session-pins.js";
+import { reclaimExpiredTrajectoryLog } from "../../trajectory/runtime-log-store.js";
+import { trajectoryLogFiles } from "../../trajectory/runtime-log.js";
 import { resolveStateDir } from "../paths.js";
 import {
   hasRetainedSessionTranscriptArchives,
@@ -61,6 +64,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { withSqliteMutationWorkerLifetime } from "./session-accessor.sqlite-worker-request.js";
+import { finishDeletedSessionState } from "./session-deleted-state.js";
 import {
   pruneAllSessionTranscriptArchivesToHighWater,
   reclaimSqliteFreePages,
@@ -408,10 +412,73 @@ async function enforceSessionHistoryMaintenanceSerialized(
       storePath: params.storePath,
     }),
   );
-  const physicalPath = assertSessionStoreReadCandidate(resolved.path, source.candidates);
-  const expectedIdentity = source.identities.get(physicalPath);
-  if (!expectedIdentity) {
-    throw new Error("SQLite history cleanup target was not captured before measurement");
+  const capturedIdentity = (path: string) => {
+    const physicalPath = assertSessionStoreReadCandidate(path, source.candidates);
+    const identity = source.identities.get(physicalPath);
+    if (!identity) {
+      throw new Error("SQLite history cleanup target was not captured before measurement");
+    }
+    assertDatabasePathIdentity(path, identity);
+    return identity;
+  };
+  const expectedIdentity = capturedIdentity(resolved.path);
+  const targets = initialUsage.trajectoryDatabases ?? [
+    { path: resolved.path, agentId: toDatabaseOptions(resolved).agentId },
+  ];
+  let usage = initialUsage;
+  let saved = 0;
+  let deferred = 0;
+  for (const target of targets) {
+    if (usage.totalBytes <= maxDiskBytes) {
+      break;
+    }
+    const identity =
+      target.path === resolved.path ? expectedIdentity : capturedIdentity(target.path);
+    for (const file of await trajectoryLogFiles(identity.canonicalPath)) {
+      const result = await reclaimExpiredTrajectoryLog(
+        { agentId: target.agentId, path: identity.canonicalPath, env: params.env },
+        file,
+        () => assertDatabasePathIdentity(target.path, identity),
+      );
+      if (!result) {
+        continue;
+      }
+      saved += result.saved;
+      deferred += result.deferred;
+      if (usage.totalBytes - saved <= maxDiskBytes) {
+        usage = await measureSessionPhysicalDiskUsage(params.storePath);
+        saved = 0;
+        if (usage.totalBytes <= maxDiskBytes) {
+          break;
+        }
+      }
+    }
+  }
+  if (saved || deferred) {
+    usage = await measureSessionPhysicalDiskUsage(params.storePath);
+  }
+  for (const target of targets) {
+    if (usage.totalBytes - deferred <= maxDiskBytes) {
+      break;
+    }
+    capturedIdentity(target.path);
+    const databaseOptions = { agentId: target.agentId, path: target.path, env: params.env };
+    await finishDeletedSessionState(databaseOptions);
+    if (target.path !== resolved.path) {
+      await reclaimSqliteFreePages(databaseOptions, undefined, {
+        checkpointRetry: { remainingMs: 1_000 },
+      });
+    }
+    usage = await measureSessionPhysicalDiskUsage(params.storePath);
+  }
+  if (usage.totalBytes - deferred <= maxDiskBytes) {
+    return createPhysicalBudgetResult({
+      totalBytesBefore: initialUsage.totalBytes,
+      totalBytesAfter: usage.totalBytes,
+      maxBytes: maxDiskBytes,
+      highWaterBytes,
+      walBytesAfter: usage.databaseWalBytes,
+    });
   }
   assertDatabasePathIdentity(resolved.path, expectedIdentity);
   return await withSqliteTranscriptArchiveSession(toDatabaseOptions(resolved), () =>
@@ -422,6 +489,7 @@ async function enforceSessionHistoryMaintenanceSerialized(
       highWaterBytes,
       maxDiskBytes,
       expectedIdentity,
+      deferred,
     ),
   );
 }
@@ -430,25 +498,27 @@ async function enforceSessionHistoryMaintenanceForDatabase(
   params: SessionHistoryDiskBudgetParams,
   initialUsage: Awaited<ReturnType<typeof measureSessionPhysicalDiskUsage>>,
   resolved: ReturnType<typeof resolveSqliteScope>,
-  highWaterBytes: number,
+  configuredHighWaterBytes: number,
   maxDiskBytes: number,
   expectedIdentity: DatabasePathIdentity,
+  deferred: number,
 ): Promise<SessionDiskBudgetSweepResult> {
   const databaseOptions = toDatabaseOptions(resolved);
   const databasePath = resolveOpenClawAgentSqlitePath(databaseOptions);
+  const highWaterBytes = configuredHighWaterBytes + deferred;
   const budgetState = getBudgetKickState(params.storePath, params.maintenance);
   // Share one delay allowance across all archive removals and evictions in this sweep.
   const checkpointRetry = { remainingMs: 1_000 };
   const checkpointGate = (budgetState.checkpointGate ??= {
     databasePath: sqliteReaderDatabasePathKey(databasePath),
-    afterNs: process.hrtime.bigint(),
+    afterNs: readProcessClockNs(),
     completedAtNs: 0n,
   });
   const archiveDirectory = resolveSqliteTranscriptArchiveDirectory(resolved);
   const pruneArchives = (trigger: SqliteSessionArchivePruningDiagnostics["trigger"]) => {
     assertDatabasePathIdentity(databasePath, expectedIdentity);
     if (trigger === "after-eviction") {
-      checkpointGate.afterNs = process.hrtime.bigint();
+      checkpointGate.afterNs = readProcessClockNs();
     }
     const archivePruning: SqliteSessionArchivePruningDiagnostics = { trigger };
     return pruneAllSessionTranscriptArchivesToHighWater({
@@ -474,7 +544,7 @@ async function enforceSessionHistoryMaintenanceForDatabase(
       removedEntries,
       removedFiles,
       maxBytes: maxDiskBytes,
-      highWaterBytes,
+      highWaterBytes: configuredHighWaterBytes,
       walBytesAfter: usage.databaseWalBytes,
       ...(pruning.checkpointIncomplete
         ? {
@@ -667,10 +737,14 @@ async function enforceSessionHistoryMaintenanceForDatabase(
         }
         removedEntries += 1;
         deletedSessionEntries += 1;
+        if (deletion.historyPending) {
+          usage = await measureSessionPhysicalDiskUsage(params.storePath);
+          return finish();
+        }
         const pageDiagnostics: SqliteSessionArchivePruningDiagnostics = {
           trigger: "after-eviction",
         };
-        checkpointGate.afterNs = process.hrtime.bigint();
+        checkpointGate.afterNs = readProcessClockNs();
         const checkpointCompleted = await withSqliteSessionPageReclamation(
           databaseOptions,
           async (reclaimPages, assertCurrent, preparedOptions) => {

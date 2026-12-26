@@ -18,8 +18,8 @@ Custom `session.mainKey` values are ignored.
 ## Home
 
 In the web app, the main session is the **Home** page, the first entry in the sidebar.
-Chats that branch off it appear under **Threads**, group chats under **Groups**, and
-coding or CLI sessions under **Coding**. **New Session** opens a separate chat.
+Chats that branch off it follow your [sidebar grouping](/web/control-ui/sessions-and-sidebar).
+**New Session** opens a separate chat.
 
 ### Talk to Home while working
 
@@ -69,8 +69,9 @@ isolate DMs. See
   full history stays saved.
 - `/new` and `/reset` clear the active context and end public sharing. The end of the
   conversation is saved to the daily notes, and earlier history stays searchable.
-- When an agent's sessions use more than `session.maintenance.maxDiskBytes` (default
-  `10gb`), the oldest history moves to a compressed archive. See
+- When an agent's sessions exceed `session.maintenance.maxDiskBytes` (default
+  `10gb`), disk cleanup can permanently delete old history and eligible archived
+  sessions. See
   [Session maintenance](/reference/session-management-compaction/maintenance).
 
 ## When you want isolation instead

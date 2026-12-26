@@ -278,6 +278,31 @@ it("enforces family and total ceilings, releasing cleared gauges and retired plu
   }
   const first = "openclaw_chat_history_requests_total";
   expect(count(first)).toBe(128);
+  const modelCalls = "openclaw_model_call_total";
+  const latency = "openclaw_model_call_duration_seconds";
+  for (const family of [modelCalls, latency] as const) {
+    const recordUtility = (model: string, purpose: string) => {
+      const labels = { model, purpose };
+      if (family === modelCalls) {
+        store.counter(modelCalls, "Calls", labels);
+      } else {
+        store.histogram(latency, "Latency", labels, 1);
+      }
+    };
+    for (let index = 0; index < 128; index++) {
+      recordUtility(String(index), "session-activity-summary");
+    }
+    recordUtility("overflow", "conversation-label");
+    recordUtility("0", "session-activity-summary");
+    const saturated = store.render().toString();
+    expect(saturated).not.toContain('model="overflow"');
+    const prefix = family === latency ? latency + "_count" : modelCalls;
+    expect(samples(saturated, prefix + "{model=")).toHaveLength(128);
+    expect(saturated).toContain(`${prefix}{model="0",purpose="session-activity-summary"} 2\n`);
+    expect(saturated).toContain(
+      `openclaw_prometheus_family_series_dropped_total{family="${family}"} 2\n`,
+    );
+  }
   store.gauge(first, "Existing entries still update.", { index: "0" }, 3);
   store.histogram(duration, "Blocked by total cap.", { index: "late" }, 1);
   expect(store.render().toString()).toContain(`${first}{index="0"} 3\n`);
@@ -304,6 +329,8 @@ it("enforces family and total ceilings, releasing cleared gauges and retired plu
   expect(rebuilt.split("\n").filter((line) => line.includes('{index="'))).toHaveLength(16576);
   store.reset();
   expect(store.render().toString()).toBe("");
+  store.counter(modelCalls, "Calls", { model: "after-reset", purpose: "conversation-label" });
+  expect(store.render().toString()).toContain('model="after-reset"');
   for (let index = 0; index < 128; index++) {
     store.counter(first, "After reset.", { index: String(index) });
   }

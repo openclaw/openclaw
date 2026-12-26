@@ -57,6 +57,7 @@ import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/sessio
 import { clearReplyRunForResetBySessionId } from "../../sessions/session-controller.stop-runtime.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { TemplateContext } from "../templating.js";
 import { successfulPolicyRetryCases } from "./agent-runner.policy-retry.test-fixtures.js";
 import { registerReasoningFallbackTests } from "./agent-runner.reasoning-fallback.test-support.js";
@@ -2810,6 +2811,7 @@ describe("runReplyAgent typing", () => {
       ).toHaveLength(1);
       expect(phases, testCase.name).toContain("fallback_step");
     }
+    await cleanupSessionStateForTest({ stateDir: storeRoot });
     await rm(storeRoot, { recursive: true, force: true });
   });
 
@@ -2885,6 +2887,7 @@ describe("runReplyAgent typing", () => {
       expect(text).toContain("Summary: fallback=yes attempts=1");
       expect(consumeReplyUsageState(runId)?.resolvedRef).toBeUndefined();
     } finally {
+      await cleanupSessionStateForTest({ stateDir: root });
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -3336,6 +3339,54 @@ describe("runReplyAgent typing", () => {
         false,
       );
       expect(resultPayloads.some((payload) => payload.text?.includes("Usage:"))).toBe(false);
+    },
+  );
+
+  it.each([true, false])(
+    "reconciles WebChat fallback with the transcript (recorded=%s)",
+    async (recorded) => {
+      const fallback = {
+        provider: "fixture",
+        model: "backup",
+        attempts: [
+          { provider: "fixture", model: "primary", error: "quota", reason: "rate_limit" as const },
+        ],
+      };
+      const transcript =
+        await import("../../agents/embedded-agent-runner/model-fallback-transcript.js");
+      const persist = vi
+        .spyOn(transcript, "persistModelFallbackTranscriptNotice")
+        .mockResolvedValue(recorded);
+      const fallbackSpy = vi
+        .spyOn(modelFallbackModule, "runWithModelFallback")
+        .mockImplementationOnce(makeCompletedFallbackRunner(fallback));
+      try {
+        const onBlockReply = vi.fn();
+        state.runEmbeddedAgentMock.mockResolvedValueOnce({
+          payloads: [{ text: "The report is ready." }],
+          meta: { agentMeta: { provider: fallback.provider, model: fallback.model } },
+        });
+        const { run } = createMinimalRun({
+          blockStreamingEnabled: true,
+          sessionCtx: { Provider: "webchat" },
+          runOverrides: { provider: "fixture", model: "primary" },
+          opts: { onBlockReply, providerNoticeDeliveryChannel: "webchat" },
+        });
+        const result = await run();
+        const replies = Array.isArray(result) ? result : result ? [result] : [];
+        expect(persist).toHaveBeenCalledOnce();
+        expect(onBlockReply).not.toHaveBeenCalled();
+        expect(replies).toMatchObject([
+          { isFallbackNotice: true, text: expect.stringContaining("Model Fallback:") },
+          { text: "The report is ready." },
+        ]);
+        expect(getReplyPayloadMetadata(replies[0] ?? {})?.modelFallbackNotice).toBe(
+          recorded ? true : undefined,
+        );
+      } finally {
+        persist.mockRestore();
+        fallbackSpy.mockRestore();
+      }
     },
   );
 

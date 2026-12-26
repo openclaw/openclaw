@@ -158,6 +158,16 @@ describe("worktrees cli", () => {
     }
     expect(mutations.some((spy) => spy.mock.calls.length)).toBe(false);
   });
+  it.each([
+    ["remove", "--exact-state"],
+    ["restore", "--recover-exact-state"],
+  ] as const)("rejects an empty %s request filename before mutation", async (command, flag) => {
+    const mutate = vi.spyOn(owner, command).mockRejectedValue(new Error("Unexpected mutation"));
+    await expect(run([command, "worktree-id", flag, ""])).rejects.toThrow(
+      "Exact-state request filename must not be empty.",
+    );
+    expect(mutate).not.toHaveBeenCalled();
+  });
   it("requires an exact pending commit and returns recovery's actual outcome", async () => {
     const snapshot = "a".repeat(40);
     const result: Awaited<ReturnType<ManagedWorktreeService["recoverRemoval"]>> = {

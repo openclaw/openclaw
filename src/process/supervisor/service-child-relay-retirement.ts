@@ -99,7 +99,7 @@ export function createServiceChildRelayRetirement(params: {
   child: ChildProcess;
   generation: string;
   canRetire: () => boolean;
-  anchorGone: () => boolean;
+  canKillOwner: () => boolean;
   startedAt: () => number;
   nextSequence: () => number;
 }) {
@@ -121,7 +121,7 @@ export function createServiceChildRelayRetirement(params: {
       return;
     }
     signaledAt ??= performance.now();
-    if (params.anchorGone()) {
+    if (params.canKillOwner()) {
       if (relaySignaled) {
         return;
       }
