@@ -5,6 +5,7 @@ import { monotonicNow } from "../shared/monotonic-time.js";
 import { isAbortError } from "./abort-signal.js";
 import { TAILSCALE_BACKEND_AUTH_REQUIRED_REASON } from "./tailscale-backend-auth-required-error.js";
 import { TailscaleBackendStoppedError } from "./tailscale-backend-stopped-error.js";
+import { TAILSCALE_CLI_ENV } from "./tailscale-cli-env.js";
 
 const TAILSCALE_BACKEND_READY_WAIT_MS = 90_000;
 const TAILSCALE_BACKEND_READY_POLL_MS = 2_000;
@@ -71,6 +72,7 @@ async function readTailscaleBackendState(
 ): Promise<string | undefined> {
   try {
     const { stdout } = await exec(bin, [...(prefix ?? []), "status", "--json"], {
+      env: TAILSCALE_CLI_ENV,
       timeoutMs: 5_000,
       maxBuffer: 16 * 1024 * 1024,
       logOutput: false,
