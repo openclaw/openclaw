@@ -15,6 +15,7 @@ import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/reque
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
+  createCausedAbortError,
 } from "../../agents/run-termination.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -918,11 +919,17 @@ describe("session event target custody", () => {
 
   it.for([
     ["restart", "queued"],
-    ["read by the agent", "cancelled"],
-    ["stop", "cancelled"],
+    ["reset", "queued"],
+    ["provider-review", "queued"],
+    ["placement-move", "queued"],
+    ["interrupt", "queued"],
+    ["read by the agent", "cancelled", "user-stop"],
+    ["rpc", "cancelled", "user-stop"],
+    ["user-stop", "cancelled", "user-stop"],
+    ["authority-revoked", "cancelled", "revoked"],
   ] as const)(
     "a waiting result without a running turn ends its row after %s as %s",
-    async ([ending, state], { receiptState: { env, storePath } }) => {
+    async ([ending, state, endCause = null], { receiptState: { env, storePath } }) => {
       const target = await captureTarget("main", sessionKey, { env });
       const waiting = new AbortController();
       const queued = createDeferred<NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>>();
@@ -951,29 +958,53 @@ describe("session event target custody", () => {
       });
       const rows = () =>
         openOpenClawAgentDatabase({ agentId: "main", env })
-          .db.prepare("SELECT state FROM session_pending_inputs")
+          .db.prepare("SELECT state, end_cause FROM session_pending_inputs")
           .all();
       const receipt = enqueueCompletion(target, { execResultStored: true });
       const lifecycle = await queued.promise;
       await receipt.accepted;
-      expect(rows()).toEqual([{ state: "queued" }]);
+      expect(rows()).toEqual([{ state: "queued", end_cause: null }]);
       if (ending === "read by the agent") {
         receipt.cancel();
       } else {
         waiting.abort(
           ending === "restart"
             ? createAgentRunRestartAbortError()
-            : createAgentRunDirectAbortError("user-stop"),
+            : state === "cancelled"
+              ? createAgentRunDirectAbortError(ending)
+              : createCausedAbortError(ending),
         );
       }
       await lifecycle.onAbandoned?.();
       await lifecycle.onSettled?.();
-      await receipt.settled;
+      const outcome = await receipt.settled;
+      expect(outcome.admissionDeferred).toBe(state === "queued" && ending !== "restart");
       // The shutdown that follows must not bring a finished row back.
       waiting.abort(createAgentRunRestartAbortError());
-      expect(rows()).toEqual([{ state }]);
+      expect(rows()).toEqual([{ state, end_cause: endCause }]);
     },
   );
+
+  it("asks for another try when a reset arrives while the result is being claimed", async ({
+    receiptState: { env },
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      await replyOptions!.internalEventExecution!.prepareInput!(
+        createUserTurnTranscriptRecorder({
+          message: { role: "user", content: "Process completed", timestamp: 1 },
+          target: () => undefined,
+        }),
+        AbortSignal.abort(createAgentRunDirectAbortError("reset")),
+      );
+      throw new Error("an interrupted claim must not start a turn");
+    });
+    const receipt = enqueueCompletion(target, { execResultStored: true });
+    await expect(receipt.settled).resolves.toMatchObject({
+      executionStarted: false,
+      admissionDeferred: true,
+    });
+  });
 
   it.for(["reject", "cancel", "removed"] as const)(
     "preserves passive occurrences after %s settlement",
