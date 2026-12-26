@@ -2630,21 +2630,22 @@ describe("idle summary held by keep-warm", () => {
     },
   );
 
-  it("writes a new summary when the ready one exceeds the verified input limit", async () => {
-    const summary = `${heldSummary}${" detail".repeat(2_500)}`;
-    const f = await idleSession({
-      endedAt: Date.now(),
-      summary,
-      resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: 6_500 }),
-    });
-    replies = ["summary"];
-    await expect(f.prepareRequest(7_000)).rejects.toMatchObject({
-      name: "RequestBoundaryCompactedSignal",
-    });
-    expect(requests.map(isSummaryRequest)).toEqual([true]);
-    expect(compactionEntries(f.manager)).toHaveLength(1);
-    expect(compactionEntries(f.manager)[0]).not.toMatchObject({ summary });
-  });
+  it.each([true, false])(
+    "does not apply a ready summary that exceeds the verified input limit (at the trigger: %s)",
+    async (atTrigger) => {
+      const summary = `${heldSummary}${" detail".repeat(2_500)}`;
+      const f = await idleSession({
+        ...(atTrigger ? { endedAt: Date.now() } : {}),
+        summary,
+        resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: 6_500 }),
+      });
+      replies = ["summary"];
+      await f.prepareRequest(atTrigger ? 7_000 : 100).catch(() => {});
+      expect(requests.map(isSummaryRequest)).toEqual(atTrigger ? [true] : []);
+      expect(compactionEntries(f.manager)).toHaveLength(atTrigger ? 1 : 0);
+      expect(JSON.stringify(compactionEntries(f.manager))).not.toContain(" detail detail");
+    },
+  );
 
   it("compacts at once when background summaries are turned off during one", async () => {
     const f = await idleSession({

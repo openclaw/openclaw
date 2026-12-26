@@ -376,8 +376,7 @@ export function createRequestBoundaryCompaction(params: {
       }
     };
     let heldSummaryTried = false;
-    const applyHeldSummary = async (threshold?: { transport?: CompactionTransportBudget }) => {
-      const active = threshold !== undefined;
+    const applyHeldSummary = async (active: boolean, transport?: CompactionTransportBudget) => {
       const idle = idleKey
         ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
         : undefined;
@@ -499,13 +498,13 @@ export function createRequestBoundaryCompaction(params: {
           heldSummaryTried = true;
           await compact(undefined, {
             precomputed: idle,
-            ...(threshold && { ...threshold, tokensBefore: outgoing.estimatedPromptTokens }),
+            transport,
+            ...(active ? { tokensBefore: outgoing.estimatedPromptTokens } : {}),
           });
           await reconcile();
         }
       }
     };
-    await applyHeldSummary();
     const limit = await params.resolveOutputTokens?.(model, {
       maxTokens: options?.maxTokens ?? params.maxOutputTokens,
       reasoning: options?.reasoning,
@@ -525,6 +524,22 @@ export function createRequestBoundaryCompaction(params: {
       model.contextWindow ?? params.contextTokenBudget,
       contextWindow ?? Number.POSITIVE_INFINITY,
     );
+    // A hook can replace the cap before transmission. Do not reject a possible
+    // retry or assume a proxy will clamp the resulting, unverified request.
+    const summaryOutputMutable = getGlobalHookRunner()?.hasHooks("before_model_request");
+    const mutable = hasMutableModelPayloadHook(options?.onPayload) || summaryOutputMutable;
+    const transportBudget =
+      contextWindow === undefined && transportOutputTokens === undefined && !additionalInputTokens
+        ? undefined
+        : {
+            contextWindow: window,
+            replyTokens: mutable ? undefined : transportOutputTokens,
+            outputClamp: transport.outputClamp,
+            additionalInputTokens,
+            summaryOutputMutable,
+            resolveOutputTokens: params.resolveOutputTokens,
+          };
+    await applyHeldSummary(false, transportBudget);
     // Provider usage covers the fixed input, including hosted tools. Only an
     // estimate from local messages still needs their declaration added here.
     const unmeasuredInput =
@@ -537,10 +552,6 @@ export function createRequestBoundaryCompaction(params: {
     const afterToolResult =
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
-    // A hook can replace the cap before transmission. Do not reject a possible
-    // retry or assume a proxy will clamp the resulting, unverified request.
-    const summaryOutputMutable = getGlobalHookRunner()?.hasHooks("before_model_request");
-    const mutable = hasMutableModelPayloadHook(options?.onPayload) || summaryOutputMutable;
     if (
       !historyGuard.shouldCompact &&
       !afterToolResult &&
@@ -600,20 +611,9 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
-    const transportBudget =
-      contextWindow === undefined && transportOutputTokens === undefined && !additionalInputTokens
-        ? undefined
-        : {
-            contextWindow: window,
-            replyTokens: mutable ? undefined : transportOutputTokens,
-            outputClamp: transport.outputClamp,
-            additionalInputTokens,
-            summaryOutputMutable,
-            resolveOutputTokens: params.resolveOutputTokens,
-          };
     if (boundarySafe && !historyGuard.shouldCompact && !heldSummaryTried) {
       await settleEarlySummary();
-      await applyHeldSummary({ transport: transportBudget });
+      await applyHeldSummary(true, transportBudget);
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.

@@ -782,6 +782,32 @@ function guardWarmRequest(
   };
 }
 
+/** Prepares the tool-free request that a ping or a summary sends on the settled turn's route. */
+async function prepareWarmFork(
+  cfg: OpenClawConfig,
+  { agentId }: Candidate,
+  entry: SessionEntry,
+  source: NonNullable<Plan["source"]>,
+  route: Series["route"],
+  signal: AbortSignal,
+) {
+  const turn = await readSessionForkTurn(source, signal);
+  const { model } = resolveSessionForkModel({ cfg, agentId, entry, turnModel: turn?.model });
+  if (model?.provider !== route.provider || model.model !== route.model) {
+    return undefined;
+  }
+  const requester = { ...turn?.requester, senderIsOwner: false };
+  const prepared = await prepareSessionFork({
+    config: cfg,
+    source,
+    tools: [],
+    model,
+    workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+    requester,
+  });
+  return prepared && { model, requester, workspaceDir: prepared.workspaceDir };
+}
+
 async function summarizeIdleSession(params: {
   cfg: OpenClawConfig;
   source: NonNullable<Plan["source"]>;
@@ -1188,29 +1214,12 @@ async function processCandidate(
     return undefined;
   }
   using preparation = summarize ? state.held.prepare(key, target, source.storePath) : undefined;
-  const turn = await readSessionForkTurn(source, signal);
-  const { model } = resolveSessionForkModel({
-    cfg,
-    agentId: candidate.agentId,
-    entry,
-    turnModel: turn?.model,
-  });
-  if (model?.provider !== series.route.provider || model.model !== series.route.model) {
-    return undefined;
-  }
-  const requester = { ...turn?.requester, senderIsOwner: false };
-  const prepared = await prepareSessionFork({
-    config: cfg,
-    source,
-    tools: [],
-    model,
-    workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
-    requester,
-  });
+  const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
   const heldNow = state.held.get(key, target);
-  if (!prepared || state.candidates.get(key) !== candidate || (heldNow && heldNow !== held)) {
+  if (!fork || state.candidates.get(key) !== candidate || (heldNow && heldNow !== held)) {
     return undefined;
   }
+  const { model, requester, workspaceDir } = fork;
   const startedAt = Date.now();
   const ping = (): Promise<SlotOutcome> => {
     const guard = guardWarmRequest(model.provider, expiresAt, "keep-warm");
@@ -1223,7 +1232,7 @@ async function processCandidate(
         runId: `prompt-cache-keep-warm-${randomUUID()}`,
         owner: KEEP_WARM_OWNER,
         model,
-        workspaceDir: prepared.workspaceDir,
+        workspaceDir,
         requester,
         timeoutMs: PING_TIMEOUT_MS,
         cachePrewarm: true,
@@ -1250,7 +1259,7 @@ async function processCandidate(
         target,
         model,
         requester,
-        workspaceDir: prepared.workspaceDir,
+        workspaceDir,
         compaction: summarize,
         series,
         expiresAt,
@@ -1432,10 +1441,7 @@ async function writeEarlySummary(
   const { contextWindow, settings } = compaction!;
   const trigger = resolveCompactionTrigger(contextWindow, settings.reserveTokens);
   const lead = resolveEarlySummaryLead(contextWindow);
-  if (
-    (resolveFreshSessionTotalTokens(entry) ?? 0) < trigger - lead ||
-    (state.providerBackoffUntil.get(series.route.provider) ?? 0) > Date.now()
-  ) {
+  if ((state.providerBackoffUntil.get(series.route.provider) ?? 0) > Date.now()) {
     return false;
   }
   if (held) {
@@ -1446,28 +1452,11 @@ async function writeEarlySummary(
     }
   }
   using preparation = state.held.prepare(key, target, source.storePath);
-  const turn = await readSessionForkTurn(source, signal);
-  const { model } = resolveSessionForkModel({
-    cfg,
-    agentId: candidate.agentId,
-    entry,
-    turnModel: turn?.model,
-  });
-  if (model?.provider !== series.route.provider || model.model !== series.route.model) {
+  const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
+  if (!fork) {
     return false;
   }
-  const requester = { ...turn?.requester, senderIsOwner: false };
-  const prepared = await prepareSessionFork({
-    config: cfg,
-    source,
-    tools: [],
-    model,
-    workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
-    requester,
-  });
-  if (!prepared) {
-    return false;
-  }
+  const { model, requester, workspaceDir } = fork;
   const startedAt = Date.now();
   const outcome = await summarizeIdleSession({
     cfg,
@@ -1475,7 +1464,7 @@ async function writeEarlySummary(
     target,
     model,
     requester,
-    workspaceDir: prepared.workspaceDir,
+    workspaceDir,
     compaction: compaction!,
     series,
     expiresAt: touchAt + series.ttlMs,
@@ -1569,8 +1558,7 @@ export async function startEarlySummary(
   );
   if (
     promptTokens <
-    resolveCompactionTrigger(contextWindow, reserveTokens) -
-      2 * resolveEarlySummaryLead(contextWindow)
+    resolveCompactionTrigger(contextWindow, reserveTokens) - resolveEarlySummaryLead(contextWindow)
   ) {
     return undefined;
   }
