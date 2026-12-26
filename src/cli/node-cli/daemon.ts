@@ -466,7 +466,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const installedCaSources = (["NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"] as const).flatMap(
     (key) => {
       const source = existingManagedCommand?.environmentValueSources?.[key] ?? "inline";
-      return source !== "inline" && environment[key] === existingManagedCommand?.environment?.[key]
+      return source !== "inline" &&
+        environment[key]?.trim() &&
+        environment[key] === existingManagedCommand?.environment?.[key]
         ? [[key, source] as const]
         : [];
     },

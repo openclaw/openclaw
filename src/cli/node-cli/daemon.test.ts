@@ -655,19 +655,26 @@ describe("runNodeDaemonInstall", () => {
       name: "keeps the installed system CA setting in its environment file",
       source: "file" as const,
       expected: "1",
+      expectedSource: "file" as const,
     },
-  ])("on reinstall $name", async ({ shell, source, expected }) => {
+    {
+      name: "leaves an empty system CA setting in its environment file alone",
+      installed: "",
+      source: "file" as const,
+      expected: "",
+    },
+  ])("on reinstall $name", async ({ shell, installed = "1", source, expected, expectedSource }) => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
-      environment: { NODE_USE_SYSTEM_CA: "1" },
+      environment: { NODE_USE_SYSTEM_CA: installed },
       ...(source ? { environmentValueSources: { NODE_USE_SYSTEM_CA: source } } : {}),
     });
 
     await withEnvAsync({ NODE_USE_SYSTEM_CA: shell }, () => runNodeDaemonInstall({ force: true }));
 
     expect(installedPlan().environment?.NODE_USE_SYSTEM_CA).toBe(expected);
-    expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(source);
+    expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(expectedSource);
   });
 
   it.each<{
