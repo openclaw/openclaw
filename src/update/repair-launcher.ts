@@ -33,8 +33,6 @@ export async function repairLegacyGitReleaseLauncher(params: {
     return null;
   }
   const source = await fs.readFile(launcher);
-  if (createHash("sha256").update(source).digest("hex") !== LEGACY_LAUNCHER_SHA256) {
-    return null;
-  }
-  return await writeGitReleaseLauncher(slot.prefix);
+  const digest = createHash("sha256").update(source).digest("hex");
+  return digest === LEGACY_LAUNCHER_SHA256 ? await writeGitReleaseLauncher(slot.prefix) : null;
 }
