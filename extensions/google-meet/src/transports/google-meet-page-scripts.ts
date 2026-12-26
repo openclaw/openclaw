@@ -75,11 +75,6 @@ export function meetStatusScript(params: {
       const label = buttonLabel(button);
       return pattern.test(label) && !button.disabled;
     });
-  const findCallControlButton = (pattern) =>
-    buttons().find((button) => {
-      const label = buttonLabel(button);
-      return pattern.test(label) && !/remotely mute|someone else/i.test(label) && !button.disabled;
-    });
   const audioDeviceFamily = (value) => {
     const label = String(value || '');
     if (/\\bOpenClaw Meeting Audio\\b/i.test(label)) return 'openclaw-meeting-audio';
@@ -108,13 +103,22 @@ export function meetStatusScript(params: {
   const permissionText = [pageText, ...buttonLabels].join("\\n");
   const pageUrl = location.href;
   const permissionNeeded = /permission needed|microphone problem|speaker problem|allow.*(microphone|camera)|blocked.*(microphone|camera)|permission.*(microphone|camera|speaker)/i.test(permissionText);
-  let mic = findCallControlButton(/^\\s*turn (?:off|on) microphone\\b/i);
-  if (!mic) {
+  const micDisabled = (button) => Boolean(button?.disabled || button?.getAttribute("aria-disabled") === "true");
+  const micButtonMuted = (button) => Boolean(micDisabled(button) ||
+    button?.getAttribute("data-is-muted") === "true" || /turn on microphone/i.test(buttonLabel(button)));
+  const findMicButton = () => {
+    const matches = (button) => {
+      const label = buttonLabel(button);
+      return /^\\s*turn (?:off|on) microphone\\b/i.test(label) && !/remotely mute|someone else/i.test(label);
+    };
     const callControls = document.querySelector('[role="region"][aria-label="Call controls"]');
-    mic = [...(callControls?.querySelectorAll('button') || [])].find((button) =>
-      /^\\s*turn (?:off|on) microphone\\b/i.test(buttonLabel(button))
-    );
-  }
+    const scoped = [...(callControls?.querySelectorAll('button') || [])].find(matches);
+    if (scoped) return scoped;
+    const matching = buttons().filter(matches);
+    return matching.find((button) => !micDisabled(button)) || matching[0];
+  };
+  let mic = findMicButton();
+  const isInCall = () => buttons().some((button) => /leave call/i.test(button.getAttribute('aria-label') || text(button)));
   const joinElsewhere = findButton(/join here too/i);
   const microphoneChoice = findButton(/\\buse microphone\\b/i);
   const noMicrophoneChoice = findButton(/\\b(continue|join|use) without (microphone|mic)\\b|\\bnot now\\b/i);
@@ -127,6 +131,31 @@ export function meetStatusScript(params: {
     notes.push("Skipped Meet microphone prompt for observe-only mode.");
     await waitForUi();
   }
+  const visibleBrowserDevices = async () => {
+    let timeout;
+    try {
+      if (
+        document.visibilityState !== "visible" ||
+        !window.isSecureContext ||
+        (document.permissionsPolicy || document.featurePolicy)?.allowsFeature("microphone") === false ||
+        typeof navigator.mediaDevices?.enumerateDevices !== "function"
+      ) return undefined;
+      // Enumeration reports what this tab can see, not physical hardware.
+      const devices = await Promise.race([
+        navigator.mediaDevices.enumerateDevices(),
+        new Promise((resolve) => { timeout = setTimeout(() => resolve(undefined), 250); }),
+      ]);
+      return Array.isArray(devices) ? devices : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+    }
+  };
+  const browserDevices = host === "meet.google.com" && !googleLoginRequired &&
+    (mic || isInCall() || (!readOnly && ${JSON.stringify(params.autoJoin)}))
+      ? await visibleBrowserDevices() : undefined;
+  const microphoneUnavailable = Boolean(browserDevices && !browserDevices.some((device) => device.kind === "audioinput"));
   const findMicrophoneDeviceControl = () => {
     const selectors = [
       'select[aria-label*="microphone" i]',
@@ -207,7 +236,7 @@ export function meetStatusScript(params: {
       !navigator.mediaDevices?.enumerateDevices
     ) return;
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
+      const devices = browserDevices ?? await navigator.mediaDevices.enumerateDevices();
       const input = devices.find((device) =>
         device.kind === 'audioinput' && isMeetingAudioDevice(device.label)
       );
@@ -267,23 +296,23 @@ export function meetStatusScript(params: {
     }
   };
   await routeMeetAudioInput();
-  mic = findCallControlButton(/^\\s*turn (?:off|on) microphone\\b/i) || mic;
+  mic = findMicButton() || mic;
   if (
     !readOnly &&
     allowMicrophone &&
     audioInputRouted !== true &&
-    mic &&
+    mic && !microphoneUnavailable && !micButtonMuted(mic) &&
     /turn off microphone/i.test(buttonLabel(mic))
   ) {
     mic.click();
     notes.push("Muted the Meet microphone because the virtual audio input was not verified.");
-    mic = findCallControlButton(/^\\s*turn (?:off|on) microphone\\b/i) || mic;
+    mic = findMicButton() || mic;
   }
-  if (!readOnly && allowMicrophone && audioInputRouted === true && mic && /turn on microphone/i.test(buttonLabel(mic))) {
+  if (!readOnly && allowMicrophone && audioInputRouted === true && mic && !microphoneUnavailable && !micDisabled(mic) && /turn on microphone/i.test(buttonLabel(mic))) {
     mic.click();
     notes.push("Turned on the Meet microphone after verifying the virtual audio input.");
   }
-  if (!readOnly && !allowMicrophone && mic && /turn off microphone/i.test(mic.getAttribute('aria-label') || text(mic))) {
+  if (!readOnly && !allowMicrophone && mic && !microphoneUnavailable && !micButtonMuted(mic) && /turn off microphone/i.test(mic.getAttribute('aria-label') || text(mic))) {
     mic.click();
     notes.push("Muted Meet microphone for observe-only mode.");
   }
@@ -291,7 +320,8 @@ export function meetStatusScript(params: {
     ? findButton(/join now|ask to join/i)
     : null;
   if (join) join.click();
-  const inCall = buttons().some((button) => /leave call/i.test(button.getAttribute('aria-label') || text(button)));
+  const inCall = isInCall();
+  mic = findMicButton() || mic;
   if (!readOnly && inCall && captionSessionId) {
     const activeCapture = window.__openclawMeetingRemoteAudio;
     if (activeCapture && activeCapture.sessionId !== captionSessionId) {
@@ -407,7 +437,7 @@ export function meetStatusScript(params: {
     clickedJoin: Boolean(join),
     clickedMicrophoneChoice: Boolean(allowMicrophone && microphoneChoice),
     inCall,
-    micMuted: mic ? /turn on microphone/i.test(buttonLabel(mic)) : undefined,
+    micMuted: microphoneUnavailable ? true : mic ? micButtonMuted(mic) : undefined,
     lobbyWaiting,
     leaveReason,
     captioning,
