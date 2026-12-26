@@ -28,6 +28,7 @@ export async function prepareSessionModelsList({
   context,
   client,
   request: input,
+  composer,
   authority,
   recovery,
   audioInput,
@@ -35,6 +36,7 @@ export async function prepareSessionModelsList({
   assertCurrent,
 }: Pick<GatewayRequestHandlerOptions, "context" | "client"> & {
   request: PreparedModelsListRequest;
+  composer?: true;
   authority?: AdmittedRunOperatorAuthority;
   recovery?: Promise<void>;
   audioInput?: "file" | "clip" | "legacy";
@@ -50,7 +52,7 @@ export async function prepareSessionModelsList({
           assertCurrent,
         })
       : undefined;
-  const modelRef = runtimeOwnership?.modelRef;
+  const modelRef = runtimeOwnership?.modelRef ?? (composer ? readScope?.turnModel : undefined);
   const pinnedRuntime = modelRef && resolveSessionCatalogRuntime(readScope?.sessionEntry);
   const scope: ChatMetadataReadParams | undefined =
     readScope && modelRef ? { ...readScope, turnModel: { ...modelRef, pinnedRuntime } } : readScope;
@@ -142,8 +144,7 @@ export async function prepareSessionModelsList({
         restricted: Boolean(policy),
         target,
         turn: scope?.turnModel,
-        cliRuntimeBindings: preparedRecordingCatalog.get(result.models)?.projector
-          .cliRuntimeBindings,
+        bindings: preparedRecordingCatalog.get(result.models)?.projector.cliRuntimeBindings,
       };
     }
     return { catalog, restricted: Boolean(policy) };
@@ -165,6 +166,7 @@ export async function prepareChatComposerMetadata(
     context,
     client,
     recovery,
+    composer: true,
     request: {
       agentId,
       requesterProfileId,
@@ -176,7 +178,7 @@ export async function prepareChatComposerMetadata(
     assertCurrent,
   });
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
-    const { catalog, target, turn, cliRuntimeBindings } = read(cfg);
+    const { catalog, target, turn, bindings: cliRuntimeBindings } = read(cfg);
     const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
     void owner?.recheckNativeLogin?.();
     const { models, modelSelectionPolicy } = catalog;
@@ -195,12 +197,10 @@ export async function prepareChatComposerMetadata(
       }
     }
     if (row) {
-      const runtime = resolveSessionCatalogRuntime(
-        scope.sessionEntry,
-        turn?.replacedOverride || turn?.provider !== row.provider || turn.model !== row.id
-          ? { cfg, provider: row.provider }
-          : undefined,
-      );
+      const replaced =
+        turn?.replacedOverride || turn?.provider !== row.provider || turn.model !== row.id;
+      const route = replaced ? { cfg, provider: row.provider } : undefined;
+      const runtime = resolveSessionCatalogRuntime(scope.sessionEntry, route);
       if (!isDefaultAgentRuntimeId(runtime) && (row.agentRuntime?.id ?? "openclaw") !== runtime) {
         const match = row.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
         const { id, provider, name, alias, tags, providerName, providerIcon } = row;
@@ -209,13 +209,9 @@ export async function prepareChatComposerMetadata(
           : undefined;
       }
     }
+    const active = row && projectModelFastModeCatalog({ models: [row] }, client);
     return {
-      currentModel: row
-        ? (projectModelsProviderPresentation(
-            projectModelFastModeCatalog({ models: [row] }, client),
-            cfg,
-          ).models[0] ?? null)
-        : null,
+      currentModel: (active && projectModelsProviderPresentation(active, cfg).models[0]) ?? null,
       recording: catalog.recording,
       modelSelectionPolicy,
       sessionModelRevision: catalog.sessionModelRevision,

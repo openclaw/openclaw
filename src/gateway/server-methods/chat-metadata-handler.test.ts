@@ -272,45 +272,36 @@ async function publishFixture(
 }
 
 describe("chat metadata ownership", () => {
-  it("retries composer readiness rather than returning an empty model during startup", () =>
-    withMetadataFixture(async (fixture) => {
-      fixture.context.readPreparedModelsList = async () => {
-        throw new PreparedModelRuntimeOwnerNotPublishedError("Models are starting");
-      };
-      const result = await fixture.request({ mode: "composer", sessionKey: "agent:main:starting" });
-      expect(result).toHaveBeenCalledExactlyOnceWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
-      );
-      fixture.context.readPreparedModelsList = async (_request, opts) => {
-        expect(opts?.retainedOnly).toBe(true);
-        return { models: [] };
-      };
+  it("rejects invalid composer selectors before preparation and retries unavailable catalogs", () =>
+    withMetadataFixture(async ({ context, request }) => {
+      const sessionKey = "agent:main:composer";
+      const load = vi.fn<NonNullable<GatewayRequestContext["readPreparedModelsList"]>>();
+      context.readPreparedModelsList = load;
+      const invalid = expect.objectContaining({ code: "INVALID_REQUEST" });
+      for (const params of [
+        {},
+        { sessionKey, includeModels: false },
+        { sessionKey, ifRevision: "previous" },
+        { sessionKey, authProfileId: "example:other" },
+      ]) {
+        const reply = await request({ ...params, mode: "composer" });
+        expect(reply).toHaveBeenCalledExactlyOnceWith(false, undefined, invalid);
+      }
+      expect(load).not.toHaveBeenCalled();
+      const read = () => request({ mode: "composer", sessionKey });
+      load.mockRejectedValueOnce(new PreparedModelRuntimeOwnerNotPublishedError("Starting"));
+      const starting = expect.objectContaining({ code: "UNAVAILABLE", retryable: true });
+      expect(await read()).toHaveBeenCalledExactlyOnceWith(false, undefined, starting);
       using recover = vi.spyOn(modelRuntime, "ensureGatewayPreparedModelRuntimeReady");
       recover.mockRejectedValueOnce(new Error("Retry later"));
-      const retry = await fixture.request({ mode: "composer", sessionKey: "agent:main:starting" });
-      expect(retry).toHaveBeenCalledWith(true, expect.objectContaining({ currentModel: null }));
+      load.mockResolvedValue({ models: [] });
+      expect(await read()).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({ currentModel: null }),
+      );
+      expect(load).toHaveBeenLastCalledWith(expect.anything(), { retainedOnly: true });
       expect(recover).toHaveBeenCalledWith({ agentId: "main" });
     }));
-
-  it("requires a session and no command or draft selectors for composer metadata", async () => {
-    const sessionKey = "agent:main:composer";
-    const readPreparedModelsList = vi.fn(async () => ({ models: [] }));
-    const context = createDirectChatContext({ readPreparedModelsList });
-    const error = expect.objectContaining({ code: "INVALID_REQUEST" });
-    for (const params of [
-      {},
-      { sessionKey, includeModels: false },
-      { sessionKey, ifRevision: "previous" },
-      { sessionKey, authProfileId: "example:other" },
-    ]) {
-      const respond = vi.fn<RespondFn>();
-      await callMetadata({ params: { ...params, mode: "composer" }, context, respond });
-      expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, error);
-    }
-    expect(readPreparedModelsList).not.toHaveBeenCalled();
-  });
 
   it.for([
     { includeModels: false, first: "response" },

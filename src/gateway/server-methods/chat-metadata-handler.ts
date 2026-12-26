@@ -201,18 +201,17 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
         assertCurrent,
         release: readScope.release,
         run: async (respond) => {
-          const result =
+          const metadata =
             params.mode === "composer"
-              ? { composer: await prepareChatComposerMetadata(options, readScope, assertCurrent) }
-              : { metadata: await context.readChatMetadata(readScope) };
+              ? await prepareChatComposerMetadata(options, readScope, assertCurrent)
+              : await context.readChatMetadata(readScope);
           const publish = () => {
             assertCurrent();
             const cfg = context.getRuntimeConfig();
-            if (result.composer) {
-              respond(true, result.composer(cfg));
+            if (typeof metadata === "function") {
+              respond(true, metadata(cfg));
               return;
             }
-            const { metadata } = result;
             const policy =
               metadata.models &&
               prepareOperatorModelPresentation({

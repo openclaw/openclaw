@@ -2,8 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
 import { resolveAdditionalConfiguredModelRefs } from "../../agents/model-visibility-policy.js";
+import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -131,7 +133,22 @@ export function retainPublishedModelsList(
     ...(providerOutcomes && {
       providerOutcomes: providerOutcomes.filter((outcome) => keep(outcome.provider)),
     }),
-    ...(pendingProviders && { pendingProviders: pendingProviders.filter(keep) }),
+    get pendingProviders() {
+      const pending = pendingProviders?.filter(keep);
+      const { config, agentId, authStore } = current;
+      if (retained.length === models.length || !isDeepStrictEqual(config, previous.config)) {
+        return pending;
+      }
+      const agentDir = resolveEffectiveAgentDir(config, agentId);
+      const replacement = getPendingPreparedModelRuntimeReplacement({ config, agentId, agentDir });
+      void replacement?.catch(() => undefined);
+      const rotating =
+        replacement &&
+        Object.values(authStore.profiles)
+          .map(({ provider }) => normalizeProviderId(provider))
+          .filter((id) => kept.get(id) === false);
+      return rotating?.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
+    },
   };
 }
 

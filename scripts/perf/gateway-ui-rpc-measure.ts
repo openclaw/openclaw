@@ -334,7 +334,6 @@ const device = {
   privateKey: pair.privateKey.export({ type: "pkcs8", format: "pem" }),
 };
 const buildId = readBuildIdFromBuildInfoForModuleUrl(pathToFileURL(entry).href) ?? "dev";
-const composerScope = { agentId: "main", sessionKey: values["history-key"] };
 const rpcCases = [
   {
     id: "worktrees.branches",
@@ -405,16 +404,6 @@ const rpcCases = [
     params: { sessionKey: values["history-key"], limit: historyLimit, offset: historyLimit },
   },
   {
-    id: "models.list.session",
-    method: "models.list",
-    params: { ...composerScope, view: "configured", preparedOnly: true },
-  },
-  {
-    id: "chat.metadata.composer",
-    method: "chat.metadata",
-    params: { ...composerScope, mode: "composer" },
-  },
-  {
     id: "models.list.configured",
     method: "models.list",
     params: { agentId: "main", view: "configured" },
@@ -483,11 +472,7 @@ const selected = rpcCases.filter((candidate) =>
     ? values.method.includes(candidate.id)
     : values["cron-publication"]
       ? candidate.id.startsWith("cron.publication.")
-      : ![
-          "controlUi.sessionPullRequests.subscribe.burst",
-          "models.list.session",
-          "chat.metadata.composer",
-        ].includes(candidate.id),
+      : candidate.id !== "controlUi.sessionPullRequests.subscribe.burst",
 );
 assert(
   !values["cron-publication"] ||
@@ -1037,17 +1022,6 @@ async function measure(id: string, method: string, params: unknown, peer: Peer, 
   });
   assert(response.ok, `${id}: ${JSON.stringify(response.error)}`);
   assertCronPublicationResponse(id, params, response.payload);
-  if (id === "chat.metadata.composer") {
-    const payload = response.payload;
-    assert(isRecord(payload) && (payload.currentModel === null || isRecord(payload.currentModel)));
-    const expected: unknown = cfg.agents?.defaults?.model;
-    if (typeof expected === "string" && expectedSyntheticModels.has(expected)) {
-      const model = payload.currentModel;
-      assert(model && payload.hasChoices && isRecord(payload.recording));
-      assert.deepEqual([model.provider, model.id], expected.split("/"));
-    }
-    assert(!("models" in payload || "commands" in payload || "accountSelection" in payload));
-  }
   if (method === "sessions.subscribe") {
     const list = isRecord(response.payload) ? response.payload.list : undefined;
     assert(
