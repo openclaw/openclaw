@@ -129,7 +129,7 @@ export async function maybePersistResolvedTelegramTarget(params: {
     const store = await loadCronStore(storePath);
     let cronChanged = false;
     for (const job of store.jobs) {
-      if (job.delivery?.channel !== "telegram") {
+      if (job.delivery?.channel !== "telegram" || job.operatorSource) {
         continue;
       }
       const nextTarget = rewriteTargetIfMatch({
