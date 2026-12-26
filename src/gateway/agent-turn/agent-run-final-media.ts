@@ -1,22 +1,32 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { rewritePreparedAssistantTranscriptMessageForRun } from "../../config/sessions/session-message-rewrite.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
+import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
 import {
   attachManagedOutgoingMediaToMessage,
+  buildManagedMediaFailureBlock,
+  findUnownedManagedOutgoingMediaBlocks,
   removeManagedOutgoingMediaBlocks,
 } from "../managed-image-attachments.js";
-import { hasAssistantDisplayMediaContent } from "../server-methods/chat-assistant-content.js";
+import {
+  type AssistantDisplayContentBlock,
+  hasAssistantDisplayMediaContent,
+} from "../server-methods/chat-assistant-content.js";
 import {
   captureWebchatReplyMediaAuthority,
   prepareWebchatReplyMediaForDisplay,
@@ -33,6 +43,8 @@ import {
   prepareSessionPlacementRead,
 } from "../worker-environments/placement-turn-authority.js";
 
+export type AgentRunFinalMediaDelivery = "complete" | "partial";
+
 export async function finalizeAgentRunMedia(
   params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
     options: AgentCommandGatewayIngressOpts;
@@ -41,6 +53,7 @@ export async function finalizeAgentRunMedia(
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
   >,
   candidates: OutboundPayloadPlan[],
+  reportDelivery: (delivery: AgentRunFinalMediaDelivery) => void,
 ): Promise<void> {
   const { options, session } = params;
   const visible = new Set(
@@ -142,7 +155,15 @@ export async function finalizeAgentRunMedia(
           release,
           assertCurrent: () => {
             assertCurrent();
-            assertExistingDatabaseIdentity(source.path, databaseIdentity, source.databaseBirthtime);
+            try {
+              assertExistingDatabaseIdentity(
+                source.path,
+                databaseIdentity,
+                source.databaseBirthtime,
+              );
+            } catch {
+              throw new SessionTranscriptWriterClaimReboundError();
+            }
             if (
               !active ||
               !predicate?.isCurrent() ||
@@ -173,22 +194,54 @@ export async function finalizeAgentRunMedia(
         ),
       );
       prepared.assertCurrent();
+      const committedMedia = committedSourceContent.some(
+        (content, index) => answersCurrentInput(plan[index]) && content?.some(isManagedMediaBlock),
+      );
       const uncommitted = plan.filter((_, index) => !committedSourceContent[index]);
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
+        if (committedMedia) {
+          reportDelivery("complete");
+        }
         return;
       }
-      const { persistedAssistantContent: content, mediaBySource } =
-        await prepareWebchatReplyMediaForDisplay({
-          scope: prepared,
-          storePath: scope.storePath,
-          inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
-          abortSignal: params.abortSignal,
-          includeSensitiveMedia: false,
-          includeSensitiveDisplay: false,
-        });
+      const {
+        persistedAssistantContent: content,
+        mediaBySource,
+        mediaByInput,
+      } = await prepareWebchatReplyMediaForDisplay({
+        scope: prepared,
+        storePath: scope.storePath,
+        inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
+        abortSignal: params.abortSignal,
+        includeSensitiveMedia: false,
+        includeSensitiveDisplay: false,
+      });
       if (!content || !hasAssistantDisplayMediaContent(content)) {
         throw new Error("WebChat final media could not be prepared");
       }
+      const reportCurrentInputDelivery = (withheld?: ReadonlySet<AssistantDisplayContentBlock>) => {
+        const currentInputMedia = uncommitted.flatMap((entry, index) => {
+          if (!answersCurrentInput(entry) || entry.parts.mediaUrls.length === 0) {
+            return [];
+          }
+          const blocks = mediaByInput[index] ?? [];
+          const media = blocks.filter((block) => block.type !== "text");
+          const delivered = media.filter(
+            (block) => isManagedMediaBlock(block) && !withheld?.has(block),
+          ).length;
+          return [
+            {
+              delivered,
+              complete: delivered === media.length,
+            },
+          ];
+        });
+        if (committedMedia || currentInputMedia.some(({ delivered }) => delivered > 0)) {
+          reportDelivery(
+            currentInputMedia.every(({ complete }) => complete) ? "complete" : "partial",
+          );
+        }
+      };
       let retained = false;
       try {
         const rewritten = await withSessionTranscriptWriteAssertion(
@@ -209,26 +262,93 @@ export async function finalizeAgentRunMedia(
           throw new Error("WebChat final media has no owning assistant transcript message");
         }
         retained = true;
-        if (
-          content.some(
-            (block) =>
-              block.type === "image" ||
-              block.type === "audio" ||
-              block.type === "video" ||
-              block.type === "attachment",
-          ) &&
-          !(await attachManagedOutgoingMediaToMessage({
-            messageId: rewritten.messageId,
-            blocks: content,
-          }))
-        ) {
-          throw new Error("WebChat final media ownership could not be persisted");
+        if (content.some(isManagedMediaBlock)) {
+          let ownershipError: unknown;
+          try {
+            if (
+              !(await attachManagedOutgoingMediaToMessage({
+                messageId: rewritten.messageId,
+                blocks: content,
+              }))
+            ) {
+              ownershipError = new Error("WebChat final media ownership could not be persisted");
+            }
+          } catch (error) {
+            if (hasSqliteWorkerOutcomeUnknown(error)) {
+              throw error;
+            }
+            ownershipError = error;
+          }
+          if (ownershipError !== undefined) {
+            try {
+              const unowned = await findUnownedManagedOutgoingMediaBlocks({
+                messageId: rewritten.messageId,
+                blocks: content,
+              });
+              const failures = new Map<string, AssistantDisplayContentBlock>();
+              for (const block of unowned) {
+                const failure = toOwnershipFailureBlock(block);
+                for (const url of readMediaBlockUrls(block)) {
+                  failures.set(url, failure);
+                }
+              }
+              // Replace the committed display blocks in place: re-running enrichment would keep
+              // the stored image when commentary precedes a media-only final in the same row.
+              const withdrawn = await withSessionTranscriptWriteAssertion(
+                scope,
+                prepared.assertCurrent,
+                () =>
+                  rewritePreparedAssistantTranscriptMessageForRun({
+                    scope,
+                    readSource: prepared.readSource,
+                    runId,
+                    expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+                    rewriteMessage: (message) => {
+                      const display = message[ASSISTANT_DISPLAY_CONTENT_FIELD];
+                      return Array.isArray(display)
+                        ? {
+                            ...message,
+                            [ASSISTANT_DISPLAY_CONTENT_FIELD]: display.map((block) => {
+                              const record = asOptionalRecord(block);
+                              const failure =
+                                record &&
+                                isManagedMediaBlock(record as AssistantDisplayContentBlock)
+                                  ? readMediaBlockUrls(record)
+                                      .map((url) => failures.get(url))
+                                      .find((entry) => entry !== undefined)
+                                  : undefined;
+                              return failure ?? block;
+                            }),
+                          }
+                        : message;
+                    },
+                  }),
+              );
+              if (withdrawn) {
+                retained = false;
+                await publishAssistantTranscriptRewrite({
+                  scope,
+                  readSource: prepared.readSource,
+                  rewritten: [withdrawn],
+                });
+                reportCurrentInputDelivery(unowned);
+              }
+            } catch (withdrawError) {
+              throw createSqliteLifecycleAggregateError(
+                [ownershipError, withdrawError],
+                "WebChat final media ownership failed and its chat block could not be withdrawn",
+                ownershipError,
+              );
+            }
+            throw ownershipError;
+          }
         }
         await publishAssistantTranscriptRewrite({
           scope,
           readSource: prepared.readSource,
           rewritten: [rewritten],
         });
+        reportCurrentInputDelivery();
       } catch (error) {
         retained ||= hasSqliteWorkerOutcomeUnknown(error);
         throw error;
@@ -242,4 +362,45 @@ export async function finalizeAgentRunMedia(
   } finally {
     release();
   }
+}
+
+function answersCurrentInput(entry: OutboundPayloadPlan | undefined): boolean {
+  return (
+    entry !== undefined && getReplyPayloadMetadata(entry.payload)?.precedingInputAnswer !== true
+  );
+}
+
+function isManagedMediaBlock(block: AssistantDisplayContentBlock): boolean {
+  return (
+    block.type === "image" ||
+    block.type === "audio" ||
+    block.type === "video" ||
+    block.type === "attachment"
+  );
+}
+
+function readMediaBlockUrls(block: Record<string, unknown>): string[] {
+  const attachment = block.type === "attachment" ? asOptionalRecord(block.attachment) : undefined;
+  return [block.url, block.openUrl, attachment?.url].filter(
+    (url): url is string => typeof url === "string" && url !== "",
+  );
+}
+
+function toOwnershipFailureBlock(
+  block: AssistantDisplayContentBlock,
+): AssistantDisplayContentBlock {
+  const type = block.type;
+  if (type !== "image" && type !== "audio" && type !== "video" && type !== "attachment") {
+    return block;
+  }
+  const media = (type === "attachment" ? asOptionalRecord(block.attachment) : undefined) ?? block;
+  const label = [media.label, media.alt, media.title].find(
+    (value): value is string => typeof value === "string" && value.trim() !== "",
+  );
+  return buildManagedMediaFailureBlock({
+    code: "delivery-failed",
+    kind: type === "attachment" ? "document" : type,
+    label: label ?? type,
+    ...(typeof media.mimeType === "string" ? { mimeType: media.mimeType } : {}),
+  });
 }

@@ -318,7 +318,14 @@ export async function prepareWebchatReplyMediaForDisplay(
     params,
     async ({ payloads, inputsByIndex, buildContent }) => {
       const inputs = inputsByIndex.flat();
-      return { ...(await buildContent(inputs)), inputs, payloads };
+      const content = await buildContent(inputs);
+      let offset = 0;
+      const mediaByInput = inputsByIndex.map((group) => {
+        const blocks = group.flatMap((_, index) => content.mediaByInput?.[offset + index] ?? []);
+        offset += group.length;
+        return blocks;
+      });
+      return { ...content, mediaByInput, inputs, payloads };
     },
   );
 }

@@ -1,9 +1,11 @@
+import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { isRpcSourceRegistered } from "../../sessions/session-controller.rpc-sources.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { WebchatReplyMediaRequesterContext } from "../server-methods/chat-reply-media.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
 import { dispatchAgentRunFromGateway } from "./agent-run-dispatch.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
+import type { AgentRunFinalMediaDelivery } from "./agent-run-final-media.js";
 
 export function dispatchAgentRunWithMedia(
   dispatch: Parameters<typeof dispatchAgentRunFromGateway>[0],
@@ -55,11 +57,9 @@ export function dispatchAgentRunWithMedia(
     if (!sessionKey) {
       return undefined;
     }
-    const { createAssistantCommentaryMediaCustody } =
-      await import("../server-methods/chat-send-commentary-media.js");
-    const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
     const worker = params.client?.internal?.agentToolCaller?.workerMessageOwner;
-    const mediaParams = {
+    return await createAgentRunMediaCustody({
+      prepareAssistantTranscriptMessage: ingressOpts.prepareAssistantTranscriptMessage,
       options: ingressOpts,
       // Media is set up before admission. The run owns its ceiling by the time it produces output.
       get workerPermissions() {
@@ -78,17 +78,7 @@ export function dispatchAgentRunWithMedia(
         sessionKey,
         sessionLoadOptions: { agentId: params.activeSessionAgentId },
       },
-      requesterContext: {
-        ...caller,
-        SenderId: runContext?.senderId ?? caller?.SenderId,
-        SenderName: runContext?.senderName ?? caller?.SenderName,
-        SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,
-        SenderE164: runContext?.senderE164 ?? caller?.SenderE164,
-        GroupChannel: runContext?.groupChannel ?? ingressOpts.groupChannel ?? caller?.GroupChannel,
-        GroupSpace: runContext?.groupSpace ?? ingressOpts.groupSpace ?? caller?.GroupSpace,
-        Provider: runContext?.messageChannel ?? ingressOpts.messageChannel ?? caller?.Provider,
-        Surface: runContext?.messageChannel ?? ingressOpts.messageChannel ?? caller?.Surface,
-      },
+      requesterContext: resolveAgentRunMediaRequesterContext(ingressOpts, caller),
       accountId: ingressOpts.accountId,
       getRunId: () => dispatch.runId,
       isCurrent: () => {
@@ -107,33 +97,76 @@ export function dispatchAgentRunWithMedia(
       },
       abortSignal: abortController.signal,
       logGateway: dispatch.context.logGateway,
-      prepareAssistantTranscriptMessage: ingressOpts.prepareAssistantTranscriptMessage,
-    };
-    const commentary = createAssistantCommentaryMediaCustody(mediaParams);
-    return {
-      run: commentary.run,
-      prepareAssistantTranscriptMessage: commentary.prepareAssistantTranscriptMessage,
-      finalize: async (reply) => {
-        if (
-          !reply ||
-          mediaParams.incognito ||
-          ingressOpts.privateCompletion ||
-          ingressOpts.sessionEffects === "internal" ||
-          ingressOpts.deliver === true ||
-          !isInternalMessageChannel(ingressOpts.channel ?? ingressOpts.messageChannel)
-        ) {
-          return;
-        }
-        const plan = createOutboundPayloadPlan(reply.payloads).filter(
-          ({ payload }) => payload.sensitiveMedia !== true,
-        );
-        if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
-          return;
-        }
-        const { finalizeAgentRunMedia } = await import("./agent-run-final-media.js");
-        await finalizeAgentRunMedia(mediaParams, reply, plan);
-      },
-    };
+    });
   };
   return dispatchAgentRunFromGateway(dispatch);
+}
+
+export function resolveAgentRunMediaRequesterContext(
+  options: Pick<
+    AgentCommandGatewayIngressOpts,
+    "runContext" | "messageChannel" | "groupChannel" | "groupSpace"
+  >,
+  caller?: WebchatReplyMediaRequesterContext,
+): WebchatReplyMediaRequesterContext {
+  const runContext = options.runContext;
+  return {
+    ...caller,
+    SenderId: runContext?.senderId ?? caller?.SenderId,
+    SenderName: runContext?.senderName ?? caller?.SenderName,
+    SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,
+    SenderE164: runContext?.senderE164 ?? caller?.SenderE164,
+    GroupChannel: runContext?.groupChannel ?? options.groupChannel ?? caller?.GroupChannel,
+    GroupSpace: runContext?.groupSpace ?? options.groupSpace ?? caller?.GroupSpace,
+    Provider: runContext?.messageChannel ?? options.messageChannel ?? caller?.Provider,
+    Surface: runContext?.messageChannel ?? options.messageChannel ?? caller?.Surface,
+  };
+}
+
+type AgentRunMediaCustodyParams = Parameters<
+  typeof import("../server-methods/chat-send-commentary-media.js").createAssistantCommentaryMediaCustody
+>[0] & {
+  options: AgentCommandGatewayIngressOpts;
+  incognito: boolean;
+};
+
+export async function createAgentRunMediaCustody(mediaParams: AgentRunMediaCustodyParams) {
+  const { createAssistantCommentaryMediaCustody } =
+    await import("../server-methods/chat-send-commentary-media.js");
+  const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
+  const { options } = mediaParams;
+  const commentary = createAssistantCommentaryMediaCustody(mediaParams);
+  let finalMediaDelivery: AgentRunFinalMediaDelivery | undefined;
+  return {
+    run: commentary.run,
+    prepareAssistantTranscriptMessage: commentary.prepareAssistantTranscriptMessage,
+    finalMediaDelivery: () => finalMediaDelivery,
+    finalize: async (
+      reply: Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0],
+    ) => {
+      if (!reply) {
+        return;
+      }
+      finalMediaDelivery = undefined;
+      if (
+        mediaParams.incognito ||
+        options.privateCompletion ||
+        options.sessionEffects === "internal" ||
+        options.deliver === true ||
+        !isInternalMessageChannel(options.channel ?? options.messageChannel)
+      ) {
+        return;
+      }
+      const plan = createOutboundPayloadPlan(reply.payloads).filter(
+        ({ payload }) => payload.sensitiveMedia !== true,
+      );
+      if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
+        return;
+      }
+      const { finalizeAgentRunMedia } = await import("./agent-run-final-media.js");
+      await finalizeAgentRunMedia(mediaParams, reply, plan, (delivery) => {
+        finalMediaDelivery = delivery;
+      });
+    },
+  };
 }
