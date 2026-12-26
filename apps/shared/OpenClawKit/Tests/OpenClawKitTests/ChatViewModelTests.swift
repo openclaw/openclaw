@@ -7569,6 +7569,55 @@ struct ChatViewModelTests {
         #expect(!vm.isNewChatDraft)
     }
 
+    @Test @MainActor
+    func `new chat draft adopts server-resolved settings before first send`() async {
+        let serverToolOverrides = OpenClawChatSessionToolOverrides(webSearch: true)
+        let catalog = OpenClawChatComposerCapabilityCatalog(
+            sessionSettingsAvailable: true,
+            modelMutationAvailable: true,
+            permissionMutationAvailable: true,
+            sessionSettingsCASAvailable: true)
+        let (transport, vm) = await makeViewModel(
+            sessionKey: "agent:main:main",
+            activeAgentId: "main",
+            historyResponses: [],
+            sessionsResponses: [sessionsResponse([])],
+            modelResponses: [[modelChoice(
+                id: "gemini-4-neon",
+                name: "Gemini 4 Neon",
+                provider: "acp-antigravity")]],
+            sessionSettingsPatchHook: { patch in
+                #expect((patch.model ?? nil) == "acp-antigravity/gemini-4-neon")
+                return OpenClawChatModelPatchResult(
+                    modelProvider: "acp-antigravity",
+                    model: "gemini-4-neon",
+                    thinkingLevel: nil,
+                    permissionMode: .full,
+                    toolOverrides: serverToolOverrides)
+            },
+            composerCapabilityCatalog: catalog,
+            historyResponseHook: { key, _, _ in
+                historyPayload(sessionKey: key, sessionId: nil)
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.startNewChatDraft())
+        await vm.bootstrapTask?.value
+        await vm.loadComposerCapabilities()
+        vm.selectModel("acp-antigravity/gemini-4-neon")
+        await vm.waitForPendingSessionSettings(in: vm.sessionKey)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
+
+        await sendUserMessage(vm, text: "hi")?.value
+
+        #expect(await transport.calls.sentSettingsExpectations == [
+            OpenClawChatSessionSettingsExpectation(
+                permissionMode: .full,
+                toolOverrides: serverToolOverrides),
+        ])
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
+    }
+
     @Test func `new trigger falls back to reset when create session is unsupported`() async throws {
         let before = textHistory(assistantText("before new", at: 1))
         let after = textHistory(assistantText("after reset fallback", at: 2))

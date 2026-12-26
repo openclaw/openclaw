@@ -1307,9 +1307,13 @@ extension OpenClawChatViewModel {
             else { throw OpenClawChatTransportSendError.notDispatched }
             // This UUID belongs to the local draft. Retrying the same settings
             // on that address is idempotent even if an earlier reply was lost.
-            _ = try await lease.patchSessionSettings(session.key, session.deliveryAgentID, settings)
-            guard self.isCurrentSession(session), self.newChatDraft?.key == session.key else { return false }
-            self.newChatDraft?.settingsApplied = true
+            let result = try await lease.patchSessionSettings(session.key, session.deliveryAgentID, settings)
+            guard self.isCurrentSession(session), var draft = self.newChatDraft, draft.key == session.key else {
+                return false
+            }
+            draft.settings = draft.settings.reconciling(result)
+            draft.settingsApplied = true
+            self.newChatDraft = draft
             return true
         } catch {
             if self.isCurrentSession(session) {
@@ -1320,5 +1324,21 @@ extension OpenClawChatViewModel {
             }
             return false
         }
+    }
+}
+
+private extension OpenClawChatSessionSettingsPatch {
+    func reconciling(_ result: OpenClawChatModelPatchResult?) -> Self {
+        guard let result else { return self }
+        return Self(
+            expectedSessionID: self.expectedSessionID,
+            expectedPermissionMode: self.expectedPermissionMode,
+            expectedToolOverrides: self.expectedToolOverrides,
+            model: self.model,
+            thinkingLevel: self.thinkingLevel,
+            fastMode: self.fastMode,
+            verboseLevel: self.verboseLevel,
+            permissionMode: result.permissionMode.map(Optional.some) ?? self.permissionMode,
+            toolOverrides: result.toolOverrides.map(Optional.some) ?? self.toolOverrides)
     }
 }
