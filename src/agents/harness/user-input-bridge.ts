@@ -23,7 +23,11 @@ export type AgentHarnessUserInputPromptOptions = {
   secretWarning?: string;
   otherLabel?: string;
   presentation?: MessagePresentation;
-  delivery?: AssistantMessage["openclawDelivery"];
+  /** Applied to `onBlockReply` only; `onPartialReply` receives plain text. */
+  delivery?: Pick<
+    NonNullable<AssistantMessage["openclawDelivery"]>,
+    "audioAsVoice" | "replyToCurrent" | "replyToId" | "tts"
+  >;
 };
 
 export type RunAgentHarnessGatewayQuestionParams = {
