@@ -70,6 +70,32 @@ it("inspects a scratch creator awaiting lifetime admission without reclaiming it
   await expect(fs.readdir(root)).resolves.toEqual([]);
 });
 
+it("completes scratch creation during concurrent repair", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-concurrent-repair-"));
+  const { entered, resume } = pauseCreation(root);
+  const creating = createScratch(root);
+  void creating.catch(() => {});
+  try {
+    const originalDirectory = await entered.promise;
+    const report = await inspect(root, () => {});
+    expect(report.warnings).toEqual([]);
+    expect(report.reclaimed).toEqual([originalDirectory]);
+    resume.resolve();
+    const scratch = await creating;
+    expect(scratch.directory).not.toBe(originalDirectory);
+    const payload = path.join(scratch.directory, "config-0");
+    await fs.writeFile(payload, "synthetic config");
+    await expectContents(payload, "synthetic config");
+  } finally {
+    resume.resolve();
+    const scratch = await creating.catch(() => undefined);
+    if (scratch) {
+      await finishScratch(scratch, () => {});
+    }
+  }
+  await expect(fs.readdir(root)).resolves.toEqual([]);
+});
+
 it("reclaims scratch when the platform cannot rename onto an existing directory", async () => {
   const root = await fs.realpath(dirs.make("backup-scratch-windows-"));
   const scratch = await createScratch(root);
@@ -315,25 +341,6 @@ it("preserves retired scratch for maintenance and admits only fresh scratch", as
   } finally {
     await finishScratch(fresh);
   }
-});
-
-it("claims fresh scratch when maintenance removes the directory before its creator opens it", async () => {
-  const root = dirs.make("backup-scratch-lost-allocation-");
-  const { entered, resume } = pauseCreation(root);
-  const creating = createScratch(root);
-  void creating.catch(() => {});
-  const lost = await entered.promise;
-  const report = await inspect(root);
-  resume.resolve();
-  expect(report).toMatchObject({ reclaimed: [lost], warnings: [] });
-  const scratch = await creating;
-  try {
-    expect(scratch.directory).not.toBe(lost);
-    await expect(inspect(root)).resolves.toMatchObject({ active: [scratch.directory] });
-  } finally {
-    await finishScratch(scratch);
-  }
-  await expect(fs.readdir(root)).resolves.toEqual([]);
 });
 
 it("tells the operator to retry when cleanup removes both allocations", async () => {
