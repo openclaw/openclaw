@@ -39,6 +39,10 @@ import type {
   PluginRuntime,
   RuntimeGatewayRequestOptions,
 } from "../plugins/runtime/types.js";
+import {
+  retainGatewayRootWorkAdmissionContinuationScope,
+  runWithGatewayIndependentRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { captureEnvironmentKey } from "../shared/environment-key.js";
@@ -348,19 +352,40 @@ function createGatewayPluginRuntimeBindings(
     },
     runtime: {
       dispatchReplyFromConfig: async (params) => {
-        const { dispatchLowLevelChannelReplyFromConfig } =
-          await import("../auto-reply/reply/dispatch-from-config.js");
-        const sessionWorkerPlacementContext = getInProcessGatewayRequestContext(
-          resolveBoundGatewayContext,
-        );
-        const run = async () =>
-          await dispatchLowLevelChannelReplyFromConfig({
-            ...params,
-            ...(sessionWorkerPlacementContext ? { sessionWorkerPlacementContext } : {}),
-          });
-        return resolveBoundGatewayContext
-          ? await withPluginRuntimeGatewayContextResolver(resolveBoundGatewayContext, run)
-          : await run();
+        const rootScope = retainGatewayRootWorkAdmissionContinuationScope();
+        const dispatch = async () => {
+          signal.throwIfAborted();
+          const { dispatchLowLevelChannelReplyFromConfig } =
+            await import("../auto-reply/reply/dispatch-from-config.js");
+          const sessionWorkerPlacementContext = getInProcessGatewayRequestContext(
+            resolveBoundGatewayContext,
+          );
+          const run = async () =>
+            await dispatchLowLevelChannelReplyFromConfig({
+              ...params,
+              ...(sessionWorkerPlacementContext ? { sessionWorkerPlacementContext } : {}),
+            });
+          return resolveBoundGatewayContext
+            ? await withPluginRuntimeGatewayContextResolver(resolveBoundGatewayContext, run)
+            : await run();
+        };
+        try {
+          const waitSignals = [
+            signal,
+            params.replyOptions?.abortSignal,
+            params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
+          ].filter((candidate): candidate is AbortSignal => candidate != null);
+          const waitSignal = waitSignals.length > 1 ? AbortSignal.any(waitSignals) : signal;
+          return rootScope
+            ? await rootScope.run(dispatch)
+            : await runWithGatewayIndependentRootWorkAdmission(
+                dispatch,
+                "channel:plugin-reply",
+                waitSignal,
+              );
+        } finally {
+          rootScope?.release();
+        }
       },
       gateway: {
         isAvailable: async () => hasInProcessGatewayContext(resolveBoundGatewayContext),
