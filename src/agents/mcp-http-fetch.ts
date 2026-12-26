@@ -1,10 +1,6 @@
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { isHttpsOrHttpLoopback } from "@openclaw/net-policy/url-protocol";
-import {
-  collectErrorGraphCandidates,
-  readErrorCauses,
-} from "@openclaw/normalization-core/error-coercion";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
@@ -17,6 +13,7 @@ import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-opti
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
 import { inspectTlsCertificateError } from "../infra/tls-certificate-errors.js";
 import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
+import { McpOAuthTransportError } from "./mcp-oauth-transport-error.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
@@ -39,27 +36,6 @@ type McpOAuthHttpFetchParams = McpHttpFetchParams & {
   headers?: Record<string, string>;
   oauth?: McpOAuthConfig;
 };
-
-export class McpOAuthTransportError extends Error {
-  override name = "McpOAuthTransportError";
-
-  constructor(
-    message: string,
-    readonly requestSent: boolean,
-    options?: ErrorOptions & { reason?: "insecure-redirect" | "tls-certificate" },
-  ) {
-    super(message, options);
-    this.reason = options?.reason;
-  }
-
-  readonly reason: "insecure-redirect" | "tls-certificate" | undefined;
-}
-
-export function findMcpOAuthTransportError(error: unknown): McpOAuthTransportError | undefined {
-  return collectErrorGraphCandidates(error, readErrorCauses).find(
-    (candidate) => candidate instanceof McpOAuthTransportError,
-  );
-}
 
 function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
   if (input instanceof Request) {

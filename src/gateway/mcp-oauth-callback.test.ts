@@ -1,10 +1,10 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { McpOAuthTransportError } from "../agents/mcp-http-fetch.js";
 import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthStoreKeyPrefix,
 } from "../agents/mcp-oauth-identity.js";
 import { McpOAuthClientConfigError } from "../agents/mcp-oauth-provider.js";
+import { McpOAuthTransportError } from "../agents/mcp-oauth-transport-error.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";

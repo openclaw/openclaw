@@ -7,8 +7,8 @@ import {
   createOAuthRefreshResponseError,
   readOAuthRefreshErrorReason,
 } from "../shared/oauth-refresh-outcome.js";
-import { findMcpOAuthTransportError } from "./mcp-http-fetch.js";
 import { mutateMcpOAuthStore, readMcpOAuthStore } from "./mcp-oauth-store.js";
+import { findMcpOAuthTransportError } from "./mcp-oauth-transport-error.js";
 
 export function createMcpOAuthRefreshBoundary(
   options: Parameters<typeof mutateMcpOAuthStore>[0],

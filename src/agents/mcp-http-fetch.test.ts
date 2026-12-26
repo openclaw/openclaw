@@ -17,10 +17,10 @@ import {
   buildMcpHttpFetch,
   buildMcpOAuthAuthorizationFetch,
   buildMcpOAuthHttpFetch,
-  findMcpOAuthTransportError,
 } from "./mcp-http-fetch.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { findMcpOAuthTransportError } from "./mcp-oauth-transport-error.js";
 import { resolvedOAuthConfig } from "./mcp-oauth.test-support.js";
 import * as pool from "./provider-transport-dispatcher-pool.js";
 

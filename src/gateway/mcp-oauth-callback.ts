@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { findMcpOAuthTransportError } from "../agents/mcp-http-fetch.js";
 import { resolveSessionMcpOAuthTransport } from "../agents/mcp-oauth-client-secret.js";
 import {
   operatorMcpOAuthIdentity,
@@ -13,6 +12,7 @@ import {
   readMcpOAuthAttemptSession,
 } from "../agents/mcp-oauth-session-admission.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
+import { findMcpOAuthTransportError } from "../agents/mcp-oauth-transport-error.js";
 import { completeOAuthCallback } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";

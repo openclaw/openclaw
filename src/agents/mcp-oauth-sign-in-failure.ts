@@ -1,10 +1,10 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isTransientNetworkError } from "../infra/retryable-network-errors.js";
-import { findMcpOAuthTransportError } from "./mcp-http-fetch.js";
 import {
   McpOAuthClientConfigError,
   McpOAuthCredentialsRetainedError,
 } from "./mcp-oauth-provider.js";
+import { findMcpOAuthTransportError } from "./mcp-oauth-transport-error.js";
 
 export async function createMcpOAuthSignInError(error: unknown, fallback: string): Promise<Error> {
   const failure = await describeMcpOAuthSignInFailure(error);

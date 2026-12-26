@@ -2,7 +2,6 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import type { Command } from "commander";
 import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/schema/wizard.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { findMcpOAuthTransportError } from "../agents/mcp-http-fetch.js";
 import { resolveMcpOAuthClientSecret } from "../agents/mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import {
@@ -10,6 +9,7 @@ import {
   type McpOAuthLoginLifecycle,
 } from "../agents/mcp-oauth-provider.js";
 import { describeMcpOAuthSignInFailure } from "../agents/mcp-oauth-sign-in-failure.js";
+import { findMcpOAuthTransportError } from "../agents/mcp-oauth-transport-error.js";
 import {
   clearMcpOAuthCredentials,
   completeMcpOAuthAuthorization,
