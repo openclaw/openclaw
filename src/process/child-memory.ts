@@ -414,7 +414,7 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
   for (const [pid, charge] of snapshot.pids) {
     const oldCharge = previous.pids.get(pid);
     newDescendant ||= !oldCharge && pid !== rootPid;
-    if (watch.sharedSwap && oldCharge && charge.swapBytes < oldCharge.swapBytes) {
+    if (watch.sharedSwap && oldCharge && charge.swapBytes !== oldCharge.swapBytes) {
       watch.sharedSwap = false;
     }
     usage.memoryBytes += charge.memoryBytes;

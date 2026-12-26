@@ -492,7 +492,7 @@ it.each([
   },
 );
 
-it.each(["private", "redistributed"])(
+it.each([1, 8, "redistributed"] as const)(
   "resumes regular pressure checks when swap becomes %s",
   async (mode) => {
     let shared = true;
@@ -501,7 +501,7 @@ it.each(["private", "redistributed"])(
       if (file.endsWith("/children")) {
         return "101 102 103";
       }
-      const retained = mode === "private" ? 1 : file.startsWith("/proc/100/") ? 24 : 0;
+      const retained = typeof mode === "number" ? mode : file.startsWith("/proc/100/") ? 24 : 0;
       const swap = shared ? 24 : retained;
       return file.endsWith("/status")
         ? `VmRSS: 20 kB\nVmSwap: ${swap} kB\n`
