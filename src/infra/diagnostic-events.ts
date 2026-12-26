@@ -7,6 +7,7 @@ import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
+import type { DatabaseEngineId } from "./database-engine/types.js";
 import type { DiagnosticAuditHealthFields } from "./diagnostic-audit-types.js";
 import {
   hasInternalDiagnosticEventInterest,
@@ -779,6 +780,7 @@ export type DiagnosticEventPrivateData = Readonly<{
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
     postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
     retainPostgres?: () => () => void;
   }>;
@@ -847,6 +849,7 @@ function reservePostgres(budget: { used: number }, slots: number): PostgresReser
 type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
+  workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
   privateData?: DiagnosticExporterPrivateData;
   hostPostgres?: true;
   postgresReservation?: PostgresReservation;
@@ -926,6 +929,7 @@ function dispatchDiagnosticEvent(
   privateData?: DiagnosticExporterPrivateData,
   options: {
     hostPluginId?: string;
+    workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
     hostPostgres?: true;
     postgresReservation?: PostgresReservation;
     trustedListenersOnly?: boolean;
@@ -988,6 +992,13 @@ function dispatchDiagnosticEvent(
             const other = { ...privateValue };
             delete other.postgres;
             privateValue = Object.freeze(other);
+          }
+          if (otel && (options.workerDatabase || Object.hasOwn(privateValue, "workerDatabase"))) {
+            const attributed = { ...privateValue, workerDatabase: options.workerDatabase };
+            if (!options.workerDatabase) {
+              delete attributed.workerDatabase;
+            }
+            privateValue = Object.freeze(attributed);
           }
           if (otel && (options.hostPluginId || Object.hasOwn(privateValue, "hostPluginId"))) {
             const attributed = { ...privateValue, hostPluginId: options.hostPluginId };
@@ -1109,6 +1120,7 @@ type EmitDiagnosticEventOptions = {
   coreModelRequestLifecycle?: CoreModelRequestLifecycleProvenance;
   coreSemanticRunProgress?: CoreSemanticRunProgressProvenance;
   hostPostgres?: DiagnosticExporterPrivateData["postgres"];
+  workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
   hostPluginId?: string;
   internal?: boolean;
   privateData?: DiagnosticEventPrivateData;
@@ -1218,6 +1230,7 @@ function emitDiagnosticEventWithTrust(
     const entry: QueuedDiagnosticEvent = {
       event: enriched,
       metadata,
+      workerDatabase: options.workerDatabase,
       privateData,
       hostPluginId,
       ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
@@ -1350,8 +1363,9 @@ export function emitTrustedDiagnosticEvent(event: DiagnosticEventInput) {
 export function emitWorkerRequestDiagnosticEvent(
   event: DiagnosticWorkerRequestFields,
   hostPostgres?: DiagnosticExporterPrivateData["postgres"],
+  workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"],
 ) {
-  emitDiagnosticEventWithTrust(event, true, { hostPostgres });
+  emitDiagnosticEventWithTrust(event, true, { hostPostgres, workerDatabase });
 }
 
 export function createQueuedDiagnosticPhaseEmitter() {
@@ -1429,11 +1443,14 @@ export function emitTrustedDiagnosticEventWithPrivateData(
   let sanitized = privateData;
   if (
     privateData &&
-    (Object.hasOwn(privateData, "hostPluginId") || Object.hasOwn(privateData, "postgres"))
+    (Object.hasOwn(privateData, "hostPluginId") ||
+      Object.hasOwn(privateData, "postgres") ||
+      Object.hasOwn(privateData, "workerDatabase"))
   ) {
     sanitized = { ...privateData };
     Reflect.deleteProperty(sanitized, "hostPluginId");
     Reflect.deleteProperty(sanitized, "postgres");
+    Reflect.deleteProperty(sanitized, "workerDatabase");
   }
   emitDiagnosticEventWithTrust(event, true, { coreModelRequestLifecycle, privateData: sanitized });
 }
