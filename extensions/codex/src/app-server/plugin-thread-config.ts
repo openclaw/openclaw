@@ -181,7 +181,7 @@ export async function buildCodexPluginThreadConfig(
           ? []
           : collectCodexPluginOwnedAppIds(inventory),
     });
-    inventory = await readInventory();
+    inventory = await readInventory(params.freshInventory ? true : undefined);
   };
   const activationRequired = inventory.records.some((record) => record.activationRequired);
   const appInventoryMissing = shouldRefreshMissingAppInventory(params, policy, inventory);
@@ -454,7 +454,15 @@ function finishPluginThreadConfig(
       version: CODEX_PLUGIN_THREAD_CONFIG_FINGERPRINT_VERSION,
       inputFingerprint: config.inputFingerprint,
       configPatch: config.configPatch ?? null,
-      policyContext,
+      policyContext: buildPluginAppPolicyContext(
+        policyContext.apps,
+        Object.fromEntries(
+          Object.entries(policyContext.pluginAppIds).map(([key, ids]) => [
+            key,
+            [...new Set(ids.map(codexAppIdentityKey))].toSorted(),
+          ]),
+        ),
+      ),
     }),
   };
 }

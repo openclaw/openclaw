@@ -913,6 +913,50 @@ describe("Codex app inventory across physical process restart", () => {
     },
   );
 
+  it("preserves a cold denial across equivalent manifest and connector ownership", async () => {
+    const f = await continuation(
+      false,
+      "cold",
+      pluginConfig,
+      {},
+      "asdk_app_0123456789abcdef0123456789abcdef",
+    );
+    expect(f.first.pluginAppPolicyContext?.apps[appId]).toBeDefined();
+    f.nativeApp.enabled = false;
+    f.process.faults.missingInventoryThreadId = f.first.threadId;
+    const boundary = f.calls.length;
+    const second = await f.process.run();
+    expect(second.threadId).toBe(f.first.threadId);
+    expect(f.process.subscribedThreads.has(f.first.threadId)).toBe(true);
+    expect(f.process.loadedThreads.get(second.threadId)?.["features.apps"]).toBe(false);
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
+    const calls = f.calls.slice(boundary);
+    expect(
+      calls.some(({ method }) => method === "thread/start" || method === "thread/unsubscribe"),
+    ).toBe(false);
+    expect(
+      calls
+        .filter(({ method }) => method === "app/installed")
+        .map(({ params }) => [params.threadId ?? "account", params.forceRefresh]),
+    ).toEqual([
+      ["account", false],
+      [f.first.threadId, false],
+      [f.first.threadId, true],
+    ]);
+  });
+
+  it("does not detach a second plugin-only lookup after a failed forced recovery", async () => {
+    const f = await continuation(false, "warm", pluginConfig);
+    f.process.faults.missingInventoryThreadId = f.first.threadId;
+    const refresh = vi.fn(async () => {}).mockRejectedValueOnce(new Error("inventory unavailable"));
+    f.process.faults.beforeAccountRefresh = refresh;
+    const second = await f.process.run();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(second.threadId).not.toBe(f.first.threadId);
+    expect(f.process.loadedThreads.get(second.threadId)?.["features.apps"]).toBe(false);
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps).toEqual({});
+  });
+
   it("keeps only verified Mail when account inventory fails during warm replacement", async () => {
     const f = await continuation(false, "warm", codexPluginConfig({ allow_all_plugins: true }), {
       [mailId]: { enabled: true },
