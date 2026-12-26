@@ -109,7 +109,7 @@ class RecentRecords {
       return false;
     }
   }
-  private read(id: string) {
+  read(id: string) {
     if (!this.stored.has(id)) {
       const row = executeSqliteQueryTakeFirstSync(
         this.db,
@@ -124,13 +124,12 @@ class RecentRecords {
     }
     return this.stored.get(id);
   }
-  // Checked before a record counts against the limits, so imported old claims cannot use them up.
-  isOldClaim(id: string): boolean {
-    const record = this.read(id)?.record;
-    return record !== undefined && this.isOld(record);
-  }
-  private isOld({ kind, metadata }: LoadedRecord): boolean {
-    return kind === "claim" && !isRecent(metadata.recorded_at, Date.parse(this.at));
+  private isInTime({ kind, metadata }: LoadedRecord): boolean {
+    const at = Date.parse(this.at);
+    return (
+      Date.parse(metadata.recorded_at) <= at &&
+      (kind !== "claim" || isRecent(metadata.recorded_at, at))
+    );
   }
   private find(id: string): LoadedRecord | undefined {
     if (this.present.has(id)) {
@@ -203,12 +202,7 @@ class RecentRecords {
   }
   entry(id: string): Entry | undefined {
     const record = this.load(id);
-    if (
-      !record ||
-      !listable(record) ||
-      Date.parse(record.metadata.recorded_at) > Date.parse(this.at) ||
-      !this.supported(record)
-    ) {
+    if (!record || !listable(record) || !this.isInTime(record) || !this.supported(record)) {
       return undefined;
     }
     const row = executeSqliteQueryTakeFirstSync(
@@ -230,7 +224,7 @@ class RecentRecords {
     return label &&
       label.kind === record.kind &&
       listable(label) &&
-      !this.isOld(label) &&
+      this.isInTime(label) &&
       this.hasEvidence(label) &&
       this.supported(label)
       ? { record, label }
@@ -348,23 +342,28 @@ export function readRecentIndex(
       }
     }
   };
-  let skipped = false;
+  let extra = 0;
   for (const id of new Set(rows.map((row) => row.id))) {
-    if ((pages.size >= MAX_PAGES && claims.size >= MAX_CLAIMS) || records.full) {
+    const claimsDone = claims.size >= MAX_CLAIMS;
+    const pagesDone = pages.size >= MAX_PAGES;
+    if (records.full || (claimsDone && (pagesDone || extra++ >= MAX_CHECKED_RECORDS))) {
       break;
     }
-    if (records.isOldClaim(id)) {
-      skipped = true;
-    } else {
-      add(id);
+    // Skip what cannot be listed before it counts against the limits.
+    const record = records.read(id)?.record;
+    if (record?.kind === "claim") {
+      if (claimsDone || !isRecent(record.metadata.recorded_at, asOf)) {
+        continue;
+      }
+    } else if (record && (pagesDone || record.kind !== "page")) {
+      continue;
     }
+    add(id);
   }
-  // Old claims filled the window, so a recent claim may lie behind it.
+  // A recent claim may lie behind the limits.
   if (
-    skipped &&
     claims.size < MAX_CLAIMS &&
-    newest.length === HISTORY_ROWS &&
-    isRecent(rows.at(-1)!.at, asOf)
+    (records.full || (newest.length === HISTORY_ROWS && isRecent(rows.at(-1)!.at, asOf)))
   ) {
     throw new ScanRequired();
   }

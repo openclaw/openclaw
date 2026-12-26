@@ -623,6 +623,38 @@ it("lists only claims recorded in the last 14 days, whatever number of old ones 
   expect(scanned).toContain(`- fact: ${text}`);
 });
 
+it("keeps a recent claim when many newer pages follow it", async () => {
+  const f = await memoryFixture(tempDirs);
+  await claim(f, "The ferry leaves at nine.");
+  const future = (title: string, at: string) =>
+    writeFile(
+      path.join(f.root, "private", "notes", "dated.md"),
+      record({ id: "synthetic_dated", title, type: "note", recorded_at: at, updated_at: at }),
+    );
+  await f.save("Healthy page");
+  await future("Dated tomorrow", new Date(Date.now() + 86_400_000).toISOString());
+  await search(f);
+  const at = Date.now();
+  await setTimeout(5);
+  await future("Dated in January", "2026-01-01T00:00:00Z");
+  await search(f);
+  const open = await newChat(f, at);
+  expect(open).toContain("- note: Healthy page");
+  expect(open).not.toContain("Dated");
+
+  for (let n = 0; n < 200; n++) {
+    await writeFile(
+      path.join(f.root, "private", "notes", `newer-${n}.md`),
+      record({ id: `synthetic_newer_${n}`, title: `Newer page ${n}`, type: "note" }),
+    );
+  }
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("- note: Newer page");
+  expect(index).toContain("- fact: The ferry leaves at nine.");
+});
+
 it("keeps later saves out of an open chat after the clock steps back", async () => {
   const f = await memoryFixture(tempDirs);
   for (const title of ["First page", "Second page", "Third page", "Fourth page"]) {
