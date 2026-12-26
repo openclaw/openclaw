@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { listAgentIds } from "../agents/agent-roster.js";
-import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import { resolveAgentRunCwd, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -58,7 +58,12 @@ function listDirectories(directory: string): string[] {
 
 function readManifest(target: string): Manifest | undefined {
   try {
-    return JSON.parse(fs.readFileSync(path.join(target, MANIFEST_NAME), "utf8")) as Manifest;
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(target, MANIFEST_NAME), "utf8"),
+    ) as Partial<Manifest> | null;
+    return typeof manifest?.agentId === "string" && typeof manifest.from === "string"
+      ? (manifest as Manifest)
+      : undefined;
   } catch {
     return undefined;
   }
@@ -76,6 +81,8 @@ function findInterrupted(env: NodeJS.ProcessEnv): Candidate[] {
     }),
   );
 }
+
+const movedDatabase = (target: string) => path.join(target, "agent", DATABASE_NAME);
 
 function findCandidates(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): Candidate[] {
   const agentIds = new Set(listAgentIds(cfg).map((id) => normalizeAgentId(id)));
@@ -152,6 +159,7 @@ function findHolder(
   const configured = [
     ...resolveConfiguredAgentDatabaseCandidatePaths(cfg, { env }),
     ...agentIds.map((agentId) => resolveAgentWorkspaceDir(cfg, agentId, env)),
+    ...agentIds.flatMap((agentId) => resolveAgentRunCwd(cfg, agentId) ?? []),
     ...collectStrings(cfg)
       .filter((value) => value.startsWith("~") || value.includes("/") || value.includes(path.sep))
       .flatMap((value) =>
@@ -181,15 +189,18 @@ function findHolder(
   return undefined;
 }
 
-function findOwnerProblem(candidate: FormerDatabase, env: NodeJS.ProcessEnv): string | undefined {
-  // An interrupted archive may already have moved the database away.
-  if (!fs.existsSync(candidate.path)) {
+function findOwnerProblem(candidate: Candidate, env: NodeJS.ProcessEnv): string | undefined {
+  // An interrupted archive may already have moved the database into the archive.
+  const database = [candidate.path]
+    .concat(candidate.interrupted ? movedDatabase(candidate.interrupted) : [])
+    .find((pathname) => fs.existsSync(pathname));
+  if (!database) {
     return undefined;
   }
   try {
     const read = withOpenClawAgentDatabaseReadOnly(({ db }) => readExistingAgentSchemaMeta(db), {
       agentId: candidate.agentId,
-      path: candidate.path,
+      path: database,
       env,
     });
     return read.found && read.value?.agentId ? undefined : "its owner could not be read";
@@ -212,7 +223,7 @@ export function hasFormerAgentDatabaseWork(cfg: OpenClawConfig, env: NodeJS.Proc
     (candidate) =>
       (!candidate.interrupted ||
         fs.existsSync(candidate.path) ||
-        fs.existsSync(path.join(candidate.interrupted, "agent", DATABASE_NAME))) &&
+        fs.existsSync(movedDatabase(candidate.interrupted))) &&
       !findHolder(cfg, env, candidate) &&
       !findOwnerProblem(candidate, env),
   );
@@ -323,8 +334,7 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
         warnings.push(`Left former agent database ${candidate.path} in place: ${holder}.`);
         continue;
       }
-      const archived =
-        candidate.interrupted && path.join(candidate.interrupted, "agent", DATABASE_NAME);
+      const archived = candidate.interrupted && movedDatabase(candidate.interrupted);
       if (archived && !fs.existsSync(candidate.path) && !fs.existsSync(archived)) {
         warnings.push(
           `Left former agent database ${candidate.path} registered: neither it nor ${archived} exists.`,

@@ -95,7 +95,7 @@ async function archive(cfg: OpenClawConfig) {
   }
 }
 
-const config = (entries: Record<string, { agentDir?: string; workspace?: string }>) =>
+const config = (entries: Record<string, { agentDir?: string; cwd?: string; workspace?: string }>) =>
   ({ agents: { ownership: "explicit", entries } }) as OpenClawConfig;
 
 function sessionKeys(pathname: string) {
@@ -202,6 +202,37 @@ it("keeps the registration when an interrupted archive has no database", async (
   });
 });
 
+it("keeps the registration when the moved database has no readable owner", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const target = archiveOf(stateDir, 1);
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(
+      path.join(target, "archive.json"),
+      JSON.stringify({ agentId: "scribe", from: former, state: "moving" }),
+    );
+    fs.renameSync(path.dirname(former), path.join(target, "agent"));
+    const moved = path.join(target, "agent", "openclaw-agent.sqlite");
+    fs.writeFileSync(`${moved}.empty`, "");
+    fs.renameSync(`${moved}.empty`, moved);
+    await archive(config({ scribe: {} }));
+    expect(registeredPaths()).toContain(former);
+  });
+});
+
+it.each([
+  ["no source path", { agentId: "scribe", state: "moving" }],
+  ["a numeric source path", { agentId: "scribe", from: 1, state: "moving" }],
+  ["no content", null],
+])("ignores an archive manifest with %s", async (_label, manifest) => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    fs.mkdirSync(archiveOf(stateDir, 1), { recursive: true });
+    fs.writeFileSync(path.join(archiveOf(stateDir, 1), "archive.json"), JSON.stringify(manifest));
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(false);
+  });
+});
+
 it("leaves a database whose owner cannot be read", async () => {
   await withFormerStore(async ({ former }) => {
     await closeOpenClawAgentDatabasesAsync();
@@ -267,6 +298,18 @@ it("keeps the registry entry of a missing database that Doctor did not move", as
 });
 
 it.each([
+  [
+    "an agent working directory",
+    (former: string) => config({ scribe: { cwd: path.dirname(former) } }),
+  ],
+  [
+    "the default working directory",
+    (former: string) => {
+      const cfg = config({ scribe: {} });
+      cfg.agents!.defaults = { cwd: path.relative(process.cwd(), path.dirname(former)) };
+      return cfg;
+    },
+  ],
   [
     "another agent directory setting",
     (former: string) => config({ scribe: {}, clerk: { agentDir: path.dirname(former) } }),
