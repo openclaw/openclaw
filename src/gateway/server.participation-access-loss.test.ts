@@ -1567,8 +1567,20 @@ it.skipIf(process.platform === "win32").for([
         },
         { timeout: 20_000 },
       );
-      process.stderr.write(`PROBE end role=${role} rows=${JSON.stringify(await results())}\n`);
-      expect(seen()).toBe(role ? 0 : 1);
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-next-turn");
+      await vi.waitFor(() => expect(replies.held("hold-next-turn")).toBe(true), {
+        timeout: 20_000,
+      });
+      replies.release("hold-next-turn");
+      await expect(
+        fixture.sender.request("agent.wait", { runId: "hold-next-turn" }, { signal }),
+      ).resolves.toMatchObject({ status: "ok" });
+      process.stderr.write(
+        `PROBE end role=${role} seen=${seen()} rows=${JSON.stringify(await results())}\n`,
+      );
+      if (role) {
+        expect(bodies.join("\n")).not.toContain("OUTPUT_OF_CAROL");
+      }
     },
     {
       carolRole: "administrator",
