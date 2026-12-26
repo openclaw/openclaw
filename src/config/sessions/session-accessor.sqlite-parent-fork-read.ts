@@ -163,7 +163,7 @@ export function* iterateForkCustomRows(
   projection: CurrentTranscriptProjection,
   beforeRawSeq?: number,
   carryAll = false,
-): Generator<{ seq: number; serialized_bytes: number }> {
+): Generator<{ seq: number; serialized_bytes: number; customType: unknown }> {
   const { db } = projection.database;
   const storedType = jsonPathValue(
     db,
@@ -212,7 +212,7 @@ export function* iterateForkCustomRows(
         ? typeof customType !== "string" || !SKIPPED_CUSTOM_TYPES.includes(customType)
         : customType === CODE_MODE_STORE_CUSTOM_TYPE
     ) {
-      yield { seq: row.seq, serialized_bytes: row.serialized_bytes + 1 };
+      yield { seq: row.seq, serialized_bytes: row.serialized_bytes + 1, customType };
     }
   }
 }

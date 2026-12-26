@@ -91,7 +91,7 @@ function readThreadContextSource(
   return readSqliteParentForkContextSource(
     database,
     { agentId: database.agentId, path: database.path, sessionId },
-    { forkFrom, carryCustomEntries: true, skipLabels },
+    { forkFrom, threadFork: true, skipLabels },
   );
 }
 

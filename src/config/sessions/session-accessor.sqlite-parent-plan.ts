@@ -156,7 +156,7 @@ export function readSqliteParentForkContextSource(
   scope: ResolvedTranscriptReadScope,
   options: {
     forkFrom?: "last-completed";
-    carryCustomEntries?: boolean;
+    threadFork?: boolean;
     skipLabels?: boolean;
   } = {},
 ) {
@@ -165,12 +165,11 @@ export function readSqliteParentForkContextSource(
     const readContext = createSessionTranscriptActiveContextReader(
       {
         compaction: true,
-        carryCustomEntries: options.carryCustomEntries,
+        carryCustomEntries: true,
+        threadFork: options.threadFork,
         forkFrom: options.forkFrom ?? "current",
         ignoreReadFence: true,
-        maxMaterializedBytes: options.carryCustomEntries
-          ? MAX_THREAD_FORK_BYTES
-          : MAX_CONTEXT_FORK_BYTES,
+        maxMaterializedBytes: options.threadFork ? MAX_THREAD_FORK_BYTES : MAX_CONTEXT_FORK_BYTES,
         onEntry: (event, { rawSeq }) => void positions.set(asOptionalRecord(event)?.id, rawSeq),
       },
       true,
@@ -178,7 +177,7 @@ export function readSqliteParentForkContextSource(
     const snapshot = readCurrentProjectionSnapshot(database, scope, (projection) =>
       resolveParentForkContextSource(
         readContext(projection),
-        options.carryCustomEntries && !options.skipLabels
+        options.threadFork && !options.skipLabels
           ? iterateForkLabels(projection, positions)
           : undefined,
       ),
