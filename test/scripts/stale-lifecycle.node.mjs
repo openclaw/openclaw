@@ -624,6 +624,11 @@ describe("Barnacle maintainer handoffs", () => {
     const seed = handOff(snapshot(), DECISION);
     seed.pr.head.sha = "b".repeat(40);
     seed.workflowRuns[0].head_sha = seed.pr.head.sha;
+    seed.workflowRuns[0].created_at = "2026-09-03T00:00:00Z";
+    seed.comments[0] = comment(1, noticeBody(seed.pr), "2026-09-15T00:00:00Z");
+    seed.timeline = [statusEvent(DECISION, "2026-09-22T00:00:00Z")];
+    assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
+    seed.comments.shift();
     seed.workflowRuns[0].created_at = RECENT;
     assert.equal(evaluateItem(seed, NOW).action, "unmark");
     assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");

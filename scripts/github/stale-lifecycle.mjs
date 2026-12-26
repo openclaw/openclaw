@@ -261,7 +261,7 @@ function labelHandoff(snapshot, witnesses) {
   }
   if (marker.head !== pr.head.sha) {
     const headAt = witnesses[0]?.at;
-    return headAt > marker.at ? { released: Math.max(released, headAt) } : unknown;
+    return headAt > Math.max(marker.at, since) ? { released: Math.max(released, headAt) } : unknown;
   }
   const changed = snapshot.reviews.findLast(
     (review) =>
