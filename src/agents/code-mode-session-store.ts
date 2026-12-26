@@ -142,7 +142,10 @@ function replayAdmitted(
     return projection;
   }
   for (const [scope, snapshot] of evicted) {
-    replaySnapshots.evictedRetention = snapshot.retention;
+    replaySnapshots.evictedRetention = Math.max(
+      replaySnapshots.evictedRetention,
+      snapshot.retention,
+    );
     discardReplaySnapshot(scope);
   }
   replaySnapshots.unsubscribe ??= sessionChanges.subscribeFacts((change) => {
