@@ -47,6 +47,7 @@ import {
   buildAskUserAnswers,
   deliverAgentHarnessQuestionPrompt,
   deliverAgentHarnessUserInputPrompt,
+  formatFixedQuestionChoices,
   type RunAgentHarnessGatewayQuestionParams,
 } from "./user-input-bridge.js";
 import type { AgentHarnessUserInputQuestion } from "./user-input-types.js";
@@ -60,6 +61,7 @@ type PendingAgentGatewayQuestion = {
   answerAuthority?: PreparedQuestionAnswerAuthority;
 
   questions: readonly AgentHarnessUserInputQuestion[];
+  formatText?: (text: string) => string;
   gatewayCall: GatewayQuestionCall;
   supportsSourceBound: boolean;
   registration: Promise<unknown>;
@@ -158,6 +160,7 @@ export function registerPendingAgentQuestion(params: {
   sessionKey: string;
   agentId?: string;
   questions: readonly AgentHarnessUserInputQuestion[];
+  formatText?: (text: string) => string;
   gatewayCall?: AgentHarnessQuestionGatewayCall | AgentQuestionDispatcher;
   answer?: Promise<QuestionWaitAnswerResult>;
   onCancel?: (resolvedBy: string) => void;
@@ -271,6 +274,7 @@ export async function claimPendingAgentQuestionAnswerFromCaller(params: {
   caller: ReplyToolAuthorityOverlay;
   assertSourceCurrent: () => void;
   onAnswerProcessed?: () => void;
+  onFixedChoiceRejected?: (choices: string) => void;
 }): Promise<boolean | "requester-mismatch"> {
   const state = params.sessionKey ? pendingAgentQuestions.get(params.sessionKey.trim()) : undefined;
   if (!state || state.resolving) {
@@ -304,10 +308,11 @@ export async function claimPendingAgentQuestionAnswerFromCaller(params: {
     }
     return refuseQuestionDispatch(error);
   }
-  const { sessionKey, text, persist, sourceRecorder, onAnswerProcessed } = params;
+  const { sessionKey, text, persist, sourceRecorder } = params;
+  const { onAnswerProcessed, onFixedChoiceRejected } = params;
   return claimQuestionAnswer(
     { sessionKey, text, persist, sourceRecorder, authority },
-    { onAnswerProcessed },
+    { onAnswerProcessed, onFixedChoiceRejected },
   );
 }
 
@@ -342,6 +347,7 @@ export function capturePendingChannelQuestion(sessionKey: string, scope: string)
     >,
     assertCurrent: () => Promise<void>,
     settleBeforeCreator?: () => void,
+    onFixedChoiceRejected?: (choices: string) => void,
   ) =>
     pendingAgentQuestions.get(key) === captured &&
     claimQuestionAnswer(
@@ -350,6 +356,7 @@ export function capturePendingChannelQuestion(sessionKey: string, scope: string)
         assertPreparedCurrent: assertCurrent,
         onAnswerProcessed: settleBeforeCreator,
         onSourcePersistenceFailed: settleBeforeCreator,
+        onFixedChoiceRejected,
       },
     );
 }
@@ -365,6 +372,7 @@ async function claimQuestionAnswer(
   params: Parameters<typeof claimPendingAgentQuestionAnswer>[0],
   options: {
     onAnswerProcessed?: () => void;
+    onFixedChoiceRejected?: (choices: string) => void;
     assertPreparedCurrent?: () => Promise<void>;
     onSourcePersistenceFailed?: () => void;
   } = {},
@@ -466,6 +474,10 @@ async function claimQuestionAnswer(
           rejection.code === "INVALID_REQUEST" &&
           rejection.reason === "QUESTION_INVALID_ANSWER"
         ) {
+          const choices = formatFixedQuestionChoices(state.questions, state.formatText);
+          if (choices) {
+            options.onFixedChoiceRejected?.(choices);
+          }
           options.onAnswerProcessed?.();
         }
         throw error;
@@ -635,6 +647,7 @@ async function runScopedAgentHarnessQuestion(
     sessionKey: params.sessionKey,
     agentId: params.agentId,
     questions: params.questions,
+    formatText: params.promptOptions?.formatText,
     gatewayCall: params.gatewayCall,
     onCancel: prompt.close,
   });

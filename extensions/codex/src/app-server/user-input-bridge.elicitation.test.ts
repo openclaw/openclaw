@@ -246,7 +246,7 @@ describe("Codex ordinary MCP elicitation adapter", () => {
       const body = `Reconnect &lt;Drive&gt; at ${escaped}.\n\n${literal ? url : escaped}\n\nOpen the link and complete the step in your browser. Then select "I've completed this step".`;
       const payload = vi.mocked(gateway.params.onBlockReply!).mock.calls[0]?.[0];
       expect(payload?.text).toBe(
-        `Codex needs confirmation:\n\nBrowser step\n${body}\n1. I've completed this step\n2. Decline\n\nReply with the number or option text.`,
+        `Codex needs confirmation:\n\nBrowser step\n${body}\n1. I've completed this step\n2. Decline - Skip this step without marking it complete\n\nReply with the number or option text.`,
       );
       expect(payload?.presentation?.blocks[0]).toEqual({ type: "text", text: body });
     },

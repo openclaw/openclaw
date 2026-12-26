@@ -62,6 +62,7 @@ export async function tryAnswerBoundAcpQuestion(
       state.turnAdoption?.assertCurrent();
     });
     let outcome: { reason: string; error?: string };
+    let fixedChoices: string | undefined;
     try {
       const answered = await claim(
         {
@@ -72,6 +73,9 @@ export async function tryAnswerBoundAcpQuestion(
         state.assertCurrentBindingRoute,
         () => {
           state.replyOperationRunState.questionInputHandled = true;
+        },
+        (choices) => {
+          fixedChoices = choices;
         },
       );
       outcome = answered ? { reason: "acp_question_answer" } : stale;
@@ -90,7 +94,9 @@ export async function tryAnswerBoundAcpQuestion(
       } else if (readQuestionRejection(error)?.reason === "QUESTION_INVALID_ANSWER") {
         outcome = {
           reason: "acp_question_answer_rejected",
-          error: "The answer was not accepted. The question is still open.",
+          error: `The answer was not accepted. The question is still open.${
+            fixedChoices ? ` ${fixedChoices}` : ""
+          }`,
         };
       } else {
         throw error;
