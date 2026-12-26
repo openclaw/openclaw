@@ -19,7 +19,6 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resetDirectoryCache } from "../infra/outbound/target-resolver.js";
 import { setGatewayRestartPolicy } from "../infra/restart.js";
 import { PluginRuntimeApplicationError, getPluginRuntimeGeneration } from "../plugins/lifecycle.js";
-import { resolveMemoryCapabilityRegistration } from "../plugins/memory-state.js";
 import { runAfterPluginLifecycleCommit } from "../plugins/plugin-lifecycle-lease.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -453,11 +452,8 @@ export function createGatewayReloadHandlers(
       const registry =
         transcriptReadersBefore === undefined ? undefined : params.getPluginRegistry();
       if (registry && describeMemoryTranscriptReaders(registry) !== transcriptReadersBefore) {
-        const memoryOwner = resolveMemoryCapabilityRegistration(
-          registry.memoryCapabilities,
-        )?.pluginId;
         for (const entry of registry.services) {
-          if (entry.pluginId === memoryOwner) {
+          if (entry.service.reload?.memoryTranscriptReaders) {
             restartServices.add(entry.id);
           }
         }

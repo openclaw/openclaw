@@ -216,7 +216,7 @@ export function registerGatewayTargetedServiceReloadTests({
         before: [],
         readers: [["reader", "all"]],
         replaced: ["reader"],
-        restarted: ["memory-index", "memory-intents"],
+        restarted: ["memory-index"],
       },
       {
         change: "keeps the chat readers",
@@ -237,37 +237,33 @@ export function registerGatewayTargetedServiceReloadTests({
         before: [["reader", "all"]],
         readers: [["reader", ["all"]]],
         replaced: ["reader"],
-        restarted: ["memory-index", "memory-intents"],
+        restarted: ["memory-index"],
       },
       {
         change: "removes the reader while replacing the memory plugin",
         before: [["reader", "all"]],
         readers: [],
         replaced: ["reader", "memory"],
-        restarted: ["memory-index", "memory-intents"],
+        restarted: ["memory-index"],
       },
     ] as const)(
-      "restarts the memory plugin's services only when a plugin reload changes the readers ($change)",
+      "restarts transcript-reader services only when a plugin reload changes the readers ($change)",
       async ({ before, readers, replaced, restarted }) => {
-        const services = [
-          createServiceRegistration({ id: "memory-index", start() {} }, { pluginId: "memory" }),
-          createServiceRegistration({ id: "memory-intents", start() {} }, { pluginId: "memory" }),
-          createServiceRegistration({ id: "other-service", start() {} }, { pluginId: "other" }),
-        ];
-        const memoryCapability = {
-          pluginId: "memory",
-          capability: {},
-          memorySlotSelected: true,
-        };
+        const memoryIndex = createServiceRegistration(
+          {
+            id: "memory-index",
+            start() {},
+            reload: { configPrefixes: [], memoryTranscriptReaders: true },
+          },
+          { pluginId: "memory" },
+        );
         let registry = createTestRegistry([]);
-        registry.services.push(...services);
-        registry.memoryCapabilities.push(memoryCapability);
+        registry.services.push(memoryIndex);
         for (const [pluginId, agentIds] of before) {
           registry.memoryTranscriptReaders.push({ pluginId, reader: { agentIds } });
         }
         const next = createTestRegistry([]);
-        next.services.push(...services);
-        next.memoryCapabilities.push(memoryCapability);
+        next.services.push(memoryIndex);
         for (const [pluginId, agentIds] of readers) {
           next.memoryTranscriptReaders.push({ pluginId, reader: { agentIds } });
         }
