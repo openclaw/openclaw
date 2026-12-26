@@ -301,20 +301,27 @@ function removeProfileFromStoreClone(
 
 function wouldChangeEffectiveAccountOrder(params: {
   cfg: OpenClawConfig;
+  local: StoredOAuthCredential;
   localStore: AuthProfileStore;
   mainStore: AuthProfileStore;
   profileId: string;
   main: StoredOAuthCredential;
+  now: number;
 }): boolean {
-  const { cfg, localStore, mainStore, profileId, main } = params;
+  const { cfg, local, localStore, mainStore, profileId, main, now } = params;
   const afterLocal = removeProfileFromStoreClone(localStore, profileId);
-  const beforeLocal: AuthProfileStore = {
-    ...afterLocal,
-    profiles: {
-      ...localStore.profiles,
-      [profileId]: main,
-    },
-  };
+  const beforeLocal: AuthProfileStore = hasUsableOAuthCredential(local, {
+    now,
+    refreshMarginMs: 0,
+  })
+    ? localStore
+    : {
+        ...localStore,
+        profiles: {
+          ...localStore.profiles,
+          [profileId]: main,
+        },
+      };
   const beforeOrder = resolveAuthProfileOrder({
     cfg,
     store: mergeAuthProfileStores(mainStore, beforeLocal),
@@ -354,10 +361,12 @@ function shouldRemoveLocalOAuthShadow(params: {
     !coversRefreshGrantLifetime(local, main, now) ||
     wouldChangeEffectiveAccountOrder({
       cfg,
+      local,
       localStore,
       mainStore,
       profileId,
       main,
+      now,
     })
   ) {
     return false;
@@ -366,7 +375,8 @@ function shouldRemoveLocalOAuthShadow(params: {
     return false;
   }
   if (
-    hasUsableOAuthCredential(local, { now, refreshMarginMs: 0 }) &&
+    (hasUsableOAuthCredential(local, { now, refreshMarginMs: 0 }) ||
+      hasRefreshableOAuthGrant(local, now)) &&
     isProfileUsageUnusable(mainUsageStats, now)
   ) {
     return false;

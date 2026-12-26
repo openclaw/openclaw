@@ -637,6 +637,79 @@ describe("stale OAuth profile shadow doctor repair", () => {
     });
   });
 
+  it("preserves local lastUsed automatic order and refreshable expired-access logins during shared blocks", async () => {
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    const mainDir = path.join(stateDir, "agents", "main", "agent");
+    const workId = "openai:work";
+    const personalId = "openai:personal";
+    const refreshableBlockedId = "anthropic:refreshable-blocked";
+    const equivalentWork = oauthCredential({
+      provider: "openai",
+      accountId: "ws-work",
+      access: "work-same-access",
+      refresh: "work-same-refresh",
+      expires: now + 3_600_000,
+    });
+    const localRefreshable = oauthCredential({
+      provider: "anthropic",
+      accountId: "acct-anth",
+      access: "anth-expired-access",
+      refresh: "anth-usable-refresh",
+      expires: now - 60_000,
+    });
+    writePersistedAuthProfileStoreRaw({
+      version: 1,
+      profiles: {
+        [workId]: equivalentWork,
+        [personalId]: oauthCredential({
+          provider: "openai",
+          accountId: "ws-personal",
+          access: "personal-access",
+          refresh: "personal-refresh",
+          expires: now + 3_600_000,
+        }),
+        [refreshableBlockedId]: oauthCredential({
+          provider: "anthropic",
+          accountId: "acct-anth",
+          access: "anth-renewed-access",
+          refresh: "anth-renewed-refresh",
+          expires: now + 3_600_000,
+        }),
+      },
+      usageStats: {
+        [personalId]: { lastUsed: now - 10_000 },
+        [refreshableBlockedId]: {
+          blockedUntil: now + 3_600_000,
+          blockedReason: "subscription_limit",
+        },
+      },
+    });
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          [workId]: equivalentWork,
+          [refreshableBlockedId]: localRefreshable,
+        },
+        usageStats: {
+          [workId]: { lastUsed: now - 1_000 },
+          [refreshableBlockedId]: { lastUsed: now - 5_000 },
+        },
+      },
+      mainDir,
+    );
+
+    const { hits } = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+    expect(hits).toEqual([]);
+
+    const result = await repairStaleOAuthProfileShadows({ cfg: {} });
+    expect(result).toEqual({ changes: [], warnings: [] });
+    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual({
+      [workId]: equivalentWork,
+      [refreshableBlockedId]: localRefreshable,
+    });
+  });
+
   it("repairs shadows against the OPENCLAW_AGENT_DIR shared-main store", async () => {
     const profileId = "anthropic:default";
     const relocatedMainAgentDir = path.join(tempRoot, "relocated-main-agent");
