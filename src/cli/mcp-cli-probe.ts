@@ -113,11 +113,13 @@ export async function probeMcpServers(
       cleanupError = `${formatErrorMessage(err)}. Rerun this command; if local cleanup still fails, restart the process that owns the MCP connection.`;
     }
   }
+  const blockedBySecret = secretDiagnostics.filter(({ serverName }) => !result.servers[serverName]);
+  const blockedServers = new Set(blockedBySecret.map(({ serverName }) => serverName));
   return {
     ...result,
     diagnostics: [
-      ...secretDiagnostics.filter(({ serverName }) => !result.servers[serverName]),
-      ...result.diagnostics,
+      ...blockedBySecret,
+      ...result.diagnostics.filter(({ serverName }) => !blockedServers.has(serverName)),
     ],
     ...(cleanupError ? { cleanupError } : {}),
   };

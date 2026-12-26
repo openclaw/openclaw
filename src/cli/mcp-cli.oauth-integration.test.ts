@@ -608,6 +608,39 @@ it("probes with a valid bearer and reports the missing app secret once a refresh
   }, true);
 });
 
+it.each([
+  { signIn: "missing", expired: false },
+  { signIn: "expired", expired: true },
+])("reports only the missing app secret when the sign-in is $signIn", async ({ expired }) => {
+  await withSavedRegisteredSignIn(async ({ sessionParams, save }) => {
+    const { run, set } = createCli();
+    const server = sessionParams.cfg.mcp?.servers?.fixture ?? expect.fail("Missing fixture server");
+    await set(server);
+    const { url, transport } = server;
+    const headers = { Authorization: "Bearer fixture-refreshed-access-token" };
+    await run("set", "healthy", JSON.stringify({ url, transport, headers }));
+    await run("set", "broken", JSON.stringify({ url: `${url}-unknown`, transport }));
+    if (expired) {
+      save(-1_000, "fixture-expired-access-token");
+    }
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    await run("probe", "--json");
+    expect(writeJson).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        tools: ["healthy__read_page"],
+        diagnostics: [
+          expect.objectContaining({
+            serverName: "fixture",
+            message: expect.stringContaining(missingSecret),
+          }),
+          expect.objectContaining({ serverName: "broken" }),
+        ],
+      }),
+    );
+  }, true);
+});
+
 it.each([false, true])("logs in and probes (pre-registered client: %s)", async (registered) => {
   await withTempHome(`openclaw-mcp-login-${randomUUID()}-`, async () => {
     const fixture = await startOAuthFixture({ registered });
