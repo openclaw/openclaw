@@ -1,4 +1,5 @@
 import { SdkHttpError, type Client, type Transport } from "@modelcontextprotocol/client";
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { logWarn } from "../logger.js";
 import { settlesWithin } from "../shared/settle-within.js";
@@ -19,6 +20,11 @@ type LifecycleSession = {
 };
 
 class McpClientConnectTimeoutError extends Error {}
+
+// Remote session termination (streamable-http DELETE) is best-effort server-side cleanup. It runs
+// inside the local close budget, so give it a short slice of its own: a server that holds or
+// ignores the DELETE must not make a completed local close look unconfirmed.
+const REMOTE_SESSION_TERMINATION_BUDGET_MS = 1_000;
 
 export function isMcpHttpSessionExpired(
   session: Pick<LifecycleSession, "transport" | "transportType">,
@@ -164,9 +170,25 @@ export async function disposeMcpClient(
   try {
     const graceful = (async () => {
       if (session.transportType === "streamable-http") {
-        try {
-          await session.transport.terminateSession?.();
-        } catch {
+        const remoteTermination = (async (): Promise<"terminated" | "rejected"> => {
+          try {
+            await session.transport.terminateSession?.();
+            return "terminated";
+          } catch {
+            return "rejected";
+          }
+        })();
+        const termination = await raceWithTimeout(
+          remoteTermination,
+          Math.min(timeoutMs, REMOTE_SESSION_TERMINATION_BUDGET_MS),
+          () => "timed-out" as const,
+          { ref: false },
+        );
+        if (termination === "timed-out") {
+          logWarn(
+            "bundle-mcp: remote session termination did not settle in time; continuing local cleanup",
+          );
+        } else if (termination === "rejected") {
           logWarn(
             "bundle-mcp: remote session termination was not confirmed; continuing local cleanup",
           );

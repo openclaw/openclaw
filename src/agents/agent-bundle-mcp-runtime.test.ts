@@ -2247,46 +2247,72 @@ describe("disposeSession timeout", () => {
     },
   );
 
-  it("retains uncertain HTTP cleanup after runtime eviction", { timeout: 15_000 }, async () => {
-    const dispose = mcpClientLifecycle.disposeMcpClient;
-    const disposing = vi
-      .spyOn(mcpClientLifecycle, "disposeMcpClient")
-      .mockImplementation((session) => dispose(session, 50));
-    onTestFinished(() => disposing.mockRestore());
-    const manager = createManager();
-    const termination = createDeferred();
-    const server = await startCatalogRecoveryMcpServer("hanging-delete-server", {
-      holdTermination: termination.promise,
-    });
-    try {
-      const runtime = await manager.getOrCreate(
-        sessionParams(
-          "session-streamable-http-dispose",
-          mcpConfig({ hangingDelete: httpServer(server.url) }),
-        ),
-      );
-      expect((await runtime.getCatalog()).tools).toHaveLength(1);
-      const materialized = await materializeTools({ runtime });
-      const start = Date.now();
-      await runtime.dispose();
-      expect(Date.now() - start).toBeLessThan(1_000);
-      expect(server.terminationCount()).toBe(1);
-      await manager.disposeSession(runtime.sessionId);
-      expect(manager.listRuntimeKeys()).toEqual([]);
-      const cleanupScope = createAgentCleanupScope();
-      await cleanupScope.run(async () => {
-        const failure: unknown = await materialized.dispose().catch((error: unknown) => error);
-        expect(failure).toBeInstanceOf(Error);
-        expect(isRecordedModelFallbackStop(failure)).toBe(true);
-        await expect(materialized.dispose()).rejects.toThrow("could not confirm closure");
+  it.each([
+    { localClose: "succeeds", rejectLocalClose: false },
+    { localClose: "rejects", rejectLocalClose: true },
+  ])(
+    "retains the HTTP cleanup outcome after eviction when the server holds DELETE and local close $localClose",
+    { timeout: 20_000 },
+    async ({ rejectLocalClose }) => {
+      const manager = createManager();
+      const termination = createDeferred();
+      const server = await startCatalogRecoveryMcpServer("hanging-delete-server", {
+        holdTermination: termination.promise,
       });
-      expect(cleanupScope.outcome).toBe("uncertain");
-    } finally {
-      termination.resolve();
-      await manager.disposeAll();
-      await server.close();
-    }
-  });
+      try {
+        const runtime = await manager.getOrCreate(
+          sessionParams(
+            "session-streamable-http-dispose",
+            mcpConfig({ hangingDelete: httpServer(server.url) }),
+          ),
+        );
+        expect((await runtime.getCatalog()).tools).toHaveLength(1);
+        const materialized = await materializeTools({ runtime });
+        if (rejectLocalClose) {
+          const dispose = mcpClientLifecycle.disposeMcpClient;
+          const disposing = vi
+            .spyOn(mcpClientLifecycle, "disposeMcpClient")
+            .mockImplementationOnce((session, timeoutMs) =>
+              dispose(
+                {
+                  ...session,
+                  client: {
+                    close: async () => {
+                      await session.client.close();
+                      throw new Error("local MCP client close rejected");
+                    },
+                  },
+                },
+                timeoutMs,
+              ),
+            );
+          onTestFinished(() => disposing.mockRestore());
+        }
+        const start = Date.now();
+        await runtime.dispose();
+        expect(Date.now() - start).toBeLessThan(2_500);
+        expect(server.terminationCount()).toBe(1);
+        await manager.disposeSession(runtime.sessionId);
+        expect(manager.listRuntimeKeys()).toEqual([]);
+        const cleanupScope = createAgentCleanupScope();
+        await cleanupScope.run(async () => {
+          if (rejectLocalClose) {
+            const failure: unknown = await materialized.dispose().catch((error: unknown) => error);
+            expect(failure).toBeInstanceOf(Error);
+            expect(isRecordedModelFallbackStop(failure)).toBe(true);
+            await expect(materialized.dispose()).rejects.toThrow("could not confirm closure");
+          } else {
+            await expect(materialized.dispose()).resolves.toBeUndefined();
+          }
+        });
+        expect(cleanupScope.outcome).toBe(rejectLocalClose ? "uncertain" : "closed");
+      } finally {
+        termination.resolve();
+        await manager.disposeAll();
+        await server.close();
+      }
+    },
+  );
 
   it(
     "awaits sibling handshakes across catalog invalidation",
