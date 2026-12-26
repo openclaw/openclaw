@@ -62,7 +62,10 @@ import {
   hasVisibleCommittedMessagingToolDeliveryEvidence,
 } from "../delivery-evidence.js";
 import { buildSourceReplyPayloadState } from "./source-reply-payloads.js";
-import { createToolFailureWarningPayload } from "./tool-error-warning.js";
+import {
+  createToolFailureWarningPayload,
+  createUnconfirmedApprovalNotice,
+} from "./tool-error-warning.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 function renderNativeAssistantReply(
@@ -485,6 +488,9 @@ export function buildEmbeddedRunPayloads(params: {
       keptAnswer: segment.keptAnswer,
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
     });
+    if (segment.approvalDeliveryUnconfirmed) {
+      replyItems.push(createUnconfirmedApprovalNotice());
+    }
     for (const reply of replyItems.slice(replyStart)) {
       setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
     }
@@ -498,10 +504,14 @@ export function buildEmbeddedRunPayloads(params: {
       (hasVisibleCommittedMessagingToolDeliveryEvidence(params) &&
         hasCompletedMessagingToolDeliveryEvidence(params))) &&
     !params.runAborted;
-  if (params.lastToolError && !respectIntentionalSilence && !sourceReplyPending) {
+  const suppressToolWarning = respectIntentionalSilence || sourceReplyPending;
+  if (
+    params.lastToolError &&
+    (!suppressToolWarning || params.lastToolError.approvalDeliveryUnconfirmed)
+  ) {
     const warning = createToolFailureWarningPayload({
       lastToolError: params.lastToolError,
-      hasUserFacingReply,
+      hasUserFacingReply: hasUserFacingReply || suppressToolWarning,
       runId: params.runId,
       runStopReason: params.runStopReason,
       verboseLevel: params.verboseLevel,
@@ -509,9 +519,13 @@ export function buildEmbeddedRunPayloads(params: {
     });
     if (warning?.text) {
       const normalizedWarning = normalizeTextForComparison(warning.text);
+      const inputScoped = params.lastToolError.approvalDeliveryUnconfirmed;
       const duplicateWarning = normalizedWarning
         ? replyItems.some(
-            (item) => item.text && normalizeTextForComparison(item.text) === normalizedWarning,
+            (item) =>
+              item.text &&
+              (!inputScoped || !getReplyPayloadMetadata(item)?.precedingInputAnswer) &&
+              normalizeTextForComparison(item.text) === normalizedWarning,
           )
         : false;
       if (!duplicateWarning) {
@@ -522,8 +536,8 @@ export function buildEmbeddedRunPayloads(params: {
   const hasAudioAsVoiceTag = replyItems.some((item) => item.audioAsVoice);
   return replyItems
     .map((item) => {
-      const assistantMessageIndex =
-        getReplyPayloadMetadata(item)?.assistantMessageIndex ?? params.assistantMessageIndex;
+      const metadata = getReplyPayloadMetadata(item);
+      const assistantMessageIndex = metadata?.assistantMessageIndex ?? params.assistantMessageIndex;
       const payload: ReplyPayload = copyReplyPayloadMetadata(item, {
         ...item,
         text: trimTextPreservingCode(item.text ?? "") || undefined,
@@ -538,6 +552,7 @@ export function buildEmbeddedRunPayloads(params: {
       if (
         !item.isError &&
         !item.isReasoning &&
+        !metadata?.hostNotice &&
         (assistantMessageIndex !== undefined || params.assistantTranscriptOwned === true)
       ) {
         setReplyPayloadMetadata(payload, {

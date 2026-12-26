@@ -6,6 +6,7 @@ import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-direct
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
+import type { Deferred } from "../shared/deferred.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
 import type { LiveEditDiffProgressState } from "./embedded-agent-live-edit-diff.js";
 import type {
@@ -14,6 +15,7 @@ import type {
 } from "./embedded-agent-messaging.types.js";
 import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
 import { createEmbeddedRunReplayState } from "./embedded-agent-runner/replay-state.js";
+import { joinWithRunLivenessDeadline } from "./embedded-agent-runner/run/abortable.js";
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
 import type { EmbeddedRunLivenessState } from "./embedded-agent-runner/types.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
@@ -97,6 +99,7 @@ export class EmbeddedAgentSubscribeState {
     lastAssistant: AssistantHistoryMessage;
     keptAnswer?: CompletedAssistantAnswer;
     sourceReplyDeliveryState?: ReplyDeliveryState;
+    approvalDeliveryUnconfirmed?: true;
   }> = [];
   declare inputAnswer?: CompletedAssistantAnswer;
   declare keptAnswer?: CompletedAssistantAnswer;
@@ -107,7 +110,7 @@ export class EmbeddedAgentSubscribeState {
     }
   > = [];
   acceptedSessionSpawns: AcceptedSessionSpawn[] = [];
-  toolMetaById = new Map<string, ToolCallSummary>();
+  toolMetaById = new Map<string, ToolCallSummary & { args: unknown; parentToolCallId?: string }>();
   toolSummaryById = new Set<string>();
   toolActivityPresentation = new ToolActivityPresentation();
   declare execLiveUpdateStateById?: Map<
@@ -195,6 +198,18 @@ export class EmbeddedAgentSubscribeState {
   declare terminalAborted?: boolean;
   hadDeterministicSideEffect?: boolean = false;
   pendingEventChain: Promise<void> | null = null;
+  declare approvalDelivery?: {
+    prompts: number;
+    notices: number;
+    settled: Deferred;
+    deadlineArmed?: true;
+  };
+  declare terminalPhase?: "queued" | "deciding";
+  declare terminalApprovalWait?: Promise<void> | "expired";
+  declare approvalDeliveryClosed?: "attempt" | "abort";
+  pendingApprovalAtCutoff = false;
+  declare unconfirmedApproval?: "current" | "earlier";
+  approvalLifecycleWarningPending = false;
 
   messagingToolSentTexts: string[] = [];
   currentSourceMessagingToolSentTexts: Array<{ text: string; normalized: string }> = [];
@@ -221,6 +236,64 @@ export class EmbeddedAgentSubscribeState {
   deterministicApprovalPromptPending = false;
   deterministicApprovalPromptSent = false;
   declare lastAssistant?: AssistantHistoryMessage;
+
+  get presentationClosed() {
+    return this.unsubscribed || this.approvalDeliveryClosed === "abort";
+  }
+
+  interruptApprovalDelivery(scope: "delivery" | "attempt" | "abort" = "attempt") {
+    const delivery = this.approvalDelivery;
+    this.pendingApprovalAtCutoff ||=
+      this.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0;
+    if (delivery) {
+      this.unconfirmedApproval = "current";
+      this.approvalLifecycleWarningPending = true;
+    }
+    if (scope === "abort" && this.unconfirmedApproval === "current") {
+      this.approvalDeliveryClosed = "abort";
+    } else if (scope !== "delivery") {
+      this.approvalDeliveryClosed ??= "attempt";
+    }
+    this.approvalDelivery = undefined;
+    this.deterministicApprovalPromptPending = false;
+    delivery?.settled.resolve();
+    return delivery ? (this.pendingEventChain ?? undefined) : undefined;
+  }
+
+  boundApprovalWait(runAbortSignal?: AbortSignal) {
+    const delivery = this.approvalDelivery;
+    if (!delivery || runAbortSignal?.aborted) {
+      return;
+    }
+    const terminal = this.terminalPhase === "queued" ? this.pendingEventChain : null;
+    if (terminal ? this.terminalApprovalWait : delivery.deadlineArmed) {
+      return;
+    }
+    const deadline = joinWithRunLivenessDeadline({
+      joinWork: () => terminal ?? delivery.settled.promise,
+      runAbortSignal,
+      onTimeout: () => {
+        if (
+          terminal ? this.terminalApprovalWait !== deadline : this.approvalDelivery !== delivery
+        ) {
+          return;
+        }
+        if (!this.approvalDelivery) {
+          this.terminalApprovalWait = undefined;
+          return;
+        }
+        if (this.terminalPhase === "queued") {
+          this.terminalApprovalWait = "expired";
+        }
+        void this.interruptApprovalDelivery("delivery");
+      },
+    });
+    if (terminal) {
+      this.terminalApprovalWait = deadline;
+    } else {
+      delivery.deadlineArmed = true;
+    }
+  }
 
   setTerminalLifecycleMeta(meta: {
     replayInvalid?: boolean;

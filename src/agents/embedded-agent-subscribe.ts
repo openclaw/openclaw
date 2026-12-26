@@ -32,6 +32,7 @@ import {
 import { sessionManagerReadTranscriptStart } from "./sessions/session-manager-current-turn.js";
 import { setSessionModelUsageSink } from "./sessions/session-model-usage.js";
 import { ToolActivityPresentation } from "./tool-activity-presentation.js";
+import { type ToolErrorSummary, UNCONFIRMED_APPROVAL_DELIVERY } from "./tool-error-summary.js";
 
 const embeddedLog = createSubsystemLogger("agent/embedded");
 
@@ -376,13 +377,40 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
   const sessionUnsubscribe = params.session.subscribe(createEmbeddedAgentSessionEventHandler(ctx));
   setSessionModelUsageSink(params.session.sessionManager, recordAuxiliaryUsage);
 
+  const getLastToolError = (): ToolErrorSummary | undefined => {
+    const error = state.lastToolError;
+    if (
+      state.unconfirmedApproval === "current" ||
+      (state.unsubscribed && state.unconfirmedApproval)
+    ) {
+      return error
+        ? { ...error, approvalDeliveryUnconfirmed: true }
+        : { ...UNCONFIRMED_APPROVAL_DELIVERY };
+    }
+    return error ? { ...error } : undefined;
+  };
+
+  const interruptApprovalDelivery = (reason?: "abort") => {
+    const pending = state.interruptApprovalDelivery(reason);
+    if (state.presentationClosed) {
+      clearAssistantStream();
+    }
+    return pending;
+  };
+
   const unsubscribe = () => {
     if (state.unsubscribed) {
       return;
     }
     state.unsubscribed = true;
+    void interruptApprovalDelivery();
+    if (
+      state.terminalPhase === "queued" ||
+      (state.terminalPhase === undefined && state.unconfirmedApproval === "current")
+    ) {
+      releaseDeferredReplies();
+    }
     removeSourceReplyTerminalHook();
-    clearAssistantStream();
     cleanupRunToolStartData(params.runId);
     state.liveEditDiffStateById.clear();
     if (compactionRetry) {
@@ -435,13 +463,14 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     getReplayState: () => ({ ...state.replayState }),
     didSendViaMessagingTool,
     didSendDeterministicApprovalPrompt: () => state.deterministicApprovalPromptSent,
-    getLastToolError: () => (state.lastToolError ? { ...state.lastToolError } : undefined),
+    getLastToolError,
     getUsageTotals,
     getLastAssistantUsage,
     getCompactionCount: () => compactionCount,
     getLastCompactionTokensAfter: () => state.lastCompactionTokensAfter,
     getAssistantTurnCount: () => state.assistantTurnCount,
     waitForPendingEvents: replyDelivery.waitForPendingEvents,
+    ...(params.onToolResult && { interruptApprovalDelivery }),
     flushPartialAssistantText,
     getItemLifecycle: () => ({
       startedCount: state.itemStartedCount,

@@ -3,12 +3,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import type { AssistantMessage } from "../llm/types.js";
+import { RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./embedded-agent-runner/run/abortable.js";
 import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
+import { readSubscriptionCompletionEvidence } from "./embedded-agent-runner/run/subscription-completion-evidence.js";
+import { recordEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
 import {
   createSubscribedSessionHarness,
   emitAssistantTextDelta,
   emitToolRun,
 } from "./embedded-agent-subscribe.e2e-harness.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { taskCompletionEvents } from "./subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { textAssistant, textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
@@ -44,7 +48,7 @@ function setup({ deferred = false, ...options }: Partial<Options> & { deferred?:
   const onBlockReply = vi.fn(options.onBlockReply);
   const onPartialReply = vi.fn(options.onPartialReply);
   const onAgentEvent = vi.fn(options.onAgentEvent);
-  const { emit, subscription } = createSubscribedSessionHarness({
+  const { emit, session, subscription } = createSubscribedSessionHarness({
     runId: "terminal-delivery",
     blockReplyBreak: "message_end",
     ...(deferred ? { onBeforeTerminalDelivery: async () => undefined } : {}),
@@ -91,6 +95,7 @@ function setup({ deferred = false, ...options }: Partial<Options> & { deferred?:
     emit({ type: "agent_end", messages, willRetry: false });
   return {
     emit,
+    session,
     subscription,
     message,
     tool,
@@ -203,6 +208,414 @@ it.each(["suppress", "reject"] as const)(
     }
   },
 );
+it.each(["release", "abort", "unsubscribe", "abort after deadline", "abort after cutoff"] as const)(
+  "keeps deferred media under the terminal decision after approval interruption (%s)",
+  async (action) => {
+    const notice = createEnteredGate();
+    const decision = createEnteredGate();
+    const flush = vi.fn();
+    const h = setup({
+      internalEvents,
+      onToolResult: notice.hold,
+      onBeforeTerminalDelivery: decision.hold,
+      onBlockReplyFlush: flush,
+    });
+    const reply = answer("Here is your track.");
+    h.message(reply, false);
+    await h.drain();
+    expectMediaState(h, null, 0);
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    if (action === "abort after deadline") {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        h.end([reply]);
+        await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+      } finally {
+        vi.useRealTimers();
+      }
+    } else {
+      h.end([reply]);
+      void h.subscription.interruptApprovalDelivery?.(action === "abort" ? "abort" : undefined);
+    }
+    notice.release();
+    const drain = h.drain();
+    try {
+      await decision.waitForEntry(drain, "Skipped the terminal delivery decision");
+      expectNoReplies(h);
+      if (action === "unsubscribe") {
+        h.subscription.unsubscribe();
+      } else if (action === "abort after deadline" || action === "abort after cutoff") {
+        void h.subscription.interruptApprovalDelivery?.("abort");
+      }
+    } finally {
+      decision.release();
+      await drain;
+    }
+    expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+    if (action === "release") {
+      expect(h.replies()).toEqual([
+        expect.objectContaining({ mediaUrls: generatedMedia.mediaUrls }),
+      ]);
+      expect(flush).toHaveBeenCalledWith({ reason: "terminal" });
+      expectMediaState(h, null, 1);
+    } else {
+      expectNoReplies(h);
+      expect(flush).not.toHaveBeenCalledWith({ reason: "terminal" });
+      expectMediaState(h, generatedMedia, 0);
+    }
+  },
+);
+
+it.each([false, true])(
+  "returns staged media when unsubscribe interrupts approval (terminal queued: %s)",
+  async (queued) => {
+    const notice = createEnteredGate();
+    const decide = vi.fn();
+    const h = setup({
+      internalEvents,
+      onToolResult: notice.hold,
+      onBeforeTerminalDelivery: decide,
+    });
+    const reply = answer("Completed track.");
+    h.message(reply, false);
+    await h.drain();
+    expectMediaState(h, null, 0);
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    if (queued) {
+      h.end([reply]);
+    }
+    h.subscription.unsubscribe();
+    notice.release();
+    await h.drain();
+    expect(decide).not.toHaveBeenCalled();
+    expectNoReplies(h);
+    expectMediaState(h, generatedMedia, 0);
+  },
+);
+
+it("returns staged media when unsubscribe skips an ordinary queued terminal", async () => {
+  const boundary = createEnteredGate();
+  const decide = vi.fn();
+  const h = setup({
+    internalEvents,
+    onToolStreamBoundary: boundary.hold,
+    onBeforeTerminalDelivery: decide,
+  });
+  const reply = answer("Completed track.");
+  h.message(reply, false);
+  await h.drain();
+  expectMediaState(h, null, 0);
+  h.tool("lookup");
+  await boundary.entered;
+  h.end([reply]);
+  h.subscription.unsubscribe();
+  boundary.release();
+  await h.drain();
+  expect(decide).not.toHaveBeenCalled();
+  expectNoReplies(h);
+  expectMediaState(h, generatedMedia, 0);
+});
+
+it.each(["suppress", "continue", "unsubscribe and suppress", "unsubscribe and release"])(
+  "honors the active terminal decision after approval abort (%s)",
+  async (action) => {
+    const notice = createEnteredGate();
+    const decision = createEnteredGate();
+    const detach = vi.fn();
+    const h = setup({
+      internalEvents,
+      onToolResult: notice.hold,
+      onBeforeLifecycleTerminal: detach,
+      onBeforeTerminalDelivery: async () => {
+        await decision.hold();
+        return {
+          suppressTerminalDelivery: action.endsWith("suppress"),
+          continueCurrentTurn: action === "continue",
+        };
+      },
+    });
+    const reply = answer("Completed track.");
+    h.message(reply, false);
+    await h.drain();
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    const drain = h.finish([reply]);
+    void h.subscription.interruptApprovalDelivery?.();
+    try {
+      await decision.waitForEntry(drain, "No terminal decision");
+      void h.subscription.interruptApprovalDelivery?.("abort");
+      if (action.startsWith("unsubscribe")) {
+        h.subscription.unsubscribe();
+      }
+      const evidence = readSubscriptionCompletionEvidence(h.subscription);
+      expect(evidence.lastToolError?.errorCode).toBe("approval_delivery_unconfirmed");
+      expect(evidence.toolMediaUrls).toBeUndefined();
+    } finally {
+      notice.release();
+      decision.release();
+      await drain;
+    }
+    expectNoReplies(h);
+    expect(detach).not.toHaveBeenCalled();
+    expect(h.lifecycleEnded()).toBe(false);
+    expectMediaState(h, action.endsWith("suppress") ? null : generatedMedia, 0);
+  },
+);
+
+it.each([false, true])(
+  "keeps continuation delivery independent of earlier approval status (expired: %s)",
+  async (expired) => {
+    const notice = createEnteredGate();
+    const decision = createEnteredGate();
+    let first = true;
+    const h = setup({
+      onToolResult: notice.hold,
+      onBeforeTerminalDelivery: async () => {
+        if (first) {
+          first = false;
+          return { continueCurrentTurn: true };
+        }
+        await decision.hold();
+        return undefined;
+      },
+    });
+    if (expired) {
+      h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+      await notice.entered;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const drain = h.finish();
+        await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+        await drain;
+      } finally {
+        vi.useRealTimers();
+        notice.release();
+      }
+    } else {
+      await h.finish();
+    }
+    h.emit({ type: "agent_start" });
+    const reply = answer("Answer from the continuation.");
+    h.message(reply, false);
+    const drain = h.finish([reply]);
+    try {
+      await decision.waitForEntry(drain, "Missing continuation decision");
+      expectNoReplies(h);
+      void h.subscription.interruptApprovalDelivery?.("abort");
+    } finally {
+      decision.release();
+      await drain;
+    }
+    expect(visibleTexts(h.replies())).toEqual(["Answer from the continuation."]);
+    h.subscription.unsubscribe();
+    expect(h.subscription.getLastToolError()?.errorCode).toBe(
+      expired ? "approval_delivery_unconfirmed" : undefined,
+    );
+  },
+);
+
+it.each(["release", "suppress"])(
+  "restores ordinary deferred media only after the terminal decision at unsubscribe (%s)",
+  async (action) => {
+    const decision = createEnteredGate();
+    const h = setup({
+      internalEvents,
+      onBeforeTerminalDelivery: async () => {
+        await decision.hold();
+        return { suppressTerminalDelivery: action === "suppress" };
+      },
+    });
+    const reply = answer("Your track.");
+    h.message(reply, false);
+    const drain = h.finish([reply]);
+    try {
+      await decision.waitForEntry(drain, "Missing decision");
+      expectMediaState(h, null, 0);
+      h.subscription.unsubscribe();
+      expectMediaState(h, null, 0);
+    } finally {
+      decision.release();
+      await drain;
+    }
+    expectNoReplies(h);
+    expectMediaState(h, action === "release" ? generatedMedia : null, 0);
+  },
+);
+
+it.each(["abort", "unsubscribe"])(
+  "keeps settled media queued behind approval delivery on %s",
+  async (action) => {
+    const notice = createEnteredGate();
+    const output = vi.fn().mockImplementationOnce(notice.hold);
+    const h = setup({ builtinToolNames: new Set(["tts"]), onToolResult: output });
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    h.tool("tts", voiceResult);
+    if (action === "unsubscribe") {
+      h.subscription.unsubscribe();
+    } else {
+      void h.subscription.interruptApprovalDelivery?.("abort");
+    }
+    notice.release();
+    await h.drain();
+    expect(output).toHaveBeenCalledOnce();
+    expectNoReplies(h);
+    expectMediaState(h, voiceMedia, 0);
+  },
+);
+
+it.each(["answer", "silent final", "answer and silent final"])(
+  "keeps a queued completed answer before persisted input at unsubscribe (%s)",
+  async (queued) => {
+    const notice = createEnteredGate();
+    const h = setup({ deferred: true, onToolResult: notice.hold });
+    const completed = answer("First input complete.");
+    h.message(
+      queued === "silent final" ? completed : assistantMessage([readCall()], "toolUse"),
+      false,
+    );
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    if (queued !== "silent final") {
+      h.message(completed, false);
+    }
+    if (queued !== "answer") {
+      h.message(answer("NO_REPLY"), false);
+    }
+    h.rawMessage(user("Next question"));
+    h.end();
+    h.subscription.unsubscribe();
+    notice.release();
+    await h.drain();
+    const replies = buildEmbeddedRunPayloads({
+      sessionKey: "steered-answers",
+      assistantTexts: h.subscription.assistantTexts,
+      answerSegments: h.subscription.answerSegments,
+      lastAssistant: undefined,
+      lastToolError: h.subscription.getLastToolError(),
+    });
+    expect(replies.map((reply) => reply.text)).toEqual([
+      "First input complete.",
+      "⚠️ Approval message delivery is unconfirmed. The message may still arrive.",
+    ]);
+    expect(replies.every((reply) => getReplyPayloadMetadata(reply)?.precedingInputAnswer)).toBe(
+      true,
+    );
+    const first = replies[0];
+    expect(first && getReplyPayloadMetadata(first)?.assistantMessageIndex).toBe(
+      queued === "silent final" ? 1 : 2,
+    );
+    expectNoReplies(h);
+    expect(h.lifecycleEnded()).toBe(false);
+  },
+);
+
+it.each(["abort", "cutoff"] as const)(
+  "settles queued tool output without starting delivery on abort (%s)",
+  async (reason) => {
+    const notice = createEnteredGate();
+    const output = vi.fn().mockImplementationOnce(notice.hold);
+    const boundary = vi.fn();
+    const flush = vi.fn();
+    const h = setup({
+      onToolResult: output,
+      onToolStreamBoundary: boundary,
+      onBlockReplyFlush: flush,
+      shouldEmitToolResult: () => false,
+      shouldEmitToolOutput: () => true,
+    });
+    h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+    await notice.entered;
+    h.tool("lookup", { content: [{ type: "text", text: "Completed lookup." }] });
+    void h.subscription.interruptApprovalDelivery?.(reason === "abort" ? "abort" : undefined);
+    notice.release();
+    await h.drain();
+    expect(h.subscription.toolMetas.map(({ toolName }) => toolName)).toEqual(["exec", "lookup"]);
+    expect.soft(output).toHaveBeenCalledTimes(reason === "abort" ? 1 : 2);
+    expect.soft(boundary).toHaveBeenCalledTimes(reason === "abort" ? 0 : 1);
+    expect(flush).toHaveBeenCalledTimes(reason === "abort" ? 1 : 2);
+  },
+);
+
+it("settles persisted user input behind an approval without presenting after unsubscribe", async () => {
+  const notice = createEnteredGate();
+  const h = setup({ deferred: true, onToolResult: notice.hold });
+  h.message(answer("Already answered."), false);
+  const tool = { toolName: "message", toolCallId: "accepted" };
+  h.emit({
+    type: "tool_execution_start",
+    ...tool,
+    args: { action: "send", message: "Already answered.", final: true },
+  });
+  recordEmbeddedToolReceipt(
+    h.session.sessionManager,
+    tool.toolCallId,
+    {
+      messageDelivery: {
+        status: "settled",
+        sourceReplyDelivered: true,
+        partialDelivery: false,
+        createdThreadIds: [],
+      },
+    },
+    true,
+  );
+  h.emit({ type: "tool_execution_end", ...tool, isError: false, result: { content: [] } });
+  await h.drain();
+  expect(h.subscription.getSourceReplyDeliveryState()).toBe("delivered");
+  h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+  await notice.entered;
+  h.rawMessage(user("Next question"));
+  h.end();
+  h.subscription.unsubscribe();
+  notice.release();
+  await h.drain();
+  expect(h.subscription.answerSegments).toMatchObject([
+    { sourceReplyDeliveryState: "delivered", approvalDeliveryUnconfirmed: true },
+  ]);
+  expect(h.subscription.getSourceReplyDeliveryState()).toBe("missing");
+  expect(h.subscription.getLastToolError()).toBeUndefined();
+  expectNoReplies(h);
+  expect(h.lifecycleEnded()).toBe(false);
+});
+
+it.each(["unsubscribing", "aborting after cutoff"])(
+  "does not start a terminal channel flush after %s during media delivery",
+  async (action) => {
+    const media = createEnteredGate();
+    const notice = createEnteredGate();
+    const flush = vi.fn();
+    const h = setup({
+      internalEvents,
+      onBlockReply: media.hold,
+      onBlockReplyFlush: flush,
+      onToolResult: notice.hold,
+    });
+    if (action === "aborting after cutoff") {
+      h.tool("exec", { details: { status: "approval-unavailable", reason: "no-approval-route" } });
+      await notice.entered;
+      void h.subscription.interruptApprovalDelivery?.();
+      notice.release();
+    }
+    const drain = h.finish();
+    try {
+      await media.waitForEntry(drain, "Missing terminal media delivery");
+      if (action === "unsubscribing") {
+        h.subscription.unsubscribe();
+      } else {
+        void h.subscription.interruptApprovalDelivery?.("abort");
+      }
+    } finally {
+      media.release();
+      await drain;
+    }
+    expect(flush).not.toHaveBeenCalledWith({ reason: "terminal" });
+    expect(h.lifecycleEnded()).toBe(action !== "unsubscribing");
+  },
+);
+
 it.each(["synchronous", "deferred"] as const)(
   "preserves media ownership after %s delivery failures",
   async (kind) => {

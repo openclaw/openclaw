@@ -504,6 +504,16 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     emitBlockReplySafely(taggedPayload, { pendingToolMedia, autoDeliveryMediaUrls });
   };
   const releaseDeferredReplies = () => {
+    if (state.presentationClosed) {
+      for (const payload of state.deferredBlockReplies.toReversed()) {
+        const media = deferredToolMediaReplies.get(payload);
+        if (media) {
+          restorePendingToolMediaReply(state, media.pendingToolMedia);
+        }
+      }
+      clearDeferredBlockReplies();
+      return;
+    }
     const isSuperseded = (index: number | undefined) => {
       if (index === undefined) {
         return false;
@@ -618,7 +628,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   const waitForPendingEvents = async (options?: { includePartialReplies?: boolean }) => {
     const includePartialReplies = options?.includePartialReplies !== false;
     while (true) {
-      const eventChain = state.pendingEventChain;
+      const eventChain = state.pendingEventChain ?? state.approvalDelivery?.settled.promise;
       if (!eventChain && includePartialReplies) {
         drainPartialReply(streamScope, true);
       }

@@ -15,6 +15,7 @@ import type {
 import type { ExecApprovalDecision } from "../infra/exec-approvals.js";
 import { parseJsonMessageParam } from "../infra/outbound/message-action-params.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
 import type { ApplyPatchSummary } from "./apply-patch.js";
@@ -446,41 +447,93 @@ function readExecApprovalUnavailableDetails(
   };
 }
 
+export function canStartApprovalDelivery(ctx: ToolHandlerContext) {
+  return (
+    !ctx.state.approvalDeliveryClosed &&
+    ctx.state.terminalApprovalWait !== "expired" &&
+    !ctx.params.runAbortSignal?.aborted
+  );
+}
+
 export async function emitToolResultOutput(params: {
   ctx: ToolHandlerContext;
+  nested: boolean;
   toolName: string;
   rawToolName: string;
   meta?: string;
   isToolError: boolean;
   result: unknown;
   sanitizedResult: unknown;
-}) {
+}): Promise<"interrupted" | undefined> {
   const { ctx, toolName, rawToolName, meta, isToolError, result, sanitizedResult } = params;
   const details = readRecordField(asOptionalObjectRecord(result)?.details);
   const hasStructuredMedia = readRecordField(details?.media) !== undefined;
-  const approvalPending = readExecApprovalPendingDetails(result);
-  const approvalUnavailable =
-    !isToolError && approvalPending ? null : readExecApprovalUnavailableDetails(result);
-  if (!isToolError && (approvalPending || approvalUnavailable)) {
+  const approval = isToolError
+    ? null
+    : (readExecApprovalPendingDetails(result) ?? readExecApprovalUnavailableDetails(result));
+  if (approval) {
+    const { state } = ctx;
     if (!ctx.params.onToolResult) {
-      return;
+      return undefined;
     }
+    const approvalPending = "approvalId" in approval;
+    const canStartDelivery = () => {
+      if (canStartApprovalDelivery(ctx)) {
+        return true;
+      }
+      if (approvalPending && !state.unsubscribed) {
+        state.pendingApprovalAtCutoff = true;
+      }
+      return false;
+    };
+    if (!canStartDelivery()) {
+      return "interrupted";
+    }
+    let interrupted = false;
     if (approvalPending) {
-      ctx.state.deterministicApprovalPromptPending = true;
+      state.deterministicApprovalPromptPending = true;
     }
     try {
       const replies = await execApprovalReplyModuleLoader.load();
-      if (approvalPending) {
-        await ctx.params.onToolResult(
-          replies.buildTypedExecApprovalPendingReplyPayload(approvalPending),
-        );
-        ctx.state.deterministicApprovalPromptSent = true;
-      } else if (approvalUnavailable) {
-        await ctx.params.onToolResult?.(
-          replies.buildExecApprovalUnavailableReplyPayload(approvalUnavailable),
-        );
+      if (!canStartDelivery()) {
+        return "interrupted";
+      }
+      const delivery = state.approvalDelivery ?? {
+        prompts: 0,
+        notices: 0,
+        settled: createDeferredCore(),
+      };
+      const payload = approvalPending
+        ? replies.buildTypedExecApprovalPendingReplyPayload(approval)
+        : replies.buildExecApprovalUnavailableReplyPayload(approval);
+      state.approvalDelivery = delivery;
+      const kind = approvalPending ? "prompts" : "notices";
+      delivery[kind] += 1;
+      if (params.nested || state.terminalPhase === "queued") {
+        state.boundApprovalWait(ctx.params.runAbortSignal);
+      }
+      try {
+        const sent = ctx.params.onToolResult(payload);
+        if (sent) {
+          await Promise.race([sent, delivery.settled.promise]);
+        }
+        if (approvalPending && state.approvalDelivery === delivery) {
+          state.deterministicApprovalPromptSent = true;
+        }
+      } finally {
+        interrupted = state.approvalDelivery !== delivery;
+        if (!interrupted) {
+          delivery[kind] -= 1;
+          if (!delivery.prompts && !delivery.notices) {
+            state.approvalDelivery = undefined;
+            delivery.settled.resolve();
+          }
+        }
       }
     } catch (error) {
+      if (state.approvalDeliveryClosed || interrupted) {
+        return "interrupted";
+      }
       const message = error instanceof Error ? error.message : String(error);
       ctx.log.warn(`failed to deliver exec approval prompt: ${message}`);
       const approvalMeta = meta ? `${meta} · approval prompt delivery` : "approval prompt delivery";
@@ -493,13 +546,13 @@ export async function emitToolResultOutput(params: {
           failure: { error: `Approval prompt delivery failed: ${message}` },
         },
       );
-      ctx.state.lastToolError = terminal.lastToolError;
+      state.lastToolError = terminal.lastToolError;
     } finally {
-      if (approvalPending) {
-        ctx.state.deterministicApprovalPromptPending = false;
+      if (approvalPending && !state.approvalDeliveryClosed && !interrupted) {
+        state.deterministicApprovalPromptPending = (state.approvalDelivery?.prompts ?? 0) > 0;
       }
     }
-    return;
+    return interrupted ? "interrupted" : undefined;
   }
 
   const mediaReply = isToolError ? undefined : extractToolResultMediaArtifact(result);
@@ -519,6 +572,7 @@ export async function emitToolResultOutput(params: {
     hasStructuredMedia &&
     mediaUrls.length > 0;
   const shouldEmitOutput =
+    !ctx.state.presentationClosed &&
     !suppressStructuredTtsOutput &&
     (isToolError || readAutomationDisplayState(ctx.params.runId) === "ordinary") &&
     ctx.shouldEmitToolOutput();
@@ -528,15 +582,16 @@ export async function emitToolResultOutput(params: {
       ctx.emitToolOutput(rawToolName, meta, outputText, hasStructuredMedia ? undefined : result);
     }
     if (!hasStructuredMedia) {
-      return;
+      return undefined;
     }
   }
 
   if (isToolError || !mediaReply || mediaUrls.length === 0) {
-    return;
+    return undefined;
   }
   const autoDeliveryMediaUrls = new Set(
     mediaReply.trustedLocalMedia === true ? getCoreTtsToolResultMediaUrls(result) : [],
   );
   queuePendingToolMedia(ctx, mediaReply, mediaUrls, autoDeliveryMediaUrls);
+  return undefined;
 }
