@@ -200,15 +200,22 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       stat,
       resolveReadPolicyPath: async () => "/workspace/private/secret.txt",
     });
-    await expect(
-      copy(socket, "public/alias_direct/secret.txt", "public/exfil.txt", {
+    let error: Error | undefined;
+    try {
+      await copy(socket, "public/alias_direct/secret.txt", "public/exfil.txt", {
         sandbox: makeWorkspacePolicy({
           type: "path",
           path: "file:///workspace/private",
           access: "deny",
         }),
-      }),
-    ).rejects.toThrow("Codex fs sandbox denied read access");
+      });
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error).toBeDefined();
+    expect(error!.message).toContain("Codex fs sandbox denied read access");
+    expect(error!.message).toContain("/workspace/public/alias_direct/secret.txt");
+    expect(error!.message).not.toContain("/workspace/private");
     expect(stat).not.toHaveBeenCalled();
     expect(copyFile).not.toHaveBeenCalled();
   });

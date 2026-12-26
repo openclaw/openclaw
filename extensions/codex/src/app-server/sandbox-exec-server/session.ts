@@ -93,6 +93,25 @@ async function authorizePhysicalReadPath(
   return { expectedPolicyPath };
 }
 
+async function authorizePhysicalCopySourceReadPath(
+  fsBridge: OpenClawExecServer["fsBridge"],
+  policy: ResolvedFsSandboxPolicy | undefined,
+  sourcePath: string,
+  signal?: AbortSignal,
+): Promise<{ expectedPolicyPath?: string }> {
+  try {
+    return await authorizePhysicalReadPath(fsBridge, policy, sourcePath, signal);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.startsWith("Codex fs sandbox denied read access to ")
+    ) {
+      throw new Error(`Codex fs sandbox denied read access to ${sourcePath}`);
+    }
+    throw error;
+  }
+}
+
 function assertSandboxFileReadWithinLimit(stat: SandboxFsStat): void {
   if (stat.type === "file" && stat.size > CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES) {
     throw new Error(
@@ -586,7 +605,7 @@ export class CodexSandboxExecSession {
       { path: params.sourcePath, access: "read" },
       { path: params.destinationPath, access: "write" },
     ]);
-    const readPolicy = await authorizePhysicalReadPath(
+    const readPolicy = await authorizePhysicalCopySourceReadPath(
       fsBridge,
       params.fsSandboxPolicy,
       params.sourcePath,
