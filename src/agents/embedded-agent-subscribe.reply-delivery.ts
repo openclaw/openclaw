@@ -14,6 +14,7 @@ import {
 } from "../infra/agent-events.js";
 import { plainToolCallPreviewTextFilter } from "../shared/text/assistant-visible-text.js";
 import { createTextProjection, trimTextFilter } from "../shared/text/text-projection.js";
+import { segmentEndedInCompletedToolCall } from "./embedded-agent-helpers/answer-segment-narration.js";
 import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
 import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
 import { withAssistantReplySource } from "./embedded-agent-reply-source.js";
@@ -511,9 +512,20 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
       return index < (segment?.finalMessageStart ?? state.assistantMessageStartIndex);
     };
+    const isNarrationOnly = (index: number | undefined) => {
+      if (index === undefined) {
+        return false;
+      }
+      const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
+      return (
+        segment !== undefined &&
+        segment.keptAnswer === undefined &&
+        segmentEndedInCompletedToolCall(segment.lastAssistant, state.toolMetas)
+      );
+    };
     for (const scope of deferredAssistantScopes) {
       const delivery = scope.delivery;
-      if (delivery && isSuperseded(delivery.blockIndex)) {
+      if (delivery && (isSuperseded(delivery.blockIndex) || isNarrationOnly(delivery.blockIndex))) {
         if (!delivery.data.mediaUrls?.length) {
           scope.delivery = undefined;
         } else {
@@ -534,7 +546,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     const replies = state.deferredBlockReplies.splice(0);
     for (const payload of replies) {
       const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
-      if (!payload.isReasoning && isSuperseded(index)) {
+      if (!payload.isReasoning && (isSuperseded(index) || isNarrationOnly(index))) {
         payload.text = undefined;
         setReplyPayloadMetadata(payload, { blockSourceText: undefined });
       }
