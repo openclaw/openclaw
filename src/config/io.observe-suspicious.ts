@@ -1,10 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { isImplicitPrimaryEraConfig } from "./implicit-primary-era.js";
 import { INCLUDE_KEY } from "./includes.js";
 import { runConfigIoAsync, runConfigIoSync, type ConfigIoOperation } from "./io.effects.js";
 import { readConfigBaselineContent } from "./io.observe-state.js";
 import type { NormalizedConfigIoDeps } from "./io.read.types.js";
+import { compareOpenClawVersions } from "./version.js";
 
 type ConfigObserveSuspiciousBaseline = {
   hash?: string;
@@ -76,15 +78,31 @@ function retainsListItems(before: readonly unknown[], after: readonly unknown[])
   return true;
 }
 
-// A ConfigMap can omit the writer version and schema hint. Keep migration
-// markers in both checks because runtime model and tool policy still read them.
-function comparisonSettings(value: unknown): Record<string, unknown> | null {
+// Doctor may consult the state database when the stamp is absent. A backup
+// alone cannot prove that dropping it keeps the same implicit primary. Allow
+// forward edits within one era without losing the older-binary guard.
+function retainsWriterVersion(before: unknown, after: unknown): boolean {
+  return (
+    before === after ||
+    (typeof before === "string" &&
+      typeof after === "string" &&
+      (compareOpenClawVersions(after, before) ?? -1) >= 0 &&
+      isImplicitPrimaryEraConfig(undefined, before) ===
+        isImplicitPrimaryEraConfig(undefined, after))
+  );
+}
+
+// Keep migration progress in both comparisons. Only the editor hint and
+// the separately checked writer version are irrelevant to the size of settings.
+function comparisonSettings(value: unknown) {
   if (!isRecord(value)) {
     return null;
   }
   const { $schema: _schema, ...settings } = value;
+  let version: unknown;
   if (isRecord(settings.meta)) {
-    const { lastTouchedVersion: _version, ...meta } = settings.meta;
+    const { lastTouchedVersion, ...meta } = settings.meta;
+    version = lastTouchedVersion;
     settings.meta = meta;
     if (isRecord(meta.migrations) && Object.keys(meta.migrations).length === 0) {
       delete meta.migrations;
@@ -93,7 +111,7 @@ function comparisonSettings(value: unknown): Record<string, unknown> | null {
       delete settings.meta;
     }
   }
-  return settings;
+  return { settings, version };
 }
 
 function retainsSettings(before: unknown, after: unknown, underInclude = false): boolean {
@@ -157,9 +175,10 @@ export function createConfigObservationCheck(
       if (
         !before ||
         !after ||
-        !retainsSettings(before, after) ||
-        Buffer.byteLength(JSON.stringify(after), "utf8") <
-          Math.floor(Buffer.byteLength(JSON.stringify(before), "utf8") * 0.5)
+        !retainsWriterVersion(before.version, after.version) ||
+        !retainsSettings(before.settings, after.settings) ||
+        Buffer.byteLength(JSON.stringify(after.settings), "utf8") <
+          Math.floor(Buffer.byteLength(JSON.stringify(before.settings), "utf8") * 0.5)
       ) {
         reasons.unshift(
           shrank

@@ -519,26 +519,36 @@ describe("last-known-good promotion after accepted writes", () => {
     },
   );
 
+  const lostMarker = { before: "2026.11.7", after: "2026.11.7", accepted: false };
   it.each([
-    { change: "writer version", migrations: undefined, accepted: true },
-    { change: "model policy", migrations: { modelPolicyAllowlist: true }, accepted: false },
-    { change: "workshop plugin", migrations: { skillWorkshopPlugin: true }, accepted: false },
-    { change: "tool split", migrations: { skillLibraryToolSplit: true }, accepted: false },
-    { change: "webhook migration", migrations: { webhookListeners: true }, accepted: false },
+    { change: "model policy", ...lostMarker, migrations: { modelPolicyAllowlist: true } },
+    { change: "workshop plugin", ...lostMarker, migrations: { skillWorkshopPlugin: true } },
+    { change: "tool split", ...lostMarker, migrations: { skillLibraryToolSplit: true } },
+    { change: "webhook migration", ...lostMarker, migrations: { webhookListeners: true } },
+    { change: "forward edit", before: "2026.11.1", after: "2026.11.3", accepted: true },
+    { change: "newer edit", before: "2026.11.7", after: "2026.12.21", accepted: true },
+    { change: "legacy stamp lost", before: "2026.11.6", after: undefined, accepted: false },
+    { change: "modern stamp lost", before: "2026.11.7", after: undefined, accepted: false },
+    { change: "unstamped source", before: undefined, after: "2026.11.7", accepted: false },
+    { change: "era changed", before: "2026.11.6", after: "2026.11.7", accepted: false },
+    { change: "version lowered", before: "2099.1.1", after: "2026.12.21", accepted: false },
   ])(
-    "distinguishes the writer version from migration progress on compaction ($change)",
-    async ({ migrations, accepted }) => {
+    "checks recovery metadata on compaction ($change)",
+    async ({ before, after, migrations, accepted }) => {
       const { configPath, io } = acceptedWriteFixture();
-      const gateway = { mode: "local" };
-      const config = { gateway, meta: { lastTouchedVersion: "2026.12.21", migrations } };
-      const verbose = JSON.stringify(config, null, 2).padEnd(798);
-      const compact = JSON.stringify({ gateway });
-      expect(Buffer.byteLength(compact)).toBeLessThan(
-        Buffer.byteLength(JSON.stringify(config)) / 2,
+      const config = verboseConfig();
+      const verbose = JSON.stringify(
+        { ...config, meta: before ? { lastTouchedVersion: before, migrations } : undefined },
+        null,
+        10,
       );
+      const compact = JSON.stringify({
+        ...config,
+        meta: after ? { lastTouchedVersion: after } : undefined,
+      });
+      expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
       fs.writeFileSync(configPath, verbose);
       await promoteCurrent(io);
-
       fs.writeFileSync(configPath, compact);
       const source = await io.readConfigFileSnapshot();
       expect(source.valid).toBe(true);
@@ -607,11 +617,15 @@ describe("last-known-good promotion after accepted writes", () => {
     },
   );
 
-  it.each(["section", "nested setting", "array item", "duplicate", "metadata only"] as const)(
+  it.each(["section", "nested setting", "array item", "duplicate", "schema hint"] as const)(
     "checks for dropped settings on a valid compact rewrite (%s)",
     async (change) => {
       const { configPath, env, io, root } = acceptedWriteFixture();
-      const config = { ...verboseConfig(), update: { channel: "stable", checkOnStart: false } };
+      const config = {
+        ...verboseConfig(),
+        $schema: "https://example.org/config.schema.json",
+        update: { channel: "stable", checkOnStart: false },
+      };
       const telegram = config.channels.telegram;
       telegram.allowFrom.push("telegram:0");
       const verbose = JSON.stringify(config, null, 10);
@@ -625,7 +639,7 @@ describe("last-known-good promotion after accepted writes", () => {
       }
       const compact = JSON.stringify({
         ...config,
-        meta: undefined,
+        $schema: undefined,
         gateway: { ...config.gateway, port: 19187 },
         update: change === "section" ? undefined : config.update,
         channels: {
@@ -644,7 +658,7 @@ describe("last-known-good promotion after accepted writes", () => {
       expect(source.valid).toBe(true);
       const deps = normalizeConfigIoDeps({ env, configPath, homedir: () => root });
       await observeConfigSnapshot(deps, source);
-      const safe = change === "metadata only";
+      const safe = change === "schema hint";
       const expected = safe ? compact : verbose;
       expect(readConfigHealthStateFromStore(deps).entries?.[configPath]?.lastKnownGood?.hash).toBe(
         hashConfigRaw(expected),
