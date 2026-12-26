@@ -24,12 +24,26 @@ const TELEGRAM_TRANSCRIPT_ECHO_COMPLETION_RETENTION = {
   maxEntries: 2_000,
 } as const;
 
+const capturedHistorySessions = new WeakMap<
+  MsgContext,
+  Promise<HistoryDestinationSessionContext | undefined>
+>();
+
+/** Reads the binding that routed this turn before slow transcription can outlive it. */
+export async function captureEchoHistorySession(cfg: OpenClawConfig, ctx: MsgContext) {
+  const captured = resolveEchoHistorySession(cfg, ctx);
+  capturedHistorySessions.set(ctx, captured);
+  await captured;
+}
+
 async function resolveEchoHistorySession(
   cfg: OpenClawConfig,
   ctx: MsgContext,
 ): Promise<HistoryDestinationSessionContext | undefined> {
   const historySessionKey = ctx.SessionKey;
+  const channel = normalizeLowercaseStringOrEmpty(ctx.Provider ?? ctx.Surface);
   if (
+    channel !== "telegram" ||
     !historySessionKey ||
     !parseAgentSessionKey(historySessionKey) ||
     isAcpSessionKey(historySessionKey)
@@ -103,7 +117,9 @@ export async function sendTranscriptEcho(params: {
   }
 
   const session =
-    normalizedChannel === "telegram" ? await resolveEchoHistorySession(cfg, ctx) : undefined;
+    normalizedChannel === "telegram"
+      ? await (capturedHistorySessions.get(ctx) ?? resolveEchoHistorySession(cfg, ctx))
+      : undefined;
 
   try {
     const { sendDurableMessageBatchCore } = await loadMessageRuntime();

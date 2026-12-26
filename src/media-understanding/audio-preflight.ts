@@ -8,7 +8,11 @@ import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { normalizeMediaFacts } from "../media/media-facts.js";
 import { isAudioAttachment } from "./attachments.normalize.js";
-import { DEFAULT_ECHO_TRANSCRIPT_FORMAT, sendTranscriptEcho } from "./echo-transcript.js";
+import {
+  captureEchoHistorySession,
+  DEFAULT_ECHO_TRANSCRIPT_FORMAT,
+  sendTranscriptEcho,
+} from "./echo-transcript.js";
 import { preferredMediaModelRank } from "./entry-capabilities.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { resolveModelEntries } from "./resolve.js";
@@ -105,6 +109,9 @@ async function transcribeAudio(
       localPathRoots,
       ssrfPolicy: cfg.tools?.web?.fetch?.ssrfPolicy,
     });
+    if (audioConfig?.echoTranscript) {
+      await captureEchoHistorySession(cfg, ctx);
+    }
     let result: Awaited<ReturnType<typeof runCapability>>;
     try {
       const run = targets && !targets.includeOrdinaryAudio ? runNativeAudioCaptions : runCapability;

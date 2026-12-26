@@ -18,7 +18,7 @@ import {
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
-import { sendTranscriptEcho } from "./echo-transcript.js";
+import { captureEchoHistorySession, sendTranscriptEcho } from "./echo-transcript.js";
 
 describe("Telegram transcript echo durable ownership", () => {
   const fixtures = installDeliveryQueueTmpDirHooks();
@@ -174,15 +174,19 @@ describe("Telegram transcript echo durable ownership", () => {
     { name: "is bound to the same session", before: undefined, after: "same", recorded: true },
     { name: "cannot be read at send time", before: "fails", after: undefined, recorded: false },
     { name: "is unbound", before: "bound", after: undefined, recorded: false },
+    { name: "expires during transcription", before: "expires", after: undefined, recorded: false },
     { name: "gains a binding elsewhere", before: undefined, after: "other", recorded: false },
   ])(
     "follows the conversation that $name while the echo is being sent",
     async ({ before, after, recorded }) => {
       const cfg = multiAgentConfig();
       const keys = { bound: "agent:alpha:fork", other: "agent:alpha:elsewhere" };
-      const sessionKey = before === "bound" ? keys.bound : "agent:alpha:direct:123";
+      const sessionKey =
+        before === "bound" || before === "expires" ? keys.bound : "agent:alpha:direct:123";
       const select = (name?: string) =>
-        name === "same" ? sessionKey : keys[name as keyof typeof keys];
+        name === "same"
+          ? sessionKey
+          : keys[(name === "expires" ? "bound" : name) as keyof typeof keys];
       let target = select(before);
       let fails = before === "fails";
       registerSessionBindingAdapterV2({
@@ -222,7 +226,18 @@ describe("Telegram transcript echo durable ownership", () => {
         target = select(after);
         return { channel: "telegram", messageId: "echo-fixture" };
       });
-      await echo({ OriginatingTo: "telegram:123", SessionKey: sessionKey }, cfg);
+      const ctx = {
+        Provider: "telegram",
+        AccountId: "account-fixture",
+        OriginatingTo: "telegram:123",
+        MessageSid: "42",
+        SessionKey: sessionKey,
+      };
+      await captureEchoHistorySession(cfg, ctx);
+      if (before === "expires") {
+        target = undefined;
+      }
+      await sendTranscriptEcho({ ctx, cfg, transcript: "identical synthetic transcript" });
 
       expect(sendText).toHaveBeenCalledOnce();
       expect(await recordedEchoes(cfg)).toEqual(recorded ? [sessionKey] : []);
