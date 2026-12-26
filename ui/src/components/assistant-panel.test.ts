@@ -16,7 +16,7 @@ import {
   CHAT_ROUTE_READY_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
-import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
+import { registerUnboundPane, type ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 import { publishChatWorkContext } from "../pages/chat/chat-work-context.ts";
 import { CHAT_SPLIT_NARROW_QUERY } from "../pages/chat/split-layout-persistence.ts";
 import { createContext } from "../pages/custodian/custodian-page.test-harness.ts";
@@ -154,12 +154,13 @@ async function restoreHomePanel() {
 function researchAgents(workspace: string) {
   return [{ id: "main" }, { id: "research", workspace }];
 }
+const activePane = "chat-pane-cache__pane--active";
 function splitPane(sessionKey: string, agentId = "main", conversationHidden = false) {
   return Object.assign(document.createElement("openclaw-chat-pane"), {
     sessionKey,
     agentId,
     conversationHidden,
-    presented: true,
+    visuallyPresented: true,
     className: "chat-split-view__pane",
   });
 }
@@ -400,6 +401,25 @@ describe("assistant panel", () => {
     expect(panel.assistantPanelOpen).toBe(true);
   });
 
+  it("restores Home when only a pane without a session remains", async () => {
+    const mounted = await mountPanel({
+      homeAvailable: true,
+      pageRouteId: "chat",
+      pageSessionKey: "agent:main:task",
+      pageAgentId: "main",
+    });
+    const { panel } = mounted;
+    await openHome(panel);
+    await update(panel, { pageSessionKey: "agent:main:home" });
+    await showPanes(mounted, splitPane("agent:main:home"));
+    expect(home(panel)).toBeNull();
+    const chooser = document.createElement("div");
+    document.body.append(chooser);
+    onTestFinished(registerUnboundPane(chooser));
+    await showPanes(mounted);
+    expect(home(panel)?.sessionKey).toBe("agent:main:home");
+  });
+
   it("restores Home when the window widens into a split whose Main pane hides its chat", async () => {
     const narrow = Object.assign(new EventTarget(), { matches: true });
     const wide = Object.assign(new EventTarget(), { matches: false });
@@ -494,14 +514,25 @@ describe("assistant panel", () => {
 
   it("attaches plugin context to the visible chat without opening a duplicate dock", async () => {
     const sessionKey = "agent:research:review";
-    const pane: ChatPaneElement = document.createElement("openclaw-chat-pane");
+    const chatPane = (key: string, presented = true, className = activePane): ChatPaneElement =>
+      Object.assign(document.createElement("openclaw-chat-pane"), {
+        sessionKey: key,
+        presented,
+        className,
+      });
+    const pane = chatPane(sessionKey);
+    const others = [
+      chatPane("agent:main:review"),
+      chatPane(sessionKey, false),
+      chatPane(sessionKey, true, ""),
+    ];
     const { context, panel } = await mountPanel({
       homeAvailable: true,
       pageRouteId: "chat",
       pageSessionKey: sessionKey,
       pageAgentId: "research",
-      getPrimaryChatPane: (key) => (key === sessionKey ? pane : undefined),
     });
+    Object.assign(context, { routeOutlet: { renderedElements: () => [...others, pane] } });
     context.assistantDock.openSession(
       {
         sessionKey,
@@ -517,6 +548,11 @@ describe("assistant panel", () => {
       title: "Review conversation",
       detail: { filter: "stuck" },
     });
+    expect(others.map((other) => other.workContextAttachment)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
     expect(home(panel)).toBeNull();
     expect(context.assistantDock.openSessionKey).toBeNull();
     expect(chatInputOwnerForContext(context).current).toBe("page");
@@ -688,13 +724,13 @@ describe("assistant panel", () => {
       const pane = Object.assign(document.createElement("openclaw-chat-pane"), {
         sessionKey: "agent:main:task",
         presented: true,
+        className: activePane,
         transcriptReady: false,
         updateComplete: render.promise,
       });
       provider.prepend(pane);
-      let primaryPane: typeof pane | undefined = pane;
-      panel.getPrimaryChatPane = (sessionKey) =>
-        sessionKey === primaryPane?.sessionKey ? primaryPane : undefined;
+      let panes = [pane];
+      Object.assign(context, { routeOutlet: { renderedElements: () => panes } });
       pane.dispatchEvent(new Event(CHAT_ROUTE_READY_EVENT, { bubbles: true }));
       await panel.updateComplete;
       expect(home(panel)).toBeNull();
@@ -705,7 +741,7 @@ describe("assistant panel", () => {
       if (replacement === "route replacement") {
         await update(panel, { pageSessionKey: "agent:main:next-task" });
       } else if (replacement === "pane detachment") {
-        primaryPane = undefined;
+        panes = [];
       } else {
         provider.setContext({ ...context });
         await panel.updateComplete;
@@ -719,7 +755,7 @@ describe("assistant panel", () => {
         await update(panel, { pageSessionKey: "agent:main:task" });
       } else if (replacement === "pane detachment") {
         expect(home(panel)).toBeNull();
-        primaryPane = pane;
+        panes = [pane];
         pane.dispatchEvent(new Event(CHAT_ROUTE_READY_EVENT, { bubbles: true }));
       }
       await vi.waitFor(() => expect(home(panel)).not.toBeNull());

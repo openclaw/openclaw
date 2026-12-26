@@ -16,7 +16,7 @@ import {
 import { findUiSessionRow, sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
-  isUiGlobalSessionKey,
+  areUiSessionKeysEquivalent,
   normalizeAgentId,
   resolveUiConfiguredMainKey,
   resolveUiConversationIdentity,
@@ -29,7 +29,7 @@ import {
   CHAT_ROUTE_READY_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
-import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
+import { unboundPanesWithin, type ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 import { CHAT_SPLIT_NARROW_QUERY } from "../pages/chat/split-layout-persistence.ts";
 import type { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
 import { subscribePluginHelp } from "../pages/custodian/plugin-help-state.ts";
@@ -56,7 +56,6 @@ export type AssistantPanelProps = {
   pageSessionKey: string;
   onNavigate?: ApplicationContext["navigate"];
   onSheetOpen?: () => () => void;
-  getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
   pageAgentId: string;
   pageRouteId: RouteId;
   pageRouteFailed: boolean;
@@ -106,11 +105,15 @@ export function createAssistantPanel(
   let publish: (() => void) | undefined;
   const notify = () => publish?.();
   const getContext = () => props.context ?? application;
-  const primaryPane = (key = props.pageSessionKey) => props.getPrimaryChatPane?.(key);
-  const presentedPanes = (): ChatPaneElement[] =>
-    getContext()
-      ?.routeOutlet?.renderedElements?.("openclaw-chat-pane")
-      .filter((pane) => pane.presented) ?? [];
+  const chatPanes = (): ChatPaneElement[] =>
+    getContext()?.routeOutlet?.renderedElements?.("openclaw-chat-pane") ?? [];
+  const primaryPane = (key = props.pageSessionKey) =>
+    chatPanes().find(
+      (pane) =>
+        pane.classList.contains("chat-pane-cache__pane--active") &&
+        pane.presented &&
+        areUiSessionKeysEquivalent(pane.sessionKey, key),
+    );
   const dockLayout = createDockLayout({
     layout: assistantPanelLayout,
     reservationPrefix: "assistant",
@@ -126,7 +129,7 @@ export function createAssistantPanel(
     refreshing = true;
     try {
       const wasOpen = dockLayout.open;
-      splitRestored ||= !isSessionRouteId(props.pageRouteId) || presentedPanes().length > 0;
+      splitRestored ||= !isSessionRouteId(props.pageRouteId) || chatPanes().length > 0;
       const hadFocus = wasOpen && element.contains(document.activeElement);
       const scope = getContext()?.gateway.connection.gatewayUrl ?? "";
       if (scope !== targetScope) {
@@ -289,7 +292,7 @@ export function createAssistantPanel(
       return;
     }
     const pane = primaryPane();
-    if (props.pageRouteId !== "chat" || props.pageRouteFailed || (!pane && splitPaneHidesHome())) {
+    if (props.pageRouteId !== "chat" || props.pageRouteFailed || (!pane && splitHidesHome())) {
       homeStarted = true;
       return;
     }
@@ -381,7 +384,7 @@ export function createAssistantPanel(
       return (
         homePane() !== undefined ||
         homeOpeningInSplit() ||
-        (props.pageRouteId === "chat" && showingTargetSession("home") && !splitPaneHidesHome())
+        (props.pageRouteId === "chat" && showingTargetSession("home") && !splitHidesHome())
       );
     }
     return isSessionRouteId(props.pageRouteId) && showingTargetSession(destination);
@@ -414,24 +417,25 @@ export function createAssistantPanel(
     );
   }
 
-  function presentedHomePanes(): ChatPaneElement[] {
-    return presentedPanes().filter((pane) =>
+  const visiblePanes = () => chatPanes().filter((pane) => pane.visuallyPresented);
+  const visibleHomePanes = () =>
+    visiblePanes().filter((pane) =>
       matchesTarget("home", pane.sessionKey ?? "", pane.agentId ?? props.pageAgentId),
     );
-  }
 
   function homePane(): ChatPaneElement | undefined {
     return isSessionRouteId(props.pageRouteId)
-      ? presentedHomePanes().find((pane) => !pane.conversationHidden)
+      ? visibleHomePanes().find((pane) => !pane.conversationHidden)
       : undefined;
   }
 
-  function splitPaneHidesHome(): boolean {
+  function splitHidesHome(): boolean {
     return (
       wideSplits() &&
-      presentedHomePanes().some(
+      (visibleHomePanes().some(
         (pane) => pane.conversationHidden && pane.classList.contains("chat-split-view__pane"),
-      )
+      ) ||
+        (visiblePanes().length === 0 && unboundPanesWithin(document).length > 0))
     );
   }
 
@@ -442,11 +446,9 @@ export function createAssistantPanel(
       wideSplits() &&
       !splitRestored &&
       !props.pageRouteFailed &&
-      layout.columns.some((column) =>
-        column.panes.some(
-          (pane) =>
-            !isUiGlobalSessionKey(pane.sessionKey) &&
-            matchesTarget("home", pane.sessionKey, props.pageAgentId),
+      layout.columns.some(({ panes }) =>
+        panes.some(
+          ({ sessionKey }) => sessionKey !== "global" && matchesTarget("home", sessionKey, ""),
         ),
       )
     );

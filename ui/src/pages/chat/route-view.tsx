@@ -61,22 +61,22 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
     <Switch>
       <Match when={ambiguous()}>
         {(data) => (
-          <section class="card">
-            <h2>{t("chat.sessionRoute.chooseTitle")}</h2>
-            <p>
-              {data().candidates.length > 1
-                ? t("chat.sessionRoute.multipleMatches", { shortId: data().shortId })
-                : t("chat.sessionRoute.additionalMatches")}
-            </p>
-            <Loading>
-              <SessionRouteChoices candidates={data().candidates} />
-            </Loading>
-            {data().truncated && data().candidates.length > 1 ? (
+          <Loading fallback={<LoadingSkeleton />}>
+            <section class="card">
+              <h2>{t("chat.sessionRoute.chooseTitle")}</h2>
               <p>
-                <small>{t("chat.sessionRoute.additionalMatches")}</small>
+                {data().candidates.length > 1
+                  ? t("chat.sessionRoute.multipleMatches", { shortId: data().shortId })
+                  : t("chat.sessionRoute.additionalMatches")}
               </p>
-            ) : undefined}
-          </section>
+              <SessionRouteChoices candidates={data().candidates} />
+              {data().truncated && data().candidates.length > 1 ? (
+                <p>
+                  <small>{t("chat.sessionRoute.additionalMatches")}</small>
+                </p>
+              ) : undefined}
+            </section>
+          </Loading>
         )}
       </Match>
       <Match when={error()}>

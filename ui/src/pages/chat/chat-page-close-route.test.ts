@@ -27,6 +27,7 @@ import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts"
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   createChatPageNavigationContext,
@@ -68,7 +69,7 @@ describe("chat page close navigation", () => {
     vi.unstubAllGlobals();
   });
 
-  it("labels ambiguous choices from the current roster without retargeting the links", () => {
+  it("labels ambiguous choices from the current roster without retargeting the links", async () => {
     const { context } = createChatPageNavigationContext();
     const changes = createChangeListeners();
     Object.assign(context.agents, { subscribe: changes.subscribe });
@@ -87,6 +88,8 @@ describe("chat page close navigation", () => {
       wrapper: createSolidApplicationContextProvider(context).wrapper,
     });
     try {
+      await vi.dynamicImportSettled();
+      await waitForSolid(() => expect(view.container.querySelector("a")).not.toBeNull());
       const link = view.container.querySelector("a");
       const attribution = () => view.container.querySelector("small")?.textContent;
       expect(attribution()).toBe("release-01 · deadbeef1");
