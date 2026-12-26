@@ -28,6 +28,8 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "kimi/k3-256k": kimiK3(true),
   "kimi/k3.1-pro": kimiK3(false),
   "kimi/k3.1-pro-highspeed": kimiK3(false),
+  "kimi/k3.2-flash": kimiK3(false),
+  "kimi/kimi-for-coding": kimiK3(false),
   "mistral/mistral-5-0-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-0-nano": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
@@ -52,6 +54,10 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
+  "openai/gpt-6.2-cyber": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
   "openai/gpt-6.1-terra": {
     levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
@@ -62,6 +68,22 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "moonshot/kimi-k3": { levels: ["max"], defaultLevel: "max" },
   "moonshot/kimi-k3.1-pro": { levels: ["max"], defaultLevel: "max" },
   "moonshot/kimi-k3.1-pro-highspeed": { levels: ["max"], defaultLevel: "max" },
+  "stencil/openai/gpt-6.3-astra": {
+    levels: ["low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.2-astra": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.2-sol": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.1-terra": {
+    levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
   "tencent-tokenhub/hy4": {
     levels: ["off", "minimal", "low", "medium", "high"],
     defaultLevel: "high",
@@ -501,23 +523,23 @@ it("restricts Google adaptive thinking to Gemini 2.5 and degrades legacy adaptiv
     });
   }
 
-  for (const modelId of [
-    "gemini-4-carbon",
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-4-argon",
-    "gemini-helium",
-    "gemini-flash-lite-latest",
-    "gemini-3-flash-preview",
-    "gemini-3.1-pro-preview",
-    "gemini-3.1-flash-lite",
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
-    "gemini-3.8-flash",
-    "gemma-4-26b-a4b-it",
-  ]) {
+  for (const [modelId, fallbackLevel] of [
+    ["gemini-4-carbon", "medium"],
+    ["gemini-4-hydrogen", "high"],
+    ["gemini-4-neon", "medium"],
+    ["gemini-4-argon", "medium"],
+    ["gemini-helium", "high"],
+    ["gemini-flash-lite-latest", "medium"],
+    ["gemini-3-flash-preview", "medium"],
+    ["gemini-3.1-pro-preview", "medium"],
+    ["gemini-3.1-flash-lite", "medium"],
+    ["gemini-3.5-flash", "medium"],
+    ["gemini-3.5-flash-lite", "medium"],
+    ["gemini-3.6-flash", "medium"],
+    ["gemini-3.7-flash", "medium"],
+    ["gemini-3.8-flash", "medium"],
+    ["gemma-4-26b-a4b-it", "medium"],
+  ] as const) {
     const profile = resolveThinkingProfile({ provider: "google", model: modelId, catalog });
     expect(profile.levels.map(({ id }) => id)).not.toContain("adaptive");
     expect(
@@ -529,8 +551,25 @@ it("restricts Google adaptive thinking to Gemini 2.5 and degrades legacy adaptiv
       }),
     ).toEqual({
       requestedLevel: "adaptive",
-      level: "medium",
+      level: fallbackLevel,
       supported: false,
     });
+  }
+
+  for (const provider of ["google", "google-vertex", "google-gemini-cli"] as const) {
+    const providerCatalog = Array.from(catalog, (entry) => Object.assign({}, entry, { provider }));
+    for (const [modelId, expectedDefault] of [
+      ["gemini-4-hydrogen", "high"],
+      ["gemini-helium", "high"],
+      ["gemini-4-neon", "medium"],
+    ] as const) {
+      expect(
+        resolveThinkingSelectionForModel({
+          provider,
+          model: modelId,
+          catalog: providerCatalog,
+        }).level,
+      ).toBe(expectedDefault);
+    }
   }
 });

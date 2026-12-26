@@ -1535,6 +1535,52 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun refreshRetiresConsumedReplyAfterALaterTurnWithoutConfirmingItsText() {
+    for (uncertain in listOf(false, true)) {
+      withFlow { flow ->
+        flow.supportsInputReceipts = true
+        flow.vm.refresh()
+        flow.idle()
+        flow.sendFails = uncertain
+        flow.send()
+        val ownRun = flow.runId
+        flow.observeReplyCompletion()
+        flow.historyMessages = """[{"role":"assistant","content":"Later phone reply","idempotencyKey":"later-run"}]"""
+        flow.historyTerminal = "completedRunId" to "later-run"
+        flow.vm.refresh()
+        flow.idle()
+        assertNotNull("A different terminal alone cannot settle an unconsumed input", flow.state.pendingReply)
+
+        flow.historyResolvedInputRunId = ownRun
+        flow.historyGate = CompletableDeferred()
+        flow.vm.refresh()
+        flow.idle()
+        flow.emit("delta", eventRunId = null, text = "New live reply")
+        flow.historyGate?.complete(Unit)
+        flow.idle()
+        assertFalse("A live event during Refresh keeps sending blocked", flow.state.canSubmitReply)
+        assertTrue(flow.completedReplies.isEmpty())
+        flow.vm.refresh()
+        flow.idle()
+        if (uncertain) {
+          assertEquals(ownRun, flow.state.pendingReply?.runId)
+          assertTrue(flow.completedReplies.isEmpty())
+          flow.sendFails = false
+          flow.send()
+          assertEquals("Uncertain delivery keeps the original retry identity", listOf(ownRun, ownRun), flow.sentRunIds)
+        }
+        assertNull(flow.state.pendingReply)
+        assertNull("The later reply does not establish the original outcome", flow.state.replyCompletion)
+        assertEquals("Release the wait without speaking the later reply", listOf<WearChatMessage?>(null), flow.completedReplies)
+        assertTrue(flow.vm.sendReply("Follow-up"))
+        flow.idle()
+        assertEquals("Follow-up", flow.sentMessages.last())
+        assertEquals("The follow-up starts new work, not another copy of the original", 2, flow.sentRunIds.distinct().size)
+      }
+    }
+  }
+
+  @Test
   fun shorterNonemptyHistoryCannotSupersedeACompletedError() =
     withFlow { flow ->
       flow.historyMessages = """[{"id":"older","role":"assistant","content":"Older reply","timestamp":1},{"id":"boundary","role":"assistant","content":"Boundary reply","timestamp":2}]"""
@@ -4215,6 +4261,8 @@ class WearChatEventFlowTest {
     var historyMessages = "[]"
     var historyRun: JsonObject? = null
     var historyTerminal: Pair<String, String>? = null
+    var supportsInputReceipts = false
+    var historyResolvedInputRunId: String? = null
     var historyGate: CompletableDeferred<Unit>? = null
     var historyFails = false
     var sendGate: CompletableDeferred<Unit>? = null
@@ -4582,6 +4630,7 @@ class WearChatEventFlowTest {
                 put("activeSessionKey", "agent:main:proof")
                 val capabilities =
                   buildJsonArray {
+                    if (supportsInputReceipts) add("chat-history-input-receipt")
                     if (rejectAgentSelection || phoneActiveChat != null) add("agent-controls")
                     if (sessionSearchList != null) add("session-search-pagination")
                     if (offListSessionKey != null || rosterReportsActiveSession) {
@@ -4625,12 +4674,14 @@ class WearChatEventFlowTest {
 
           WearRpcMethod.ChatHistory -> {
             historyRequests += 1
+            if (!supportsInputReceipts) assertFalse("Older phones reject unknown history fields", "inputRunId" in request.params)
             val snapshot =
               buildJsonObject {
                 put("sessionKey", request.params.getValue("sessionKey"))
                 put("messages", Json.parseToJsonElement(historyMessages))
                 historyRun?.let { put("inFlightRun", it) }
                 historyTerminal?.let { (field, id) -> put(field, id) }
+                historyResolvedInputRunId?.takeIf { it == request.params["inputRunId"]?.jsonPrimitive?.content }?.let { put("resolvedInputRunId", it) }
               }
             historyGate?.await()
             snapshot

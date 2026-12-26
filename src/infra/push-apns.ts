@@ -19,6 +19,7 @@ import {
   createApnsResponseBodyCapture,
   getApnsResponseBodyCaptureText,
 } from "./push-apns-http2.js";
+import { captureRelayRejection } from "./push-apns-relay-recovery.js";
 import { apnsSendInvalidatedError, requireCurrentApnsSend } from "./push-apns-send-current.js";
 import {
   isLikelyApnsToken,
@@ -522,6 +523,18 @@ async function sendApnsPush(
     const registration = relayParams.registration;
     const gatewayIdentity = await loadOrCreateProcessDeviceIdentityAsync();
     await requireCurrentApnsSend(lifecycleControls);
+    const rejection = await captureRelayRejection(
+      registration,
+      gatewayIdentity.deviceId,
+      relayParams.relayConfig.baseUrl,
+    );
+    await requireCurrentApnsSend(lifecycleControls);
+    if (rejection?.knownStale()) {
+      return toPushResult({
+        registration,
+        response: { ok: false, status: 410, reason: "Unregistered" },
+      });
+    }
     const signedAtMs = Date.now();
     const bodyJson = JSON.stringify({
       relayHandle: registration.relayHandle,
@@ -538,7 +551,6 @@ async function sendApnsPush(
         bodyJson,
       ].join("\n"),
     );
-    await requireCurrentApnsSend(lifecycleControls);
     const timeoutSignal = AbortSignal.timeout(relayParams.relayConfig.timeoutMs);
     const signal = lifecycleControls.signal
       ? AbortSignal.any([lifecycleControls.signal, timeoutSignal])
@@ -586,7 +598,7 @@ async function sendApnsPush(
         ? Math.trunc(body.status)
         : response.status;
     const environment = parseRelayEnvironment(body.environment);
-    return toPushResult({
+    const result = toPushResult({
       registration,
       response: {
         ok: typeof body.ok === "boolean" ? body.ok : response.ok && status >= 200 && status < 300,
@@ -597,6 +609,26 @@ async function sendApnsPush(
         tokenSuffix: normalizeOptionalString(body.tokenSuffix),
       },
     });
+    if (
+      !signal.aborted &&
+      (response.ok || response.status === 410) &&
+      body.ok === false &&
+      body.status === 410 &&
+      body.reason === "Unregistered" &&
+      (body.environment === undefined || body.environment === registration.environment)
+    ) {
+      await rejection?.record();
+    }
+    if (
+      !result.ok &&
+      result.status === 410 &&
+      result.reason === "Unregistered" &&
+      result.environment === registration.environment &&
+      (controls?.signal || controls?.isCurrent)
+    ) {
+      await requireCurrentApnsSend(lifecycleControls);
+    }
+    return result;
   }
   const { auth, registration, timeoutMs, requestSender } = transport as DirectApnsTransportParams;
   const token = normalizeApnsToken(registration.token);

@@ -102,8 +102,14 @@ export function applyHistoryRun(
     state.chatQueue.some(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
-  const inFlightRunId = run?.runId?.trim();
-  if (!inFlightRunId || !run) {
+  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
+    ? sessionInfo.activeRunIds
+    : undefined;
+  const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
+  const inFlightRunId =
+    run?.runId?.trim() ??
+    (state.chatRunId && soleActiveRunId !== state.chatRunId ? soleActiveRunId : undefined);
+  if (!inFlightRunId) {
     if (
       !sessionInfo ||
       !runProjectionsUnchanged(previousRunProjections, runProjectionsBeforeApply)
@@ -175,9 +181,10 @@ export function applyHistoryRun(
               : "error",
         suppressErrorNotice: sessionInfo.suppressErrorNotice,
         errorMessage:
-          sessionInfo.status === "failed" || sessionInfo.status === "timeout"
-            ? (failureMessage ?? sessionInfo.lastRunError)
-            : sessionInfo.lastRunError,
+          sessionInfo.status === "killed"
+            ? sessionInfo.lastRunError
+            : (failureMessage ??
+              (sessionInfo.status === "done" ? undefined : sessionInfo.lastRunError)),
       });
       setChatRunOwner(state, terminalRunId);
       const terminal = projection.runs[terminalRunId];
@@ -202,9 +209,6 @@ export function applyHistoryRun(
     return;
   }
   const projectedInFlightRun = currentRunProjections[inFlightRunId];
-  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
-    ? sessionInfo.activeRunIds
-    : undefined;
   if (
     !isSessionRunStateActive(sessionInfo ?? {}) ||
     (activeRunIds && !activeRunIds.includes(inFlightRunId)) ||
@@ -232,7 +236,7 @@ export function applyHistoryRun(
   ) {
     adoptStartedChatRun(state, inFlightRunId, Date.now());
   }
-  if (state.chatRunId !== inFlightRunId) {
+  if (!run || state.chatRunId !== inFlightRunId) {
     return;
   }
   const live = runProjectionsBeforeApply[inFlightRunId];

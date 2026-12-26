@@ -447,35 +447,24 @@ declare module "@solidjs/web" {
 }
 
 export function TemplateAddFeedback(props: { view: TemplatesCatalogViewProps }) {
-  const failure = () =>
-    props.view.addFailure?.entry.packageName === props.view.selected?.packageName
-      ? props.view.addFailure?.message
-      : undefined;
   return (
-    <>
-      <Show when={failure()}>
-        <InlineAlert tone="danger" role="alert">
-          {failure()}
-        </InlineAlert>
-      </Show>
-      <Show when={props.view.consentWarning}>
-        <section class="templates-add-consent stack" aria-label={t("templatesCatalog.trustReview")}>
-          {renderTemplateTrustWarning(props.view.consentWarning!)}
-          <div class="template-actions templates-add-consent__actions">
-            <button type="button" class="btn" onClick={() => props.view.onCancelConsent()}>
-              {t("common.cancel")}
-            </button>
-            <button
-              type="button"
-              class="btn primary"
-              disabled={props.view.applying}
-              onClick={() => void props.view.onConfirmConsent()}
-            >
-              {t("templatesCatalog.addAnyway")}
-            </button>
-          </div>
-        </section>
-      </Show>
-    </>
+    <Show when={props.view.consentWarning}>
+      <section class="templates-add-consent stack" aria-label={t("templatesCatalog.trustReview")}>
+        {renderTemplateTrustWarning(props.view.consentWarning!)}
+        <div class="template-actions templates-add-consent__actions">
+          <button type="button" class="btn" onClick={() => props.view.onCancelConsent()}>
+            {t("common.cancel")}
+          </button>
+          <button
+            type="button"
+            class="btn primary"
+            disabled={props.view.applying}
+            onClick={() => void props.view.onConfirmConsent()}
+          >
+            {t("templatesCatalog.addAnyway")}
+          </button>
+        </div>
+      </section>
+    </Show>
   );
 }

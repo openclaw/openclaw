@@ -3,4 +3,5 @@
 ["memoryPage.memories.fileTooLarge","This memory file is too large to preview.","此记忆文件过大，无法预览。","2026-11-29T02:55:44.676Z"]
 ["memoryPage.memories.resultOne","{count} result","{count} 条结果","2026-11-03T20:56:18.634Z"]
 ["memoryPage.memories.searchFailed","Couldn’t search memories.","无法搜索记忆。","2026-11-29T02:55:44.676Z"]
+["memoryPage.overview.hero.loadingDescription","Checking this agent’s memory engine.","正在检查此智能体的记忆引擎。","2026-12-21T04:31:55.295Z"]
 ["memoryPage.overview.hero.unavailable","Memory is unavailable","记忆功能不可用","2026-11-15T22:41:23.492Z"]

@@ -365,6 +365,22 @@ describe("persistent chat session snapshots", () => {
     expect(await reading).toBeNull();
   });
 
+  it("warms a record another tab saved and shares one read with a slow open's hydration", async () => {
+    const reader = new SessionSnapshotStore();
+    await reader.loadSavedAtIndex();
+    // Saved after this store seeded its index, as another tab would.
+    await seed(snapshot("saved elsewhere"));
+    const reads = vi.spyOn(snapshotDatabase, "readStoredChatSnapshotRecord");
+    const warming = reader.warm(sessionKey);
+    // The open stopped waiting before the read finished; the pane hydrates asynchronously.
+    expect(reader.readReady(sessionKey)).toBeUndefined();
+    const hydrated = await reader.read(sessionKey);
+    expect(hydrated).toBe(await warming);
+    expect(JSON.stringify(hydrated?.messages)).toContain("saved elsewhere");
+    expect(reads).toHaveBeenCalledOnce();
+    reads.mockRestore();
+  });
+
   it("persists board removal before any transcript is in memory", async () => {
     const memory: ChatMessageCache = new Map();
     const store = makeStore(memory);

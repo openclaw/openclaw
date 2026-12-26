@@ -4,6 +4,7 @@ import {
   normalizeConfig,
   resolveFastModeSupport,
   resolveModelRoutes,
+  supportsNativeAudioInput,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 
@@ -31,6 +32,42 @@ function thinking(modelId: string) {
 }
 
 describe("google provider policy public artifact", () => {
+  it("offers recording for Gemini text models on official AI Studio and Vertex routes", () => {
+    const gemini = {
+      provider: "google",
+      modelId: "gemini-2.5-flash",
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    };
+    expect(supportsNativeAudioInput(gemini)).toBe(true);
+    expect(supportsNativeAudioInput({ ...gemini, api: "google-generative-ai" })).toBe(true);
+    expect(
+      supportsNativeAudioInput({
+        provider: "google-vertex",
+        modelId: "gemini-2.5-flash",
+        api: "google-vertex",
+        baseUrl: "https://us-central1-aiplatform.googleapis.com",
+      }),
+    ).toBe(true);
+    expect(
+      supportsNativeAudioInput({
+        provider: "google-vertex",
+        modelId: "gemini-2.5-flash",
+        api: "google-vertex",
+      }),
+    ).toBe(true);
+    for (const override of [
+      { provider: "google-vertex" },
+      { provider: "google-vertex", api: "google-vertex", baseUrl: "https://proxy.example.test" },
+      { modelId: "gemma-4-26b-a4b-it" },
+      { modelId: "gemini-2.5-flash-image" },
+      { api: "openai-completions" },
+      { baseUrl: "https://proxy.example.test/v1beta" },
+    ]) {
+      expect(supportsNativeAudioInput({ ...gemini, ...override })).toBe(false);
+    }
+  });
+
   it("normalizes Google provider config without loading the full provider plugin", () => {
     const providerConfig = {
       baseUrl: "https://generativelanguage.googleapis.com",
@@ -94,6 +131,33 @@ describe("google provider policy public artifact", () => {
       baseUrl,
       models: [createModel("google/gemini-3.1-pro-preview", "Gemini CLI 3 Pro")],
     });
+  });
+
+  it.each([
+    { provider: "google", modelId: "gemini-4-hydrogen" },
+    { provider: "google-vertex", modelId: "gemini-4-hydrogen" },
+    { provider: "google-gemini-cli", modelId: "gemini-4-hydrogen" },
+    { provider: "google", modelId: "gemini-helium" },
+    { provider: "google-vertex", modelId: "gemini-helium" },
+    { provider: "google-gemini-cli", modelId: "gemini-helium" },
+    { provider: "google", modelId: "gemini-4-helium" },
+  ])("defaults $provider/$modelId to high thinking", (row) => {
+    const profile = resolveThinkingProfile({ ...row, reasoning: true });
+    expect(profile).toBeDefined();
+    expect(profile?.defaultLevel).toBe("high");
+  });
+
+  it.each([
+    { provider: "google", modelId: "gemini-4-neon" },
+    { provider: "google-vertex", modelId: "gemini-4-neon" },
+    { provider: "google", modelId: "gemini-4-carbon" },
+    { provider: "google", modelId: "gemini-4-hydrogen", thinkingLevelMap: { high: null } },
+    { provider: "google", modelId: "gemini-helium", thinkingLevelMap: { high: null } },
+    { provider: "openrouter", modelId: "gemini-4-hydrogen" },
+  ])("keeps the existing default for $provider/$modelId outside the High profile", (row) => {
+    const profile = resolveThinkingProfile({ ...row, reasoning: true });
+    expect(profile).toBeDefined();
+    expect(profile?.defaultLevel).toBeUndefined();
   });
 
   it("offers each thinking level a catalog row maps, minimal and xhigh included", () => {

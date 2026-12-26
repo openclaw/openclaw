@@ -1,5 +1,5 @@
 ---
-summary: "Base app manifest, OAuth scopes, and optional manifest settings"
+summary: "What each Slack OAuth scope is for, and optional manifest settings"
 read_when:
   - Deciding which OAuth scopes a Slack app needs
   - Registering native slash commands in the Slack app
@@ -8,155 +8,50 @@ title: "Slack manifest and scopes"
 sidebarTitle: "Manifest and scopes"
 ---
 
-The Slack app manifest OpenClaw expects, scope by scope, plus the optional settings that extend it.
-
 ## Manifest and scope checklist
 
-The base Slack app manifest is the same for Socket Mode and HTTP Request URLs. Only the `settings` block (and the slash command `url`) differs.
+Copy a complete manifest from [Slack setup](/channels/slack/setup#quick-setup). For
+HTTP Request URLs, the manifest also needs `url` on every slash command,
+`event_subscriptions.request_url`, and the `interactivity` URLs, all pointing at
+your public `/slack/events` address.
 
-Base manifest (Socket Mode default):
+| Bot scope                                                          | Needed for                                             |
+| ------------------------------------------------------------------ | ------------------------------------------------------ |
+| `app_mentions:read`                                                | Mentions of the bot                                    |
+| `assistant:write`                                                  | Agent View and session status                          |
+| `channels:history`, `groups:history`, `im:history`, `mpim:history` | Messages in channels, private channels, DMs, group DMs |
+| `channels:read`, `groups:read`, `im:read`, `mpim:read`             | Conversation lookup and `channel-list`                 |
+| `chat:write`                                                       | Replies, charts, and tables                            |
+| `commands`                                                         | Slash commands                                         |
+| `emoji:read`                                                       | `emoji-list`                                           |
+| `files:read`, `files:write`                                        | Receiving attachments and voice clips; sending files   |
+| `im:write`, `mpim:write`                                           | Opening DMs and group DMs                              |
+| `pins:read`, `pins:write`                                          | Pin actions and events                                 |
+| `reactions:read`, `reactions:write`                                | Reactions, including acknowledgements                  |
+| `usergroups:read`                                                  | Mentions of a user group the bot belongs to            |
+| `users:read`                                                       | Names, sender profiles, and presence events            |
 
-```json
-{
-  "display_information": {
-    "name": "OpenClaw",
-    "description": "Slack app for OpenClaw"
-  },
-  "features": {
-    "bot_user": { "display_name": "OpenClaw", "always_online": true },
-    "app_home": {
-      "home_tab_enabled": true,
-      "messages_tab_enabled": true,
-      "messages_tab_read_only_enabled": false
-    },
-    "agent_view": {
-      "agent_description": "OpenClaw connects Slack Agent View conversations to OpenClaw agents.",
-      "suggested_prompts": [
-        { "title": "What can you do?", "message": "What can you help me with?" },
-        {
-          "title": "Summarize this channel",
-          "message": "Summarize the recent activity in this channel."
-        },
-        { "title": "Draft a reply", "message": "Help me draft a reply." }
-      ]
-    },
-    "slash_commands": [
-      {
-        "command": "/openclaw",
-        "description": "Send a message to OpenClaw",
-        "should_escape": false
-      }
-    ]
-  },
-  "oauth_config": {
-    "scopes": {
-      "bot": [
-        "app_mentions:read",
-        "assistant:write",
-        "channels:history",
-        "channels:read",
-        "chat:write",
-        "commands",
-        "emoji:read",
-        "files:read",
-        "files:write",
-        "groups:history",
-        "groups:read",
-        "im:history",
-        "im:read",
-        "im:write",
-        "mpim:history",
-        "mpim:read",
-        "mpim:write",
-        "pins:read",
-        "pins:write",
-        "reactions:read",
-        "reactions:write",
-        "usergroups:read",
-        "users:read"
-      ]
-    }
-  },
-  "settings": {
-    "socket_mode_enabled": true,
-    "event_subscriptions": {
-      "bot_events": [
-        "app_home_opened",
-        "app_mention",
-        "app_context_changed",
-        "agent_session_stopped",
-        "agent_session_title_changed",
-        "channel_rename",
-        "member_joined_channel",
-        "member_left_channel",
-        "message.channels",
-        "message.groups",
-        "message.im",
-        "message.mpim",
-        "pin_added",
-        "pin_removed",
-        "reaction_added",
-        "reaction_removed"
-      ]
-    }
-  }
-}
-```
-
-For **HTTP Request URLs mode**, replace `settings` with the HTTP variant and add `url` to each slash command. Public URL required:
-
-```json
-{
-  "features": {
-    "slash_commands": [
-      {
-        "command": "/openclaw",
-        "description": "Send a message to OpenClaw",
-        "should_escape": false,
-        "url": "https://gateway-host.example.com/slack/events"
-      }
-    ]
-  },
-  "settings": {
-    "event_subscriptions": {
-      "request_url": "https://gateway-host.example.com/slack/events",
-      "bot_events": [
-        "app_home_opened",
-        "app_mention",
-        "app_context_changed",
-        "agent_session_stopped",
-        "agent_session_title_changed",
-        "channel_rename",
-        "member_joined_channel",
-        "member_left_channel",
-        "message.channels",
-        "message.groups",
-        "message.im",
-        "message.mpim",
-        "pin_added",
-        "pin_removed",
-        "reaction_added",
-        "reaction_removed"
-      ]
-    },
-    "interactivity": {
-      "is_enabled": true,
-      "request_url": "https://gateway-host.example.com/slack/events",
-      "message_menu_options_url": "https://gateway-host.example.com/slack/events"
-    }
-  }
-}
-```
+Channel events need `message.channels` (public) and `message.groups` (private).
+Reinstall or reauthorize the app after changing scopes.
 
 ### Additional manifest settings
 
-Surface different features that extend the above defaults.
+**App Home.** The default manifest enables the **Home** and **Messages** tabs. The
+Home tab shows no conversation or private configuration.
 
-The default manifest enables the Slack App Home **Home** tab and subscribes to `app_home_opened`. When a workspace member opens the Home tab, OpenClaw publishes a safe default Home view with `views.publish`; no conversation payload or private configuration is included. When single slash command mode is enabled, the command hint uses `channels.slack.slashCommand.name`; installations using native commands or no slash commands omit that hint. The **Messages** tab remains enabled for Slack DMs. New apps use Slack Agent View through `features.agent_view`, `assistant:write`, and `app_context_changed`. See [Agent View DMs](/channels/slack/messaging#agent-view-dms) for how OpenClaw detects the experience and routes each visible root to its own session.
+**Agent View.** New apps use `features.agent_view`, `assistant:write`, and
+`app_context_changed`. See [Agent View DMs](/channels/slack/messaging#agent-view-dms).
 
-OpenClaw drives Slack session status: `processing` while a turn runs, `suspended` while a native approval waits, and `active` when done. The native **Stop** button requires the `agent_session_stopped` event subscription and aborts the run like `/stop`, with the same authorization checks. Session titles follow the OpenClaw session display name; the `agent_session_title_changed` subscription lets user renames flow back to OpenClaw.
+**Stop button and titles.** Slack's **Stop** button needs the
+`agent_session_stopped` event subscription and works like `/stop`. With
+`agent_session_title_changed`, renaming a session in Slack also renames it in
+OpenClaw.
 
-Existing apps that already use `features.assistant_view` can keep that feature setting. OpenClaw continues to handle `assistant_thread_started` and `assistant_thread_context_changed` for those installs; add the same session event subscriptions for Stop and title synchronization. Slack makes migration from Assistant View to Agent View irreversible and requires users to hard refresh afterward, so do not replace `assistant_view` on an existing app until you intend to migrate the whole workspace.
+**Existing Assistant View apps.** Apps that use `features.assistant_view` can keep
+it. Add the two session events above for Stop and titles. Slack's migration from
+Assistant View to Agent View is irreversible and users must hard refresh
+afterward, so replace `assistant_view` only when you mean to migrate the whole
+workspace.
 
 <AccordionGroup>
   <Accordion title="Optional native slash commands">
@@ -166,7 +61,7 @@ Existing apps that already use `features.assistant_view` can keep that feature s
     - Use `/agentstatus` instead of `/status` because the `/status` command is reserved.
     - No more than 25 slash commands can be registered on a Slack app at once (Slack platform limit).
 
-    OpenClaw registers handlers for enabled native commands, but Slack manifest entries remain administrator-managed and are not synchronized at runtime. Add `/login` to the manifest manually; the example below includes it instead of the optional `/side` alias to remain at 25 commands. `/login` can be surfaced anywhere, but it issues pairing codes only in private chats or the Web UI.
+    OpenClaw does not update the Slack manifest; add each command yourself. The example below leaves out the `/side` alias to stay within 25. `/login` issues pairing codes only in private chats or the Web UI.
 
     Replace your existing `features.slash_commands` section with a subset of [available commands](/tools/slash-commands#command-list):
 
@@ -315,8 +210,6 @@ Existing apps that already use `features.assistant_view` can keep that feature s
   ]
 }
 ```
-
-        Repeat that `url` value on every command in the list.
 
       </Tab>
     </Tabs>

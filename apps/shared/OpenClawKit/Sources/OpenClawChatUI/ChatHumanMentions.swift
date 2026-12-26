@@ -17,6 +17,11 @@ public struct OpenClawChatHumanMention: Codable, Hashable, Sendable {
 /// Mentions in rendered text (ui/src/lib/chat/human-mentions.ts). Only a recorded span over a visible
 /// "@Name" is a mention; typed "@here" or "@name" alone stays text.
 enum ChatHumanMentions {
+    static func avatarName(_ name: String, profileID: String) -> String {
+        let suffix = " (\(profileID.prefix(8)))"
+        return name.hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
+    }
+
     static let scheme = "openclaw-mention"
 
     /// The message text with each valid mention as a link the renderer draws as a chip.
@@ -50,7 +55,7 @@ enum ChatHumanMentions {
     }
 
     /// ui/src/lib/chat/human-mentions.ts `isHumanMention`.
-    private static func isValid(
+    static func isValid(
         _ mention: OpenClawChatHumanMention,
         in units: [UInt16],
         after previousEnd: Int) -> Bool

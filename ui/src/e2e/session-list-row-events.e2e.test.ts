@@ -3,7 +3,10 @@ import {
   childSessionListQuery,
   CHILD_SESSION_ROSTER_PAGE_SIZE,
 } from "../lib/sessions/child-session-data.ts";
-import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import {
+  evaluateControlUiContext,
+  getControlUiContextHandle,
+} from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiE2eWaitTimeoutMs,
   waitForControlUiInitialRoster,
@@ -28,6 +31,8 @@ suite.define(() => {
     "updates held rows on $route without any mounted caller refetching a list (reconnect=$reconnect)",
     async ({ route, selector, reconnect }) => {
       await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
+        // The mock heartbeat and client watchdog must share the clock before either starts.
+        await page.clock.install();
         const key = "agent:main:row-events";
         const mainKey = "agent:main:main";
         const initialPreview = "Initial roster preview";
@@ -151,7 +156,24 @@ suite.define(() => {
             .poll(admittedChildren, { timeout: controlUiE2eWaitTimeoutMs })
             .toEqual([true, true]);
         }
-        await page.clock.install();
+        const context = await getControlUiContextHandle(page);
+        const ticks = await context.evaluateHandle((app) => {
+          let count = 0;
+          const release = app.gateway.subscribeEvents((event) => {
+            if (event.event === "tick") {
+              count += 1;
+            }
+          });
+          return { count: () => count, release };
+        });
+        await context.dispose();
+        await using tickObserver = {
+          readCount: () => ticks.evaluate((observation) => observation.count()),
+          async [Symbol.asyncDispose]() {
+            await ticks.evaluate((observation) => observation.release());
+            await ticks.dispose();
+          },
+        };
         await pauseVirtualClock(page);
         const before = await gateway.getRequests("sessions.list");
         expect(before.length).toBeGreaterThan(0);
@@ -199,6 +221,7 @@ suite.define(() => {
           .poll(() => (sidebarShown ? sidebarRow : foreground.first()).textContent())
           .toContain("Updated with held ancestor");
         expect(await gateway.getRequests("sessions.list")).toEqual(before);
+        expect(await tickObserver.readCount()).toBeGreaterThanOrEqual(2);
       });
     },
   );

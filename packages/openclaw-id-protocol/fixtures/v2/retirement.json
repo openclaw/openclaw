@@ -1,0 +1,496 @@
+{
+  "description": "Synthetic Discovery 410 bodies for a client pinning the predecessor claw.",
+  "pin": {
+    "audience": "https://discovery.example.test",
+    "hostname": "studio-r7pd5.example.test",
+    "clawId": "0123456789abcdef0123456789abcdef",
+    "bindingSeq": 3,
+    "gatewayKey": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8"
+  },
+  "cases": [
+    {
+      "name": "upgraded",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 3,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "Qxl01Jgdg3fixtAVmMdPZt1flVIdjztwrD_vhh_GdFsgRMp0VKLlWqR5UKb6DCixK-x9MUNWPMox7OpnZdnMBw"
+          }
+        }
+      },
+      "expected": {
+        "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "name": "upgraded at a later binding than the pin has seen",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 4
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "JwsFS8OHvRNLcJhftn-FcZcdCIi4DRYtYxfhyb2xPm30thFuJAuUY2LCo3WbHBEpGypZ6cLiZYoxd1VYnM0WDg"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 4,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "NyCAotT0xlA67G-WxqZRylE29EQRbrpjpa1oj-9BsLBwGHUrVbVy1h2Ksy4mIfEd_q487LyEkd4IxNJyzCSDBQ"
+          }
+        }
+      },
+      "expected": {
+        "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "name": "unlinked",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          }
+        }
+      },
+      "expected": "unlinked"
+    },
+    {
+      "name": "tampered succession",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 3,
+              "successorClawId": "cccccccccccccccccccccccccccccccc",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "Qxl01Jgdg3fixtAVmMdPZt1flVIdjztwrD_vhh_GdFsgRMp0VKLlWqR5UKb6DCixK-x9MUNWPMox7OpnZdnMBw"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "succession for another hostname",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "other-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 3,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "CQVZJWJQx5RysMVrHHhg31oCn3tg1KTtWzazgB85BNuiSu1bNWKFsZ4-SUXX_gCzrlAhSH6JUrUAGVIceqnqAw"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "succession for another predecessor",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "ffffffffffffffffffffffffffffffff",
+              "predecessorBindingSeq": 3,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "4vuCTzmsLZmZ8iH2RFFonwgyqH4H1ykS2jYlNf5PnLjVB0J0Dqld_PB71K8Uktqzebk3zNZg8SAk29W01oCtBQ"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "succession from another signer",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 3,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:3e24e2c398751f55f3d31b838f29b53a86b73dedce7c525623b4e6cad0291784",
+            "signature": "Wvh-5MyMtEpJZhrKCULe63CIhb47Wd0Z-mqFdh2g-Qo_Z6Zop8u6tkQwTLxWtXncRNgECRpuNA033HlZt1M5Ag"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "succession claiming the pinned signer",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 3,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "Wvh-5MyMtEpJZhrKCULe63CIhb47Wd0Z-mqFdh2g-Qo_Z6Zop8u6tkQwTLxWtXncRNgECRpuNA033HlZt1M5Ag"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "succession for another Discovery",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://other.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 3,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "MT8D8nGjrXzywy1PcHzoPlPPqcxVPkJfD6TgZvUvye501VLT3_xHBTyggHa487KkHuigKmAj-gCodhWRTnXOCA"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "succession at another binding than its unlink",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 4,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "NyCAotT0xlA67G-WxqZRylE29EQRbrpjpa1oj-9BsLBwGHUrVbVy1h2Ksy4mIfEd_q487LyEkd4IxNJyzCSDBQ"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "succession with an unknown field",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 3,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "Qxl01Jgdg3fixtAVmMdPZt1flVIdjztwrD_vhh_GdFsgRMp0VKLlWqR5UKb6DCixK-x9MUNWPMox7OpnZdnMBw",
+            "extra": true
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "succession without an unlink",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 3,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "Qxl01Jgdg3fixtAVmMdPZt1flVIdjztwrD_vhh_GdFsgRMp0VKLlWqR5UKb6DCixK-x9MUNWPMox7OpnZdnMBw"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "unlink from another signer",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:3e24e2c398751f55f3d31b838f29b53a86b73dedce7c525623b4e6cad0291784",
+            "alg": "ed25519",
+            "sig": "aE-6U_rrFb0V6u_YBKAnVkNAJ0UZRZPHl1szSbSTulp7DNE2U4eJPNdRTGg8gd6u0pQuKVgI_bnRQNQS8eVDCA"
+          },
+          "succession": {
+            "body": {
+              "audience": "https://discovery.example.test",
+              "hostname": "studio-r7pd5.example.test",
+              "predecessorClawId": "0123456789abcdef0123456789abcdef",
+              "predecessorBindingSeq": 3,
+              "successorClawId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "successorBindingDigest": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "signature": "Qxl01Jgdg3fixtAVmMdPZt1flVIdjztwrD_vhh_GdFsgRMp0VKLlWqR5UKb6DCixK-x9MUNWPMox7OpnZdnMBw"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "unlink for another claw",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "ffffffffffffffffffffffffffffffff",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "xUr48hkgC_oCFXd0ntIIn6y6W25x7T2Sn0ZcQwwkHnMRu3Mhxi61J0HWuJvR5oOrgN5nYEI0BIl7DwQf-zbXBw"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "unlink older than the pin",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 2
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "ytWu_nUTrtoj045RW7t8gpra7soF8EIqaiZmmrIPQ_dUxhHfRW0IzBKzwYNAlh9ONghijETWUbgon2a0diPnBg"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "another refusal code",
+      "response": {
+        "error": {
+          "code": "key_revoked",
+          "message": "this claw was unlinked by its owner",
+          "unlink": {
+            "v": 1,
+            "type": "ClawUnlink",
+            "body": {
+              "claw_id": "0123456789abcdef0123456789abcdef",
+              "binding_seq": 3
+            },
+            "signer": "ed25519:82e22991814f790e0d9f8e9b0322b28d2be42af258b9cc0f12d530714581ace8",
+            "alg": "ed25519",
+            "sig": "FfAwPsSqtjMkmMIVMTIyxVbvW5Pn7Q4QYp-2GlzBmczIQfbDMInpM-NpkNjyW8lLQFO2YhHW4YvgRheSFtUvCA"
+          }
+        }
+      },
+      "expected": "unverified"
+    },
+    {
+      "name": "no signed evidence",
+      "response": {
+        "error": {
+          "code": "unlinked",
+          "message": "this claw was unlinked by its owner"
+        }
+      },
+      "expected": "unverified"
+    }
+  ]
+}

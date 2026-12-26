@@ -12,33 +12,6 @@ sidebarTitle: "Plugins"
 
 Manage Gateway plugins, hook packs, and compatible bundles.
 
-Install, uninstall, enable, disable, and reload use their existing Gateway routes
-when a Gateway is running. Local fallbacks require exclusive offline state ownership.
-Stop the Gateway through its service owner before running `plugins update` without `--dry-run`,
-`plugins registry --refresh`, marketplace feed refreshes, or hook-pack install
-fallbacks. `plugins marketplace entries --offline` reads the saved feed without
-refreshing it. Refused commands report how to retry.
-
-While a plugin or config operation is running, the CLI waits and retries only if
-the Gateway confirms that it did not accept the mutation. Admission stays within
-the command's existing ten-minute budget, including `plugins reload --wait`.
-Interrupting the command cancels pending admission retries. An already accepted
-mutation may still finish; inspect plugin status before retrying it.
-Lost replies and failures after acceptance are reported without automatic replay;
-inspect plugin status before retrying them. Older Gateways that do not provide
-the admission fact keep the explicit busy response.
-
-If a command encounters offline database maintenance, it reports the reason
-without `OPENCLAW_DEBUG`. Wait for maintenance to finish, then retry the command.
-
-`plugins enable` and `plugins disable` accept case-insensitive plugin IDs, including
-when the Gateway is stopped. Reported IDs retain their manifest spelling; plugin
-policy keys in config use the required lowercase form.
-The same policy applies to live activation and the next Gateway start. Runtime
-IDs and Gateway method names retain the plugin's declared spelling.
-`plugins inspect` and its `info` alias try an exact ID, then an exact display name,
-then the canonical ID resolved from case variants or manifest legacy IDs.
-
 <CardGroup cols={2}>
   <Card title="Plugin system" href="/tools/plugin">
     End-user guide for installing, enabling, and troubleshooting plugins.
@@ -83,78 +56,28 @@ openclaw plugins marketplace list <source> [--json]
 openclaw plugins marketplace refresh [--feed-profile <name>] [--expected-sha256 <sha256>] [--json]
 ```
 
-An accepted interrupt cancels the pending catalog reads for read-only
-`plugins search` and suppresses late search results or errors.
+Plugin IDs are case-insensitive. These commands work while the Gateway runs. Stop the Gateway first for `plugins update` (except `--dry-run`), `plugins registry --refresh`, and marketplace feed refreshes.
 
-For slow install, inspect, uninstall, or registry-refresh investigation, run the
-command with `OPENCLAW_PLUGIN_LIFECYCLE_TRACE=1`. The trace writes phase timings
-to stderr and keeps JSON output parseable. See [Debugging](/help/debugging#plugin-lifecycle-trace).
+If a command says that the result is unknown, run `openclaw plugins list` before you retry. If the database is in maintenance, wait and retry.
 
-<Note>
-In Nix mode (`OPENCLAW_NIX_MODE=1`), `openclaw.json` is immutable. `install`, `update`, `uninstall`, `enable`, and `disable` all refuse to run. Manage those choices in the Nix source for this install (`programs.openclaw.config` or `instances.<name>.config` for nix-openclaw), then rebuild. Reload remains available when no new capability consent needs to be recorded; it preserves config and installation state. See the agent-first [Quick Start](https://github.com/openclaw/nix-openclaw#quick-start).
-</Note>
+To see why a command is slow, set `OPENCLAW_PLUGIN_LIFECYCLE_TRACE=1`. It prints timings to stderr. See [Debugging](/help/debugging#plugin-lifecycle-trace).
 
 <Note>
-Bundled plugins ship with OpenClaw. A little over half are enabled by default — mostly model and speech providers, plus a few others such as the bundled browser plugin. Other bundled plugins need explicit enablement or relevant configuration. Enabled does not mean currently in use. Provider use depends on configuration and requests. Providers that require authentication need credentials; keyless providers such as Microsoft speech do not. An enabled entry in `plugins list` does not mean the plugin is doing work.
-
-Native OpenClaw plugins ship `openclaw.plugin.json` with an inline JSON Schema (`configSchema`, even if empty). Compatible bundles use their own bundle manifests instead.
-
-`plugins list` shows `Format: openclaw` or `Format: bundle`. Verbose list/info output also shows the bundle subtype (`agent (Agent Plugins)`, `codex`, `claude`, or `cursor`) plus detected bundle capabilities.
+In Nix mode (`OPENCLAW_NIX_MODE=1`), `install`, `update`, `uninstall`, `enable`, and `disable` refuse to run. Change plugins in the Nix source (`programs.openclaw.config` or `instances.<name>.config` for nix-openclaw), then rebuild. See the [Quick Start](https://github.com/openclaw/nix-openclaw#quick-start).
 </Note>
+
+Bundled plugins ship with OpenClaw. Many are enabled by default, mostly model and speech providers. Enabled does not mean in use: a provider works only after you configure it, and most need credentials.
+
+`plugins list` shows `Format: openclaw` for native plugins and `Format: bundle` for compatible bundles (`agent`, `codex`, `claude`, or `cursor`).
 
 ## Plugins pages
 
-This page is an index. `openclaw plugins` is documented on six pages, one per
-reader job. Open the page that matches your task.
-
-| Page                                                              | Read it when                                                                     |
-| ----------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| [Author plugins](/cli/plugins/authoring)                          | You are creating, building, validating, or packing a plugin project.             |
-| [Install plugins](/cli/plugins/install)                           | You are installing from ClawHub, npm, git, a path, an archive, or a marketplace. |
-| [List installed plugins](/cli/plugins/list)                       | You want the installed inventory, discovery diagnostics, or the plugin index.    |
-| [Uninstall and update plugins](/cli/plugins/uninstall-and-update) | You are removing or reloading a plugin, or updating its version and source.      |
-| [Inspect and diagnose plugins](/cli/plugins/inspect-and-diagnose) | You need plugin identity, runtime registrations, load errors, or registry state. |
-| [Marketplace feeds](/cli/plugins/marketplace)                     | You are browsing, listing, or refreshing a marketplace or hosted signed feed.    |
-
-## Where each section moved
-
-Every section anchor from the previous single-page version keeps its id here,
-so an existing link such as `/cli/plugins#registry` still resolves. Each entry
-points at the page that now holds the content.
-
-- <a id="author" />[Author](/cli/plugins/authoring#author)
-- <a id="feature-scaffold-and-artifacts" />[Feature scaffold and artifacts](/cli/plugins/authoring#feature-scaffold-and-artifacts)
-- <a id="provider-scaffold" />[Provider scaffold](/cli/plugins/authoring#provider-scaffold)
-- <a id="install" />[Install](/cli/plugins/install#install)
-- <a id="config-includes-and-invalid-config-repair" />[Config includes and invalid-config repair](/cli/plugins/install#config-includes-and-invalid-config-repair)
-- <a id="force-confirmation-and-reinstall-vs-update" />[`--force` confirmation and reinstall vs update](/cli/plugins/install#force-confirmation-and-reinstall-vs-update)
-- <a id="pin-scope" />[`--pin` scope](/cli/plugins/install#pin-scope)
-- <a id="acknowledge-install-policy-warning" />[`--acknowledge-install-policy-warning`](/cli/plugins/install#acknowledge-install-policy-warning)
-- <a id="clawhub-security-audit" />[ClawHub Security Audit](/cli/plugins/install#clawhub-security-audit)
-- <a id="hook-packs-and-npm-specs" />[Hook packs and npm specs](/cli/plugins/install#hook-packs-and-npm-specs)
-- <a id="git-repositories" />[Git repositories](/cli/plugins/install#git-repositories)
-- <a id="archives" />[Archives](/cli/plugins/install#archives)
-- <a id="marketplace-shorthand" />[Marketplace shorthand](/cli/plugins/install#marketplace-shorthand)
-- <a id="marketplace-sources" />[Marketplace sources](/cli/plugins/install#marketplace-sources)
-- <a id="remote-marketplace-rules" />[Remote marketplace rules](/cli/plugins/install#remote-marketplace-rules)
-- <a id="list" />[List](/cli/plugins/list#list)
-- <a id="param-enabled" />[`--enabled`](/cli/plugins/list#param-enabled)
-- <a id="param-verbose" />[`--verbose`](/cli/plugins/list#param-verbose)
-- <a id="param-json" />[`--json`](/cli/plugins/list#param-json)
-- <a id="plugin-index" />[Plugin index](/cli/plugins/list#plugin-index)
-- <a id="reload" />[Reload](/cli/plugins/uninstall-and-update#reload)
-- <a id="uninstall" />[Uninstall](/cli/plugins/uninstall-and-update#uninstall)
-- <a id="update" />[Update](/cli/plugins/uninstall-and-update#update)
-- <a id="resolving-plugin-id-vs-npm-spec" />[Resolving plugin id vs npm spec](/cli/plugins/uninstall-and-update#resolving-plugin-id-vs-npm-spec)
-- <a id="beta-channel-updates" />[Beta channel updates](/cli/plugins/uninstall-and-update#beta-channel-updates)
-- <a id="existing-plugin-source-choices" />[Existing plugin source choices](/cli/plugins/uninstall-and-update#existing-plugin-source-choices)
-- <a id="version-checks-and-integrity-drift" />[Version checks and integrity drift](/cli/plugins/uninstall-and-update#version-checks-and-integrity-drift)
-- <a id="acknowledge-install-policy-warning-on-update" />[`--acknowledge-install-policy-warning` on update](/cli/plugins/uninstall-and-update#acknowledge-install-policy-warning-on-update)
-- <a id="clawhub-security-audit-on-update" />[ClawHub Security Audit on update](/cli/plugins/uninstall-and-update#clawhub-security-audit-on-update)
-- <a id="inspect" />[Inspect](/cli/plugins/inspect-and-diagnose#inspect)
-- <a id="doctor" />[Doctor](/cli/plugins/inspect-and-diagnose#doctor)
-- <a id="registry" />[Registry](/cli/plugins/inspect-and-diagnose#registry)
-- <a id="marketplace" />[Marketplace](/cli/plugins/marketplace#marketplace)
+- <a id="author" /><a id="feature-scaffold-and-artifacts" /><a id="provider-scaffold" />[Author plugins](/cli/plugins/authoring): create, build, validate, and pack a plugin.
+- <a id="install" /><a id="config-includes-and-invalid-config-repair" /><a id="force-confirmation-and-reinstall-vs-update" /><a id="pin-scope" /><a id="acknowledge-install-policy-warning" /><a id="clawhub-security-audit" /><a id="hook-packs-and-npm-specs" /><a id="git-repositories" /><a id="archives" /><a id="marketplace-shorthand" /><a id="marketplace-sources" /><a id="remote-marketplace-rules" />[Install plugins](/cli/plugins/install): install from ClawHub, npm, git, a path, an archive, or a marketplace.
+- <a id="list" /><a id="param-enabled" /><a id="param-verbose" /><a id="param-json" /><a id="plugin-index" />[List installed plugins](/cli/plugins/list): see what is installed and search ClawHub.
+- <a id="reload" /><a id="uninstall" /><a id="update" /><a id="resolving-plugin-id-vs-npm-spec" /><a id="beta-channel-updates" /><a id="existing-plugin-source-choices" /><a id="version-checks-and-integrity-drift" /><a id="acknowledge-install-policy-warning-on-update" /><a id="clawhub-security-audit-on-update" />[Uninstall and update plugins](/cli/plugins/uninstall-and-update): remove, reload, or update a plugin.
+- <a id="inspect" /><a id="doctor" /><a id="registry" />[Inspect and diagnose plugins](/cli/plugins/inspect-and-diagnose): see what a plugin registers and why it fails to load.
+- <a id="marketplace" />[Marketplace feeds](/cli/plugins/marketplace): browse and refresh marketplaces.
 
 ## Related
 

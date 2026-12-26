@@ -35,11 +35,9 @@ For a custom path, set `channels.line.webhookPath` or `channels.line.accounts.<i
 Enable **Webhook redelivery** in the LINE Developers Console so LINE re-sends events OpenClaw could not save. [LINE redelivery](https://developers.line.biz/en/docs/messaging-api/receiving-messages/#webhook-redelivery) is best effort; events may arrive late, out of order, or twice.
 
 - OpenClaw answers `200` only after an event is saved, with the header `x-openclaw-delivery-accepted: durable`. Verification pings, standby-only batches, and errors omit the header. If saving fails, the webhook returns `500`.
-- Events in one chat run in received order. A retrying event delays later events in that chat only.
-- Failed deliveries are retried with backoff, including after a Gateway restart. After 8 failed attempts the event is dead-lettered as `retry-limit-exceeded`.
+- Failed deliveries are retried, including after a Gateway restart, and delay later events in that chat. After 8 failed attempts the event is dead-lettered as `retry-limit-exceeded`.
 - `invalid-event`, `delivery-side-effects-committed`, and `authentication-failed` (LINE API 401/403) dead-letter immediately.
-- A delivery that does not start an agent turn within 5 minutes is retried as `handler-timeout`.
-- A crash during delivery can replay the turn. Repeated webhooks for the same event are ignored for up to 30 days or 4096 records per account.
+- A crash during delivery can replay the turn.
 
 To recover dead-lettered events, see [Troubleshooting](#troubleshooting).
 
@@ -106,8 +104,6 @@ Allowlists also accept `accessGroup:<name>` ([Access groups](/channels/access-gr
 
 Quoting one of the bot's recent messages counts as a mention. Set `channels.defaults.implicitMentions.quotedBot: false` to require an explicit mention; LINE has no channel-level `implicitMentions`. Quoting messages from before the last Gateway restart does not count.
 
-Editing a skipped group message updates the history the bot sees but does not start a reply.
-
 ## Directory
 
 `openclaw directory peers list --channel line` lists configured user IDs. `openclaw directory groups list --channel line` lists configured group and room IDs. Both read config only: no live LINE roster, pairing approvals, `*`, or `accessGroup:<name>` entries. See [Directory](/cli/directory).
@@ -119,10 +115,18 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 ## Message behavior
 
 - Text is chunked at 5000 characters. Markdown is stripped; code blocks and tables become Flex cards when possible.
+- A push combines up to five message objects per request. A card, caption, and image passed to LINE together count as one monthly message per recipient, not three. Parts the Gateway hands off separately count separately. [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
+- If an attachment cannot be prepared, OpenClaw sends the usable parts. If LINE definitively rejects rich content with HTTP 400, OpenClaw tries the remaining text and quick replies without the rich content, then stops. It reports partial delivery if anything was sent. It does not resend accepted batches or start a text fallback when delivery is uncertain.
+- If a reply-token request may already have reached LINE, OpenClaw does not push the same batch. It can still send text and quick replies that were never attempted; if those arrive, it reports partial delivery.
 - The loading animation shows only in one-to-one chats.
 - `channels.line.historyLimit` sets how many group messages are included as context (per account: `channels.line.accounts.<accountId>.historyLimit`). Fallback: `messages.groupChat.historyLimit`, then 50. Max 200. `0` disables the extra context.
 - `channels.line.mediaMaxMb` (default 10) caps media. Inbound media is saved under `~/.openclaw/media/inbound/`.
 - Several images sent in one action are combined into one turn; an incomplete set is delivered after a few seconds. A model without native vision reads only the first image unless `tools.media.image.attachments` sets both `mode: "all"` and `maxAttachments`.
+
+`channels.line.responsePrefix` adds a prefix to reply text. Override it for one
+account with `channels.line.accounts.<accountId>.responsePrefix`; set `""` to
+disable an inherited prefix. See [reply prefixes](/concepts/messages#prefixes-threading-and-replies)
+for `"auto"` and template values.
 
 ## Reply quoting
 
@@ -136,13 +140,13 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 
 `"batched"` and `replyToModeByChatType` are rejected on LINE.
 
-A reply is sent unquoted when:
+The quote appears once on the answer, not on an attachment link or a location displayed as text. A reply is sent unquoted when:
 
 - The quoted message is not text, image, video, or sticker.
 - The reply contains only Flex cards, media, or location pins.
 - It answers one of the bot's own messages, a skipped group-history message, or a button tap.
 - The quoted message is older than the last Gateway restart or the 500 most recent per account, or the send comes from a separate process such as `openclaw message send`.
-- LINE rejects the quote with HTTP 400.
+- LINE definitively rejects a quoted send with HTTP 400. If LINE rejects only the quote token, OpenClaw retries the same message without the quote, including any attachment. For other rejected rich pushes, it recovers the text and quick replies without resending the rich content. Text outside the rejected batch keeps its quote.
 
 ## Block streaming
 
@@ -233,7 +237,7 @@ Other card shapes:
 
 Double-bracket strings such as `[[buttons: ...]]` are plain text. The plugin also ships a `/card` command for Flex presets, for example `/card info "Welcome" "Thanks for joining!"`.
 
-Card images and icons must use HTTPS; invalid ones are removed, with an "Image unavailable" note when it fits LINE's 30 KB bubble and 50 KB carousel limits. Malformed quick replies are dropped. Camera, photo-library, and location actions work only as quick replies; rich-menu switching is not allowed in messages.
+Card images and icons must use HTTPS; invalid ones are removed. Camera, photo-library, and location actions work only as quick replies.
 
 ## ACP support
 

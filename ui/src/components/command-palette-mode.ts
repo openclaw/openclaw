@@ -1,3 +1,4 @@
+import { keepMobileReturnNative } from "../lib/browser-platform.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import type { CommandPaletteMode, CommandPaletteOpenInput } from "./command-palette-contract.ts";
 
@@ -11,6 +12,11 @@ export function paletteDraftShape(message: string, attachments: boolean) {
     prompt: attachments || text.includes("\n") || Array.from(text).length >= PROMPT_ENTER_CHARS,
     empty: !text && !attachments,
   };
+}
+
+export function keepPaletteReturnNative(event: KeyboardEvent, mode: CommandPaletteMode): boolean {
+  const modified = event.shiftKey || event.altKey || event.metaKey || event.ctrlKey;
+  return (mode === "compose" || modified) && keepMobileReturnNative(event);
 }
 
 type ModeHooks = {

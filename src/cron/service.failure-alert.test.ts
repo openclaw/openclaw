@@ -765,6 +765,27 @@ describe("CronService failure alerts", () => {
     }),
   );
 
+  it("gives only the sign-in step when a changed Gateway secret stops a run from starting", () =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Weekly report", {
+        delivery: { mode: "announce", ...telegramRoute },
+        failureAlert: { channel: "discord", to: "alerts" },
+      });
+      await runJob(job, 1, {
+        status: "error",
+        error: operatorRefusalText("automation-gateway-secret-changed", "run this automation"),
+        errorClassification: { kind: "permanent" },
+        executionStarted: false,
+      });
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        [
+          'Automation "Weekly report" failed',
+          "Cause: automation-gateway-secret-changed",
+          "OpenClaw's sign-in token or password changed, which stops automations approved before then. Its owner needs to sign in with the new one, then turn this automation on again.",
+        ].join("\n"),
+      );
+    }));
+
   it("alerts once for blocked local-provider runs and recovers without repair or backoff", () =>
     withAlerts(
       async ({
@@ -868,17 +889,94 @@ describe("CronService failure alerts", () => {
       ),
   );
 
-  it("does not retry a failed Telegram topic or start cooldown for its other spelling", () =>
+  it.each([
+    {
+      name: "encoded topic",
+      delivery: { to: "-100123:topic:42" },
+      failureAlert: { to: "-100123", threadId: 42 },
+      alerts: 0,
+    },
+    {
+      name: "General topic with an inline address",
+      delivery: { to: "-100123" },
+      failureAlert: { to: "-100123:topic:1" },
+      alerts: 0,
+    },
+    {
+      name: "General topic with a separate thread",
+      delivery: { to: "-100123" },
+      failureAlert: { to: "-100123", threadId: 1 },
+      alerts: 0,
+    },
+    {
+      name: "General overriding an inline topic",
+      delivery: { to: "-100123:topic:42", threadId: 1 },
+      failureAlert: { to: "-100123", accountId: "bot" },
+      alerts: 0,
+    },
+    {
+      name: "Direct Messages overriding separate forum threads",
+      delivery: { to: "-100123:direct-topic:77", threadId: 42 },
+      failureAlert: { to: "-100123:direct-topic:77", threadId: 1, accountId: "bot" },
+      alerts: 0,
+    },
+    {
+      name: "a distinct private topic 1",
+      delivery: { to: "123" },
+      failureAlert: { to: "123:topic:1", accountId: "bot" },
+      alerts: 1,
+    },
+    {
+      name: "a distinct Direct Messages topic 1",
+      delivery: { to: "-100123" },
+      failureAlert: { to: "-100123:direct-topic:1", accountId: "bot" },
+      alerts: 1,
+    },
+    {
+      name: "the resolved default account",
+      delivery: { to: "-100123", accountId: undefined },
+      failureAlert: { to: "-100123:topic:1", accountId: "default" },
+      resolved: { ok: true, channel: "telegram", to: "-100123" },
+      alerts: 0,
+    },
+    {
+      name: "a different resolved account",
+      delivery: { to: "-100123", accountId: undefined },
+      failureAlert: { to: "-100123:topic:1", accountId: "default" },
+      resolved: { ok: true, channel: "telegram", to: "-100123", accountId: "work" },
+      alerts: 1,
+    },
+    {
+      name: "matching last-channel selectors",
+      delivery: { channel: "last", to: "-100123" },
+      failureAlert: { channel: "last", to: "-100123", accountId: "bot" },
+      resolved: { ok: true, channel: "telegram", to: "-100123", accountId: "bot" },
+      alerts: 0,
+    },
+  ])("routes delivery-failure alerts for $name", ({ delivery, failureAlert, alerts, resolved }) =>
     withAlerts(async ({ cron, addJob, runJob }) => {
       const job = await addJob("Topic report", {
-        delivery: { ...createTelegramDelivery(), to: "-100123:topic:42", accountId: "bot" },
-        failureAlert: { channel: "telegram", to: "-100123", threadId: 42 },
+        delivery: { ...createTelegramDelivery(), accountId: "bot", ...delivery },
+        failureAlert: { channel: "telegram", ...failureAlert },
       });
-      await runJob(job, 0, { status: "ok", delivered: false, deliveryError: "topic closed" });
+      await runJob(job, alerts, {
+        status: "ok",
+        delivered: false,
+        deliveryError: "topic closed",
+        ...(resolved
+          ? {
+              delivery: {
+                intended: { channel: "telegram", to: delivery.to },
+                resolved,
+              },
+            }
+          : {}),
+      });
       const state = cron.getJob(job.id)?.state;
       expect(state?.lastDeliveryStatus).toBe("not-delivered");
-      expect(state?.lastFailureAlertAtMs).toBeUndefined();
-    }));
+      expect(state?.lastFailureAlertAtMs).toEqual(alerts === 0 ? undefined : expect.any(Number));
+    }),
+  );
 
   it("groups delivery failures with the job cooldown without an after gate", () =>
     withAlerts(
@@ -1145,6 +1243,24 @@ describe("CronService failure alerts", () => {
           : {}),
         runResult: { status: "skipped", error: "requests-in-flight" },
       },
+    );
+  });
+
+  it("suppresses a matching primary webhook without falling back to the global alert", () => {
+    const primary = { mode: "webhook", to: "https://example.test/report" } as const;
+    const failureAlert = { mode: "webhook", to: "https://example.test/alerts" } as const;
+    return withAlerts(
+      async ({ addJob, runJob, sendCronFailureAlert }) => {
+        const matching = await addJob("matching", {
+          delivery: { ...primary, failureDestination: primary },
+        });
+        await runJob(matching, 0);
+
+        const inherited = await addJob("inherited", { delivery: primary });
+        await runJob(inherited, 1);
+        expectAlertFields(sendCronFailureAlert, failureAlert);
+      },
+      { failureAlert },
     );
   });
 

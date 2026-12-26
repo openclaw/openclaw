@@ -145,9 +145,6 @@ vi.mock("../../agents/thinking-runtime.js", async (importOriginal) => {
   return {
     ...actual,
     resolveCandidateAgentRuntime: () => "openclaw",
-    resolveCandidateThinkingLevel: (
-      params: Parameters<typeof actual.resolveCandidateThinkingLevel>[0],
-    ) => params.level,
     resolveEffectiveAgentRuntime: () => "openclaw",
   };
 });

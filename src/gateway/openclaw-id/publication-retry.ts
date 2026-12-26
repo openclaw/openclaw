@@ -161,7 +161,7 @@ export function createPublicationRetry(params: PublicationRetryParams) {
   };
 
   const adopt = async (outcome: PublishOutcome | undefined) => {
-    if (outcome?.state === "failed") {
+    if (outcome?.state === "failed" && outcome.code !== "claw_changed") {
       await params.setPending(true);
       if (outcome.retryable && !running) {
         schedule();

@@ -9,7 +9,7 @@ import { mediaTicketPayload } from "../../../test-helpers/control-ui-attachment-
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
-import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
+import { AssistantAttachments, MessageAttachment } from "./chat-message-attachments-solid.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
 import { projectMessageMedia } from "./chat-message-media-projection.ts";
 import { stubObjectUrls, ticketResponse } from "./chat-message-media.test-helpers.ts";
@@ -71,6 +71,69 @@ function AttachmentContent(props: AttachmentTestProps) {
     </>
   );
 }
+
+it("retains only the footprint of a local preview while checking the saved video", async () => {
+  stubAttachmentIntersection();
+  const metadata = Promise.withResolvers<Response>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => metadata.promise),
+  );
+  const [url, setUrl] = createSignal("blob:survey");
+  const view = mountSolid(() => (
+    <MessageAttachment
+      item={makeAttachment(url(), "local.mp4", "video/mp4", { kind: "video" })}
+      options={{ localSubmission: url().startsWith("blob:") }}
+      presentation="preview"
+      onOpenSidebar={vi.fn()}
+    />
+  ));
+  const play = () => view.container.querySelector(".chat-message-image-button");
+  expect(play()).not.toBeNull();
+  setUrl("media://inbound/local.mp4");
+  flush();
+  expect(view.container.querySelector(".chat-video-preview__content--poster")).not.toBeNull();
+  expect(play()).toBeNull();
+  metadata.resolve(Response.json({ ...mediaTicketPayload("local"), playback: "native" }));
+  await waitForSolid(() => expect(play()).not.toBeNull());
+});
+
+it.each([
+  ["survey.mp4", "video/mp4", "native", "native"],
+  ["unknown.mp4", "video/mp4", undefined, "transcode"],
+  ["capture.mov", "video/quicktime", undefined, "transcode"],
+  ["converted.mp4", "video/mp4", "transcode", "transcode"],
+] as const)(
+  "keeps the presentation of %s through delayed metadata",
+  async (label, mimeType, hint, playback) => {
+    stubAttachmentIntersection();
+    const metadata = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => metadata.promise),
+    );
+    const native = playback === "native";
+    const item = makeAttachment(`media://inbound/${label}`, label, mimeType, {
+      kind: "video",
+      playback: hint,
+    });
+    const view = mountSolid(() => (
+      <MessageAttachment item={item} options={{}} presentation="preview" onOpenSidebar={vi.fn()} />
+    ));
+    const preview = () => view.container.querySelector(".chat-video-preview__content--poster");
+    expect(Boolean(preview())).toBe(native);
+    expect(view.container.querySelector("video, .chat-message-image-button")).toBeNull();
+    metadata.resolve(Response.json({ ...mediaTicketPayload("survey"), playback }));
+    await waitForSolid(() => {
+      expect(Boolean(preview())).toBe(native);
+      expect(
+        view.container.querySelector(
+          native ? ".chat-message-image-button" : ".chat-assistant-attachment-card__expand",
+        ),
+      ).not.toBeNull();
+    });
+  },
+);
 
 function draw(
   content: AssistantAttachmentItem[],

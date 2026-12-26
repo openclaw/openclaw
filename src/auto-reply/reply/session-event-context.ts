@@ -49,7 +49,7 @@ import {
 } from "./session-event-target.js";
 import { setChannelSourceTurnId } from "./source-turn-id.js";
 
-export function prepareSessionEventInput(text: string, options: SessionEventOptions) {
+function prepareSessionEventInput(text: string, options: SessionEventOptions) {
   const operatorAuthority = options.expectedTarget
     ? readSessionEventTargetOperatorAuthority(options.expectedTarget)
     : undefined;
@@ -134,10 +134,15 @@ export async function stageSessionEventInput(
   runId: string,
   assertCurrent: SessionSourceAssertion,
   readmissionAttempt: number,
+  recovery?: Pick<
+    Parameters<NonNullable<UserTurnTranscriptRecorder["stageApproved"]>>[0],
+    "scriptWakeOrigin" | "recoverQueuedInput"
+  >,
 ): Promise<void> {
   if (
     !recorder.stageApproved ||
     !(await recorder.stageApproved({
+      ...recovery,
       runId,
       assertCurrent,
       retryCancelled: readmissionAttempt > 0,
@@ -147,7 +152,7 @@ export async function stageSessionEventInput(
   }
 }
 
-export function claimSessionEventOccurrenceInput(params: {
+function claimSessionEventOccurrenceInput(params: {
   text: string;
   options: SessionEventOptions;
   sessionKey: string;
@@ -182,7 +187,9 @@ export function claimSessionEventOccurrenceInput(params: {
           execRequestOwners,
         ),
         {
-          occurrenceId: options.source === "plugin" ? options.sourceTurnId : undefined,
+          occurrenceId:
+            (options.recoverScriptWake?.row ?? options.recoverQueuedInput)?.run_id ??
+            (options.source === "plugin" ? options.sourceTurnId : undefined),
           allowDuplicate:
             (options.source === "plugin" && Boolean(options.sourceTurnId)) ||
             (options.source !== "plugin" && options.source !== "tool_handoff") ||
@@ -237,8 +244,11 @@ export function buildSessionEventContext(params: {
     | "internalPluginId"
     | "sourceRunId"
     | "completedToolCall"
+    | "mcpTask"
     | "scheduledAutomation"
     | "memoryImport"
+    | "recoverScriptWake"
+    | "recoverQueuedInput"
     | "groupSpace"
     | "groupParentId"
     | "groupChannel"
@@ -281,6 +291,7 @@ export function buildSessionEventContext(params: {
       ...(!automation && options.source === "tool_handoff" && options.completedToolCall
         ? { completedToolCall: options.completedToolCall }
         : {}),
+      ...(options.source === "exec" && options.mcpTask ? { mcpTask: options.mcpTask } : {}),
       ...(automation && automation.job.state.runningAtMs !== undefined
         ? {
             jobId: automation.job.id,
@@ -451,6 +462,10 @@ export function buildSessionEventContext(params: {
   ) {
     ctx.SenderId = restartSender.senderId;
   }
-  setChannelSourceTurnId(ctx, options.sourceTurnId);
+  setChannelSourceTurnId(
+    ctx,
+    (options.recoverScriptWake?.row ?? options.recoverQueuedInput)?.idempotency_key ??
+      options.sourceTurnId,
+  );
   return ctx;
 }

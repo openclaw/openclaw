@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash, type Hash } from "node:crypto";
-import { lstatSync, readdirSync, realpathSync, type BigIntStats } from "node:fs";
+import { lstatSync, opendirSync, realpathSync, type BigIntStats } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 
@@ -289,7 +289,6 @@ function witnessChanged() {
 }
 
 function inspectStorage(gitDir: string, payloadRoot: string, ref: string, deadline: number) {
-  let count = 0;
   let objectBytes = 0n;
   const objects = join(gitDir, "objects");
   const watched = new Map<string, string | undefined>([
@@ -308,12 +307,8 @@ function inspectStorage(gitDir: string, payloadRoot: string, ref: string, deadli
         "source witness Git storage contains a symbolic link or unsupported file kind",
       );
     }
-    if (++count > 250_000) {
-      throw new Error("source witness object storage exceeds its inspection budget");
-    }
-    const stamp = storageStamp(stat);
     if (watched.has(path) && watched.get(path) === undefined) {
-      watched.set(path, stamp);
+      watched.set(path, storageStamp(stat));
     }
 
     return stat;
@@ -362,20 +357,26 @@ function inspectStorage(gitDir: string, payloadRoot: string, ref: string, deadli
     if (depth > 4 || !record(directory)?.isDirectory()) {
       throw new Error("source witness object storage has an unsupported directory layout");
     }
-    for (const name of readdirSync(directory).toSorted()) {
-      const path = join(directory, name);
-      const stat = record(path);
-      if (!stat) {
-        continue;
+    const entries = opendirSync(directory);
+    try {
+      for (let entry = entries.readSync(); entry; entry = entries.readSync()) {
+        const { name } = entry;
+        const path = join(directory, name);
+        const stat = record(path);
+        if (!stat) {
+          continue;
+        }
+        if ((name === "alternates" || name === "http-alternates") && stat.size > 0n) {
+          throw new Error("source witness borrows objects; choose an independent complete store");
+        }
+        if (stat.isDirectory()) {
+          walk(path, depth + 1);
+        } else {
+          objectBytes += stat.size > 4096n ? stat.size : 4096n;
+        }
       }
-      if ((name === "alternates" || name === "http-alternates") && stat.size > 0n) {
-        throw new Error("source witness borrows objects; choose an independent complete store");
-      }
-      if (stat.isDirectory()) {
-        walk(path, depth + 1);
-      } else if (stat.isFile()) {
-        objectBytes += stat.size > 4096n ? stat.size : 4096n;
-      }
+    } finally {
+      entries.closeSync();
     }
   };
   walk(objects, 0);

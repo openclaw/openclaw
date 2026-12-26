@@ -36,6 +36,7 @@ import {
 import { type JsdomResourceTracking, trackJsdomResources } from "./jsdom-resources.ts";
 import { trackNativeSdkTestGraph } from "./native-sdk-test-graph.ts";
 import { repositoryTestApiPublications } from "./repository-test-api-publications.ts";
+import { markTestRunnerDrainsDatabases } from "./setup-removed-databases.ts";
 import { sqliteTestAgentResources } from "./sqlite-test-close-diagnostic.ts";
 import {
   drainSqliteTestAgentOwner,
@@ -63,7 +64,9 @@ type ModuleExecutionInfo = Map<string, ModuleExecution>;
 
 type ModuleMocker = {
   reset?: () => void;
-  pendingMockResolution: Promise<void>;
+  resolveMocks: () => Promise<void>;
+  registeringMocks: Promise<void> | undefined;
+  constructor: { pendingIds: readonly unknown[] };
 };
 
 type TestRunnerInternals = {
@@ -428,18 +431,27 @@ async function drainMockerResolveMocks(mocker: ModuleMocker | undefined): Promis
   if (!mocker) {
     return;
   }
-  while (true) {
-    const tail = mocker.pendingMockResolution;
-    await tail;
-    if (mocker.pendingMockResolution === tail) {
-      return;
+  const failures: unknown[] = [];
+  do {
+    try {
+      await mocker.resolveMocks();
+    } catch (error) {
+      failures.push(error);
     }
+  } while (mocker.registeringMocks || mocker.constructor.pendingIds.length);
+  if (failures.length) {
+    throw new AggregateError(failures, "Mock resolution failed during file cleanup");
   }
 }
 
 export default class OpenClawNonIsolatedRunner extends TestRunner {
   declare onTaskUpdate: VitestTestRunner["onTaskUpdate"];
   private reportSqliteCloseWait = false;
+
+  constructor(...args: ConstructorParameters<typeof TestRunner>) {
+    super(...args);
+    markTestRunnerDrainsDatabases();
+  }
 
   override importFile(...args: Parameters<TestRunner["importFile"]>) {
     if (!this.config.isolate || this.config.name === "unit" || this.config.name === "ui") {

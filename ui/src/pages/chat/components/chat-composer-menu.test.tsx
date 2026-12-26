@@ -908,6 +908,91 @@ it("expands one server at a time and keeps switch and bulk tool actions separate
   });
 });
 
+it("keeps a learned skill on and locked in a chat that saved it as off", async () => {
+  const skill = (name: string, source: string) => ({
+    name,
+    skillKey: name,
+    source,
+    disabled: false,
+    blockedByAllowlist: false,
+    blockedByAgentFilter: false,
+    missing: { anyBins: [], bins: [], env: [], config: [], os: [] },
+  });
+  const client = {
+    request: async () => ({
+      skills: [
+        skill("weekly-notes", "openclaw-workshop"),
+        skill("team-notes", "openclaw-workspace"),
+      ],
+    }),
+  } as unknown as GatewayBrowserClient;
+  const catalog = new ComposerSkillCatalog(() => {});
+  catalog.load(client, 1, "main", () => true);
+  await catalog.read("main");
+  const toolOverrides = { skills: { "weekly-notes": false, "team-notes": false } };
+  const patch = vi.fn();
+  const [selected, setSelected] = createSignal<Menu["view"]>("skills");
+  const view = mountSolid(() => (
+    <ChatComposerPlusMenu
+      menu={makeMenu({
+        open: true,
+        view: selected(),
+        toolOverrides,
+        capabilityMenu: makeCapabilities({
+          skills: catalog.rows("main", toolOverrides),
+          onPatchToolOverrides: patch,
+        }),
+      })}
+    />
+  ));
+  await waitForMenuControl(view, "menuitemcheckbox", "weekly-notes");
+  const row = (name: string) => view.getByRole("menuitemcheckbox", { name, hidden: true });
+  const learned = "Learned skill — archive in Workshop to hide";
+  expect(row("weekly-notes").getAttribute("aria-checked")).toBe("true");
+  expect(row("weekly-notes").getAttribute("aria-disabled")).toBe("true");
+  expect(row("weekly-notes").textContent).toContain(learned);
+  expect(row("weekly-notes").getAttribute("aria-description")).toBe(learned);
+  row("weekly-notes").focus();
+  expect(document.activeElement).toBe(row("weekly-notes"));
+  row("weekly-notes").click();
+  expect(patch).not.toHaveBeenCalled();
+  expect(row("team-notes").getAttribute("aria-checked")).toBe("false");
+  expect(row("team-notes").getAttribute("aria-disabled")).toBeNull();
+
+  setSelected("session-tools");
+  await waitForSolid(() => expect(view.getByText("2 custom settings")).not.toBeNull());
+  expect(view.getByText(learned)).not.toBeNull();
+  expect(view.getAllByText("Saved as off")).toHaveLength(1);
+});
+
+it("does not call a saved skill off while skill status is loading or failed", async () => {
+  const pending = createDeferred<null>();
+  const view = mountSolid(() => (
+    <ChatComposerPlusMenu
+      menu={makeMenu({
+        open: true,
+        view: "session-tools",
+        toolOverrides: { webSearch: false, skills: { "weekly-notes": false } },
+        capabilityMenu: makeCapabilities({ skills: null, skillsRead: pending.promise }),
+      })}
+    />
+  ));
+  await waitForSolid(() => expect(view.getByText("Loading skills…")).not.toBeNull());
+  expect(view.getByText("weekly-notes")).not.toBeNull();
+  expect(view.getAllByText("Saved as off")).toHaveLength(1);
+
+  pending.reject(new Error("skills.status failed"));
+  await waitForSolid(() =>
+    expect(view.getByRole("alert", { hidden: true }).textContent).toContain("Couldn’t load skills"),
+  );
+  expect(view.getAllByText("Saved as off")).toHaveLength(1);
+  expect(
+    view
+      .getByRole("menuitem", { name: "Restore tool defaults", hidden: true })
+      .getAttribute("aria-disabled"),
+  ).toBeNull();
+});
+
 async function openDocsTools(overrides: Parameters<typeof makeCapabilities>[0]) {
   const menu = makeMenu({
     open: true,

@@ -21,6 +21,7 @@ import {
   normalizeGoogleModelId,
   stripGoogleProviderPrefix,
 } from "./model-id.js";
+import { GOOGLE_GEMINI_4_HIGH_DEFAULT_THINKING_LEVELS } from "./model-profiles/gemini-4-high.generated.js";
 import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import {
@@ -152,16 +153,16 @@ export function normalizeGoogleProviderConfig(
 }
 
 export function resolveGoogleThinkingProfile({
+  provider,
   modelId,
   reasoning,
   thinkingLevelMap,
   modelProfileDefaultThinkingLevel,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
+  const catalogId = stripGoogleProviderPrefix(normalizedModelId);
   const effectiveThinkingLevelMap =
-    thinkingLevelMap ??
-    GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(stripGoogleProviderPrefix(normalizedModelId))
-      ?.thinkingLevelMap;
+    thinkingLevelMap ?? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(catalogId)?.thinkingLevelMap;
   const isGeminiThinkingLevelModel = isGoogleThinkingLevelModel({
     id: normalizedModelId,
     thinkingLevelMap: effectiveThinkingLevelMap,
@@ -183,14 +184,23 @@ export function resolveGoogleThinkingProfile({
       : []),
   ];
 
+  const defaultLevel =
+    provider !== undefined &&
+    GOOGLE_MODEL_ID_PROVIDERS.has(provider) &&
+    reasoning === true &&
+    effectiveThinkingLevelMap?.high !== null
+      ? GOOGLE_GEMINI_4_HIGH_DEFAULT_THINKING_LEVELS.get(catalogId)
+      : undefined;
   const requestedDefaultLevel =
     reasoning === true &&
-    modelProfileDefaultThinkingLevel === "medium" &&
-    effectiveThinkingLevelMap?.medium !== null
+    ((modelProfileDefaultThinkingLevel === "medium" &&
+      effectiveThinkingLevelMap?.medium !== null) ||
+      modelProfileDefaultThinkingLevel === defaultLevel)
       ? modelProfileDefaultThinkingLevel
       : undefined;
   return {
     levels,
+    ...(defaultLevel ? { defaultLevel } : {}),
     ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     ...(isGeminiThinkingLevelModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
