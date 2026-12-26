@@ -690,7 +690,11 @@ export function createDiagnosticsOtelService(
             startMcpRequest(child, request) {
               const id = child.spanId;
               const parent =
-                child.parentSpanId && diagnosticsTrace.activeTrustedSpans.get(child.parentSpanId);
+                child.parentSpanId &&
+                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext({
+                  traceId: child.traceId,
+                  spanId: child.parentSpanId,
+                });
               if (!id || !parent) {
                 return undefined;
               }
@@ -710,7 +714,10 @@ export function createDiagnosticsOtelService(
                     : {}),
                 },
                 undefined,
-                { kind: SpanKind.CLIENT, parentContext: trace.setSpan(ROOT_CONTEXT, parent) },
+                {
+                  kind: SpanKind.CLIENT,
+                  parentContext: trace.setSpanContext(ROOT_CONTEXT, parent),
+                },
               );
               diagnosticsTrace.activeTrustedSpans.set(id, span);
               return (failure) => {

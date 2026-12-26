@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "../utils.js";
 import { readSourceConfigSnapshot, readSourceConfigSnapshotForWrite } from "./io.js";
@@ -239,6 +240,22 @@ async function mutateConfiguredMcpServer(
     delete servers[name];
   } else {
     servers[name] = params.update({ ...servers[name] });
+  }
+  const traceTargets = next.mcp?.traceContextTargets;
+  if (traceTargets?.[name] === "stdio") {
+    const replacement = servers[name];
+    if (
+      !exists ||
+      !replacement ||
+      ["command", "args", "cwd", "workingDirectory", "env"].some(
+        (key) => !isDeepStrictEqual(existingServer?.[key], replacement[key]),
+      )
+    ) {
+      delete traceTargets[name];
+      if (Object.keys(traceTargets).length === 0 && next.mcp) {
+        delete next.mcp.traceContextTargets;
+      }
+    }
   }
   const errorLabel = params.kind === "update" ? params.errorLabel : params.kind;
   const success = params.kind === "set" ? undefined : { [successKey]: true };

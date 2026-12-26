@@ -147,6 +147,7 @@ export async function openMcpTraceProbe(
   return {
     seen,
     states,
+    list: () => runtime.listTools!("probe"),
     call: () => runtime.callTool("probe", "ping", {}),
     fail: () => runtime.callTool("probe", "fail", {}),
   };

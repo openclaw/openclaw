@@ -48,8 +48,8 @@ Sharing trace context with servers and their proxies is off by default. Enable t
 
 The name must match a current `mcp.servers` entry. A server record alone, bundle manifest or node-host setting cannot grant permission. If both settings name a server, `traceContextTargets` takes precedence. Only opt in servers you trust with vendor trace state.
 
-- **Streamable HTTP and SSE:** Use the exact origin without a path or credentials. OpenClaw adds headers only to resource POSTs to that origin. It checks each redirect and skips GET streams, OAuth requests and other origins.
-- **Stdio:** OpenClaw adds the fields to the request's `params._meta` only for the configured launch. Remove the grant before repurposing a server name.
+- **Streamable HTTP and SSE:** Use the exact origin without a path or credentials. OpenClaw adds headers only to resource POSTs to that origin. It checks each redirect and skips GET streams, OAuth requests and other origins. The server needs HTTP instrumentation that reads W3C headers. A server that only reads MCP `_meta` starts a separate trace.
+- **Stdio:** OpenClaw adds the fields to the request's `params._meta` only for the configured launch. Removing the server or changing its command, arguments, working directory or environment through MCP commands clears the grant. Opt in again after the change. If you edit the config directly, remove the grant before replacing a launch.
 
 Both transports keep an existing `traceparent` and only add automatic context for sampled, recording spans.
 

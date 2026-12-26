@@ -412,17 +412,20 @@ test.each(["streamable-http", "sse"] as const)(
       });
       emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
       await waitForDiagnosticEventsDrained();
+      await runWithDiagnosticTraceContext(tool.trace, probe.list);
     } finally {
       await service.stop?.(ctx);
     }
     const spans = exported.mock.calls.flatMap(([batch]) => batch);
     const parent = spans.find((span) => span.name === "openclaw.tool.execution")!.spanContext();
     const clients = spans.filter((span) => span.kind === SpanKind.CLIENT);
-    expect(clients).toHaveLength(2);
-    const [client, failed] = clients;
-    if (!client || !failed) {
-      throw new Error("Expected both MCP requests");
+    expect(clients).toHaveLength(3);
+    const [client, failed, late] = clients;
+    if (!client || !failed || !late) {
+      throw new Error("Expected all three MCP requests");
     }
+    expect(late.name).toBe("tools/list");
+    expect(late.parentSpanContext?.spanId).toBe(parent.spanId);
     expect(failed.attributes).toMatchObject({
       "gen_ai.tool.name": "fail",
       "openclaw.outcome": "error",
@@ -448,9 +451,9 @@ test.each(["streamable-http", "sse"] as const)(
     });
     expect(client.spanContext().spanId).not.toBe(failed.spanContext().spanId);
     expect(probe.seen).toEqual(
-      [client, failed].map((span) => `00-${parent.traceId}-${span.spanContext().spanId}-01`),
+      [client, failed, late].map((span) => `00-${parent.traceId}-${span.spanContext().spanId}-01`),
     );
-    expect(probe.states).toEqual(["vendor=value", "vendor=value"]);
+    expect(probe.states).toEqual(["vendor=value", "vendor=value", "vendor=value"]);
   },
 );
 

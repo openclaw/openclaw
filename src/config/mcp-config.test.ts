@@ -143,6 +143,54 @@ describe("config mcp config", () => {
     });
   });
 
+  it.each(["replace", "remove", "environment"] as const)(
+    "revokes only the changed stdio grant on %s",
+    async (change) => {
+      const docs = stdio("node", "docs.mjs");
+      const remote = "https://mcp.example.test";
+      await withMcpConfigHome(
+        {
+          mcp: {
+            servers: { docs, remote: { url: remote } },
+            traceContextTargets: { docs: "stdio", remote },
+          },
+        },
+        async () => {
+          const same = await setConfiguredMcpServer({
+            name: "docs",
+            server: { ...docs, requestTimeoutMs: 4000 },
+          });
+          expect(same).toMatchObject({
+            ok: true,
+            config: { mcp: { traceContextTargets: { docs: "stdio", remote } } },
+          });
+          if (change === "remove") {
+            expect(await unsetConfiguredMcpServer({ name: "docs" })).toMatchObject({
+              ok: true,
+              removed: true,
+            });
+            expect(await setConfiguredMcpServer({ name: "docs", server: docs })).toMatchObject({
+              ok: true,
+            });
+          } else if (change === "environment") {
+            expect(
+              await mcpConfigInternal.update({
+                name: "docs",
+                update: (server) => ({ ...server, env: { MODE: "other" } }),
+              }),
+            ).toMatchObject({ ok: true });
+          } else {
+            expect(
+              await setConfiguredMcpServer({ name: "docs", server: stdio("node", "other.mjs") }),
+            ).toMatchObject({ ok: true });
+          }
+          const saved = await listConfiguredMcpServers();
+          expect(saved.ok && saved.config.mcp?.traceContextTargets).toEqual({ remote });
+        },
+      );
+    },
+  );
+
   it("writes and removes top-level mcp servers", async () => {
     await withMcpConfigHome({}, async () => {
       const setResult = await setConfiguredMcpServer({
