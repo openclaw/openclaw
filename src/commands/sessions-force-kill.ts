@@ -65,17 +65,15 @@ export async function sessionsForceKillCommand(
   runtime.log(
     [
       `Force-killed session ${sanitizeTerminalText(result.sessionKey)}.`,
-      `Turns ended: ${result.turnsAborted}. Queued messages dropped: ${result.queuedCancelled}. Subagents told to stop: ${result.subagentsSignalled}.`,
+      `Turns told to stop: ${result.turnsSignalled}. Queued messages dropped: ${result.queuedCancelled}. Subagents told to stop: ${result.subagentsSignalled}.`,
       `Finished subagent results not yet in the chat: ${result.resultsPending}. Cleanup tries to drop them in the background.`,
       ...(result.turnsFinishing > 0
-        ? [
-            "A turn could not be ended because it is already finishing. The session takes new messages once it finishes. If it stays stuck, restart the Gateway.",
-          ]
+        ? [`Turns already finishing that could not be stopped: ${result.turnsFinishing}.`]
         : []),
       ...(result.failures.length
         ? [`Some work could not be stopped: ${sanitizeTerminalText(result.failures.join("; "))}`]
         : []),
-      "Cleanup continues in the background. Saved history stays readable.",
+      "The session takes new messages once its turns let go. If it stays stuck, restart the Gateway.",
     ].join("\n"),
   );
 }

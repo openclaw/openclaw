@@ -31,6 +31,7 @@ import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
 import { publishSystemEventStoreResolver } from "../../../infra/system-event-ownership.js";
+import { peekSystemEvents } from "../../../infra/system-events.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -2462,6 +2463,11 @@ describe("killSubagentRunAdmin", () => {
 
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
     expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
+    expect(peekSystemEvents(owner.controllerSessionKey)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("left out results of 1 finished sub-agent."),
+      ]),
+    );
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {

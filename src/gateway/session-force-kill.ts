@@ -7,10 +7,12 @@ import {
 } from "../agents/subagents/registry/subagent-control-drop-results.js";
 import { collectSessionSubagentTree } from "../agents/subagents/registry/subagent-session-tree.js";
 import { markSubagentsStopping } from "../agents/subagents/registry/subagent-stop-mark.js";
+import { enqueueStoppedSubagentsNotice } from "../agents/subagents/registry/subagent-stop-notice.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { getSystemEventStorePath } from "../infra/system-event-ownership.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../sessions/session-controller.state.js";
 import {
@@ -28,7 +30,7 @@ export type SessionForceKillReceipt =
       found: true;
       sessionKey: string;
       subagentsSignalled: number;
-      turnsAborted: number;
+      turnsSignalled: number;
       turnsFinishing: number;
       queuedCancelled: number;
       resultsPending: number;
@@ -56,7 +58,7 @@ export function forceKillSession(params: {
     storeAgentId: agentId,
   });
   const tree = collectSessionSubagentTree({ key: sessionKey, agentId });
-  const candidates = captureSessionControllerStopCandidates().filter(
+  const matching = captureSessionControllerStopCandidates().filter(
     (candidate) =>
       [...tree.liveKeys].some((key) => candidate.aliases.has(key)) &&
       !(
@@ -66,10 +68,25 @@ export function forceKillSession(params: {
         normalizeAgentId(candidate.agentId) !== agentId
       ),
   );
+  const rootStores = new Set(
+    matching
+      .filter((candidate) => candidate.aliases.has(sessionKey))
+      .map((candidate) => candidate.storeScope),
+  );
+  const storePath = rootStores.size > 1 ? getSystemEventStorePath(sessionKey, agentId) : undefined;
+  const candidates =
+    rootStores.size > 1
+      ? matching.filter(
+          (candidate) =>
+            !candidate.aliases.has(sessionKey) ||
+            (storePath !== undefined && candidate.storeScope === storePath),
+        )
+      : matching;
   const commands = [...tree.liveKeys].map((key) =>
     captureExecRequestCancellation({
       sessionKey: key,
       ...(key === sessionKey && agentId ? { agentId } : {}),
+      ...(key === sessionKey && storePath ? { storePath } : {}),
     }),
   );
   const rootCommands = commands[0];
@@ -83,7 +100,12 @@ export function forceKillSession(params: {
   }
 
   log.warn(`force-kill: ending session ${sessionKey} without waiting for it`);
-  const failures: string[] = [];
+  const failures: string[] =
+    rootStores.size > 1 && !candidates.some((candidate) => candidate.aliases.has(sessionKey))
+      ? [
+          `Session ${sessionKey} is running in more than one session store, so its own turns were left alone. Use Stop for that session.`,
+        ]
+      : [];
   const mark = markSubagentsStopping(tree.roots, {
     includeInteractive: "root",
     rootSession: { key: sessionKey, agentId },
@@ -104,7 +126,7 @@ export function forceKillSession(params: {
     }
   }
 
-  let turnsAborted = 0;
+  let turnsSignalled = 0;
   let turnsFinishing = 0;
   let queuedCancelled = 0;
   for (const candidate of candidates) {
@@ -120,7 +142,7 @@ export function forceKillSession(params: {
       void stopped.completed.catch((error: unknown) => {
         log.warn(`force-kill cancellation failed for ${sessionKey}: ${formatErrorMessage(error)}`);
       });
-      turnsAborted += stopped.activeCancelled;
+      turnsSignalled += stopped.activeCancelled;
       turnsFinishing += operationsOf(candidate).filter(
         (operation) =>
           !operation.abortSignal.aborted && isCurrentSessionControllerOperation(operation),
@@ -152,7 +174,7 @@ export function forceKillSession(params: {
       found: true,
       sessionKey,
       subagentsSignalled: tree.live.length,
-      turnsAborted,
+      turnsSignalled,
       turnsFinishing,
       queuedCancelled,
       resultsPending,
@@ -184,8 +206,19 @@ async function reap(params: {
   const startedAt = Date.now();
   try {
     try {
-      await params.held.drop();
+      const dropped = await params.held.drop();
       params.held.release();
+      const requesterAgentId = params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId;
+      if (dropped > 0 && requesterAgentId) {
+        enqueueStoppedSubagentsNotice({
+          source: "client-session",
+          requesterSessionKey: params.sessionKey,
+          requesterAgentId,
+          killed: 0,
+          labels: [],
+          unaddedResults: dropped,
+        });
+      }
     } catch (error) {
       log.warn(
         `force-kill could not drop held subagent results for ${params.sessionKey}; they stay held until restart: ${formatErrorMessage(error)}`,

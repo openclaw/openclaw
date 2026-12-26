@@ -60,7 +60,7 @@ beforeEach(() => {
       found: true,
       sessionKey: "agent:main:stuck",
       subagentsSignalled: 0,
-      turnsAborted: 1,
+      turnsSignalled: 1,
       turnsFinishing: 0,
       queuedCancelled: 0,
       resultsPending: 0,
@@ -82,7 +82,7 @@ it("lets a trusted-proxy admin force-kill a session", async () => {
   await expect(response.json()).resolves.toMatchObject({
     ok: true,
     sessionKey: "agent:main:stuck",
-    turnsAborted: 1,
+    turnsSignalled: 1,
   });
   expect(forceKillMock).toHaveBeenCalledWith(
     expect.objectContaining({ sessionKey: "agent:main:stuck", agentId: "main" }),

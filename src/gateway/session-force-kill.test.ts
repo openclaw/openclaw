@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished } from "vitest";
 import { createExecRequestOwner, withExecRequestTurn } from "../infra/exec-request-context.js";
+import { publishSystemEventStoreResolver } from "../infra/system-event-ownership.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import {
   reserveSessionControllerSource,
@@ -10,11 +11,11 @@ import { createReplyOperation } from "../sessions/session-controller.operation.j
 import { createDeferredCore } from "../shared/deferred.js";
 import { forceKillSession } from "./session-force-kill.js";
 
-function stuckSession(name: string) {
+function stuckSession(name: string, storeScope?: string) {
   const sessionKey = `agent:main:${name}`;
   const sessionId = randomUUID();
   const target = captureSessionTarget({
-    storeScope: "/synthetic/force-kill/" + sessionId,
+    storeScope: storeScope ?? "/synthetic/force-kill/" + sessionId,
     sessionKey,
     incarnation: sessionId,
     agentId: "main",
@@ -42,7 +43,7 @@ it("ends a turn that never settles and its queued work without waiting", async (
   expect(receipt).toMatchObject({
     found: true,
     sessionKey,
-    turnsAborted: 1,
+    turnsSignalled: 1,
     queuedCancelled: 1,
     failures: [],
   });
@@ -64,4 +65,22 @@ it("leaves commands of a later turn alone during background cleanup", async () =
   await cleanup;
 
   expect(laterOwner.signal.aborted).toBe(false);
+});
+
+it("stops only the current store's turn when the key is active in two stores", async () => {
+  const current = stuckSession("force-kill-two-stores", "/stores/current.sqlite");
+  const other = stuckSession("force-kill-two-stores", "/stores/other.sqlite");
+  publishSystemEventStoreResolver(() => "/stores/current.sqlite");
+  onTestFinished(() => publishSystemEventStoreResolver(undefined));
+
+  const { receipt, cleanup } = forceKillSession({
+    cfg: {},
+    sessionKey: current.sessionKey,
+    agentId: "main",
+  });
+  await cleanup;
+
+  expect(receipt).toMatchObject({ found: true, turnsSignalled: 1 });
+  expect(current.operation.abortSignal.aborted).toBe(true);
+  expect(other.operation.abortSignal.aborted).toBe(false);
 });

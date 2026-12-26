@@ -494,7 +494,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
         `\n${theme.heading("Examples:")}\n${formatHelpExamples([
           ['openclaw sessions force-kill "agent:main:main"', "End a session that Stop cannot end."],
         ])}\n\n${theme.muted(
-          "For emergencies only; use Stop first. Requires operator.admin. Saved history stays readable.",
+          "For emergencies only; use Stop first. Requires operator.admin. Saved history stays readable. Harness-run subagents, restart-waiting turns and worker inference are left to Stop.",
         )}`,
     )
     .addHelpText("after", () => formatDocsHelp("/cli/sessions#force-kill"))
