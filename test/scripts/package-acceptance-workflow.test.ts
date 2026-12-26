@@ -2771,7 +2771,11 @@ exec ${shellEscape(bash)} "$@"
           "cache-mode": "off",
         });
       }
-      expect(install).toContain("pnpm install --frozen-lockfile --prefer-offline --ignore-scripts");
+      expect(install).toContain(
+        file === FULL_RELEASE_VALIDATION_WORKFLOW
+          ? "pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts"
+          : "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
+      );
       const root = tempDirs.make("frozen-parser-prerequisite-");
       writeExecutable(join(root, "pnpm"), "#!/bin/sh\nexit 79\n");
       const result = spawnSync(
