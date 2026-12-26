@@ -344,11 +344,72 @@ class DeferredRestartInputs extends Map<string, () => Promise<void>> {
   }
 }
 
+type PendingRestartTurn = {
+  stop: AbortController;
+  clearQueued: boolean;
+  finish: (error?: unknown) => void;
+};
+
+function registerPreparedRestartTurns(
+  { context, signal }: RestartResumeParams,
+  stores: PreparedRestartStore[],
+): Map<PreparedRestartSession, PendingRestartTurn> {
+  const pending = new Map<PreparedRestartSession, PendingRestartTurn>();
+  for (const store of stores) {
+    for (const { sessionKey, entry } of store.entries) {
+      const session = store.sessions.get(sessionKey);
+      const skip = restartResumeSkipReason(sessionKey, entry);
+      if (
+        !session ||
+        isRestartResumeEntryOutOfScope(entry) ||
+        (skip && skip !== "subagent") ||
+        (!entry.resumeAfterRestart &&
+          !entry.mainRestartRecovery &&
+          !(entry.lifecycleRunId && entry.status === undefined))
+      ) {
+        continue;
+      }
+      const stop = new AbortController();
+      const finished = createDeferredCore();
+      void finished.promise.catch(() => {});
+      const pendingTurn: PendingRestartTurn = { stop, clearQueued: false, finish };
+      const unregister = registerWaitingRestartTurn(
+        {
+          agentId: parseAgentSessionKey(sessionKey)?.agentId ?? store.target.agentId,
+          sessionKey,
+          sessionId: entry.sessionId,
+          runId: entry.resumeAfterRestart?.sourceRunId ?? entry.lifecycleRunId,
+          stop: async (clearQueued) => {
+            pendingTurn.clearQueued ||= clearQueued;
+            stop.abort(new Error("The interrupted turn was stopped."));
+            await finished.promise;
+          },
+        },
+        context.resolveGatewayContext,
+      );
+      const shutdown = () => finish(signal.reason);
+      function finish(error?: unknown) {
+        unregister();
+        signal.removeEventListener("abort", shutdown);
+        if (error !== undefined) {
+          finished.reject(error);
+        } else {
+          finished.resolve();
+        }
+      }
+      pending.set(session, pendingTurn);
+      signal.addEventListener("abort", shutdown, { once: true });
+    }
+  }
+  return pending;
+}
+
 function resumePreparedRestartStores(
   params: RestartResumeParams,
   agentId: string,
   prepared: PreparedRestartStore[],
   deferred: DeferredRestartInputs,
+  pendingTurns: ReadonlyMap<PreparedRestartSession, PendingRestartTurn>,
 ): Promise<void> {
   const recovery = getRestartRecovery(params.context);
   let work = recovery.agents.get(agentId);
@@ -373,6 +434,7 @@ function resumePreparedRestartStores(
             recovery.admissions,
             predecessors,
             previousCustody,
+            pendingTurns,
           );
         });
         const results = await Promise.allSettled(stores);
@@ -453,30 +515,45 @@ function createPreparedRestartRecovery(
     }
   }
   const ready = getRestartRecovery(context).ready.promise;
+  const pendingTurns = registerPreparedRestartTurns({ context, signal, log }, prepared);
   return {
     sessions,
     deferred,
+    discard: () => {
+      const error = new Error("Restart preparation was discarded before database publication.");
+      for (const turn of pendingTurns.values()) {
+        turn.finish(error);
+      }
+    },
     prioritize: (sessionKey: string) => {
       for (const store of prepared) {
         prioritizeRestartSession(store.sessions.get(sessionKey));
       }
     },
     run: async () => {
-      await racePromiseWithAbortSignal(ready, signal);
-      await runWithGatewayIndependentRootWorkAdmission(
-        () =>
-          withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
-            signal.throwIfAborted();
-            await resumePreparedRestartStores(
-              { context, signal, log },
-              agentId,
-              prepared,
-              deferred,
-            );
-          }),
-        "startup:agent-session-resume",
-        signal,
-      );
+      try {
+        await racePromiseWithAbortSignal(ready, signal);
+        await runWithGatewayIndependentRootWorkAdmission(
+          () =>
+            withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
+              signal.throwIfAborted();
+              await resumePreparedRestartStores(
+                { context, signal, log },
+                agentId,
+                prepared,
+                deferred,
+                pendingTurns,
+              );
+            }),
+          "startup:agent-session-resume",
+          signal,
+        );
+      } catch (error) {
+        for (const turn of pendingTurns.values()) {
+          turn.finish(error);
+        }
+        throw error;
+      }
     },
   };
 }
@@ -548,6 +625,7 @@ async function resumeRestartStore(
   admissions: RestartAdmissionQueue,
   predecessors: ReadonlyMap<string, PreparedRestartSession>,
   previousCustody: Map<string, RestartCustodyPreparation>,
+  pendingTurns: ReadonlyMap<PreparedRestartSession, PendingRestartTurn>,
 ): Promise<void> {
   const { target, entries, orphaned, outOfScope, windows, sessions } = store;
   const summary = createRestartResumeSummary("startup");
@@ -669,7 +747,11 @@ async function resumeRestartStore(
     }
     const settledMetadata = await metadataSettlement;
     for (const key of settledMetadata) {
-      sessions.get(key)?.ready.resolve();
+      const session = sessions.get(key);
+      if (session) {
+        pendingTurns.get(session)?.finish();
+        session.ready.resolve();
+      }
     }
     const resumeEntry = async (
       sessionKey: string,
@@ -709,7 +791,15 @@ async function resumeRestartStore(
           requireWriteSuccess: true,
           update: async (current) => {
             const selected = current.find((row) => row.sessionKey === sessionKey)?.entry;
-            if (!selected) {
+            const snapshotRunId =
+              snapshotEntry.resumeAfterRestart?.sourceRunId ?? snapshotEntry.lifecycleRunId;
+            if (
+              !selected ||
+              (stop?.aborted &&
+                (selected.sessionId !== snapshotEntry.sessionId ||
+                  (selected.resumeAfterRestart?.sourceRunId ?? selected.lifecycleRunId) !==
+                    snapshotRunId))
+            ) {
               return { result: undefined };
             }
             const skip = restartResumeSkipReason(sessionKey, selected);
@@ -768,7 +858,9 @@ async function resumeRestartStore(
             const entry = {
               ...selected,
               resumeAfterRestart:
-                (!parked || parked === "resume") && (!skip || childResume) ? marker : undefined,
+                (!parked || parked === "resume" || stop?.aborted) && (!skip || childResume)
+                  ? marker
+                  : undefined,
               mainRestartRecovery: undefined,
               ...(orphanedRun
                 ? derivePersistedSessionLifecyclePatch({
@@ -819,10 +911,10 @@ async function resumeRestartStore(
           );
           return undefined;
         }
-        if (parked === "unreachable") {
+        if (!stop?.aborted && parked === "unreachable") {
           await recordUnreachableYieldFailure({ sessionKey, agentId, entry, signal });
           summary.record(agentId, sessionKey, "yield-source-unavailable");
-        } else if (parked === "waiting") {
+        } else if (!stop?.aborted && parked === "waiting") {
           summary.record(agentId, sessionKey, "parked");
           log.warn(
             `Parked restart resume (yield-waiting): ${truncateUtf16Safe(JSON.stringify({ agentId, sessionKey }), 1024)}`,
@@ -1118,6 +1210,22 @@ async function resumeRestartStore(
         }
       });
     };
+    const clearSavedInputs = async (queued: PreparedRestartStore["orphaned"][number]) => {
+      const agentId = parseAgentSessionKey(queued.sessionKey)?.agentId ?? target.agentId;
+      // Use the pending-input owner without acquiring a replay permit or dispatching a send.
+      const remaining = await continueSessionQueuedInputs(
+        context,
+        { ...target, ...queued, agentId },
+        {
+          signal,
+          assertCurrent: () => signal.throwIfAborted(),
+          endCause: "user-stop",
+        },
+      );
+      if (remaining) {
+        throw remaining.error;
+      }
+    };
     const replayQueuedInputs = async (
       session: PreparedRestartStore["orphaned"][number],
       { ownsInput }: RestartCompletionCustody,
@@ -1180,6 +1288,7 @@ async function resumeRestartStore(
       const stop = new AbortController();
       const finished = createDeferredCore();
       let waiting = true;
+      let clearSaved = false;
       let flight: Promise<void> | undefined;
       const resume = async () => {
         const custody = await own.prepare();
@@ -1192,7 +1301,9 @@ async function resumeRestartStore(
         signal.removeEventListener("abort", unregister);
         try {
           const queued = queuedByKey.get(sessionKey);
-          if (queued) {
+          if (queued && clearSaved && queued.sessionId === entry.sessionId) {
+            await clearSavedInputs(queued);
+          } else if (queued) {
             await replayQueuedInputs(queued, custody, isHuman);
           }
           await own.resume();
@@ -1243,10 +1354,20 @@ async function resumeRestartStore(
         {
           agentId,
           sessionKey,
+          sessionId: entry.sessionId,
           runId: marker?.sourceRunId ?? entry.lifecycleRunId,
-          stop: async () => {
+          stop: async (clearQueued) => {
+            clearSaved ||= clearQueued;
             stop.abort(new Error("The interrupted turn was stopped."));
-            await flight?.catch(() => {});
+            // A retry that reached queue settlement owns the Stop result. Only an
+            // access refusal before that point can be retried as a stopped turn.
+            try {
+              await flight;
+            } catch (error) {
+              if (!waiting || !isOperatorAuthorityUnavailable(error)) {
+                throw error;
+              }
+            }
             if (waiting) {
               await attempt();
             }
@@ -1268,9 +1389,11 @@ async function resumeRestartStore(
         (error) => log.warn(`Restart resume remains saved for ${sessionKey}: ${String(error)}`),
       );
     };
+    const preserved = new Set<RestartCustodyPreparation>();
     const pending: Promise<void>[] = [];
     for (const planned of plannedAdmissions) {
       const { sessionKey, session, entry, own, shared, isHuman, dependencies } = planned;
+      const pendingTurn = pendingTurns.get(session);
       if (settledMetadata.has(sessionKey)) {
         continue;
       }
@@ -1278,36 +1401,91 @@ async function resumeRestartStore(
         (async () => {
           await Promise.all(dependencies);
           session.predecessors = undefined;
-          if (own.sharedBy.size > 0) {
-            own.sharedBy.add(isHuman);
-            await own.prepare();
-          }
-          for (const preparation of shared) {
-            await preparation.prepare();
-          }
-          const release = await admissions.acquire(signal, isHuman);
+          const admit = async (admissionSignal: AbortSignal) => {
+            // Shared checks take their own permit. Wait outside the session pool
+            // so a requester cannot occupy a slot needed by its child.
+            const waitForCustody = (preparation: RestartCustodyPreparation) =>
+              racePromiseWithAbortSignal(() => preparation.prepare(), admissionSignal);
+            if (own.sharedBy.size > 0) {
+              own.sharedBy.add(isHuman);
+              await waitForCustody(own);
+            }
+            for (const preparation of shared) {
+              await waitForCustody(preparation);
+            }
+            const release = await admissions.acquire(admissionSignal, isHuman);
+            try {
+              return { release, custody: await waitForCustody(own) };
+            } catch (error) {
+              release();
+              throw error;
+            }
+          };
+          let admitted: Awaited<ReturnType<typeof admit>> | undefined;
           try {
+            try {
+              admitted = await admit(
+                pendingTurn ? AbortSignal.any([signal, pendingTurn.stop.signal]) : signal,
+              );
+            } catch (error) {
+              signal.throwIfAborted();
+              if (!pendingTurn?.stop.signal.aborted) {
+                throw error;
+              }
+            }
+            // Marker settlement can bypass occupied permits. Its empty custody
+            // must never be used to decide ownership of a preserved result.
+            const settlement =
+              admitted?.custody ??
+              (await prepareRestartCompletionCustody(
+                { context, signal, log },
+                { target, entries: [] },
+              ));
             signal.throwIfAborted();
-            const custody = await own.prepare();
-            const blocked = entry && (await resumeEntry(sessionKey, entry, custody));
-            if (blocked) {
+            let blocked =
+              entry && (await resumeEntry(sessionKey, entry, settlement, pendingTurn?.stop.signal));
+            if (blocked && entry && pendingTurn?.stop.signal.aborted) {
+              blocked = await resumeEntry(sessionKey, entry, settlement, pendingTurn.stop.signal);
+            }
+            if (blocked && entry) {
               retryWhenAccessReturns(planned, entry, blocked.accessUnavailable);
+              pendingTurn?.finish();
               return;
             }
             const queued = queuedByKey.get(sessionKey);
+            if (pendingTurn?.clearQueued && queued && queued.sessionId === entry?.sessionId) {
+              await clearSavedInputs(queued);
+              pendingTurn.finish();
+              return;
+            }
+            pendingTurn?.finish();
             if (queued) {
-              await replayQueuedInputs(queued, custody, isHuman);
+              // Acknowledge Stop first. Replay stays inside this session's ordered
+              // work and must regain normal admission before its first dispatch.
+              admitted ??= await admit(signal);
+              await replayQueuedInputs(queued, admitted.custody, isHuman);
+              if (pendingTurn?.stop.signal.aborted) {
+                preserved.add(own);
+              }
             }
           } finally {
-            release();
+            admitted?.release();
           }
-        })().finally(session.ready.resolve),
+        })()
+          .catch((error: unknown) => {
+            pendingTurn?.finish(error);
+            throw error;
+          })
+          .finally(session.ready.resolve),
       );
     }
     throwIfSettledRejected(await Promise.allSettled(pending), "Restart session recovery failed");
     summary.publish();
-    for (const { own } of preparations.values()) {
-      if (!waitingForAccess.has(own)) {
+    for (const { own, session } of preparations.values()) {
+      if (
+        !waitingForAccess.has(own) &&
+        (!pendingTurns.get(session)?.stop.signal.aborted || preserved.has(own))
+      ) {
         await own.resume();
       }
     }

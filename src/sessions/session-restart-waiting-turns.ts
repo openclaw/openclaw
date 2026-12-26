@@ -7,8 +7,9 @@ import { resolveGlobalSet } from "../shared/global-singleton.js";
 export type WaitingRestartTurn = Readonly<{
   agentId: string;
   sessionKey: string;
+  sessionId: string;
   runId?: string;
-  stop: () => Promise<void>;
+  stop: (clearQueued: boolean) => Promise<void>;
 }>;
 
 const waitingTurns = resolveGlobalSet<WaitingRestartTurn>(
@@ -31,6 +32,8 @@ export function captureWaitingRestartTurns(
   target: {
     sessionKeys: readonly (string | undefined)[];
     agentId?: string;
+    sessionId?: string;
+    runId?: string;
   },
   resolveGatewayContext: GatewayContextResolver | undefined,
 ) {
@@ -39,18 +42,20 @@ export function captureWaitingRestartTurns(
     (turn) =>
       matchesGateway(turn) &&
       target.sessionKeys.includes(turn.sessionKey) &&
+      (target.sessionId === undefined || target.sessionId === turn.sessionId) &&
+      (target.runId === undefined || target.runId === turn.runId) &&
       (!target.agentId || normalizeAgentId(target.agentId) === normalizeAgentId(turn.agentId)),
   );
   let settled: Promise<void> | undefined;
   return {
     turns,
     runIds: turns.flatMap((turn) => turn.runId ?? []),
-    stop(): boolean {
+    stop(clearQueued = false): boolean {
       const active = turns.filter((turn) => waitingTurns.has(turn));
       if (settled || active.length === 0) {
         return false;
       }
-      settled = Promise.all(active.map((turn) => turn.stop())).then(() => undefined);
+      settled = Promise.all(active.map((turn) => turn.stop(clearQueued))).then(() => undefined);
       void settled.catch(() => {});
       return true;
     },

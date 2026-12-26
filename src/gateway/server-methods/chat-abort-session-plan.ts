@@ -109,6 +109,7 @@ export function prepareChatSessionAbort(
     {
       sessionKeys: isExplicitRunStopSource(params.stopSource) ? sessionKeys : [],
       agentId: params.agentId,
+      sessionId: params.requiredSessionId ?? params.sessionId,
     },
     resolveGatewayContext,
   );
@@ -424,7 +425,7 @@ export function prepareChatSessionAbort(
           result.aborted = true;
           commands.requestRunIds.forEach(recordRun);
         }
-        if (!hasUnauthorizedOwner && waitingTurns.stop()) {
+        if (!hasUnauthorizedOwner && waitingTurns.stop(isLifecycleAbort && !keepQueued)) {
           result.aborted = true;
           waitingTurns.runIds.forEach(recordRun);
         }

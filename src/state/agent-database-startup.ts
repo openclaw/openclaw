@@ -617,6 +617,8 @@ class AgentDatabaseStartupAdmission {
             this.stopped ||
             readAgentDatabaseAdmissionRefusal(agentId, { env })
           ) {
+            preparation.recoverInputs?.discard?.();
+            preparation.recoverInputs = undefined;
             finishInputs();
           }
         }

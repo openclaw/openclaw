@@ -16,6 +16,7 @@ import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/
 import { settleRestartInterruptedSubagentRun } from "../agents/subagents/registry/subagent-registry-sweep-settle.js";
 import { observeRootWork } from "../agents/subagents/registry/subagent-registry.browser-cleanup.test-support.js";
 import { retireSubagentObligations } from "../agents/subagents/registry/subagent-registry.js";
+import * as registry from "../agents/subagents/registry/subagent-registry.js";
 import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/subagent-registry.store.kernel.js";
 import { buildRequesterSettleWakeIdentity } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import * as runGeneration from "../agents/subagents/registry/subagent-run-generation.js";
@@ -31,6 +32,8 @@ import { resolvePhysicalSessionStorePath } from "../config/sessions/session-stor
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { captureWaitingRestartTurns } from "../sessions/session-restart-waiting-turns.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -55,8 +58,10 @@ import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
+import * as admission from "./session-restart-resume-admission-queue.js";
 import { prepareRestartCompletionCustody } from "./session-restart-resume-custody.js";
 import { prepareRestartStores } from "./session-restart-resume-discovery.js";
+import { resumeMarkedSessions } from "./session-restart-resume.js";
 
 function revokePairedDevice(stateDir: string, device: ReturnType<typeof pairedOperator>) {
   persistDevices(
@@ -72,6 +77,7 @@ const MISSING_SOURCE_NOTICE =
   "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
 
 it.each([
+  { requester: "preserved", ended: false, correction: false },
   { requester: "historical", ended: false, correction: false },
   { requester: "current", ended: false, correction: false },
   { requester: "current", ended: true, correction: false },
@@ -106,7 +112,7 @@ it.each([
         const context = createContext();
         context.resolveGatewayContext = () => context;
         const current =
-          requester === "current"
+          requester !== "historical"
             ? await createOperatorRecoveryFixture({
                 stateDir,
                 profileId: ensureProfileForEmail("queued-requester@example.test").id,
@@ -132,6 +138,15 @@ it.each([
           ...(current ? { createdActor: current.entry.createdActor } : {}),
         };
         replaceSessionEntrySync(target, entry);
+        if (requester === "preserved") {
+          replaceSessionEntrySync(target, {
+            ...entry,
+            resumeAfterRestart: {
+              sourceRunId: "interrupted",
+              operatorSource: requesterOperatorSource,
+            },
+          });
+        }
         if (correction === "scope") {
           replaceSessionEntrySync(target, { ...entry, lifecycleRestartScope: "previous" });
         }
@@ -275,6 +290,59 @@ it.each([
           }
           expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
           const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
+          if (requester === "preserved") {
+            const before = (await readSessionQueuedInputPage(target)).rows;
+            expect(before).toHaveLength(1);
+            const create = admission.createRestartAdmissionQueue;
+            const waiting = createDeferredCore();
+            const release = createDeferredCore();
+            using queue = vi
+              .spyOn(admission, "createRestartAdmissionQueue")
+              .mockImplementation((n) => {
+                const actual = create(n);
+                const occupied = Array.from({ length: n }, () =>
+                  actual.acquire(restart.signal, () => false),
+                );
+                void release.promise.then(async () => {
+                  for (const free of await Promise.all(occupied)) {
+                    free();
+                  }
+                });
+                return {
+                  acquire(signal, human, kind) {
+                    const permit = actual.acquire(signal, human, kind);
+                    if (kind !== "custody") {
+                      waiting.resolve();
+                    }
+                    return permit;
+                  },
+                };
+              });
+            using resume = vi.spyOn(registry, "resumeSubagentRun").mockImplementation(() => {});
+            const recovery = resumeMarkedSessions(restart);
+            try {
+              await Promise.race([waiting.promise, recovery]);
+              expect(queue).toHaveBeenCalled();
+              const stop = captureWaitingRestartTurns(
+                {
+                  agentId: target.agentId,
+                  sessionKeys: [sessionKey],
+                  sessionId: target.sessionId,
+                  runId: "interrupted",
+                },
+                context.resolveGatewayContext,
+              );
+              expect(stop.stop()).toBe(true);
+              await stop.settle();
+              expect(resume).not.toHaveBeenCalled();
+            } finally {
+              release.resolve();
+              await recovery;
+            }
+            expect((await readSessionQueuedInputPage(target)).rows).toEqual(before);
+            expect(resume).toHaveBeenCalledWith(child.runId);
+            return;
+          }
           const stores = await prepareRestartStores(restart, [target]);
           const custody = await prepareRestartCompletionCustody(restart, stores![0]!);
           const before = (await readSessionQueuedInputPage(target)).rows;

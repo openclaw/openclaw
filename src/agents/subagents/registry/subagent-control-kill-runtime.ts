@@ -2,17 +2,24 @@ import { isSessionDeliveryGenerationRevokedError } from "../../../config/session
 import { throwIfSettledRejected } from "../../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
+import {
+  getGatewayContextResolver,
+  getInProcessGatewayRequestContext,
+} from "../../../plugins/runtime/gateway-request-scope.js";
 import { createLifecycleDiagnosticWaitRecorder } from "../../../sessions/session-controller.lifecycle-diagnostics.js";
 import { captureSessionControllerEffects } from "../../../sessions/session-controller.lifecycle-work.js";
 import {
   runSessionMutation,
   captureSessionTarget,
+  SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+  waitForSessionControllerSettlement,
 } from "../../../sessions/session-controller.lifecycle.js";
 import { isCurrentSessionControllerOperation } from "../../../sessions/session-controller.state.js";
 import {
   cancelCapturedSessionControllerSource,
   captureSessionControllerStop,
 } from "../../../sessions/session-controller.stop.js";
+import { captureWaitingRestartTurns } from "../../../sessions/session-restart-waiting-turns.js";
 import { createLazyImportLoader } from "../../../shared/lazy-promise.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -162,6 +169,17 @@ export async function mutateSubagentRunForKill(
     agentId: resolved.agentId,
     incarnation: sessionId,
   });
+  const waitingRestartTurns = captureWaitingRestartTurns(
+    {
+      sessionKeys: captureSessionId ? [childSessionKey] : [],
+      agentId: resolved.agentId,
+      sessionId: captureSessionId,
+      runId: initial.runId,
+    },
+    getInProcessGatewayRequestContext()?.resolveGatewayContext ??
+      getGatewayContextResolver(initial) ??
+      getGatewayContextResolver(subagentRuns),
+  );
   let capturedStop: ReturnType<typeof captureSessionControllerStop> | undefined;
   const capturedRuntimeRefused = () =>
     capturedStop !== undefined &&
@@ -364,6 +382,10 @@ export async function mutateSubagentRunForKill(
       if (!killSettlement.isCurrent()) {
         preparationResult = { killed: false, superseded: true };
         return;
+      }
+      if (killClaim) {
+        killSettlement.assertClaimCurrent();
+        acceptance.accept(waitingRestartTurns.stop());
       }
       const preparationStop = cancelCapturedSessionControllerSource(capturedPreparation, {
         assertCurrent: killSettlement.assertClaimCurrent,
@@ -614,5 +636,23 @@ export async function mutateSubagentRunForKill(
       }
     },
   });
-  return await acceptance.finish(cancellation, { settleCommands: params.commands === undefined });
+  const result = await acceptance.finish(cancellation, {
+    settleCommands: params.commands === undefined,
+  });
+  try {
+    if (
+      !(await waitForSessionControllerSettlement(
+        waitingRestartTurns.settle(),
+        SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+      ))
+    ) {
+      throw new Error("Subagent restart recovery cancellation is still pending.");
+    }
+  } catch (error) {
+    return {
+      ...result,
+      error: [result.error, formatErrorMessage(error)].filter(Boolean).join(" "),
+    };
+  }
+  return result;
 }
