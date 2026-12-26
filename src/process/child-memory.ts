@@ -166,10 +166,10 @@ function createCensus(forceExact = false): Census {
   });
   const memory = shareReads(async (pid: number): Promise<SampledMemory> => {
     const budget = owner.budget;
-    if (!forceExact && budget && !nearBudget(owner.total, budget)) {
+    if (!forceExact && budget && !exceededDimension(owner.total, budget)) {
       try {
         const status = await readStatus(pid);
-        if (status && !nearBudget(status, budget)) {
+        if (status && !exceededDimension(status, budget)) {
           return status;
         }
         return await exactMemory(pid);
@@ -354,6 +354,17 @@ function nearBudget(usage: HostExecMemoryUsage, budget: HostExecMemoryBudget): b
   );
 }
 
+function exceededDimension(
+  usage: HostExecMemoryUsage,
+  budget: HostExecMemoryBudget,
+): keyof HostExecMemoryUsage | undefined {
+  return usage.memoryBytes > budget.memoryBytes
+    ? "memoryBytes"
+    : usage.swapBytes > budget.swapBytes
+      ? "swapBytes"
+      : undefined;
+}
+
 function assess() {
   if (owner.assessmentPending) {
     return;
@@ -394,12 +405,7 @@ function assess() {
         void watch.sample(exactCensus, previousDue).catch(() => {});
       }
     };
-    let dimension: keyof HostExecMemoryUsage | undefined =
-      total.memoryBytes > budget.memoryBytes
-        ? "memoryBytes"
-        : total.swapBytes > budget.swapBytes
-          ? "swapBytes"
-          : undefined;
+    let dimension = exceededDimension(total, budget);
     for (const watch of owner.watches) {
       if (Number.isFinite(watch.due)) {
         watch.due = Math.min(watch.due, performance.now() + 1000);
@@ -445,12 +451,8 @@ function assess() {
       for (const bytes of confirmedSwapPids.values()) {
         provenSwap += bytes;
       }
-      const confirmedDimension: keyof HostExecMemoryUsage | undefined =
-        provenMemory > budget.memoryBytes
-          ? "memoryBytes"
-          : provenSwap > budget.swapBytes
-            ? "swapBytes"
-            : undefined;
+      const proven = { memoryBytes: provenMemory, swapBytes: provenSwap };
+      const confirmedDimension = exceededDimension(proven, budget);
       const idleApproximate = approximateWatches.filter(
         (watch) => Number.isFinite(watch.due) && !watch.confirmFailed,
       );
@@ -484,7 +486,7 @@ function assess() {
       }
       dimension = confirmedDimension;
       confirmedOnly = true;
-      reportedTotal = { memoryBytes: provenMemory, swapBytes: provenSwap };
+      reportedTotal = proven;
     }
     let victim: Watch | undefined;
     let largest = 0;

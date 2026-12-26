@@ -234,6 +234,40 @@ it("lets one command borrow unused capacity and cancels one large contributor af
   expect(small.onLimit).not.toHaveBeenCalled();
 });
 
+it.each([
+  { field: "VmRSS", limit: 128 },
+  { field: "VmSwap", limit: 64 },
+])(
+  "checks $field every second above half the budget but only walks pages on overrun",
+  async ({ field, limit }) => {
+    const status = (kb: number) =>
+      `VmRSS: ${field === "VmRSS" ? kb : 0} kB\nVmSwap: ${field === "VmSwap" ? kb : 0} kB\n`;
+    const rollup = (kb: number) =>
+      `rollup\nPss: ${field === "VmRSS" ? kb : 0} kB\nSwapPss: ${field === "VmSwap" ? kb : 0} kB\n`;
+    const files = {
+      "/proc/100/status": status(limit * 0.75),
+      "/proc/200/status": status(limit * 0.25),
+      "/proc/100/smaps_rollup": rollup(limit * 0.75),
+      "/proc/200/smaps_rollup": rollup(limit * 0.25),
+    };
+    const reads = mockFiles(files);
+    const large = watch(100);
+    const small = watch(200);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
+    expect(reads.mock.calls.filter(([file]) => file.endsWith("/status"))).toHaveLength(6);
+    files["/proc/100/status"] = status(limit);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads).toHaveBeenCalledWith("/proc/100/smaps_rollup");
+    expect(large.onLimit).not.toHaveBeenCalled();
+    expect(small.onLimit).not.toHaveBeenCalled();
+    files["/proc/100/smaps_rollup"] = rollup(limit);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(large.onLimit).toHaveBeenCalledOnce();
+    expect(small.onLimit).not.toHaveBeenCalled();
+  },
+);
+
 it("charges proportional shares of shared pages and still cancels proportional growth", async () => {
   const rollup = (pss: number, swapPss: number) =>
     `00400000-ffffffffff601000 ---p 00000000 00:00 0 [rollup]\nRss:\t256 kB\nPss:\t${pss} kB\nSwapPss:\t${swapPss} kB\n`;
