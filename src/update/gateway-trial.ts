@@ -135,13 +135,12 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
         if (getAsyncWorkSignal()?.aborted) {
           return;
         }
-        const { fact } = createPluginMaintenanceRetry(action, pluginIds);
         step = {
           ...step,
           step: "plugins",
           status: "failed",
           endedAtMs: Date.now(),
-          failureFacts: [fact],
+          failureFacts: [createPluginMaintenanceRetry(action, pluginIds).fact],
           detail: redactSensitiveText([step?.detail, String(error)].filter(Boolean).join("\n"), {
             mode: "tools",
           }),
@@ -209,15 +208,16 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     }
     await retireDeadUpdateLock(await readUpdateLock(prefix), prefix);
     const notLoaded = listFailedPluginIds();
+    const { fact } = createPluginMaintenanceRetry("load", notLoaded);
     const failedEarlier = run.steps.some((s) => s.step === "plugins" && s.status === "failed");
     if (trial.outcome.status === "succeeded" && notLoaded.length > 0 && !failedEarlier) {
       await recordUpdateRunStepAsync(trial.runId, {
         step: "plugins",
         status: "failed",
         loadWarningOnly: true,
-        failureFacts: [createPluginMaintenanceRetry("load", notLoaded).fact],
+        failureFacts: [fact],
         detail: `Plugins not loaded: ${notLoaded.join(", ")}.`,
-      });
+      }).catch((e: unknown) => log.warn(`${notLoaded.join(", ")}: ${fact.message} ${String(e)}`));
     }
     const finished = await settleTrialHistory(trial, {
       runningVersion: VERSION,

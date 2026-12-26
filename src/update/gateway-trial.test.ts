@@ -912,6 +912,91 @@ it.each(["load failure", "failed update", "waiting reload"] as const)(
   },
 );
 
+it("finishes a ready update when its plugin load warning cannot be saved", async () => {
+  await useState("openclaw-boot-load-warning-lost-");
+  openOpenClawStateDatabase({ env: process.env });
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+  await writeTrial({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", at: Date.now() },
+  });
+  const registry = createEmptyPluginRegistry();
+  registry.plugins.push(createPluginRecord({ id: "my-plugin", status: "error", activated: true }));
+  setActivePluginRegistry(registry, "unsaved", "default");
+  onTestFinished(resetPluginRuntimeStateForTest);
+  vi.mocked(runCommandWithTimeout).mockResolvedValue({
+    stdout: JSON.stringify(createPostCorePluginUpdateResult({ status: "ok" })),
+    stderr: "",
+    code: 0,
+    signal: null,
+    killed: false,
+    termination: "exit",
+  });
+  const record = writes.recordUpdateRunStepAsync;
+  let lost = 0;
+  vi.spyOn(writes, "recordUpdateRunStepAsync").mockImplementation(async (runId, step, options) => {
+    if (step.step === "plugins" && lost === 0) {
+      lost += 1;
+      throw new Error("state database is busy");
+    }
+    return record(runId, step, options);
+  });
+
+  await bootReady();
+  expect(lost).toBe(1);
+  const logged = maintenanceWarning.mock.calls.map(([message]) => message).join("\n");
+  expect(logged).toContain("my-plugin: Run `openclaw plugins doctor`");
+  expect(logged).toContain("state database is busy");
+  expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+    status: "succeeded",
+    phase: "finished",
+  });
+  await Promise.all(backgroundWork);
+  const updated = await getUpdateRunAsync(run.runId);
+  expect(updated?.steps).toContainEqual(
+    expect.objectContaining({
+      step: "plugins",
+      status: "failed",
+      detail: expect.stringContaining("Plugins not loaded: my-plugin."),
+      failureFacts: [
+        expect.objectContaining({ message: expect.stringContaining("openclaw plugins doctor") }),
+      ],
+    }),
+  );
+  expect(owesAutomaticPluginRetry([updated!], VERSION)).toBe(false);
+});
+
+it.each([
+  "recordUpdateRunPhaseAsync",
+  "recordUpdateRunVerificationAsync",
+  "finishUpdateRunAsync",
+] as const)("leaves a ready update unfinished until %s is saved", async (required) => {
+  await useState("openclaw-boot-required-write-");
+  openOpenClawStateDatabase({ env: process.env });
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+  await writeTrial({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", at: Date.now() },
+  });
+  const registry = createEmptyPluginRegistry();
+  registry.plugins.push(createPluginRecord({ id: "my-plugin", status: "error", activated: true }));
+  setActivePluginRegistry(registry, "required", "default");
+  onTestFinished(resetPluginRuntimeStateForTest);
+  const write = vi.spyOn(writes, required).mockRejectedValueOnce(new Error("write was refused"));
+
+  await expect(announceReady(null)).rejects.toThrow("write was refused");
+  expect(write).toHaveBeenCalledOnce();
+  expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+    status: "running",
+    finishedAtMs: null,
+  });
+  await announceReady(null);
+  expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+    status: "succeeded",
+    phase: "finished",
+  });
+});
+
 it("keeps an earlier plugin update failure until a retry confirms recovery", async () => {
   await useState("openclaw-trial-plugin-earlier-failure-");
   openOpenClawStateDatabase({ env: process.env });
