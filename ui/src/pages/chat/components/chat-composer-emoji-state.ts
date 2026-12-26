@@ -19,7 +19,7 @@ export type EmojiMenuState = {
   target: ComposerSuggestionTarget | null;
   items: ComposerSuggestion[];
   index: number;
-  dismissed: { value: string; caret: number } | null;
+  dismissed: { value: string; caret: number; start?: number } | null;
 };
 
 export function createComposerEmojiMenu() {
@@ -66,13 +66,12 @@ export function createComposerEmojiMenu() {
   }
 
   function dismiss(target: HTMLTextAreaElement | null) {
-    if (engine) {
-      engine.dismiss(target);
-      return;
-    }
+    const start = state.target?.start;
     close();
     setState((draft) => {
-      draft.dismissed = target ? { value: target.value, caret: target.selectionStart } : null;
+      draft.dismissed = target
+        ? { value: target.value, caret: target.selectionStart, start }
+        : null;
     });
   }
 

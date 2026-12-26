@@ -1,14 +1,10 @@
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
-import {
-  isCronSessionDisplayKey,
-  isSubagentSessionRow,
-  isSystemCreatedSessionRow,
-} from "../../../../../src/shared/session-list-visibility.ts";
 import { normalizeSessionSearchText } from "../../../../../src/shared/session-search-text.ts";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { formatComposerSessionLink } from "../../../lib/chat/composer-session-link.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
+import { filterVisibleSessionRows } from "../../../lib/sessions/navigation.ts";
 import { SESSION_SEARCH_SCOPE } from "../../../lib/sessions/session-requests.ts";
 import type { ComposerSuggestion } from "./chat-composer-emoji-state.ts";
 
@@ -38,7 +34,6 @@ export function createSessionReferences(
   publish: (items: ComposerSuggestion[]) => void,
 ) {
   let found: GatewaySessionRow[] = [];
-  let completeQuery: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let revision = 0;
 
@@ -78,24 +73,13 @@ export function createSessionReferences(
       );
       const items = present(
         active,
-        [...rows.values()].filter(
-          (row) =>
-            !row.archived &&
-            row.kind !== "global" &&
-            row.kind !== "unknown" &&
-            !isSubagentSessionRow(row.key, row) &&
-            !isCronSessionDisplayKey(row.key) &&
-            !isSystemCreatedSessionRow(row) &&
-            [resolveSessionDisplayName(row.key, row), row.label, row.subject].some((title) =>
-              normalizeSessionSearchText(title).includes(search),
-            ),
+        filterVisibleSessionRows([...rows.values()], {}).filter((row) =>
+          [resolveSessionDisplayName(row.key, row), row.label, row.subject].some((title) =>
+            normalizeSessionSearchText(title).includes(search),
+          ),
         ),
       );
-      if (
-        search &&
-        items.length < RESULT_LIMIT &&
-        (completeQuery === undefined || !search.startsWith(completeQuery))
-      ) {
+      if (search && items.length < RESULT_LIMIT) {
         const requested = revision;
         timer = setTimeout(() => {
           void active.application.sessions
@@ -105,9 +89,6 @@ export function createSessionReferences(
                 return;
               }
               found = [...found, ...result.sessions];
-              if (result.sessions.length < RESULT_LIMIT) {
-                completeQuery = search;
-              }
               publish(present(active, result.sessions));
             })
             .catch(() => undefined);
@@ -115,11 +96,9 @@ export function createSessionReferences(
       }
       return items;
     },
-    cancel,
     reset() {
       cancel();
       found = [];
-      completeQuery = undefined;
     },
   };
 }

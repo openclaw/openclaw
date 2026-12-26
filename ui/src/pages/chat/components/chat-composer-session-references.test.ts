@@ -1,0 +1,111 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { GatewaySessionRow } from "../../../api/types.ts";
+import {
+  createSessionReferences,
+  findSessionTarget,
+  type SessionReferenceSource,
+} from "./chat-composer-session-references.ts";
+
+const row = (id: string, label: string, extra: Partial<GatewaySessionRow> = {}) =>
+  // SAFETY: The reference list reads only these row fields.
+  ({ key: `agent:main:dashboard:${id}`, label, kind: "direct", ...extra }) as GatewaySessionRow;
+
+function setup(loaded: GatewaySessionRow[], list = vi.fn()) {
+  const publish = vi.fn();
+  // SAFETY: The source uses only the loaded rows, the list request and the base path.
+  const application = {
+    basePath: "/ui",
+    sessions: { state: { result: { sessions: loaded } }, list },
+  } as unknown as SessionReferenceSource["application"];
+  const currentKey = () => "agent:main:dashboard:current";
+  return {
+    list,
+    publish,
+    references: createSessionReferences(() => ({ application, currentKey }), publish),
+  };
+}
+
+describe("findSessionTarget", () => {
+  it.each([
+    ["#", ""],
+    ["see #rel", "rel"],
+    ["(#release check", "release check"],
+    ["#q3 plan", "q3 plan"],
+  ])("opens for %j", (value, query) => {
+    expect(findSessionTarget(value, value.length)).toMatchObject({
+      start: value.indexOf("#"),
+      end: value.length,
+      query,
+    });
+  });
+
+  it.each([
+    "#123",
+    "#12 foo",
+    "# Heading",
+    "## x",
+    "C#",
+    "\\#rel",
+    "https://example.com/#rel",
+    "/new #rel",
+    "```\n#rel",
+    "[#rel](/chat?session=a)",
+  ])("stays closed for %j", (value) => {
+    expect(findSessionTarget(value, value.length)).toBeNull();
+  });
+
+  it("stays closed in the middle of a word", () => {
+    expect(findSessionTarget("#release", 4)).toBeNull();
+  });
+});
+
+describe("createSessionReferences", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("lists loaded sessions at once and inserts the sidebar drag link", () => {
+    const { references, list } = setup([
+      row("current", "Release now"),
+      row("a", "Release checklist"),
+      row("b", "Garden notes"),
+      row("c", "Release archive", { archived: true }),
+      { ...row("d", "Release job"), key: "agent:main:cron:d" },
+    ]);
+    expect(references.suggest("")).toHaveLength(2);
+    expect(list).not.toHaveBeenCalled();
+    expect(references.suggest("release")).toEqual([
+      {
+        id: "agent:main:dashboard:a",
+        name: "Release checklist",
+        icon: "#",
+        replacement: "[Release checklist](/ui/chat?session=agent:main:dashboard:a) ",
+      },
+    ]);
+  });
+
+  it("adds Gateway title matches once typing pauses and keeps them for the next letter", async () => {
+    const list = vi.fn(async () => ({ sessions: [row("far", "Release 2024")] }));
+    const { references, publish } = setup([], list);
+    references.suggest("re");
+    references.suggest("rel");
+    await vi.runAllTimersAsync();
+    expect(list).toHaveBeenCalledOnce();
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ search: "rel", searchTitlesOnly: true, excludeCron: true }),
+    );
+    expect(publish.mock.lastCall?.[0]).toMatchObject([{ name: "Release 2024" }]);
+    expect(references.suggest("rele")).toMatchObject([{ name: "Release 2024" }]);
+  });
+
+  it("drops an answer that arrives after the list closed", async () => {
+    let answer!: (value: { sessions: GatewaySessionRow[] }) => void;
+    const list = vi.fn(() => new Promise((resolve) => (answer = resolve)));
+    const { references, publish } = setup([], list);
+    references.suggest("rel");
+    await vi.advanceTimersByTimeAsync(200);
+    references.reset();
+    answer({ sessions: [row("late", "Release late")] });
+    await vi.runAllTimersAsync();
+    expect(publish).not.toHaveBeenCalled();
+  });
+});

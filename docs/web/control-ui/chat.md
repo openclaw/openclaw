@@ -100,6 +100,13 @@ Highlight text in a message to attach it to a message:
 
 Click a comment's marker to edit or delete it. **Remove all comments** cannot be undone.
 
+### Session references
+
+Type `#` and part of a session's title to link that session in your message. `#` alone lists
+recent sessions. Enter or Tab inserts the same [session link](#session-links-in-messages) as
+dragging it from the sidebar, and Escape closes the list. Issue numbers such as `#123`,
+headings, and code do not open it. Archived sessions are not listed.
+
 ### Emoji shortcodes
 
 Type a colon and an emoji name, such as `:smi`, for suggestions. Enter or Tab inserts one,

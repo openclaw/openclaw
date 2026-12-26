@@ -29,7 +29,6 @@ export function createComposerEmojiEngine(
       draft.items.push(...items.filter((item) => !listed.has(item.id)));
     });
   });
-  let dismissedSession: number | null = null;
   let inserting = false;
   let acceptedEnter = false;
   let popup: Overlay | null = null;
@@ -91,10 +90,12 @@ export function createComposerEmojiEngine(
   }
 
   function dismiss(target: HTMLTextAreaElement | null) {
-    dismissedSession = state.target?.session ? state.target.start : null;
+    const start = state.target?.start;
     close();
     setState((draft) => {
-      draft.dismissed = target ? { value: target.value, caret: target.selectionStart } : null;
+      draft.dismissed = target
+        ? { value: target.value, caret: target.selectionStart, start }
+        : null;
     });
   }
 
@@ -113,12 +114,11 @@ export function createComposerEmojiEngine(
         !target.disabled &&
         !target.readOnly &&
         target.selectionStart === target.selectionEnd;
-      let next = eligible ? find(target.value, target.selectionStart) : null;
-      if (next?.session && next.start === dismissedSession) {
-        next = null;
-      } else {
-        dismissedSession = null;
+      const next = eligible ? find(target.value, target.selectionStart) : null;
+      if (next?.session && next.start === draft.dismissed?.start) {
+        return;
       }
+      draft.dismissed = null;
       if (
         next?.start === draft.target?.start &&
         next?.query === draft.target?.query &&
@@ -137,12 +137,15 @@ export function createComposerEmojiEngine(
         sessions.reset();
       }
       draft.index = 0;
-      draft.dismissed = null;
       updatePresentation(target, next?.start ?? null);
     });
   }
 
-  function insert(target: HTMLTextAreaElement, token: ComposerSuggestionTarget, replacement: string) {
+  function insert(
+    target: HTMLTextAreaElement,
+    token: ComposerSuggestionTarget,
+    replacement: string,
+  ) {
     if (target.disabled || target.readOnly || inserting) {
       return false;
     }
@@ -254,9 +257,9 @@ export function createComposerEmojiEngine(
         index: draft.index,
         consumeEmpty: false,
         close: () => {
-          dismissedSession = draft.target?.session ? draft.target.start : null;
+          const start = draft.target?.start;
           reset(draft);
-          draft.dismissed = { value: target.value, caret: target.selectionStart };
+          draft.dismissed = { value: target.value, caret: target.selectionStart, start };
         },
         move: (index) => {
           draft.index = index;

@@ -139,6 +139,35 @@ suite.define(() => {
       });
     },
   );
+  it("links a session from #, keeps Escape dismissed, and undoes the link", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const key = "agent:main:dashboard:release";
+      await installMockGateway(page, {
+        methodResponses: {
+          "sessions.list": {
+            count: 1,
+            sessions: [{ key, kind: "direct", label: "Release checklist", updatedAt: 1 }],
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const composer = page.locator(".agent-chat__composer-combobox > textarea");
+      const menu = page.getByRole("listbox", { name: "Session suggestions" });
+      await composer.pressSequentially("see #rel");
+      await menu.waitFor({ state: "visible" });
+      await composer.press("Escape");
+      await composer.pressSequentially("e");
+      await polledCount(menu).toBe(0);
+      await composer.fill("");
+      await composer.pressSequentially("see #rel");
+      await menu.getByRole("option", { name: "Release checklist" }).waitFor();
+      await composer.press("Enter");
+      const linked = `see [Release checklist](/chat?session=${key}) `;
+      await expect.poll(() => composer.inputValue()).toBe(linked);
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect.poll(() => composer.inputValue()).toBe("see #rel");
+    });
+  });
   it("dismisses the menu when its token is scrolled out of view", async () => {
     await suite.withPage({}, async ({ page }) => {
       await installMockGateway(page);
