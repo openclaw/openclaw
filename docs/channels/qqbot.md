@@ -229,15 +229,13 @@ group, then mention it or configure the group to run without a mention.
       groups: {
         "*": {
           requireMention: true,
-          commandLevel: "all",
           historyLimit: 50,
-          tools: { deny: ["exec", "read", "write"] },
+          toolPolicy: "restricted",
         },
         GROUP_OPENID: {
           name: "Release room",
           requireMention: false,
           ignoreOtherMentions: true,
-          commandLevel: "safety",
           historyLimit: 20,
           prompt: "Keep replies short and operational.",
         },
@@ -250,26 +248,20 @@ group, then mention it or configure the group to run without a mention.
 `groups["*"]` sets defaults for every group; a concrete `groups.GROUP_OPENID`
 entry overrides those defaults for one group. Group settings:
 
-| Field                 | Default          | Description                                                                                           |
-| --------------------- | ---------------- | ----------------------------------------------------------------------------------------------------- |
-| `requireMention`      | `true`           | Require an `@`-mention before the bot replies.                                                        |
-| `commandLevel`        | `all`            | Which built-in slash commands can run in the group (see below).                                       |
-| `ignoreOtherMentions` | `false`          | Drop messages that mention someone else but not the bot.                                              |
-| `historyLimit`        | `50`             | Recent non-mention messages kept as context for the next mentioned turn. `0` disables history.        |
-| `tools`               | —                | Allow/deny tools for the whole group.                                                                 |
-| `toolsBySender`       | —                | Per-sender tool overrides; see [Groups](/channels/groups#group%2Fchannel-tool-restrictions-optional). |
-| `name`                | openid prefix    | Friendly label used in logs and group context.                                                        |
-| `prompt`              | built-in default | Per-group behavior prompt appended to the agent context.                                              |
+| Field                 | Default          | Description                                                                                    |
+| --------------------- | ---------------- | ---------------------------------------------------------------------------------------------- |
+| `requireMention`      | `true`           | Require an `@`-mention before the bot replies.                                                 |
+| `ignoreOtherMentions` | `false`          | Drop messages that mention someone else but not the bot.                                       |
+| `historyLimit`        | `50`             | Recent non-mention messages kept as context for the next mentioned turn. `0` disables history. |
+| `toolPolicy`          | `restricted`     | Tools for the whole group: `full`, `restricted` (no `exec`, `read` or `write`) or `none`.      |
+| `name`                | openid prefix    | Friendly label used in logs and group context.                                                 |
+| `prompt`              | built-in default | Per-group behavior prompt appended to the agent context.                                       |
 
-`commandLevel` accepts:
+Older configs use `tools` and `toolsBySender` for groups. Run `openclaw doctor --fix` to migrate them to `toolPolicy`. Policies it can't map exactly become `none`.
 
-| Level    | Behavior                                                                                                                                      |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `all`    | Existing built-in commands stay available. Some stay hidden from menus but authorized users can still run them in the group.                  |
-| `safety` | `/help`, `/btw`, `/stop` stay visible in the group; sensitive commands (`/config`, `/tools`, `/bash`, etc.) must be run in private chat.      |
-| `strict` | Only group-session controls needed for strict operation are allowed. `/stop` still works so an authorized sender can interrupt an active run. |
-
-Old QQBot `toolPolicy` entries are retired. Run `openclaw doctor --fix` to migrate them to `tools`.
+`commandLevel` is no longer supported, and Doctor removes it. If a group used
+`safety` or `strict`, Doctor also sets `groupPolicy: "disabled"` for that account.
+Check your group settings before you turn groups back on.
 
 When several people post in a group at once, the agent can receive those messages
 as one turn. Slash commands run one by one.

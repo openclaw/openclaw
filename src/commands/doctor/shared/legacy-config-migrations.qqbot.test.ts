@@ -256,6 +256,42 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     );
   });
 
+  it.each<[string, Record<string, unknown>, string, boolean]>([
+    ["text", { tools: "synthetic-value" }, "none", true],
+    ["a number", { tools: 42 }, "none", true],
+    ["false", { tools: false }, "none", true],
+    ["a list", { tools: ["synthetic-value"] }, "none", true],
+    ["deny as text", { tools: { deny: "synthetic-value" } }, "none", true],
+    ["allow as text", { tools: { allow: "synthetic-value" } }, "none", true],
+    ["alsoAllow as text", { tools: { alsoAllow: "synthetic-value" } }, "none", true],
+    ["a usable alsoAllow", { tools: { alsoAllow: ["read"] } }, "full", false],
+    ["a misspelled key", { tools: { denny: ["exec"] } }, "none", true],
+    ["allow with alsoAllow", { tools: { allow: ["*"], alsoAllow: ["read"] } }, "none", true],
+    ["deny as null", { tools: { allow: ["*"], deny: null } }, "none", true],
+    ["a nested wildcard", { tools: { allow: [["*"]] } }, "none", true],
+    ["a wildcard beside a number", { tools: { allow: ["*", 42] } }, "none", true],
+    ["text over full", { toolPolicy: "full", tools: "synthetic-value" }, "none", true],
+    ["an empty object", { tools: {} }, "full", false],
+    ["null", { tools: null }, "full", false],
+    ["empty lists", { tools: { allow: [], deny: [] } }, "full", false],
+    [
+      "an empty object under restricted",
+      { toolPolicy: "restricted", tools: {} },
+      "restricted",
+      false,
+    ],
+  ])("migrates group tools given as %s", (_name, group, toolPolicy, blocked) => {
+    const { config, changes, qqbot } = migrateChannel({ groups: { G1: group } });
+    expect(qqbot?.groups).toEqual({ G1: { toolPolicy } });
+    const notice = changes.filter((change) => change.includes("isn't a usable tool policy"));
+    expect(notice).toHaveLength(blocked ? 1 : 0);
+    expect(changes.join("\n")).not.toContain("synthetic-value");
+    if (blocked) {
+      expect(notice[0]).toContain("channels.qqbot.groups.G1.toolPolicy");
+    }
+    expect(migrate(config).changes).toEqual([]);
+  });
+
   it("removes command levels and locks only accounts with restrictive group commands", () => {
     const { config, qqbot } = migrateChannel({
       groups: { public: { commandLevel: "all" }, sensitive: { commandLevel: "safety" } },

@@ -7,6 +7,7 @@ import {
   type LegacyConfigMigrationSpec,
   type LegacyConfigRule,
 } from "../../../config/legacy.shared.js";
+import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
 import {
   listQQBotConfigEntries,
   migrateClientSecretFile,
@@ -249,7 +250,14 @@ function migrateStreamingTransport(params: QQBotConfigMigrationParams): void {
   );
 }
 
+function isUnusableToolPolicy(value: unknown): boolean {
+  return value !== null && !ToolPolicySchema.safeParse(value).success;
+}
+
 function mapTencentToolPolicy(value: unknown): "full" | "restricted" | "none" {
+  if (isUnusableToolPolicy(value)) {
+    return "none";
+  }
   const policy = getRecord(value);
   const allow = Array.isArray(policy?.allow) ? policy.allow.map(String) : undefined;
   const deny = Array.isArray(policy?.deny) ? policy.deny.map(String) : undefined;
@@ -298,6 +306,11 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
       group.toolPolicy === undefined
         ? migratedPolicy
         : mostRestrictiveTencentToolPolicy(group.toolPolicy, migratedPolicy);
+    if (isUnusableToolPolicy(group.tools)) {
+      params.changes.push(
+        `${groupPath}.tools isn't a usable tool policy, so tools are now blocked in this group. To allow them, set ${groupPath}.toolPolicy to "restricted" or "full".`,
+      );
+    }
     params.changes.push(
       `Moved ${groupPath}.tools policy → ${groupPath}.toolPolicy=${String(group.toolPolicy)} for Tencent QQBot 2.0, preserving the most restrictive configured policy.`,
     );
