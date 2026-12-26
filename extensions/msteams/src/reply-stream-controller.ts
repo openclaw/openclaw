@@ -146,6 +146,21 @@ export function createTeamsReplyStreamController(params: {
   // and each rendered snapshot's source so acknowledgements map back to logical text.
   let emittedRawText = "";
   const renderedSourceLengths = new Map<number, number>();
+  const recordEmission = (source: string, rendered: string) => {
+    // A snapshot can replace trailing whitespace. An older in-flight receipt must
+    // never credit new characters that now occupy those source offsets.
+    if (!source.startsWith(emittedRawText)) {
+      const end = emittedRawText.trimEnd().length;
+      for (const [length, offset] of renderedSourceLengths) {
+        if (offset > end) {
+          renderedSourceLengths.set(length, end);
+        }
+      }
+    }
+    emittedText = rendered;
+    emittedRawText = source;
+    renderedSourceLengths.set(rendered.length, source.length);
+  };
   // The latest partial snapshot, including text still held back from the stream.
   let lastPartialText = "";
   // Text that went to block delivery before anything streamed; the stream must not then
@@ -223,18 +238,21 @@ export function createTeamsReplyStreamController(params: {
   const fallbackPayloadAfterAcknowledgedText = (
     payload: ReplyPayload,
   ): ReplyPayload | undefined => {
-    if (
-      !acknowledgedLogicalText ||
-      typeof payload.text !== "string" ||
-      !payload.text.startsWith(acknowledgedLogicalText)
-    ) {
+    if (!acknowledgedLogicalText || typeof payload.text !== "string") {
       return payload;
     }
-    const remainingText = payload.text.slice(acknowledgedLogicalText.length);
-    if (!remainingText && !hasUnstreamedContent(payload)) {
-      return undefined;
+    // Providers can trim a trailing newline between a preview and the final reply.
+    const prefix = payload.text.startsWith(acknowledgedLogicalText)
+      ? acknowledgedLogicalText
+      : acknowledgedLogicalText.trimEnd();
+    if (!prefix || !payload.text.startsWith(prefix)) {
+      return payload;
     }
-    return { ...payload, text: remainingText || undefined };
+    const remainingText = payload.text.slice(prefix.length);
+    if (remainingText.trim()) {
+      return { ...payload, text: remainingText };
+    }
+    return hasUnstreamedContent(payload) ? { ...payload, text: undefined } : undefined;
   };
 
   const fallbackPayloadForSuppressedFinal = (payload: ReplyPayload): ReplyPayload => {
@@ -242,9 +260,11 @@ export function createTeamsReplyStreamController(params: {
     return hasMedia ? { ...payload, mediaUrl: undefined, mediaUrls: undefined } : payload;
   };
 
-  const finalStreamActivity = (text?: string) => ({
+  const finalStreamActivity = (text?: string, continuingLine = false) => ({
     ...buildMSTeamsMessageActivity(
-      text === undefined ? undefined : formatMSTeamsMarkdown(text, params.tableMode ?? "code"),
+      text === undefined
+        ? undefined
+        : formatMSTeamsMarkdown(text, params.tableMode ?? "code", continuingLine),
     ),
     channelData: params.feedbackLoopEnabled ? { feedbackLoopEnabled: true } : {},
   });
@@ -391,9 +411,7 @@ export function createTeamsReplyStreamController(params: {
         return;
       }
       stream.emit(rendered.slice(emittedText.length));
-      emittedText = rendered;
-      emittedRawText = source;
-      renderedSourceLengths.set(rendered.length, source.length);
+      recordEmission(source, rendered);
       tokensEmitted = true;
       nativeDispatchStarted = true;
     },
@@ -521,10 +539,14 @@ export function createTeamsReplyStreamController(params: {
         ) {
           const rest = logicalText.slice(emittedRawText.length);
           const gap = `${/\s*$/u.exec(emittedRawText)![0]}${/^\s*/u.exec(rest)![0]}`;
-          const separator = gap.includes("\n\n") ? "\n\n" : gap.includes("\n") ? "\n" : gap && " ";
           // Text that only has meaning with the streamed part (a link definition) renders
           // to nothing alone; keep it as written.
-          const renderedRest = rest.trim() ? renderStreamText(rest) || rest.trim() : "";
+          const continuingLine = !emittedRawText.endsWith("\n") && !rest.startsWith("\n");
+          const renderedRest = rest.trim()
+            ? finalStreamActivity(rest, continuingLine).text || rest.trim()
+            : "";
+          const space = gap && !/^\s/u.test(renderedRest) ? " " : "";
+          const separator = gap.includes("\n\n") ? "\n\n" : gap.includes("\n") ? "\n" : space;
           finalActivity = {
             ...finalActivity,
             text: renderedRest ? `${emittedText}${separator}${renderedRest}` : emittedText,
@@ -536,14 +558,21 @@ export function createTeamsReplyStreamController(params: {
         // activity. Other paths add metadata here so the SDK can merge it into
         // the closing activity without duplicating the replacement chunk.
         if (!queuedFinalActivity) {
-          if (content !== undefined && content !== emittedText) {
-            // The SDK appends text. Replace its buffer once the complete Markdown
-            // is known; retain logical text separately for acknowledged fallback.
+          if (
+            content !== undefined &&
+            (!content.startsWith(emittedText) || !logicalText?.startsWith(emittedRawText.trimEnd()))
+          ) {
             stream.clearText();
             replacementTextAwaitingAcknowledgement = { text: content, logicalText: logicalText! };
             stream.emit(finalActivity);
           } else {
-            stream.emit({ ...finalActivity, text: undefined });
+            // The SDK may still be sending a shorter prefix. Keep its receipt
+            // eligible if the suffix or close fails, and attach final metadata once.
+            const suffix = content?.slice(emittedText.length);
+            if (content && logicalText) {
+              recordEmission(logicalText, content);
+            }
+            stream.emit({ ...finalActivity, text: suffix || undefined });
           }
         }
         const result = await stream.close();

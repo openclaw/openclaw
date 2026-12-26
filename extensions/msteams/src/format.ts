@@ -196,7 +196,11 @@ function protectDelimitedMarkdown(
   return protectedText + text.slice(cursor);
 }
 
-export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTableMode): string {
+export function formatMSTeamsMarkdown(
+  markdown: string,
+  tableMode: MarkdownTableMode,
+  continuingLine = false,
+): string {
   if (markdown === "") {
     return markdown;
   }
@@ -218,15 +222,9 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     `${tokenPrefix}i`,
     images,
   );
-  const mentionsProtected = protectDelimitedMarkdown(
-    imagesProtected,
-    "@[",
-    `${tokenPrefix}m`,
-    mentions,
-  );
-  const tableInput = convertMarkdownTables(mentionsProtected, tableMode);
+  const tableInput = protectDelimitedMarkdown(imagesProtected, "@[", `${tokenPrefix}m`, mentions);
   let converted = tableInput;
-  if (tableMode === "off" && tableInput.includes("|")) {
+  if ((tableMode === "off" || continuingLine) && tableInput.includes("|")) {
     const { tables } = markdownToIRWithMeta(tableInput, {
       autolink: false,
       linkify: false,
@@ -242,6 +240,11 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
           tableInput.lastIndexOf("\n", source.start - 1),
           tableInput.lastIndexOf("\r", source.start - 1),
         ) + 1;
+      // If part of this header is already visible, a fence or bullet would split
+      // its first cell. Later tables still use the selected rendering mode.
+      if (tableMode !== "off" && lineStart !== 0) {
+        break;
+      }
       const quotePrefix =
         /^(?: {0,3}>[ \t]?)*/u.exec(tableInput.slice(lineStart, source.start))?.[0] ?? "";
       const start = lineStart + quotePrefix.length;
@@ -252,6 +255,7 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     }
     converted = result + tableInput.slice(cursor);
   }
+  converted = convertMarkdownTables(converted, tableMode);
   const protectedMarkdown = converted.replace(ESCAPED_MARKDOWN_RE, (escaped) => {
     const index = escapedMarkdown.push(escaped) - 1;
     return `${tokenPrefix}e${index}${TOKEN_END}`;

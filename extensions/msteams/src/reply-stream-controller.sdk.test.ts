@@ -243,6 +243,39 @@ describe("Microsoft Teams SDK acknowledged stream fallback", () => {
     },
   );
 
+  it("keeps a prefix that Teams accepts while a longer final is closing", async () => {
+    const scenario = "late-size-limit";
+    const { controller, acknowledgements } = createLoopbackController(scenario);
+    controller.onPartialReply({ text: acknowledgedPrefix });
+    expect(controller.preparePayload({ text: completeReply })).toBeUndefined();
+
+    const finalizing = controller.finalize();
+    expect(acknowledgements).toEqual([]);
+    await expect(finalizing).resolves.toEqual({
+      ...receipt(scenario),
+      fallbackPayload: { text: "b".repeat(200) },
+    });
+    expect(acknowledgements).toEqual([{ id: `stream-${scenario}`, text: acknowledgedPrefix }]);
+    expect(requestStatuses(scenario)).toEqual([201, 403, 403]);
+  });
+
+  it("keeps the first table cell whole when the preview stops before the first pipe", async () => {
+    const scenario = "prefix-split-header";
+    const first = "Name | Age\n---|---\nAda | 42";
+    const next = "| Team | Status |\n| --- | --- |\n| A | Ready |";
+    const text = `${first}\n\n${next}`;
+    const expected = `${first}\n\n${formatMSTeamsMarkdown(next, "code")}`;
+    const { controller } = await acknowledgedController(scenario, "Na");
+    expect(controller.preparePayload({ text })).toBeUndefined();
+
+    await expect(controller.finalize()).resolves.toEqual({
+      ...receipt(scenario, expected),
+      logicalContent: text,
+    });
+    expect(requestStatuses(scenario)).toEqual([201, 201, 201]);
+    expect(scenarioRequests(scenario).at(-1)).toMatchObject({ type: "message", text: expected });
+  });
+
   it("redelivers only text not acknowledged by the real Teams SDK and HTTP provider", async () => {
     const { acknowledgements, controller, firstFlushFailure } =
       await acknowledgedController("size-limit");

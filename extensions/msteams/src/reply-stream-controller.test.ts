@@ -75,6 +75,57 @@ describe("createTeamsReplyStreamController", () => {
     });
   });
 
+  it("retains the card without repeating the heading when the final trims its newline", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "# Status\n" });
+    stream.acknowledge("**Status**");
+    const presentation = {
+      blocks: [{ type: "buttons" as const, buttons: [{ label: "Go", value: "go" }] }],
+    };
+    stream.close.mockRejectedValueOnce(new Error("close failed"));
+    expect(ctrl.preparePayload({ text: "# Status", presentation })).toBeUndefined();
+    await expect(ctrl.finalize()).resolves.toEqual({
+      ...acknowledged,
+      content: "**Status**",
+      logicalContent: "# Status",
+      fallbackPayload: { text: undefined, presentation },
+    });
+  });
+
+  it("does not credit a new word to a late receipt for trailing whitespace", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "Done\n" });
+    ctrl.onPartialReply({ text: "Done! More" });
+    expect(stream.emit.mock.calls).toEqual([["Done"], ["! More"]]);
+    stream.acknowledge("Done");
+    stream.close.mockRejectedValueOnce(new Error("close failed"));
+    expect(ctrl.preparePayload({ text: "Done! More" })).toBeUndefined();
+    await expect(ctrl.finalize()).resolves.toEqual({
+      ...acknowledged,
+      content: "Done",
+      fallbackPayload: { text: "! More" },
+    });
+  });
+
+  it("does not reuse a preview offset across a source rewrite with the same rendered prefix", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "**Status**\n" });
+    expect(stream.emit.mock.calls).toEqual([["**Status**"]]);
+    const text = "# Status\nOK";
+    expect(ctrl.preparePayload({ text })).toBeUndefined();
+    stream.close.mockRejectedValueOnce(new Error("close failed"));
+    const finalizing = ctrl.finalize();
+    stream.acknowledge("**Status**");
+    await expect(finalizing).resolves.toEqual({
+      visibleReplySent: false,
+      logicalContent: text,
+      fallbackPayload: { text },
+    });
+  });
+
   it("streams an unfinished line only up to closed inline markup", () => {
     const stream = makeStream();
     const ctrl = makeController(stream);
@@ -115,6 +166,16 @@ describe("createTeamsReplyStreamController", () => {
     expect(stream.emit.mock.calls).toEqual([["Totals:"]]);
   });
 
+  it("keeps one space at the join when an unfinished table header continues", async () => {
+    const stream = makeStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "Team" });
+    const text = "Team name | Age\n---|---\nAda | 42";
+    expect(ctrl.preparePayload({ text })).toBeUndefined();
+    await expect(ctrl.finalize()).resolves.toMatchObject({ content: text });
+    expect(stream.clearText).not.toHaveBeenCalled();
+  });
+
   it("holds a nested fence until the outer fence closes", () => {
     const stream = makeStream();
     const ctrl = makeController(stream);
@@ -129,12 +190,13 @@ describe("createTeamsReplyStreamController", () => {
     const text = "Revenue\n---\nUp 4%";
     expect(formatMSTeamsMarkdown(text, "code").startsWith("Revenue")).toBe(false);
     expect(ctrl.preparePayload({ text })).toBeUndefined();
-    await ctrl.finalize();
-    expect(stream.emit).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        text: `Revenue\n${formatMSTeamsMarkdown("---\nUp 4%", "code")}`,
-      }),
-    );
+    const suffix = `\n${formatMSTeamsMarkdown("---\nUp 4%", "code")}`;
+    await expect(ctrl.finalize()).resolves.toMatchObject({ content: `Revenue${suffix}` });
+    expect(stream.emit.mock.calls).toEqual([
+      ["Revenue"],
+      [expect.objectContaining({ type: "message", text: suffix })],
+    ]);
+    expect(stream.clearText).not.toHaveBeenCalled();
   });
 
   it("retains an acknowledged replacement when stream close produces no activity", async () => {
@@ -227,10 +289,14 @@ describe("createTeamsReplyStreamController", () => {
 
     ctrl.onPartialReply({ text });
     expect(ctrl.preparePayload({ text })).toBeUndefined();
-    await ctrl.finalize();
-    expect(stream.emit).toHaveBeenLastCalledWith(
-      expect.objectContaining({ type: "message", text: expected }),
-    );
+    await expect(ctrl.finalize()).resolves.toMatchObject({ content: expected });
+    const preview = formatMSTeamsMarkdown(text.slice(0, text.lastIndexOf("# Next")), "off");
+    expect(expected.startsWith(preview)).toBe(true);
+    expect(stream.emit.mock.calls).toEqual([
+      [preview],
+      [expect.objectContaining({ type: "message", text: expected.slice(preview.length) })],
+    ]);
+    expect(stream.clearText).not.toHaveBeenCalled();
   });
 
   it("cancels the pending progress gate at finalize so no stale card posts after close", async () => {
