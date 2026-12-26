@@ -221,69 +221,78 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
       expect((await getTopicLabelMetadata(123, 777, scope))?.labelState?.remainingMessages).toBe(0),
     );
   });
-  it("settles the reset lifecycle when Telegram echoes the bot's own new topic name", async () => {
-    const base = createContext();
-    const sessionKey = base.ctxPayload.SessionKey!;
-    const storePath = base.turn.storePath;
-    const scope = resolveTelegramDirectTopicNameCacheScope(storePath, "default");
-    const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
-      "openclaw/plugin-sdk/session-store-runtime",
-    );
-    await sdk.prepareSessionEntryPatch({
-      agentId: "default",
-      storePath,
-      sessionKey,
-      fallbackEntry: { sessionId: "new", updatedAt: 1 },
-      prepare: () => ({ sessionId: "new", topicName: "Email" }),
-      authority: { kind: "host", assertCurrent() {} },
-      requireWriteSuccess: true,
-    });
-    mockDefaultSessionEntry({ sessionId: "new", topicName: "Email", systemSent: true });
-    await updateTopicName(
-      123,
-      777,
-      {
-        name: "Email",
-        labelState: { sessionId: "old", remainingMessages: 3 },
-      },
-      scope,
-    );
-    mockSuccessfulReply();
-    generateTopicLabel.mockResolvedValueOnce("Lisbon trip");
-    const bot = createBot();
-    const edit = vi.spyOn(bot.api, "editForumTopic");
-    edit.mockImplementationOnce(async () => {
-      await updateTopicName(123, 777, { name: "Lisbon trip" }, scope);
+  it.each([false, true])(
+    "settles a reset rename only while it owns the topic revision (same-name native edit: %s)",
+    async (nativeEdit) => {
+      const base = createContext();
+      const sessionKey = base.ctxPayload.SessionKey!;
+      const storePath = base.turn.storePath;
+      const scope = resolveTelegramDirectTopicNameCacheScope(storePath, "default");
+      const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+        "openclaw/plugin-sdk/session-store-runtime",
+      );
       await sdk.prepareSessionEntryPatch({
         agentId: "default",
         storePath,
         sessionKey,
-        prepare: () => ({ topicName: "Lisbon trip" }),
+        fallbackEntry: { sessionId: "new", updatedAt: 1 },
+        prepare: () => ({ sessionId: "new", topicName: "Email" }),
         authority: { kind: "host", assertCurrent() {} },
         requireWriteSuccess: true,
       });
-      return true;
-    });
-    await dispatchAndDrainNaming({
-      context: createContext({
-        accountId: "default",
-        ctxPayload: {
-          ...base.ctxPayload,
-          RawBody: "Plan a Lisbon trip",
-          ThreadLabel: "Email",
-          MessageSid: "12",
+      mockDefaultSessionEntry({ sessionId: "new", topicName: "Email", systemSent: true });
+      await updateTopicName(
+        123,
+        777,
+        {
+          name: "Email",
+          labelState: { sessionId: "old", remainingMessages: 3 },
         },
-      }),
-      bot,
-      streamMode: "off",
-    });
-    await waitForNaming(async () =>
-      expect((await getTopicLabelMetadata(123, 777, scope))?.labelState).toMatchObject({
-        sessionId: "new",
-        remainingMessages: 6,
-      }),
-    );
-  });
+        scope,
+      );
+      mockSuccessfulReply();
+      generateTopicLabel.mockResolvedValueOnce("Lisbon trip");
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic");
+      edit.mockImplementationOnce(async () => {
+        if (nativeEdit) {
+          // A forum_topic_edited event is explicit, even when the text matches the request.
+          await updateTopicName(123, 777, { name: "Lisbon trip", isNameExplicit: true }, scope);
+        }
+        await sdk.prepareSessionEntryPatch({
+          agentId: "default",
+          storePath,
+          sessionKey,
+          prepare: () => ({ topicName: "Lisbon trip" }),
+          authority: { kind: "host", assertCurrent() {} },
+          requireWriteSuccess: true,
+        });
+        return true;
+      });
+      await dispatchAndDrainNaming({
+        context: createContext({
+          accountId: "default",
+          ctxPayload: {
+            ...base.ctxPayload,
+            RawBody: "Plan a Lisbon trip",
+            ThreadLabel: "Email",
+            MessageSid: "12",
+          },
+        }),
+        bot,
+        streamMode: "off",
+      });
+      expect(edit).toHaveBeenCalledOnce();
+      const topic = await getTopicLabelMetadata(123, 777, scope);
+      expect(topic?.name).toBe("Lisbon trip");
+      if (nativeEdit) {
+        expect(topic?.isNameExplicit).toBe(true);
+        expect(topic?.labelState).toBeUndefined();
+      } else {
+        expect(topic?.labelState).toMatchObject({ sessionId: "new", remainingMessages: 6 });
+      }
+    },
+  );
   it("names a new topic when placeholder displayName is set during inference", async ({
     signal,
   }) => {

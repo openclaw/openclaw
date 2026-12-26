@@ -22,6 +22,7 @@ import {
   admitSpooledUpdates,
   commandMessage,
   harness,
+  installCommittedTopicReply,
   chat,
   from,
   photo,
@@ -523,7 +524,7 @@ it.each([
   },
 );
 
-it.each(["text", "text with creation", "voice", "photo", "untranscribed voice"] as const)(
+it.each(["text", "text with implicit creation", "voice", "photo", "untranscribed voice"] as const)(
   "labels a first DM topic opened with %s but not an established session",
   async (kind) => {
     const bounded = "a".repeat(499);
@@ -555,12 +556,21 @@ it.each(["text", "text with creation", "voice", "photo", "untranscribed voice"] 
       harness.transcribeFirstAudio.mockResolvedValue(
         kind === "voice" ? "Plan a hiking trip" : undefined,
       );
+      const storePath = resolveStorePath(undefined, { agentId: "main" });
+      await installCommittedTopicReply({ storePath });
       const message = topicMessage(`${bounded}\u{1F600}tail`);
       const firstMessage =
         kind === "text"
           ? message
-          : kind === "text with creation"
-            ? { ...message, forum_topic_created: { name: "New Chat", icon_color: 0 } }
+          : kind === "text with implicit creation"
+            ? {
+                ...message,
+                forum_topic_created: {
+                  name: "New Chat",
+                  icon_color: 0,
+                  is_name_implicit: true as const,
+                },
+              }
             : {
                 ...message,
                 text: undefined,
@@ -569,10 +579,10 @@ it.each(["text", "text with creation", "voice", "photo", "untranscribed voice"] 
                   : { voice: { file_id: "voice", file_unique_id: "voice-unique", duration: 2 } }),
               };
       await handleMessage(bot, 2700, firstMessage);
-      expect(generated).toHaveBeenCalledTimes(1);
       await renamed.promise;
+      expect(generated).toHaveBeenCalledTimes(1);
       expect(generated.mock.calls[0]?.[0].userMessage).toBe(
-        kind === "text" || kind === "text with creation"
+        kind === "text" || kind === "text with implicit creation"
           ? bounded
           : kind === "voice"
             ? '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "Plan a hiking trip"'
@@ -589,14 +599,9 @@ it.each(["text", "text with creation", "voice", "photo", "untranscribed voice"] 
       ]);
       const sessionKey = harness.replySpy.mock.calls[0]?.[0].SessionKey;
       assert(sessionKey, "Expected the first topic turn to reach the model");
-      // Wait for the asynchronous title write and keep the existing lifecycle: replacing
-      // the session ID here would simulate a reset, not first-turn completion.
-      const storePath = resolveStorePath(undefined, { agentId: "main" });
-      await vi.waitFor(() => {
-        expect(getSessionEntry({ storePath, sessionKey })?.topicName).toBe("Invoice review");
-      });
-      const entry = getSessionEntry({ storePath, sessionKey });
+      const entry = await getSessionEntryAsync({ storePath, sessionKey });
       assert(entry, "Expected the topic session to exist");
+      expect(entry.topicName).toBe("Invoice review");
       await upsertSessionEntry({
         storePath,
         sessionKey,
@@ -616,9 +621,15 @@ it("names an implicitly named DM topic from its first text while its reply is he
     .spyOn(replyRuntime, "generateConversationLabel")
     .mockResolvedValue("Invoice review");
   const release = createDeferred<void>();
-  harness.replySpy.mockImplementationOnce(async () => {
-    await release.promise;
-    return { text: "Done" };
+  const renamed = createDeferred<void>();
+  apiCalls.mockImplementation((method) => {
+    if (method === "editForumTopic") {
+      renamed.resolve();
+    }
+  });
+  await installCommittedTopicReply({
+    storePath: resolveStorePath(undefined, { agentId: "main" }),
+    waitForReply: release.promise,
   });
   const bot = await configuredBot({ ...openUnstreamed, autoTopicLabel: true }, {}, true);
   const title = "Скачай через дан...";
@@ -638,9 +649,7 @@ it("names an implicitly named DM topic from its first text while its reply is he
     is_topic_message: true,
   });
   try {
-    await vi.waitFor(() => expect(apiPayloads("editForumTopic")).toHaveLength(1), {
-      timeout: 15_000,
-    });
+    await renamed.promise;
     expect(generated).toHaveBeenCalledWith(
       expect.objectContaining({ userMessage: "Review invoice" }),
     );

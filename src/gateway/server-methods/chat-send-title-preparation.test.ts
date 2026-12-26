@@ -779,8 +779,10 @@ it("retries an identical later short input immediately and again after its turn"
     expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
 
     const inputAnchor = await append("Review this");
+    const retryStarted = createDeferredCore();
     generate
       .mockImplementationOnce(async () => {
+        retryStarted.resolve();
         throw new Error("utility still unavailable");
       })
       .mockResolvedValueOnce("Release review");
@@ -798,7 +800,8 @@ it("retries an identical later short input immediately and again after its turn"
       inputAnchor,
     );
     try {
-      await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(2));
+      await retryStarted.promise;
+      expect(generate).toHaveBeenCalledTimes(2);
       expect(generate.mock.calls[1]?.[0].userMessage).toBe("Review this");
     } finally {
       later.resolve();

@@ -1,6 +1,9 @@
 import type { Bot } from "grammy";
 import type { Message } from "grammy/types";
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  buildChannelInboundEventContext,
+  formatMediaPlaceholderText,
+} from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type * as MediaRuntime from "openclaw/plugin-sdk/media-runtime";
 import type * as ModelsRuntime from "openclaw/plugin-sdk/models-provider-runtime";
@@ -10,6 +13,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   createTestRegistry,
+  loadUserTurnTranscriptRecorderFactoryForTest,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -18,6 +22,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SkillRuntime from "openclaw/plugin-sdk/skill-commands-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, vi, type Mock } from "vitest";
@@ -120,6 +125,73 @@ export const groupChat = {
 export const photo = [
   { file_id: "photo-1", file_unique_id: "photo-unique", width: 10, height: 10 },
 ];
+// This resolver replaces the model, but commits the input through the real
+// transcript recorder before forwarding its approved-message notification.
+export async function installCommittedTopicReply({
+  cfg,
+  storePath,
+  waitForReply,
+}: {
+  cfg?: OpenClawConfig;
+  storePath: string;
+  waitForReply?: Promise<void>;
+}) {
+  const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+  const approvedInputs = vi.fn();
+  const persistenceResults = vi.fn();
+  harness.replySpy.mockImplementation(async (context, options) => {
+    const sessionKey = context.SessionKey;
+    const sessionEntry = sessionKey
+      ? await getSessionEntryAsync({ sessionKey, storePath })
+      : undefined;
+    const sourceText =
+      context.RawBody || context.BodyForAgent || formatMediaPlaceholderText(context.media ?? []);
+    const onApproved = options?.onApprovedChannelInput;
+    if (!sessionKey || !sessionEntry?.sessionId || !sourceText || !onApproved) {
+      throw new Error("Expected a private session, source input, and approved-input callback");
+    }
+    const sessionId = sessionEntry.sessionId;
+    const recorder = createRecorder({
+      inputAlreadyAccepted: true,
+      input: { text: sourceText, media: context.media },
+      target: {
+        agentId: "main",
+        sessionId,
+        sessionKey,
+        sessionEntry,
+        storePath,
+        cwd: harness.state.workspaceDir,
+        config: cfg,
+      },
+      onApprovedMessagePersisted: (message) => {
+        const { __openclaw: metadata } = message;
+        if (
+          message.display === false ||
+          message.excludeFromContext === true ||
+          metadata?.beforeAgentRunBlocked !== undefined ||
+          (message.provenance && message.provenance.kind !== "external_user") ||
+          typeof message.content !== "string" ||
+          !message.content.trim()
+        ) {
+          return;
+        }
+        const approved = {
+          sessionKey,
+          sessionId,
+          text: message.content.trim(),
+          sourceTextUnchanged: message.content === sourceText,
+        };
+        approvedInputs(approved);
+        onApproved(approved);
+      },
+    });
+    persistenceResults(await recorder.persistApproved({ expectedSessionId: sessionId }));
+    await waitForReply;
+    return { text: "Test response" };
+  });
+  return { approvedInputs, persistenceResults };
+}
+
 export const apiCalls = vi.fn<(method: string, payload: unknown) => void>();
 export const apiResponses = new Map<string, { ok: true; result: unknown }>();
 const syntheticTokens = new Map<string, string>();

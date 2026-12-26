@@ -19,7 +19,6 @@ import {
   createPluginRecord,
   getActivePluginRegistry,
   initializeGlobalHookRunner,
-  loadUserTurnTranscriptRecorderFactoryForTest,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-dispatch-runtime";
@@ -42,6 +41,7 @@ import {
   groupCommand,
   from,
   harness,
+  installCommittedTopicReply,
   photo,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
@@ -127,60 +127,6 @@ function expectDelivery(sessionKey: string, context: Record<string, unknown>) {
 }
 const privateTopicKey = "agent:main:main:thread:42001:77";
 
-// This resolver replaces the model, but commits the input through the real
-// transcript recorder before forwarding its approved-message notification.
-async function installCommittedTopicReply() {
-  const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
-  const approvedInputs = vi.fn();
-  const persistenceResults = vi.fn();
-  harness.replySpy.mockImplementation(async (context, options) => {
-    const sessionKey = context.SessionKey;
-    const sessionEntry = sessionKey ? entry(sessionKey) : undefined;
-    const sourceText = context.RawBody;
-    const onApproved = options?.onApprovedChannelInput;
-    if (!sessionKey || !sessionEntry?.sessionId || !sourceText || !onApproved) {
-      throw new Error("Expected a private session, source input, and approved-input callback");
-    }
-    const sessionId = sessionEntry.sessionId;
-    const recorder = createRecorder({
-      inputAlreadyAccepted: true,
-      input: { text: sourceText },
-      target: {
-        agentId: "main",
-        sessionId,
-        sessionKey,
-        sessionEntry,
-        storePath,
-        cwd: harness.state.workspaceDir,
-        config: cfg,
-      },
-      onApprovedMessagePersisted: (message) => {
-        const { __openclaw: metadata } = message;
-        if (
-          message.display === false ||
-          message.excludeFromContext === true ||
-          metadata?.beforeAgentRunBlocked !== undefined ||
-          (message.provenance && message.provenance.kind !== "external_user") ||
-          typeof message.content !== "string" ||
-          !message.content.trim()
-        ) {
-          return;
-        }
-        const approved = {
-          sessionKey,
-          sessionId,
-          text: message.content.trim(),
-          sourceTextUnchanged: message.content === sourceText,
-        };
-        approvedInputs(approved);
-        onApproved(approved);
-      },
-    });
-    persistenceResults(await recorder.persistApproved({ expectedSessionId: sessionId }));
-    return { text: "Test response" };
-  });
-  return { approvedInputs, persistenceResults };
-}
 function serviceMessage(fields: Partial<NonNullable<Update["message"]>>) {
   return { message_id: ++updateId, date: 1736380700, chat, from, ...fields };
 }
@@ -602,7 +548,10 @@ describe("Telegram recorded session destinations", () => {
         .spyOn(replyRuntime, "generateConversationLabel")
         .mockResolvedValue("Invoice review");
       onTestFinished(() => label.mockRestore());
-      const { approvedInputs, persistenceResults } = await installCommittedTopicReply();
+      const { approvedInputs, persistenceResults } = await installCommittedTopicReply({
+        cfg,
+        storePath,
+      });
       const bot = await createBot(false, true, cfg, true);
       const topic = { message_thread_id: 77, is_topic_message: true };
       await receive(

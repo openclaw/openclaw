@@ -14,23 +14,29 @@ import { clearFollowupQueue } from "./queue/state.js";
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-overflow-naming-");
 installQueueRuntimeErrorSilencer();
 
-it("notifies overflow source observers with only the committed summary and its media", async () => {
+it("notifies overflow source observers with only the committed rewrite and its media", async () => {
   const storePath = path.join(sessionDirs.make(), "sessions.json");
   const sessionKey = "agent:agent:main";
   const sessionId = "summary-session";
   const q = createQueueCase({ mode: "followup", cap: 1 });
   const observed = vi.fn();
+  const media = [{ url: "media://inbound/approved-upload", contentType: "text/plain" }];
   await replaceSessionEntry({ storePath, sessionKey }, { sessionId, updatedAt: Date.now() });
   const source = createUserTurnTranscriptRecorder({
     input: {
       text: "Private original request",
-      media: [{ url: "media://inbound/private-upload", contentType: "text/plain" }],
+      media,
     },
     target: createTestUserTurnTranscriptTarget({
       storePath,
       sessionKey,
       sessionId,
       agentId: "agent",
+    }),
+    beforeMessageWrite: ({ message }) => ({
+      ...message,
+      content: "Approved task",
+      __openclaw: { media: [] },
     }),
     onApprovedMessagePersisted: observed,
   });
@@ -56,9 +62,9 @@ it("notifies overflow source observers with only the committed summary and its m
     expect(persisted?.appended).toBe(true);
     expect(observed).toHaveBeenCalledOnce();
     const message = observed.mock.calls[0]?.[0];
-    expect(message?.content).toContain("A summarized task");
-    expect(message?.content).not.toContain("Private original request");
-    expect(message?.["__openclaw"]?.media).toEqual([]);
+    expect(message).toEqual(persisted?.message);
+    expect(message?.content).toBe("Approved task");
+    expect(message?.["__openclaw"]?.media).toEqual(media);
   } finally {
     clearFollowupQueue(q.key, "reset");
   }
