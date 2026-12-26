@@ -612,28 +612,30 @@ it.skipIf(process.platform === "win32").each([
 );
 
 it.skipIf(process.platform === "win32").each([
-  { name: "delivers a result that waited through an automatic reset", startOver: false },
-  { name: "closes that result when a person then starts over", startOver: true },
-])("$name", { timeout: 300_000 }, ({ startOver }) =>
+  { name: "delivers a result when", startOver: false },
+  { name: "closes a result when a person starts over after", startOver: true },
+])("$name an automatic reset comes at that moment", { timeout: 300_000 }, ({ startOver }) =>
   withBackgroundCommands(
-    `exec-wake-waited-${startOver}`,
+    `exec-wake-expired-${startOver}`,
     1,
     async (chat) => {
-      const lift = await chat.pause();
+      const reset = Promise.withResolvers<void>();
+      beforeTurnStart.run = async () => {
+        await chat.expire();
+        if (startOver) {
+          await chat.startOver();
+        }
+        reset.resolve();
+      };
       chat.finish(1);
-      await eventually(async () => expect(await chat.waiting()).toBe(1), 20_000);
-      await quiet(3_000);
-      await lift();
-      await chat.expire();
+      await reset.promise;
       if (startOver) {
-        await chat.startOver();
         expect(await chat.waiting()).toBe(0);
-        const wakes = chat.wakes().length;
         expect(chat.seen(await chat.ask("Something new."))).toEqual([0]);
         await quiet(5_000);
-        expect(chat.wakes()).toHaveLength(wakes);
+        expect(chat.wakes()).toEqual([]);
       } else {
-        await eventually(() => expect(chat.wakes().length).toBeGreaterThan(0), 60_000);
+        await eventually(() => expect(chat.wakes()).toHaveLength(1));
         expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
         expect(await chat.waiting()).toBe(0);
       }
