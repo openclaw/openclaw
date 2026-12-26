@@ -1169,12 +1169,13 @@ it.each(["session", "header", "composer"] as const)(
 );
 
 it.each(["header", "session"] as const)("localizes unavailable %s actions", async (placement) => {
+  const resolve = vi.fn(() => ({ disabled: true }));
   initializeWith((host) => {
     host.ui.registerAction({
       id: "blocked",
       label: "Plugin label",
       placement,
-      resolve: () => ({ disabled: true }),
+      resolve,
       run: vi.fn(),
     });
   });
@@ -1183,16 +1184,19 @@ it.each(["header", "session"] as const)("localizes unavailable %s actions", asyn
   await runtime.refresh();
   const translate = vi.spyOn(i18n, "t").mockReturnValue("localized unavailable action");
   onTestFinished(() => translate.mockRestore());
+  const session = { key: "agent:main:test", kind: "direct" as const, updatedAt: 1 };
+  const row = { ...session, categorizedChildSessions: ["agent:other:grouped"] };
   await expect(
     runControlUiPluginAction({
       runtime,
       id: "review/blocked",
       placement,
       sessionKey: "agent:main:test",
-      session: { key: "agent:main:test", kind: "direct", updatedAt: 1 },
+      session: row,
       signal: new AbortController().signal,
     }),
   ).rejects.toThrow("localized unavailable action");
+  expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ session }));
   expect(translate).toHaveBeenCalledWith(
     placement === "session"
       ? "pluginUi.actionUnavailableSession"

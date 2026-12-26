@@ -7,7 +7,6 @@ import type {
   ControlUiSession,
 } from "../../../src/plugin-sdk/control-ui.js";
 import { isPluginInlineViewVersion } from "../../../src/shared/plugin-inline-view.js";
-import type { GatewaySessionRow } from "../api/types.ts";
 import { serializeSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../app/operator-access.ts";
@@ -27,15 +26,8 @@ import { showToast } from "../lib/toast.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 import { createPluginRecoveryStorage } from "./control-ui-recovery-storage.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
+import { clonePluginSession } from "./control-ui-scope.ts";
 import { pluginPageLocation } from "./page-location.ts";
-
-function clonePluginSessions(rows: GatewaySessionRow[]) {
-  const snapshot = structuredClone(rows);
-  for (const row of snapshot) {
-    delete row.categorizedChildSessions;
-  }
-  return snapshot;
-}
 
 export function createControlUiPluginHost(
   getContext: () => ApplicationContext,
@@ -158,7 +150,7 @@ export function createControlUiPluginHost(
       get rows() {
         const rows = current().sessions.state.result?.sessions;
         if (rows !== rosterSource) {
-          const snapshot = clonePluginSessions(rows ?? []);
+          const snapshot = (rows ?? []).map(clonePluginSession);
           const pending: object[] = [snapshot];
           while (pending.length) {
             const value = Object.freeze(pending.pop()!);
@@ -201,7 +193,7 @@ export function createControlUiPluginHost(
                 error,
                 result: result
                   ? {
-                      sessions: clonePluginSessions(result.sessions),
+                      sessions: result.sessions.map(clonePluginSession),
                       hasMore: result.hasMore,
                       nextOffset: result.nextOffset,
                       totalCount: result.totalCount,
