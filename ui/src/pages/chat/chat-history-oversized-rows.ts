@@ -13,9 +13,7 @@ import {
 import { reconcileNativeToolPreambles } from "./chat-history-tool-reconciliation.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import { publishChatSessionProjectionMessages } from "./history-merge.ts";
-import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { bindTextBeforeRootTool } from "./tool-stream-preamble.ts";
-import { acceptsToolStreamSession } from "./tool-stream-status.ts";
 
 export async function recoverOversizedRows(
   state: ChatState,
@@ -85,26 +83,26 @@ export async function recoverOversizedRows(
           }
           const recovered = prefix();
           if (previous && recovered !== previous) {
-            const suffix = run.text ?? "";
-            const priorText = previous + suffix;
-            const recoveredText = recovered + suffix;
-            const events = run.events?.filter(
-              (event) =>
-                event.runId === run.runId &&
-                event.stream === "tool" &&
-                event.data.phase === "start" &&
-                !event.data.parentToolCallId &&
-                typeof event.data.toolCallId === "string" &&
-                typeof event.data.bufferEnd === "number",
+            const snapshot = previous + (run.text ?? "");
+            const stream = state.chatStream?.startsWith(snapshot) ? state.chatStream : undefined;
+            const priorText = stream ?? snapshot;
+            const recoveredText = recovered + priorText.slice(previous.length);
+            const roots = [...state.toolStreamById.values()].filter(
+              (entry) =>
+                entry.runId === run.runId &&
+                !entry.parentToolCallId &&
+                !entry.retainedAfterSend &&
+                entry.textLengthBeforeTool !== undefined,
             );
             state.chatStreamSegments = state.chatStreamSegments.map((part) => {
               if (part.runId !== run.runId || part.itemId) {
                 return part;
               }
-              const event = events?.find((item) => item.data.toolCallId === part.toolCallId);
-              const end = event?.data.bufferEnd;
+              const end = roots.find(
+                (entry) => entry.toolCallId === part.toolCallId,
+              )?.textLengthBeforeTool;
               if (
-                typeof end === "number" &&
+                end !== undefined &&
                 end > 0 &&
                 end <= priorText.length &&
                 part.text === priorText.slice(0, end)
@@ -115,23 +113,10 @@ export async function recoverOversizedRows(
                 ? { ...part, text: recovered + part.text.slice(previous.length) }
                 : part;
             });
-            if (state.chatStream?.startsWith(priorText)) {
-              state.chatStream = recovered + state.chatStream.slice(previous.length);
-              for (const event of events ?? []) {
-                const id = event.data.toolCallId;
-                const end = event.data.bufferEnd;
-                if (
-                  typeof id !== "string" ||
-                  typeof end !== "number" ||
-                  end > recoveredText.length ||
-                  !acceptsToolStreamSession(state, event)
-                ) {
-                  continue;
-                }
-                const entry = state.toolStreamById.get(buildToolStreamIdentity(run.runId, id));
-                if (entry && !entry.parentToolCallId) {
-                  bindTextBeforeRootTool(state, entry, end);
-                }
+            if (stream) {
+              state.chatStream = recoveredText;
+              for (const entry of roots) {
+                bindTextBeforeRootTool(state, entry, entry.textLengthBeforeTool);
               }
               reconcileNativeToolPreambles(state, run.runId);
             }

@@ -101,7 +101,9 @@ function openingHistoryStart(page: ChatHistoryResult | undefined) {
   }
   const start = rows.findIndex((row) => !isOversizedHistoryRow(row));
   if (start < 0) {
-    return "recovered";
+    return page.inFlightRun && historySessionId(page) && rows.every(nativeHistoryMessageSourceId)
+      ? 0
+      : "recovered";
   }
   if (
     !start ||

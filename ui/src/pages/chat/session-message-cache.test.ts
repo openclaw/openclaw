@@ -2,7 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
-import { captureChatDetailsSnapshot, projectDetailsSubagents } from "./chat-details-snapshot.ts";
+import { captureChatDetailsSnapshot } from "./chat-details-snapshot.ts";
+import { projectDetailsSubagents } from "./chat-details-subagent-summary.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { MAX_CACHED_CHAT_SNAPSHOT_WEIGHT } from "./session-cache.ts";
 import {

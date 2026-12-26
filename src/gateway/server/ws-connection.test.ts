@@ -1041,6 +1041,45 @@ it("retires queued data on invalidation but finishes the held writer before clos
   expect(socket.close).toHaveBeenCalledExactlyOnceWith(4001, "policy changed");
 });
 
+it.each([true, false])(
+  "hands off health replies under pressure (delegated=%s)",
+  async (delegated) => {
+    const handler = await connectWs();
+    const isCurrent = vi.fn(() => true);
+    const client = registerClient(handler, socket, {
+      connect: readableOperator,
+      authPolicy: {
+        generation: "test",
+        grantGeneration: "test",
+        authMethod: "trusted-proxy",
+        delegation: delegated
+          ? {
+              identity: { authority: "oce", subject: `oce:v1:${"a".repeat(64)}` },
+              scopes: ["operator.sessions.write"],
+              credentialFile: "unused",
+              isCurrent,
+            }
+          : undefined,
+      },
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    socket.send.mockClear();
+    socket.bufferedAmount = 128 * 1024;
+    const settled = vi.fn();
+    handler.send(responseFrame, () => (error) => settled(error), "health");
+    expect(socket.send).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    expect(settled).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    isCurrent.mockReturnValue(false);
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(8);
+    expect(socket.send).toHaveBeenCalledOnce();
+    expect(settled).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(isCurrent).not.toHaveBeenCalled();
+    expect(client.socket.bufferedAmount).toBe(0);
+    socket.emit("close", 1000, Buffer.alloc(0));
+  },
+);
+
 it.each(["current", "expired"])(
   "drains queued health replies with a %s remote ingress grant",
   async (grant) => {

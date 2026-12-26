@@ -43,6 +43,7 @@ export type ToolStreamEntry = {
   liveDiffStat?: DiffStat;
   widgetInputPreview?: WidgetInputPreview;
   widgetLeadingTextSeq?: number;
+  textLengthBeforeTool?: number;
   widgetInputClosed?: boolean;
   widgetInputCompleted?: boolean;
   isError?: boolean;

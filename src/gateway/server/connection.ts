@@ -325,7 +325,10 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       const event =
         frame?.type === "event" && typeof frame.event === "string" ? frame.event : undefined;
       const queue =
-        frame?.type === "res" && method === "health" && !heldPolicyResponse
+        frame?.type === "res" &&
+        method === "health" &&
+        !heldPolicyResponse &&
+        !client?.authPolicy?.delegation
           ? socket.background
           : undefined;
       const write = () => {

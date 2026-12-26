@@ -1080,6 +1080,8 @@ describe("chat pane connection lifecycle", () => {
     "newer run",
     "filtered wire row",
     "tool replay",
+    "live tool",
+    "live tool before run replacement",
     "leading scalar",
     "leading array",
   ] as const)("recovers an oversized source of the current live prefix (%s)", async (kind) => {
@@ -1100,6 +1102,8 @@ describe("chat pane connection lifecycle", () => {
     };
     const last = row("last", 3, "Readable follow-up");
     const filtered = kind === "filtered wire row";
+    const liveTool = kind === "live tool" || kind === "live tool before run replacement";
+    const replaced = kind === "newer run" || kind === "live tool before run replacement";
     const hidden = { role: "user", content: [], __openclaw: { id: "hidden", seq: 0 } };
     const leading = kind === "leading scalar" || kind === "leading array";
     const messages = leading
@@ -1182,11 +1186,28 @@ describe("chat pane connection lifecycle", () => {
       expect(state.chatStreamSegments).toEqual([
         expect.objectContaining({ text: before, runId, persisted: true }),
       ]);
+      if (liveTool) {
+        const { handleAgentEvent } = await import("./tool-stream.ts");
+        const start = agentEvent(
+          runId,
+          2,
+          "tool",
+          {
+            phase: "start",
+            name: "read",
+            toolCallId: "read-1",
+            textLengthBeforeTool: fullText.length + " Live".length,
+          },
+          state.sessionKey,
+        );
+        expect(handleAgentEvent(state, start)).toBe(true);
+        expect(state.chatStreamSegments).toHaveLength(1);
+      }
       if (kind === "live update") {
         state.chatStream = before + " Live continuation and later text";
       } else if (kind === "live replacement") {
         state.chatStream = "Newer authoritative answer";
-      } else if (kind === "newer run") {
+      } else if (replaced) {
         adoptStartedChatRun(state, "newer-run", 2000);
         state.chatStream = "Newer live answer";
       }
@@ -1196,16 +1217,19 @@ describe("chat pane connection lifecycle", () => {
         expect(state.chatMessages).toEqual(leading ? [full, last] : [first, full, last]),
       );
       expect(state.chatStream).toBe(
-        kind === "newer run"
+        replaced
           ? "Newer live answer"
           : kind === "live replacement"
             ? "Newer authoritative answer"
             : after + " Live continuation" + (kind === "live update" ? " and later text" : ""),
       );
-      if (kind !== "newer run") {
+      if (kind === "live tool before run replacement") {
+        expect(state.chatStreamSegments.some((part) => part.toolCallId === "read-1")).toBe(false);
+      }
+      if (!replaced) {
         expect(state.chatStreamSegments).toEqual([
           expect.objectContaining({ text: after, runId, persisted: true }),
-          ...(kind === "tool replay"
+          ...(kind === "tool replay" || liveTool
             ? [expect.objectContaining({ text: after + " Live", runId, toolCallId: "read-1" })]
             : []),
         ]);
@@ -1574,6 +1598,82 @@ describe("chat pane connection lifecycle", () => {
       }
     },
   );
+
+  it("retains the live reply and tool boundary when every opening row is oversized", async () => {
+    const sessionId = "large-session";
+    const runId = "large-run";
+    const full = ["First persisted paragraph", "Second persisted paragraph"].map((text, i) => ({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      __openclaw: { id: "large-" + i, seq: i + 1 },
+    }));
+    const prefix = "First persisted paragraph\n\nSecond persisted paragraph";
+    const { state, request } = reconnectPane(
+      {},
+      {
+        "chat.metadata": { commands: [] },
+        "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+          key,
+          initialHistory: {
+            ok: true,
+            payload: {
+              sessionId,
+              messages: full.map((row) => ({
+                role: row.role,
+                content: [{ type: "text", text: "Preview" }],
+                __openclaw: { ...row["__openclaw"], truncated: true, reason: "oversized" },
+              })),
+              sessionInfo: {
+                key,
+                kind: "direct",
+                sessionId,
+                updatedAt: 1000,
+                hasActiveRun: true,
+                activeRunIds: [runId],
+              },
+              inFlightRun: {
+                runId,
+                textFromMessage: [0, 1],
+                text: " Live continuation",
+                startedAt: 1000,
+                events: [
+                  agentEvent(
+                    runId,
+                    2,
+                    "tool",
+                    {
+                      phase: "start",
+                      name: "read",
+                      toolCallId: "read-1",
+                      bufferEnd: prefix.length + " Live".length,
+                    },
+                    key,
+                  ),
+                ],
+              },
+            },
+          },
+        }),
+        "chat.history": ({ messageId }: { messageId?: string }) => ({
+          sessionId,
+          messages: [full[messageId === "large-0" ? 0 : 1]],
+        }),
+      },
+    );
+    await syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    await refreshPageChat(state, { startup: true, awaitHistory: true, scheduleScroll: false });
+    expect(state.chatRunId).toBe(runId);
+    await waitForSolid(() => expect(state.chatMessages).toEqual(full));
+    expect(state.chatStream).toBe(prefix + " Live continuation");
+    expect(state.chatStreamSegments).toEqual([
+      expect.objectContaining({ runId, text: prefix, persisted: true }),
+      expect.objectContaining({ runId, text: prefix + " Live", toolCallId: "read-1" }),
+    ]);
+    expect(requestCalls(request, "chat.history").map(([, params]) => params)).toEqual([
+      expect.objectContaining({ sessionId, messageId: "large-1", limit: 1 }),
+      expect.objectContaining({ sessionId, messageId: "large-0", limit: 1 }),
+    ]);
+  });
 
   it("recovers oversized subscription rows with a bounded fresh tail and keeps older history accessible", async () => {
     const h = openingPane();

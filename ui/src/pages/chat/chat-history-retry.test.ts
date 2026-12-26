@@ -262,6 +262,7 @@ describe("shared chat history transient recovery", () => {
         },
       },
     } as const;
+    // mock-isolation: fail the lazy import before any metadata recovery code can run.
     vi.doMock("./chat-history-recovered-metadata.ts", () => {
       throw new Error("Module unavailable");
     });

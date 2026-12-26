@@ -129,6 +129,7 @@ plain `health` replies (no parameters or an empty object) and untargeted,
 unscoped `tick`, `gateway.suspension` and ordinary `shutdown` notices can wait
 in the background queue. All other replies, including `chat.send`, `chat.abort`,
 `chat.message.get`, `health.ping` and parameterized `health`, can pass that queue.
+On delegated connections, all `health` replies bypass the queue.
 Match replies by request ID. This does not change permissions or interrupt
 writes already handed to the socket.
 
