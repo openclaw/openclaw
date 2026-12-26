@@ -56,8 +56,7 @@ it.each(["sentinel", "plugin"] as const)(
           call_id: "call_collision_proof",
           name: "exec",
           arguments: JSON.stringify({
-            command:
-              'test "$GOG_KEYRING_PASSWORD" = "plugin-stable" && echo PLUGIN_WON || echo EXEC_DONE',
+            command: `node -p "const v = process.env.GOG_KEYRING_PASSWORD; v === 'plugin-stable' ? 'PLUGIN_WON' : v?.startsWith('oc-sent-') ? 'SENTINEL_WON' : 'UNEXPECTED'"`,
           }),
         };
         writeOpenAiResponsesSse(res, [
@@ -158,9 +157,11 @@ it.each(["sentinel", "plugin"] as const)(
           entry?.type === "function_call_output" && entry.call_id === "call_collision_proof",
       )?.output;
       expect(typeof toolResult).toBe("string");
+      expect(toolResult).not.toContain("stable-inherited");
+      expect(toolResult).not.toContain("synthetic-protected-value");
       if (winner === "sentinel") {
         expect(toolResult).toContain('overrides the inherited "GOG_KEYRING_PASSWORD"');
-        expect(toolResult).toContain("EXEC_DONE");
+        expect(toolResult).toContain("SENTINEL_WON");
       } else {
         expect(toolResult).toContain("PLUGIN_WON");
         expect(toolResult).not.toContain("overrides the inherited");

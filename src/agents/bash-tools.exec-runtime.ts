@@ -18,6 +18,7 @@ import {
   type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
 import { findPathKey, mergePathPrepend } from "../infra/path-prepend.js";
+import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -213,6 +214,7 @@ export async function runExecProcess({
   env: Record<string, string>;
   shellPathBaseline?: string;
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
+  inheritedSecretNames?: ReadonlySet<string>;
   githubProfileDir?: string;
   pathPrepend?: string[];
   sandbox?: BashSandboxConfig;
@@ -647,10 +649,11 @@ export async function runExecProcess({
           opts.spillOwner,
         );
       }
-      return await withChildProcessOperation("agent.exec", () =>
+      const launchEnv = resolveExecLaunchEnv(input.env, Boolean(opts.sandbox), grant?.env);
+      const child = await withChildProcessOperation("agent.exec", () =>
         supervisor.spawn({
           ...input,
-          env: resolveExecLaunchEnv(input.env, Boolean(opts.sandbox), grant?.env),
+          env: launchEnv,
           onCancel: (reason) => {
             cancelReason ??= reason;
             beginSandboxTermination();
@@ -664,6 +667,20 @@ export async function runExecProcess({
           initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
         }),
       );
+      // Only a successful launch settles shell and proxy overrides, including PTY fallback.
+      if (opts.inheritedSecretNames && opts.secretEgressBindings) {
+        for (const { name, sentinel } of opts.secretEgressBindings) {
+          if (
+            opts.inheritedSecretNames.has(name) &&
+            resolveEnvironmentValue(launchEnv, name) === sentinel
+          ) {
+            opts.warnings.push(
+              `Warning: secret store entry "${name}" overrides the inherited "${name}" value with a protected sentinel. The sentinel changes on every Gateway restart. Rename the store entry if the command needs a stable local value.`,
+            );
+          }
+        }
+      }
+      return child;
     };
     try {
       return await runInProcessContext(() => (launchAdmission ? launchAdmission.run(run) : run()));

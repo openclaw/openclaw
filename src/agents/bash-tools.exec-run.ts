@@ -454,6 +454,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           requestedEnv,
           hostAddedEnvKeys,
           legacyScratchRequestedEnv,
+          inheritedSecretNames,
           executionContext,
         } = resolvePreparedExecEnvironment({
           execParams: params,
@@ -575,6 +576,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             hostAddedEnvKeys,
             workdir,
             secretEgressBindings,
+            inheritedSecretNames,
             durable: durable ? durableNotifications : undefined,
             githubProfileDir,
             pathPrepend: defaultPathPrepend,
@@ -677,6 +679,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           env,
           shellPathBaseline,
           secretEgressBindings,
+          inheritedSecretNames,
           durable: durable ? durableNotifications : undefined,
           sessionId: defaults?.sessionId,
           githubProfileDir,

@@ -25,7 +25,6 @@ import {
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
-import { SECRET_EGRESS_PROXY_ENV_KEYS } from "../secrets/egress-proxy/environment.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
@@ -412,6 +411,7 @@ export function resolvePreparedExecEnvironment(params: {
   env: Record<string, string>;
   shellPathBaseline?: string;
   requestedEnv?: Record<string, string>;
+  inheritedSecretNames?: ReadonlySet<string>;
   hostAddedEnvKeys?: string[];
   legacyScratchRequestedEnv?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;
@@ -562,9 +562,13 @@ export function resolvePreparedExecEnvironment(params: {
       }
     }
   }
+  let inheritedSecretNames: Set<string> | undefined;
   if (params.storeSecretEnv) {
     for (const [key, value] of Object.entries(params.storeSecretEnv)) {
       if (!executionOverrides || !Object.hasOwn(executionOverrides, key)) {
+        if (resolveEnvironmentValue(inheritedBaseEnv, key) !== undefined) {
+          (inheritedSecretNames ??= new Set()).add(key);
+        }
         env[key] = value;
       }
     }
@@ -593,26 +597,12 @@ export function resolvePreparedExecEnvironment(params: {
     routingEnv,
     gitPolicyEnv,
   ]);
-  if (params.storeSecretEnv) {
-    for (const [name, sentinel] of Object.entries(params.storeSecretEnv)) {
-      if (
-        // The proxy applies its own variables later, at spawn.
-        !SECRET_EGRESS_PROXY_ENV_KEYS.has(name) &&
-        !(executionOverrides && Object.hasOwn(executionOverrides, name)) &&
-        resolveEnvironmentValue(inheritedBaseEnv, name) !== undefined &&
-        resolveEnvironmentValue(executionEnv, name) === sentinel
-      ) {
-        params.warnings.push(
-          `Warning: secret store entry "${name}" overrides the inherited "${name}" value with a protected sentinel. The sentinel is regenerated on every Gateway restart and substitutes only for its bound hosts; remove the same-name store entry or rename one side if the command needs a stable local value.`,
-        );
-      }
-    }
-  }
   const forwardedEnv =
     params.host === "node" || !routingEnv ? requestedEnv : { ...requestedEnv, ...routingEnv };
 
   return {
     env: executionEnv,
+    inheritedSecretNames,
     shellPathBaseline,
     hostAddedEnvKeys:
       params.host === "gateway"

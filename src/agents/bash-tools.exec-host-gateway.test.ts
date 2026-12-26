@@ -925,6 +925,7 @@ describe("processGatewayAllowlist", () => {
       ask: "on-miss",
       env,
       secretEgressBindings,
+      inheritedSecretNames: new Set(["SERVICE_KEY"]),
       autoReview: false,
       shellPathBaseline: "/login/bin:/usr/bin",
       ...durable,
@@ -944,6 +945,7 @@ describe("processGatewayAllowlist", () => {
     expectCall(runExecProcessMock, {
       env,
       secretEgressBindings,
+      inheritedSecretNames: new Set(["SERVICE_KEY"]),
       shellPathBaseline: "/login/bin:/usr/bin",
       ...durable,
       notifyOnExit: false,

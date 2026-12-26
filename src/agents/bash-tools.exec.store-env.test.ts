@@ -42,6 +42,7 @@ const { mocks, EGRESS_ENV } = vi.hoisted(() => {
   };
 });
 
+// mock-isolation: Only the fixture's resolve_exec_env hook may supply values to these commands.
 vi.mock("../plugins/hook-runner-global.js", () => ({
   getGlobalHookRunner: () => ({
     hasHooks: (name: string) => name === "resolve_exec_env" && mocks.pluginEnv !== undefined,
@@ -465,6 +466,7 @@ it("ignores protected store entries without replacing inherited network settings
 
 it("replaces inherited proxy aliases without changing bypass rules", async () => {
   vi.stubEnv("OPENCLAW_SECRET_SENTINELS", "false");
+  vi.stubEnv("OPENCLAW_SHELL", "inherited-shell");
   vi.stubEnv("HTTPS_PROXY", "http://uppercase.example:8080");
   vi.stubEnv("HTTP_PROXY", "http://uppercase.example:8080");
   vi.stubEnv("https_proxy", "http://lowercase.example:8080");
@@ -474,6 +476,7 @@ it("replaces inherited proxy aliases without changing bypass rules", async () =>
   await writeEntries({}, [
     { name: "SERVICE_API_KEY", value: "precedence-secret", allowedHosts: ["api.example.com"] },
     { name: "HTTPS_PROXY", value: "proxy-collision", allowedHosts: ["api.example.com"] },
+    { name: "OPENCLAW_SHELL", value: "shell-collision", allowedHosts: ["api.example.com"] },
   ]);
   mocks.egressActive = true;
   const tool = createExecTool({
@@ -485,13 +488,14 @@ it("replaces inherited proxy aliases without changing bypass rules", async () =>
     config: { secrets: { egressProxy: { enabled: true } } },
   });
   const result = await execute(tool, "call-egress-proxy-precedence");
-  expect(textOf(result)).not.toContain('overrides the inherited "HTTPS_PROXY"');
-
   expect(mocks.spawnInputs.at(-1)?.env).toMatchObject({
     ...EGRESS_ENV,
+    OPENCLAW_SHELL: "exec",
     NO_PROXY: "metadata.example",
     no_proxy: "localhost",
   });
+  expect(textOf(result)).not.toContain('overrides the inherited "HTTPS_PROXY"');
+  expect(textOf(result)).not.toContain('overrides the inherited "OPENCLAW_SHELL"');
 });
 
 it.each(["gateway", "sandbox"] as const)(
