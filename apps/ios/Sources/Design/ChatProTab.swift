@@ -51,11 +51,39 @@ struct ChatProTab: View {
     @State private var showsVideoCall = false
     @State private var hasOpenedVideoCall = false
     @State private var sideChat: ChatSideChatVisit?
+    @State private var sideChatDraft: ChatSideChatDraft?
+    /// The sheet is closing for a reconnect: keep its unsent draft.
+    @State private var keepsSideChatDraft = false
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
     private var sideChatGeneration: UInt64? {
         self.areSessionActionsDisabled ? nil : self.appModel.operatorAuthorityGeneration
+    }
+
+    private var sideChatOwner: ChatSideChatOwner? {
+        guard let gateway = self.appModel.chatTranscriptCacheGatewayID else { return nil }
+        return ChatSideChatOwner(
+            gateway: self.appModel.chatViewModelOwnerID(for: gateway),
+            profileID: self.appModel.connection.operator.connectedInfo?.profileID)
+    }
+
+    private func closeSideChat(_ visit: ChatSideChatVisit) {
+        if self.sideChatDraft?.visit.id == visit.id {
+            if self.keepsSideChatDraft, visit.model.isAwaitingSessionOpen {
+                self.keepsSideChatDraft = false
+                return
+            }
+            self.sideChatDraft = nil
+        }
+        visit.model.detachTransport()
+    }
+
+    private func discardSideChatDraft() {
+        guard let draft = self.sideChatDraft else { return }
+        self.sideChatDraft = nil
+        self.keepsSideChatDraft = false
+        if self.sideChat?.id != draft.visit.id { draft.visit.model.detachTransport() }
     }
 
     private var openSideChat: (() -> Void)? {
@@ -67,10 +95,15 @@ struct ChatProTab: View {
                   self.viewModel === model, model.currentSessionTarget == target,
                   let row = model.activeSessionEntry() else { return }
             // An incognito side chat is created right away; others wait for the first message.
-            if !row.isIncognitoSession,
+            if !row.isIncognitoSession, let owner = self.sideChatOwner,
                let agentID = ChatSideChat.agentID(for: target) ?? self.appModel.chatDeliveryAgentId
             {
-                self.openSideChatDraft(agentID: agentID, parent: model, target: target, supported: supported)
+                if let draft = self.sideChatDraft, draft.resumes(parent: target, owner: owner) {
+                    self.sideChat = draft.visit
+                } else {
+                    self.discardSideChatDraft()
+                    self.openSideChatDraft(agentID: agentID, parent: model, target: target, owner: owner)
+                }
                 return
             }
             let id = UUID()
@@ -106,15 +139,17 @@ struct ChatProTab: View {
         agentID: String,
         parent model: OpenClawChatViewModel,
         target: OpenClawChatSessionTarget,
-        supported: (generation: UInt64, route: GatewayNodeSessionRoute))
+        owner: ChatSideChatOwner)
     {
         let opening = ChatSideChatOpening(key: ChatSideChat.draftKey(agentID: agentID))
         let visit = ChatSideChatVisit(key: opening.key, appModel: self.appModel, incognito: false)
         visit.model.opensSessionOnFirstSend { turn in
-            guard supported.generation == self.sideChatGeneration else {
-                throw OpenClawChatTransportSendError.notDispatched
-            }
             do {
+                // The route is the one current at send time: a reconnect to the same owner keeps the draft.
+                guard self.sideChatOwner == owner, let gateway = self.appModel.chatTranscriptCacheGatewayID,
+                      let route = await ChatSideChat.supportedRoute(
+                          on: self.appModel.operatorSession, gatewayID: gateway)
+                else { throw OpenClawChatTransportSendError.notDispatched }
                 return try await opening.open(turn) {
                     ChatSideChat.request(
                         target: target,
@@ -124,7 +159,7 @@ struct ChatProTab: View {
                         turn: turn)
                 } send: { request in
                     try await self.appModel.operatorSession.request(
-                        request, ifCurrentRoute: supported.route, distinguishPreDispatchRouteChange: true)
+                        request, ifCurrentRoute: route, distinguishPreDispatchRouteChange: true)
                 }
             } catch let rejected as OpenClawChatOpeningTurnRejected {
                 self.appModel.toasts.post(.failure(rejected.message))
@@ -134,6 +169,7 @@ struct ChatProTab: View {
                 throw error
             }
         }
+        self.sideChatDraft = ChatSideChatDraft(visit: visit, opening: opening, parent: target, owner: owner)
         self.sideChat = visit
     }
 
@@ -625,9 +661,20 @@ struct ChatProTab: View {
                 ChatSideChatSheet(
                     visit: visit,
                     assistantName: self.agentDisplayName,
-                    options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible))
+                    options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
+                    dictationControl: Self.dictationControl(appModel: self.appModel),
+                    voiceNoteControl: self.voiceNoteControl,
+                    onClose: { self.closeSideChat(visit) })
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
+                // A reconnect closes the sheet; an unsent draft stays for the same Gateway and person.
+                if let draft = self.sideChatDraft, draft.visit.model.isAwaitingSessionOpen {
+                    if let owner = self.sideChatOwner, owner.profileID != nil, owner != draft.owner {
+                        self.discardSideChatDraft()
+                    } else {
+                        self.keepsSideChatDraft = self.sideChat?.id == draft.visit.id
+                    }
+                }
                 self.sideChat = nil
             }
             .onDisappear { self.sideChatRequest = nil }
@@ -651,6 +698,7 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
+                self.discardSideChatDraft()
                 self.sideChat = nil
                 self.sideChatRequest = nil
             }

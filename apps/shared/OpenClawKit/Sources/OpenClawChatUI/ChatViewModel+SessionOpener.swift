@@ -48,7 +48,33 @@ extension OpenClawChatViewModel {
         self.sessionOpener = (self.sessionKey, open)
         self.bootstrapTask?.cancel()
         self.isLoading = false
+        self.readMentionRoute()
     }
+
+    /// Mentions use the Gateway's route-bound directory (`users.mentionable`), which needs only the
+    /// connection's lease. The chat doesn't declare itself or read the presence roster until it exists.
+    private func readMentionRoute() {
+        let presence = self.sessionPresence
+        let transport = self.transport
+        presence.task?.cancel()
+        presence.task = Task { [weak presence] in
+            let lease = await transport.acquireCollaborationRouteLease()
+            guard let presence, !Task.isCancelled else { return }
+            presence.task = nil
+            guard let lease else { return }
+            presence.routeID = lease.routeID
+            presence.hasMultiplePeople = lease.hasMultiplePeople == true
+            presence.viewerProfileID = lease.userID
+        }
+    }
+
+    #if os(iOS)
+    /// The phone composer's model chip. The cold catalog reveals the name and its options together; a cached
+    /// choice is ready now. A chat whose session doesn't exist yet has no model to show or change.
+    var showsPhoneModelChip: Bool {
+        !self.usesSuggestionComposer && !self.isWaitingForComposerModelName && !self.isAwaitingSessionOpen
+    }
+    #endif
 
     /// The session behind this chat has not been created yet.
     public var isAwaitingSessionOpen: Bool {
@@ -59,6 +85,7 @@ extension OpenClawChatViewModel {
     func finishSessionOpen() {
         guard self.isAwaitingSessionOpen else { return }
         self.sessionOpener = nil
+        self.sessionPresence.reset(keepingDeclaration: false)
         self.syncComposerDraftKey()
         self.load()
     }

@@ -1568,6 +1568,8 @@ public struct OpenClawChatCreateSessionResponse: Codable, Sendable {
     public let runStarted: Bool?
     public let runId: String?
     public let runError: RunError?
+    /// Answered from the stored creation record, which doesn't say what became of the first message.
+    public let creationReplayed: Bool?
 
     public init(
         ok: Bool?,
@@ -1583,6 +1585,7 @@ public struct OpenClawChatCreateSessionResponse: Codable, Sendable {
         self.runStarted = runStarted
         self.runId = runId
         self.runError = runError
+        self.creationReplayed = nil
     }
 }
 

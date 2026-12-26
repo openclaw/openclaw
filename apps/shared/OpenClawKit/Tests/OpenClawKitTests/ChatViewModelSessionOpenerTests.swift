@@ -51,6 +51,96 @@ private struct VideoUploadTransport: OpenClawChatTransport {
     }
 }
 
+private actor GatewayCallLog {
+    private(set) var methods: [String] = []
+    private(set) var viewedSessions: [String?] = []
+
+    func record(_ method: String) {
+        self.methods.append(method)
+    }
+
+    func recordViewed(_ key: String?) {
+        self.viewedSessions.append(key)
+    }
+}
+
+/// A Gateway several people sign in to, whose route-bound directory lists Ana.
+private struct MentionDirectoryTransport: OpenClawChatTransport {
+    let log: GatewayCallLog
+
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        let log = self.log
+        return OpenClawChatCollaborationRouteLease(
+            routeID: UUID(),
+            methods: ["users.mentionable", "system-presence", "sessions.viewers.set"],
+            userID: "me",
+            connectionID: "conn",
+            hasMultiplePeople: true,
+            isCurrent: { true },
+            send: { request in
+                await log.record(request.method)
+                return Data(#"{"users":[{"profileId":"ana","displayName":"Ana"}]}"#.utf8)
+            })
+    }
+
+    func setViewedSession(_ target: OpenClawChatSessionTarget?, owner _: UUID) async {
+        await self.log.recordViewed(target?.sessionKey)
+    }
+
+    func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
+        await self.log.record("chat.history")
+        return OpenClawChatHistoryPayload(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: "off")
+    }
+
+    func sendMessage(
+        sessionKey _: String,
+        message _: String,
+        thinking _: String,
+        idempotencyKey: String,
+        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+    {
+        OpenClawChatSendResponse(runId: idempotencyKey, status: "started")
+    }
+
+    func requestHealth(timeoutMs _: Int) async throws -> Bool {
+        true
+    }
+
+    func listSessions(limit _: Int?, search _: String?, archived _: Bool) async throws
+        -> OpenClawChatSessionsListResponse
+    {
+        OpenClawChatSessionsListResponse(ts: nil, path: nil, count: 0, defaults: nil, sessions: [])
+    }
+
+    func events() -> AsyncStream<OpenClawChatTransportEvent> {
+        AsyncStream { _ in }
+    }
+}
+
+@MainActor
+private final class OpeningGate {
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var entered: CheckedContinuation<Void, Never>?
+    private var isEntered = false
+
+    func wait() async {
+        self.isEntered = true
+        self.entered?.resume()
+        self.entered = nil
+        await withCheckedContinuation { self.waiter = $0 }
+    }
+
+    func waitUntilEntered() async {
+        guard !self.isEntered else { return }
+        await withCheckedContinuation { self.entered = $0 }
+    }
+
+    func release() {
+        self.waiter?.resume()
+        self.waiter = nil
+    }
+}
+
 @Suite(.timeLimit(.minutes(1)))
 @MainActor
 struct ChatViewModelSessionOpenerTests {
@@ -175,6 +265,58 @@ struct ChatViewModelSessionOpenerTests {
 
         #expect(!vm.healthOK)
         #expect(await recorder.historyKeys.isEmpty)
+    }
+
+    @Test func `Stop waits until the Gateway names the opening run`() async throws {
+        let recorder = SessionOpenerRecorder()
+        let (_, vm) = Self.unopenedChat(recorder)
+        defer { vm.detachTransport() }
+        let gate = OpeningGate()
+        vm.opensSessionOnFirstSend { _ in
+            await gate.wait()
+            return OpenClawChatSendResponse(runId: "server-run", status: "started")
+        }
+
+        vm.input = "Copy takes a while"
+        let send = try #require(vm.send())
+        await gate.waitUntilEntered()
+        #expect(vm.input.isEmpty)
+        #expect(vm.pendingRunCount == 0)
+        #expect(!vm.hasAbortableRun)
+        #expect(!vm.canSend)
+
+        gate.release()
+        await send.value
+        #expect(!vm.isAwaitingSessionOpen)
+    }
+
+    @Test func `the unopened composer picks people from the route-bound directory without presence`() async throws {
+        let log = GatewayCallLog()
+        let vm = OpenClawChatViewModel(
+            sessionKey: Self.key, transport: MentionDirectoryTransport(log: log), activeAgentId: "main")
+        defer { vm.detachTransport() }
+        var turns: [OpenClawChatOpeningTurn] = []
+        vm.opensSessionOnFirstSend { turn in
+            turns.append(turn)
+            return OpenClawChatSendResponse(runId: "server-run", status: "started")
+        }
+        vm.setComposerPresentationActive(true)
+        await waitForObservedState { vm.gatewayHasMultiplePeople }
+
+        vm.input = "ask @An"
+        vm.loadMentionCandidates()
+        await waitForObservedState { !vm.sessionPresence.mentionCandidates.isEmpty }
+        let ana = try #require(vm.sessionPresence.mentionCandidates.first)
+        vm.pickMention(ana)
+        vm.input += "about it"
+        #expect(await log.methods == ["users.mentionable"])
+        #expect(await log.viewedSessions.isEmpty)
+
+        let send = try #require(vm.send())
+        await send.value
+        let turn = try #require(turns.first)
+        #expect(turn.message == "ask @Ana about it")
+        #expect(turn.mentions == [OpenClawChatHumanMention(profileId: "ana", start: 4, end: 8)])
     }
 
     @Test func `a first-send video must fit the request because it isn't uploaded separately`() async throws {

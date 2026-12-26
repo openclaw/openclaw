@@ -447,7 +447,7 @@ extension OpenClawChatViewModel {
             guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session, inline: true),
                   self.isCurrentSession(draft.session), self.isAwaitingSessionOpen
             else { return false }
-            return await self.deliverOpeningSend(self.beginLiveSend(draft), open: opener.open)
+            return await self.deliverOpeningSend(self.beginLiveSend(draft, tracksRun: false), open: opener.open)
         }
         guard await self.prepareNewChatDraftSettings(for: draft.session) else { return false }
         if case let .finished(accepted) = await self.prepareLiveRoute(for: draft) { return accepted }
@@ -786,11 +786,12 @@ extension OpenClawChatViewModel {
         return .liveOnly
     }
 
-    private func beginLiveSend(_ draft: SendDraft) -> LiveSendAttempt {
+    /// `tracksRun`: false while the Gateway hasn't named the run yet, so Stop has nothing to offer.
+    private func beginLiveSend(_ draft: SendDraft, tracksRun: Bool = true) -> LiveSendAttempt {
         errorText = nil
         let runId = draft.sendID
         let storedThinkingLevel = preferredThinkingLevel
-        pendingRuns.insert(runId)
+        if tracksRun { pendingRuns.insert(runId) }
         self.clearStreamingActivity()
 
         // Production attachment sends enter the durable outbox above. Fixture,

@@ -89,9 +89,34 @@ enum ChatSideChat {
             throw OpenClawChatOpeningTurnRejected(message: error.message?.trimmedNonEmpty ?? String(
                 localized: "Side chat started, but your message wasn’t sent. Try sending it again."))
         }
+        if response.creationReplayed == true, response.runStarted != true, response.runId == nil {
+            throw OpenClawChatOpeningTurnRejected(message: String(
+                localized: "Side chat is ready. Check whether your message arrived before sending it again."))
+        }
         return OpenClawChatSendResponse(
             runId: response.runId ?? turn.idempotencyKey,
             status: response.runStarted == true ? "started" : "ok")
+    }
+}
+
+/// Who an unsent side chat belongs to: the Gateway and the signed-in person. A reconnect keeps both; signing in
+/// as someone else or to another Gateway changes them.
+struct ChatSideChatOwner: Equatable {
+    let gateway: String
+    let profileID: String?
+}
+
+/// An unsent side chat. A reconnect to the same Gateway and person closes its sheet but keeps it, so reopening
+/// Side chat on the same chat brings back the text, attachments and any create that may have reached the Gateway.
+@MainActor
+struct ChatSideChatDraft {
+    let visit: ChatSideChatVisit
+    let opening: ChatSideChatOpening
+    let parent: OpenClawChatSessionTarget
+    let owner: ChatSideChatOwner
+
+    func resumes(parent: OpenClawChatSessionTarget, owner: ChatSideChatOwner?) -> Bool {
+        self.parent == parent && self.owner == owner && self.visit.model.isAwaitingSessionOpen
     }
 }
 
@@ -175,6 +200,11 @@ struct ChatSideChatSheet: View {
     let visit: ChatSideChatVisit
     let assistantName: String
     let options: OpenClawChatDisplayOptions
+    /// The app's dictation and voice-note capture; each composer receives what it starts.
+    let dictationControl: OpenClawChatDictationControl?
+    let voiceNoteControl: OpenClawChatVoiceNoteControl?
+    /// The presenter decides whether a closed sheet's chat ends or is kept for a reconnect.
+    let onClose: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     private var title: String {
@@ -192,7 +222,9 @@ struct ChatSideChatSheet: View {
                 showsAssistantAvatars: false,
                 composerChrome: .clean,
                 showsEmptyStateNotice: false,
-                showsTurnRecap: false)
+                showsTurnRecap: false,
+                dictationControl: self.dictationControl,
+                voiceNoteControl: self.voiceNoteControl)
                 .environment(
                     \.openClawChatComposerAccessory,
                     AnyView(
@@ -211,6 +243,6 @@ struct ChatSideChatSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-side-chat-sheet")
-        .onDisappear { self.visit.model.detachTransport() }
+        .onDisappear(perform: self.onClose)
     }
 }

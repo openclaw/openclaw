@@ -109,6 +109,48 @@ struct ChatSideChatTests {
         }
     }
 
+    @Test func `a create answered only from its stored record hands the message back`() throws {
+        let key = "agent:main:dashboard:side"
+        let turn = OpenClawChatOpeningTurn(message: "hi", mentions: [], attachments: [], idempotencyKey: "local-run")
+        let body: [String: Any] = ["ok": true, "key": key, "runStarted": false, "creationReplayed": true]
+        #expect(throws: OpenClawChatOpeningTurnRejected.self) {
+            try ChatSideChat.openedTurn(JSONSerialization.data(withJSONObject: body), key: key, turn: turn)
+        }
+    }
+
+    @Test @MainActor func `an unsent side chat resumes only for the same chat, Gateway and person`() {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        let parent = OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: "main")
+        let owner = ChatSideChatOwner(gateway: "gateway|a", profileID: "ana")
+        let visit = ChatSideChatVisit(key: "agent:main:dashboard:side", appModel: app, incognito: false)
+        defer { visit.model.detachTransport() }
+        visit.model.opensSessionOnFirstSend { turn in
+            OpenClawChatSendResponse(runId: turn.idempotencyKey, status: "ok")
+        }
+        let draft = ChatSideChatDraft(
+            visit: visit, opening: ChatSideChatOpening(key: visit.model.sessionKey), parent: parent, owner: owner)
+
+        #expect(draft.resumes(parent: parent, owner: owner))
+        #expect(!draft.resumes(parent: parent, owner: ChatSideChatOwner(gateway: "gateway|a", profileID: "ben")))
+        #expect(!draft.resumes(parent: parent, owner: ChatSideChatOwner(gateway: "gateway|b", profileID: "ana")))
+        #expect(!draft.resumes(parent: parent, owner: nil))
+        #expect(!draft.resumes(
+            parent: OpenClawChatSessionTarget(sessionKey: "agent:main:other", agentID: "main"), owner: owner))
+    }
+
+    @Test @MainActor func `the model chip waits for the side chat to exist`() {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        let visit = ChatSideChatVisit(key: "agent:main:dashboard:side", appModel: app, incognito: false)
+        defer { visit.model.detachTransport() }
+        #expect(visit.model.showsPhoneModelChip)
+        visit.model.opensSessionOnFirstSend { turn in
+            OpenClawChatSendResponse(runId: turn.idempotencyKey, status: "ok")
+        }
+        #expect(!visit.model.showsPhoneModelChip)
+    }
+
     @Test @MainActor func `an unconfirmed create is repeated exactly instead of forking again`() async throws {
         let opening = ChatSideChatOpening(key: "agent:main:dashboard:side")
         let target = OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: "main")

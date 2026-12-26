@@ -96,6 +96,8 @@ extension OpenClawChatViewModel {
 
     /// Declares the chat while you can see it, and reads the roster once per connection.
     func syncSessionPresence() {
+        // A chat that doesn't exist yet keeps only its mention route; nothing is declared for it.
+        guard !self.isAwaitingSessionOpen else { return }
         let eligible = self.healthOK && self.usesGatewayPresence
         let shown = eligible && self.outboxRestoreEvidence.isComposerPresentationActive
             ? self.currentSessionTarget : nil
