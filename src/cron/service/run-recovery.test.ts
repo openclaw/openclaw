@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
+import { ackDelivery } from "../../infra/outbound/delivery-queue-ack.js";
+import { claimDeliveryPlatformSendAttempt } from "../../infra/outbound/delivery-queue-platform-lease.js";
+import { enqueueDeliveryOnce } from "../../infra/outbound/delivery-queue-storage.js";
+import { loadPendingDeliveries } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronRunLogEntryToDetail } from "../run-history-detail.js";
+import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import { projectCronRunHistoryPage } from "../run-history.js";
 import type { CronRunLogEntry } from "../run-log-types.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "../service.test-harness.js";
@@ -669,6 +674,108 @@ describe("worker-owned startup recovery", () => {
       expect(runs[0]!.runReceipt.receiptId).toBe(receiptId);
     }
   });
+
+  it.each([
+    ["sent after startup recovery", "recurring", ["recover", "send"], undefined, true],
+    ["sent before startup recovery", "recurring", ["send", "recover"], undefined, true],
+    ["sent after a save", "recurring", ["recover", "save", "send"], undefined, true],
+    ["of a finished run", "recurring", ["finish", "send"], undefined, true],
+    ["of a finished one-shot", "oneShot", ["finish", "send"], undefined, true],
+    ["of a finished one-shot after a save", "oneShot", ["finish", "save", "send"], undefined, true],
+    ["of a changed task", "recurring", ["recover", "send"], "message", false],
+    ["of a changed task, sent first", "recurring", ["send", "recover"], "message", false],
+    ["of a task changed after the update", "recurring", ["recover", "edit", "send"], undefined, false],
+  ] as const)(
+    "sends an announcement queued by 2026.12.21 once: %s",
+    async (_name, kind, steps, change, delivered) => {
+      const stable = stableInterruptedJobs[kind];
+      const store = await recoveryStore([
+        { ...stable.job, state: { nextRunAtMs: now } } as unknown as CronJob,
+      ]);
+      const entry = (await loadCronStore(store.storePath)).jobs[0]!;
+      const receipt = await activateManual(store, entry);
+      const { db } = openOpenClawStateDatabase();
+      const { state: _state, ...definition } = stable.job;
+      const finished = steps[0] === "finish";
+      if (finished) {
+        await record(store, receipt, { status: "ok" });
+        await store.recover();
+        const { state, enabled } = (await loadCronStore(store.storePath)).jobs[0]!;
+        Object.assign(definition, { enabled });
+        expect(state.lastRunAtMs).toBe(receipt.startedAtMs);
+        expect(state.lastDeliveryStatus).toBe("unknown");
+      }
+      db.prepare("UPDATE cron_jobs SET job_json = ? WHERE job_id = ?").run(
+        JSON.stringify(
+          change === "message"
+            ? { ...definition, payload: { ...definition.payload, message: "Run another report" } }
+            : definition,
+        ),
+        entry.id,
+      );
+      db.prepare(
+        "UPDATE cron_run_receipts SET config_revision = ?, delivery_attempt_state = 'started' WHERE receipt_id = ?",
+      ).run(stable.config, receipt.receiptId);
+      await enqueueDeliveryOnce(
+        {
+          channel: "telegram",
+          to: "123",
+          payloads: [{ text: "queued before the update" }],
+          queuePolicy: "required",
+          completionRetention: DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
+          cronRunReceipt: {
+            receiptId: receipt.receiptId,
+            storeKey: store.storeKey,
+            jobId: entry.id,
+            startedAtMs: receipt.startedAtMs,
+            configRevision: stable.config,
+          },
+        },
+        `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}${createCronExecutionId(entry.id, receipt.startedAtMs)}:telegram::123:`,
+      );
+      let sent = 0;
+      const send = async () => {
+        for (const { id } of await loadPendingDeliveries()) {
+          const claim = await claimDeliveryPlatformSendAttempt(id);
+          expect(claim).toBeDefined();
+          sent += 1;
+          await ackDelivery(id, undefined, {
+            expectedPlatformSendAttemptId: claim!,
+            confirmedDelivery: {},
+          });
+        }
+      };
+      const save = async (overrides: Partial<CronJob>) => {
+        const saved = (await loadCronStore(store.storePath)).jobs[0]!;
+        await writeCronStoreSnapshot({
+          storePath: store.storePath,
+          jobs: [{ ...saved, ...overrides, updatedAtMs: now + 2_000 }],
+        });
+      };
+      const notifications = [];
+      for (const step of steps) {
+        if (step === "send") {
+          await send();
+        } else if (step === "recover") {
+          notifications.push(...(await store.recover()).notifications);
+        } else if (step === "save") {
+          await save({});
+        } else if (step === "edit") {
+          await save({ payload: { kind: "agentTurn", message: "Run another report" } });
+        }
+      }
+      const settled = (await loadCronStore(store.storePath)).jobs[0]!.state;
+      notifications.push(...(await store.recover()).notifications);
+      await send();
+      expect(sent).toBe(1);
+      expect(settled.restartRetryConsumed).toBeUndefined();
+      expect(notifications).toEqual([]);
+      expect(settled.consecutiveErrors ?? 0).toBe(0);
+      expect(settled.lastFailureAlertAtMs).toBeUndefined();
+      expect(settled.lastDelivered).toBe(delivered);
+      expect(settled.lastDeliveryStatus).toBe(delivered ? "delivered" : "unknown");
+    },
+  );
 
   it.each(["at", "every"] as const)(
     "records an interrupted %s run without counting a failure or replaying its uncertain payload",
