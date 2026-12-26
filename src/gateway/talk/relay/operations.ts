@@ -56,6 +56,7 @@ import {
   cancelRelayTurn,
   drainingRelaySessions,
   ensureRelayTurn,
+  openRelayToolCallIds,
   relaySessions,
   resolveRelayProviderToolCallId,
   retireRelayAgentRuns,
@@ -340,15 +341,27 @@ export function submitTalkRealtimeRelayToolResult(params: {
     .find((handle) => handle.id === params.callId);
 
   const final = params.options?.willContinue !== true;
+  const stopped = session.toolCalls.isStopped(params.callId);
+  if (stopped && !final) {
+    return;
+  }
+  const quiet = stopped ? suppressedToolResultOptions(session) : undefined;
+  const requestedOptions = quiet ?? params.options;
+  const resultToSubmit =
+    stopped && !quiet
+      ? buildRealtimeVoiceAgentCancelProviderResult(
+          "The person stopped this request in the chat. Do not restart it.",
+        )
+      : params.result;
   const { result: settled, onAccepted: onLateResultAccepted } =
-    final && !cancelledAgentCall && params.options?.suppressResponse !== true
-      ? session.lateResults.settle(session.activeAgentToolCalls.get(params.callId), params.result)
-      : { result: params.result, onAccepted: undefined };
+    final && !cancelledAgentCall && !stopped && requestedOptions?.suppressResponse !== true
+      ? session.lateResults.settle(session.activeAgentToolCalls.get(params.callId), resultToSubmit)
+      : { result: resultToSubmit, onAccepted: undefined };
 
   if (forcedConsult) {
     return submitForcedTalkRealtimeRelayToolResult(session, forcedConsult, {
       result: settled,
-      options: params.options,
+      options: stopped ? { suppressResponse: true } : requestedOptions,
       onAccepted: onLateResultAccepted,
     });
   }
@@ -383,7 +396,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
     return trackToolResultCompletion(session.pendingFinalToolResults, params.callId, completion);
   }
   if (
-    params.options?.suppressResponse === true &&
+    requestedOptions?.suppressResponse === true &&
     session.bridge.bridge.supportsToolResultSuppression === false
   ) {
     throw new Error("Realtime provider does not support suppressed tool results");
@@ -391,16 +404,17 @@ export function submitTalkRealtimeRelayToolResult(params: {
   const { speakSteeredResult: speak, steeredReplies: replies } =
     session.activeAgentToolCalls.get(params.callId) ?? {};
   const text =
-    replies && !params.options?.suppressResponse
+    replies && !requestedOptions?.suppressResponse
       ? readSpeakableRealtimeVoiceToolResult(settled, { maxChars: Number.MAX_SAFE_INTEGER })
       : undefined;
   const result =
     text && speak
       ? buildAlreadyDeliveredToolResult()
-      : text && replies?.length && params.options?.willContinue !== true
+      : text && replies?.length && requestedOptions?.willContinue !== true
         ? { result: omitSpokenReplies(text, replies) }
         : settled;
-  const options = text && speak ? { ...params.options, suppressResponse: true } : params.options;
+  const options =
+    text && speak ? { ...requestedOptions, suppressResponse: true } : requestedOptions;
   const turnId = ensureRelayTurn(session);
   const epoch = session.toolResultEpoch;
   const onAccepted = () => {
@@ -689,19 +703,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     nativeCallIds: session.harness.forcedConsults.nativeCallIds(handle),
   }));
   const forcedNativeCallIds = new Set(forcedConsults.flatMap(({ nativeCallIds }) => nativeCallIds));
-  const rootCallIds = new Set([
-    ...session.activeAgentToolCalls.keys(),
-    ...forcedConsults.map(({ handle }) => handle.id),
-  ]);
-  for (const [callId, providerCallId] of session.providerToolCallIds) {
-    if (
-      !forcedNativeCallIds.has(providerCallId) &&
-      !session.toolCalls.isAgentCompleted(callId) &&
-      !session.toolCalls.isProviderCompleted(providerCallId)
-    ) {
-      rootCallIds.add(callId);
-    }
-  }
+  const rootCallIds = openRelayToolCallIds(session);
   const terminalEpoch = ++session.toolResultEpoch;
   session.outputOwnership.discardQueuedSpeech();
   session.forcedTerminalProviderResults.clear();

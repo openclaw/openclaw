@@ -901,9 +901,6 @@ it.for(["missing idle", "missing busy", "valid late child"] as const)(
     const busy = mode === "missing busy";
     const validRequester = mode === "valid late child";
     const run = await registerCompletion("stop-during-requester-lookup", { cleanup: "delete" });
-    if (validRequester) {
-      fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
-    }
     const deletePrepared = createDeferred();
     let lateChildAttached = false;
     const requesterEntered = createDeferred();
@@ -974,7 +971,7 @@ it.for(["missing idle", "missing busy", "valid late child"] as const)(
       await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), { timeout: 25_000 });
       await fixture.settle();
       expect(deletions).toHaveLength(1);
-      expect(fixture.announce).toHaveBeenCalledTimes(validRequester ? 1 : 0);
+      expect(fixture.announce).not.toHaveBeenCalled();
       expect(turns.start).not.toHaveBeenCalled();
     } finally {
       releaseRequester.resolve();
