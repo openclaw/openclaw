@@ -105,11 +105,11 @@ function isSentTimeout(error: unknown) {
   return error instanceof GatewayProtocolRequestTimeoutError && error.requestSent;
 }
 
-function openingTimeout(timeoutMs = 0): never {
+function openingTimeout(timeoutMs = 0, requestSent = false): never {
   throw new GatewayProtocolRequestTimeoutError({
     method: "sessions.messages.subscribe",
     timeoutMs,
-    requestSent: false,
+    requestSent,
   });
 }
 
@@ -168,7 +168,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const includeApprovals = waiter.includeApprovals === true;
     const includeLiveToolOutput = waiter.includeLiveToolOutput === true;
     const joinDeadline = performance.now() + DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
-    const timeout = () => openingTimeout(opening ? 0 : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
+    const timeout = () =>
+      openingTimeout(opening ? 0 : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, waiter.sent);
     const bounded = <T>(work: Promise<T>) =>
       waiter.deadline === undefined
         ? racePromiseWithAbortSignal(work, signal)
@@ -248,7 +249,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const separate =
         opening ||
         (owner &&
-          ((owner.signal && !owner.sent) ||
+          (owner.signal ||
             (owner.shareUntil ?? Infinity) < joinDeadline ||
             (existing.admission !== "pending" && upgrade)));
       const blocking = existing.release ?? (separate && (replay?.ready ?? existing.wireRequest));
@@ -332,7 +333,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const cleanup = entry.cleanupRequired;
       const cleanupByCaller = entry.handles.size && cleanup?.opening?.cleanupByCaller;
       const reconcile =
-        (entry.plainFallback || waiter.deadline !== undefined) && entry.admission === "active";
+        entry.wireRequest ||
+        ((entry.plainFallback || waiter.deadline !== undefined) && entry.admission === "active");
       if (signal?.aborted && entry.admission === "active" && !this.#retired) {
         await this.#cleanup(entry, waiter.retainFailedCleanup, Boolean(opening));
       } else if (!entry.pending.size && (reconcile || (cleanup && !cleanupByCaller))) {
@@ -345,11 +347,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         !entry.handles.size &&
         !entry.release
       ) {
-        if (entry.wireRequest) {
-          void this.#cleanup(entry, waiter.retainFailedCleanup).catch(() => undefined);
-        } else {
-          this.#entries.delete(entry);
-        }
+        this.#entries.delete(entry);
       }
     }
   }
@@ -761,7 +759,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const start = initialHistory && !owner?.sent ? opening?.onSent : undefined;
     const budget = Math.min(opening?.timeoutMs ?? limit, start ? Infinity : remaining);
     const onSent = () => {
-      if (owner && !owner.sent) {
+      if (!owner) {
+        for (const pending of entry.pending) {
+          pending.sent ||= !pending.includeApprovals;
+        }
+      } else if (!owner.sent) {
         owner.sent = true;
         start?.(performance.now());
         if (signal && subscription && !subscription.includeApprovals) {
@@ -815,7 +817,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         timeoutMs,
         ...((opening || background) && signal ? { signal, retainSentResultOnAbort: true } : {}),
         ...(opening || background ? { background: true } : {}),
-        ...(opening && (start || signal) ? { onSent } : {}),
+        ...((opening && (start || signal)) || (!owner && entry.plainFallback) ? { onSent } : {}),
         ...(initialHistory ? { initialHistoryResponseWindow } : {}),
       },
     );
