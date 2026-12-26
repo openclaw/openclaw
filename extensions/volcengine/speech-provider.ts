@@ -227,6 +227,13 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
       const { readResponseWithLimit } = await import("openclaw/plugin-sdk/response-limit-runtime");
       const { fetchWithSsrFGuard } = await import("openclaw/plugin-sdk/ssrf-runtime");
       const providerName = apiKey ? "BytePlus Seed Speech" : "Volcengine";
+      // Seed Speech v3 accepts 0.5x-2x (-50..100) while the shared speedRatio
+      // setting allows 0.2x-3x. Saturate at the v3 boundary instead of narrowing
+      // the shared setting, and omit neutral 1x (speech_rate 0).
+      const speechRate =
+        speedRatio === 1
+          ? undefined
+          : Math.round(Math.min(Math.max(speedRatio, 0.5), 2) * 100 - 100);
       const payload = apiKey
         ? {
             user: { uid: "openclaw" },
@@ -236,9 +243,9 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
               audio_params: {
                 format: encoding,
                 sample_rate: 24_000,
+                ...(speechRate === undefined ? {} : { speech_rate: speechRate }),
+                ...(emotion ? { emotion } : {}),
               },
-              ...(speedRatio !== 1 ? { speed_ratio: speedRatio } : {}),
-              ...(emotion ? { emotion } : {}),
             },
           }
         : {
