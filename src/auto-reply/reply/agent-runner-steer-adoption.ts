@@ -328,6 +328,7 @@ export async function runActiveReplySteer(
         inboundCaller && params.steeringIntent?.kind === "continue-existing"
           ? {
               kind: "continuation",
+              imageRequesterOnly: independentRequest,
               caller: {
                 ...caller,
                 senderIsOwner: inboundCaller.senderIsOwner,
@@ -341,17 +342,10 @@ export async function runActiveReplySteer(
             }
           : undefined,
     });
-    if (
-      independentRequest &&
-      (steeringAuthority.kind === "deferred" ||
-        steeringAuthority.continuationKind !== "image-requester")
-    ) {
-      if (steeringAuthority.kind === "prepared") {
-        steeringAuthority.toolAuthority.release();
-      }
-      return await fallback("independent-request", injectionTarget.runId);
-    }
     if (steeringAuthority.kind === "deferred") {
+      if (independentRequest) {
+        return await fallback("independent-request", injectionTarget.runId);
+      }
       if (
         steeringAuthority.reason === "requester-mismatch" &&
         isInboundUserMessage &&

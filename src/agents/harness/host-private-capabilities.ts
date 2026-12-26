@@ -197,6 +197,7 @@ export function prepareQuestionGatewayDispatch(
 
 export type ReplyToolAuthorityContinuation = Readonly<{
   kind: "continuation";
+  imageRequesterOnly?: boolean;
   caller: Omit<ReplyToolAuthorityOverlay, "traceAuthorized" | "allowCollaborativeSteering">;
   config: OpenClawConfig;
   executionSelection: ReplyIncomingExecutionSelection;
@@ -213,8 +214,7 @@ export type ReplyToolAuthorityCallerBinding = {
     | "verified-profile"
     | "shared-owner"
     | "owner-guidance"
-    | "completion-requester"
-    | "image-requester";
+    | "completion-requester";
   allowPendingUserInputAnswer?: false;
   joinObservation?: ReplyMessageJoinObservation;
   prepare(): Promise<PreparedQuestionCallerRead | undefined>;

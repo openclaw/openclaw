@@ -339,11 +339,7 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
           expect(delivered).not.toHaveBeenCalled();
           return;
         }
-        const expectedKind = c.ordinary
-          ? undefined
-          : image
-            ? "image-requester"
-            : "completion-requester";
+        const expectedKind = c.ordinary ? undefined : "completion-requester";
         expect(joined).toMatchObject({
           kind: "prepared",
           continuationKind: expectedKind,

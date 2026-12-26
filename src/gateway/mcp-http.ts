@@ -7,7 +7,10 @@ import { resolveBundleMcpServerInstructions } from "../agents/agent-bundle-mcp-i
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import { validateToolExecutionParams } from "../agents/agent-tools.execution-validation.js";
-import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
+import {
+  hasMixedCliInput,
+  hasMixedImageRequesters,
+} from "../agents/cli-runner/input-attribution.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
@@ -616,9 +619,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
               const imageGrant =
-                calledTool === "image_generate" &&
-                !boundClientGrant?.sessionEventSteerNarrowed &&
-                !hasMixedCliInput(boundClientGrant?.admittedRunContext.operationalRunInstance)
+                calledTool?.trim() === "image_generate" &&
+                boundClientGrant &&
+                !boundClientGrant.sessionEventSteerNarrowed &&
+                !hasMixedImageRequesters(boundClientGrant.admittedRunContext.operationalRunInstance)
                   ? boundClientGrant
                   : undefined;
               if (callerIdentity) {

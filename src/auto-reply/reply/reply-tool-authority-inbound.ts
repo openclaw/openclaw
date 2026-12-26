@@ -181,6 +181,12 @@ export function captureReplyToolAuthorityContinuation({
         ...continuation.caller,
         messageChannel: continuation.caller.originatingChannel,
       });
+  if (
+    continuation?.imageRequesterOnly &&
+    (!completionRequester || provenance?.sourceTool !== "image_generate")
+  ) {
+    throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
+  }
   const continuationKind = backgroundOwner
     ? "owner-guidance"
     : matchingProfile
@@ -206,10 +212,7 @@ export function captureReplyToolAuthorityContinuation({
       ? false
       : undefined;
   return {
-    continuationKind:
-      completionRequester && provenance?.sourceTool === "image_generate"
-        ? "image-requester"
-        : continuationKind,
+    continuationKind,
     allowPendingUserInputAnswer,
     assertCurrent: () => {
       assertIssuedOperatorAuthority(backgroundOwner);
