@@ -2,12 +2,15 @@ import path from "node:path";
 import { z } from "zod";
 import { buildGatewayInstallEntrypointCandidates } from "../../daemon/gateway-entrypoint.js";
 import { OPENCLAW_WRAPPER_ENV_KEY } from "../../daemon/program-args.js";
-import { resolvePinnedDaemonRuntimePath } from "../../daemon/runtime-paths.js";
+import {
+  normalizeDaemonRuntimePath,
+  resolvePinnedDaemonRuntimePath,
+} from "../../daemon/runtime-paths.js";
 import type { DaemonRuntimePinSnapshot } from "../../daemon/runtime-pin-types.js";
 import { isUpdateOwnedGatewayServiceCommand } from "../../daemon/service-update-authority.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
 import { isRegularFile } from "../../infra/executable-path.js";
-import { resolveStableNodePath } from "../../infra/stable-node-path.js";
+import { resolveFnmShellNodePath, resolveStableNodePath } from "../../infra/stable-node-path.js";
 import { safeParseJsonWithSchema } from "../../utils/zod-parse.js";
 import type { DaemonInstallOptions } from "./types.js";
 
@@ -92,8 +95,16 @@ export async function resolveRestoreServiceCli(
     } else {
       installEnv.OPENCLAW_SQLITE_LIBRARY = sqliteLibrary;
     }
-    let runtimePath = await resolvePinnedDaemonRuntimePath(executable, runtime, installEnv);
-    if (runtime === "node" && pin === undefined && runtimePath) {
+    const implicitNode = runtime === "node" && pin === undefined;
+    if (implicitNode) {
+      serviceCli.executable = await resolveFnmShellNodePath(normalizeDaemonRuntimePath(executable));
+    }
+    let runtimePath = await resolvePinnedDaemonRuntimePath(
+      serviceCli.executable,
+      runtime,
+      installEnv,
+    );
+    if (implicitNode && runtimePath) {
       runtimePath = await resolveStableNodePath(runtimePath);
     }
     return { serviceCli, runtimePath };

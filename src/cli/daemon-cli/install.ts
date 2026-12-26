@@ -656,6 +656,17 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   if (loaded && !opts.force && !autoRefreshMessage) {
+    // A live shell link can disappear on logout. Rewriting an active unit here could
+    // discard local settings such as its working directory, so leave that to --force.
+    if (
+      recordedRuntime?.status === "supported" &&
+      recordedRuntime.runtime === "node" &&
+      recordedRuntime.path !== recordedPath
+    ) {
+      warn(
+        "The saved Node path is temporary and may disappear on logout. Review the service settings before reinstalling with --force.",
+      );
+    }
     await warnIfGatewayStopsAtLogout(warn, existingServiceCommand);
     emitMessage({
       ok: true,
