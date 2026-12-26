@@ -37,7 +37,11 @@ import {
   PLUGIN_PACKAGE_FILES,
   writeClawHubWorkflow,
 } from "./plugins-clawhub-scaffold.js";
-import { buildPluginControlUi, writePluginBuildManifest } from "./plugins-control-ui-build.js";
+import {
+  buildPluginControlUi,
+  ControlUiAssetStaleError,
+  writePluginBuildManifest,
+} from "./plugins-control-ui-build.js";
 import { writeFeaturePluginScaffold } from "./plugins-feature-scaffold.js";
 
 type JsonObject = Record<string, unknown>;
@@ -165,11 +169,25 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
   });
   const browserSource = controlUiSource(packageManifest);
   if (browserSource) {
-    manifest.controlUi = await buildPluginControlUi({
-      rootDir,
-      source: browserSource,
-      check: opts.check,
-    });
+    try {
+      manifest.controlUi = await buildPluginControlUi({
+        rootDir,
+        source: browserSource,
+        check: opts.check,
+      });
+    } catch (error) {
+      if (opts.json && error instanceof ControlUiAssetStaleError) {
+        defaultRuntime.writeJson({
+          ok: false,
+          check: true,
+          upToDate: false,
+          pluginId: manifest.id,
+          error: { type: "cli_error", message: error.message },
+        });
+        return defaultRuntime.exit(1, { resetStream: process.stderr });
+      }
+      throw error;
+    }
   }
   const nextPackageManifest = buildToolPluginPackageManifest({
     packageManifest,

@@ -45,8 +45,11 @@ export default defineToolPlugin({
   return root;
 }
 
+const cliPayloads: unknown[] = [];
+
 async function runBuildCli(...args: string[]): Promise<unknown[]> {
-  const payloads: unknown[] = [];
+  const payloads: unknown[] = cliPayloads;
+  payloads.length = 0;
   vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => {
     payloads.push(value);
   });
@@ -91,10 +94,87 @@ describe("plugins build --json", () => {
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
     const staleBefore = fs.readFileSync(manifestPath, "utf8");
 
+    cliPayloads.length = 0;
     await expect(runBuildCli("--root", root, "--check", "--json")).rejects.toThrow("exit 1");
     expect(exitSpy).toHaveBeenCalledExactlyOnceWith(1, { resetStream: process.stderr });
     expect(errorSpy).not.toHaveBeenCalled();
     expect(fs.readFileSync(manifestPath, "utf8")).toBe(staleBefore);
+    expect(cliPayloads).toEqual([
+      {
+        ok: false,
+        check: true,
+        upToDate: false,
+        pluginId: "build-json-demo",
+        error: {
+          type: "cli_error",
+          message: "Generated plugin metadata is out of date. Run openclaw plugins build.",
+        },
+      },
+    ]);
+  });
+
+  it("returns structured drift JSON when Control UI assets are stale and leaves files untouched", async () => {
+    const root = createSourceProject("feature-json-drift");
+    const packagePath = path.join(root, "package.json");
+    const packageJson = JSON.parse(fs.readFileSync(packagePath, "utf8"));
+    packageJson.openclaw.controlUi = "./browser.ts";
+    fs.writeFileSync(packagePath, JSON.stringify(packageJson, null, 2));
+    fs.writeFileSync(path.join(root, "browser.ts"), 'export const label = "current";');
+    fs.mkdirSync(path.join(root, "node_modules"));
+    fs.symlinkSync(
+      path.resolve("node_modules/esbuild"),
+      path.join(root, "node_modules/esbuild"),
+      "dir",
+    );
+
+    const buildProgram = () => {
+      const program = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+      registerPluginsCli(program);
+      return program;
+    };
+    await buildProgram().parseAsync(["plugins", "build", "--root", root], { from: "user" });
+
+    const manifestPath = path.join(root, "openclaw.plugin.json");
+    const manifestBefore = fs.readFileSync(manifestPath, "utf8");
+    const controlUiEntry = JSON.parse(manifestBefore).controlUi.entry as string;
+    const assetPath = path.join(root, controlUiEntry);
+    const assetsBefore = fs.readFileSync(assetPath);
+    const pkgBefore = fs.readFileSync(packagePath, "utf8");
+
+    fs.writeFileSync(path.join(root, "browser.ts"), 'export const label = "drifted";');
+
+    const payloads: unknown[] = [];
+    const logSpy = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => {
+      payloads.push(value);
+    });
+    vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+      throw new ExitError(code);
+    });
+
+    await expect(
+      buildProgram().parseAsync(["plugins", "build", "--root", root, "--check", "--json"], {
+        from: "user",
+      }),
+    ).rejects.toThrow("exit 1");
+
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]).toEqual({
+      ok: false,
+      check: true,
+      upToDate: false,
+      pluginId: "feature-json-drift",
+      error: {
+        type: "cli_error",
+        message: "Control UI build is missing or stale. Run openclaw plugins build.",
+      },
+    });
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(fs.readFileSync(manifestPath, "utf8")).toBe(manifestBefore);
+    expect(fs.readFileSync(packagePath, "utf8")).toBe(pkgBefore);
+    expect(fs.readFileSync(assetPath).equals(assetsBefore)).toBe(true);
   });
 
   it("keeps plain text output unchanged without --json", async () => {
