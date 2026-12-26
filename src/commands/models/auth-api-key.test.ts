@@ -1045,8 +1045,8 @@ it.each([
 
 it.each([
   ["tenant=export synthetic=", "tenant=export synthetic="],
-  ["exportSynthetic=", "exportSynthetic="],
-  ["export\nsynthetic-key==", "exportsynthetic-key=="],
+  ["export\r\nSynthetic=", "exportSynthetic="],
+  ["export\tsynthetic-key==", "exportsynthetic-key=="],
 ])("saves %j as a key", async (pasted, key) => {
   await save(pasted);
   expect(savedProfile()).toEqual(keyCredential(key));
