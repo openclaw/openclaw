@@ -109,7 +109,7 @@ it.each([
   },
 );
 
-it("keeps managed setup available when only the external llama.cpp server is connected", () => {
+it("keeps llama.cpp Manage focused and managed setup available through external server detection", () => {
   const [query, setQuery] = createSignal("");
   const [prepared, setPrepared] = createSignal(false);
   const onManage = vi.fn();
@@ -160,14 +160,16 @@ it("keeps managed setup available when only the external llama.cpp server is con
     );
   expect(text(action("llama-cpp"))).toBe("Set up model");
   expect(text(action("llama-cpp-existing-server"))).toBe("Connect server");
-  manageBrand()!.click();
-  expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
-  onManage.mockClear();
+  const manage = manageBrand()!;
+  manage.focus();
+  expect(document.activeElement).toBe(manage);
   setPrepared(true);
   flush();
-  expect(manageBrand()).toBeUndefined();
-  expect(text(action("llama-cpp-existing-server"))).toBe("Manage");
-  action("llama-cpp-existing-server").click();
+  expect(manageBrand()).toBe(manage);
+  expect(document.activeElement).toBe(manage);
+  expect(text(action("llama-cpp-existing-server").closest("article")!)).toContain("Connected");
+  expect(text(action("llama-cpp").closest("article")!)).not.toContain("Connected");
+  manage.click();
   expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
   setQuery("managed");
   flush();

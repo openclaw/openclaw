@@ -409,26 +409,29 @@ export function LocalCatalog(props: {
   );
   const connections = createMemo(() => {
     const choices = new Set<string>();
-    const unresolved = new Set<string>();
+    const shared = new Set<string>();
     for (const [brand, options] of Map.groupBy(props.providers, (option) =>
       normalizeProviderId(option.brandId),
     )) {
       if (!props.connected.has(brand)) {
         continue;
       }
+      if (options.length > 1) {
+        shared.add(brand);
+      }
       const matches = options.length === 1 ? options : options.filter((option) => option.prepared);
       const [match] = matches;
       if (match && matches.length === 1) {
         choices.add(match.id);
-      } else {
-        unresolved.add(brand);
       }
     }
-    return { choices, unresolved };
+    return { choices, shared };
   });
   const localConnected = (provider: LocalCatalogProvider) => connections().choices.has(provider.id);
+  const manageOnRow = (provider: LocalCatalogProvider) =>
+    localConnected(provider) && !connections().shared.has(normalizeProviderId(provider.brandId));
   const sharedBrands = createMemo(() =>
-    Array.from(connections().unresolved).filter((brand) =>
+    Array.from(connections().shared).filter((brand) =>
       local().some((option) => normalizeProviderId(option.brandId) === brand),
     ),
   );
@@ -437,7 +440,7 @@ export function LocalCatalog(props: {
       visible={!props.query || local().length > 0}
       title={t("modelProviders.catalog.local")}
       count={local().length}
-      connected={local().filter(localConnected).length + sharedBrands().length}
+      connected={local().filter(manageOnRow).length + sharedBrands().length}
       searching={Boolean(props.query)}
       actions={
         <>
@@ -490,13 +493,13 @@ export function LocalCatalog(props: {
                     : undefined
               }
               actionLabel={
-                localConnected(provider())
+                manageOnRow(provider())
                   ? t("modelProviders.catalog.manage")
                   : provider().actionLabel
               }
-              disabled={!localConnected(provider()) && props.disabled}
+              disabled={!manageOnRow(provider()) && props.disabled}
               onConnect={() =>
-                localConnected(provider())
+                manageOnRow(provider())
                   ? props.onManage(provider().brandId)
                   : provider().onConnect()
               }

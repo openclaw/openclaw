@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -82,6 +83,35 @@ suite.define(() => {
     });
   });
 
+  it.each([false, true])(
+    "shows missing setup options without scanning until Refresh (advertised: %s)",
+    async (advertised) => {
+      await suite.withPage(setup.setupContext(), async ({ page }) => {
+        const options = "openclaw.setup.options";
+        const gateway = await installSetupGateway(page, {
+          featureMethods: [rpc.detect, rpc.prepare, ...(advertised ? [options] : [])],
+          methodResponses: {
+            "config.get": sourceConfigSnapshot({ agents: { defaults: { model: "openai/gpt-5" } } }),
+            [options]: {
+              __mockError: { code: "UNAVAILABLE", message: "Setup options unavailable" },
+            },
+            [rpc.detect]: setup.makeDetection({ prepareOptions: setup.localPrepareOptions() }),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        const error = page.getByRole("alert").filter({ hasText: "Setup options unavailable" });
+        await error.waitFor();
+        expect((await gateway.waitForRequest(options)).params).toEqual({ agentId: "main" });
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
+        await page.getByRole("button", { name: "Refresh local models", exact: true }).click();
+        await page.locator('[data-models-catalog-provider="lmstudio"]').waitFor();
+        await error.waitFor({ state: "hidden" });
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(1);
+        expect(await gateway.getRequests(options)).toHaveLength(1);
+      });
+    },
+  );
+
   it("searches the full inline catalog and scans without activating a model", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const detection = setup.makeDetection({
@@ -96,8 +126,12 @@ suite.define(() => {
         ],
       });
       const gateway = await installSetupGateway(page, {
-        featureMethods: [rpc.detect, rpc.prepare, rpc.next],
+        featureMethods: [rpc.detect, "openclaw.setup.options", rpc.prepare, rpc.next],
         methodResponses: {
+          "config.get": sourceConfigSnapshot({}),
+          "openclaw.setup.options": setup.makeDetection({
+            prepareOptions: detection.prepareOptions,
+          }),
           [rpc.detect]: detection,
           [rpc.prepare]: setup.runningWizard(),
           [rpc.next]: setup.runningStep("server", "text", "Server address"),

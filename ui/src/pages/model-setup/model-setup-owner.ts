@@ -302,11 +302,10 @@ export function createModelSetup(
     connection: ReturnType<typeof captureModelSetupConnection>,
     currentRoute: ModelSetupRouteData,
   ) {
-    if (
-      props.inlineCatalog &&
-      connection.agentId &&
-      isGatewayMethodAdvertised(connection, "openclaw.setup.options")
-    ) {
+    if (props.inlineCatalog && connection.agentId && !props.discoveryOpen) {
+      if (!isGatewayMethodAdvertised(connection, "openclaw.setup.options")) {
+        return detect(currentRoute, true);
+      }
       const loaded = await context.runtimeConfig.ensureLoaded().then(
         () => !context.runtimeConfig.state.configReadFailed,
         () => false,
@@ -349,6 +348,7 @@ export function createModelSetup(
     }
     resetVerify();
     const cold = state.pageState.phase !== "ready";
+    const includeOptions = cold && (!props.inlineCatalog || state.pageState.phase === "loading");
     needsDiscovery = listOnly;
     if (cold) {
       state.pageState = { phase: "loading" };
@@ -359,7 +359,7 @@ export function createModelSetup(
       client,
       agentSelection(currentRoute).state.selectedId,
       token,
-      listOnly ? "options" : cold ? "both" : "detect",
+      listOnly ? "options" : includeOptions ? "both" : "detect",
     ]);
     setDetectionRequest({ completion });
     const outcome = await completion;

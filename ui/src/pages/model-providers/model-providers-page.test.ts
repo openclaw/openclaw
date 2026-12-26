@@ -1302,7 +1302,7 @@ it("closes Advanced setup on agent change until the new agent explicitly opens i
   ]);
   const original = request.getMockImplementation()!;
   request.mockImplementation(async (method) =>
-    method === "openclaw.setup.detect"
+    method === "openclaw.setup.detect" || method === "openclaw.setup.options"
       ? {
           candidates: [],
           manualProviders: [],
