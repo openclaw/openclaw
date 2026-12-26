@@ -5,6 +5,7 @@ import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/
 import type { RequestFrame } from "../../../../packages/gateway-protocol/src/schema/frames.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import * as assistantIdentity from "../../app/assistant-identity.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
@@ -1081,7 +1082,7 @@ describe("chat state render lifecycle", () => {
     expect(activity).not.toHaveBeenCalled();
   });
 
-  it("reloads post-Stop history instead of accepting an older in-flight result", async () => {
+  it.each(["pending", "failed", "sleeping"])("reloads post-Stop history (%s)", async (prior) => {
     const staleHistory = createDeferred<ChatHistoryResult>();
     const refreshStarted = createDeferred();
     const sessionKey = "agent:main:stop-finished";
@@ -1140,7 +1141,15 @@ describe("chat state render lifecycle", () => {
     controller.attach(state);
     await loadChatHistory(state);
     expect(state.chatRunId).toBe("finished-run");
-    const olderRead = loadChatHistory(state);
+    let olderRead = loadChatHistory(state);
+    if (prior !== "pending") {
+      const error = { code: "RATE_LIMITED", message: "Busy", retryable: true };
+      staleHistory.reject(new GatewayRequestError(error));
+      await olderRead;
+      if (prior === "sleeping") {
+        olderRead = loadChatHistory(state, { automatic: true });
+      }
+    }
     const refresh = state.refreshCurrentChat!;
     state.refreshCurrentChat = () => {
       const pending = refresh();
@@ -1151,6 +1160,8 @@ describe("chat state render lifecycle", () => {
     const stopped = handleAbortChat(state, { preserveDraft: true, scope: "session" });
     await refreshStarted.promise;
     staleHistory.resolve(active);
+    await vi.dynamicImportSettled();
+    expect(historyReads).toBe(3);
     await Promise.all([olderRead, stopped]);
 
     expect(historyReads).toBe(3);

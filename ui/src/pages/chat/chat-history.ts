@@ -77,7 +77,7 @@ export async function refreshChatHistoryAfterRetry(
     state.currentSessionId === sessionId &&
     ownsRetry()
   ) {
-    await loadChatHistory(state, { fresh: true, supersedeInFlight: true });
+    await loadChatHistory(state, { fresh: true, supersedeInFlight: true, automatic: true });
   }
 }
 
@@ -133,10 +133,14 @@ export async function loadChatHistory(
   }
   if (previous.phase === "in-flight") {
     const inFlight = previous;
+    if (opts.fresh && !opts.automatic && opts.supersedeInFlight) {
+      requests.historyDelay?.abort();
+    }
     if (inFlight.refresh) {
       inFlight.refresh.startup ||= startup;
       inFlight.refresh.deferBranches &&= opts.deferBranches === true;
       inFlight.refresh.fresh ||= opts.fresh === true;
+      inFlight.refresh.automatic &&= !opts.fresh || opts.automatic;
       if (opts.completedRun || opts.supersedeInFlight) {
         inFlight.refresh.completedRun = opts.completedRun;
       }

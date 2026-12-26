@@ -290,30 +290,38 @@ describe("shared chat history transient recovery", () => {
     expect(state.request).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["same", "reconnect", "session"])(
+  it.each(["same", "reconnect", "session", "queued append"])(
     "paces equivalent automatic refreshes after failure (%s)",
     async (change) => {
       const page = { messages: [{ role: "assistant", content: "Recovered" }] };
       const request = vi
         .fn()
+        .mockResolvedValueOnce({ messages: [] })
         .mockRejectedValueOnce(requestError("RATE_LIMITED", "Busy", true, 2_000))
         .mockResolvedValue(page);
       const host = makeChatHost({ requestHandlers: { "chat.history": request } });
-      const refresh = () => loadChatHistory(host, { fresh: true, deferBranches: true });
+      const options = { automatic: true, fresh: true, deferBranches: true };
+      const refresh = () => loadChatHistory(host, options);
       await refresh();
-      expect(getChatHistoryLoadState(host).phase).toBe("failed");
+      const failing = refresh();
+      if (change === "queued append") {
+        void loadChatHistory(host, { ...options, supersedeInFlight: "append" });
+      } else {
+        await failing;
+        expect(getChatHistoryLoadState(host).phase).toBe("failed");
+      }
       if (change === "reconnect") {
         host.connectionEpoch++;
       } else if (change === "session") {
         host.sessionKey = "agent:main:other";
       }
-      const next = Promise.all([refresh(), refresh()]);
+      const next = Promise.all([failing, refresh(), refresh()]);
       await vi.advanceTimersByTimeAsync(1_999);
       const count = request.mock.calls.length;
       await vi.advanceTimersByTimeAsync(1);
       await next;
-      expect(count).toBe(change === "same" ? 1 : 2);
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(count).toBe(change === "same" || change === "queued append" ? 2 : 3);
+      expect(request).toHaveBeenCalledTimes(3);
       expect(host.chatMessages).toMatchObject(page.messages);
     },
   );

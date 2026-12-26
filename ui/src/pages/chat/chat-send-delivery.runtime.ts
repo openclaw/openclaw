@@ -609,7 +609,11 @@ export async function sendPreparedChatQueueItem(
                 sendingItem.sessionId &&
                 sendingItem.sessionId === host.currentSessionId
                   ? refreshChatHistoryAfterRetry(host, sendingItem.sessionId, runId, ownsRetry)
-                  : loadChatHistory(host, { fresh: true, supersedeInFlight: true });
+                  : loadChatHistory(host, {
+                      fresh: true,
+                      supersedeInFlight: true,
+                      automatic: true,
+                    });
               void history.then(() => flushStoredChatOutbox(host, chatOutboxDrainDependencies));
             }
           } else {

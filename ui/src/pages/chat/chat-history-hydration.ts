@@ -294,7 +294,7 @@ export async function hydrateChatHistory(
   recover: (history: RecoveredChatHistory) => void,
   recovered?: RecoveredChatHistory,
   completedRunId?: string,
-  automatic = fresh,
+  automatic = false,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
   const startup = method === "chat.startup";
@@ -386,6 +386,7 @@ export async function hydrateChatHistory(
   const release = () => {
     if (requests.historyRead === read) {
       delete requests.historyRead;
+      delete requests.historyDelay;
       const refresh = requests.historyLoad.phase === "in-flight" && requests.historyLoad.refresh;
       if (
         watching &&
@@ -433,15 +434,11 @@ export async function hydrateChatHistory(
     }
     const last = requests.historyBackoff;
     const backoff =
-      last &&
-      last.key === key &&
-      last.client === client &&
-      last.sessions === sessions &&
-      last.connectionEpoch === connectionEpoch
-        ? last
-        : undefined;
+      last?.key === key && last.client === client && last.sessions === sessions ? last : undefined;
     if (backoff && automatic && backoff.until > performance.now()) {
+      requests.historyDelay = read;
       await sleepWithAbort(backoff.until - performance.now(), read.signal);
+      delete requests.historyDelay;
       if (!isCurrent()) {
         read.abort();
       }
@@ -479,15 +476,14 @@ export async function hydrateChatHistory(
     ).catch((error: unknown) => {
       if (
         !startup &&
-        isCurrent() &&
+        requests.historyRead === read &&
+        !read.signal.aborted &&
         (isRetryableChatReadError(error, method) ||
           (error instanceof GatewayRequestError && error.retryable))
       ) {
         const failures = backoff?.failures ?? 0;
         requests.historyBackoff = {
-          client,
-          sessions,
-          connectionEpoch,
+          ...ownership,
           key,
           until: performance.now() + resolveGatewayReadRetryDelayMs(error, failures),
           failures: failures + 1,
@@ -495,7 +491,7 @@ export async function hydrateChatHistory(
       }
       throw error;
     });
-    if (isCurrent()) {
+    if (requests.historyRead === read) {
       delete requests.historyBackoff;
     }
     retainedHistory = undefined;

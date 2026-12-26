@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { webkit, type Locator, type Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -49,101 +49,6 @@ async function capture(page: Page, name: string, content: Locator) {
 }
 
 suite.define(() => {
-  it("sends a follow-up in WebKit before slow history catches up", async () => {
-    const browser = await webkit.launch();
-    try {
-      const page = await browser.newPage(createControlUiE2eContextOptions());
-      await page.clock.install();
-      const sessionKey = "agent:main:main";
-      const sessionInfo = {
-        key: sessionKey,
-        kind: "direct",
-        sessionId: "discussion",
-        activeLeafEntryId: "ready",
-        hasActiveRun: false,
-        updatedAt: 1,
-      };
-      const ready = { role: "assistant", content: readyText, __openclaw: { id: "ready", seq: 1 } };
-      const gateway = await installMockGateway(page, {
-        sessionKey,
-        sessions: [sessionInfo],
-        historyMessages: [ready],
-      });
-      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      const thread = page.locator(".chat-thread:visible");
-      await thread.getByText(readyText, { exact: true }).waitFor();
-      const reads = async () => (await gateway.getRequests("chat.history")).length;
-      const before = await reads();
-      await gateway.deferNext("chat.history");
-      await gateway.deferNext("chat.history");
-      const messages = [ready];
-      const turn = async (after: number, question: string, text: string) => {
-        const input = page.locator(".agent-chat__composer-combobox textarea:visible");
-        await input.fill(question);
-        await input.press("Enter");
-        const { params } = await gateway.waitForRequest("chat.send", { after });
-        expect(params).toMatchObject({
-          sessionKey,
-          message: question,
-          idempotencyKey: expect.any(String),
-        });
-        const { idempotencyKey: runId } = params as { idempotencyKey: string };
-        await gateway.emitChatFinal({ runId, text });
-        await thread.locator(".chat-bubble").getByText(text, { exact: true }).waitFor();
-        const message = {
-          role: "assistant",
-          content: text,
-          stopReason: "stop",
-          __openclaw: { id: runId, runId, idempotencyKey: runId, seq: messages.length + 2 },
-        };
-        const user = {
-          role: "user",
-          content: question,
-          idempotencyKey: runId + ":user",
-          __openclaw: { id: "mock-user:" + runId, seq: messages.length + 1 },
-        };
-        messages.push(user, message);
-        await gateway.setHistoryMessages(messages);
-        await gateway.emitGatewayEvent("session.message", {
-          sessionKey,
-          session: sessionInfo,
-          clientRunId: runId,
-          message,
-          messageId: runId,
-          messageSeq: messages.length,
-        });
-        return runId;
-      };
-      const first = await turn(0, "Which day works?", "Tuesday works.");
-      await gateway.waitForRequest("chat.history", { after: before });
-      await page.clock.fastForward(31_000);
-      const second = await turn(1, "What time?", "At noon.");
-      expect(second).not.toBe(first);
-      expect(await reads()).toBe(before + 1);
-      await gateway.resolveDeferred("chat.history", {
-        sessionInfo,
-        messages: messages.slice(0, 3),
-      });
-      await gateway.waitForRequest("chat.history", { after: before + 1 });
-      await gateway.resolveDeferred("chat.history", { sessionInfo, messages });
-      await page.waitForFunction(
-        () =>
-          document.querySelector<HTMLElement & { state?: { chatLoading: boolean } }>(
-            'openclaw-chat-pane[aria-hidden="false"]',
-          )?.state?.chatLoading === false,
-      );
-      const bubbles = () =>
-        thread
-          .locator(".chat-bubble")
-          .evaluateAll((nodes) => nodes.map((node) => node.textContent?.trim()));
-      await expect.poll(bubbles).toEqual(messages.map((m) => m.content));
-      expect(await reads()).toBe(before + 2);
-      expect(await gateway.getRequests("chat.send")).toHaveLength(2);
-    } finally {
-      await browser.close();
-    }
-  });
-
   it.each([false, true])(
     "shows message placeholders only for saved history (hasMessages: %s)",
     async (hasMessages) => {

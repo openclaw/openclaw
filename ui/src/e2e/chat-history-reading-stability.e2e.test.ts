@@ -5,6 +5,12 @@ import {
   controlUiSessionUrl,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import {
+  composer as chatComposer,
+  persistedText,
+  sessionMessage,
+  sessionState,
+} from "./chat-flow-fixtures.test-support.ts";
 import { chatMessage } from "./chat-flow.test-support.ts";
 import {
   createControlUiE2eContextOptions,
@@ -146,6 +152,81 @@ suite.define(() => {
       ).toBe(draft);
     } finally {
       await context.close();
+    }
+  });
+
+  it("sends a follow-up in WebKit before slow history catches up", async () => {
+    const page = await webkitBrowser.newPage(createControlUiE2eContextOptions());
+    try {
+      await page.clock.install();
+      const session = {
+        ...sessionState([], false, "done"),
+        sessionId: "discussion",
+        activeLeafEntryId: "ready",
+      };
+      const ready = "The conversation is ready.";
+      const messages = [persistedText("assistant", ready, { id: "ready", seq: 1 })];
+      const gateway = await installMockGateway(page, {
+        deferredMethods: ["chat.history"],
+        sessions: [session],
+        historyMessages: messages,
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, session.key));
+      const bubbles = page.locator(".chat-thread:visible .chat-bubble");
+      await bubbles.getByText(ready, { exact: true }).waitFor();
+      const reads = async () => (await gateway.getRequests("chat.history")).length;
+      const turn = async (after: number, question: string, text: string) => {
+        await chatComposer(page).fill(question);
+        await chatComposer(page).press("Enter");
+        const { params } = await gateway.waitForRequest("chat.send", { after });
+        expect(params).toMatchObject({
+          sessionKey: session.key,
+          message: question,
+          idempotencyKey: expect.any(String),
+        });
+        const { idempotencyKey: runId } = params as { idempotencyKey: string };
+        await gateway.emitChatFinal({ runId, text });
+        await bubbles.getByText(text, { exact: true }).waitFor();
+        const seq = messages.length + 2;
+        const reply = persistedText("assistant", text, { id: runId, seq, runId });
+        messages.push(
+          persistedText("user", question, {
+            id: "mock-user:" + runId,
+            seq: seq - 1,
+            idempotencyKey: runId + ":user",
+          }),
+          reply,
+        );
+        await gateway.setHistoryMessages(messages);
+        await gateway.emitGatewayEvent(
+          "session.message",
+          sessionMessage(reply, runId, seq, session, { clientRunId: runId }),
+        );
+        return runId;
+      };
+      const first = await turn(0, "Which day works?", "Tuesday works.");
+      await gateway.waitForRequest("chat.history");
+      await page.clock.fastForward(31_000);
+      expect(await turn(1, "What time?", "At noon.")).not.toBe(first);
+      expect(await reads()).toBe(1);
+      await gateway.resolveDeferred("chat.history", {
+        sessionInfo: session,
+        messages: messages.slice(0, 3),
+      });
+      await gateway.waitForRequest("chat.history", { after: 1 });
+      await page.waitForFunction(
+        () =>
+          document.querySelector<HTMLElement & { state?: { chatLoading: boolean } }>(
+            'openclaw-chat-pane[aria-hidden="false"]',
+          )?.state?.chatLoading === false,
+      );
+      await expect
+        .poll(() => bubbles.allInnerTexts())
+        .toEqual([ready, "Which day works?", "Tuesday works.", "What time?", "At noon."]);
+      expect(await reads()).toBe(2);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+    } finally {
+      await page.close();
     }
   });
 

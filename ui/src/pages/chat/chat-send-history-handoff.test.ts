@@ -90,76 +90,55 @@ it.each(["in progress", "superseding", "starting at admission"] as const)(
   },
 );
 
-it("sends two turns before a slow terminal refresh and keeps the newer reply", async () => {
-  const initial = idleChatHistory();
-  initial.sessionInfo.sessionId = "conversation";
-  initial.sessionInfo.activeLeafEntryId = "displayed";
-  const held = createDeferred<ChatHistoryResult>();
-  const messages = ["First question", "First answer", "Next question", "Next answer"].map(
-    (content, index) => ({ role: index % 2 ? "assistant" : "user", content }),
-  );
-  const history = vi
-    .fn()
-    .mockResolvedValueOnce(initial)
-    .mockReturnValueOnce(held.promise)
-    .mockResolvedValue({ ...initial, messages });
-  const host = makeChatHost({
-    requestHandlers: { "chat.history": history, "chat.send": { status: "ok", messageSeq: 2 } },
-  });
-  const sends = () =>
-    requestCalls(host.request, "chat.send").map(([, params]) => requireRecord(params, "send"));
-  await loadChatHistory(host, { deferBranches: true });
-  vi.useFakeTimers();
-  await handleSendChat(host, "First question");
-  await vi.advanceTimersByTimeAsync(31_000);
-  const sending = handleSendChat(host, "Next question");
-  try {
-    await vi.dynamicImportSettled();
-    expect(host.chatLoading).toBe(true);
-    expect(sends().map((p) => p.message)).toEqual(["First question", "Next question"]);
-    expect(history).toHaveBeenCalledTimes(2);
-  } finally {
-    vi.useRealTimers();
-    held.resolve({ ...initial, messages: messages.slice(0, 2) });
-    await sending;
-    await vi.dynamicImportSettled();
-    host.sessions.dispose();
-  }
-  expect(history).toHaveBeenCalledTimes(3);
-  expect(sends()).toHaveLength(2);
-  expect(host.chatMessages).toMatchObject(messages);
-});
-
-it("observes a completed turn after a routine refresh sampled the old history", async () => {
+it("sends two turns while an old refresh is pending and reconciles both replies", async () => {
   const initial = idleChatHistory();
   initial.sessionInfo.sessionId = "conversation";
   initial.sessionInfo.activeLeafEntryId = "before";
+  const messages = ["Finish now", "Done", "Next question", "Next answer"].map((content, index) => ({
+    role: index % 2 ? "assistant" : "user",
+    content,
+  }));
   const held = createDeferred<ChatHistoryResult>();
   const history = vi
     .fn()
     .mockResolvedValueOnce(initial)
     .mockReturnValueOnce(held.promise)
     .mockResolvedValue({
-      messages: [{ role: "assistant", content: "Done" }],
+      messages,
       sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "after" },
     });
   const host = makeChatHost({
     requestHandlers: { "chat.history": history, "chat.send": { status: "ok", messageSeq: 2 } },
   });
   await loadChatHistory(host, { deferBranches: true });
+  vi.useFakeTimers();
   const loading = loadChatHistory(host, { deferBranches: true });
   const sending = handleSendChat(host, "Finish now");
+  let followUp: ReturnType<typeof handleSendChat> | undefined;
   try {
     await vi.dynamicImportSettled();
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
     await sending;
+    await vi.advanceTimersByTimeAsync(31_000);
+    followUp = handleSendChat(host, "Next question");
+    await vi.dynamicImportSettled();
+    expect(host.chatLoading).toBe(true);
+    expect(
+      requestCalls(host.request, "chat.send").map(
+        ([, params]) => requireRecord(params, "send").message,
+      ),
+    ).toEqual(["Finish now", "Next question"]);
+    expect(history).toHaveBeenCalledTimes(2);
   } finally {
+    vi.useRealTimers();
     held.resolve(initial);
-    await Promise.all([loading, sending]);
+    await Promise.all([loading, sending, followUp]);
     host.sessions.dispose();
   }
   expect(host.chatDisplayedLeafEntryId).toBe("after");
-  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(history).toHaveBeenCalledTimes(3);
+  expect(host.chatMessages).toMatchObject(messages);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(2);
 });
 
 it.each(["empty", "explicitly empty", "nonempty", "nonempty with null leaf"] as const)(
