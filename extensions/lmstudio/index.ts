@@ -21,6 +21,7 @@ import { LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER, LMSTUDIO_PROVIDER_LABEL } from "./s
 import {
   createLmstudioEmbeddingProvider,
   DEFAULT_LMSTUDIO_EMBEDDING_MODEL,
+  normalizeLmstudioModel,
 } from "./src/embedding-provider.js";
 import {
   normalizeLmstudioConfiguredCatalogEntries,
@@ -33,6 +34,7 @@ const lmstudioMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
   defaultModel: DEFAULT_LMSTUDIO_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: "lmstudio",
+  normalizeModel: ({ model, provider }) => normalizeLmstudioModel(model, provider),
   create: async (options) => {
     const providerId = options.provider?.trim() || "lmstudio";
     const { provider, client, requestedInstanceId } = await createLmstudioEmbeddingProvider({
