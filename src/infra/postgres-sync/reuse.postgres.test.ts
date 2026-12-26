@@ -355,6 +355,9 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         db.prepare("SELECT 'FROM session_inbox' AS label, id FROM session_nodes WHERE id = ?").get(
           73,
         );
+        db.exec(
+          'WITH input AS (SELECT 1 AS id) UPDATE "session_nodes" SET id = input.id FROM input',
+        );
         db.exec('DELETE FROM pg_temp."session_nodes" WHERE id = 42');
         db.exec("SELECT * FROM private_123");
         db.exec(
@@ -366,6 +369,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       ["BEGIN", undefined],
       ["INSERT", "session_nodes"],
       ["SELECT", "session_nodes"],
+      ["UPDATE", "session_nodes"],
       ["DELETE", "session_nodes"],
       ["SELECT", undefined],
       ["SELECT", undefined],
@@ -462,7 +466,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
           { operation: "SELECT", store: family, outcome: "ok" },
         ]);
         expect(batch.statements[0]?.namespace).toBe(
-          (index !== 0 && family !== "other") || target === "public" ? target : undefined,
+          index !== 0 && family !== "other" ? target : undefined,
         );
         close(db);
       }

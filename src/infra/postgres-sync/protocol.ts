@@ -137,7 +137,13 @@ export function preparePostgresQuery(sql: string): {
       const word = /^[A-Za-z_][A-Za-z_0-9$]*/.exec(rest)?.[0];
       if (word) {
         const keyword = word.toUpperCase();
-        if (statementStart) {
+        const startsCommand =
+          statementStart ||
+          (command === "WITH" &&
+            parenDepth === 0 &&
+            previousToken === ")" &&
+            /^(?:SELECT|UPDATE|DELETE|INSERT|MERGE)$/.test(keyword));
+        if (startsCommand) {
           command = keyword;
         }
         if (
@@ -146,7 +152,7 @@ export function preparePostgresQuery(sql: string): {
             previousToken !== "DISTINCT" &&
             (command === "SELECT" || command === "DELETE")) ||
             (keyword === "INTO" && (command === "INSERT" || command === "MERGE")) ||
-            (keyword === "UPDATE" && statementStart))
+            (keyword === "UPDATE" && startsCommand))
         ) {
           const relation =
             /^\s+(?:ONLY\s+)?(?:(?:"[^"]+"|[a-z_][\w$]*)\s*\.\s*)?(?:"([a-z_][\w$]{0,62})"|([a-z_][\w$]{0,62}))(?=\s|[;(]|$)\s*(\()?/i.exec(

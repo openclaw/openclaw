@@ -336,9 +336,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     const multi = !data.readOnly && parameters.length === 0 && sql.includes(";");
     const registeredStore = trace.store && storeFamilies.has(trace.store) ? trace.store : undefined;
     const namespace =
-      (registeredStore || schema === "public") && /^[a-z_][a-z0-9_-]{0,62}$/u.test(schema)
-        ? schema
-        : undefined;
+      registeredStore && /^[a-z_][a-z0-9_-]{0,62}$/u.test(schema) ? schema : undefined;
     let start = performance.now();
     const record = (command: string | undefined, outcome: "ok" | "error") => {
       const end = performance.now();
