@@ -16,6 +16,7 @@ import {
   extractCanvasFromText,
 } from "../../../../src/chat/canvas-render.js";
 import {
+  isSteeringInterruptedExec,
   isToolCallContentType,
   isToolErrorOutput,
   readToolErrorFlag,
@@ -148,8 +149,17 @@ export function isToolCardSkipped(card: ToolCard): boolean {
   );
 }
 
+export function isToolCardInterrupted(card: ToolCard): boolean {
+  return (
+    (card.live !== true || card.completed === true) &&
+    card.isError === true &&
+    card.exitCode === undefined &&
+    card.steeringInterrupted === true
+  );
+}
+
 export function isToolCardError(card: ToolCard): boolean {
-  if (isToolCardSkipped(card)) {
+  if (isToolCardSkipped(card) || isToolCardInterrupted(card)) {
     return false;
   }
   if (card.activity) {
@@ -163,6 +173,9 @@ export function resolveToolCardOutcome(
   card: ToolCard,
   runActive: boolean | undefined,
 ): ToolCardOutcome {
+  if (isToolCardInterrupted(card)) {
+    return "interrupted";
+  }
   if (isToolCardSkipped(card)) {
     return "skipped";
   }
@@ -220,11 +233,13 @@ export function isRoutineWidgetReceipt(card: ToolCard): boolean {
 export function projectToolCardActivityOutcome(
   outcome: ToolCardOutcome,
 ): Pick<NonNullable<ToolCard["activity"]>, "status" | "unpairedCall"> {
-  return outcome === "unrecorded"
-    ? { unpairedCall: true }
-    : {
-        status: outcome === "succeeded" ? "completed" : outcome === "unknown" ? undefined : outcome,
-      };
+  if (outcome === "unrecorded") {
+    return { unpairedCall: true };
+  }
+  if (outcome === "unknown" || outcome === "interrupted") {
+    return { status: undefined };
+  }
+  return { status: outcome === "succeeded" ? "completed" : outcome };
 }
 
 export function extractToolPreview(outputText: string | undefined): CanvasToolPreview | undefined {
@@ -359,11 +374,7 @@ function extractToolCards(message: unknown): ToolCard[] {
   const fallbackMatchedCards = new WeakSet<ToolCard>();
   const transcriptMessageId = resolveTranscriptMessageId(m);
   const messageRunId = readSessionMessageIdentity(m)?.runId ?? readNonBlankString(m.runId);
-  const readResult = (
-    item: Record<string, unknown>,
-    browserToolName: string,
-    standalone = false,
-  ) => {
+  const readResult = (item: Record<string, unknown>, toolName: string, standalone = false) => {
     const text = extractToolText(item);
     const details = item.details ?? m.details;
     const metadata = asNullableRecord(item["__openclaw"]);
@@ -394,9 +405,12 @@ function extractToolCards(message: unknown): ToolCard[] {
       toolOutput: readToolOutputMetadata(item) ?? readToolOutputMetadata(m),
       ...(details !== undefined ? { details } : {}),
       ...(isError !== undefined ? { isError } : {}),
+      ...(isError === true && isSteeringInterruptedExec(toolName, item.details)
+        ? { steeringInterrupted: true as const }
+        : {}),
       ...(exitCode !== undefined ? { exitCode } : {}),
       ...(typeof bridgeDispatchStarted === "boolean" ? { bridgeDispatchStarted } : {}),
-      ...(catalogSource ? {} : extractToolPresentation(details, text, browserToolName)),
+      ...(catalogSource ? {} : extractToolPresentation(details, text, toolName)),
     };
   };
 
@@ -469,6 +483,7 @@ function extractToolCards(message: unknown): ToolCard[] {
       Object.assign(existing, result, {
         preview: result.preview,
         browserTab: result.browserTab,
+        steeringInterrupted: result.steeringInterrupted,
       });
       continue;
     }

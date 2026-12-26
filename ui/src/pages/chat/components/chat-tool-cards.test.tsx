@@ -417,46 +417,94 @@ it.each([
   expect(saved).not.toHaveProperty("activity");
 });
 
+const interruptedExecDetails = {
+  status: "interrupted",
+  reason: "user_steer",
+  partialResult: { status: "running" },
+};
+
 it.each([
-  [2, "completed", false, "Exit code 2"],
-  [0, "error", true, "failed"],
-  [undefined, "error", true, "failed"],
-] as const)("shows prepared failure (%s)", async (exitCode, status, isError, label) => {
+  { details: { status: "completed", exitCode: 2 }, isError: false, label: "Exit code 2" },
+  { details: { status: "error", exitCode: 0 }, isError: true, label: "failed" },
+  { details: { status: "error" }, isError: true, label: "failed" },
+  { details: interruptedExecDetails, isError: true, label: "interrupted" },
+  {
+    details: { ...interruptedExecDetails, partialResult: { status: "running", exit_code: 1 } },
+    isError: true,
+    label: "failed",
+  },
+  {
+    details: { ...interruptedExecDetails, partialResult: { status: "failed", exitCode: 7 } },
+    isError: true,
+    label: "failed",
+  },
+  {
+    details: undefined,
+    isError: true,
+    label: "failed",
+    stdout: JSON.stringify(interruptedExecDetails),
+  },
+])("shows the prepared command outcome $label in live and saved rows", async (scenario) => {
+  const { details, isError, label } = scenario;
+  const exitCode = details && "exitCode" in details ? details.exitCode : undefined;
   const host = createHost({ chatRunId: "command-run" });
   const args = { command: "check-report" };
-  const result = {
-    content: [{ type: "text", text: "Validation report" }],
-    details: { status, exitCode },
-  };
+  const stdout = scenario.stdout ?? "Validation report";
+  const result = { content: [{ type: "text", text: stdout }], details };
   const tool = { toolCallId: "check", name: "exec" };
   const end = { phase: "result" as const, ...tool, isError, result };
+  const activity = projectAgentToolActivity({ ...end, args });
   handleAgentEvent(host, agentEvent("command-run", 1, "tool", { phase: "start", ...tool, args }));
   handleAgentEvent(host, agentEvent("command-run", 2, "tool", end));
-  handleAgentEvent(
-    host,
-    agentEvent("command-run", 3, "item", projectAgentToolActivity({ ...end, args })),
-  );
-  const card = extractToolCardsCached(host.chatToolMessages[0])[0]!;
-  expect(card.exitCode).toBe(exitCode);
-  expect(card).toMatchObject({
-    isError,
-    completed: true,
-    outputText: "Validation report",
-    details: result.details,
-  });
+  handleAgentEvent(host, agentEvent("command-run", 3, "item", activity));
 
-  const container = await mountCard(card, {
-    messageKey: "result",
-    runActive: true,
-    expanded: false,
+  const saved = {
+    role: "assistant",
+    messageId: "stored-check",
+    content: [
+      {
+        type: "toolCall",
+        id: tool.toolCallId,
+        name: tool.name,
+        arguments: args,
+        ...(scenario.stdout ? { details: interruptedExecDetails } : {}),
+      },
+      { type: "toolResult", ...tool, ...result, isError },
+    ],
+  };
+  const history = attachHistoryActivity({
+    messages: [saved],
+    activity: [{ messageId: saved.messageId, items: [activity] }],
   });
-  expect(textOf(container, ".chat-tool-msg-summary")).toContain(label);
-  expect(textOf(container, ".chat-tool-row__prompt")).toBe(exitCode === undefined ? "Run" : "Ran");
-  await mountCard(card, { messageKey: "result", runActive: true }, container);
-  expect(textOf(container, ".chat-tool-card__outcome")).toBe(label);
-  expect(query(container, ".chat-tool-row--running")).toBeNull();
-  expect(container.textContent).toContain("Validation report");
-  expect(container.textContent).toContain("check-report");
+  const container = document.createElement("div");
+  const interrupted = label === "interrupted";
+  for (const [message, runActive] of [
+    [host.chatToolMessages[0], true],
+    [history.messages[0], false],
+  ] as const) {
+    const card = extractToolCardsCached(message)[0]!;
+    expect(card).toMatchObject({ isError, completed: true, outputText: stdout });
+    expect(card.exitCode).toBe(exitCode);
+    expect(card.steeringInterrupted).toBe(interrupted ? true : undefined);
+    if (interrupted) {
+      expect(card.activity?.status).toBe("failed");
+    }
+
+    await mountCard(card, { messageKey: "result", runActive, expanded: false }, container);
+    expect(textOf(container, ".chat-tool-msg-summary")).toContain(label);
+    if (interrupted) {
+      expect(query(container, ".chat-tool-failure")).toBeNull();
+    }
+    expect(textOf(container, ".chat-tool-row__prompt")).toBe(
+      exitCode === undefined ? "Run" : "Ran",
+    );
+    await mountCard(card, { messageKey: "result", runActive }, container);
+    expect(textOf(container, ".chat-tool-card__outcome")).toBe(label);
+    expect(Boolean(query(container, ".chat-tool-card--error"))).toBe(!interrupted);
+    expect(query(container, ".chat-tool-row--running")).toBeNull();
+    expect(container.textContent).toContain(scenario.stdout ? "user_steer" : stdout);
+    expect(container.textContent).toContain("check-report");
+  }
 });
 
 it.each([

@@ -3062,7 +3062,7 @@ describe("shared chat history transient recovery", () => {
       const steering = steerQueuedChatMessage(b, "pending-input:later");
       const steer = reads().at(-1)!;
       expect(steer).toMatchObject({ method: "chat.steerNow", params: { runId: "later" } });
-      socket.emitMessage(gatewaySuccessFrame(steer.id, { status: "interrupted", tools: [] }));
+      socket.emitMessage(gatewaySuccessFrame(steer.id, { status: "accepted" }));
       await vi.dynamicImportSettled();
       const refresh = history().at(-1)!;
       expect(refresh.params).toMatchObject({ limit: 20, inputRunIds: ["first", "later"] });

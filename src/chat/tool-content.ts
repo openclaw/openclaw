@@ -1,4 +1,5 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 
 const TOOL_USE_ID_FIELDS = [
@@ -49,6 +50,23 @@ export function resolveToolUseId(block: ToolContentBlock): string | undefined {
 export function readToolErrorFlag(value: Record<string, unknown>): boolean | undefined {
   const raw = value.isError ?? value.is_error;
   return typeof raw === "boolean" ? raw : undefined;
+}
+
+export function isSteeringInterruptedExec(name: unknown, details: unknown): boolean {
+  if (name !== "exec" && name !== "bash") {
+    return false;
+  }
+  const result = asOptionalRecord(details);
+  const partial = asOptionalRecord(result?.partialResult);
+  return (
+    result?.status === "interrupted" &&
+    result.reason === "user_steer" &&
+    partial?.status === "running" &&
+    partial.exitCode == null &&
+    partial.exit_code == null &&
+    result.exitCode == null &&
+    result.exit_code == null
+  );
 }
 
 const TOOL_NOT_FOUND_PATTERN = /^tool not found\.?$/i;

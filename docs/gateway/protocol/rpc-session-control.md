@@ -458,7 +458,7 @@ Pending history items carry
 only for `available`. `sessions.changed` with reason
 `agent.input.steering` means it changed.
 
-With `retryQueued: true`, a queued followup joins the current reply (**Steer**). It
+With `retryQueued: true`, the client asks a queued followup to join the current reply (**Steer**). It
 uses that reply's model. The result (`ChatSteerResultSchema`) has no tools list:
 
 | `status`   | Meaning                                                                                                                                                                                       |
@@ -467,8 +467,12 @@ uses that reply's model. The result (`ChatSteerResultSchema`) has no tools list:
 | `queued`   | Not joined, with a reason: `no_active_run`, `target_ended`, `delivery_unavailable`, `unavailable`, `incompatible` (settings or policy mismatch), or `busy` (another operation has the input). |
 | `settled`  | No longer available for retry.                                                                                                                                                                |
 
-`steerOutcome` holds the last refusal. If you do not know whether a message was delivered, do not send
-it again: the agent could read it twice.
+A retry can remove the composer action while the input is still pending.
+Track the run ID through pending history and receipts. A missing action
+does not confirm consumption.
+
+`steerOutcome` holds the last refusal. If the reply to `chat.steerNow` is unconfirmed,
+read `chat.history` with the original run ID in `inputRunIds` to check custody before retrying.
 
 ### Dismiss cancelled input
 

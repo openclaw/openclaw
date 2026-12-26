@@ -34,7 +34,7 @@ This page covers ordinary messages in `steer` mode. For the explicit command, se
 The agent reads a steer between steps, not in the middle of one:
 
 - The current model response finishes normally.
-- A tool that is already running finishes. In the Control UI, **Steer** ends a wait for subagents or a background process, but lets a foreground command finish. Other clients and channels can also end the wait for a foreground command; the command continues in the background.
+- **Steer** can release a wait for subagents or a background process. On supported backends it can also move a foreground command to the background. The command keeps running. If the current tool cannot be interrupted, the correction waits.
 - Tool calls that have not started can be skipped. The first tool call of a response always runs, and a steer never skips tools that were started in parallel before it arrived.
 - The model then sees the tool results and your message together, before it decides what to do next.
 
@@ -76,10 +76,12 @@ The exception is Telegram, which shows a
 
 Waiting messages are labeled **Queued** and appear above the composer, including
 after a reconnect. **Queue** waits until the turn ends. **Steer** gives one message
-priority and shows **Steering…** until the message enters the conversation. If the
-current reply cannot take it, it starts the next turn under its sender's
-permissions. **Stop** ends the current turn. While your own turn waits for an answer to a
-[question](/tools/ask-user) in this chat, a message you type steers, even with **Queue**.
+priority and shows **Steering…** until the message enters the conversation. See
+[Control UI follow-ups](/web/control-ui/chat#follow-ups-while-the-agent-is-working)
+for foreground commands and **Send now**. If the current reply cannot take the
+message, it starts the next turn under its sender's permissions. **Stop** ends the
+current turn. While your own turn waits for an answer to a [question](/tools/ask-user)
+in this chat, a message you type steers, even with **Queue**.
 
 A message that appears in the chat, or a send that was acknowledged, has not
 necessarily been read by the model yet.

@@ -55,6 +55,7 @@ async function fixture(
   signal: AbortSignal,
   fallback: boolean,
   modelRequest = false,
+  afterTool = false,
 ) {
   const cfg = rolePolicyConfig();
   setRuntimeConfigSnapshot(cfg);
@@ -130,10 +131,15 @@ async function fixture(
       _media: unknown,
       _order: unknown,
       identity?: string,
+      _canInject?: unknown,
+      _context?: unknown,
+      _prepare?: unknown,
+      _onAccepted?: unknown,
+      timing?: "after-tool",
     ) => {
       const queued = user(text);
       setSteeringMessageIdentity(queued, identity);
-      agent.steer(queued);
+      agent.admitSteeringMessage(queued, timing)();
     },
     subscribe: (
       listener: Parameters<
@@ -210,6 +216,7 @@ async function fixture(
       text: "Use the correction.",
       options: {
         waitForTranscriptCommit: true,
+        steeringTiming: afterTool ? "after-tool" : undefined,
         deliveryTimeoutMs: fallback ? 120_000 : undefined,
         assertCurrent,
       },
@@ -217,6 +224,9 @@ async function fixture(
   };
   const attempt = expectDefined(await start(), "steering attempt");
   expect(await attempt.acceptance).toBe(true);
+  if (afterTool) {
+    input.steer = { timing: "after-tool", retry: async () => undefined };
+  }
   const dispatch = vi.fn(async (followup: ReturnType<typeof createQueueTestRun>) => {
     await agent.prompt(user(followup.prompt));
   });
@@ -303,6 +313,78 @@ async function fixture(
     },
   };
 }
+
+it.for([
+  { interruptible: true, saved: false },
+  { interruptible: false, saved: false },
+  { interruptible: true, saved: true },
+])(
+  "offers explicit Send now with an after-tool input ($interruptible, saved Steer=$saved)",
+  async ({ interruptible, saved }, { signal }) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      await using f = await fixture(interruptible, signal, false, false, true);
+      if (saved) {
+        expectDefined(f.input.steer, "saved steer timing").requestedAtSequence = f.input.sequence;
+      }
+      expect(f.toolSignal.aborted).toBe(false);
+      expect(f.requests).toHaveLength(1);
+      expect((await f.page()).items[0]?.steerNow).toEqual({
+        status: interruptible ? "available" : "blocked",
+        tools: ["held_tool"],
+      });
+      const sends = await Promise.all([f.send(), f.send()]);
+      for (const result of sends) {
+        expect(result).toEqual([
+          true,
+          { status: interruptible ? "interrupted" : "blocked", tools: ["held_tool"] },
+        ]);
+      }
+      expect(f.toolSignal.aborted).toBe(interruptible);
+      if (!interruptible) {
+        f.released.resolve();
+      }
+      f.cleanup.resolve();
+      await f.finishRun();
+      await f.attempt.outcome;
+      expect(
+        f.agent.state.messages.filter(
+          (message) => message.role === "user" && message.content === "Use the correction.",
+        ),
+      ).toHaveLength(1);
+      expect(f.cancel).not.toHaveBeenCalled();
+    });
+  },
+);
+
+it("waits for an interruptible tool to finish with saved Steer", async ({ signal }) => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    await using f = await fixture(true, signal, false, false, true);
+    expectDefined(f.input.steer, "saved steer timing").requestedAtSequence = f.input.sequence;
+    expect((await f.page()).items[0]?.steerNow?.status).toBe("available");
+    expect(f.toolSignal.aborted).toBe(false);
+    expect(f.requests).toHaveLength(1);
+    f.released.resolve();
+    f.cleanup.resolve();
+    await f.finishRun();
+    await f.attempt.outcome;
+    expect(f.interruption).not.toHaveBeenCalled();
+    expect(f.requests.at(-1)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: "toolResult",
+          content: [{ type: "text", text: "settled" }],
+        }),
+        expect.objectContaining({ role: "user", content: "Use the correction." }),
+      ]),
+    );
+    expect(f.requests).toHaveLength(2);
+    expect(
+      f.agent.state.messages.filter(
+        (message) => message.role === "user" && message.content === "Use the correction.",
+      ),
+    ).toHaveLength(1);
+  });
+});
 
 it.for([false, true])(
   "interrupts tools once and delivers one input after fallback=%s",

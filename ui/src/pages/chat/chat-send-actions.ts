@@ -1,6 +1,8 @@
+import type { ChatSteerResult } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
+import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import {
   chatQueueMovableSegments,
   compareChatQueueOrder,
@@ -12,8 +14,10 @@ import {
   hasValidQueuedRoutingSessionKey,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import type { ChatErrorState } from "./chat-error-state.ts";
 import {
   getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
@@ -25,7 +29,12 @@ import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
-import { getChatPendingInputs, requestPendingInputPage } from "./chat-pending-inputs.ts";
+import {
+  clearQueuedSteerFeedback,
+  getChatPendingInputs,
+  requestPendingInputPage,
+  setQueuedSteerFeedback,
+} from "./chat-pending-inputs.ts";
 import { isQueuedSendInlineState } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
@@ -48,8 +57,12 @@ import {
 export { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
 
 registerChatGoalsEnglish();
+registerChatSystemNoticeEnglish();
 
-export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
+export async function steerQueuedChatMessage(
+  host: ChatHost & ChatErrorState,
+  id: string,
+): Promise<void> {
   if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
     return;
   }
@@ -68,8 +81,10 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     ) {
       return;
     }
-    setChatError(host, null);
-    const current = captureChatConnectionOwner(host, false);
+    const { runId } = input;
+    clearQueuedSteerFeedback(view);
+    const connectionIsCurrent = captureChatConnectionOwner(host, false);
+    const current = () => connectionIsCurrent() && getChatPendingInputs(host) === view;
     const client = host.client;
     const steering: typeof input = {
       ...input,
@@ -82,26 +97,47 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
       chatRunPresentation(host).publish();
     };
     show(input, steering);
-    const result = await client
-      .request("chat.steerNow", {
+    let result: ChatSteerResult | undefined;
+    let requestError: unknown;
+    try {
+      result = await client.request<ChatSteerResult>("chat.steerNow", {
         sessionKey: view.sessionKey,
         agentId: view.agentId,
         sessionId: view.sessionId,
-        runId: input.runId,
+        runId,
         retryQueued: true,
-      })
-      .catch(() => undefined);
-    if (!result) {
+      });
+    } catch (error) {
+      requestError = error;
+    }
+    if (!current()) {
+      return;
+    }
+    if (result?.status === "queued") {
+      const reason = result.reason;
+      setQueuedSteerFeedback(
+        host,
+        view,
+        runId,
+        t(
+          reason === "no_active_run"
+            ? "chat.pendingInputs.steerNoActiveRun"
+            : reason === "target_ended"
+              ? "chat.pendingInputs.steerTargetEnded"
+              : "chat.pendingInputs.steerQueued",
+        ),
+      );
       show(steering, input);
+    } else if (result?.status !== "accepted" && result?.status !== "settled") {
+      const detail = requestError === undefined ? "" : formatUiError(requestError);
+      setQueuedSteerFeedback(
+        host,
+        view,
+        runId,
+        [t("chat.pendingInputs.steerUnconfirmed"), detail].filter(Boolean).join("\n"),
+      );
     }
-    if (!current() || getChatPendingInputs(host) !== view) {
-      return;
-    }
-    if (!result && !client.connected) {
-      setChatError(host, t("chat.pendingInputs.steerUnconfirmed"));
-      return;
-    }
-    await requestPendingInputPage(host, view.before, result ? "after-steer" : "refresh");
+    await requestPendingInputPage(host, view.before, "after-steer");
     return;
   }
   const source = locateVisibleQueuedMessage(host, id);

@@ -386,25 +386,19 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
   if (!("injection" in resolved)) {
     return undefined;
   }
-  const control =
-    input.steer?.timing === "after-tool"
-      ? undefined
-      : resolved.backend.messageInjectionV2?.steerNow;
+  const control = resolved.backend.messageInjectionV2?.steerNow;
   return { pending, control, queuedFollowup };
 }
 
 export function readSessionControllerSteerNow(
   input: SessionControllerInput,
 ): ReplySteerNowState | undefined {
-  if (
-    input.steer?.requestedAtSequence !== undefined &&
-    (input.phase === "waiting" || input.phase === "injecting") &&
-    !input.claim
-  ) {
-    return { status: "blocked", tools: [] };
-  }
   const selected = resolvePendingSteerControl(input);
   if (
+    (input.steer?.requestedAtSequence !== undefined &&
+      (!selected || input.steer.result) &&
+      (input.phase === "waiting" || input.phase === "injecting") &&
+      !input.claim) ||
     (selected?.queuedFollowup && !selected.pending.retry) ||
     (!input.steerNow &&
       input.steer?.result &&

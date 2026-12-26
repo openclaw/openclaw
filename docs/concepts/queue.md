@@ -88,6 +88,9 @@ same room gets short previews of up to 20 of them as background context.
 - Options combine: `/queue collect debounce:0.5s cap:25 drop:summarize`
 - `/queue default` or `/queue reset` clears the override.
 
+See [Control UI follow-ups](/web/control-ui/chat#follow-ups-while-the-agent-is-working)
+for when **Steer** waits for a command and **Send now** can end the wait.
+
 ### Precedence
 
 Mode: session `/queue` override, then `messages.queue.byChannel.<channel>`, then
