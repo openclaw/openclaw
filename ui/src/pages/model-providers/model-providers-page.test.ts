@@ -184,6 +184,29 @@ describe("ModelProvidersPage agent scope", () => {
     expect(page.querySelector("openclaw-model-setup-page")).toBeNull();
   });
 
+  it("keeps a signed-in provider and catalog Retry visible before config arrives", async () => {
+    const { context, config } = createPendingConfigHarness();
+    const loading = context.runtimeConfig.ensureLoaded();
+    await waitForSolid(() => expect(context.runtimeConfig.state.configLoading).toBe(true));
+    const page = createPage(context);
+    const failure = "Provider catalog unavailable";
+    publishRouteData(page, {
+      ...EMPTY_MODEL_PROVIDERS_DATA,
+      authStatus: createAuthStatus(),
+      catalogRequestFailed: true,
+      catalogError: failure,
+      updatedAt: 1,
+    });
+    mountPage(page);
+    const alert = () => page.querySelector('.model-providers__catalog-progress[role="alert"]');
+    await waitForSolid(() => expect(alert()?.textContent).toContain(failure));
+    expect(context.runtimeConfig.state.configLoading).toBe(true);
+    expect(page.querySelector('[data-provider-id="openai"]')).not.toBeNull();
+    expect(alert()?.querySelector("button")?.disabled).toBe(false);
+    config.resolve({ config: {}, hash: "empty", valid: true });
+    await loading;
+  });
+
   it("places saved providers before the catalog when config arrives after auth", async () => {
     const { context, config } = createPendingConfigHarness();
     const page = appendPage(context);

@@ -176,6 +176,20 @@ function renderProviderNoticeRow(text: string, detail?: string) {
   );
 }
 
+export function hasProviderDetails(
+  data: Pick<
+    ModelProvidersViewProps,
+    "cards" | "error" | "providerUsageFailed" | "providerUsageStalled"
+  >,
+): boolean {
+  return (
+    data.cards.length > 0 ||
+    Boolean(data.error) ||
+    data.providerUsageFailed ||
+    data.providerUsageStalled
+  );
+}
+
 export function ModelProviders(props: ModelProvidersViewProps) {
   const [manageRequest, setManageRequest] = createSignal<{ id: string }>();
   const connected = createMemo(() => {
@@ -196,6 +210,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     }
     return ids;
   });
+  const showProviderAccess = createMemo(() => !props.loading && hasProviderDetails(props));
   const providerSetUp = () => props.cards.some(isProviderUsable);
   // Keep section order stable while provider details reload.
   const placement = createMemo<"new" | "saved" | "connected" | undefined>((previous) => {
@@ -291,15 +306,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       <Show when={props.loading && placement() === "connected"}>
         <SettingsLoadingSkeleton rows={2} />
       </Show>
-      <Show
-        when={
-          !props.loading &&
-          (props.cards.length > 0 ||
-            props.error ||
-            props.providerUsageFailed ||
-            props.providerUsageStalled)
-        }
-      >
+      <Show when={showProviderAccess()}>
         <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
           <ProviderAccess {...props} manageRequest={manageRequest()} />
         </div>
