@@ -35,6 +35,7 @@ import { createWorkerEnvironmentStore } from "./store.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import { WorkerWorkspaceReconciliationError } from "./worker-turn-failure.js";
 import * as worker from "./worker-turn-launcher.test-support.js";
+import { WorkerWorkspaceFinalFenceError } from "./workspace-finalize.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 
 const handshake = vi.hoisted(() => ({
@@ -356,8 +357,10 @@ it("settles a remote-exec result after heartbeat timeout retires final verificat
       signal,
     );
     expect(outcome).toBeInstanceOf(WorkerWorkspaceReconciliationError);
+    expect((outcome as WorkerWorkspaceReconciliationError).cause).toBeInstanceOf(
+      WorkerWorkspaceFinalFenceError,
+    );
     expect((outcome as WorkerWorkspaceReconciliationError).cause).toMatchObject({
-      name: "WorkerWorkspaceFinalFenceError",
       reclaimDisposition: "preserve-result",
     });
     await withinTest(waitForSessionRunEnd(worker.SESSION_ID, null), signal);

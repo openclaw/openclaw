@@ -4,7 +4,7 @@ import type {
 } from "./tunnel-contract.js";
 import type { WorkerWorkspaceApplyResult } from "./workspace-reconcile.js";
 
-class WorkerWorkspaceFinalFenceError extends Error {
+export class WorkerWorkspaceFinalFenceError extends Error {
   readonly reclaimDisposition: "retry" | "preserve-result";
 
   constructor(cause: unknown, reclaimDisposition: "retry" | "preserve-result") {
@@ -12,10 +12,6 @@ class WorkerWorkspaceFinalFenceError extends Error {
     this.name = "WorkerWorkspaceFinalFenceError";
     this.reclaimDisposition = reclaimDisposition;
   }
-}
-
-export function isRetryableWorkspaceFenceError(error: unknown): boolean {
-  return error instanceof WorkerWorkspaceFinalFenceError && error.reclaimDisposition === "retry";
 }
 
 export async function verifyReconciledWorkspaceFinal(

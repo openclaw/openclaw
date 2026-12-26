@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it as baseIt, onTestFinished, vi } from "vitest";
+import { expect, it as baseIt } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
@@ -15,7 +15,6 @@ import { captureSessionTranscriptTargetBinding } from "../config/sessions/transc
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { CURRENT_SESSION_VERSION } from "../config/sessions/version.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { onSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -243,12 +242,9 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
   );
   const firstError = `snapshot rejected token=${secret} ${"detail ".repeat(200)}`;
 
-  const updates = vi.fn();
-  onTestFinished(onSessionTranscriptUpdate(updates));
   await reportFailure(firstError);
   await reportFailure(firstError);
 
-  expect(updates).toHaveBeenCalledOnce();
   const firstEvents = await readRecoveryEvents();
   expect(firstEvents).toMatchObject([
     {
@@ -274,7 +270,7 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
     { content: "Cloud workspace recovery attempt failed: snapshot verification failed" },
     {
       content:
-        "OpenClaw couldn’t save this chat’s latest files. Reason: OpenClaw can’t read notes/it's private.txt on the device. Fix the cause, then send a message to save them. Until then, they stay on the device. Folder on the device: /device/workspace",
+        "OpenClaw couldn’t save this chat’s latest files. Reason: OpenClaw can’t read notes/it's private.txt on the device. Fix the cause, then send a message to save them. Until then, they stay on the device.",
     },
     {
       content:

@@ -1,7 +1,6 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import {
   appendSessionTranscriptReport,
-  publishTranscriptUpdate,
   readLatestSessionTranscriptReport,
   type SessionTranscriptWriteScope,
 } from "../config/sessions/session-accessor.js";
@@ -174,7 +173,6 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
       }, "Cloud workspace history note");
     },
     reportFailure: async (failure: string, unsaved?: UnsavedWorkerWorkspace) => {
-      let added = false;
       await withWorkerTranscript(
         () =>
           appendSessionTranscriptReport(target, {
@@ -186,7 +184,6 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
                 ? formatUnsavedWorkerWorkspace(error, unsaved)
                 : `Cloud workspace recovery attempt failed: ${error}`;
               if (latestRecovery?.content !== content) {
-                added = true;
                 return {
                   customType: WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE,
                   content,
@@ -199,9 +196,6 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
           }),
         "Cloud workspace recovery",
       );
-      if (added) {
-        await publishTranscriptUpdate(target);
-      }
     },
   };
 }

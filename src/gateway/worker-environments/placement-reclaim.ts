@@ -28,7 +28,7 @@ import { boundedWorkerError } from "./worker-error.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
   verifyReconciledWorkspaceFinal,
-  isRetryableWorkspaceFenceError,
+  WorkerWorkspaceFinalFenceError,
 } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 import {
@@ -476,7 +476,10 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                 !moveIntent &&
                 request.discardUnsaved === true &&
                 !(failure instanceof WorkerTunnelOwnerDisconnectedError) &&
-                !isRetryableWorkspaceFenceError(failure) &&
+                !(
+                  failure instanceof WorkerWorkspaceFinalFenceError &&
+                  failure.reclaimDisposition === "retry"
+                ) &&
                 !options.isShuttingDown?.() &&
                 !wasAccepted()
               ) {
@@ -500,9 +503,10 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                   return released;
                 }
               }
-              await cancelUnstagedFailedReclaim(isRetryableWorkspaceFenceError(failure)).catch(
-                () => undefined,
-              );
+              await cancelUnstagedFailedReclaim(
+                error instanceof WorkerWorkspaceFinalFenceError &&
+                  error.reclaimDisposition === "retry",
+              ).catch(() => undefined);
               const pendingReclaimResult = await findPendingWorkerWorkspaceResult(
                 placements,
                 reclaimClaim,

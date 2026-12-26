@@ -37,10 +37,10 @@ export function formatUnsavedWorkerWorkspace(
   if (chat === "stopped") {
     return `OpenClaw couldn’t save this chat’s latest files, so they were discarded when the chat stopped. ${reason}`;
   }
-  return `OpenClaw couldn’t save this chat’s latest files. ${reason} Fix the cause, then send a message to save them. Until then, they stay on the device. Folder on the device: ${directory}`;
+  return `OpenClaw couldn’t save this chat’s latest files. ${reason} Fix the cause, then send a message to save them. Until then, they stay on the device.`;
 }
 
-export function isPairedDeviceEnvironment(
+function isPairedDeviceEnvironment(
   environment: WorkerEnvironmentRecord | undefined,
 ): environment is WorkerEnvironmentRecord {
   return Boolean(

@@ -16,7 +16,6 @@ import type { WorkerEnvironmentService } from "./service.js";
 import {
   hasAppliedWorkspaceSave,
   holdsUnsavedDeviceWorkspace,
-  isPairedDeviceEnvironment,
 } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { releaseClaimIfOwned, type WorkerTurnAdmissionOptions } from "./worker-turn-admission.js";
@@ -65,16 +64,15 @@ async function releaseFailedWorkspaceSave(
   pending: WorkerWorkspacePendingResult,
   error: unknown,
 ): Promise<void> {
-  const environment = options.environments.get(placement.environmentId);
-  const applied = await hasAppliedWorkspaceSave(options.placements, pending);
-  if (!applied && holdsUnsavedDeviceWorkspace(environment, placement, pending)) {
-    await options.placements.cancelWorkspaceResultAndReleaseTurn(claim, { reason: "save-failed" });
-  } else if (
-    isPairedDeviceEnvironment(environment) &&
-    (applied || pending.stagedResultRef !== null) &&
-    pending.workspaceAcceptedAtMs === null
+  if (
+    holdsUnsavedDeviceWorkspace(
+      options.environments.get(placement.environmentId),
+      placement,
+      pending,
+    ) &&
+    !(await hasAppliedWorkspaceSave(options.placements, pending))
   ) {
-    await options.placements.handoffWorkspaceResultRecovery(claim);
+    await options.placements.cancelWorkspaceResultAndReleaseTurn(claim, { reason: "save-failed" });
   } else {
     await options.placements.failWorkspaceResultAndReleaseTurn(pending, error);
   }
