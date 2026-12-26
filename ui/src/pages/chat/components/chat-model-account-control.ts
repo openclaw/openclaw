@@ -138,6 +138,33 @@ export function renderChatModelAccountControl(
           canonicalModelAuthProviderId(provider),
       )
       .flatMap((p) => p.profiles) ?? [];
+  const accountsById = new Map(
+    currentInventory.accounts
+      .filter((account) => account.provider === provider)
+      .map((account) => [account.authProfileId, account] as const),
+  );
+  const now = Date.now();
+  for (const profile of profiles) {
+    if (
+      accountsById.has(profile.profileId) ||
+      !["ok", "expiring", "static"].includes(profile.status) ||
+      (profile.disabledUntil ?? 0) > now ||
+      (profile.cooldownUntil ?? 0) > now ||
+      ((profile.blockedUntil ?? 0) > now &&
+        (profile.blockedScope !== "model" ||
+          profile.blockedModel === params.model ||
+          profile.blockedModel === params.model.slice(params.model.indexOf("/") + 1)))
+    ) {
+      continue;
+    }
+    accountsById.set(profile.profileId, {
+      authProfileId: profile.profileId,
+      provider,
+      label: profile.displayName || profile.email || profile.profileId,
+      authType: profile.type,
+      selected: false,
+    });
+  }
   const email = (profileId: string | undefined) =>
     profiles.find((profile) => profile.profileId === profileId)?.email;
   const selectedProfile = profiles.find((profile) => profile.profileId === currentId);
@@ -151,7 +178,7 @@ export function renderChatModelAccountControl(
   const description = (account: UserModelAccount | undefined) =>
     email(account?.authProfileId) ??
     (account &&
-    currentInventory.accounts.some(
+    [...accountsById.values()].some(
       (candidate) =>
         candidate.authProfileId !== account.authProfileId &&
         candidate.provider === account.provider &&
@@ -169,14 +196,10 @@ export function renderChatModelAccountControl(
     {
       value: currentValue,
       label: selectedLabel,
-      description:
-        email(currentId) ??
-        description(
-          currentInventory.accounts.find((account) => account.authProfileId === currentId),
-        ),
+      description: email(currentId) ?? description(accountsById.get(currentId ?? "")),
     },
-    ...currentInventory.accounts
-      .filter((account) => account.provider === provider && account.authProfileId !== currentId)
+    ...[...accountsById.values()]
+      .filter((account) => account.authProfileId !== currentId)
       .map((account) => ({
         value: `account:${account.authProfileId}`,
         label: account.label,
@@ -200,11 +223,11 @@ export function renderChatModelAccountControl(
       event.preventDefault();
       void loadAccounts(currentInventory, client, currentInventory.nextCursor);
     } else {
-      const account = currentInventory.accounts.find(
-        (candidate) =>
-          `account:${candidate.authProfileId}` === value && candidate.provider === provider,
-      );
-      if (account) {
+      if (!value.startsWith("account:")) {
+        return;
+      }
+      const account = accountsById.get(value.slice("account:".length));
+      if (account?.provider === provider) {
         void params.onSelect(account);
       }
     }
