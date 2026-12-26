@@ -65,7 +65,7 @@ export function createSessionEventReplyDelivery(params: {
   prepareCurrent: () => Promise<void>;
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
-  sourceReplyDelivered: () => boolean;
+  shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -123,7 +123,7 @@ export function createSessionEventReplyDelivery(params: {
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
-        (kind === "final" && params.sourceReplyDelivered())
+        (kind === "final" && params.shouldSuppressFinal(payload))
       ) {
         return;
       }

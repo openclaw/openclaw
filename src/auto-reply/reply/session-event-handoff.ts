@@ -624,7 +624,11 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
-    sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    shouldSuppressFinal: (payload) =>
+      sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
+      (options.source === "cron" &&
+        (payload.isError === true ||
+          (terminalOutcome !== undefined && terminalOutcome.status !== "ok"))),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
