@@ -421,7 +421,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
     },
   );
 
-  it("keeps a quiet ACP tool call alive past the semantic stall window and delivers the final reply", async () => {
+  it("keeps a quiet background ACP command alive past the quiet-tool allowance and delivers the final reply", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const start = Date.now();
     const toolStarted = createDispatchGate();
@@ -438,8 +438,10 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         title: "cargo build",
         text: "Running cargo build",
       };
+      vi.setSystemTime(start + 30_000);
+      yield { type: "text_delta", text: "Waiting for the build. " };
       await toolStarted.wait();
-      vi.setSystemTime(start + 10 * 60_000);
+      vi.setSystemTime(start + 20 * 60_000);
       yield {
         type: "tool_call",
         tag: "tool_call_update",
@@ -468,7 +470,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       await awaitGateBeforeSettlement(toolStarted.started, turn, "ACP tool start was not consumed");
       const operation = expectDefined(source?.claim?.operation, "ACP reply operation");
       const watchdog = operation.watchdog;
-      expect(watchdog.snapshot().semanticProgressAtMs).toBe(start);
+      expect(watchdog.snapshot().semanticProgressAtMs).toBe(start + 30_000);
       expect(watchdog.snapshot().tools).toEqual([
         expect.objectContaining({
           toolCallId: "long-tool",
@@ -477,9 +479,10 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
           deadlineAtMs: start + 10_000 + SESSION_WATCHDOG_QUIET_TOOL_MS,
         }),
       ]);
-      // Cross the ordinary 6-minute semantic stall window while the tool stays quiet.
-      vi.setSystemTime(start + 435_000);
-      expect((await watchdog.tick()).action).toBe("observe");
+      for (const elapsedMs of [435_000, 16 * 60_000]) {
+        vi.setSystemTime(start + elapsedMs);
+        expect(await watchdog.tick()).toMatchObject({ action: "observe" });
+      }
       expect(operation.abortSignal.aborted).toBe(false);
 
       toolStarted.resolve();
@@ -489,13 +492,13 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         "ACP tool completion was not consumed",
       );
       expect(watchdog.snapshot().tools).toEqual([]);
-      expect(watchdog.snapshot().semanticProgressAtMs).toBe(start + 10 * 60_000);
+      expect(watchdog.snapshot().semanticProgressAtMs).toBe(start + 20 * 60_000);
       expect(watchdog.snapshot().lastProgressReason).toBe("acp:tool_completed");
 
       toolCompleted.resolve();
       await turn;
       expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
-        expect.objectContaining({ text: "Build succeeded." }),
+        expect.objectContaining({ text: expect.stringContaining("Build succeeded.") }),
       );
       expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith(
         expect.objectContaining({ isError: true }),
