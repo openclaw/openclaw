@@ -349,6 +349,72 @@ it("goes straight to the rows it needs instead of walking the chat or other chat
   expect(named.plan).not.toContain("session_windows");
 });
 
+it("uses the stored rows directly for a chat that borrows none, and only for that chat", () => {
+  shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
+  append("child", 4);
+  const reader = getTranscriptKysely<DB>(db);
+  const target = (id: string) => reader.selectNoFrom((eb) => eb.val(id).as("session_id"));
+  const queries = (id: string): Parameters<typeof executeSqliteQuerySync>[1][] => [
+    reader
+      .selectFrom("transcript_events")
+      .select("seq")
+      .where("session_id", "=", id)
+      .orderBy("seq"),
+    reader
+      .selectFrom("session_transcript_active_events as active")
+      .innerJoin("transcript_event_identities as identity", (join) =>
+        join
+          .onRef("identity.session_id", "=", "active.session_id")
+          .onRef("identity.seq", "=", "active.event_seq"),
+      )
+      .leftJoin("session_transcript_active_event_facts as facts", (join) =>
+        join
+          .onRef("facts.session_id", "=", "identity.session_id")
+          .onRef("facts.seq", "=", "identity.seq"),
+      )
+      .select(["identity.event_id", "facts.serialized_bytes"])
+      .where("active.session_id", "=", id)
+      .orderBy("active.active_position"),
+    reader.selectFrom(target(id).as("target")).select((eb) =>
+      eb
+        .selectFrom("transcript_events as event")
+        .select((count) => count.fn.countAll<number>().as("count"))
+        .whereRef("event.session_id", "=", "target.session_id")
+        .as("count"),
+    ),
+  ];
+  const run = (id: string) =>
+    queries(id).map((query) => ({
+      rows: executeSqliteQuerySync(db, query).rows,
+      shared: query.compile().sql.includes("transcript_v2_ranges"),
+    }));
+  const seqs = (...values: number[]) => values.map((seq) => ({ seq }));
+  const events = (...ids: string[]) => ids.map((event_id) => ({ event_id, serialized_bytes: 1 }));
+  for (let round = 0; round < 2; round++) {
+    expect(run("parent")).toEqual([
+      { rows: seqs(0, 1, 2, 3, 4), shared: false },
+      { rows: events("parent:1", "parent:2", "parent:3", "parent:4"), shared: false },
+      { rows: [{ count: 5 }], shared: false },
+    ]);
+    expect(run("child")).toEqual([
+      { rows: seqs(0, 1, 2, 3, 4), shared: true },
+      { rows: events("parent:1", "parent:2", "parent:3", "child:4"), shared: true },
+      { rows: [{ count: 5 }], shared: true },
+    ]);
+  }
+  const mixed = reader
+    .selectFrom("transcript_events as own")
+    .innerJoin("transcript_event_identities as other", "other.seq", "own.seq")
+    .select(["other.session_id", "other.event_id"])
+    .where("own.session_id", "=", "parent")
+    .where("own.seq", "=", 2)
+    .orderBy("other.session_id");
+  expect(executeSqliteQuerySync(db, mixed).rows).toEqual([
+    { session_id: "child", event_id: "parent:2" },
+    { session_id: "parent", event_id: "parent:2" },
+  ]);
+});
+
 it("keeps required and cross joins on one owner without temporary indexes", () => {
   shareTranscriptRuns(db, "parent", "child", [{ first: 1, end: 4 }]);
   append("child", 4);

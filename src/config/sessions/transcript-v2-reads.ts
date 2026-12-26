@@ -15,6 +15,7 @@ import {
   SelectQueryNode,
   sql,
   TableNode,
+  ValueNode,
   WhereNode,
   type DeleteQueryNode,
   type FromNode,
@@ -34,7 +35,7 @@ import {
   TRANSCRIPT_FACT_COLUMNS,
   TRANSCRIPT_IDENTITY_COLUMNS,
 } from "./transcript-v2-ranges.js";
-import { hasTranscriptV2Storage } from "./transcript-v2-read.js";
+import { hasTranscriptV2Storage, storesWholeTranscript } from "./transcript-v2-read.js";
 
 const relations = [
   {
@@ -715,6 +716,87 @@ function assertLogicalColumns(node: SelectQueryNode): void {
   }
 }
 
+function sessionOperands(
+  term: OperationNode,
+  alias: string,
+  local: ReadonlySet<string>,
+): OperationNode[] {
+  if (
+    !BinaryOperationNode.is(term) ||
+    !OperatorNode.is(term.operator) ||
+    term.operator.operator !== "="
+  ) {
+    return [];
+  }
+  const { leftOperand: left, rightOperand: right } = term;
+  return [
+    ...(localColumn(left, alias, local) === "session_id" ? [right] : []),
+    ...(localColumn(right, alias, local) === "session_id" ? [left] : []),
+  ];
+}
+
+/** Whether every transcript row a query can read belongs to a chat that stores its whole history. */
+function readsWholeChats(
+  value: unknown,
+  isWhole: (sessionId: string) => boolean,
+  outer: ReadonlySet<string> = new Set(),
+): boolean {
+  if (!value || typeof value !== "object") {
+    return true;
+  }
+  if (!("kind" in value) || value.kind !== "SelectQueryNode") {
+    return Object.values(value).every((child) => readsWholeChats(child, isWhole, outer));
+  }
+  // SAFETY: Kysely creates nodes with this discriminant only for SelectQueryNode values.
+  const node = value as SelectQueryNode;
+  const { kind: _kind, from, joins = [], ...clauses } = node;
+  if (joins.some(({ joinType }) => !["InnerJoin", "LeftJoin", "CrossJoin"].includes(joinType))) {
+    return false;
+  }
+  const where = clauses.where ? conjuncts(clauses.where.where) : [];
+  const sources = [
+    ...(from?.froms ?? []).map((source) => ({ source: unwrapProjection(source), terms: where })),
+    ...joins.map(({ table, on, joinType }) => ({
+      source: unwrapProjection(table),
+      terms: [...(on ? conjuncts(on.on) : []), ...(joinType === "LeftJoin" ? [] : where)],
+    })),
+  ].map(({ source, terms }) => ({ source, terms, alias: sourceAlias(source) }));
+  const local = new Set(sources.map(({ alias }) => alias));
+  const whole = new Set([...outer].filter((alias) => !local.has(alias)));
+  const isWholeSession = (operand: OperationNode): boolean => {
+    if (ValueNode.is(operand)) {
+      return typeof operand.value === "string" && isWhole(operand.value);
+    }
+    const alias = ReferenceNode.is(operand) ? operand.table?.table.identifier.name : undefined;
+    return alias !== undefined && whole.has(alias) && columnOf(operand, alias) === "session_id";
+  };
+  for (const [alias, session] of namedSessions(node)) {
+    if (isWholeSession(session)) {
+      whole.add(alias);
+    }
+  }
+  for (let known = -1; known !== whole.size;) {
+    known = whole.size;
+    for (const { alias, terms } of sources) {
+      if (
+        !whole.has(alias) &&
+        terms.some((term) => sessionOperands(term, alias, local).some(isWholeSession))
+      ) {
+        whole.add(alias);
+      }
+    }
+  }
+  return (
+    sources.every(({ source, alias }) => {
+      const name = unqualifiedTable(source)?.name;
+      return whole.has(alias) || !relations.some(({ table }) => table === name);
+    }) &&
+    [sources.map(({ source }) => source), joins.map(({ on }) => on), clauses].every((part) =>
+      readsWholeChats(part, isWhole, whole),
+    )
+  );
+}
+
 const rewrittenQueries = new WeakSet<SelectQueryNode>();
 
 class TranscriptReads extends TranscriptNodeTransformer {
@@ -783,12 +865,14 @@ class TranscriptReads extends TranscriptNodeTransformer {
   }
 }
 
-const createSharedReads = (postgres: boolean): KyselyPlugin => ({
-  transformQuery: ({ node, queryId }) => new TranscriptReads(postgres).transformNode(node, queryId),
+const createSharedReads = (connection: EngineConnection): KyselyPlugin => ({
+  transformQuery: ({ node, queryId }) =>
+    SelectQueryNode.is(node) &&
+    readsWholeChats(node, (sessionId) => storesWholeTranscript(connection, sessionId))
+      ? node
+      : new TranscriptReads(isPostgresSqlConnection(connection)).transformNode(node, queryId),
   transformResult: async ({ result }) => result,
 });
-const sqliteSharedReads = createSharedReads(false);
-const postgresSharedReads = createSharedReads(true);
 
 const readers = new WeakMap<Kysely<unknown>, Kysely<unknown>>();
 
@@ -801,9 +885,7 @@ export function getTranscriptKysely<Database>(connection: EngineConnection): Kys
   const key = db as Kysely<unknown>;
   let reader = readers.get(key);
   if (!reader) {
-    reader = key.withPlugin(
-      isPostgresSqlConnection(connection) ? postgresSharedReads : sqliteSharedReads,
-    );
+    reader = key.withPlugin(createSharedReads(connection));
     readers.set(key, reader);
   }
   // SAFETY: the transform preserves each query's selected columns.
