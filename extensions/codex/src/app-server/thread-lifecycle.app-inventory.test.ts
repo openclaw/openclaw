@@ -34,6 +34,7 @@ import {
   createParams,
   resetThreadLifecycleTestFixtures,
 } from "./thread-lifecycle.test-fixtures.js";
+import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 describe("Codex app inventory across physical process restart", () => {
   const appId = "connector_0123456789abcdef0123456789abcdef";
@@ -136,7 +137,7 @@ describe("Codex app inventory across physical process restart", () => {
       },
     };
 
-    async function createProcess(persistedThreadId?: string) {
+    async function createProcess(persistedThreadId?: string, plugins = configuredPlugins) {
       const processId = `process-${++processSequence}`;
       const loadedThreads = new Map<string, JsonObject>();
       const subscribedThreads = new Set<string>();
@@ -147,6 +148,7 @@ describe("Codex app inventory across physical process restart", () => {
         missingInventoryThreadId?: string;
         missingAccountInventory?: boolean;
         missingOnResume?: boolean;
+        nextConfigRead?: "rpc" | "invalid";
         accountSnapshotCallable: boolean;
         beforeAccountRefresh?: () => Promise<void>;
         beforeInventory?: () => Promise<void>;
@@ -217,6 +219,17 @@ describe("Codex app inventory across physical process restart", () => {
             return { data: [], errors: [] };
           }
           if (method === "config/read") {
+            const fault = faults.nextConfigRead;
+            delete faults.nextConfigRead;
+            if (fault === "rpc") {
+              throw new CodexAppServerRpcError(
+                { code: -32603, message: "read unavailable" },
+                method,
+              );
+            }
+            if (fault === "invalid") {
+              return { config: currentConfig, layers: [{ config: currentConfig }] };
+            }
             return {
               config: currentConfig,
               origins: {},
@@ -344,7 +357,7 @@ describe("Codex app inventory across physical process restart", () => {
           if (method === "thread/resume" && threadId) {
             if (faults.missingOnResume || !durableThreads.has(threadId)) {
               throw new CodexAppServerRpcError(
-                { code: -32600, message: `thread not found: ${threadId}` },
+                { code: -32600, message: `no rollout found for thread id ${threadId}` },
                 method,
               );
             }
@@ -380,7 +393,7 @@ describe("Codex app inventory across physical process restart", () => {
       const abandonClient = vi.fn(async () => close());
       const appCacheKey = "same-account-home-version";
       const prepareProvider = preparePluginThreadConfigForTest(
-        configuredPlugins,
+        plugins,
         appCacheKey,
         params.scheduledRuntimeAuthority,
       );
@@ -430,6 +443,12 @@ describe("Codex app inventory across physical process restart", () => {
       nativeApp,
       nativeLinkPolicy,
       readBinding: () => bindingStore.read(identity),
+      recordHistory: (threadId: string) =>
+        bindingStore.mutate(identity, {
+          kind: "patch",
+          threadId,
+          patch: { historyCoveredThrough: "2026-10-01T00:00:00.000Z" },
+        }),
       replaceBinding: async (threadId: string) => {
         const current = bindingStore.read(identity);
         if (!current) {
@@ -920,9 +939,114 @@ describe("Codex app inventory across physical process restart", () => {
     });
   });
 
+  it.each(["rpc", "invalid"] as const)(
+    "distinguishes a failed optional config read from an invalid policy: %s",
+    async (fault) => {
+      const f = await continuation(false, "cold", codexPluginConfig({ allow_all_plugins: true }), {
+        [mailId]: { enabled: true },
+      });
+      f.process.faults.missingAccountInventory = true;
+      f.process.faults.missingInventoryThreadId = f.first.threadId;
+      const reread = vi.fn(async () => {
+        f.process.faults.nextConfigRead = fault;
+      });
+      f.process.faults.beforeInventory = async () => {
+        f.process.faults.beforeAccountRefresh = reread;
+      };
+      const boundary = f.calls.length;
+      if (fault === "invalid") {
+        await expect(f.process.run()).rejects.toThrow(/invalid config layer source/);
+        expect(f.calls.slice(boundary).some(({ method }) => method === "thread/start")).toBe(false);
+      } else {
+        const second = await f.process.run();
+        expect(second.threadId).toBe(f.first.threadId);
+        expect(f.process.subscribedThreads.has(second.threadId)).toBe(true);
+        expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([mailId]);
+        const after = f.calls.slice(boundary);
+        expect(
+          after.some(({ method }) => method === "thread/unsubscribe" || method === "thread/start"),
+        ).toBe(false);
+        const configRead = after.findLastIndex(({ method }) => method === "config/read");
+        expect(configRead).toBeGreaterThan(0);
+        expect(after.slice(configRead + 1)).toContainEqual(
+          expect.objectContaining({
+            method: "app/installed",
+            loaded: true,
+            params: expect.objectContaining({ threadId: second.threadId, forceRefresh: false }),
+          }),
+        );
+      }
+      expect(reread).toHaveBeenCalledOnce();
+      expect(f.process.faults.nextConfigRead).toBeUndefined();
+    },
+  );
+
+  it("keeps the configured plugin without refreshing an opted-out account grant", async () => {
+    const f = await fixture(
+      false,
+      codexPluginConfig({
+        allow_all_plugins: true,
+        plugins: {
+          calendar: curatedPlugin(pluginName, { enabled: true, allow_destructive_actions: false }),
+        },
+      }),
+      { [mailId]: { enabled: true } },
+    );
+    const initial = await f.createProcess();
+    const first = await initial.run();
+    expect(first.pluginAppPolicyContext?.apps[mailId]?.source).toBe("account");
+    expect(first.pluginAppPolicyContext?.apps[appId]).toBeDefined();
+    initial.close();
+    f.restartStore();
+    const next = await f.createProcess(first.threadId, pluginConfig);
+    const forced = vi.fn(async () => {
+      throw new Error("unexpected account refresh");
+    });
+    next.faults.beforeAccountRefresh = forced;
+    const second = await next.run();
+    expect(second.threadId).not.toBe(first.threadId);
+    expect(forced).not.toHaveBeenCalled();
+    expect(Object.keys(f.readBinding()?.pluginAppPolicyContext?.apps ?? {})).toEqual([appId]);
+    expect(next.loadedThreads.get(second.threadId)?.apps).toMatchObject({
+      [appId]: { enabled: true },
+    });
+  });
+
+  it("uses the recovered account app despite an unrelated disabled plugin's empty cache", async () => {
+    const f = await continuation(
+      false,
+      "cold",
+      codexPluginConfig({
+        allow_all_plugins: true,
+        plugins: { calendar: curatedPlugin(pluginName, { enabled: false }) },
+      }),
+      {},
+      mailId,
+    );
+    expect(f.first.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
+    f.process.faults.missingAccountInventory = true;
+    f.process.faults.missingInventoryThreadId = f.first.threadId;
+    const recovered = vi.fn(async () => {
+      f.process.faults.missingAccountInventory = false;
+    });
+    f.process.faults.beforeInventory = async () => {
+      f.process.faults.beforeAccountRefresh = recovered;
+    };
+    const second = await f.process.run();
+    expect(recovered).toHaveBeenCalledOnce();
+    expect(second.threadId).not.toBe(f.first.threadId);
+    expect(f.process.loadedThreads.get(second.threadId)?.apps).toMatchObject({
+      [appId]: { enabled: true },
+    });
+    expect(f.readBinding()?.pluginAppPolicyContext?.apps[appId]?.source).toBe("account");
+  });
+
   it("refreshes a stale startup snapshot if the cold thread no longer exists", async () => {
     const f = await continuation(false, "cold");
     f.process.faults.accountSnapshotCallable = false;
+    expect(await f.recordHistory(f.first.threadId)).toBe(true);
+    expect(f.readBinding()?.historyCoveredThrough).toBeDefined();
+    vi.spyOn(f.process.client, "getServerVersion").mockReturnValue(CODEX_APP_SERVER_VERSION);
     f.process.faults.missingOnResume = true;
     const boundary = f.calls.length;
     const second = await f.process.run();

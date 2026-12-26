@@ -8,6 +8,7 @@ import {
   isCodexAppServerLiveThreadClaimed,
   isCodexAppServerLiveThreadProtected,
 } from "./client-runtime.js";
+import { CodexAppServerRpcError } from "./client.js";
 import { injectCodexHistoryDelta } from "./context-engine-history.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import { hasCodexNativeToolCatalog, loadCodexNativeToolCatalog } from "./native-tool-catalog.js";
@@ -75,6 +76,7 @@ function lostAdmittedApps(
   previous: CodexAppServerThreadBinding | undefined,
   current: CodexPluginThreadConfig,
   nativeConfig: CodexStartOrResumeThreadParams["nativeConfig"],
+  accountAppRecoveryEnabled: boolean,
 ): boolean {
   const admitted = previous?.pluginAppPolicyContext?.apps;
   if (!admitted || current.diagnostics.some((item) => item.code === "plugin_config_timeout")) {
@@ -89,10 +91,11 @@ function lostAdmittedApps(
   return Object.entries(admitted).some(
     ([id, app]) =>
       !Object.hasOwn(current.policyContext.apps, id) &&
-      (app.source === "account" ||
-        current.policyContext.pluginAppIds[app.configKey]?.some(
-          (ownedId) => codexAppIdentityKey(ownedId) === codexAppIdentityKey(id),
-        )) &&
+      (app.source === "account"
+        ? accountAppRecoveryEnabled
+        : current.policyContext.pluginAppIds[app.configKey]?.some(
+            (ownedId) => codexAppIdentityKey(ownedId) === codexAppIdentityKey(id),
+          )) &&
       resolveCodexExplicitAppEnablement(layers, id) !== false,
   );
 }
@@ -433,7 +436,12 @@ export async function startOrResumeThread(
       if (
         provider?.enabled &&
         prebuiltPluginThreadConfig &&
-        lostAdmittedApps(previous, prebuiltPluginThreadConfig, params.nativeConfig)
+        lostAdmittedApps(
+          previous,
+          prebuiltPluginThreadConfig,
+          params.nativeConfig,
+          provider.accountAppRecoveryEnabled ?? !provider.enabledPluginConfigKeys?.length,
+        )
       ) {
         refreshedPluginThreadConfig ??= await lifecycleTiming.measure(
           "plugin-config-recovery",
@@ -476,13 +484,30 @@ export async function startOrResumeThread(
       if (!appliedFingerprint || prebuiltPluginThreadConfig?.fingerprint !== appliedFingerprint) {
         return prebuiltPluginThreadConfig;
       }
-      const recovered = await recoverLostApps(current);
+      let recovered: CodexPluginThreadConfig | undefined;
+      try {
+        recovered = await recoverLostApps(current);
+      } catch (error) {
+        throwIfAborted();
+        if (
+          !params.params.scheduledRuntimeAuthority &&
+          error instanceof Error &&
+          error.cause instanceof CodexAppServerRpcError &&
+          error.cause.method === "config/read"
+        ) {
+          return prebuiltPluginThreadConfig;
+        }
+        throw error;
+      }
+      const needsPluginInventory = Object.values(current.pluginAppPolicyContext?.apps ?? {}).some(
+        (app) => app.source !== "account",
+      );
       const unavailable = recovered?.diagnostics.some(
         ({ code }) =>
           code === "plugin_config_timeout" ||
           code === "account_app_inventory_unavailable" ||
-          code === "app_inventory_missing" ||
-          code === "app_inventory_stale",
+          (needsPluginInventory &&
+            (code === "app_inventory_missing" || code === "app_inventory_stale")),
       );
       return unavailable ? prebuiltPluginThreadConfig : recovered;
     };
