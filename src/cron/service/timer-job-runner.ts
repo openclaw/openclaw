@@ -3,6 +3,7 @@ import {
   learningProgress,
   type LearningProgress,
 } from "../../agents/knowledge-scribe-scope.js";
+import { scheduledRuntimeWait } from "../../agents/prepared-model-runtime.scheduled.js";
 import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
@@ -29,6 +30,7 @@ import {
 } from "./active-run-cancellation.js";
 import {
   createCronAgentWatchdog,
+  RELOAD_DEADLINE_ERROR,
   CRON_AGENT_SETUP_WATCHDOG_MS,
   settleTimedOutCronRun,
 } from "./agent-watchdog.js";
@@ -247,6 +249,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
   let hadPotentialSideEffects = false;
+  let firedTrigger: CronCoreRunOutcome["triggerEval"];
   let reportEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
@@ -283,7 +286,11 @@ async function executeJobCoreWithTimeoutUnfinalized(
         : interruption.reason;
     const deliveryError = `cron webhook delivery ${interruption === "cancelled" ? "cancelled" : "timed out"}: ${error}`;
     const errorClassification: CronRunErrorClassification =
-      interruption === "cancelled" ? { kind: "aborted" } : { kind: "reason", reason: "timeout" };
+      interruption === "cancelled"
+        ? { kind: "aborted" }
+        : interruption.reason === RELOAD_DEADLINE_ERROR
+          ? { kind: "permanent", recovery: "schedule" }
+          : { kind: "reason", reason: "timeout" };
     const settled = resolveInterruptedRunProgress({
       progress,
       job,
@@ -454,6 +461,23 @@ async function executeJobCoreWithTimeoutUnfinalized(
             }
           : undefined,
       assertRunCurrent,
+      onTriggerEvaluated: (outcome) => {
+        firedTrigger = outcome;
+      },
+      waitForReplacement: (pending) => {
+        if (
+          watchdog &&
+          !opts?.manualRun &&
+          !opts?.streamBatch &&
+          (job.schedule.kind === "at" ||
+            job.schedule.kind === "every" ||
+            job.schedule.kind === "cron") &&
+          scheduledRuntimeWait(opts?.runReceipt?.agentId ?? job.agentId ?? "")
+        ) {
+          return watchdog.waitForReload(pending);
+        }
+        return pending;
+      },
       onConditionFired: opts?.onConditionFired,
       providerRunSlot: providerRunSlot && {
         tryStart: providerRunSlot.tryStart,
@@ -540,6 +564,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
             watchdog?.activeExecution() ?? untimedExecution,
             watchdog,
           );
+      if (!completed && firedTrigger) {
+        result.triggerEval ??= firedTrigger;
+      }
       if (
         !cancelled &&
         !completed &&

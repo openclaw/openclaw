@@ -21,7 +21,7 @@ export type CronScheduleMaintenanceOptions = {
 export type CronSchedulerConfig = {
   cronEnabled: boolean;
   preparingAgentIds?: string[];
-  busyConversationJobIds?: string[];
+  deferredJobIds?: string[];
   memoryAllowsExtraRun?: boolean;
   providerBackoff?: CronProviderBackoffSnapshot;
   cronConfig?: CronConfig;

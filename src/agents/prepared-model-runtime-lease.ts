@@ -243,7 +243,12 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
   for (let waits = 0; replacement && waits < maxWaits; waits += 1) {
     assertPreparedModelRuntimeAdmissionCanWait();
     const awaited = replacement;
-    await racePromiseWithAbortSignal(awaited.promise, options.abortSignal);
+    const pending = racePromiseWithAbortSignal(awaited.promise, options.abortSignal);
+    if (options.waitForReplacement) {
+      await options.waitForReplacement(pending, options.abortSignal);
+    } else {
+      await pending;
+    }
     assertAdmission();
     replacement = context.getPendingReplacement(rawInput);
     if (replacement === awaited && options.waitForReplacementPublication) {

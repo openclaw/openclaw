@@ -204,7 +204,7 @@ export function createGatewayReloadHandlers(
       };
       assertIrreversibleReloadPlanHasRecoveryOwner(remainingPlan, restartRecoveryAvailable);
       const previousConfig = getRuntimeConfig();
-      const drain = beginPreparedModelRuntimePluginDrain();
+      const drain = beginPreparedModelRuntimePluginDrain({ restartCron: plan.restartCron });
       releasePreparedModelRuntimeDrain = drain.release;
       const retire = () => {
         if (preparedModelRuntimeReplacementGateId) {
@@ -212,7 +212,11 @@ export function createGatewayReloadHandlers(
         }
         preparedModelRuntimeReplacementGateId = markPreparedModelRuntimeSnapshotsStale(
           "prepared model runtime owner is stale before plugin replacement",
-          { waitForReplacement: true, ...modelRuntime.scope },
+          {
+            waitForReplacement: true,
+            deferScheduledRuns: !plan.restartCron,
+            ...modelRuntime.scope,
+          },
         );
         drain.release();
       };

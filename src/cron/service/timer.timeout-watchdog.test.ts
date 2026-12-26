@@ -5,6 +5,7 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { deferScheduledRuntime } from "../../agents/prepared-model-runtime.scheduled.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   clearCronJobActive,
@@ -689,6 +690,30 @@ it("returns cancellation attribution before the core finishes its owned cleanup 
     await work.drain();
     clearCronJobActive(job.id, activeJobMarker);
     resetActiveCronTaskRunsForTests();
+  }
+});
+
+it("keeps remaining job and setup budgets across a plugin reload", async () => {
+  const job = agentJob("reload", 60);
+  const runner = pendingRunner();
+  const { state, advance } = await fixture(job, { runIsolatedAgentJob: runner.run });
+  const gate = createDeferred();
+  const run = executeJobCoreWithTimeout(state, job);
+  try {
+    const signal = await runner.started.promise;
+    await advance(20_000);
+    deferScheduledRuntime(gate.promise, () => true);
+    const wait = runner.run.mock.calls[0]?.[0].waitForReplacement?.(gate.promise, signal);
+    await advance(65_000);
+    expect(signal?.aborted).toBe(false);
+    gate.resolve();
+    await wait;
+    await advance(40_001);
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    gate.resolve();
+    runner.result.resolve(done);
+    await drain(run, runner.result.promise);
   }
 });
 

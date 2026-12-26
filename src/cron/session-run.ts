@@ -390,6 +390,7 @@ export async function runCronSessionTurn(
               })
           : undefined,
         onLaneWait: params.onLaneWait,
+        waitForReplacement: params.waitForReplacement,
         onExecutionStarted: (info) => {
           sessionId = info.sessionId;
           params.onExecutionStarted?.({

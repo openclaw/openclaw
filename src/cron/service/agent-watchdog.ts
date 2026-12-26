@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "@openclaw/retry";
+import { SCHEDULED_RELOAD_LIMIT_MS } from "../../agents/prepared-model-runtime.scheduled.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import type {
   CronAgentExecutionPhase,
@@ -15,6 +16,7 @@ import type { CronServiceState } from "./state.js";
 
 const CRON_TIMEOUT_CLEANUP_GUARD_MS = 20_000;
 export const CRON_AGENT_SETUP_WATCHDOG_MS = 60_000;
+export const RELOAD_DEADLINE_ERROR = `Plugin reload did not finish within ${SCHEDULED_RELOAD_LIMIT_MS / 1000} seconds`;
 const MAX_BUSY_SETUP_MS = 4 * CRON_AGENT_SETUP_WATCHDOG_MS;
 const BUSY_THREAD_RATIO = 0.9;
 const CRON_AGENT_PRE_EXECUTION_WATCHDOG_MS = 60_000;
@@ -68,6 +70,9 @@ export function createCronAgentWatchdog(params: {
   let remainingTimeoutMs = params.jobTimeoutMs;
   let setupTimeoutId: NodeJS.Timeout | undefined;
   let setupTimeoutMs = CRON_AGENT_SETUP_WATCHDOG_MS;
+  let setupDeadline = 0;
+  let remainingSetupMs = 0;
+  let reloadBudgetMs = SCHEDULED_RELOAD_LIMIT_MS;
   let preExecutionTimeoutId: NodeJS.Timeout | undefined;
   let activeExecution: CronAgentExecutionStarted | undefined;
   let waitingForLane = false;
@@ -80,6 +85,14 @@ export function createCronAgentWatchdog(params: {
     state = "timed_out";
     executionDeadlineExceeded = executionDeadline;
     params.triggerTimeout(reason);
+  };
+  let reloadTimer: NodeJS.Timeout | undefined;
+  const pauseTimeout = () => {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+      timeoutId = undefined;
+      remainingTimeoutMs -= monotonicNow() - timeoutStartedAt;
+    }
   };
   const startTimeout = () => {
     if (timeoutId || waitingForLane || state === "disposed" || state === "timed_out") {
@@ -104,13 +117,17 @@ export function createCronAgentWatchdog(params: {
     clearTimeout(setupTimeoutId);
     setupTimeoutId = undefined;
   };
-  const startSetupTimeout = () => {
+  const startSetupTimeout = (resume = false) => {
     if (setupTimeoutId || state !== "waiting_for_runner" || waitingForLane) {
       return;
     }
-    setupTimeoutMs = CRON_AGENT_SETUP_WATCHDOG_MS;
-    const startedAt = monotonicNow();
-    let windowStart = startedAt;
+    if (!resume) {
+      setupTimeoutMs = CRON_AGENT_SETUP_WATCHDOG_MS;
+      remainingSetupMs = setupTimeoutMs;
+    }
+    setupDeadline = monotonicNow() + remainingSetupMs;
+    const startedAt = setupDeadline - setupTimeoutMs;
+    let windowStart = setupDeadline - remainingSetupMs;
     let cpuStart = params.executionKind === "isolated" ? readSetupCpuMs() : undefined;
     const onSetupTimeout = () => {
       if (state === "waiting_for_runner" && !waitingForLane) {
@@ -131,6 +148,7 @@ export function createCronAgentWatchdog(params: {
             MAX_BUSY_SETUP_MS,
             Math.ceil(elapsed) + CRON_AGENT_SETUP_WATCHDOG_MS,
           );
+          setupDeadline = startedAt + setupTimeoutMs;
           setupTimeoutId = setTimeout(onSetupTimeout, setupTimeoutMs - elapsed);
           return;
         }
@@ -141,7 +159,7 @@ export function createCronAgentWatchdog(params: {
         );
       }
     };
-    setupTimeoutId = setTimeout(onSetupTimeout, CRON_AGENT_SETUP_WATCHDOG_MS);
+    setupTimeoutId = setTimeout(onSetupTimeout, remainingSetupMs);
   };
   const clearPreExecutionTimeout = () => {
     if (!preExecutionTimeoutId) {
@@ -187,13 +205,33 @@ export function createCronAgentWatchdog(params: {
         startSetupTimeout();
       }
     },
+    waitForReload: async (pending: Promise<void>) => {
+      if (!setupTimeoutId || reloadTimer) {
+        return pending;
+      }
+      const paused = monotonicNow();
+      remainingSetupMs = Math.max(0, setupDeadline - paused);
+      clearSetupTimeout();
+      pauseTimeout();
+      const expire = () => setTimedOut(RELOAD_DEADLINE_ERROR);
+      reloadTimer = setTimeout(expire, reloadBudgetMs);
+      try {
+        await pending;
+      } finally {
+        clearTimeout(reloadTimer);
+        reloadTimer = undefined;
+        reloadBudgetMs -= monotonicNow() - paused;
+        if (reloadBudgetMs <= 0) {
+          expire();
+        } else {
+          startTimeout();
+          startSetupTimeout(true);
+        }
+      }
+    },
     noteLaneWait: () => {
       waitingForLane = true;
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-        timeoutId = undefined;
-        remainingTimeoutMs -= monotonicNow() - timeoutStartedAt;
-      }
+      pauseTimeout();
       clearSetupTimeout();
       clearPreExecutionTimeout();
     },
@@ -238,6 +276,7 @@ export function createCronAgentWatchdog(params: {
       Math.max(0, remainingTimeoutMs - (timeoutId ? monotonicNow() - timeoutStartedAt : 0)),
     dispose: () => {
       state = "disposed";
+      clearTimeout(reloadTimer);
       if (timeoutId) {
         clearTimeout(timeoutId);
       }

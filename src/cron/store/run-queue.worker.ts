@@ -494,7 +494,7 @@ function drainCronQueueInDatabase(
     const checksCondition = job.trigger !== undefined;
     if (
       input.preparingAgentIds?.includes(agentId) ||
-      (timed && input.busyConversationJobIds?.includes(job.id))
+      (timed && input.deferredJobIds?.includes(job.id))
     ) {
       result.preparing.push({ job, runReceipt: { ...handle, agentId } });
       continue;
@@ -590,7 +590,7 @@ export function requestAndDrainCronRunsInWorker(
     | "providerBackoff"
     | "schedulingPaused"
     | "preparingAgentIds"
-    | "busyConversationJobIds"
+    | "deferredJobIds"
     | "hostProcessId"
     | "pluginCommandHosts"
   >,

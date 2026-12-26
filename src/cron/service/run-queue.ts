@@ -1,5 +1,7 @@
+import { scheduledRuntimeWait } from "../../agents/prepared-model-runtime.scheduled.js";
 import { DEFAULT_CRON_MAX_CONCURRENT_RUNS } from "../../config/cron-limits.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
+import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import {
@@ -52,7 +54,7 @@ import {
 } from "./run-queue-wake.js";
 import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
 import {
-  busyConversationCronJobIds,
+  deferredCronJobIds,
   busyCronConversation,
   cronMemoryAllowsExtraRun,
   preparingCronAgentIds,
@@ -396,7 +398,7 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
             maxConcurrentRuns: DEFAULT_CRON_MAX_CONCURRENT_RUNS,
             schedulingPaused: state.schedulingPaused || isGatewayRestartDraining(),
             preparingAgentIds: preparingCronAgentIds(state.deps.env),
-            busyConversationJobIds: busyConversationCronJobIds(state),
+            deferredJobIds: deferredCronJobIds(state),
             memoryAllowsExtraRun: cronMemoryAllowsExtraRun(state),
             providerBackoff: captureCronProviderBackoff(),
             requests: getCronRunQueueRequests(state, { includePendingEvents: true }),
@@ -529,6 +531,17 @@ export async function launchCronRunQueueResult(
                     state.schedulerScope.signal,
                     preparation.controller.signal,
                   ]);
+                  if (
+                    entry.job.payload.kind === "agentTurn" &&
+                    launch.options.source !== "manual" &&
+                    launch.options.source !== "event"
+                  ) {
+                    const runtimeWait = scheduledRuntimeWait(preparation.agentId);
+                    if (runtimeWait) {
+                      await waitForAbortSignal(signal, runtimeWait);
+                      signal.throwIfAborted();
+                    }
+                  }
                   const conversation = busyCronConversation(
                     state.store?.jobs.find((job) => job.id === entry.job.id) ?? entry.job,
                   );

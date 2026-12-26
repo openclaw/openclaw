@@ -1,3 +1,4 @@
+import { scheduledRuntimeWait } from "../../agents/prepared-model-runtime.scheduled.js";
 import { readProcessMemory } from "../../infra/host-memory.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
@@ -32,9 +33,16 @@ export function busyCronConversation(
   }
 }
 
-export function busyConversationCronJobIds(state: CronServiceState): string[] {
+export function deferredCronJobIds(state: CronServiceState): string[] {
   return (state.store?.jobs ?? [])
-    .filter((job) => busyCronConversation(job) !== undefined)
+    .filter(
+      (job) =>
+        busyCronConversation(job) !== undefined ||
+        (job.payload.kind === "agentTurn" &&
+          scheduledRuntimeWait(
+            tryResolveCronJobEffectiveAgentId(job) ?? state.deps.resolveDefaultAgentId?.() ?? "",
+          ) !== undefined),
+    )
     .map((job) => job.id);
 }
 
@@ -50,7 +58,7 @@ export async function captureCronSchedulerSnapshot(
     config: {
       cronEnabled: state.deps.cronEnabled,
       preparingAgentIds: preparingCronAgentIds(state.deps.env),
-      busyConversationJobIds: busyConversationCronJobIds(state),
+      deferredJobIds: deferredCronJobIds(state),
       memoryAllowsExtraRun: cronMemoryAllowsExtraRun(state),
       providerBackoff: captureCronProviderBackoff(),
       cronConfig: state.deps.cronConfig,

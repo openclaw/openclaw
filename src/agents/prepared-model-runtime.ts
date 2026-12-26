@@ -76,6 +76,7 @@ import {
   retirePreparedModelRuntimeAgentOwners,
   type AgentRuntimeRetirement,
 } from "./prepared-model-runtime.retention.js";
+import { deferScheduledRuntime } from "./prepared-model-runtime.scheduled.js";
 import { setPreparedModelRuntimeStartupStatus } from "./prepared-model-runtime.startup-status.js";
 import { PreparedModelRuntimeStartup } from "./prepared-model-runtime.startup.js";
 import type {
@@ -262,7 +263,13 @@ export function getPendingPreparedModelRuntimeReplacement(
   })?.pending?.then(() => undefined);
 }
 
-export const beginPreparedModelRuntimePluginDrain = modelRuntimeDrain.begin;
+export function beginPreparedModelRuntimePluginDrain(options?: { restartCron?: boolean }) {
+  const drain = modelRuntimeDrain.begin();
+  if (!options?.restartCron && modelRuntimeDrain.pending) {
+    deferScheduledRuntime(modelRuntimeDrain.pending.promise, () => true);
+  }
+  return drain;
+}
 
 export async function publishPreparedModelRuntimeSnapshot(
   rawInput: PreparedModelRuntimeInput,
@@ -401,6 +408,7 @@ export function markPreparedModelRuntimeSnapshotsStale(
   reason = "prepared model runtime owner is stale after config publication",
   options: {
     waitForReplacement?: boolean;
+    deferScheduledRuns?: boolean;
     preserveReplacementWait?: boolean;
     agentIds?: ReadonlySet<string>;
     preservePluginGenerations?: boolean;
@@ -421,6 +429,12 @@ export function markPreparedModelRuntimeSnapshotsStale(
     const superseded = pendingModelRuntimeReplacement;
     const replacement = createPreparedModelRuntimeReplacement(options.agentIds);
     pendingModelRuntimeReplacement = replacement;
+    if (options.deferScheduledRuns) {
+      deferScheduledRuntime(
+        replacement.promise,
+        (agentId) => getBlockingReplacement({ agentId, agentDir: ".", config: {} }) === replacement,
+      );
+    }
     publicationQueue.admit(replacement.promise, () => requestEpoch === refreshRequestEpoch);
     authPublication.adopt(replacement.gateId);
     superseded?.resolve();

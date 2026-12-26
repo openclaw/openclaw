@@ -1,3 +1,4 @@
+import { onScheduledRuntimeChange } from "../../agents/prepared-model-runtime.scheduled.js";
 import type { CronServiceState } from "./state.js";
 
 type CronRunQueueOwner = {
@@ -15,7 +16,9 @@ export function registerCronSchedulerRefresh(
   drain: () => Promise<void>,
 ): () => void {
   schedulers.set(state, { refresh, drain });
+  const unsubscribe = onScheduledRuntimeChange(refresh);
   return () => {
+    unsubscribe();
     schedulers.delete(state);
   };
 }
