@@ -28,11 +28,10 @@ import {
 } from "./io.observe-recovery-effects.js";
 import {
   createConfigHealthFingerprint,
-  readConfigBaselineContentBytes,
   extractRestoreErrorDetails,
   readConfigHealthEntry,
 } from "./io.observe-state.js";
-import { resolveConfigObserveSuspiciousReasons } from "./io.observe-suspicious.js";
+import { createConfigObservationCheck } from "./io.observe-suspicious.js";
 import { hashConfigRaw, resolveGatewayMode } from "./io.read-helpers.js";
 import type { ConfigSnapshotReadMeasure, NormalizedConfigIoDeps } from "./io.read.types.js";
 import type {
@@ -301,15 +300,13 @@ function* planSuspiciousConfigRead(
           stat: null,
         })
       : undefined);
-  const suspicious = resolveConfigObserveSuspiciousReasons({
+  const suspicious = (yield createConfigObservationCheck(deps, configPath, {
     ...current,
+    valid: true,
     parsed,
     lastObservedSuspiciousSignature: entry.lastObservedSuspiciousSignature,
     lastKnownGood: backupBaseline,
-    getBaselineContentBytes: backupBaseline
-      ? () => readConfigBaselineContentBytes(deps, configPath, backupBaseline)
-      : undefined,
-  });
+  })) as string[]; // SAFETY: Both recovery runners return the string array from the observation check.
   const suspiciousSignature = `${current.hash}:${suspicious.join(",")}`;
   if (suspicious.length === 0 || entry.lastObservedSuspiciousSignature === suspiciousSignature) {
     return null;

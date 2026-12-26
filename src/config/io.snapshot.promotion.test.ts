@@ -28,6 +28,7 @@ import {
 import {
   advanceConfigHealthBaselineForAcceptedWrite,
   captureConfigHealthBaselineForWrite,
+  observeConfigSnapshot,
   observeConfigSnapshotSync,
   restoreConfigHealthBaselineForRolledBackWrite,
 } from "./io.observe.js";
@@ -91,9 +92,8 @@ describe("config observe recovery promotion", () => {
     // An accepted write grows the file beyond twice its size and advances the
     // last-known-good baseline, publishing the compensation record.
     const grown = await makeSnapshot(configPath, grownConfig(healthyConfig));
-    const capture = await captureConfigHealthBaselineForWrite(deps, configPath);
+    const capture = await captureConfigHealthBaselineForWrite(deps, configPath, healthy);
     const compensation = await advanceConfigHealthBaselineForAcceptedWrite(deps, capture, {
-      sourceSnapshot: healthy,
       raw: grown.raw,
       parsed: grown.parsed,
       resolved: grown.resolved,
@@ -424,6 +424,96 @@ describe("last-known-good promotion after accepted writes", () => {
 
     seedConfig(configPath, { gateway: { mode: "local", port: 19188 } });
     await expectPromotion(io, await io.readConfigFileSnapshot(), false);
+  });
+
+  it.each([true, false])(
+    "checks the source before a write rotates the only backup (hash matches: %s)",
+    async (matches) => {
+      const { configPath, env, io, root } = acceptedWriteFixture();
+      const config = verboseConfig();
+      const verbose = `${JSON.stringify(config, null, 10)}\n`;
+      fs.writeFileSync(configPath, verbose);
+      await promoteCurrent(io);
+      fs.renameSync(`${configPath}.last-good`, `${configPath}.bak`);
+      const backup = matches ? verbose : `${verbose}\n`;
+      fs.writeFileSync(`${configPath}.bak`, backup);
+      const compact = JSON.stringify(config);
+      expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
+      fs.writeFileSync(configPath, compact);
+
+      const deps = normalizeConfigIoDeps({ env, configPath, homedir: () => root });
+      const baselineHash = () =>
+        readConfigHealthStateFromStore(deps).entries?.[configPath]?.lastKnownGood?.hash;
+      const source = await io.readConfigFileSnapshot();
+      expect(baselineHash()).toBe(hashConfigRaw(verbose));
+      await io.writeConfigFile(
+        { ...source.config, gateway: { ...source.config.gateway, port: 19187 } },
+        { baseSnapshot: source },
+      );
+      await expectRaw(`${configPath}.bak.1`, backup);
+      await expectRaw(`${configPath}.bak`, compact);
+      const edited = await io.readConfigFileSnapshot();
+      expect(edited.config.gateway?.port).toBe(19187);
+      if (typeof edited.raw !== "string") {
+        throw new Error("Expected edited config bytes");
+      }
+      expect(baselineHash()).toBe(matches ? hashConfigRaw(edited.raw) : hashConfigRaw(verbose));
+      await expectPromotion(io, edited, matches);
+      if (matches) {
+        fs.writeFileSync(configPath, "{ gateway: { mode: 123 } }\n");
+        await expect(
+          io.recoverConfigFromLastKnownGood({
+            snapshot: await io.readConfigFileSnapshot(),
+            reason: "test-recover-after-backup-rotation",
+          }),
+        ).resolves.toBe(true);
+        await expectRaw(configPath, edited.raw);
+      }
+    },
+  );
+
+  it.each(["sync", "async"] as const)(
+    "advances after reformatting with a stale last-good copy and matching backup (%s)",
+    async (kind) => {
+      const { configPath, env, io, root } = acceptedWriteFixture();
+      const config = verboseConfig();
+      const verbose = `${JSON.stringify(config, null, 10)}\n`;
+      fs.writeFileSync(configPath, verbose);
+      await promoteCurrent(io);
+      fs.writeFileSync(`${configPath}.last-good`, "{}\n");
+      fs.writeFileSync(`${configPath}.bak`, verbose);
+      const compact = JSON.stringify(config);
+      fs.writeFileSync(configPath, compact);
+      const deps = normalizeConfigIoDeps({ env, configPath, homedir: () => root });
+      const source = await io.readConfigFileSnapshot();
+      if (kind === "sync") {
+        observeConfigSnapshotSync(deps, source);
+      } else {
+        await observeConfigSnapshot(deps, source);
+      }
+      const entry = readConfigHealthStateFromStore(deps).entries?.[configPath];
+      expect(entry?.lastKnownGood?.hash).toBe(hashConfigRaw(compact));
+      expect(entry?.lastObservedSuspiciousSignature).toBeNull();
+    },
+  );
+
+  it("keeps the raw size guard when a compact source fails validation", async () => {
+    const { configPath, env, io, root } = acceptedWriteFixture();
+    const config = verboseConfig();
+    const verbose = JSON.stringify(config, null, 10);
+    fs.writeFileSync(configPath, verbose);
+    await promoteCurrent(io);
+    const invalid = JSON.stringify({ ...config, gateway: { ...config.gateway, port: "invalid" } });
+    expect(Buffer.byteLength(invalid)).toBeLessThan(Buffer.byteLength(verbose) / 2);
+    fs.writeFileSync(configPath, invalid);
+    const source = await io.readConfigFileSnapshot();
+    expect(source.valid).toBe(false);
+    const deps = normalizeConfigIoDeps({ env, configPath, homedir: () => root });
+    await observeConfigSnapshot(deps, source);
+    const entry = readConfigHealthStateFromStore(deps).entries?.[configPath];
+    expect(entry?.lastObservedSuspiciousSignature).toContain("size-drop-vs-last-good:");
+    const capture = await captureConfigHealthBaselineForWrite(deps, configPath, source);
+    expect(capture?.preserveBaseline).toBe(true);
   });
 
   it("restores the inherited anomaly when a later accepted edit rolls back", async () => {

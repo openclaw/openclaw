@@ -1,5 +1,6 @@
 import type fs from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveConfigIoEffect, type ConfigIoOperation } from "./io.effects.js";
 import type {
   ConfigHealthEntry,
   ConfigHealthFingerprint,
@@ -24,22 +25,27 @@ export function readConfigHealthEntry(
   return isRecord(entry) ? entry : {};
 }
 
-/** Resolve a legacy raw-byte baseline only from a file with the recorded hash. */
-export function readConfigBaselineContentBytes(
+export function* readConfigBaselineContentBytes(
   deps: ConfigFingerprintDeps,
   configPath: string,
-  baseline: ConfigHealthFingerprint,
-): number | null {
+  hash: string,
+): ConfigIoOperation<number | null> {
   for (const suffix of [".last-good", ".bak"]) {
     try {
-      const raw = deps.fs.readFileSync(`${configPath}${suffix}`, "utf8");
-      if (hashConfigRaw(raw) !== baseline.hash) {
+      const file = `${configPath}${suffix}`;
+      const raw = yield* resolveConfigIoEffect({
+        sync: () => deps.fs.readFileSync(file, "utf8"),
+        async: () => deps.fs.promises.readFile(file, "utf8"),
+      });
+      if (hashConfigRaw(raw) !== hash) {
         continue;
       }
       const parsed = parseConfigJson5(raw);
-      return parsed.ok ? Buffer.byteLength(JSON.stringify(parsed.parsed), "utf8") : null;
+      return parsed.ok && isRecord(parsed.parsed)
+        ? Buffer.byteLength(JSON.stringify(parsed.parsed), "utf8")
+        : null;
     } catch {
-      // Keep the existing raw-byte guard if the matching baseline is unavailable.
+      continue;
     }
   }
   return null;
