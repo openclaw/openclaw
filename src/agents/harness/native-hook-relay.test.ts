@@ -2459,6 +2459,52 @@ describe("native hook relay registry", () => {
     });
   });
 
+  it.each([
+    ["user", { trigger: "user" }, "user", true],
+    ["cron", { trigger: "cron" }, "cron", false],
+    ["undefined", { trigger: undefined }, undefined, false],
+    ["omitted", undefined, undefined, false],
+  ] as const)(
+    "forwards %s turn trigger into Codex before_agent_finalize hook context",
+    async (_label, approvalContext, expectedTrigger, expectsRevise) => {
+      const beforeAgentFinalize = vi.fn(async (_event: unknown, ctx?: { trigger?: string }) =>
+        ctx?.trigger === "user"
+          ? { action: "revise" as const, reason: "shorten user reply" }
+          : undefined,
+      );
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_agent_finalize", handler: beforeAgentFinalize },
+        ]),
+      );
+      const relay = registerAgentRelay({
+        channelId: "telegram",
+        ...(approvalContext ? { approvalContext } : {}),
+      });
+      const response = await invokeRelay(relay.relayId, "before_agent_finalize", {
+        hook_event_name: "Stop",
+        session_id: "codex-session-1",
+        turn_id: "turn-1",
+        cwd: "/repo",
+        model: "gpt-5.4",
+        stop_hook_active: false,
+      });
+
+      const context = getMockCallArg(beforeAgentFinalize, 0, 1, "before finalize context");
+      expect(context.trigger).toBe(expectedTrigger);
+      if (expectedTrigger === undefined) {
+        expect("trigger" in context).toBe(false);
+      }
+      expect(response).toEqual({
+        stdout: expectsRevise
+          ? `${JSON.stringify({ decision: "block", reason: "shorten user reply" })}\n`
+          : "",
+        stderr: "",
+        exitCode: 0,
+      });
+    },
+  );
+
   it("keeps allow-always PermissionRequest reuse scoped to matching cwd and input", async () => {
     const relay = registerRelay();
     const approvalRequester = vi.fn(async () => "allow-always" as const);
