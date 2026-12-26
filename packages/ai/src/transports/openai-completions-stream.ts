@@ -569,8 +569,17 @@ export async function processCompletionsStream(
         if (contentDelta.kind === "text") {
           const parts = gemmaToolCallRecoverer?.push(contentDelta.text) ?? [contentDelta];
           for (const part of parts) {
+            const held =
+              reasoningTagTextPartitioner.hasPending() ||
+              deepSeekToolCallRecoverer?.hasPending() ||
+              deepSeekTextFilter?.hasPending() ||
+              part.text.length > contentDelta.text.length;
             for (const routedDelta of reasoningTagTextPartitioner.pushVisible(part.text)) {
-              appendPartitionedVisibleDelta(routedDelta);
+              if (held) {
+                replayBufferedOutput(() => appendPartitionedVisibleDelta(routedDelta));
+              } else {
+                appendPartitionedVisibleDelta(routedDelta);
+              }
             }
           }
         } else {

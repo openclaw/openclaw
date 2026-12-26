@@ -835,6 +835,13 @@ describe("createOllamaStreamFn streaming events", () => {
     });
   });
   const bypassPrefix = "This Kimi cloud output has streamed past the sanitizer window. ".repeat(10);
+  it("marks text held across chunks when the Kimi sanitizer window is crossed", async () => {
+    const events = await collectKimiEvents([{ content: "Hello " }, { content: bypassPrefix }]);
+    expect(events.find((event) => event.type === "text_delta")).toMatchObject({
+      delta: "Hello " + bypassPrefix,
+      buffered: true,
+    });
+  });
   const visibleAnswer =
     "This visible answer is intentionally long enough to look like a reasoning prefix if it is sanitized a second time. ️ keep this marker visible.";
   it.each([
@@ -860,6 +867,7 @@ describe("createOllamaStreamFn streaming events", () => {
     const events = await collectKimiEvents(messages);
     if (appendOnly) {
       expectTextAppends(events, text);
+      expect(events.find((event) => event.type === "text_delta")).not.toHaveProperty("buffered");
     }
     expect(events.find((event) => event.type === "text_end")?.content).toBe(text);
     expect(events.at(-1)).toMatchObject({

@@ -174,6 +174,7 @@ export function createDeepSeekTextFilter() {
   };
 
   return {
+    hasPending: () => buffer.length > 0,
     push(chunk: string) {
       buffer += chunk;
       if (pending && !/[`\n]/.test(chunk) && buffer.length <= MAX_PENDING_CODE_DECISION) {

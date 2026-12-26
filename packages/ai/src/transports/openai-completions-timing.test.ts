@@ -12,6 +12,7 @@ import {
 } from "./openai-completions-suite.test-support.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import {
+  createDeepSeekCompletionsModel,
   makeCompletionsChunk,
   makeCompletionsModel,
   makeCompletionsToolDelta,
@@ -95,6 +96,20 @@ it.each([
     expect(deltas[1]).not.toHaveProperty("buffered");
   },
 );
+
+it.each([
+  ["<thi", "s>", makeCompletionsModel()],
+  ["<", "this>", makeCompletionsModel()],
+  ["<|DS", "MLsentence>", createDeepSeekCompletionsModel()],
+  ["<|tool_", "box>", makeCompletionsModel({ id: "gemma-4" })],
+] as const)("marks a literal prefix held across %s and %s", async (first, second, model) => {
+  const { text, events } = streamFixture(model);
+  await text([first, second, " next"]);
+  const deltas = events.filter((event) => event.type === "text_delta");
+  expect(deltas[0]).toMatchObject({ delta: first + second, buffered: true });
+  expect(deltas.at(-1)).toMatchObject({ delta: " next" });
+  expect(deltas.at(-1)).not.toHaveProperty("buffered");
+});
 
 it("marks text released only by the final parser flush as buffered", async () => {
   const { text, events } = streamFixture();

@@ -137,6 +137,7 @@ export function createDsmlRecoverer() {
   };
 
   return {
+    hasPending: () => buffer.length > 0,
     push(chunk: string) {
       const append = measureUtf8AppendBytes(bufferEndsWithHighSurrogate, chunk);
       bufferBytes += append.bytes;

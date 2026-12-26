@@ -708,19 +708,15 @@ function createRawOllamaStreamFn(
             return buildCurrentContent().filter((part) => part.type !== "toolCall");
           };
 
-          const flushVisibleText = (
-            nextVisibleContent: string | undefined,
-            knownDelta?: string,
-            buffered = false,
-          ) => {
+          const flushVisibleText = (nextVisibleContent: string | undefined, rawDelta?: string) => {
             if (nextVisibleContent === undefined) {
               return;
             }
             const previousVisibleContent = accumulatedVisibleContent;
             const delta =
-              knownDelta === undefined
+              visibleContentSanitizer || rawDelta === undefined
                 ? resolveStreamingTextDelta(previousVisibleContent, nextVisibleContent)
-                : knownDelta;
+                : rawDelta;
             if (!delta) {
               return;
             }
@@ -743,7 +739,9 @@ function createRawOllamaStreamFn(
               type: "text_delta",
               contentIndex: textContentIndex(),
               delta,
-              ...(buffered ? { buffered: true } : {}),
+              ...(rawDelta === undefined || delta.length > rawDelta.length
+                ? { buffered: true }
+                : {}),
             });
           };
 
@@ -783,13 +781,10 @@ function createRawOllamaStreamFn(
             if (chunk.message?.content) {
               const rawDelta = chunk.message.content;
               accumulatedRawContent += rawDelta;
-              flushVisibleText(
-                resolveVisibleContent(false),
-                visibleContentSanitizer ? undefined : rawDelta,
-              );
+              flushVisibleText(resolveVisibleContent(false), rawDelta);
             }
             if (chunk.message?.tool_calls?.length) {
-              flushVisibleText(resolveVisibleContent(true), undefined, true);
+              flushVisibleText(resolveVisibleContent(true));
               closeThinkingBlock();
               closeTextBlock();
               for (const rawToolCall of chunk.message.tool_calls) {
@@ -821,7 +816,7 @@ function createRawOllamaStreamFn(
             );
           }
 
-          flushVisibleText(pendingFinalVisibleContent, undefined, true);
+          flushVisibleText(pendingFinalVisibleContent);
 
           finalResponse.message.content = accumulatedVisibleContent;
           if (accumulatedThinking) {
