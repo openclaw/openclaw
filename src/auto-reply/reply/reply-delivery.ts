@@ -144,6 +144,7 @@ export function createBlockReplyDeliveryHandler(params: {
   };
 
   let acceptedSourceMessage: number | undefined;
+  const quotedIntentIds = new Set<string>();
   let admissionTail: Promise<void> = Promise.resolve();
   const deliver = async (
     payload: ReplyPayload,
@@ -216,10 +217,17 @@ export function createBlockReplyDeliveryHandler(params: {
     if (isSilent) {
       mediaNormalizedPayload.text = undefined;
     }
+    // A retry keeps the quote its first attempt already claimed from a single-use reply mode.
+    const intentId = options?.deliveryIntentId;
     const blockPayload = copyReplyPayloadMetadata(
       payload,
-      params.applyReplyToMode(mediaNormalizedPayload),
+      intentId !== undefined && quotedIntentIds.has(intentId)
+        ? mediaNormalizedPayload
+        : params.applyReplyToMode(mediaNormalizedPayload),
     );
+    if (intentId !== undefined && blockPayload.replyToId) {
+      quotedIntentIds.add(intentId);
+    }
     if (blockPayload.text?.trim() !== payload.text?.trim()) {
       setReplyPayloadMetadata(blockPayload, {
         blockSourceText: undefined,

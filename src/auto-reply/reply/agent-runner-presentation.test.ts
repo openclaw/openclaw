@@ -15,6 +15,7 @@ import { createAgentTurnPresentation } from "./agent-runner-presentation.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import type { DirectBlockDelivery } from "./reply-delivery.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
+import { createReplyToModeFilterForChannel } from "./reply-threading.js";
 import { createTypingSignaler } from "./typing-mode.js";
 import { createTypingController } from "./typing.js";
 
@@ -30,6 +31,7 @@ function createPresentation(
     onPreparedBlockReply?: GetReplyOptions["onPreparedBlockReply"];
     pipeline?: AgentTurnParams["blockReplyPipeline"];
     blockStreamingEnabled?: boolean;
+    applyReplyToMode?: AgentTurnParams["applyReplyToMode"];
   } = {},
 ) {
   const typing = createTypingController({});
@@ -50,7 +52,7 @@ function createPresentation(
     replyOperation: options.replyOperation,
     blockStreamingEnabled: options.blockStreamingEnabled ?? true,
     blockReplyPipeline: options.pipeline ?? null,
-    applyReplyToMode: (payload: ReplyPayload) => payload,
+    applyReplyToMode: options.applyReplyToMode ?? ((payload: ReplyPayload) => payload),
   } as unknown as AgentTurnParams;
   const presentation = createAgentTurnPresentation({
     turn,
@@ -152,6 +154,37 @@ it.each([true, false])(
     }
   },
 );
+
+it.each([
+  { mode: "first", quotes: ["message-7", "message-7", undefined] },
+  { mode: "batched", quotes: ["message-7", "message-7", undefined] },
+  { mode: "all", quotes: ["message-7", "message-7", "message-8"] },
+  { mode: "off", quotes: ["message-7", "message-7", "message-8"] },
+] as const)("keeps an async update's quote on retry (replyToMode=$mode)", async (scenario) => {
+  const onBlockReply = vi
+    .fn<NonNullable<GetReplyOptions["onBlockReply"]>>()
+    .mockRejectedValueOnce(new Error("channel unavailable"))
+    .mockResolvedValue(undefined);
+  const presentation = createPresentation({
+    onBlockReply,
+    applyReplyToMode: createReplyToModeFilterForChannel(scenario.mode, "telegram"),
+  });
+  const handler = expectDefined(presentation.blockReplyHandler, "block reply handler");
+  const send = (item: string, replyToId: string) =>
+    deliverAgentHarnessUserInputPrompt(
+      { onBlockReply: (payload) => handler(payload, { deliveryIntentId: item }) },
+      [],
+      { intro: "Update.", delivery: { replyToId } },
+    );
+  try {
+    await expect(send("update-1", "message-7")).rejects.toThrow("channel unavailable");
+    await send("update-1", "message-7");
+    await send("update-2", "message-8");
+    expect(onBlockReply.mock.calls.map(([payload]) => payload.replyToId)).toEqual(scenario.quotes);
+  } finally {
+    presentation.typing.cleanup();
+  }
+});
 
 it("refreshes typing for whitespace appended while typing sends are failing", async () => {
   vi.useFakeTimers();
