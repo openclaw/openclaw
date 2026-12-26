@@ -84,10 +84,18 @@ export function classifyToolResultFailure(params: { text: string; isError?: unkn
   return {
     hardFailure,
     failure:
-      hardFailure ||
-      FAILURE_LIKE_TOOL_RESULT_RE.test(params.text) ||
-      REQUIRED_FIELD_TOOL_RESULT_RE.test(params.text),
+      params.isError !== false &&
+      (hardFailure ||
+        FAILURE_LIKE_TOOL_RESULT_RE.test(params.text) ||
+        REQUIRED_FIELD_TOOL_RESULT_RE.test(params.text)),
   };
+}
+
+function hasUnknownToolOutcome(result: Record<string, unknown>) {
+  const metadata = result["__openclaw"];
+  return (
+    isRecord(metadata) && isRecord(metadata.toolOutput) && metadata.toolOutput.outcome === "unknown"
+  );
 }
 
 function extractTranscriptToolResults(message: Record<string, unknown>): Record<string, unknown>[] {
@@ -124,6 +132,11 @@ function extractTranscriptToolResults(message: Record<string, unknown>): Record<
       normalizeOptionalString(block.tool);
     results.push({
       ...block,
+      outcomeReported:
+        !hasUnknownToolOutcome(block) &&
+        (type === "tool_result_error" ||
+          typeof block.isError === "boolean" ||
+          typeof block.is_error === "boolean"),
       role: "toolResult",
       toolCallId: idFields.map((field) => normalizeOptionalString(block[field])).find(Boolean),
       toolName: blockTool,
@@ -137,7 +150,11 @@ function extractTranscriptToolResults(message: Record<string, unknown>): Record<
   return results;
 }
 
-export function readTranscriptToolEvidence(transcriptBytes: string, toolName: string) {
+export function readTranscriptToolEvidence(
+  transcriptBytes: string,
+  toolName: string,
+  isRequestedInput?: (input: unknown) => boolean,
+) {
   // Adapt provider wire shapes once; the shared projection owns correlation and settlement.
   const messages: Record<string, unknown>[] = [];
   for (const message of readQaTranscriptMessages(transcriptBytes)) {
@@ -164,16 +181,23 @@ export function readTranscriptToolEvidence(transcriptBytes: string, toolName: st
         args: activity.input,
       };
       const text = extractTranscriptText(activity.result?.content);
+      const outcomeReported = activity.result?.outcomeReported !== false;
       const result =
         activity.completed && text
           ? {
               text,
-              ...classifyToolResultFailure({ text, isError: !activity.successful }),
+              ...classifyToolResultFailure({
+                text,
+                isError: !activity.successful || (outcomeReported ? false : undefined),
+              }),
             }
           : undefined;
       return { call, result };
     });
-  const linkedEvidence = evidence.find(({ result }) => result);
+  const completedEvidence = evidence.filter(({ result }) => result);
+  const linkedEvidence =
+    (isRequestedInput && completedEvidence.find(({ call }) => isRequestedInput(call.args))) ??
+    completedEvidence[0];
   const outputResult = linkedEvidence?.result;
   return {
     plannedRequest: evidence[0]?.call,
