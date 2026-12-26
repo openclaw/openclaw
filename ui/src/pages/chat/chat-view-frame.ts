@@ -28,6 +28,7 @@ import {
   getChatPendingInputs,
   isPendingInputDismissHidden,
   mutateChatPendingInput,
+  pageOrderedQueuedInputs,
 } from "./chat-pending-inputs.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
@@ -194,7 +195,7 @@ export function createChatViewFrame(
         ...pendingInputs.page.items.filter(
           (input) => !input.queued && !isPendingInputDismissHidden(pendingInputs, input.id),
         ),
-        ...pendingInputs.queuedInputs,
+        ...pageOrderedQueuedInputs(pendingInputs),
       ]
     : undefined;
   const commentSourceBubbles = () => props.transcript.messageElements?.elements.values();
