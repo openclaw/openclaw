@@ -425,7 +425,7 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     const mapper = this.client.getEventMapper();
     const event = mapper(rawEvent);
     await this.client.decryptEventIfNeeded(event);
-    return matrixEventToRaw(event);
+    return Object.assign(matrixEventToRaw(event), { room_id: rawEvent.room_id });
   }
 
   async getRelations(

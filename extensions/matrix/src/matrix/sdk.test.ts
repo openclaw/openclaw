@@ -949,6 +949,7 @@ describe("MatrixClient request hardening", () => {
     const event = await client.getEvent(ROOM, "$poll");
     expect(matrixJsClient.decryptEventIfNeeded).toHaveBeenCalledTimes(1);
     expect(event).toMatchObject({
+      room_id: ROOM,
       event_id: "$poll",
       type: "m.poll.start",
       sender: "@alice:example.org",
