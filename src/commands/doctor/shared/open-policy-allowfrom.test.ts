@@ -135,8 +135,8 @@ describe("doctor open-policy allowFrom repair", () => {
     [["maintainer"], true],
     [undefined, false],
   ])("mentions Discord roles that allowlist would admit: %s", (dmAllowRoles, mentioned) => {
-    const work = { dmPolicy: "open", allowFrom: ["111"], dmAllowRoles } as const;
-    const config = { channels: { discord: { accounts: { work } } } } as OpenClawConfig;
+    const work = { dmPolicy: "open" as const, allowFrom: ["111"], dmAllowRoles };
+    const config: OpenClawConfig = { channels: { discord: { accounts: { work } } } };
 
     const text = maybeRepairOpenPolicyAllowFrom(config).warnings?.join("\n") ?? "";
 
