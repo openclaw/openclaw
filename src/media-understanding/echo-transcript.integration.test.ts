@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   listSessionEntriesCore,
@@ -17,10 +18,8 @@ import { sendTranscriptEcho } from "./echo-transcript.js";
 describe("Telegram transcript echo durable ownership", () => {
   const fixtures = installDeliveryQueueTmpDirHooks();
   const sendText = vi.fn();
-  let topicAgentId = "beta";
 
   beforeEach(() => {
-    topicAgentId = "beta";
     vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
     sendText.mockReset().mockResolvedValue({ channel: "telegram", messageId: "echo-fixture" });
     setActivePluginRegistry(
@@ -33,9 +32,12 @@ describe("Telegram transcript echo durable ownership", () => {
             messaging: {
               inferTargetChatType: ({ to }) => (to.includes("-100") ? "group" : "direct"),
               prepareConversationRouteOwnersAsync: async (inputs) =>
-                inputs.map(({ conversation }) => () => ({
+                inputs.map(({ cfg, conversation }) => () => ({
                   kind: "agent",
-                  agentId: conversation.threadId === "77" ? topicAgentId : "alpha",
+                  agentId:
+                    (conversation.threadId === "77" &&
+                      cfg.channels?.telegram?.direct?.["123"]?.topics?.["77"]?.agentId) ||
+                    "alpha",
                 })),
             },
             outbound: {
@@ -52,6 +54,7 @@ describe("Telegram transcript echo durable ownership", () => {
   });
 
   afterEach(() => {
+    clearRuntimeConfigSnapshot();
     resetPluginRuntimeStateForTest();
     setActivePluginRegistry(createEmptyPluginRegistry());
     vi.unstubAllEnvs();
@@ -115,11 +118,14 @@ describe("Telegram transcript echo durable ownership", () => {
     return recorded;
   }
 
-  function multiAgentConfig(): OpenClawConfig {
+  function multiAgentConfig(topicAgentId = "beta"): OpenClawConfig {
     const match = { channel: "telegram", accountId: "account-fixture" };
     return {
       session: { store: path.join(fixtures.tmpDir(), "agents", "{agentId}", "sessions.json") },
       agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
+      channels: {
+        telegram: { direct: { "123": { topics: { "77": { agentId: topicAgentId } } } } },
+      },
       bindings: [{ agentId: "alpha", match, session: { dmScope: "per-peer" } }],
     };
   }
@@ -149,11 +155,11 @@ describe("Telegram transcript echo durable ownership", () => {
     expect(await recordedEchoes(cfg)).toEqual([sessionKey]);
   });
 
-  it("does not record an echo whose topic changes agents before delivery", async () => {
+  it("does not record an echo whose topic changes agents while it is being sent", async () => {
     const cfg = multiAgentConfig();
     const ctx = { OriginatingTo: "telegram:123", MessageThreadId: 77 };
     sendText.mockImplementationOnce(async () => {
-      topicAgentId = "alpha";
+      setRuntimeConfigSnapshot(multiAgentConfig("alpha"));
       return { channel: "telegram", messageId: "echo-fixture" };
     });
     await echo({ ...ctx, SessionKey: "agent:beta:direct:123:thread:123:77" }, cfg);

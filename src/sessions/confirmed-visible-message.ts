@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { listAgentIds, resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
 import { resolveCurrentConversationByDelivery } from "../config/sessions/conversation-registry.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -341,7 +342,8 @@ async function readConversationOwnership(
   { peer }: ConfirmedDestination,
   agentId: string,
 ) {
-  const agentIds = listAgentIds(params.config);
+  const config = getRuntimeConfigSnapshot() ?? params.config;
+  const agentIds = listAgentIds(config);
   if (agentIds.length === 1) {
     return agentIds[0] === normalizeAgentId(agentId) ? "eligible" : "denied";
   }
@@ -351,7 +353,7 @@ async function readConversationOwnership(
   const { resolveConversationRouteEligibilitiesForAgent } =
     await import("../gateway/conversation-route-ownership.js");
   const [eligibility] = await resolveConversationRouteEligibilitiesForAgent({
-    config: params.config,
+    config,
     agentId,
     conversations: [
       {
