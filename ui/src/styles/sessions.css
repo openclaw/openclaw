@@ -1071,35 +1071,27 @@ a.worktree-row__owner:focus-visible {
 }
 
 .sessions-transcript-search__forks > summary {
-  width: fit-content;
   cursor: var(--cursor-action);
 }
 
 .sessions-transcript-search__forks > ul {
-  display: grid;
-  gap: var(--space-1);
-  margin: var(--space-1) 0 0;
-  padding: 0 0 0 var(--space-4);
-  list-style: none;
+  margin: 0;
+  padding: 0 var(--space-4);
 }
 
 .sessions-transcript-search__forks a {
-  display: block;
-  overflow: hidden;
   color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sessions-transcript-search__forks a:hover {
-  text-decoration: underline;
 }
 
 .sessions-transcript-search__key {
-  overflow: hidden;
   color: var(--muted);
   font-family: var(--mono);
   font-size: var(--control-ui-text-xs);
+}
+
+.sessions-transcript-search__key,
+.sessions-transcript-search__forks li {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
