@@ -29,6 +29,7 @@ import type { WorkerComputerParams } from "../../packages/gateway-protocol/src/s
 import {
   validateWorkerGatewayToolInvokeParams,
   type WorkerGatewayToolInvokeParams,
+  type WorkerGatewayToolResult,
   type WorkerToolSurface,
 } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import {
@@ -263,6 +264,8 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   readonly inferenceRequests: WorkerInferenceStartParams[] = [];
   readonly turnAdmissionRequests: workerTurnAdmission.WorkerTurnAdmissionParams[] = [];
   readonly gatewayToolRequests: WorkerGatewayToolInvokeParams[] = [];
+  denyToolIds?: ReadonlySet<string>;
+  handleToolResult?: (request: WorkerGatewayToolInvokeParams) => WorkerGatewayToolResult;
   readonly computerRequests: WorkerComputerParams[] = [];
   readonly applicationOrder: string[] = [];
 
@@ -511,6 +514,16 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
   ): void {
     this.methods.push("worker.gatewayTool.invoke");
     this.gatewayToolRequests.push(structuredClone(request));
+    if (this.denyToolIds?.has(request.toolId)) {
+      this.reject(socket, id, "Worker tool is not authorized by this turn's policy", {
+        reason: "method-not-allowed",
+      });
+      return;
+    }
+    if (this.handleToolResult) {
+      this.reply(socket, id, this.handleToolResult(request));
+      return;
+    }
     if (this.gatewayToolRequests.length <= (this.options.dropSessionToolResponses ?? 0)) {
       socket.terminate();
       return;
