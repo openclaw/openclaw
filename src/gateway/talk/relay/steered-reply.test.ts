@@ -398,16 +398,57 @@ describe("steered realtime relay consults", () => {
     });
   });
 
-  it("answers the newest consult when the provider rejects closing an older one", async () => {
-    steer("second");
-    steer("third");
-    bridge.submitToolResult.mockImplementationOnce(() => {
-      throw new Error("provider rejected");
+  it.each([true, false])("records each refused answer of a run (bound: %s)", async (bound) => {
+    voiceBound(bound);
+    for (const callId of ["second", "third"]) {
+      steer(callId);
+      bridge.submitToolResult.mockImplementationOnce(() => {
+        throw new Error("provider rejected");
+      });
+      reply(`Answer to ${callId}`);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await end();
+    expect(results().slice(2)).toEqual([
+      ["second", UNHEARD, silent],
+      ["third", UNHEARD],
+    ]);
+  });
+
+  describe("when closing an older consult fails", () => {
+    function answerNewest(closeOlder: (error: Error) => void) {
+      steer("second");
+      steer("third");
+      bridge.submitToolResult.mockImplementationOnce(() => closeOlder(new Error("rejected")));
+      reply("The answer");
+      return vi.advanceTimersByTimeAsync(0);
+    }
+
+    it("answers the newest one without an error, as Gemini reports a refusal it throws", async () => {
+      await answerNewest((error) => {
+        request.onError?.(error);
+        throw error;
+      });
+      expect(results().slice(1)).toEqual([["third", { result: "The answer" }]]);
+      expect(relayErrors()).toEqual([]);
     });
-    reply("The answer");
-    await vi.advanceTimersByTimeAsync(0);
-    expect(results().slice(1)).toEqual([["third", { result: "The answer" }]]);
-    expect(relayErrors()).toEqual([]);
+
+    it.each([
+      ["another provider error", () => {}],
+      [
+        "a lost connection",
+        (error: Error) => {
+          request.onClose?.("error");
+          throw error;
+        },
+      ],
+    ])("still reports %s", async (_name, then) => {
+      await answerNewest((error) => {
+        request.onError?.(error);
+        then(error);
+      });
+      expect(relayErrors()).toEqual(["Realtime provider error."]);
+    });
   });
 
   it.each([

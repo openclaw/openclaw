@@ -17,6 +17,7 @@ export type RelaySpeechHost = {
   isConnected: () => boolean;
   isContinuous: () => boolean;
   onFailure: (error: unknown) => void;
+  onProviderError: (error: Error) => void;
 };
 
 /** Submits spoken results one after another, each once the previous one has been heard. */
@@ -28,6 +29,8 @@ export class RelaySpeechQueue {
   private entries: Array<SpeechEntry & { epoch: number | undefined }> = [];
   private timer?: ReturnType<typeof setTimeout>;
   private isSpeaking = false;
+  private handledSubmissions = 0;
+  private readonly heldErrors = new Map<unknown, () => void>();
 
   constructor(private readonly host: RelaySpeechHost) {}
 
@@ -78,6 +81,41 @@ export class RelaySpeechQueue {
         this.acceptedUntil = 0;
       }
       throw error;
+    }
+  }
+
+  /** Runs a submission whose refusal the caller handles, so it isn't an error of the session. */
+  async handleRefusal(submit: () => Promise<void>): Promise<void> {
+    this.handledSubmissions += 1;
+    try {
+      await submit();
+    } catch (error) {
+      this.heldErrors.delete(error);
+      throw error;
+    } finally {
+      this.handledSubmissions -= 1;
+    }
+  }
+
+  /** Providers may report a refusal right before they throw it, so wait briefly for that. */
+  reportProviderError(error: Error): void {
+    if (this.handledSubmissions === 0) {
+      this.host.onProviderError(error);
+      return;
+    }
+    const report = () => {
+      if (this.heldErrors.get(error) === report) {
+        this.heldErrors.delete(error);
+        this.host.onProviderError(error);
+      }
+    };
+    this.heldErrors.set(error, report);
+    setTimeout(report, 0);
+  }
+
+  flushProviderErrors(): void {
+    for (const report of this.heldErrors.values()) {
+      report();
     }
   }
 

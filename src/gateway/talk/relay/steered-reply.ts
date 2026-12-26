@@ -293,10 +293,10 @@ export class SteeredReplyFollower implements SteeredReplies {
     }
   }
 
-  /** The caller misses nothing when this is refused, so it is only logged. */
+  /** The caller misses nothing when this is refused, so it is logged and doesn't count as a Talk error. */
   private async settleSilently(callId: string, result: unknown): Promise<void> {
     try {
-      await this.settle(callId, result, true);
+      await this.session.speech.handleRefusal(() => this.settle(callId, result, true));
     } catch {
       this.session.context.logGateway.warn(
         "realtime relay provider refused closing a consult without speech",
@@ -337,18 +337,15 @@ export class SteeredReplyFollower implements SteeredReplies {
       run: () => {
         this.stop();
         const open = this.stillOpen(this.callIds);
-        const unheard =
-          outcome === "success"
-            ? open.findLast((callId) => this.unheardCallIds.has(callId))
-            : undefined;
-        const spoken = unheard ?? (silent ? undefined : open.at(-1));
-        return open.map((callId) =>
-          callId === spoken
-            ? this.session.speech.speak(() =>
-                this.settle(callId, unheard ? { error: UNHEARD_TEXT } : result),
-              )
-            : this.settleSilently(callId, result),
-        );
+        const isUnheard = (callId: string) =>
+          outcome === "success" && this.unheardCallIds.has(callId);
+        const spoken = open.findLast(isUnheard) ?? (silent ? undefined : open.at(-1));
+        return open.map((callId) => {
+          const final = isUnheard(callId) ? { error: UNHEARD_TEXT } : result;
+          return callId === spoken
+            ? this.session.speech.speak(() => this.settle(callId, final))
+            : this.settleSilently(callId, final);
+        });
       },
     });
   }
