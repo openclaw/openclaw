@@ -34,6 +34,7 @@ describe("scanShellOperatorKinds", () => {
     ["true\n[[ -f a && -f b ]]", ["newline-sequence"]],
     ["case x in x) true ;; esac", []],
     ["case x in x|y) true ;; esac", []],
+    ["case x in x) true ;; esac; true", ["sequence"]],
     ["true \\>| true", ["pipe"]],
     ["cat \\\nSKILL.md", []],
     ["echo a\\\nb", []],

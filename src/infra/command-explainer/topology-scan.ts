@@ -687,9 +687,9 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
           caseHeader = false;
           casePattern = false;
           caseAfterTerminator = false;
-          hasCommand = false;
+          hasCommand = true;
+          segmentHasNonAssignmentWord = true;
           wordStarted = false;
-          segmentHasNonAssignmentWord = false;
         }
         index += controlWord.length;
         continue;
