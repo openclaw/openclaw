@@ -19,6 +19,11 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+const READER_HELLO = {
+  ...GATEWAY_STORE_TEST_HELLO,
+  auth: { role: "operator", scopes: ["operator.sessions.read"] },
+};
+
 function setup(
   identity?: () => AgentIdentityResult,
   progressRead: () => Promise<unknown> = async () => ({ card: null }),
@@ -26,10 +31,7 @@ function setup(
   const { gateway, current } = createGatewayStoreTestStore();
   onTestFinished(() => gateway.stop());
   gateway.start();
-  current().testOptions.onHello?.({
-    ...GATEWAY_STORE_TEST_HELLO,
-    auth: { role: "operator", scopes: ["operator.sessions.read"] },
-  });
+  current().testOptions.onHello?.({ ...READER_HELLO });
   const requests: Array<{
     params: unknown;
     resolve: (history: ChatHistoryResponse) => void;
@@ -166,7 +168,7 @@ it.each(["session", "agent", "connection", "gateway"] as const)(
       element.session = { sessionKey: "agent:main:one", agentId: "other" };
     } else {
       current().testOptions.onClose?.({ code: 1006, reason: "socket lost", willRetry: true });
-      current().testOptions.onHello?.(GATEWAY_STORE_TEST_HELLO);
+      current().testOptions.onHello?.({ ...READER_HELLO });
     }
     await vi.waitFor(() => expect(nextRequests).toHaveLength(2));
     expect(committedText.length).toBeGreaterThan(0);
@@ -373,7 +375,7 @@ it("rejects an old session response and reloads after reconnect without a parent
 
   current().testOptions.onClose?.({ code: 1006, reason: "socket lost", willRetry: true });
   await element.updateComplete;
-  current().testOptions.onHello?.(GATEWAY_STORE_TEST_HELLO);
+  current().testOptions.onHello?.({ ...READER_HELLO });
   await reply(2, "Reconnected session");
 });
 

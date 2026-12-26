@@ -819,17 +819,22 @@ suite.define(() => {
       await pagesMenu.waitFor({ state: "visible" });
       await page.keyboard.press("Escape");
       await pagesMenu.waitFor({ state: "hidden" });
-      await expectPluginLoading(page);
+      expect(await heading(page, "three").isVisible()).toBe(true);
+      const catalogs = (await gateway.getRequests("plugins.controlUi.list")).length;
+      const calls = (await gateway.getRequests("fixture.current")).length;
       await gateway.resolveDeferred("connect");
+      await gateway.waitForRequest("plugins.controlUi.list", { after: catalogs });
+      await button(page, "Call current activation").click();
+      await gateway.waitForRequest("fixture.current", { after: calls });
+      await outcome(page).toBe("completed");
       const reconnected = await gateway.waitForRequest("plugins.controlUi.report", {
         after: reported,
       });
       expect(reconnected.params).toMatchObject({
         reports: [{ pluginId, revision: "three", status: "activated" }],
       });
-      await heading(page, "three").waitFor();
-      retiredSelections.connection = await readComposerSelection();
-      expect(retiredSelections).toEqual({ registration: "", removal: "", connection: "" });
+      expect(await readComposerSelection()).toBe(composerView);
+      expect(retiredSelections).toEqual({ registration: "", removal: "" });
     });
   });
 

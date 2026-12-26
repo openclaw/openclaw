@@ -235,6 +235,91 @@ it("renews external plugin auth before the route-bound grant expires", async () 
   expect(refresh).toHaveBeenCalledTimes(2);
 });
 
+it("keeps an external plugin frame open through a reconnect until sign-in is refused", async () => {
+  const fixture = createExternalPluginPage();
+  await waitForSolid(() => expect(fixture.page.querySelector("iframe")).not.toBeNull());
+  const frame = fixture.page.querySelector("iframe");
+  for (const phase of ["reconnecting", "connected"] as const) {
+    fixture.snapshot.phase = phase;
+    fixture.notify();
+    await settle();
+    expect(fixture.page.querySelector("iframe")).toBe(frame);
+  }
+  await waitForSolid(() => expect(probeCalls).toHaveLength(2));
+  expect(fixture.page.querySelector("iframe")).toBe(frame);
+  Object.assign(fixture.snapshot, { phase: "reconnecting", hello: null });
+  fixture.notify();
+  await settle();
+  expect(fixture.page.querySelector("iframe")).toBeNull();
+});
+
+it.each(["browser check", "renewal", "hung renewal"] as const)(
+  "closes a kept plugin frame when the %s fails after a reconnect",
+  async (failure) => {
+    vi.useFakeTimers({ now: 0 });
+    const refresh =
+      failure === "hung renewal"
+        ? createHungRenewal().refresh
+        : vi.fn<ApplicationConfigCapability["refresh"]>(async () => externalPluginConfig());
+    const { page, snapshot, notify } = createExternalPluginPage(refresh);
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    const frame = page.querySelector("iframe");
+    expect(frame).not.toBeNull();
+    const check = createDeferred<boolean>();
+    const renewal = createDeferred<ApplicationConfig | null>();
+    if (failure === "browser check") {
+      probeResults = [check.promise];
+    } else if (failure === "renewal") {
+      refresh.mockReturnValueOnce(renewal.promise);
+    }
+    for (const phase of ["reconnecting", "connected"] as const) {
+      snapshot.phase = phase;
+      notify();
+      await vi.advanceTimersByTimeAsync(1_000);
+      flush();
+      expect(page.querySelector("iframe")).toBe(frame);
+    }
+    expect(refresh).toHaveBeenCalledTimes(2);
+    check.resolve(false);
+    renewal.resolve(null);
+    await vi.advanceTimersByTimeAsync(failure === "renewal" ? 1_000 : 10_000);
+    flush();
+    expect(page.querySelector("iframe")).toBeNull();
+    if (failure === "browser check") {
+      expect(page.textContent).toContain("Plugin panel unavailable");
+    }
+    if (failure === "renewal") {
+      await vi.advanceTimersByTimeAsync(5_000);
+      flush();
+      expect(page.querySelector("iframe")).not.toBeNull();
+    }
+  },
+);
+
+it("keeps a plugin frame when the connection drops again during its access check", async () => {
+  vi.useFakeTimers({ now: 0 });
+  const { page, snapshot, notify } = createExternalPluginPage();
+  await vi.advanceTimersByTimeAsync(0);
+  flush();
+  const frame = page.querySelector("iframe");
+  expect(frame).not.toBeNull();
+  probeResults = [Promise.resolve(false)];
+  for (const phase of ["reconnecting", "connected", "reconnecting"] as const) {
+    snapshot.phase = phase;
+    notify();
+    await vi.advanceTimersByTimeAsync(phase === "connected" ? 1_000 : 20_000);
+    flush();
+    expect(page.querySelector("iframe")).toBe(frame);
+  }
+  snapshot.phase = "connected";
+  notify();
+  await vi.advanceTimersByTimeAsync(1_000);
+  flush();
+  expect(probeCalls).toHaveLength(3);
+  expect(page.querySelector("iframe")).toBe(frame);
+});
+
 it.each(["expiry", "resume"] as const)("serially replaces a hung renewal on %s", async (mode) => {
   vi.useFakeTimers({ now: 0 });
   const { refresh, maxActiveRefreshes } = createHungRenewal();
@@ -255,6 +340,8 @@ it.each(["expiry", "resume"] as const)("serially replaces a hung renewal on %s",
     flush();
     expect(refresh.mock.calls.length).toBeGreaterThan(2);
   }
+  await vi.advanceTimersByTimeAsync(10_000);
+  flush();
   expect(page.querySelector("iframe")).toBeNull();
   expect(maxActiveRefreshes()).toBe(1);
 });

@@ -210,7 +210,7 @@ it.skipIf(!chromiumAvailable).each(["replacement", "read-only"] as const)(
           client,
         );
         expect(authority.phase).toBe("connected");
-        expect(authority.sameClient).toBe(mode === "read-only");
+        expect(authority.sameClient).toBe(false);
         expect(authority.revision).toBe(mode === "read-only" ? revision : revision + 1);
         if (mode === "read-only") {
           expect(authority.scopes).toEqual(["operator.read"]);

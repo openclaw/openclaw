@@ -392,7 +392,7 @@ suite.define(() => {
       const permission = await selectFullAccess(page);
       await gateway.setOperatorScopes(writeScopes);
       await gateway.closeLatest(1001, "permission scope downgraded");
-      await expect.poll(async () => (await gateway.getRequests("connect")).length).toBe(2);
+      await expect.poll(async () => (await gateway.getRequests("connect")).length).toBe(3);
       const submit = page.getByRole("button", { name: "Start session" });
       await pollDisabled(submit).toBe(true);
       expect(await permission.getAttribute("data-chat-select-value")).toBe("full");
@@ -417,7 +417,7 @@ suite.define(() => {
       await incognito.click();
       await gateway.setOperatorScopes(writeScopes);
       await gateway.closeLatest(1001, "permission scope downgraded");
-      await expect.poll(async () => (await gateway.getRequests("connect")).length).toBe(2);
+      await expect.poll(async () => (await gateway.getRequests("connect")).length).toBe(3);
       const submit = page.getByRole("button", { name: "Start session" });
       await pollDisabled(submit).toBe(true);
       await pollDisabled(incognito).toBe(true);

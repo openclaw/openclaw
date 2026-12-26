@@ -3,6 +3,7 @@ import type { WorktreesBranchesResult } from "../../../../packages/gateway-proto
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayAgentRow } from "../../api/types.ts";
+import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import type { DraftCloudProfile } from "./discovery.ts";
 import { DraftCloudMachineState } from "./draft-cloud-machine-state.ts";
@@ -330,11 +331,13 @@ describe("DraftPlaceState repository selection", () => {
     state.modelControl.load(context, "main", true, { agent: state.selectedAgent() });
     state.adoptAgentDefaults();
     expect(state.modelControl.modelForSubmission()).toBe("example/second");
+    invalidateModelCatalogCache(context.gateway.snapshot.client!);
     state.modelControl.invalidate();
     state.adoptAgentDefaults();
     await loadModelCatalog(context.gateway.snapshot.client!, { agentId: "main" });
     expect(state.modelControl.modelForSubmission()).toBe("example/second");
     Object.assign(context.gateway.snapshot, { hello: { ...context.gateway.snapshot.hello } });
+    invalidateModelCatalogCache(context.gateway.snapshot.client!);
     state.invalidateGatewayDiscovery(false);
     state.adoptAgentDefaults();
     await loadModelCatalog(context.gateway.snapshot.client!, { agentId: "main" });

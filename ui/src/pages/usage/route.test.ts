@@ -30,11 +30,11 @@ const payload = {
 };
 const cleanups: Array<() => void> = [];
 
-function createUsageRouter() {
+function createUsageRouter(hello = GATEWAY_STORE_TEST_HELLO) {
   const store = createGatewayStoreTestStore();
   store.gateway.start();
   const request = vi.spyOn(store.gateway.snapshot.client!, "request").mockResolvedValue(payload);
-  store.current().testOptions.onHello?.({ ...GATEWAY_STORE_TEST_HELLO });
+  store.current().testOptions.onHello?.({ ...hello });
   const selection = createAgentSelectionCapability(store.gateway, {
     state: { agentsList: null },
     subscribe: () => () => {},
@@ -81,8 +81,7 @@ describe("usage route", () => {
   });
 
   it("explains unavailable usage without reading it for a session-only operator", async () => {
-    const { router, context, current, usageCalls } = createUsageRouter();
-    current().testOptions.onHello?.({
+    const { router, context, usageCalls } = createUsageRouter({
       ...GATEWAY_STORE_TEST_HELLO,
       auth: { role: "operator", scopes: ["operator.sessions.read"] },
     });

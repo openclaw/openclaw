@@ -284,7 +284,7 @@ describe("chat pane composer controls", () => {
       expect(selection().options).toEqual([{ value: "test/mock-1", label: "Fresh Mock 1" }]);
       expect(state.chatModelCatalogError).toBeNull();
 
-      store.gateway.connect();
+      store.gateway.connect({ sessionKey: state.sessionKey });
       expect(state.chatModelCatalog).toEqual([]);
       expect(state.chatModelCatalogInitialized).toBe(false);
       expect(state.chatModelSelectionPolicy).toBeUndefined();

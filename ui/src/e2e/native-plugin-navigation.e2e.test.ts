@@ -197,9 +197,13 @@ suite.define(() => {
       await saved.waitFor();
       expect(page.url()).toBe(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
       const composer = page.locator(".agent-chat__input");
+      const connected = (await gateway.getRequests("connect")).length;
+      const listed = (await gateway.getRequests("plugins.controlUi.list")).length;
       await gateway.closeLatest();
-      await composer.waitFor();
-      expect(new URL(page.url()).pathname).toContain("/chat");
+      await gateway.waitForRequest("connect", { after: connected });
+      await gateway.waitForRequest("plugins.controlUi.list", { after: listed });
+      expect(await saved.isVisible()).toBe(true);
+      expect(page.url()).toBe(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
       await page.evaluate(() => sessionStorage.setItem("fail-saved-page", "1"));
       await page.goto(suite.server.baseUrl);
       await gateway.waitForRequest("fixture.mountFailed");

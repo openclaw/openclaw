@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import { resolveGatewayStatus } from "../lib/gateway-status.ts";
@@ -14,7 +14,11 @@ describe("Gateway presentation retention", () => {
   let store: ReturnType<typeof createGatewayStoreTestStore>;
   const hello = (): GatewayHelloOk => ({
     ...GATEWAY_STORE_TEST_HELLO,
-    auth: { role: "operator", scopes: ["operator.admin"] },
+    auth: {
+      role: "operator",
+      scopes: ["operator.admin", "operator.read"],
+      recoveryScope: "account-a",
+    },
     features: { methods: ["plugins.reload", "chat.history", "chat.send"] },
     controlUiTabs: [{ pluginId: "notes", id: "notes", label: "Notes" }],
   });
@@ -37,6 +41,9 @@ describe("Gateway presentation retention", () => {
     const reader = hello();
     reader.auth = { role: "operator", scopes: [scope] };
     reader.features = { methods: ["chat.history"] };
+    store.gateway.stop();
+    store = createGatewayStoreTestStore();
+    store.gateway.start();
     store.current().testOptions.onHello?.(reader);
     expect(isHomePanelAvailable(store.gateway)).toBe(true);
     store.current().testOptions.onClose?.({ code: 1006, reason: "network lost", willRetry: true });
@@ -71,6 +78,48 @@ describe("Gateway presentation retention", () => {
     expect(store.gateway.snapshot.hello).toBe(replacement);
     expect(store.gateway.snapshot.pluginCapabilities?.methods).toEqual(["plugin.notes.read"]);
     expect(store.gateway.snapshot.hello?.controlUiTabs).toEqual([]);
+  });
+
+  it.each(["connected", "reconnecting"])(
+    "keeps the client and its display facts when a %s connection is replaced",
+    (phase) => {
+      const { client, hello: accepted, pluginCapabilities } = store.gateway.snapshot;
+      if (phase === "reconnecting") {
+        store
+          .current()
+          .testOptions.onClose?.({ code: 1006, reason: "network lost", willRetry: true });
+      }
+      store.gateway.connect();
+      expect(store.gateway.snapshot).toMatchObject({ client, hello: accepted, pluginCapabilities });
+      expect(store.clients).toHaveLength(1);
+      expect(store.current().stopped).toBe(0);
+      store.gateway.connect({ token: "another-person" });
+      expect(store.gateway.snapshot.client).not.toBe(client);
+      expect(store.gateway.snapshot.hello).toBeNull();
+    },
+  );
+
+  it.each([
+    { name: "another account", auth: { recoveryScope: "account-b" } },
+    { name: "another role", auth: { role: "node" } },
+    { name: "fewer rights", auth: { scopes: ["operator.read"] } },
+    { name: "a lower session limit", auth: { sessionCap: "view" as const } },
+  ])("starts over when the connection returns with $name", ({ auth }) => {
+    const { client } = store.gateway.snapshot;
+    const retired = store.current();
+    const seen: Array<[boolean, unknown]> = [];
+    onTestFinished(
+      store.gateway.subscribe((next) => seen.push([next.client === client, next.hello])),
+    );
+    retired.testOptions.onClose?.({ code: 1006, reason: "network lost", willRetry: true });
+    seen.length = 0;
+    const next = { ...hello(), auth: { ...hello().auth, ...auth } };
+    retired.testOptions.onHello?.(next);
+    expect(retired.stopped).toBe(1);
+    expect(seen).toEqual([[false, null]]);
+    store.current().testOptions.onHello?.(next);
+    expect(store.clients).toHaveLength(2);
+    expect(store.gateway.snapshot).toMatchObject({ phase: "connected", hello: next });
   });
 
   it.each(["normal", "slow", "failed"])("gives an initial connection grace (%s)", (connection) => {
@@ -149,7 +198,7 @@ describe("Gateway presentation retention", () => {
       name: "Gateway change",
       change: () => store.gateway.connect({ gatewayUrl: "wss://other.example.test" }),
     },
-    { name: "client replacement", change: () => store.gateway.connect() },
+    { name: "chat change", change: () => store.gateway.connect({ sessionKey: "main" }) },
   ])("clears display facts on $name", ({ change }) => {
     change();
     expect(store.gateway.snapshot.hello).toBeNull();

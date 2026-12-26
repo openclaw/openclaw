@@ -77,6 +77,7 @@ const WAKE_REPLY_GRACE_MS = 500;
 const WAKE_DIAL_TIMEOUT_MS = 1_500;
 const SLEEP_LOSES_REQUESTS_MS = 15_000;
 const STALE_OPENING_MS = 8_000;
+const RECONNECT_INITIAL_MS = 800;
 
 const REPEATABLE_REQUESTS = new Set([
   "agent.identity.get",
@@ -376,7 +377,7 @@ export class GatewayBrowserClient {
       },
       onCallbackError: (label, error) => console.error(`[gateway] ${label} handler error:`, error),
       handshake: { mode: "require-challenge", timeoutMs: DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS },
-      reconnect: { initialMs: 800, multiplier: 1.7, maxMs: 15_000 },
+      reconnect: { initialMs: RECONNECT_INITIAL_MS, multiplier: 1.7, maxMs: 15_000 },
       nowMs: () => performance.now(),
     });
   }
@@ -1034,5 +1035,11 @@ export class GatewayBrowserClient {
 
   forceReconnect(reason: string): void {
     this.#client.closeSocket(4000, reason);
+  }
+
+  reconnectNow(reason: string): void {
+    this.#client.closeSocket(4000, reason);
+    this.#client.resetReconnectBackoff(RECONNECT_INITIAL_MS);
+    this.#client.start();
   }
 }

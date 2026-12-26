@@ -109,6 +109,7 @@ export class PluginPageOwner {
   private externalAuthRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private externalAuthExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   private externalAuthRefreshedAt = 0;
+  private externalAuthRenewed = false;
   private pluginThemeFrame: HTMLIFrameElement | null = null;
   private releasePluginTheme: (() => void) | null = null;
   private readonly handleVisibilityChange = () => {
@@ -116,11 +117,7 @@ export class PluginPageOwner {
       return;
     }
     if (Date.now() - this.externalAuthRefreshedAt >= CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS) {
-      this.externalAuthReadyKey = null;
-      this.externalAuthRefreshedAt = 0;
-      this.pluginFrameGeneration = {};
       this.requestExternalTabAuthRestart(this.externalAuthTargetKey);
-      this.notify();
       return;
     }
     this.refreshExternalTabAuth(this.externalAuthTargetKey);
@@ -190,7 +187,8 @@ export class PluginPageOwner {
     const frame = this.pluginThemeFrame;
     const authenticated =
       this.externalAuthReadyKey !== null &&
-      this.externalAuthReadyKey === this.externalAuthTargetKey;
+      this.externalAuthReadyKey === this.externalAuthTargetKey &&
+      this.externalAuthRenewed;
     const authenticatedAt = this.externalAuthRefreshedAt;
     if (
       !frame?.isConnected ||
@@ -330,6 +328,7 @@ export class PluginPageOwner {
     this.externalAuthRefreshAbortController = abortController;
     this.externalAuthRefreshWatchdog = setTimeout(() => {
       if (this.externalAuthRefreshAbortController === abortController) {
+        this.retireUnconfirmedExternalTabAuth();
         this.requestExternalTabAuthRestart(targetKey);
       }
     }, EXTERNAL_AUTH_REFRESH_TIMEOUT_MS);
@@ -381,11 +380,13 @@ export class PluginPageOwner {
           this.externalAuthRefreshedAt = 0;
           this.notify();
         } else {
+          this.retireUnconfirmedExternalTabAuth();
           this.scheduleExternalTabAuthRefresh(targetKey, false);
         }
       })
       .catch(() => {
         if (finish()) {
+          this.retireUnconfirmedExternalTabAuth();
           this.scheduleExternalTabAuthRefresh(targetKey, false);
         }
       });
@@ -413,10 +414,14 @@ export class PluginPageOwner {
         this.externalAuthProbeAbortController = null;
         if (available) {
           this.externalAuthReadyKey = targetKey;
+          this.externalAuthRenewed = true;
           this.externalAuthRefreshedAt = refreshedAt;
           this.scheduleExternalTabAuthExpiry(targetKey, refreshedAt);
           this.scheduleExternalTabAuthRefresh(targetKey, true);
           this.notify();
+          return;
+        }
+        if (!this.gatewayConnected) {
           return;
         }
         this.externalAuthReadyKey = null;
@@ -425,6 +430,20 @@ export class PluginPageOwner {
         this.clearExternalTabAuthTimers();
         this.notify();
       });
+  }
+
+  private retireUnconfirmedExternalTabAuth() {
+    if (
+      !this.gatewayConnected ||
+      (this.externalAuthRenewed &&
+        Date.now() - this.externalAuthRefreshedAt < CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS)
+    ) {
+      return;
+    }
+    this.externalAuthReadyKey = null;
+    this.externalAuthRefreshedAt = 0;
+    this.pluginFrameGeneration = {};
+    this.notify();
   }
 
   private cancelExternalTabAuthProbe() {
@@ -467,12 +486,7 @@ export class PluginPageOwner {
       if (this.externalAuthTargetKey !== targetKey || this.externalAuthReadyKey !== targetKey) {
         return;
       }
-      this.externalAuthReadyKey = null;
-      this.externalAuthRefreshedAt = 0;
-      this.pluginFrameGeneration = {};
-      this.clearExternalTabAuthTimers();
       this.requestExternalTabAuthRestart(targetKey);
-      this.notify();
     }, delay);
   }
 
@@ -540,13 +554,21 @@ export class PluginPageOwner {
       return;
     }
     const externalAuthTargetKey = this.externalAuthTargetKey;
+    const sameClient = this.gatewaySource === gateway && this.gatewayClient === client;
     this.retireActions();
-    this.bundledViewHost = {};
     this.gatewaySource = gateway;
     this.gatewayClient = client;
     this.gatewayHello = hello;
     this.gatewayConnectionRevision = gateway.connectionRevision;
     this.gatewayConnected = connected;
+    this.externalAuthRenewed = false;
+    if (sameClient && this.externalAuthReadyKey) {
+      if (connected) {
+        this.requestExternalTabAuthRestart(this.externalAuthReadyKey);
+      }
+      return;
+    }
+    this.bundledViewHost = {};
     if (externalAuthTargetKey) {
       this.resetExternalTabAuthForGatewayChange(externalAuthTargetKey, connected);
     }

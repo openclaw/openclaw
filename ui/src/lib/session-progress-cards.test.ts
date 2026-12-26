@@ -783,7 +783,7 @@ describe("session progress card Gateway response boundary", () => {
     const interrupted = store.load(reconnectTarget);
     changed(3);
     if (replacing) {
-      gateway.connect();
+      gateway.connect({ sessionKey: gateway.snapshot.sessionKey });
     } else {
       oldClient.testOptions.onClose?.({ code: 1006, reason: "socket lost", willRetry: true });
       expect(gateway.snapshot.phase).toBe("reconnecting");

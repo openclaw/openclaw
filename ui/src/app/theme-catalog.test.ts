@@ -533,7 +533,7 @@ it.each([
       const retiredRead = expectDefined(applicationTheme.catalog?.read, "retired catalog read");
       expect(applicationTheme.catalog?.read).toBe(retiredRead);
       if (boundary === "client") {
-        gateway.connect();
+        gateway.connect({ sessionKey: "main" });
       }
       const nextCatalog: ThemesListResult = palette
         ? {
