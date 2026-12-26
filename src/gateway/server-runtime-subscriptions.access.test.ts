@@ -469,9 +469,11 @@ it.each(incognitoDispatchCases)(
         lifetime === "closed-during-snapshot" ||
         lifetime === "reset-during-snapshot" ||
         lifetime === "closed-after-fallback";
+      const prepare = failsSnapshot ? vi.spyOn(rows, "withPreparedExactRows") : undefined;
       const failureLogged = createDeferred();
       let fallbacks = 0;
-      if (failsSnapshot) {
+      if (prepare) {
+        cleanup.defer(() => prepare.mockRestore());
         const failure = new Error("synthetic terminal preparation failure");
         const report = logger.logError;
         const log = vi.spyOn(logger, "logError").mockImplementation((message, runtime) => {
@@ -485,7 +487,7 @@ it.each(incognitoDispatchCases)(
           }
         });
         cleanup.defer(() => log.mockRestore());
-        const prepare = vi.spyOn(rows, "withPreparedExactRows").mockImplementationOnce(async () => {
+        prepare.mockImplementationOnce(async () => {
           if (lifetime === "closed-during-snapshot") {
             input.closeSession();
           } else if (lifetime === "reset-during-snapshot") {
@@ -493,7 +495,6 @@ it.each(incognitoDispatchCases)(
           }
           throw failure;
         });
-        cleanup.defer(() => prepare.mockRestore());
         // The real subscriber captures first. Close after emission but before
         // the lazy invalidation handler can deliver to this address.
         cleanup.defer(
@@ -597,7 +598,7 @@ it.each(incognitoDispatchCases)(
         await Promise.all(
           vi.mocked(runtimeDispatch.dispatchEventHandler).mock.results.map(({ value }) => value),
         );
-        expect(rows.withPreparedExactRows).toHaveBeenCalledOnce();
+        expect(prepare).toHaveBeenCalledOnce();
         expect(fallbacks).toBe(
           lifetime === "failed-snapshot" || lifetime === "closed-after-fallback" ? 1 : 0,
         );
