@@ -1,4 +1,4 @@
-import { get, type IncomingMessage } from "node:http";
+import { Agent, get, type IncomingMessage } from "node:http";
 import { text } from "node:stream/consumers";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -7,6 +7,8 @@ import {
   type SandboxContainerEngine,
 } from "./container-engine.js";
 import { parseInspectedSandboxMounts } from "./docker-mount-source.js";
+
+const dockerSocketAgent = new Agent({ keepAlive: false });
 
 function isStoppedContainerState(state: unknown): boolean {
   return isRecord(state) && state.Running === false && state.Paused === false && state.Pid === 0;
@@ -30,7 +32,7 @@ export async function dockerSandboxIsStopped(
         socketPath: endpoint.slice("unix://".length),
         path: `/containers/${id}/json`,
         signal,
-        agent: false,
+        agent: dockerSocketAgent,
       },
       resolve,
     ).once("error", reject);
