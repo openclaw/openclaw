@@ -88,6 +88,7 @@ class ChatReadMarkTest {
     prefs.setOnboardingCompleted(true)
     runtime = NodeRuntime(app, prefs, initialReconnectSuppressed = true)
     gateway = NodeRuntimeGatewayTestFixture(runtime)
+    val startupChat = runtime.chat.sessionKey.value
     gateway.respond = { request ->
       val key = request.params["key"]?.jsonPrimitive?.content
       when (request.method) {
@@ -104,7 +105,7 @@ class ChatReadMarkTest {
         "sessions.list" -> {
           val otherAgent = request.params["agentId"] == JsonPrimitive("beta")
           if (otherAgent) chatOpens.await()
-          val chats = if (otherAgent) listOf(BETA_CHAT) else listOf(CHAT, OTHER_CHAT, NEW_CHAT, runtime.chat.sessionKey.value).distinct()
+          val chats = if (otherAgent) listOf(BETA_CHAT) else listOf(CHAT, OTHER_CHAT, NEW_CHAT, startupChat)
           """{"ts":${gatewayNow()},"sessions":[${chats.joinToString { row(it) }}]}"""
         }
 
