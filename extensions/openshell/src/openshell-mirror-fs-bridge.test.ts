@@ -397,3 +397,33 @@ it("rejects renaming onto a directory that contains host-only metadata", async (
   expect(await readLocal("dest/.git/config")).toBe("host");
   expect(backend.renameRemotePath).not.toHaveBeenCalled();
 });
+
+it.runIf(process.platform !== "win32")(
+  "keeps literal backslash file names visible and readable",
+  async () => {
+    await seedLocal("hooks\\notes.txt", "literal");
+    await expectDirectory(".", { "hooks\\notes.txt": false });
+    await expectRead("hooks\\notes.txt", "literal");
+  },
+);
+
+it("hides and rejects marked mirror recovery directories but keeps similar names visible", async () => {
+  await seedLocal("recovered/.openclaw-mirror-owner/.git", "");
+  await seedLocal("recovered/payload.txt", "only-copy");
+  await seedLocal("ordinary-recovery-copy/notes.txt", "visible");
+  await seedLocal("visible.txt", "visible");
+  await expectDirectory(".", { "ordinary-recovery-copy": true, "visible.txt": false });
+  await expect(bridge.readFile({ filePath: "recovered/payload.txt" })).rejects.toThrow(/host-only/);
+  await expect(bridge.stat({ filePath: "recovered" })).rejects.toThrow(/host-only/);
+  await expect(bridge.remove({ filePath: "recovered", recursive: true })).rejects.toThrow(
+    /host-only/,
+  );
+});
+
+it("rejects recursive removal of a directory containing a marked recovery directory", async () => {
+  await seedLocal("parent/recovered/.openclaw-mirror-owner/.git", "");
+  await seedLocal("parent/recovered/payload.txt", "only-copy");
+  await expect(bridge.remove({ filePath: "parent", recursive: true })).rejects.toThrow(/host-only/);
+  expect(await readLocal("parent/recovered/payload.txt")).toBe("only-copy");
+  expect(backend.removeRemotePath).not.toHaveBeenCalled();
+});

@@ -45,7 +45,7 @@ import {
   captureMirrorBaseline,
   createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
-  isMirrorExcludedPath,
+  isMirrorHostOnlyPath,
   isMirrorWorkdir,
   type MirrorBaselineCapture,
   removeDownloadedWorkspacePath,
@@ -581,7 +581,8 @@ class OpenShellSandboxBackendImpl {
     const uploadRoot = this.workspaceUploadRoots().find(
       (root) => normalizeRemotePath(root.remote) === target.root,
     );
-    if (uploadRoot && (await isMirrorExcludedPath(uploadRoot.local, target.relativePath))) {
+    const relativeParts = target.relativePath ? target.relativePath.split("/") : [];
+    if (uploadRoot && (await isMirrorHostOnlyPath(uploadRoot.local, relativeParts))) {
       throw new Error(`OpenShell mirror path is host-only and cannot be synced: ${remotePath}`);
     }
     const stats = await lstatIfExists(localPath, "ENOENT");

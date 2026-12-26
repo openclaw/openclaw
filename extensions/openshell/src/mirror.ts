@@ -87,63 +87,92 @@ export async function isMirrorWorkdir(
   return true;
 }
 
-export async function isMirrorExcludedPath(
+const DEFAULT_MIRROR_EXCLUDE_SET = new Set(
+  DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS.map((entry) => normalizeLowercaseStringOrEmpty(entry)),
+);
+const NESTED_MIRROR_EXCLUDE_SET = new Set(
+  NESTED_GIT_EXCLUDE_DIRS.map((entry) => normalizeLowercaseStringOrEmpty(entry)),
+);
+const MIRROR_ALIAS_FOLD_IGNORED = /[\u200B-\u200D\uFEFF]/gu;
+
+export async function isMirrorHostOnlyPath(
   hostRoot: string,
-  relativePath: string,
+  parts: readonly string[],
 ): Promise<boolean> {
-  const parts = toMirrorRelativePathParts(relativePath);
-  if (!parts) {
+  if (parts.some((part) => !part || part === "." || part === "..")) {
     return true;
   }
-  for (const [index, part] of parts.entries()) {
-    if (
-      await createExcludeMatcher(
-        hostRoot,
-        parts.slice(0, index).join("/"),
-        index === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS,
-      )(part)
-    ) {
+  let parentDirectory = hostRoot;
+  if (await isMirrorOwnedRecoveryDirectory(parentDirectory)) {
+    return true;
+  }
+  for (const [depth, part] of parts.entries()) {
+    const candidatePath = path.join(parentDirectory, part);
+    if (await isMirrorOwnedRecoveryDirectory(candidatePath)) {
       return true;
     }
+    if (await matchesMirrorExcludedComponent(parentDirectory, part, depth)) {
+      return true;
+    }
+    parentDirectory = candidatePath;
   }
   return false;
 }
 
-export async function containsMirrorExcludedPath(
+export async function containsMirrorHostOnlyPath(
   hostRoot: string,
-  relativePath: string,
+  parts: readonly string[],
 ): Promise<boolean> {
-  const parts = toMirrorRelativePathParts(relativePath);
-  if (!parts) {
+  if (await isMirrorHostOnlyPath(hostRoot, parts)) {
     return true;
   }
-  if (await isMirrorExcludedPath(hostRoot, relativePath)) {
-    return true;
-  }
-  const hostPath = parts.length === 0 ? hostRoot : path.join(hostRoot, ...parts);
-  const stats = await lstatIfExists(hostPath, "ENOENT");
+  const targetPath = parts.length === 0 ? hostRoot : path.join(hostRoot, ...parts);
+  const stats = await lstatIfExists(targetPath, "ENOENT");
   if (!stats?.isDirectory()) {
     return false;
   }
-  return await directoryContainsMirrorExcludedPath(hostRoot, parts);
+  return await directoryContainsMirrorHostOnlyPath(targetPath, parts.length);
 }
 
-function toMirrorRelativePathParts(relativePath: string): string[] | null {
-  const normalized = relativePath.replace(/\\/g, "/");
-  const parts = normalized.split("/").filter((part) => part !== "" && part !== ".");
-  return parts.includes("..") ? null : parts;
+async function isMirrorOwnedRecoveryDirectory(directory: string): Promise<boolean> {
+  const stats = await lstatIfExists(directory, "ENOENT");
+  return stats?.isDirectory() === true && (await isOwnedMirrorStage(directory));
 }
 
-async function directoryContainsMirrorExcludedPath(
-  hostRoot: string,
-  parts: string[],
+async function matchesMirrorExcludedComponent(
+  parentDirectory: string,
+  name: string,
+  depth: number,
 ): Promise<boolean> {
-  const isExcluded = createExcludeMatcher(
-    hostRoot,
-    parts.join("/"),
-    parts.length === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS,
-  );
-  const directory = parts.length === 0 ? hostRoot : path.join(hostRoot, ...parts);
+  const excludeDirs =
+    depth === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
+  const excludeSet = depth === 0 ? DEFAULT_MIRROR_EXCLUDE_SET : NESTED_MIRROR_EXCLUDE_SET;
+  if (excludeSet.has(name.toLowerCase())) {
+    return true;
+  }
+  const candidatePath = path.join(parentDirectory, name);
+  const candidateStats = await lstatIfExists(candidatePath, "ENOENT");
+  if (candidateStats) {
+    for (const excluded of excludeDirs) {
+      const excludedStats = await lstatIfExists(path.join(parentDirectory, excluded), "ENOENT");
+      if (excludedStats && sameFileIdentity(candidateStats, excludedStats)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const folded = aliasFoldMirrorName(name);
+  return excludeDirs.some((excluded) => aliasFoldMirrorName(excluded) === folded);
+}
+
+function aliasFoldMirrorName(name: string): string {
+  return name.normalize("NFKC").toLowerCase().replace(MIRROR_ALIAS_FOLD_IGNORED, "");
+}
+
+async function directoryContainsMirrorHostOnlyPath(
+  directory: string,
+  depth: number,
+): Promise<boolean> {
   let names: string[];
   try {
     names = await fs.readdir(directory);
@@ -154,13 +183,18 @@ async function directoryContainsMirrorExcludedPath(
     throw error;
   }
   for (const name of names) {
-    if (await isExcluded(name)) {
+    const candidatePath = path.join(directory, name);
+    if (await matchesMirrorExcludedComponent(directory, name, depth)) {
       return true;
     }
-    const childParts = [...parts, name];
-    const child = await lstatIfExists(path.join(hostRoot, ...childParts), "ENOENT");
-    if (child?.isDirectory() && (await directoryContainsMirrorExcludedPath(hostRoot, childParts))) {
-      return true;
+    const child = await lstatIfExists(candidatePath, "ENOENT");
+    if (child?.isDirectory()) {
+      if (await isOwnedMirrorStage(candidatePath)) {
+        return true;
+      }
+      if (await directoryContainsMirrorHostOnlyPath(candidatePath, depth + 1)) {
+        return true;
+      }
     }
   }
   return false;

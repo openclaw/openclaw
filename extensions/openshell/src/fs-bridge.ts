@@ -18,7 +18,7 @@ import {
 } from "openclaw/plugin-sdk/sandbox";
 import { extractErrorCode, FsSafeError } from "openclaw/plugin-sdk/security-runtime";
 import type { OpenShellFsBridgeContext, OpenShellMirrorBackend } from "./backend.types.js";
-import { containsMirrorExcludedPath, isMirrorExcludedPath } from "./mirror.js";
+import { containsMirrorHostOnlyPath, isMirrorHostOnlyPath } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
   resolveOpenShellWorkspaceRoot,
@@ -53,6 +53,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
     const target = this.resolveTarget(params);
+    await assertLocalPathSafety({
+      target,
+      allowFinalSymlinkForUnlink: false,
+    });
     await this.assertNotMirrorExcluded(target, "read files");
     const hostPath = target.hostPath;
     try {
@@ -75,16 +79,19 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     params: Parameters<NonNullable<SandboxFsBridge["readDirectory"]>>[0],
   ): Promise<DirectoryEntry[]> {
     const target = this.resolveTarget(params);
+    await assertLocalPathSafety({
+      target,
+      allowFinalSymlinkForUnlink: false,
+    });
     await this.assertNotMirrorExcluded(target, "list directories");
     const hostPath = target.hostPath;
     const root = await fsRoot(target.mountHostRoot);
     const entries: DirectoryEntry[] = [];
-    const baseRelative = this.mirrorRelativePath(target);
+    const baseParts = this.mirrorRelativeParts(target);
     for await (const { name, isDirectory } of root.entries(relativeToRoot(target, hostPath), {
       order: "sorted",
     })) {
-      const childRelative = baseRelative ? `${baseRelative}/${name}` : name;
-      if (await isMirrorExcludedPath(target.mountHostRoot, childRelative)) {
+      if (await isMirrorHostOnlyPath(target.mountHostRoot, [...baseParts, name])) {
         continue;
       }
       entries.push({ name, isDirectory });
@@ -107,12 +114,16 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     method: "write" | "create",
   ): Promise<"created" | "exists"> {
     const target = this.resolveTarget(params);
+    const hostPath = target.hostPath;
+    this.ensureWritable(target, method === "create" ? "create files" : "write files");
+    await assertLocalPathSafety({
+      target,
+      allowFinalSymlinkForUnlink: false,
+    });
     await this.assertNotMirrorExcluded(
       target,
       method === "create" ? "create files" : "write files",
     );
-    const hostPath = target.hostPath;
-    this.ensureWritable(target, method === "create" ? "create files" : "write files");
     const buffer = Buffer.isBuffer(params.data)
       ? params.data
       : Buffer.from(params.data, params.encoding ?? "utf8");
@@ -134,12 +145,12 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async mkdirp(params: { filePath: string; cwd?: string; signal?: AbortSignal }): Promise<void> {
     const target = this.resolveTarget(params);
-    await this.assertNotMirrorExcluded(target, "create directories");
     this.ensureWritable(target, "create directories");
     await assertLocalPathSafety({
       target,
       allowFinalSymlinkForUnlink: false,
     });
+    await this.assertNotMirrorExcluded(target, "create directories");
     await this.backend.mkdirpRemotePath(target.containerPath, params.signal);
     const relativePath = relativeToRoot(target, target.hostPath);
     if (relativePath) {
@@ -149,12 +160,12 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async remove(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<void> {
     const target = this.resolveTarget(params);
-    await this.assertNotMirrorExcluded(target, "remove files", params.recursive === true);
     this.ensureWritable(target, "remove files", params.recursive);
     await assertLocalPathSafety({
       target,
       allowFinalSymlinkForUnlink: true,
     });
+    await this.assertNotMirrorExcluded(target, "remove files", params.recursive === true);
     await this.backend.removeRemotePath(target.containerPath, {
       recursive: params.recursive ?? false,
       signal: params.signal,
@@ -169,8 +180,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async rename(params: Parameters<SandboxFsBridge["rename"]>[0]): Promise<void> {
     const { from, to } = this.resolveRenameTargets(params);
-    await this.assertNotMirrorExcluded(from, "rename files", true);
-    await this.assertNotMirrorExcluded(to, "rename files", true);
     await assertLocalPathSafety({
       target: from,
       allowFinalSymlinkForUnlink: true,
@@ -180,6 +189,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       allowFinalSymlinkForUnlink: false,
     });
     await assertRenameSupported(from, to);
+    await this.assertNotMirrorExcluded(from, "rename files", true);
+    await this.assertNotMirrorExcluded(to, "rename files", true);
     await this.backend.renameRemotePath(from.containerPath, to.containerPath, params.signal);
     const root = await fsRoot(from.mountHostRoot);
     const fromRelativePath = relativeToRoot(from, from.hostPath);
@@ -193,16 +204,16 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async stat(params: Parameters<SandboxFsBridge["stat"]>[0]): Promise<SandboxFsStat | null> {
     const target = this.resolveTarget(params);
-    await this.assertNotMirrorExcluded(target, "inspect files");
     const hostPath = target.hostPath;
-    const stats = await lstatIfExists(hostPath, "ENOENT");
-    if (!stats) {
-      return null;
-    }
     await assertLocalPathSafety({
       target,
       allowFinalSymlinkForUnlink: false,
     });
+    await this.assertNotMirrorExcluded(target, "inspect files");
+    const stats = await lstatIfExists(hostPath, "ENOENT");
+    if (!stats) {
+      return null;
+    }
     return {
       type: stats.isDirectory() ? "directory" : stats.isFile() ? "file" : "other",
       size: stats.size,
@@ -210,8 +221,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     };
   }
 
-  private mirrorRelativePath(target: ResolvedMountPath): string {
-    return path.relative(target.mountHostRoot, target.hostPath).split(path.sep).join("/");
+  private mirrorRelativeParts(target: ResolvedMountPath): string[] {
+    const relative = path.relative(target.mountHostRoot, target.hostPath);
+    return relative ? relative.split(path.sep) : [];
   }
 
   private async assertNotMirrorExcluded(
@@ -219,10 +231,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     action: string,
     includeDescendants = false,
   ): Promise<void> {
-    const relativePath = this.mirrorRelativePath(target);
+    const parts = this.mirrorRelativeParts(target);
     if (
-      (await isMirrorExcludedPath(target.mountHostRoot, relativePath)) ||
-      (includeDescendants && (await containsMirrorExcludedPath(target.mountHostRoot, relativePath)))
+      (await isMirrorHostOnlyPath(target.mountHostRoot, parts)) ||
+      (includeDescendants && (await containsMirrorHostOnlyPath(target.mountHostRoot, parts)))
     ) {
       throw new Error(
         `Sandbox path is host-only in OpenShell mirror mode; cannot ${action}: ${target.containerPath}`,
