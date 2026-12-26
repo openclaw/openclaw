@@ -51,12 +51,14 @@ async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFi
   const lastGoodPath = `${configPath}.last-good`;
   const { path: copyPath, fingerprint: copy } = await readConfigComparisonCopy(deps, configPath);
   const entry = readConfigHealthEntry(healthSnapshot.state, configPath);
+  const baseline = entry.lastKnownGood ?? copy;
   const lastKnownGood = {
     bytes: 0,
     gatewayMode: null,
     ...copy,
     ...entry.lastKnownGood,
-    hash: (entry.lastKnownGood ?? copy)?.hash,
+    // A partial record can borrow size for a notice, but never for reading a different backup.
+    hash: baseline?.bytes === undefined ? undefined : baseline.hash,
   };
   const before = lastKnownGood.bytes;
   const suspicious = await createConfigObservationCheck(deps, configPath, {

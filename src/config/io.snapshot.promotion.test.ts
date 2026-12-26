@@ -462,6 +462,37 @@ describe("last-known-good promotion after accepted writes", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "ignores a linked backup and continues to the next retained regular copy",
+    async () => {
+      const { configPath, env, io, root } = acceptedWriteFixture();
+      const config = verboseConfig();
+      const verbose = JSON.stringify(config, null, 10);
+      fs.writeFileSync(configPath, verbose);
+      await promoteCurrent(io);
+      const deps = normalizeConfigIoDeps({ env, configPath, homedir: () => root });
+      const compact = JSON.stringify(config);
+      fs.writeFileSync(configPath, compact);
+      fs.writeFileSync(`${configPath}.last-good`, `${verbose}\n`);
+      fs.writeFileSync(`${configPath}.bak`, compact);
+      const external = path.join(root, "previous.json");
+      fs.writeFileSync(external, verbose);
+      fs.symlinkSync(external, `${configPath}.bak.1`);
+      const source = await io.readConfigFileSnapshot();
+      const capture = () => captureConfigHealthBaselineForWrite(deps, configPath, source);
+      const observe = () => {
+        observeConfigSnapshotSync(deps, source);
+        return readConfigHealthStateFromStore(deps).entries?.[configPath]?.lastKnownGood?.hash;
+      };
+      expect((await capture())?.preserveBaseline).toBe(true);
+      expect(observe()).toBe(hashConfigRaw(verbose));
+      fs.writeFileSync(`${configPath}.bak.2`, verbose);
+      expect((await capture())?.preserveBaseline).toBe(false);
+      expect(observe()).toBe(hashConfigRaw(compact));
+      await expectRaw(external, verbose);
+    },
+  );
+
   it.each(["sync", "async"] as const)(
     "advances after reformatting with a stale last-good copy and matching backup (%s)",
     async (kind) => {

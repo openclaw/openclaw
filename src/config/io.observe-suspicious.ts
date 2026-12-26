@@ -138,9 +138,7 @@ export function createConfigObservationCheck(
     const shrank = baseline.bytes >= 512 && params.bytes < Math.floor(baseline.bytes * 0.5);
     if (shrank || inherited) {
       const before = comparisonSettings(
-        params.valid && baseline.hash
-          ? yield* readConfigBaselineContent(deps, configPath, baseline.hash)
-          : null,
+        params.valid ? yield* readConfigBaselineContent(deps, configPath, baseline) : null,
       );
       const after = before && comparisonSettings(params.parsed);
       if (
