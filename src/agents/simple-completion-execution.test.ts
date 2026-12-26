@@ -8,8 +8,11 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { hasInternalDiagnosticEventListeners } from "../infra/diagnostic-event-listener-presence.js";
 import {
+  areDiagnosticsEnabledForProcess,
   onInternalDiagnosticEvent,
+  setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
 import { bindModelCompletionOwner, bindModelLlmRuntime } from "../llm/model-runtime-binding.js";
@@ -18,6 +21,15 @@ import {
   withModelTransportContext,
 } from "../llm/model-transport-context.js";
 import type { Model, SimpleStreamOptions } from "../llm/types.js";
+import { activityByRunId } from "../logging/diagnostic-run-activity-state.js";
+import {
+  closeDiagnosticEmbeddedRunOwner,
+  createDiagnosticEmbeddedRunOwner,
+  getDiagnosticSessionActivitySnapshot,
+  markDiagnosticEmbeddedRunStarted,
+  resetDiagnosticRunActivityForTest,
+  startDiagnosticRunActivityTracking,
+} from "../logging/diagnostic-run-activity.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { completionContext, completionModel } from "./simple-completion.test-support.js";
@@ -398,6 +410,77 @@ it.each([false, true])(
     }
   },
 );
+
+it("bounds host-attributed auxiliary run indexes while preserving lifecycle telemetry", async () => {
+  const sessionKey = "agent:main:completion";
+  const foreground = { sessionKey, sessionId: "foreground-session", runId: "foreground-run" };
+  const owner = createDiagnosticEmbeddedRunOwner(foreground);
+  const events: DiagnosticEventPayload[] = [];
+  const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+  resetDiagnosticRunActivityForTest();
+  setDiagnosticsEnabledForProcess(true);
+  startDiagnosticRunActivityTracking();
+  const stop = onInternalDiagnosticEvent((event) => events.push(event), {
+    include: ["model.call.started", "model.call.completed", "model.call.error", "run.completed"],
+  });
+  const assistant = makeAssistantMessageFixture({ stopReason: "stop" });
+  const error = new Error("auxiliary completion failed");
+  try {
+    for (const owned of [false, true]) {
+      if (owned) {
+        markDiagnosticEmbeddedRunStarted({ ...foreground, owner });
+      }
+      for (let index = 0; index < 4; index++) {
+        const runId = `auxiliary-${owned}-${index}`;
+        const requestId = `call-${runId}`;
+        const fails = index % 2 === 1;
+        mocks.complete.mockImplementationOnce(async () => {
+          await waitForDiagnosticEventsDrained();
+          expect([...activityByRunId.keys()]).toEqual([owned ? foreground.runId : runId]);
+          expect(getDiagnosticSessionActivitySnapshot({ sessionKey }).activeWorkKind).toBe(
+            owned ? "embedded_run" : "model_call",
+          );
+          if (fails) {
+            throw error;
+          }
+          return assistant;
+        });
+        events.length = 0;
+        const pending = completeWithHostAttributedSimpleCompletionModel(
+          { model: baseModel, context, auth },
+          { sessionKey, runId, requestId, priority: "background" },
+        );
+        if (fails) {
+          await expect(pending).rejects.toBe(error);
+        } else {
+          await expect(pending).resolves.toBe(assistant);
+        }
+        await waitForDiagnosticEventsDrained();
+        expect(events).toMatchObject([
+          { type: "model.call.started", sessionKey, runId, callId: requestId },
+          {
+            type: fails ? "model.call.error" : "model.call.completed",
+            sessionKey,
+            runId,
+            callId: requestId,
+          },
+        ]);
+        expect([...activityByRunId.keys()]).toEqual(owned ? [foreground.runId] : []);
+        expect(getDiagnosticSessionActivitySnapshot({ sessionKey }).activeWorkKind).toBe(
+          owned ? "embedded_run" : undefined,
+        );
+      }
+    }
+    closeDiagnosticEmbeddedRunOwner(owner);
+    await waitForDiagnosticEventsDrained();
+    expect(activityByRunId.size).toBe(0);
+    expect(getDiagnosticSessionActivitySnapshot({ sessionKey }).activeWorkKind).toBeUndefined();
+  } finally {
+    stop();
+    resetDiagnosticRunActivityForTest();
+    setDiagnosticsEnabledForProcess(diagnosticsEnabled);
+  }
+});
 
 it.each([
   "src/agents/host-prepared-isolated-completion.ts",

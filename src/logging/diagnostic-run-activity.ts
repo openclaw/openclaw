@@ -46,6 +46,7 @@ import {
   activityByRef,
   activityByRunId,
   embeddedRunIndex,
+  releaseIdleRunId,
   resolveSessionActivity,
   sessionRefs,
   touchSessionActivity,
@@ -233,6 +234,9 @@ function recordModelStarted(
   ) {
     return;
   }
+  if (!provenance && !coreRequestForTest && hasDiagnosticOwnerForRefs(event)) {
+    return;
+  }
   const activity = registration?.activity ?? resolveSessionActivity({ ...event, create: true });
   if (!activity) {
     return;
@@ -277,12 +281,14 @@ function recordModelEnded(
   if (provenance && (provenance.phase !== "ended" || !registration)) {
     return;
   }
-  const activity = registration?.activity ?? resolveSessionActivity(event);
+  const activity =
+    registration?.activity ?? resolveSessionActivity({ ...event, registerRunId: false });
   if (!activity) {
     return;
   }
   if (!provenance && hasDiagnosticActivityOwner(activity)) {
     activity.activeModelCalls.delete(modelCallKey(event));
+    releaseIdleRunId(activity, event.runId);
     return;
   }
   if (provenance?.phase === "ended" && registration) {
@@ -297,6 +303,7 @@ function recordModelEnded(
     return;
   }
   activity.activeModelCalls.delete(modelCallKey(event));
+  releaseIdleRunId(activity, event.runId);
   touchSessionActivity(activity, "model_call:ended");
 }
 
