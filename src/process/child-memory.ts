@@ -569,7 +569,7 @@ function sample() {
   }
   const { regular, exact } = createCensus();
   for (const watch of due) {
-    const proportional = watch.recheck || (pressure && (watch.preferExactUntil ?? 0) > now);
+    const proportional = watch.recheck || (watch.preferExactUntil ?? 0) > now;
     watch.recheck = false;
     watch.due = Infinity;
     void watch.sample(proportional ? exact : regular).catch(() => {});
