@@ -24,6 +24,12 @@ import {
 } from "./test-helpers/service-audit-fixtures.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
+const isWSLMock = vi.hoisted(() => vi.fn(async () => false));
+vi.mock("../infra/wsl.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/wsl.js")>()),
+  isWSL: isWSLMock,
+}));
+
 type AuditOptions = Parameters<typeof inspectGatewayServiceConfig>[0];
 type Audit = Awaited<ReturnType<typeof inspectGatewayServiceConfig>>;
 const findIssue = (result: Audit, code: string) =>
@@ -35,6 +41,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let runtimePinStateDir: string;
 beforeEach(() => {
   resetServiceAuditMocks();
+  isWSLMock.mockResolvedValue(false);
   runtimePinStateDir = tempDirs.make("service-audit-runtime-pin-");
 });
 
@@ -421,39 +428,46 @@ describe("auditGatewayServiceConfig systemd", () => {
   });
 
   it.each([
-    ["5s", true],
-    ["1min 30s", false],
-    ["0", false],
-    ["infinity", false],
-    [undefined, false],
-  ] as const)("reports host shutdown limits separately (%s)", async (timeout, warned) => {
-    await drainingUnit();
-    manager([
-      "LoadState=loaded",
-      ...network.slice(0, 2),
-      "RestartUSec=5s",
-      "KillMode=mixed",
-      "TimeoutStopUSec=5min 30s",
-      "ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/openclaw-audit.service",
-    ]);
-    execSystemctlMock.mockResolvedValue(
-      nativeExit(
-        timeout ? `LoadState=loaded\nTimeoutStopUSec=${timeout}` : "",
-        "",
-        timeout ? 0 : 1,
-      ),
-    );
-    const result = await auditUnit(321);
-    expect(systemdCodes(result)).toEqual(warned ? ["systemd-user-manager-stop-timeout"] : []);
-    if (warned) {
-      expectIssue(result, codes.systemdUserManagerStopTimeout, {
-        message: expect.stringContaining(
-          "/etc/systemd/system/user@1000.service.d/zz-openclaw-stop-timeout.conf",
+    ["5s", true, false],
+    ["5s", true, true],
+    ["1min 30s", false, true],
+    ["0", false, false],
+    ["infinity", false, false],
+    [undefined, false, false],
+  ] as const)(
+    "reports host shutdown limits separately ($0, WSL=$2)",
+    async (timeout, warned, wsl) => {
+      await drainingUnit();
+      isWSLMock.mockResolvedValue(wsl);
+      manager([
+        "LoadState=loaded",
+        ...network.slice(0, 2),
+        "RestartUSec=5s",
+        "KillMode=mixed",
+        "TimeoutStopUSec=5min 30s",
+        "ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/openclaw-audit.service",
+      ]);
+      execSystemctlMock.mockResolvedValue(
+        nativeExit(
+          timeout ? `LoadState=loaded\nTimeoutStopUSec=${timeout}` : "",
+          "",
+          timeout ? 0 : 1,
         ),
-        detail: "user@1000.service: 5s (system manager)",
-      });
-    }
-  });
+      );
+      const result = await auditUnit(321);
+      expect(systemdCodes(result)).toEqual(warned ? ["systemd-user-manager-stop-timeout"] : []);
+      if (warned) {
+        expectIssue(result, codes.systemdUserManagerStopTimeout, {
+          message: expect.stringContaining(
+            "/etc/systemd/system/user@1000.service.d/zz-openclaw-stop-timeout.conf",
+          ),
+          detail: "user@1000.service: 5s (system manager)",
+        });
+        const message = findIssue(result, codes.systemdUserManagerStopTimeout)?.message;
+        expect(message?.includes("initTimeout under [boot] in /etc/wsl.conf")).toBe(wsl);
+      }
+    },
+  );
 
   it("does not repair masked manager defaults or fall back to the base unit", async () => {
     await writeUnit(["KillMode=control-group"]);

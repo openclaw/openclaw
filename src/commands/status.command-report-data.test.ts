@@ -179,7 +179,8 @@ it.each([false, true])(
   },
 );
 
-it("renders the recorded SQLite checkpoint warning in deep status", async () => {
+it("keeps the selected profile in deep status checkpoint guidance", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
   const params = createStatusCommandReportDataParams();
   const sqliteWal = createSqliteWalHealth({
     observedAtMs: Date.parse("2026-09-13T12:00:00.000Z"),
@@ -197,5 +198,6 @@ it("renders the recorded SQLite checkpoint warning in deep status", async () => 
   expect(output).toContain("frames 100/4000 checkpointed");
   expect(output).toContain("last complete 2026-09-13T11:00:00.000Z");
   expect(output).toContain("observed 2026-09-13T12:00:00.000Z");
-  expect(output).toContain("openclaw gateway restart");
+  expect(output).toContain("openclaw --profile work gateway restart");
+  expect(output).toContain("openclaw --profile work status --deep");
 });

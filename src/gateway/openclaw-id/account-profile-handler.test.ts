@@ -44,13 +44,24 @@ vi.mock("./account-sign-in.js", async (importOriginal) => {
 const { openclawIdHandlers } = await import("../server-methods/openclaw-id.js");
 
 describe("verified account profile RPC boundary", () => {
-  it.each([false, true])(
-    "ignores browser-asserted profile fields (invalid nonce=%s)",
-    async (invalidNonce) => {
+  it.each([
+    [false, "none"],
+    [true, "none"],
+    [false, "fails"],
+    [false, "ready"],
+  ])(
+    "records only the verified profile (invalid nonce=%s, setup=%s)",
+    async (invalidNonce, setup) => {
       issuer.invalidNonce = invalidNonce;
       const claw = await linkedClaw();
       await claw.authority.recordDiscovery({ owner_account_id: "acct-owner" });
       const { service } = serviceFor(claw.authority);
+      const localSetup = vi.spyOn(service, "localSetup").mockResolvedValue(null);
+      if (setup === "fails") {
+        localSetup.mockRejectedValue(new Error("endpoint key is damaged"));
+      } else if (setup === "ready") {
+        localSetup.mockResolvedValue({ signedIn: vi.fn(), run: vi.fn() });
+      }
       const call = async (params: Record<string, unknown>) => {
         const respond = vi.fn();
         await openclawIdHandlers["openclawId.authority"]!({
@@ -58,6 +69,7 @@ describe("verified account profile RPC boundary", () => {
           client: { internal: { isLocalClient: true } },
           context: {
             openclawIdService: service,
+            logGateway: { warn: vi.fn() },
             getRuntimeConfig: () => ({
               gateway: {
                 openclawId: {
@@ -155,7 +167,9 @@ setupTest(
       getGatewayServer: () => undefined,
       log: { warn: vi.fn(), info: vi.fn() },
     });
-    const context = createContext([], () => ({ gateway: { openclawId: settings } }));
+    const context = createContext([], () => ({
+      gateway: { openclawId: { ...settings, protocol: "v1" } },
+    }));
     const local = new AbortController();
     const call = async (
       params: Record<string, unknown>,
@@ -206,6 +220,10 @@ setupTest(
         true,
         { accountId: "acct-owner", hostname: start.hostname },
       ]);
+      const cancel = { action: "setup_cancel" };
+      expect((await call(cancel, new AbortController().signal))[0]).toBe(false);
+      expect(await call(cancel)).toEqual([true, { cancelled: true }]);
+      expect((await call(cancel))[0]).toBe(false);
       local.abort();
       expect((await call(start))[0]).toBe(false);
     } finally {

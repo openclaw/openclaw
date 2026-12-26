@@ -8,6 +8,7 @@ import {
 } from "../active-turn-thread-route.js";
 import { MessageType } from "../internal/discord.js";
 import { applyDiscordHistoryEdit } from "./history-edits.js";
+import { createDiscordMessageDispatcher } from "./message-dispatcher.js";
 import { createDiscordMessage } from "./message-handler.preflight.test-helpers.js";
 import {
   BASE_CHANNEL_ROUTE,
@@ -38,6 +39,10 @@ import {
   runBase,
   sendFinal,
 } from "./message-handler.process.test-helpers.js";
+import {
+  createDiscordHandlerParams,
+  createIngressLifecycle,
+} from "./message-handler.test-helpers.js";
 
 registerDiscordProcessTestLifecycle();
 const progressStreaming = { mode: "progress", progress: { toolProgress: true } } as const;
@@ -135,7 +140,7 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     });
   });
 
-  it("refreshes a queued DM native quote after Discord processing has returned", async () => {
+  it("refreshes a queued DM native quote during batching and after processing", async () => {
     const ctx = await createAutomaticDraftContext({
       ...createDirectMessageContextOverrides(),
       inboundEventKind: "user_request",
@@ -164,23 +169,52 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       },
       ctx.client,
     );
+    const preflight = vi.spyOn(
+      await import("./message-handler.preflight.js"),
+      "preflightDiscordMessage",
+    );
+    preflight.mockResolvedValueOnce(ctx);
+    const handlerParams = createDiscordHandlerParams();
+    handlerParams.cfg.messages = { inbound: { byChannel: { discord: 5000 } } };
+    const dispatch = createDiscordMessageDispatcher(handlerParams);
+    const settled = createDeferred<void>();
     const retention = new AbortController();
     mockDispatch(async (params) => {
       params?.replyOptions?.pendingGroupHistory?.retainQueuedRows?.(() => [], retention.signal);
       return createNoQueuedDispatchResult();
     });
     try {
-      await runProcessDiscordMessage(ctx);
+      vi.useFakeTimers();
+      await dispatch(
+        { channel_id: ctx.messageChannelId, message: ctx.message, author: ctx.message.author },
+        ctx.client,
+        {
+          turnAdoptionLifecycle: {
+            ...createIngressLifecycle(),
+            onAdopted: () => settled.resolve(),
+            onFailed: settled.reject,
+          },
+        },
+      );
       applyDiscordHistoryEdit(ctx.client, {
         ...original.rawData,
         content: "Friday",
         edited_timestamp: "2026-01-01T00:00:01.000Z",
       });
-      expect(
-        getLastDispatchReplyOptions()?.pendingGroupHistory?.replyTarget?.readNewerCaption()?.body,
-      ).toBe("Friday");
+      await vi.advanceTimersByTimeAsync(5000);
+      await settled.promise;
+      await dispatch.deactivate();
+      const target = getLastDispatchReplyOptions()?.pendingGroupHistory?.replyTarget;
+      expect(target?.readNewerCaption()?.body).toBe("Friday");
+      applyDiscordHistoryEdit(ctx.client, {
+        ...original.rawData,
+        content: "Saturday",
+        edited_timestamp: "2026-01-01T00:00:02.000Z",
+      });
+      expect(target?.readNewerCaption()?.body).toBe("Saturday");
     } finally {
       retention.abort();
+      preflight.mockRestore();
     }
   });
 

@@ -46,6 +46,7 @@ import {
   publishOperatorRoleConfigChange,
   resolveOperatorRolePolicy,
 } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   captureChannelOperatorRunAuthority,
   prepareGatewayOperatorRunAuthority,
@@ -618,14 +619,11 @@ it("uses the profile grant independently of membership role labels", async () =>
   await withOperator(
     async ({ profile, client, context }) => {
       const cfg: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "reader",
-            definitions: {
-              reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
-            },
-          },
-        },
+        gateway: gatewayWithRole("reader", {
+          scopes: ["operator.read"],
+          agents: "*",
+          sessions: { others: "view" },
+        }),
       };
       cfg.gateway!.roles!.definitions = {
         ...cfg.gateway!.roles!.definitions,
@@ -764,7 +762,7 @@ it("retains a verified owner channel through HTTP, WS and live operator admissio
         const facts = { kind: "live" as const, authority: held.authority };
         const next = decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context));
         try {
-          expect(next.authority.openclawIdPrincipal).toBe(principal);
+          expect(next.authority.openclawIdPrincipal).toEqual(principal);
           expect(next.authority.scopes).toEqual(["operator.read", "operator.write"]);
         } finally {
           next.release();

@@ -1,4 +1,4 @@
-import { onSettled, Show } from "solid-js";
+import { onSettled, Show, useContext } from "solid-js";
 import type {
   ThemeBranding,
   ThemeMascot,
@@ -10,10 +10,12 @@ import "../../../components/working-phrase-solid.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
+import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { themeBrandingProjection } from "../../../lib/reactive/theme-branding.ts";
 import type { ChatSubagentWait, HandoffSessionLinks } from "../chat-subagent-wait.ts";
 import { ChatRetryStatus } from "./chat-retry-status.tsx";
+import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 import { outputTokensLabel, WorkingBrandGlyph } from "./chat-working-indicator-branding.tsx";
 import { selectWorkingClawSurprise } from "./chat-working-indicator-surprise.ts";
 
@@ -44,6 +46,7 @@ const CONTINUED_CLAW_WINDOW_MS = 400;
 let clawRetiredAt = Number.NEGATIVE_INFINITY;
 
 function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
+  const messageElements = useContext(TranscriptMessageElementsContext);
   const continued = performance.now() - clawRetiredAt < CONTINUED_CLAW_WINDOW_MS;
   onSettled(() => () => {
     clawRetiredAt = performance.now();
@@ -70,6 +73,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
       : props.options.startupLabel || t("common.working");
   return (
     <div
+      ref={elementRef<HTMLDivElement>(messageElements?.workingIndicator)}
       class={[
         "chat-working-indicator",
         {

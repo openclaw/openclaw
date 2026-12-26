@@ -8,7 +8,7 @@ import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { observeScrollState } from "../../../components/scroll-state-observer.ts";
 import { progressCardPresentation } from "../../../components/session-progress-card.ts";
 import { BrandIcon, Icon, type IconName } from "../../../components/solid/icon.tsx";
-import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
+import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerGitHubEnglish } from "../../../i18n/locales/en-github.ts";
 import { openExternalUrlSafe } from "../../../lib/open-external-url.ts";
@@ -18,6 +18,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
+import { formatGoalRunStateLabel } from "../../../lib/session-goal.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
@@ -27,13 +28,13 @@ import "./chat-activity-pills.css";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
-registerEnglishCatalog(registerChatGoalsEnglish);
+registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 registerEnglishCatalog(registerGitHubEnglish);
 
 type OpenActivity = NonNullable<ChatActivityPillsProps["subagents"]>["onOpen"];
 
 type Tone = "normal" | "muted" | "ok" | "warn" | "danger" | "purple";
-type Glyph = IconName | "goal" | "bot" | "filledStop" | "spinner" | "github";
+type Glyph = IconName | "goal" | "bot" | "filledStop" | "running" | "spinner" | "github";
 type Badge = { icon: Glyph; tone: Tone; label: string };
 type PillView = {
   label: string;
@@ -53,13 +54,17 @@ function ActivityGlyph(props: { name: Glyph }) {
       name === "pause" ||
       name === "bot" ||
       name === "filledStop" ||
+      name === "running" ||
       name === "spinner" ||
       name === "github"
       ? undefined
       : name;
   };
   return (
-    <Show when={props.name !== "spinner"} fallback={<span class="activity-pill__spinner" />}>
+    <Show
+      when={props.name !== "running" && props.name !== "spinner"}
+      fallback={<span class={`activity-pill__spinner activity-pill__spinner--${props.name}`} />}
+    >
       <Show when={props.name !== "github"} fallback={<BrandIcon name="github" />}>
         <Show
           when={
@@ -105,15 +110,15 @@ function goalView(input: NonNullable<ChatActivityPillsProps["goal"]>): PillView 
     return { label: t("chat.goals.resuming"), icon: "spinner" };
   }
   switch (goal.status) {
-    case "active":
+    case "active": {
+      const label = formatGoalRunStateLabel(input.goalRunState, input.goalContext);
       return {
-        label: input.executionConfirmed
-          ? t("chat.activityPills.goal.pursuing")
-          : t("chat.activityPills.goal.active"),
+        label,
         icon: "goal",
         tone: "ok",
-        shine: input.executionConfirmed,
+        shine: label === t("chat.goals.continuing"),
       };
+    }
     case "paused":
       return { label: t("chat.activityPills.goal.paused"), icon: "pause", tone: "muted" };
     case "complete":
@@ -174,8 +179,6 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
     };
   } else if (!view.counts) {
     return { label: t("sessionProgressCard.composerTitle"), icon: "listChecks" };
-  } else if (view.hasCurrentRunActivity) {
-    status = { icon: "spinner", tone: "normal", label: t("common.running") };
   } else if (view.complete) {
     status = { icon: "check", tone: "ok", label: t("common.completed") };
   } else if (view.effectiveSessionStatus === "timeout") {
@@ -192,8 +195,13 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
       tone: "danger",
       label: t("chat.activityPills.progress.stopped"),
     };
+  } else if (view.presentedCurrentStatus === "in_progress") {
+    status = { icon: "running", tone: "normal", label: t("common.running") };
   } else if (view.presentedCurrentStatus === "paused") {
-    status = { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
+    status =
+      session?.status === "queued"
+        ? { icon: "clock", tone: "normal", label: t("sessionProgressCard.runtime.queuedSelf") }
+        : { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
   } else {
     status = { icon: "clock", tone: "warn", label: t("chat.activityPills.pending") };
   }
@@ -246,7 +254,7 @@ function pullRequestView(
     (pr.state === "open" || pr.state === "draft") && status === "ready" ? pr.checks : undefined;
   const badge: Badge | undefined = checks
     ? {
-        icon: checks.state === "pending" ? "spinner" : checks.state === "passing" ? "check" : "x",
+        icon: checks.state === "pending" ? "running" : checks.state === "passing" ? "check" : "x",
         tone: checks.state === "passing" ? "ok" : checks.state === "failing" ? "danger" : "normal",
         label:
           checks.state === "passing"
@@ -644,7 +652,7 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
                         "--subagent-avatar-hue": fnv1aUtf16(agent().key) % 360,
                         "--avatar-bg": avatarColors(agent().key)[0],
                         "--avatar-ink": avatarColors(agent().key)[1],
-                        "--wave-delay": `${index() * 120}ms`,
+                        "--wave-delay": `${index() * 400}ms`,
                       }}
                     >
                       <ActivityGlyph name="bot" />

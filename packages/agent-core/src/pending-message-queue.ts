@@ -101,10 +101,13 @@ export class PendingMessageQueue {
     return next !== undefined && !this.submitted.has(next);
   }
 
-  drain(): AgentMessage[] {
+  drain({ joiningPrompt = false } = {}): AgentMessage[] {
     const input = this.messages.filter((message) => !isOpenClawSystemUpdateMessage(message));
     let count = this.mode === "all" ? input.length : 1;
     const separate = input.findIndex((message) => separateRequestInputs.has(message));
+    if (joiningPrompt && separate === 0) {
+      return [];
+    }
     if (separate >= 0) {
       count = Math.min(count, Math.max(1, separate));
     }

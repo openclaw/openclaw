@@ -47,6 +47,26 @@ export type PreparedNativeMcpPolicy = {
   servers: Record<string, PreparedNativeMcpServerPolicy>;
 };
 
+export type McpFollowedTask<Result = CallToolResult> = {
+  settle: (options?: {
+    signal?: AbortSignal;
+    onStatus?: (message: string) => void;
+  }) => Promise<Result>;
+  cancel: () => Promise<void>;
+};
+
+export type McpTaskFollower = (
+  task: McpFollowedTask,
+  call: {
+    serverName: string;
+    toolName: string;
+    label: string;
+    waits: boolean;
+    acquireLease: () => () => void;
+  },
+  signal?: AbortSignal,
+) => Promise<CallToolResult>;
+
 export type McpRequestOptions = {
   failureBackoff?: "track" | "ignore";
   _meta?: Record<string, unknown>;
@@ -87,7 +107,11 @@ export type SessionMcpRuntime = {
     serverName: string,
     toolName: string,
     input: unknown,
-    options?: { _meta?: Record<string, unknown>; assertCurrent?: () => void },
+    options?: {
+      _meta?: Record<string, unknown>;
+      assertCurrent?: () => void;
+      followTask?: (task: McpFollowedTask) => Promise<CallToolResult>;
+    },
   ) => Promise<CallToolResult>;
   listTools?: (serverName: string, params?: { cursor?: string }) => Promise<ListToolsResult>;
   listResources?: (serverName: string, options?: McpRequestOptions) => Promise<unknown>;

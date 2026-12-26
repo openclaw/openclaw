@@ -21,11 +21,22 @@ it.each([
       "spawn-metadata",
       "agent:main:dashboard:01234567-89ab-cdef-0123-456789abcdef",
       [
-        nativeMessage("user", "Inspect the workspace", 1_000, {
+        {
+          role: "user",
+          content: "Inspect the workspace",
+          timestamp: 1_000,
+          __openclaw: { senderId: "agent:main" },
+          provenance: {
+            kind: "inter_session",
+            sourceTool: "sessions_spawn",
+            sourceSessionKey: "agent:main:parent",
+          },
+        },
+        { role: "assistant", content: "Workspace inspected", timestamp: 2_000 },
+        nativeMessage("user", "What did you find?", 3_000, {
           senderId: "viewer",
           senderIdentity: { type: "profile", id: "viewer" },
         }),
-        { role: "assistant", content: "Workspace inspected", timestamp: 2_000 },
       ],
     );
     props.userId = "viewer";
@@ -56,7 +67,9 @@ it.each([
     } else {
       expect(container.querySelector(".chat-avatar.user")).not.toBeNull();
     }
-    expect(container.querySelector(".chat-group.user .chat-sender-name")).toBeNull();
+    expect(container.textContent).toContain("What did you find?");
+    const userNames = container.querySelectorAll(".chat-group.user .chat-sender-name");
+    expect(Array.from(userNames, (name) => name.textContent)).toEqual(["Molty"]);
     expect(container.querySelector(".chat-group.assistant .chat-sender-name")?.textContent).toBe(
       "Molty",
     );

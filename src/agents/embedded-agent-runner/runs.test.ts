@@ -382,11 +382,11 @@ describe("embedded run ownership", () => {
     expect(claimCompletion()).toBe(false);
   });
 
-  it("rejects Stop captured before owner replacement", () => {
+  it("rejects Stop captured before owner replacement or session rollover", () => {
     const firstAbort = vi.fn(),
       secondAbort = vi.fn();
     const first = { ...createRunHandle({ runId: "first", abort: firstAbort }), startedAtMs: 123 };
-    setActiveEmbeddedRun(sessionId, first, sessionKey);
+    const operation = setActiveEmbeddedRun(sessionId, first, sessionKey);
     const identity = resolveActiveEmbeddedRunOwnerByRunId("first");
     const expected = { runId: "first", sessionId, sessionKey, startedAtMs: 123 };
     expect(identity).toMatchObject(expected);
@@ -397,6 +397,11 @@ describe("embedded run ownership", () => {
       sessionKey,
     );
     expect(identity?.abort()).toBe(false);
+    const second = resolveActiveEmbeddedRunOwnerByRunId("second");
+    expect(second).toBeDefined();
+    operation.updateSessionId("next-session");
+    expect(resolveActiveEmbeddedRunOwnerByRunId("second")).toBeUndefined();
+    expect(second?.abort()).toBe(false);
     unused(firstAbort, secondAbort);
   });
 

@@ -11,8 +11,8 @@ The macOS app is the OpenClaw **menu bar companion**. It shows status, handles
 macOS permissions and notifications, offers chat and voice input, and lets agents
 use this Mac as a node.
 
-Press Option-Space (⌥Space) for **Quick Chat**, a small composer for the main
-session. Change the shortcut in **Dashboard → Settings → This Mac → App**.
+Turn on [Quick Chat](/platforms/mac/webchat#quick-chat-bar) in
+**Dashboard → Settings → This Mac → App** to open a small composer with Option-Space (⌥Space).
 
 Only need the CLI and Gateway? Start with [Getting started](/start/getting-started).
 

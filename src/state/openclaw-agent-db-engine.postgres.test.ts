@@ -24,7 +24,6 @@ import {
   openAgentEngineStore,
 } from "./openclaw-agent-db-engine.js";
 import { withoutAgentPostgresMemberAccess } from "./openclaw-agent-member-access-schema.js";
-import { withoutAgentPostgresTrajectoryArchive } from "./openclaw-agent-trajectory-archive-schema.js";
 import { agentReaderFloor } from "./openclaw-schema-versions.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
@@ -617,12 +616,15 @@ it.skipIf(!connection)(
   "refuses the sealed preview v44 without changing its PostgreSQL rows or seal",
   () => {
     withEngineStoreAdmission(() => {
+      // The preview shipped archive undo before member access. Start from that released
+      // layout, not the moving current schema, and verify the historical bytes below.
+      const archiveUndo = agentEngineSchema.postgresMigrations!.find(
+        (step) => step.version === 45,
+      )!;
       const preview = {
         ...agentEngineSchema,
         version: 44,
-        postgres: withoutAgentPostgresMemberAccess(
-          withoutAgentPostgresTrajectoryArchive(agentEngineSchema.postgres),
-        ),
+        postgres: withoutAgentPostgresMemberAccess(archiveUndo.schema.postgres),
         postgresMigrations: [],
       };
       expect(sha256Hex(preview.postgres)).toBe(

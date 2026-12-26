@@ -162,7 +162,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "TalkRealtimeWebRTC")
     private static let consultToolName = "openclaw_agent_consult"
     private static let controlToolName = "openclaw_agent_control"
-    private static let defaultOfferURL = "https://api.openai.com/v1/realtime/calls"
     private static let mediaStreamID = "openclaw-ios-realtime"
     private static let audioTrackID = "openclaw-ios-audio"
     private static let dataChannelLabel = "oai-events"
@@ -188,6 +187,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private var factory: RTCPeerConnectionFactory?
     private var peerConnection: RTCPeerConnection?
     private var localAudioTrack: RTCAudioTrack?
+    private var camera: TalkRealtimeCamera?
+    private(set) var cameraSharingReported = false
     private var isMicrophoneMuted = false
     private var isChimeInputGated = false
     private var gatewayEvents: GatewayServerEventSubscription?
@@ -269,14 +270,19 @@ final class TalkRealtimeWebRTCSession: NSObject {
         supportsVoiceSelection: Bool,
         gatewayControlled: Bool = false,
         voiceChangeID: String? = nil,
+        videoEnabled: Bool = false,
         prefetchedSession: TalkRealtimeClientSession? = nil) async throws
     {
         self.assistantAudioActive = false
         self.assistantAudioFinishTask?.cancel()
         self.assistantAudioFinishTask = nil
         self.stopped = false
+        self.cameraSharingReported = false
         self.peerReady = false
         self.gatewayReady = false
+        guard !gatewayControlled || !videoEnabled else {
+            throw Self.failure(4, "Gateway-controlled calls support audio only")
+        }
         self.usesGatewayControl = gatewayControlled
         self.liveCaptionBuffer.reset()
         self.resetTranscriptOrder()
@@ -289,7 +295,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 model: model,
                 voice: voice,
                 supportsVoiceSelection: supportsVoiceSelection,
-                voiceChangeID: voiceChangeID)
+                voiceChangeID: voiceChangeID,
+                videoEnabled: videoEnabled)
         }
         guard let returnedVoiceSessionId = session.voiceSessionId else {
             throw Self.failure(11, "Gateway did not return a realtime voice session")
@@ -357,6 +364,9 @@ final class TalkRealtimeWebRTCSession: NSObject {
         audioTrack.isEnabled = !self.usesGatewayControl && !self.isMicrophoneMuted && !self.isChimeInputGated
         self.localAudioTrack = audioTrack
         peer.add(audioTrack, streamIds: [Self.mediaStreamID])
+        if videoEnabled {
+            self.camera = try TalkRealtimeCamera(factory: factory, peer: peer)
+        }
 
         if !self.usesGatewayControl {
             let channelConfig = RTCDataChannelConfiguration()
@@ -392,6 +402,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
         let answer = RTCSessionDescription(type: .answer, sdp: answerSDP)
         try await peer.setRemoteDescription(answer)
         try self.checkNotStopped()
+        try self.camera?.validateNegotiation()
         if !self.usesGatewayControl {
             self.delegate?.realtimeSession(self, didChangeStatus: "Listening")
         }
@@ -401,7 +412,14 @@ final class TalkRealtimeWebRTCSession: NSObject {
 
     /// Ends the call only; accepted consult runs keep going and answer in chat.
     func stop() {
-        let shouldNotify = !self.stopped
+        self.stopMedia()
+        self.closeTransport()
+    }
+
+    /// Silence both directions synchronously. Keep the transport available for an intentional
+    /// Gateway hangup so that the provider does not interpret local teardown as connection loss.
+    func stopMedia() {
+        guard !self.stopped else { return }
         self.stopped = true
         self.peerReady = false
         self.localAudioTrack?.isEnabled = false
@@ -422,20 +440,72 @@ final class TalkRealtimeWebRTCSession: NSObject {
         self.activeToolTasks.removeAll()
         self.activeToolRuns.removeAll()
         self.toolBuffers.removeAll()
-        self.dataChannel?.close()
-        self.dataChannel = nil
-        self.peerConnection?.close()
-        self.peerConnection = nil
+        self.camera?.stop()
+        self.camera = nil
+        self.cameraSharingReported = false
+        self.localAudioTrack?.isEnabled = false
+        if let peer = self.peerConnection {
+            for sender in peer.senders where sender.track?.kind == "audio" {
+                sender.track = nil
+            }
+            for receiver in peer.receivers {
+                receiver.track?.isEnabled = false
+            }
+        }
         self.localAudioTrack = nil
-        self.factory = nil
         self.releaseAudioSessionActivation()
         self.session = nil
         self.assistantAudioActive = false
         self.assistantAudioFinishTask?.cancel()
         self.assistantAudioFinishTask = nil
-        if shouldNotify {
-            self.delegate?.realtimeSessionDidFinish(self)
+        self.delegate?.realtimeSessionDidFinish(self)
+    }
+
+    func closeTransport() {
+        self.dataChannel?.close()
+        self.dataChannel = nil
+        self.peerConnection?.close()
+        self.peerConnection = nil
+        self.factory = nil
+    }
+
+    var supportsCameraSharing: Bool {
+        self.camera != nil
+    }
+
+    var cameraVideoTrack: RTCVideoTrack? {
+        self.camera?.track
+    }
+
+    func startCamera(front: Bool, isCurrent: @escaping @MainActor () -> Bool) async throws {
+        guard let camera, !self.stopped else { throw CancellationError() }
+        try await self.waitUntilReady()
+        try self.checkNotStopped()
+        try await camera.start(front: front, isCurrent: isCurrent)
+        self.reportCameraSharing(true)
+    }
+
+    func stopCamera() {
+        self.camera?.stop()
+        self.reportCameraSharing(false)
+    }
+
+    private func reportCameraSharing(_ sharing: Bool) {
+        guard self.cameraSharingReported != sharing else { return }
+        self.cameraSharingReported = sharing
+        let content = if sharing {
+            "The caller is sharing the camera. Use new frames to describe the current view. "
+                + "Don’t announce this change."
+        } else {
+            "The camera is off. Treat earlier images as history. You have no live view. "
+                + "Don’t announce this change."
         }
+        self.sendRealtimeEvent([
+            "type": "session.instructions.append",
+            "event_id": UUID().uuidString,
+            "delegation_id": NSNull(),
+            "content": content,
+        ])
     }
 
     func setMicrophoneMuted(_ muted: Bool) {
@@ -508,6 +578,15 @@ final class TalkRealtimeWebRTCSession: NSObject {
     }
 
     #if DEBUG
+    func _test_attachPeer(_ peer: RTCPeerConnection, microphone: RTCAudioTrack) {
+        self.peerConnection = peer
+        self.localAudioTrack = microphone
+    }
+
+    func _test_reportCameraSharing(_ sharing: Bool) {
+        self.reportCameraSharing(sharing)
+    }
+
     func _test_reportTranscriptPersistenceFailure(entryId: String, error: Error) {
         self.reportTranscriptPersistenceFailure(entryId: entryId, error: error)
     }
@@ -1190,7 +1269,8 @@ extension TalkRealtimeWebRTCSession {
         model: String?,
         voice: String?,
         supportsVoiceSelection: Bool,
-        voiceChangeID: String?) async throws -> TalkRealtimeClientSession
+        voiceChangeID: String?,
+        videoEnabled: Bool) async throws -> TalkRealtimeClientSession
     {
         let params = TalkRealtimeClientCreateParams(
             sessionKey: self.sessionKey,
@@ -1201,7 +1281,8 @@ extension TalkRealtimeWebRTCSession {
             voiceChangeId: voiceChangeID,
             capabilities: self.usesGatewayControl
                 ? (supportsVoiceSelection ? ["gateway-control-v1", "voice-selection"] : ["gateway-control-v1"])
-                : (supportsVoiceSelection ? ["voice-transcript", "voice-selection"] : ["voice-transcript"]))
+                : (supportsVoiceSelection ? ["voice-transcript", "voice-selection"] : ["voice-transcript"])
+                    + (videoEnabled ? ["camera-frame"] : []))
         let data = try JSONEncoder().encode(params)
         let json = String(data: data, encoding: .utf8)
         let res = try await gateway.request(
@@ -1233,40 +1314,15 @@ extension TalkRealtimeWebRTCSession {
     }
 
     private func exchangeOffer(_ sdp: String, session: TalkRealtimeClientSession) async throws -> String {
-        let url: URL?
         if self.usesGatewayControl {
-            // The one-time token belongs to the Gateway that admitted this call.
-            guard let route = self.gatewayRoute, let path = session.offerUrl,
+            guard self.gatewayRoute != nil, let path = session.offerUrl,
                   path.hasPrefix("/"), !path.hasPrefix("//")
             else { throw Self.failure(4, "Gateway did not return a local realtime offer URL") }
-            url = await self.gateway.resolveGatewayHTTPURL(path, relativeToGatewayContextOf: route)
-        } else {
-            url = await self.gateway.resolveGatewayHTTPURL(session.offerUrl ?? Self.defaultOfferURL)
         }
-        guard let url else { throw Self.failure(4, "Invalid realtime offer URL") }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(session.clientSecret)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/sdp", forHTTPHeaderField: "Content-Type")
-        request.httpBody = sdp.data(using: .utf8)
-        for (key, value) in session.offerHeaders ?? [:] {
-            request.setValue(value, forHTTPHeaderField: key)
-        }
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw Self.failure(5, "OpenAI realtime offer returned a non-HTTP response")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            let body = String(data: data, encoding: .utf8) ?? ""
-            throw Self.failure(http.statusCode, "OpenAI realtime offer failed: \(http.statusCode) \(body)")
-        }
-        guard let answer = String(data: data, encoding: .utf8),
-              !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            throw Self.failure(6, "OpenAI realtime offer returned an empty SDP answer")
-        }
-        return answer
+        guard let route = await self.gateway.currentRoute(),
+              self.gatewayRoute == nil || self.gatewayRoute == route
+        else { throw CancellationError() }
+        return try await TalkRealtimeOfferClient.exchange(sdp, session: session, gateway: self.gateway, route: route)
     }
 }
 
@@ -1416,6 +1472,7 @@ extension TalkRealtimeWebRTCSession: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_: RTCPeerConnection, didRemove _: [RTCIceCandidate]) {}
     nonisolated func peerConnection(_: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         Task { @MainActor in
+            guard !self.stopped else { return }
             guard !self.usesGatewayControl else {
                 dataChannel.close()
                 return

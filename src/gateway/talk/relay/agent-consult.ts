@@ -7,6 +7,7 @@ import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
+  getRpcSourceProjectSessionActive,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
 import type { ClientVoiceSessionSource } from "../../../talk/client-voice-session-source.js";
@@ -230,6 +231,7 @@ export function createRelayAgentRunRegistration(
               await publishTranscriptUpdate(target, {
                 message: appended.message,
                 messageId: appended.messageId,
+                ...(appended.anchor ? { anchor: appended.anchor } : {}),
               });
             }
           });
@@ -237,6 +239,15 @@ export function createRelayAgentRunRegistration(
         return prepareTalkAgentConsultTranscript(message, sourceText);
       },
       isCurrent,
+      isRunning: () => isCurrent() && getRpcSourceProjectSessionActive(chat) !== false,
+      onEnded: (report) => {
+        const settled = () => {
+          if (!chat?.input.abortSignal.aborted) {
+            report();
+          }
+        };
+        void chat?.input.settlement.promise.then(settled, settled);
+      },
       release,
       abortIfCurrent: () => {
         const uninstalled =
@@ -275,6 +286,9 @@ export function createRelayAgentRunRegistration(
       ) {
         throw new Error("Realtime provider cancelled the tool call before run registration");
       }
+      if (callId && session.toolCalls.isStopped(callId)) {
+        throw new Error("The chat was stopped before this voice request started");
+      }
     };
     const assertCurrent = () => {
       assertCallerCurrent();
@@ -286,6 +300,9 @@ export function createRelayAgentRunRegistration(
       const source = captureRelayVoiceSessionSource(session);
       return await withClientVoiceSessionSettlement(
         async () => {
+          if (callId && session.keptQueuedRunIds?.has(params.runId)) {
+            session.toolCalls.clearStopped(callId);
+          }
           assertCallerCurrent();
           if (callId && !session.toolCalls.tryAdmit([callId])) {
             throw new Error("Realtime relay tool-call session limit exceeded");
@@ -297,6 +314,7 @@ export function createRelayAgentRunRegistration(
             run.standalone = registration;
           }
           installed = true;
+          session.lateResults.follow(params.runId);
           if (!(await ensureRelayVoiceSession(session))) {
             throw new Error("Realtime relay voice session could not be created for agent consult");
           }

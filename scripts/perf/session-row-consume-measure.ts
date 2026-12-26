@@ -61,7 +61,7 @@ process.env.OPENCLAW_HOME = stateDir;
 const [
   records,
   { createSessionRowProjectionContext },
-  { createSessionRowRelationReads },
+  { createSessionRowRelationReads, createSessionRowChildLinkOrder },
   { readSessionRowInputs, materializeSessionRow },
   { publishSubagentRunChanges },
 ] = await Promise.all([
@@ -128,6 +128,7 @@ const refs = new Map<string, Row>();
 const byParent = new Map<string, Set<string>>();
 const dirty = new Set<string>();
 const referenced = (reference: string) => refs.get(reference);
+const childLinkOrder = createSessionRowChildLinkOrder({ rows, byParent, referenced });
 function put(row: Row) {
   const id = records.identity(row);
   const previous = rows.get(id);
@@ -135,6 +136,9 @@ function put(row: Row) {
     byParent.get(ref)?.delete(id);
   }
   rows.set(id, row);
+  if (previous !== row) {
+    childLinkOrder.update(previous, row);
+  }
   byKey.set(row.key, row);
   refs.set(records.logicalSessionRowIdentity(row.agentId, row.key), row);
   for (const ref of row.parents) {
@@ -177,10 +181,16 @@ const relationships = createSessionRowRelationReads({
   rows,
   byParent,
   dirty,
-  pendingLinks: new Set<string>(),
+  storePaths: () => new Set(Array.from(rows.values(), (row) => row.storeTarget.storePath)),
+  matchStoredKey(storePath, key) {
+    const row = byKey.get(key);
+    return row?.storeTarget.storePath === storePath ? [row] : [];
+  },
+  pendingMetadata: new Set<string>(),
   referenced,
   readEntry: (row) => row.storedEntry,
   acquireEntry: (row) => row,
+  childLinkOrder,
 });
 for (const row of rows.values()) {
   const { inputs } = readSessionRowInputs({
@@ -211,9 +221,9 @@ const selected = [...rows.values()].filter(
 );
 assert.equal(selected.length, agents);
 let refreshes = 0;
-const readLinks = (row: Row) => {
+const readLinks = (row: Row, residentOnly?: boolean) => {
   refreshes++;
-  return relationships.readChildLinks(row);
+  return relationships.readChildLinks(row, residentOnly);
 };
 const matching = ({ key }: { key: string }) => {
   const row = byKey.get(key);

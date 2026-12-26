@@ -442,6 +442,36 @@ export async function listClawHubPackages(
   return result;
 }
 
+export type ClawHubPackageVersionListResponse = {
+  items: Array<{ version: string }>;
+  nextCursor: string | null;
+};
+
+export async function listClawHubPackageVersions(
+  params: ClawHubFetchOptions & { name: string; limit?: number; cursor?: string },
+): Promise<ClawHubPackageVersionListResponse> {
+  const result = await fetchClawHubJson<ClawHubPackageVersionListResponse>({
+    baseUrl: params.baseUrl,
+    path: `/api/v1/packages/${encodeURIComponent(params.name)}/versions`,
+    token: params.token,
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
+    search: {
+      limit: params.limit === undefined ? undefined : String(params.limit),
+      cursor: params.cursor,
+    },
+  });
+  if (
+    !isJsonObject(result) ||
+    !Array.isArray(result.items) ||
+    !result.items.every((item) => isJsonObject(item) && typeof item.version === "string") ||
+    (result.nextCursor !== null && typeof result.nextCursor !== "string")
+  ) {
+    throw new Error("Malformed ClawHub package version list response.");
+  }
+  return result;
+}
+
 export async function fetchClawHubPackageVersion(
   params: ClawHubFetchOptions & {
     name: string;

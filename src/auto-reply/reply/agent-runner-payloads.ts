@@ -203,6 +203,7 @@ export async function buildReplyPayloads(params: {
   if (shouldCheckMessagingToolDedupe) {
     const dedupeRuntime = await replyPayloadsDedupeRuntimeLoader.load();
     const originatingTo = params.originatingTo;
+    const unchangedSent = await dedupeRuntime.omitRewrittenSentMedia(params);
     dedupedPayloads = [];
     for (const payload of threadedPayloads) {
       if (getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror) {
@@ -214,11 +215,10 @@ export async function buildReplyPayloads(params: {
           payload,
           config: params.config,
           messageProvider,
-          messagingToolSentTargets,
+          ...unchangedSent,
           originatingTo,
           originatingThreadId: params.originatingThreadId,
           accountId,
-          sentMediaUrls: params.messagingToolSentMediaUrls,
           sentTexts: messagingToolSentTexts,
           onDeliveredTerminalDuplicate: params.onDeliveredTerminalDuplicate,
           normalizeSentMediaUrls: (sentMediaUrls) =>

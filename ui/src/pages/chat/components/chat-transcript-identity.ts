@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { classifySessionKind } from "../../../../../src/sessions/classify-session-kind.js";
 import {
   normalizeRoleForGrouping,
+  resolveAgentOpeningSender,
   resolveMessageRole,
 } from "../../../lib/chat/message-normalizer.ts";
 import {
@@ -64,9 +65,11 @@ export function resolveTranscriptParticipants(
             if (normalizeRoleForGrouping(resolveMessageRole(message)) !== "user") {
               return false;
             }
-            const sender = resolveMessageSender(
-              asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]),
-            );
+            const row = asOptionalRecord(message);
+            if (!row || resolveAgentOpeningSender(row)) {
+              return false;
+            }
+            const sender = resolveMessageSender(asOptionalRecord(row["__openclaw"]));
             return Boolean(
               sender &&
               !(sender.identity?.type === "profile" && sender.identity.id === props.userId),

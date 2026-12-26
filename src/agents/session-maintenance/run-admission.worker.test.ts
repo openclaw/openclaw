@@ -2,16 +2,24 @@ import { copyFileSync, renameSync } from "node:fs";
 import { isMainThread } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
+import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import * as entryReads from "../../config/sessions/session-entry-read-runtime.js";
 import * as targetPreparation from "../../config/sessions/session-transcript-worker-resources.js";
 import { resolveVisibleActiveSessionRunState } from "../../gateway/server-methods/session-active-runs.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
-import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  getAgentEventLifecycleGeneration,
+  rotateAgentEventLifecycleGeneration,
+} from "../../infra/agent-events.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { waitForSessionMaintenance } from "./coordinator.js";
@@ -108,6 +116,66 @@ it.each([
     }
   });
 });
+
+it("skips store discovery for an incognito turn and schedules the durable sibling", () =>
+  withOpenClawTestState({ label: "maintenance-incognito" }, async ({ env }) => {
+    const agentId = "main";
+    const sessionKey = "agent:main:dashboard:incognito-maintenance";
+    const sessionId = "private-maintenance";
+    const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId, env });
+    const scope = { agentId, sessionKey, sessionId, storePath };
+    const lifecycleRevision = "initial";
+    using cleanup = new DisposableStack();
+    cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path: storePath }));
+    await replaceSessionEntry(scope, {
+      sessionId,
+      lifecycleRevision,
+      updatedAt: 1,
+      incognito: true,
+    });
+
+    const run = async (
+      target: typeof scope,
+      input: Parameters<typeof prepareSessionMaintenanceRequest>[0],
+    ) => {
+      const request = await withSessionTurn(target, () => prepareSessionMaintenanceRequest(input));
+      if (request) {
+        withPluginRuntimeGatewayRequestScope(
+          { pluginRegistry: createEmptyPluginRegistry(), isWebchatConnect: () => false },
+          () => scheduleSessionMaintenance(request),
+        );
+      }
+      await waitForSessionMaintenance(target.sessionKey);
+      return { scheduled: Boolean(request) };
+    };
+    const discovery = vi.spyOn(targetPreparation, "prepareSessionStoreCandidatesInWorker");
+    try {
+      const result = await withSessionActorStorage(
+        scope,
+        {
+          lifetime: { assertCurrent() {}, assertReadable() {} },
+          authority: { assertCurrent() {}, authorize() {} },
+        },
+        () =>
+          run(scope, {
+            prepared: { cfg: {}, sessionKey, storePath, timeoutMs: 60_000 },
+            followupRun: createTestFollowupRun({ sessionKey, sessionId }),
+            sessionId,
+            lifecycleRevision,
+            lifecycleGeneration: getAgentEventLifecycleGeneration(),
+            startedAt: Date.now(),
+          }),
+      );
+      expect(result).toStrictEqual({ scheduled: false });
+      expect(discovery).not.toHaveBeenCalled();
+    } finally {
+      discovery.mockRestore();
+    }
+    expectEffects(0);
+    const durable = await setup(env, "maintenance-durable");
+    expect(await run(durable.scope, durable.request)).toStrictEqual({ scheduled: true });
+    expectEffects(1);
+  }));
 
 it("keeps optional maintenance out of the finished session's active run state", () =>
   withOpenClawTestState({ label: "maintenance-hidden" }, async ({ env }) => {

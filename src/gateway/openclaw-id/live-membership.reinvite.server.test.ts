@@ -25,6 +25,7 @@ import {
   addSessionMember,
   readSessionMembersInWorker,
 } from "../../config/sessions/session-sharing-store.js";
+import { markCronJobActive, noteActiveCronJobOperator } from "../../cron/active-jobs.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import { readOpenClawIdLinkedProfile } from "../../state/user-profile-openclaw-id.js";
@@ -261,8 +262,11 @@ it("shows the selected profile only to the owner and keeps it when a re-invite r
   expect((await list()).invites[0]).not.toHaveProperty("secret");
   expect(await api.list(member, guard)).toMatchObject({ invites: [], existingProfiles: [] });
   expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("writer");
+  const automation = markCronJobActive("lowered");
+  noteActiveCronJobOperator("lowered", profile.id);
   await second.approve();
   expect(reduced.mock.calls).toEqual([[profile.id]]);
+  expect(automation?.cancellation).toMatchObject({ kind: "requested" });
   expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("reader");
   expect(await readOpenClawIdLinkedProfile(accountId)).toMatchObject({ profileId: profile.id });
   const scopeDigest = await memberScopeDigest("reader");
@@ -283,6 +287,11 @@ it("shows the selected profile only to the owner and keeps it when a re-invite r
       },
     ],
   });
+  const afterRemoval = markCronJobActive("removed");
+  noteActiveCronJobOperator("removed", profile.id);
+  await change({ action: "removeMember", accountId });
+  expect(reduced.mock.calls).toHaveLength(2);
+  expect(afterRemoval?.cancellation).toBeUndefined();
 });
 
 it("preserves same-scope peers and refuses a duplicate endpoint or eleventh device without a role change", async ({

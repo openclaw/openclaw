@@ -6,12 +6,15 @@ import {
   modelSelectionShouldEnsureCodexPlugin,
   parseModelRefProvider,
 } from "../agents/openai-routing.js";
+import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import { enablePluginWithCapabilityConsent } from "../plugins/enable.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveUserPath } from "../utils.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
@@ -268,17 +271,28 @@ export async function repairModelSelectionRuntimePlugins(
   params: RuntimePluginRepairParams,
 ): Promise<string[]> {
   const warnings: string[] = [];
-  for (const descriptor of [
-    CODEX_RUNTIME_PLUGIN_DESCRIPTOR,
-    COPILOT_RUNTIME_PLUGIN_DESCRIPTOR,
-    MUSE_RUNTIME_PLUGIN_DESCRIPTOR,
-  ]) {
-    if (descriptor.shouldEnsure(params)) {
-      const repaired = await repairRequiredRuntimePluginInstall(params, descriptor.pluginId);
-      warnings.push(...repaired.warnings);
-    }
+  const finished = createDeferredCore();
+  let stopInstall: (() => void) | undefined;
+  const releaseExitGate = registerSignalExitGate(finished.promise, () => stopInstall?.());
+  try {
+    return await withCommandProcessScope(async (stop) => {
+      stopInstall = stop;
+      for (const descriptor of [
+        CODEX_RUNTIME_PLUGIN_DESCRIPTOR,
+        COPILOT_RUNTIME_PLUGIN_DESCRIPTOR,
+        MUSE_RUNTIME_PLUGIN_DESCRIPTOR,
+      ]) {
+        if (descriptor.shouldEnsure(params)) {
+          const repaired = await repairRequiredRuntimePluginInstall(params, descriptor.pluginId);
+          warnings.push(...repaired.warnings);
+        }
+      }
+      return warnings;
+    });
+  } finally {
+    finished.resolve();
+    releaseExitGate();
   }
-  return warnings;
 }
 
 export async function ensureModelSelectionRuntimePlugins(
