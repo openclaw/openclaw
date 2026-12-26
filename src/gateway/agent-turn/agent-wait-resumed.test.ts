@@ -228,9 +228,9 @@ it("does not hold a zero-timeout wait for a reply that is not recorded yet", asy
       "yielded-run",
     )();
 
-    const { result } = await waitResumed(0);
-    expect(result).toMatchObject({ runId: "wake", status: "ok" });
-    expect(JSON.parse(JSON.stringify(result))).not.toHaveProperty("payloads");
+    await expect(waitResumed(0)).resolves.toMatchObject({
+      result: { runId: "wake", status: "ok", payloads: undefined },
+    });
   } finally {
     markExited(command, 0, null, "completed");
     deleteSession(command.id);
