@@ -122,26 +122,18 @@ function inspectLaunchdMembership(
   gatewayPid: number,
   subjectPid = process.pid,
 ): ServiceProcessMembership {
-  const expected = new Set([subjectPid, gatewayPid]);
-  const result = spawnPsSync(
-    ["-o", "pid=,pgid=,sess=", "-p", [...expected].join(",")],
-    PROBE_TIMEOUT_MS,
-  );
-  if (result.error || result.status !== 0) {
-    return "unknown";
-  }
   const groups = new Map<number, number>();
-  for (const line of result.stdout.trim().split(/\r?\n/)) {
-    const match = /^\s*([1-9]\d*)\s+([1-9]\d*)\s+(?:0x)?[\da-f]+\s*$/i.exec(line);
-    const pid = Number(match?.[1]);
+  for (const pid of new Set([subjectPid, gatewayPid])) {
+    const result = spawnPsSync(["-o", "pid=,pgid=,sess=", "-p", String(pid)], PROBE_TIMEOUT_MS);
+    if (result.error || result.status !== 0) {
+      return "unknown";
+    }
+    const match = /^([1-9]\d*) +([1-9]\d*) +(?:0x)?[\da-f]+$/i.exec(result.stdout.trim());
     const group = Number(match?.[2]);
-    if (!match || !expected.has(pid) || groups.has(pid) || !Number.isSafeInteger(group)) {
+    if (Number(match?.[1]) !== pid || !Number.isSafeInteger(group)) {
       return "unknown";
     }
     groups.set(pid, group);
-  }
-  if (groups.size !== expected.size) {
-    return "unknown";
   }
   if (groups.get(subjectPid) === groups.get(gatewayPid)) {
     return "inside";

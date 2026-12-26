@@ -251,6 +251,7 @@ struct OpenClawIDV2EnrollmentTests {
         let askOwner: Bool
         let operationID: String
         let cancelStatus: Int
+        let earlyResult: JSON?
         nonisolated let proofSent = Mutex(false)
 
         init(
@@ -258,13 +259,15 @@ struct OpenClawIDV2EnrollmentTests {
             mode: Mode,
             askOwner: Bool = false,
             operationID: String = "operation",
-            cancelStatus: Int = 204)
+            cancelStatus: Int = 204,
+            earlyResult: JSON? = nil)
         {
             self.enrollment = enrollment
             self.mode = mode
             self.askOwner = askOwner
             self.operationID = operationID
             self.cancelStatus = cancelStatus
+            self.earlyResult = earlyResult
         }
 
         func confirm(_ code: String, matches: Bool) throws -> Bool {
@@ -319,6 +322,11 @@ struct OpenClawIDV2EnrollmentTests {
             case 2:
                 #expect(request.url?.path == path + "/req")
                 #expect(request.httpMethod == "GET")
+                if let early = self.earlyResult {
+                    return .init(status: 200, body: JSON.object([
+                        "proofAccepted": .bool(false), "result": early,
+                    ]).encoded)
+                }
                 let target = self.enrollment.target
                 var fields = target.context.subject
                 fields["rootPin"] = .string(target.context.rootPin)
@@ -531,6 +539,26 @@ struct OpenClawIDV2EnrollmentTests {
                 #expect(await relay.staged == nil)
             }
         }
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `a refusal before the challenge stages nothing`() async throws {
+        let (enrollment, kit) = try Self.target()
+        for fields: [String: JSON] in [
+            ["ok": .bool(false)], ["ok": .bool(false), "reason": .string("device_limit")],
+        ] {
+            for mode in [Relay.Mode.approval, .accept] {
+                let relay = Relay(enrollment, mode: mode, earlyResult: .object(fields))
+                await #expect(throws: OpenClawIDV2Enrollment.Refused()) {
+                    try await self.enroll(relay, kit: mode == .approval ? nil : kit)
+                }
+                #expect(await relay.calls == 2)
+                #expect(await relay.staged == nil)
+            }
+        }
+        let relay = Relay(enrollment, mode: .accept, earlyResult: .object(["ok": .bool(true)]))
+        await #expect(throws: Failure.notAdmitted) { try await self.enroll(relay, kit: kit) }
+        #expect(await relay.staged == nil)
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
