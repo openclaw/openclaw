@@ -6,7 +6,6 @@ import {
   createRealtimeVoiceSessionHarness,
   isRealtimeVoiceWakeNameRequired,
   matchRealtimeVoiceConsultQuestions,
-  matchRealtimeVoiceActivationName,
   REALTIME_VOICE_AGENT_CONTROL_TOOL,
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   resolveRealtimeVoiceAgentConsultTools,
@@ -73,7 +72,6 @@ export class DiscordRealtimeSpeakerSession {
     ReturnType<typeof createDeferred<void>>
   >();
   private readonly questionWrites = new WeakMap<DiscordRealtimeRecordingInput, Promise<void>>();
-  private readonly addressedInputs = new WeakSet<DiscordRealtimeRecordingInput>();
   private lastReplyInput: DiscordRealtimeRecordingInput | undefined;
   private assistantTail: Promise<void> | undefined;
   private assistantPending = 0;
@@ -624,23 +622,11 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   private recordQuestionFinal(text: string): DiscordRealtimeRecordingInput | undefined {
-    const stored = this.recording.transcript(text);
     const input = this.pendingQuestions.shift();
+    const stored = this.recording.transcript(text, input);
     if (input) {
       if (stored) {
         this.questionWrites.set(input, stored);
-      }
-      const names = this.realtimeConfig?.wakeNames ?? ["openclaw"];
-      const activation = matchRealtimeVoiceActivationName(text, names);
-      if (
-        this.replyInputs.includes(input) &&
-        activation?.edge === "leading" &&
-        activation.match === "exact"
-      ) {
-        this.addressedInputs.add(input);
-        while (this.replyInputs.length && !this.addressedInputs.has(this.replyInputs[0]!)) {
-          this.replyInputs.shift();
-        }
       }
       this.questionReady.get(input)?.resolve();
     }
@@ -715,8 +701,7 @@ export class DiscordRealtimeSpeakerSession {
       );
       await publication;
     };
-    const operation = () => this.trackOperation(publish);
-    const tail = (this.assistantTail ? this.assistantTail.then(operation) : operation())
+    const tail = (this.assistantTail ? this.assistantTail.then(publish) : publish())
       .catch(() => logger.warn("discord voice: assistant transcript publication failed"))
       .finally(() => {
         this.assistantPending -= 1;

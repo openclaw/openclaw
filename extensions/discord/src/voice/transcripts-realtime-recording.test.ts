@@ -238,20 +238,21 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
-  it.each(["fallback", "batch"])(
+  it.each(["fallback", "batch", "delayed", "addressed"])(
     "publishes the first %s reply while the second input is blocked",
     async (kind) => {
       const f = await fixture("bidi");
+      const fallback = kind === "fallback" || kind === "delayed";
       const first = createDeferred<void>();
       const second = createDeferred<void>();
       transcribeAudioFileMock
         .mockImplementationOnce(async () => {
           await first.promise;
-          return kind === "fallback" ? unavailable : { text: "First question?" };
+          return fallback ? unavailable : { text: "First question?" };
         })
         .mockImplementationOnce(async () => {
           await second.promise;
-          return kind === "fallback" ? unavailable : { text: "Second question?" };
+          return fallback ? unavailable : { text: "Second question?" };
         });
       await startTranscripts(f.manager, f.sink);
       const send = async (marker: number) => {
@@ -265,15 +266,24 @@ defineDiscordVoiceTests((harness) => {
         await send(1);
         await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledOnce());
         const provider = lastRealtimeBridgeParams();
-        if (kind === "batch") {
+        if (!fallback) {
           first.resolve();
           await vi.waitFor(() => expect(f.sink).toHaveBeenCalledOnce());
         }
-        provider.onTranscript?.("user", "First question?", true);
+        if (kind !== "delayed") {
+          provider.onTranscript?.("user", "First question?", true);
+        }
         await send(2);
         first.resolve();
         await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
-        provider.onTranscript?.("user", "Second question?", true);
+        if (kind === "delayed") {
+          provider.onTranscript?.("user", "First question?", true);
+        }
+        provider.onTranscript?.(
+          "user",
+          kind === "addressed" ? "OpenClaw, second question?" : "Second question?",
+          true,
+        );
         provider.onTranscript?.("assistant", "First answer.", true);
         await vi.waitFor(() =>
           expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual([
@@ -326,6 +336,8 @@ defineDiscordVoiceTests((harness) => {
   });
 
   it("does not write a pending answer after the meeting capture is replaced", async () => {
+    const { DiscordRealtimeSpeakerSession } = await import("./realtime-speaker-session.js");
+    const beginTurn = vi.spyOn(DiscordRealtimeSpeakerSession.prototype, "beginSpeakerTurn");
     const f = await fixture("bidi");
     const batch = createDeferred<void>();
     transcribeAudioFileMock.mockImplementationOnce(async () => {
@@ -342,7 +354,10 @@ defineDiscordVoiceTests((harness) => {
       await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledOnce());
       lastRealtimeBridgeParams().onTranscript?.("assistant", "Old answer.", true);
       await startTranscripts(f.manager, replacement, "notes-2");
+      const speaker = beginTurn.mock.contexts[0]!;
+      expect(speaker.releaseReasonBefore(Date.now() + 120_000)).toBeDefined();
     } finally {
+      beginTurn.mockRestore();
       batch.resolve();
       await f.entry.processingQueue;
     }
