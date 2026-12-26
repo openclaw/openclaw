@@ -103,13 +103,13 @@ async function expectRefresh(
   });
 }
 
-it.each(['"', ""])("leaves an export line ending in %j to the provider, masked", async (end) => {
-  vi.spyOn(process, "stdin", "get").mockReturnValue(
-    Readable.from([`export SAMPLE_API_KEY="tenant=\r\nsynthetic${end}\r\n`]) as never,
-  );
+it.each([
+  ['export SAMPLE_API_KEY="synthetic-1"\t# note', 'export SAMPLE_API_KEY="synthetic-1"# note'],
+  ['export SAMPLE_API_KEY="tenant=\r\nsynthetic', 'export SAMPLE_API_KEY="tenant=synthetic'],
+])("leaves the export line %j to the provider, masked", async (pasted, answer) => {
+  vi.spyOn(process, "stdin", "get").mockReturnValue(Readable.from([`${pasted}\r\n`]) as never);
   const h = gateway([step({ id: "key", type: "text", sensitive: true }), done]);
   await h.run();
-  const answer = `export SAMPLE_API_KEY="tenant=synthetic${end}`;
   expect(h.calls).toContainEqual(next("key", answer));
   expect(redactRegisteredSecretValues(answer, () => "***")).toBe("***");
 });

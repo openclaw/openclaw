@@ -71,7 +71,7 @@ it("still aborts an unfinished piped credential read", async () => {
 });
 
 it("leaves a pasted export line for the Gateway to read and masks its key", async () => {
-  const pasted = 'export SAMPLE_API_KEY="synthetic-\r\n1"\t# note';
+  const pasted = 'export SAMPLE_API_KEY="synthetic-1"\t# note';
   await withStdin(Readable.from([`${pasted}\r\n`]), async () => {
     await expect(
       readGatewayApiKeyParams({ provider: "sample" }, new AbortController().signal),

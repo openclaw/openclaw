@@ -8,9 +8,10 @@ import { decodeUtf8Input } from "../../infra/utf8-input.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 
 const MODELS_AUTH_STDIN_MAX_BYTES = 1024 * 1024;
-const EXPORT_LINE =
-  /^[^!-~\u00a1-\u00ff]*export\s+[A-Za-z_]\w*(?:=(?:"([^"\\$`]*)"|'([^']*)'|([\w@%+=:,./-]*))(?:[ \t\r\n;&|]|\s*$)|\s*=)/;
-const KEY_PLACEHOLDER = /[<>]|\.\.\.|^(?:your|example)[-_]/i;
+const EXPORT_LINE = /^[^!-~\u00a1-\u00ff]*export[^!-~\u00a1-\u00ff][^=]*=/;
+const EXPORTED_KEY =
+  /^export[ \t]+[A-Za-z_]\w*=(["']?)([\w@%+=:,./-]+)\1(?:[ \t]*;)?(?:[ \t]+#.*)?$/;
+const KEY_PLACEHOLDER = /\.\.\.|xxx$|your[-_]|example/i;
 
 export async function readPipedStdin(
   stream: AsyncIterable<unknown> = process.stdin,
@@ -23,11 +24,10 @@ export async function readPipedStdin(
 }
 
 export function normalizePastedApiKey(pasted: string): string | undefined {
-  const exported = EXPORT_LINE.exec(pasted);
-  if (!exported) {
+  if (!EXPORT_LINE.test(pasted)) {
     return normalizeSecretInput(pasted);
   }
-  const key = normalizeSecretInput(exported.slice(1).find(Boolean)?.replace("\u2026", "..."));
+  const key = EXPORTED_KEY.exec(pasted.trim())?.[2];
   return key && !KEY_PLACEHOLDER.test(key) ? key : undefined;
 }
 

@@ -106,7 +106,7 @@ export async function saveModelProviderApiKey(params: {
   const key = normalizePastedApiKey(params.apiKey);
   if (key === undefined) {
     throw new ProviderKeySetInConfigError(
-      "This export line has no complete API key. Paste only the key.",
+      "Nothing was saved. OpenClaw couldn't read an API key from this export line. Paste only the key",
     );
   }
   registerSecretValueForRedaction(key);
