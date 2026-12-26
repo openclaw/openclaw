@@ -9,6 +9,7 @@ import ai.openclaw.app.chat.parseChatMessageContent
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Rect
 import android.provider.Settings
@@ -16,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
+import android.widget.Magnifier
 import android.widget.TextView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -31,9 +33,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -45,6 +49,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -52,9 +57,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
@@ -72,6 +80,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)
@@ -1121,4 +1131,57 @@ class ChatMessageViewsTest {
       composeRule.onNodeWithText("Reply").performClick()
     }
   }
+
+  @Test
+  @Config(shadows = [HiddenMagnifier::class])
+  fun holdingCodeSelectsItWithoutOpeningTheMessageMenu() {
+    val pagedCode = (1..300).joinToString("\n") { "step $it" }
+    composeRule.setContent {
+      ClawDesignTheme {
+        ChatMessageActionHost(text = "An answer", onReply = {}) {
+          ChatMarkdown(
+            "Run this:\n\n```\nrestic backup photos\n```\n\nOr page through:\n\n```\n$pagedCode\n```",
+            textColor = ClawTheme.colors.text,
+          )
+        }
+      }
+    }
+
+    composeRule.onNodeWithText("restic backup photos", useUnmergedTree = true).performTouchInput { longClick(centerLeft + Offset(4f, 0f)) }
+    composeRule.onNodeWithText("Select text").assertDoesNotExist()
+    assertEquals("restic", copySelection())
+
+    composeRule.onNode(hasText("step 1\nstep 2", substring = true), useUnmergedTree = true).performTouchInput { longClick(topLeft + Offset(4f, 4f)) }
+    composeRule.onNodeWithText("Select text").assertDoesNotExist()
+    assertEquals("step", copySelection())
+
+    composeRule.onNodeWithText("Run this:", useUnmergedTree = true).performTouchInput { longClick() }
+    composeRule.onNodeWithText("Select text").assertExists()
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  private fun copySelection(): String {
+    composeRule.onAllNodes(isRoot())[0].performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+    return composeRule.runOnIdle {
+      RuntimeEnvironment
+        .getApplication()
+        .getSystemService(ClipboardManager::class.java)
+        .primaryClip
+        ?.getItemAt(0)
+        ?.text
+        ?.toString()
+        .orEmpty()
+    }
+  }
+}
+
+@Implements(Magnifier::class)
+class HiddenMagnifier {
+  @Implementation
+  fun show(
+    sourceX: Float,
+    sourceY: Float,
+    magnifierX: Float,
+    magnifierY: Float,
+  ) = Unit
 }
