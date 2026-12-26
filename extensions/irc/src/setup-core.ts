@@ -1,10 +1,11 @@
+import { resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
 import {
   defineChannelSetupContract,
   type ChannelSetupAdapter,
   type ChannelSetupInput,
 } from "openclaw/plugin-sdk/channel-setup";
 import { parseTcpPort } from "openclaw/plugin-sdk/number-runtime";
-import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import {
   applyAccountNameToChannelSection,
   createSetupInputPresenceValidator,
@@ -12,6 +13,7 @@ import {
   createTopLevelChannelDmPolicySetter,
   patchScopedAccountConfig,
 } from "openclaw/plugin-sdk/setup";
+import { mergeIrcAccountConfig } from "./accounts.js";
 import type { CoreConfig, IrcAccountConfig, IrcNickServConfig } from "./types.js";
 
 const channel = "irc" as const;
@@ -103,7 +105,7 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
     }),
   validateInput: (params) =>
     validateIrcRequiredSetupInput(params) ?? validateIrcPortInput(params.input),
-  applyAccountConfig: ({ cfg, accountId, input }) => {
+  applyAccountConfig: ({ cfg, previousCfg, accountId, input }) => {
     const setupInput = input as IrcSetupInput;
     const namedConfig = applyAccountNameToChannelSection({
       cfg,
@@ -126,11 +128,40 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
       password: setupInput.password?.trim(),
       channels: setupInput.channels,
     };
+    const { host, ...settings }: Partial<IrcAccountConfig> = Object.fromEntries(
+      Object.entries(patch).filter(
+        ([key]) => key === "enabled" || setupInput[key as keyof IrcSetupInput] !== undefined,
+      ),
+    );
+    const irc = previousCfg?.channels?.irc;
+    const isDefault = accountId === DEFAULT_ACCOUNT_ID;
+    const savedKey = isDefault
+      ? undefined
+      : resolveAccountKey(irc?.accounts, accountId, normalizeAccountId, undefined, {
+          channelId: channel,
+        });
+    const saved = isDefault ? irc : previousCfg && mergeIrcAccountConfig(previousCfg, accountId);
+    const keepsConnection =
+      (isDefault || savedKey) &&
+      !setupInput.useEnv &&
+      host &&
+      host.toLowerCase() === saved?.host?.trim().toLowerCase() &&
+      (setupInput.port === undefined || settings.port === saved.port) &&
+      (settings.tls === undefined || settings.tls === saved.tls);
+    if (keepsConnection && savedKey) {
+      const name = setupInput.name?.trim();
+      const account = { ...irc?.accounts?.[savedKey], ...settings, ...(name && { name }) };
+      const accounts = { ...irc?.accounts, [savedKey]: account };
+      return {
+        ...cfg,
+        channels: { ...cfg.channels, irc: { ...irc, enabled: true, accounts } },
+      } as CoreConfig;
+    }
     return patchScopedAccountConfig({
       cfg: namedConfig,
       channelKey: channel,
       accountId,
-      patch,
+      patch: keepsConnection ? settings : patch,
     }) as CoreConfig;
   },
 };

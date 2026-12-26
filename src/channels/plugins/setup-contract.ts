@@ -105,6 +105,7 @@ export type ChannelOwnedSetupContract = Omit<
   }) => Promise<object> | object;
   applyAccountConfig: (params: {
     cfg: OpenClawConfig;
+    previousCfg?: OpenClawConfig;
     accountId: string;
     input: unknown;
   }) => OpenClawConfig;
