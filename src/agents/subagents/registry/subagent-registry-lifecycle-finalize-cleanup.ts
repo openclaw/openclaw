@@ -1,3 +1,4 @@
+import { hasUnstartedDelegateForRun } from "../../../auto-reply/continuation/delegate-flow-store.js";
 import { matchesContinuationRequesterSession } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
@@ -349,11 +350,13 @@ export const finalizeSubagentCleanup = async (
   }
 
   const expired = Date.now() >= resolveAnnounceDeliveryDeadline(entry, Date.now());
-  const activeDescendantRuns = expired
-    ? 0
-    : await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
-        excludeSettledDelivery: true,
-      });
+  // A delegate this run elected with a delay has no child run to count until it starts.
+  // Settling now would complete this cleanup, and its return would find no requester.
+  const countPendingWork = async () =>
+    (await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
+      excludeSettledDelivery: true,
+    })) + ((await hasUnstartedDelegateForRun(entry.childSessionKey, entry.runId)) ? 1 : 0);
+  const activeDescendantRuns = expired ? 0 : await countPendingWork();
   assertCurrent();
   const remainingAction = planAnnounceCleanup({
     expectsCompletionMessage: entry.expectsCompletionMessage,
@@ -390,11 +393,7 @@ export const finalizeSubagentCleanup = async (
     },
     () => params.resumedRuns.delete(runtimeKey),
   );
-  if (
-    (await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
-      excludeSettledDelivery: true,
-    })) === 0
-  ) {
+  if ((await countPendingWork()) === 0) {
     assertCurrent();
     params.resumeSubagentRun(entry.runId);
   } else {

@@ -26,6 +26,8 @@ export class CodexThreadBindingConflictError extends Error {
 }
 
 export class CodexThreadBackgroundCommandError extends AgentHarnessPreflightError {
+  override readonly code = "NATIVE_THREAD_HELD";
+
   constructor(message: string) {
     super(message, {
       userMessage:

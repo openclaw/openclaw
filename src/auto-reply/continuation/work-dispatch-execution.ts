@@ -360,8 +360,9 @@ async function driveContinuationTurn(
     return { status: "skipped", reason: CONTINUATION_TURN_REPLY_RUN_FAILED_REASON };
   }
   if (admissionRefused) {
-    // No run and no queued copy: the requeue clears the fence, and the wake runs once the session's
-    // queued and active turns have.
+    // No native work and no queued copy: the requeue clears the fence, and the wake runs once the
+    // session's queued and active turns, or the command that holds its native thread, have ended.
+    claim.runStarted = false;
     return {
       status: "skipped",
       reason: signal.aborted

@@ -25,6 +25,7 @@ import {
   AgentHarnessToolPolicyError,
   isAgentHarnessPreflightError,
   isAgentHarnessThreadBusyRefusal,
+  isAgentHarnessThreadHeldRefusal,
 } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
@@ -343,6 +344,7 @@ export async function handleAgentExecutionError(params: {
       defaultRuntime.error(
         `Agent thread stayed busy; giving up run ${params.runId} after ${params.threadBusyRetry.attempts} retries: ${message}`,
       );
+      turn.opts?.onWorkWakeRefused?.();
       return await settleFailure({ text: THREAD_BUSY_EXHAUSTED_TEXT });
     }
     params.threadBusyRetry.attempts += 1;
@@ -361,6 +363,9 @@ export async function handleAgentExecutionError(params: {
     return { kind: "retry" };
   }
   if (isAgentHarnessPreflightError(err)) {
+    if (isAgentHarnessThreadHeldRefusal(err) && !params.nativeWorkStarted) {
+      turn.opts?.onWorkWakeRefused?.();
+    }
     if (turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError) {
       const text = renderUserFacingText(
         `${err.runtimeLabel ?? "The selected model"} couldn't send this reply with the tools allowed in this chat. Use /model to choose a model from another provider, then ask again. To keep this model, ask an admin to review the chat's reply settings.`,

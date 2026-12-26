@@ -101,9 +101,15 @@ export class SessionControllerAdmissionRequiredError extends AgentHarnessPreflig
 }
 
 const AGENT_HARNESS_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
+const AGENT_HARNESS_THREAD_HELD_CODE = "NATIVE_THREAD_HELD";
 
 export function isAgentHarnessThreadBusyRefusal(err: unknown): err is AgentHarnessPreflightError {
   return isAgentHarnessPreflightError(err) && err.code === AGENT_HARNESS_THREAD_BUSY_CODE;
+}
+
+/** A retained background command holds the native thread, and no native turn was sent. */
+export function isAgentHarnessThreadHeldRefusal(err: unknown): err is AgentHarnessPreflightError {
+  return isAgentHarnessPreflightError(err) && err.code === AGENT_HARNESS_THREAD_HELD_CODE;
 }
 
 const agentHarnessPreflightOwners = new WeakMap<AgentHarnessPreflightError, string>();

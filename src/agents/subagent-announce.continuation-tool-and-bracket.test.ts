@@ -503,6 +503,52 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
     );
   });
 
+  it("keeps a finished run open while its delayed delegate waits, and gives that run the return", async () => {
+    const run = await spawnRunA(false);
+    await endRun({
+      runId: run.runA,
+      sessionKey: run.childSessionKey,
+      startedAt: run.startedAt,
+      endedAt: Date.now(),
+      text: "A done [[CONTINUE_DELEGATE: TB-WAIT +2s]]",
+    });
+    const statuses = async () =>
+      (await delegateRows(run.childSessionKey, "TB-WAIT")).map((row) => row.record.status);
+    await waitFor(async () => (await statuses()).length > 0, 15_000);
+    await settle(500);
+
+    expect(await statuses()).toEqual(["queued"]);
+    expect(dispatchesOf("TB-WAIT")).toBe(0);
+    expect(getSubagentRunByRunId(run.runA)?.cleanupCompletedAt).toBeUndefined();
+
+    const delegateRun = () =>
+      listSubagentRunsForRequester(run.childSessionKey).find((entry) =>
+        entry.task.includes("TB-WAIT"),
+      );
+    await waitFor(() => delegateRun() !== undefined, 15_000);
+    const delegate = delegateRun();
+    if (!delegate) {
+      throw new Error("the delayed delegate has no run");
+    }
+    await endRun({
+      runId: delegate.runId,
+      sessionKey: delegate.childSessionKey,
+      startedAt: delegate.execution.startedAt ?? Date.now(),
+      endedAt: Date.now(),
+      text: "TB-WAIT-ANSWER",
+    });
+    const returns = async () =>
+      (await loadPendingSessionDeliveries(captureContinuationQueueContext())).filter(
+        (entry) =>
+          entry.kind === "systemEvent" &&
+          entry.sessionKey === run.childSessionKey &&
+          entry.text.includes("TB-WAIT-ANSWER"),
+      );
+    await waitFor(async () => (await returns()).length > 0, 15_000);
+    await settle(200);
+    expect(await returns()).toHaveLength(1);
+  });
+
   it("stages a post-compaction bracket beside a tool delegate once, and a replay stages none", async () => {
     const run = await spawnRunA(true);
     await queueToolDelegate(run.childSessionKey, run.runA, "TB-TOOL");

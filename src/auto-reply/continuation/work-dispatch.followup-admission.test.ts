@@ -7,6 +7,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { createLiveGatewayHolder } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
@@ -50,6 +51,8 @@ const world = vi.hoisted(() => ({
   interrupted: [] as string[],
   /** The next turn waits here, after its effect, until released or aborted. */
   hold: undefined as { entered: () => void; released: Promise<void> } | undefined,
+  /** Each wake turn takes one: the harness refuses it, before or after native work began. */
+  wakeRefusals: [] as { nativeWorkStarted: boolean }[],
 }));
 // The provider is the edge: it reports the run's start, commits the turn's effect, and completes.
 vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
@@ -59,8 +62,16 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
     runId: string;
     abortSignal?: AbortSignal;
     onAgentEvent?: (event: { stream: string; data: Record<string, unknown> }) => unknown;
+    onExecutionPhase?: (info: { phase: "turn_accepted" }) => void;
   }) => {
     await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
+    const refusal = world.label(params.prompt) === "wake" ? world.wakeRefusals.shift() : undefined;
+    if (refusal) {
+      if (refusal.nativeWorkStarted) {
+        params.onExecutionPhase?.({ phase: "turn_accepted" });
+      }
+      throw new HeldThreadRefusal("a background command still holds the native thread");
+    }
     world.effects.push(world.label(params.prompt));
     if (world.label(params.prompt) === "wake") {
       world.wakeRunIds.push(params.runId);
@@ -93,6 +104,10 @@ vi.mock("./work-recipient-authority.js", async (importOriginal) =>
   ).wrapWorkRecipientAuthorityForWorkDispatch(await importOriginal()),
 );
 
+class HeldThreadRefusal extends AgentHarnessPreflightError {
+  override readonly code = "NATIVE_THREAD_HELD";
+}
+
 await prewarmConfigDrivenReplyRuntime();
 
 const FOLLOWUP_DEBOUNCE_MS = 500;
@@ -120,6 +135,7 @@ afterEach(() => {
   world.wakeRunIds.length = 0;
   world.interrupted.length = 0;
   world.hold = undefined;
+  world.wakeRefusals.length = 0;
 });
 
 /** A session in `mode` whose first user turn has run, with continuation enabled. */
@@ -351,6 +367,41 @@ describe("a due continue_work wake whose session becomes active before reply adm
       });
     },
   );
+});
+
+describe("a due continue_work wake while a background command holds the native thread", () => {
+  it("stays queued through each refusal, then runs once", async () => {
+    await withSession("followup", async () => {
+      const recordId = await electDueWake();
+      world.wakeRefusals.push({ nativeWorkStarted: false }, { nativeWorkStarted: false });
+
+      await dispatchPendingContinuationWork({ sessionKey: key });
+      await until(() => world.wakeRefusals.length === 1);
+      await until(async () => (await readWork(recordId)).status !== "running");
+      expect(await readWork(recordId)).toMatchObject({ status: "queued", failureReason: REFUSED });
+      expect(await workState(recordId)).not.toHaveProperty("turnStart");
+
+      await advanceToRetry(recordId);
+      await until(() => world.wakeRefusals.length === 0);
+      await until(async () => (await readWork(recordId)).phase === REQUEUED);
+      expect(world.effects).toEqual(["user-0"]);
+
+      await advanceToRetry(recordId);
+      await until(delivered(recordId));
+      expect(world.effects).toEqual(["user-0", "wake"]);
+    });
+  });
+
+  it("is never replayed once native work began", async () => {
+    await withSession("followup", async () => {
+      const recordId = await electDueWake();
+      world.wakeRefusals.push({ nativeWorkStarted: true });
+
+      await dispatchPendingContinuationWork({ sessionKey: key });
+      await until(async () => (await readWork(recordId)).status === "failed");
+      expect(world.effects).toEqual(["user-0"]);
+    });
+  });
 });
 
 describe("unchanged admission (controls)", () => {
