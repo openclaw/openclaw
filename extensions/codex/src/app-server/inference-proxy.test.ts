@@ -823,6 +823,47 @@ describe("private inference WebSocket relay", () => {
   );
 });
 
+it("asks native compaction to replay in full instead of continuing a chain with context", async () => {
+  const final = '{"type":"response.completed","response":{"id":"synthetic-response"}}';
+  const received = await upstreamFixture(final);
+  const { proxy, body } = await fixture();
+  const frame = (kind: string, extra: object) => {
+    const metadata = JSON.parse(body.client_metadata["x-codex-turn-metadata"]);
+    return JSON.stringify({
+      ...body,
+      ...extra,
+      type: "response.create",
+      client_metadata: {
+        ...body.client_metadata,
+        "x-codex-turn-metadata": JSON.stringify({ ...metadata, request_kind: kind }),
+      },
+    });
+  };
+  const exchange = async (socket: WebSocket, wire: string) => {
+    const response = once(socket, "message");
+    socket.send(wire);
+    return JSON.parse(String((await response)[0]));
+  };
+  const active = connect(proxy);
+  await once(active, "open");
+  await exchange(active, frame("turn", {}));
+  const closed = once(active, "close");
+  const continued = { previous_response_id: "synthetic-response", input: [] };
+  expect(await exchange(active, frame("compaction", continued))).toMatchObject({
+    type: "error",
+    error: { code: "previous_response_not_found" },
+  });
+  await closed;
+  expect(received).toHaveLength(1);
+  expect(JSON.stringify(received[0])).toContain("synthetic persona");
+
+  const replay = connect(proxy);
+  await once(replay, "open");
+  expect(await exchange(replay, frame("compaction", {}))).toEqual(JSON.parse(final));
+  expect(received).toHaveLength(2);
+  expect(JSON.stringify(received[1])).not.toContain("synthetic persona");
+});
+
 it("preserves WebSocket connection error headers and body for native auth recovery", async () => {
   const body = JSON.stringify({
     error: { code: "synthetic_auth_expired", message: "refresh native auth" },

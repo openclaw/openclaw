@@ -1,3 +1,19 @@
+export class CodexInferenceReplayError extends Error {
+  constructor() {
+    super("Codex inference continuation must be replayed in full");
+  }
+}
+
+export const CODEX_INFERENCE_REPLAY_BODY = JSON.stringify({
+  type: "error",
+  status: 400,
+  error: {
+    type: "invalid_request_error",
+    code: "previous_response_not_found",
+    message: "Codex inference continuation must be replayed in full",
+  },
+});
+
 export const CODEX_INFERENCE_TRANSPORT_FAILURE =
   "Codex parent-local inference transport failed; retry on a fresh connection.";
 

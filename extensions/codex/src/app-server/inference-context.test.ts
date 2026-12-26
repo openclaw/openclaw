@@ -5,6 +5,7 @@ import {
 } from "./inference-context.js";
 import { createCodexInferenceDispatch } from "./inference-dispatch.js";
 import { readCodexInferenceMetadata } from "./inference-metadata.js";
+import { CodexInferenceReplayError } from "./inference-transport.js";
 import type { JsonObject } from "./protocol.js";
 
 const nativeCatalog = { role: "developer", content: "native catalog collaboration" };
@@ -351,7 +352,12 @@ describe("native inference context", () => {
       ...request("fork", fork.generation),
       input: [{ ...declarations, tools: [] }, ...history],
     }).body;
-    expect(prepared.input).toEqual([declarations, ...history, contextMessage("private")]);
+    expect(prepared.input).toEqual([
+      declarations,
+      history[0],
+      contextMessage("private"),
+      ...history.slice(1),
+    ]);
     expect(prepared.tools).toEqual(declarations.tools);
     expect(prepared.tool_choice).toBe("none");
     expect(prepared).not.toHaveProperty("previous_response_id");
@@ -480,14 +486,21 @@ describe("native inference context", () => {
       const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
       let registration = await register(text);
       const send = async (
-        input: JsonObject[],
+        input: JsonObject[] | string,
         extra: JsonObject = {},
         metadata: JsonObject = {},
         threadId = "root",
         generation: string | undefined = registration.generation,
       ) => {
-        const { instructions: _instructions, ...body } = request(threadId, generation, metadata);
-        const source = Buffer.from(JSON.stringify({ ...body, input, ...extra }));
+        const {
+          instructions: _instructions,
+          input: _input,
+          ...body
+        } = request(threadId, generation, metadata);
+        const encoded = typeof input === "string" ? input : JSON.stringify(input);
+        const source = Buffer.from(
+          `${JSON.stringify({ ...body, ...extra }).slice(0, -1)},"input":${encoded}}`,
+        );
         const signal = new AbortController().signal;
         const prepared = await dispatch.prepare(source, "/responses", {}, signal, "websocket");
         prepared.release();
@@ -546,6 +559,48 @@ describe("native inference context", () => {
         item("tool"),
       ]);
     });
+
+    it("refuses compaction that would continue a chain carrying context", async () => {
+      const { send } = await wireFixture("A");
+      const compaction = { request_kind: "compaction" };
+      const trigger = item("compact");
+      await send([base]);
+      await expect(
+        send([trigger], { previous_response_id: "r1" }, compaction),
+      ).rejects.toBeInstanceOf(CodexInferenceReplayError);
+      expect(await send([base, trigger], {}, compaction)).toEqual([base, trigger]);
+    });
+
+    it("appends context to a fork when the sampled position is unknown", async () => {
+      const { context, send } = await wireFixture("A");
+      await send([item("one")], { previous_response_id: "warm" });
+      const fork = await forkContext(context);
+      const input = [base, item("one"), item("side question")];
+      expect(await send(input, {}, {}, "fork", fork.generation)).toEqual([...input, added("A")]);
+    });
+
+    it.each([
+      { continued: false, registered: "A", minimum: "1.0" },
+      { continued: false, registered: "B", minimum: "1" },
+      { continued: true, registered: "B", minimum: "1.0" },
+    ])(
+      "forks the sampled context at its sampled position (%j)",
+      async ({ continued, registered, minimum }) => {
+        const { context, send, nextTurn } = await wireFixture("A");
+        const declaration = `{"type":"additional_tools","tools":[{"minimum":${minimum}}]}`;
+        const encoded = (input: JsonObject[]) =>
+          `[${declaration},${JSON.stringify(input).slice(1)}`;
+        await send(encoded([base]));
+        if (continued) {
+          await send([item("tool")], { previous_response_id: "r1" });
+        }
+        await nextTurn(registered);
+        const fork = await forkContext(context);
+        const rebuilt = [JSON.parse(declaration), base, item("tool"), item("side question")];
+        const sent = await send(rebuilt, {}, {}, "fork", fork.generation);
+        expect(sent).toEqual([...rebuilt.slice(0, 2), added("A"), ...rebuilt.slice(2)]);
+      },
+    );
 
     it("reuses the parent's sent prefix in a fork, also after a continuation", async () => {
       const { context, send } = await wireFixture("A");
