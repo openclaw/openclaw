@@ -546,7 +546,9 @@ it("keeps legacy generated output budgets until an authoritative catalog refresh
             fixture: {
               ...route,
               models: ["small", "default", "large"].map((id) =>
-                modelDefinition(id, { contextWindow: 128000, maxTokens: 100000 }),
+                Object.assign(modelDefinition(id, { contextWindow: 128000, maxTokens: 100000 }), {
+                  input: ["text" as const],
+                }),
               ),
             },
           },
