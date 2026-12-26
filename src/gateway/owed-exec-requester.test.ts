@@ -46,7 +46,10 @@ import {
   restoreActivePluginRegistrySnapshot,
   stageActivePluginRegistry,
 } from "../plugins/runtime.js";
-import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  bindGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -923,6 +926,8 @@ describe("a running command's result", () => {
       linked?: string[];
       reset?: false;
       role?: Partial<Role>;
+      /** The command finishes outside a Gateway request, like a background MCP job. */
+      detached?: true;
     },
   ) {
     const config = role(["operator.write"], options.role);
@@ -977,6 +982,10 @@ describe("a running command's result", () => {
             }),
         ),
       });
+      if (options.detached) {
+        assert.isDefined(process.notifySessionTarget);
+        bindGatewayContextResolver(process.notifySessionTarget, exec.context.resolveGatewayContext);
+      }
       addSession(process);
       return process;
     };
@@ -999,13 +1008,15 @@ describe("a running command's result", () => {
         await publishCanonicalUserChannelPolicy(next.gateway, undefined);
       },
       finish: () =>
-        wakesDuring(() =>
-          withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, () =>
+        wakesDuring(() => {
+          const notify = () =>
             Promise.all(
               processes.map((process) => execNotify.maybeNotifyOnExit(process, "completed", false)),
-            ),
-          ),
-        ),
+            );
+          return options.detached
+            ? notify()
+            : withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, notify);
+        }),
     };
   }
 
@@ -1046,11 +1057,21 @@ describe("a running command's result", () => {
       return readSessionEventTargetOperatorAuthority(wake.target);
     };
 
-    it.each([{ reset: undefined }, { reset: false as const }])(
-      "arrives once while their role stays the same (reset: $reset)",
-      ({ reset }) =>
+    it.each([
+      { reset: undefined },
+      { reset: false as const },
+      { reset: undefined, detached: true as const },
+      { reset: false as const, detached: true as const },
+    ])(
+      "arrives once while their role stays the same (reset: $reset, detached: $detached)",
+      ({ reset, detached }) =>
         withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-          const exec = await runningExec(stateDir, { requester: true, linked: ["222"], reset });
+          const exec = await runningExec(stateDir, {
+            requester: true,
+            linked: ["222"],
+            reset,
+            detached,
+          });
           const [wake, ...others] = await exec.finish();
           expect(others).toEqual([]);
           expect(authorityOf(wake)).toMatchObject({
