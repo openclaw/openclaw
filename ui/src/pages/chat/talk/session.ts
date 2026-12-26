@@ -66,6 +66,8 @@ export async function switchActiveRealtimeTalkCameras(
   }
 }
 
+const MAX_CONSULT_RUN_IDS = 64;
+
 export class RealtimeTalkSession {
   private transport: RealtimeTalkTransport | null = null;
   private selectedTransport: RealtimeTalkSessionResult["transport"] | undefined;
@@ -84,6 +86,7 @@ export class RealtimeTalkSession {
   private canPlayWake: (() => boolean) | undefined;
   private chimes: TalkChimes | undefined;
   private readonly callbacks: RealtimeTalkCallbacks;
+  private readonly consultRunIds = new Set<string>();
 
   constructor(
     private readonly client: GatewayBrowserClient,
@@ -94,6 +97,16 @@ export class RealtimeTalkSession {
   ) {
     this.callbacks = {
       ...callbacks,
+      onConsultRun: (run) => {
+        this.consultRunIds.add(run.runId);
+        for (const oldest of this.consultRunIds) {
+          if (this.consultRunIds.size <= MAX_CONSULT_RUN_IDS) {
+            break;
+          }
+          this.consultRunIds.delete(oldest);
+        }
+        callbacks.onConsultRun?.(run);
+      },
       onStatus: (status, detail) => {
         if (status === "idle" || status === "error") {
           this.localOptions.playback?.stop();
@@ -416,8 +429,12 @@ export class RealtimeTalkSession {
     }
   }
 
-  stopAnswer(sessionKey: string): void {
-    if (!this.closed && sessionKey === this.sessionKey) {
+  stopAnswer(sessionKey: string, runId?: string): void {
+    if (
+      !this.closed &&
+      sessionKey === this.sessionKey &&
+      (runId === undefined || this.consultRunIds.has(runId))
+    ) {
       this.transport?.stopAnswer?.();
     }
   }

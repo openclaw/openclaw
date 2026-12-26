@@ -163,7 +163,9 @@ type ChatAbortHost = ChatAbortRunState &
     cancelScheduledRetry?: () => void;
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
     realtimeTalk?: {
-      readonly snapshot: { realtimeTalkSession: { stopAnswer(sessionKey: string): void } | null };
+      readonly snapshot: {
+        realtimeTalkSession: { stopAnswer(sessionKey: string, runId?: string): void } | null;
+      };
     };
   };
 
@@ -341,7 +343,12 @@ async function settleChatAbortResponse(
   return result.ok;
 }
 
-async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, scope?: "session") {
+async function abortChatRun(
+  state: ChatAbortRunState,
+  intent?: ChatAbortIntent,
+  scope?: "session",
+  onAccepted?: (stoppedRunId: string | null) => void,
+) {
   const client = state.client;
   if (!client || !state.connected) {
     return false;
@@ -350,6 +357,9 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
   const target = scope ? { ...captured, runId: null } : captured;
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
+  if (result.ok && (target.runId === null || !result.refreshHistory)) {
+    onAccepted?.(target.runId);
+  }
   return settleChatAbortResponse(state, captured, result, stopTiming);
 }
 
@@ -435,9 +445,12 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     return;
   }
   const sessionKey = host.sessionKey;
-  if (await abortChatRun(host, undefined, opts?.scope)) {
-    host.realtimeTalk?.snapshot.realtimeTalkSession?.stopAnswer(sessionKey);
-  }
+  const call = host.realtimeTalk?.snapshot.realtimeTalkSession;
+  await abortChatRun(host, undefined, opts?.scope, (stoppedRunId) => {
+    if (call && host.realtimeTalk?.snapshot.realtimeTalkSession === call) {
+      call.stopAnswer(sessionKey, stoppedRunId ?? undefined);
+    }
+  });
 }
 
 function clearTimer(timer: TimerHandle | number | null | undefined) {

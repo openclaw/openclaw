@@ -365,7 +365,7 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
     dispatch({ type: "response.created", response: { id: "response-1" } });
     dispatch({ type: "output_audio_buffer.started" });
     expect(stopAnswer()).toEqual([
-      { type: "response.cancel" },
+      { type: "response.cancel", event_id: expect.stringMatching(/^openclaw-stop-cancel-/) },
       { type: "output_audio_buffer.clear" },
     ]);
     dispatch({ type: "response.done", response: { id: "response-1", status: "cancelled" } });
@@ -378,6 +378,20 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
     expect(stopAnswer()).toEqual([{ type: "output_audio_buffer.clear" }]);
     dispatch({ type: "output_audio_buffer.stopped" });
     expect(stopAnswer()).toEqual([]);
+    transport.stop();
+  });
+
+  it("does not report a Stop that reached OpenAI after the answer finished as a call error", async () => {
+    const { transport, dispatch, sent, onStatus } = await startWebRtcTransport();
+    const noActiveResponse = "Cancellation failed: no active response found";
+    dispatch({ type: "response.created", response: { id: "response-1" } });
+    transport.stopAnswer();
+    const [cancel] = sent("response.cancel");
+    dispatch({ type: "error", error: { message: noActiveResponse, event_id: "other-event" } });
+    dispatch({ type: "error", error: { message: noActiveResponse, event_id: cancel?.event_id } });
+    expect(onStatus.mock.calls.filter(([status]) => status === "error")).toEqual([
+      ["error", noActiveResponse],
+    ]);
     transport.stop();
   });
 

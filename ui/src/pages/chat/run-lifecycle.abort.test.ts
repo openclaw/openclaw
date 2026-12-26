@@ -115,22 +115,57 @@ describe("handleAbortChat", () => {
   });
 
   it.each([
-    { outcome: "accepted", stopsAnswer: true },
-    { outcome: "rejected", stopsAnswer: false },
-  ])("tells the voice call to stop its answer when Stop is $outcome", async ({ stopsAnswer }) => {
-    const request = vi.fn(async () => {
-      if (!stopsAnswer) {
-        throw new Error("Stop failed");
-      }
-      return { status: "aborted" };
-    });
-    const stopAnswer = vi.fn();
+    { label: "a chat Stop is accepted", response: { status: "aborted" }, stops: [undefined] },
+    { label: "a chat Stop is rejected", response: new Error("Stop failed"), stops: [] },
+    {
+      label: "an exact Stop stops the run",
+      runId: "run-1",
+      response: { ok: true, aborted: true, runIds: ["run-1"] },
+      stops: ["run-1"],
+    },
+    {
+      label: "an exact Stop finds the run already ended",
+      runId: "run-1",
+      response: { ok: true, aborted: false, runIds: [] },
+      stops: [],
+    },
+  ])(
+    "tells the voice call to stop its answer only when $label",
+    async ({ runId, response, stops }) => {
+      const request = vi.fn(async () => {
+        if (response instanceof Error) {
+          throw response;
+        }
+        return response;
+      });
+      const stopAnswer = vi.fn();
+      const host = makeAbortHost({
+        client: createTestGatewayClient(request),
+        chatRunId: runId ?? null,
+        realtimeTalk: { snapshot: { realtimeTalkSession: { stopAnswer } } },
+      });
+      await handleAbortChat(host, { preserveDraft: true, scope: runId ? undefined : "session" });
+      expect(stopAnswer.mock.calls).toEqual(
+        stops.map((stoppedRunId) => ["agent:main", stoppedRunId]),
+      );
+    },
+  );
+
+  it("leaves a voice call started while Stop was pending alone", async () => {
+    const response = createDeferred<unknown>();
+    const original = { stopAnswer: vi.fn() };
+    const replacement = { stopAnswer: vi.fn() };
+    const realtimeTalk = { snapshot: { realtimeTalkSession: original } };
     const host = makeAbortHost({
-      client: createTestGatewayClient(request),
-      realtimeTalk: { snapshot: { realtimeTalkSession: { stopAnswer } } },
+      client: createTestGatewayClient(vi.fn(() => response.promise)),
+      realtimeTalk,
     });
-    await handleAbortChat(host, { preserveDraft: true, scope: "session" });
-    expect(stopAnswer.mock.calls).toEqual(stopsAnswer ? [["agent:main"]] : []);
+    const stopping = handleAbortChat(host, { preserveDraft: true, scope: "session" });
+    realtimeTalk.snapshot.realtimeTalkSession = replacement;
+    response.resolve({ status: "aborted" });
+    await stopping;
+    expect(original.stopAnswer).not.toHaveBeenCalled();
+    expect(replacement.stopAnswer).not.toHaveBeenCalled();
   });
 
   it("refreshes an exact Stop when no active run remains", async () => {

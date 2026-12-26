@@ -113,6 +113,7 @@ export class TalkRealtimeRelayOutputOwnership {
   responseId?: string;
   heardTurnId?: string;
   stoppedResponse = false;
+  readonly unplayedMarks = new Set<string>();
   drain?: { promise: Promise<void>; resolve: () => void };
   private cancelledTerminal?: { responseId?: string };
   onIdle?: () => void;
@@ -221,6 +222,7 @@ export class TalkRealtimeRelayOutputOwnership {
 
   resetContinuity(): void {
     this.outputGeneration += 1;
+    this.unplayedMarks.clear();
     this.cancelledTerminal = undefined;
     this.drain?.resolve();
     Object.assign(this, {
@@ -504,7 +506,7 @@ export function stopRelayToolCalls(session: RelaySession, keptQueued = false): v
   session.harness.forcedConsults.clearPending();
   session.outputOwnership.stoppedResponse = session.outputOwnership.phase === "owned";
   session.toolCalls.markStopped(openRelayToolCallIds(session));
-  if (session.outputOwnership.stoppedResponse || session.harness.isOutputPlaybackWindowActive()) {
+  if (session.outputOwnership.stoppedResponse || session.outputOwnership.unplayedMarks.size > 0) {
     session.harness.handleBargeIn(
       { audioPlaybackActive: true, force: true },
       noFallbackRelayOutputFlush,
