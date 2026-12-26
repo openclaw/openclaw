@@ -345,6 +345,26 @@ function prepareMSTeamsMarkdown(
   return { blocks: parsed.blocks, codeProtected, codeRegions, tokenPrefix, protectedValues };
 }
 
+export function advanceMSTeamsLink(
+  link: { labels: number; destination: number },
+  text: string,
+  index: number,
+): number {
+  const char = text[index];
+  if (link.destination > 0) {
+    link.destination += char === "(" ? 1 : char === ")" ? -1 : 0;
+  } else if (char === "[") {
+    link.labels += 1;
+  } else if (char === "]" && link.labels > 0) {
+    link.labels -= 1;
+    if (text[index + 1] === "(") {
+      link.destination = 1;
+      return index + 1;
+    }
+  }
+  return index;
+}
+
 export function isCompleteMSTeamsAttachmentText(markdown: string): boolean {
   const { blocks, codeProtected } = prepareMSTeamsMarkdown(markdown, "off", false);
   const { text } = codeProtected;
@@ -354,22 +374,11 @@ export function isCompleteMSTeamsAttachmentText(markdown: string): boolean {
   ) {
     return false;
   }
-  let labels = 0;
-  let destination = 0;
+  const link = { labels: 0, destination: 0 };
   for (let index = 0; index < text.length; index += 1) {
-    if (destination > 0) {
-      destination += text[index] === "(" ? 1 : text[index] === ")" ? -1 : 0;
-    } else if (text[index] === "[") {
-      labels += 1;
-    } else if (text[index] === "]" && labels > 0) {
-      labels -= 1;
-      if (text[index + 1] === "(") {
-        destination = 1;
-        index += 1;
-      }
-    }
+    index = advanceMSTeamsLink(link, text, index);
   }
-  return destination === 0;
+  return link.destination === 0;
 }
 
 export function formatMSTeamsMarkdown(

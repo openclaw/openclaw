@@ -7,7 +7,11 @@ import { getMarkdownTableSource } from "openclaw/plugin-sdk/markdown-table-runti
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
 import type { MarkdownTableMode, MSTeamsConfig, ReplyPayload } from "../runtime-api.js";
-import { formatMSTeamsMarkdown, isCompleteMSTeamsAttachmentText } from "./format.js";
+import {
+  advanceMSTeamsLink,
+  formatMSTeamsMarkdown,
+  isCompleteMSTeamsAttachmentText,
+} from "./format.js";
 import { flattenInformativeStatus } from "./informative-status.js";
 import { extractMessageId } from "./media-helpers.js";
 import { buildMSTeamsMessageActivity } from "./message-activity.js";
@@ -53,11 +57,15 @@ function streamableInlineLength(line: string): number {
   const heading = headingStart.exec(line)?.[0].length ?? 0;
   let safe = 0;
   let delimiter = "";
-  let brackets = 0;
-  let parens = 0;
+  const link = { labels: 0, destination: 0 };
   for (let index = heading; index <= line.length; index += 1) {
     const char = line[index];
-    if (!delimiter && brackets === 0 && parens === 0 && (char === undefined || /\s/u.test(char))) {
+    if (
+      !delimiter &&
+      link.labels === 0 &&
+      link.destination === 0 &&
+      (char === undefined || /\s/u.test(char))
+    ) {
       safe = index;
     }
     if (char === undefined) {
@@ -89,8 +97,7 @@ function streamableInlineLength(line: string): number {
       }
       delimiter = delimiter ? "" : run;
     }
-    brackets += char === "[" ? 1 : char === "]" && brackets > 0 ? -1 : 0;
-    parens += char === "(" && line[index - 1] === "]" ? 1 : char === ")" && parens > 0 ? -1 : 0;
+    index = advanceMSTeamsLink(link, line, index);
   }
   return safe;
 }
