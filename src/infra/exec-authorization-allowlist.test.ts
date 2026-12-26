@@ -542,6 +542,10 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["empty backticks", "true ^ ``\ntouch x"],
     ["ANSI-C quote", "true $'\\\\'#\ntouch x\\'"],
     ["wrapper payload", "bash -c 'true ==$\ntouch x'"],
+    [
+      "wrapper payload with unsupported shape",
+      "bash -c 'for ((; 0; )); do true; done\ntrue ==$\ntouch x'",
+    ],
   ])(
     "requires approval when raw shell separators disagree with parsed topology: %s",
     async (_name, command) => {
@@ -564,6 +568,12 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "true [[ a && true ]]",
   ])("keeps ordinary separator text eligible for the allowlist: %j", async (command) => {
     expect(await evaluate(command)).toMatchObject({ allowlistSatisfied: true });
+  });
+
+  it("keeps test commands after separators analyzable", async () => {
+    const result = await evaluate("true; [[ -f a && -f b ]]");
+    expect(result).toMatchObject({ analysisOk: true, allowlistSatisfied: false });
+    expect(result.authorizationPlan).toMatchObject({ ok: true });
   });
 
   it("keeps ordinary separators and comments eligible for the allowlist", async () => {

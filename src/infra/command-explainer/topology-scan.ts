@@ -479,6 +479,23 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
   let wordStart = 0;
   let segmentHasNonAssignmentWord = false;
   const assignmentWord = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+  const controlWords = [
+    "if",
+    "then",
+    "elif",
+    "else",
+    "fi",
+    "for",
+    "while",
+    "until",
+    "do",
+    "done",
+    "case",
+    "esac",
+    "in",
+    "select",
+    "function",
+  ];
 
   const finishWord = (end: number) => {
     if (!wordStarted) {
@@ -510,11 +527,13 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
       if (!segmentHasNonAssignmentWord) {
         hasCommand = false;
         wordStarted = false;
+        segmentHasNonAssignmentWord = false;
         return true;
       }
       pending = kind;
       hasCommand = false;
       wordStarted = false;
+      segmentHasNonAssignmentWord = false;
       return true;
     }
     return kind === "newline-sequence";
@@ -523,6 +542,18 @@ export function scanShellOperatorKinds(source: string): CommandOperatorKind[] | 
   let index = 0;
   while (index < source.length) {
     const char = source[index]!;
+    if (!wordStarted && !segmentHasNonAssignmentWord) {
+      const controlWord = controlWords.find(
+        (word) =>
+          source.startsWith(word, index) &&
+          (index + word.length === source.length ||
+            /[\s;|&()]/u.test(source[index + word.length]!)),
+      );
+      if (controlWord) {
+        index += controlWord.length;
+        continue;
+      }
+    }
     if (char === "$" && source[index + 1] === "$") {
       beginContent(index);
       index += 2;
