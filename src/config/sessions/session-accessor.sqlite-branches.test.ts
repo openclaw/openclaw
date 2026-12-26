@@ -501,32 +501,24 @@ describe("SQLite session branches", () => {
   }
 
   it("serves a retry from its abandoned scan after an older scan settles", async () => {
-    const { append, list, reads, startHeld } = await createBranchReadHarness();
+    const { append, env, list, reads, startHeld } = await createBranchReadHarness();
+    const chat = { env, headline: "other", sessionId: "other", sessionKey: "agent:main:other" };
     const older = await startHeld();
     await older.leave();
     await append("second");
     const newer = await startHeld();
     await older.finish();
     await newer.leave();
+    await createSiblingSession(chat); // writes another chat while this one is scanned
+    const joined = list();
     await newer.finish();
+    expectActiveBranch(await joined, "second", "second");
     expectActiveBranch(await list(), "second", "second");
     expect(reads).toHaveBeenCalledTimes(2);
   });
 
-  it("never delays or replaces a newer branch read with an older one", async () => {
-    const { append, list, reads, startHeld } = await createBranchReadHarness();
-    const older = await startHeld();
-    await older.leave();
-    await append("second");
-    expectActiveBranch(await list(), "second", "second");
-    await older.finish();
-    expectActiveBranch(await list(), "second", "second");
-    expect(reads).toHaveBeenCalledTimes(2);
-  });
-
-  it("frees session store workers from abandoned and queued branch scans", async () => {
-    const { append, env, list, startHeld } = await createBranchReadHarness();
-    await waitForSessionTranscriptIndexReconcilesInStateDir(env.OPENCLAW_STATE_DIR);
+  it("keeps one abandoned scan, never over a newer one, and drops queued reads", async () => {
+    const { append, env, list, reads, startHeld } = await createBranchReadHarness();
     const database = { agentId, env, path: openOpenClawAgentDatabase({ agentId, env }).path };
     const [kept, viewer] = [await startHeld(), new AbortController()];
     const keptSignal = await kept.leave();
@@ -534,6 +526,11 @@ describe("SQLite session branches", () => {
     const extra = await startHeld();
     expect((await extra.leave()).aborted).toBe(true);
     expect(keptSignal.aborted).toBe(false);
+    expectActiveBranch(await list(), "second", "second");
+    await kept.finish();
+    expectActiveBranch(await list(), "second", "second");
+    expect(reads).toHaveBeenCalledTimes(3);
+    await append("third");
     const release = createDeferredCore<boolean>();
     const { pool } = sessionStoreLane;
     const hold = () =>
@@ -547,13 +544,12 @@ describe("SQLite session branches", () => {
       await vi.waitFor(() => expect(pool.getSnapshot().activeTasks).toBe(held.length));
       const reply = list(viewer.signal);
       await vi.waitFor(() => expect(pool.getSnapshot().pendingTasks).toBe(held.length + 1));
-      expect(keptSignal.aborted).toBe(true);
       viewer.abort();
       await expect(reply).resolves.toEqual({ status: "failed" });
       await vi.waitFor(() => expect(pool.getSnapshot().pendingTasks).toBe(held.length));
     } finally {
       release.resolve(false);
-      await Promise.all([...held, kept.finish(), extra.finish()]);
+      await Promise.all([...held, extra.finish()]);
     }
   });
 

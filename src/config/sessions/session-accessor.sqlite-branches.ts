@@ -117,7 +117,7 @@ function sessionBranchCacheKey(databasePath: string, sessionKey: string): string
   return `${databasePath}\0${sessionKey}`;
 }
 
-function branchWriteToken(databasePath: string, sessionKey: string, sessionId: string) {
+export function branchWriteToken(databasePath: string, sessionKey: string, sessionId: string) {
   return readSqliteDatabaseScopedWriteTokenForPath(databasePath, [
     ...collectSessionEntryLookupKeys(sessionKey),
     sqliteSessionIdWriteScope(sessionId),
@@ -165,6 +165,7 @@ export function cacheSessionBranchSummaries(
   sessionKey: string,
   writeToken: string | undefined,
   snapshot: SessionBranchSummarySnapshot,
+  startChatToken: string | undefined,
 ): void {
   if (writeToken === undefined) {
     return;
@@ -184,10 +185,7 @@ export function cacheSessionBranchSummaries(
     {
       ...snapshot,
       writeToken,
-      scopedWriteToken:
-        readSqliteDatabaseWriteTokenForPath(databasePath) === writeToken
-          ? scopedWriteToken
-          : undefined,
+      scopedWriteToken: scopedWriteToken === startChatToken ? scopedWriteToken : undefined,
     },
     branchSize.approximateBytes,
   );
