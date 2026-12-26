@@ -79,12 +79,32 @@ final class ChatPRReader {
     enum Failure: Equatable {
         case unreachable
         case rateLimited
-        case refused
+        /// Trying again won't help. The Gateway's message names the step that does.
+        case refused(String)
 
         init(_ error: (any Error)?) {
-            let response = error as? GatewayResponseError
-            self = response?.details["retryAfterMs"] != nil ? .rateLimited :
-                response?.retryable == false ? .refused : .unreachable
+            guard let response = error as? GatewayResponseError else {
+                self = .unreachable
+                return
+            }
+            self = response.details["retryAfterMs"] != nil ? .rateLimited :
+                response.retryable == false ? .refused(response.message) : .unreachable
+        }
+
+        var canRetry: Bool {
+            if case .refused = self {
+                false
+            } else {
+                true
+            }
+        }
+
+        func message(otherwise fallback: String) -> String {
+            switch self {
+            case .rateLimited: String(localized: "GitHub limited requests for now. Wait a moment, then try again.")
+            case let .refused(message): message
+            case .unreachable: fallback
+            }
         }
 
         var status: String {
@@ -96,10 +116,11 @@ final class ChatPRReader {
         }
     }
 
-    enum ChecksRead {
+    enum ChecksRead: Equatable {
         case settled
+        /// Also the state a closed sheet leaves behind; the next opening resumes the read.
         case loading
-        case failed
+        case failed(Failure)
     }
 
     struct Entry {
@@ -110,6 +131,7 @@ final class ChatPRReader {
         let pullRequest: ChatActivityPullRequest?
         let received: ContinuousClock.Instant
         var image: UIImage?
+        var needsImage = false
         var checksRead = ChecksRead.settled
 
         init?(_ data: Data, for pr: ChatActivityPullRequest, received: ContinuousClock.Instant = .now) {
@@ -132,6 +154,7 @@ final class ChatPRReader {
                 checks: checks, into: self.document, url: self.request.url),
                 var merged = Self(document, for: self.request, received: self.received) else { return nil }
             merged.image = self.image
+            merged.needsImage = self.needsImage
             return merged
         }
     }
@@ -156,13 +179,15 @@ final class ChatPRReader {
         let last = self.entries[url]
         let changed = last.map { $0.request.details != pr.details } ?? false
         let lifetime: Duration = pr.details == nil ? .seconds(30) : .seconds(300)
-        if let last, !changed, !retry, self.failures[url] == nil, last.checksRead == .settled,
-           now - last.received < lifetime { return }
-
-        if retry, let last, !changed, self.failures[url] == nil, last.checksRead == .failed {
-            self.entries[url]?.checksRead = .loading
-            let sameHead = await self.loadChecks(
-                url, sessionKey: sessionKey, transport: transport, generation: generation, refresh: true)
+        if let last, !changed, self.failures[url] == nil,
+           retry ? last.checksRead != .settled : now - last.received < lifetime
+        {
+            let sameHead = await self.loadRest(
+                url,
+                sessionKey: sessionKey,
+                transport: transport,
+                generation: generation,
+                refresh: retry || last.checksRead != .loading)
             guard !sameHead, !Task.isCancelled, generation == self.generation else { return }
         }
 
@@ -193,20 +218,38 @@ final class ChatPRReader {
                let merged = entry.merging(checks: last.document) { entry = merged }
             entry.checksRead = .loading
         }
+        entry.needsImage = entry.image == nil && entry.overview.author != nil
         self.store(entry, for: url)
-        let needsImage = entry.image == nil && entry.overview.author != nil
-        async let image: Void = needsImage
+        _ = await self.loadRest(
+            url, sessionKey: sessionKey, transport: transport, generation: generation, refresh: false)
+    }
+
+    /// Reads what the overview left out and hasn't arrived yet. False when the checks belong to another commit.
+    private func loadRest(
+        _ url: String,
+        sessionKey: String,
+        transport: any ChatPRReaderTransport,
+        generation: Int,
+        refresh: Bool) async -> Bool
+    {
+        guard let entry = self.entries[url] else { return true }
+        let needsChecks = entry.checksRead != .settled
+        if needsChecks { self.entries[url]?.checksRead = .loading }
+        async let image: Void = entry.needsImage
             ? self.loadImage(url, sessionKey: sessionKey, transport: transport, generation: generation) : ()
         async let checks = needsChecks
-            ? self.loadChecks(url, sessionKey: sessionKey, transport: transport, generation: generation) : true
-        _ = await (image, checks)
+            ? self.loadChecks(
+                url, sessionKey: sessionKey, transport: transport, generation: generation, refresh: refresh) : true
+        return await (image, checks).1
     }
 
     private func loadImage(
         _ url: String, sessionKey: String, transport: any ChatPRReaderTransport, generation: Int) async
     {
         let data = try? await transport.pullRequestAuthorImage(url: url, sessionKey: sessionKey)
-        guard !Task.isCancelled, generation == self.generation, let data,
+        guard !Task.isCancelled, generation == self.generation else { return }
+        self.entries[url]?.needsImage = false
+        guard let data,
               let profile = ChatPRReaderOverview.decode(data, for: url),
               let author = profile.author, author == self.entries[url]?.overview.author,
               let image = profile.avatar else { return }
@@ -218,15 +261,21 @@ final class ChatPRReader {
         sessionKey: String,
         transport: any ChatPRReaderTransport,
         generation: Int,
-        refresh: Bool = false) async -> Bool
+        refresh: Bool) async -> Bool
     {
-        let data = try? await transport.pullRequestChecks(url: url, sessionKey: sessionKey, refresh: refresh)
+        var data: Data?
+        var failure = Failure.unreachable
+        do {
+            data = try await transport.pullRequestChecks(url: url, sessionKey: sessionKey, refresh: refresh)
+        } catch {
+            failure = Failure(error)
+        }
         guard !Task.isCancelled, generation == self.generation, let entry = self.entries[url] else { return true }
         let section = data.flatMap { ChatPRReaderOverview.decode($0, for: url) }
         let sameHead = section?.revision == nil || section?.revision == entry.overview.revision
         guard sameHead, let data, section?.checks?.isUnavailable == false, var merged = entry.merging(checks: data)
         else {
-            self.entries[url]?.checksRead = .failed
+            self.entries[url]?.checksRead = .failed(failure)
             return sameHead
         }
         merged.checksRead = .settled

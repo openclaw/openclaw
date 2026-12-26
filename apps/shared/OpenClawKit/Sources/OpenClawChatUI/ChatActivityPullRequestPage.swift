@@ -34,11 +34,11 @@ struct ChatActivityPullRequestPage: View {
                 if let pr {
                     if pr.details != nil, status != "ready" {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(verbatim: Self.staleMessage(status))
+                            Text(verbatim: Self.staleMessage(status, failure: linked == nil ? failure : nil))
                                 .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
-                            if status != "refused" {
+                            if linked != nil || failure?.canRetry != false {
                                 Button {
                                     if linked == nil {
                                         self.retries += 1
@@ -72,10 +72,11 @@ struct ChatActivityPullRequestPage: View {
                         loading: failure == nil && !unreadable)
                     if failure != nil || unreadable {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: Self.loadMessage(failure))
+                            let fallback = String(localized: "Couldn’t load this pull request.")
+                            Text(verbatim: failure?.message(otherwise: fallback) ?? fallback)
                                 .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
                             // An overview without a PR state is cached; retrying it would do nothing.
-                            if let failure, failure != .refused {
+                            if failure?.canRetry == true {
                                 Button { self.retries += 1 } label: { Text("Try again") }
                                     .accessibilityIdentifier("chat-activity-try-again")
                             }
@@ -120,18 +121,12 @@ struct ChatActivityPullRequestPage: View {
         }
     }
 
-    private static func loadMessage(_ failure: ChatPRReader.Failure?) -> String {
-        switch failure {
-        case .rateLimited: String(localized: "GitHub limited requests for now. Wait a moment, then try again.")
-        case .refused: String(localized: "GitHub refused access. Open the pull request on GitHub to check your access.")
-        case .unreachable, nil: String(localized: "Couldn’t load this pull request.")
+    private static func staleMessage(_ status: String, failure: ChatPRReader.Failure?) -> String {
+        if case let .refused(message) = failure {
+            return "\(message) \(String(localized: "These are the last details received."))"
         }
-    }
-
-    private static func staleMessage(_ status: String) -> String {
-        switch status {
+        return switch status {
         case "rate-limited": String(localized: "GitHub limited updates for now. These are the last details received.")
-        case "refused": String(localized: "GitHub refused access. These are the last details received.")
         default: String(localized: "Couldn’t reach GitHub. These are the last details received.")
         }
     }
@@ -162,15 +157,18 @@ private struct ChatPRChecks: View {
             Text("Checks").font(OpenClawChatTypography.settingsSectionHeader).foregroundStyle(.secondary)
                 .padding(.horizontal, 20).accessibilityAddTraits(.isHeader)
             ChatPRGroupedCard {
-                if self.read == .failed {
+                if case let .failed(failure) = self.read {
                     HStack(spacing: 10) {
-                        Text("Couldn’t load the checks.").font(OpenClawChatTypography.settingsBody)
+                        Text(verbatim: failure.message(otherwise: String(localized: "Couldn’t load the checks.")))
+                            .font(OpenClawChatTypography.settingsBody)
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                        Button(action: self.onRetry) { Text("Try again") }
-                            .font(OpenClawChatTypography.settingsSubhead).fontWeight(.semibold)
-                            .buttonStyle(.borderless).tint(.primary).fixedSize()
-                            .accessibilityIdentifier("chat-activity-pr-checks-retry")
+                        if failure.canRetry {
+                            Button(action: self.onRetry) { Text("Try again") }
+                                .font(OpenClawChatTypography.settingsSubhead).fontWeight(.semibold)
+                                .buttonStyle(.borderless).tint(.primary).fixedSize()
+                                .accessibilityIdentifier("chat-activity-pr-checks-retry")
+                        }
                     }
                     .padding(.vertical, 10)
                     .frame(minHeight: 44)
@@ -214,7 +212,8 @@ private struct ChatPRChecks: View {
                 }
             }
             .modifier(ChatPRConfirming(active: self.confirming && !self.counts.isEmpty))
-            if self.read != .failed, let shown = self.checks?.items.count, let total = self.checks?.total,
+            if self.read == .settled || self.read == .loading, let shown = self.checks?.items.count,
+               let total = self.checks?.total,
                shown > 0, total > shown
             {
                 Text(verbatim: String(

@@ -97,7 +97,7 @@ struct ChatPRReaderTests {
             return Data(#"{"url":"\#(url)",\#(fields)}"#.utf8)
         }
         await self.load(pr)
-        #expect(self.reader.entries[pr.url]?.checksRead == .failed)
+        #expect(self.reader.entries[pr.url]?.checksRead == .failed(.unreachable))
         #expect(self.reader.entries[pr.url]?.pullRequest?.details?.state == "open")
         #expect(self.reader.entries[pr.url]?.pullRequest?.details?.checks == nil)
         #expect(self.reader.failures.isEmpty)
@@ -177,25 +177,50 @@ struct ChatPRReaderTests {
     @Test(arguments: [
         (nil, nil, ChatPRReader.Failure.unreachable),
         (true, 60000, .rateLimited),
-        (false, nil, .refused),
-    ]) func `a failed refresh keeps the last details and says why`(
+        (false, nil, .refused("Reconnect the GitHub identity in Settings.")),
+    ]) func `a failed read keeps the last details and says why`(
         retryable: Bool?,
         retryAfterMs: Int?,
         failure: ChatPRReader.Failure) async throws
     {
         let pr = try self.pull(42)
-        await self.load(pr)
-        self.transport.overview = { _ in
+        let fail: @Sendable (String) async throws -> Data? = { _ in
             throw GatewayResponseError(
                 method: "github.detail",
                 code: "UNAVAILABLE",
-                message: nil,
+                message: "Reconnect the GitHub identity in Settings.",
                 details: retryAfterMs.map { ["retryAfterMs": AnyCodable($0)] },
                 retryable: retryable)
         }
+        self.transport.checks = fail
+        await self.load(pr)
+        #expect(self.reader.entries[pr.url]?.checksRead == .failed(failure))
+        #expect(self.reader.failures.isEmpty)
+        self.transport.overview = fail
         await self.load(pr, after: 31)
         #expect(self.reader.failures[pr.url] == failure)
         #expect(self.reader.entries[pr.url]?.pullRequest?.title == "Notes 42")
+    }
+
+    @Test(.testWaitLimit) func `reopening soon reads only what was still missing`() async throws {
+        let pr = try self.pull(42)
+        let requested = AsyncTestGate()
+        let release = AsyncTestGate()
+        self.transport.checks = { url in
+            requested.open()
+            await release.wait()
+            return Transport.checks(url)
+        }
+        let task = Task { await self.load(pr) }
+        await requested.wait()
+        task.cancel()
+        release.open()
+        await task.value
+        #expect(self.reader.entries[pr.url]?.checksRead == .loading)
+
+        await self.load(pr, after: 5)
+        #expect(self.reader.entries[pr.url]?.checksRead == .settled)
+        #expect(self.transport.refreshes == [false] && self.transport.checkRefreshes == [false, false])
     }
 
     @Test(.testWaitLimit) func `closing a sheet stops its read and leaves the next one alone`() async throws {

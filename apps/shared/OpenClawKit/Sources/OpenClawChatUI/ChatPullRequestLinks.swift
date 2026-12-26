@@ -88,22 +88,25 @@ struct ChatPullRequestLink: Equatable {
 
     static func title(of url: URL, in messages: some Sequence<String>) -> String? {
         guard let item = ChatMarkdownInlineChips.githubItem(url) else { return nil }
-        let number = "#\(item.number)"
-        let target = NSRegularExpression.escapedPattern(for: url.absoluteString)
-        let label = #"\[(?:[A-Za-z0-9_./-]+)?\#(number)[\s:–—-]+([^\[\]\n]*[^\[\]\n\s])\]\(\#(target)\)"#
-        var titles: Set<String> = []
-        for message in messages where message.contains(url.absoluteString) {
+        let link = #"(?:\[[^\[\]\n]*\]\()?https?://[^\s()<>\[\]"'`]+"#
+        let number = #"^\[(?:[A-Za-z0-9_./-]+)?#\#(item.number)[\s:–—-]+(?=\S)"#
+        var titles: Set<String?> = []
+        for message in messages where message.contains("/\(item.number)") {
             var rest = message[...]
-            while let range = rest.range(of: label, options: .regularExpression) {
-                let link = rest[range]
+            while let range = rest.range(of: link, options: [.regularExpression, .caseInsensitive]) {
+                let parts = rest[range].components(separatedBy: "](")
                 rest = rest[range.upperBound...]
-                guard let start = link.range(of: number)?.upperBound, let end = link.range(of: "](")?.lowerBound,
-                      start < end else { continue }
-                titles.insert(link[start..<end].trimmingCharacters(
-                    in: .whitespaces.union(CharacterSet(charactersIn: ":–—-"))))
+                let address = (parts.last ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?*_"))
+                guard let named = URL(string: address).flatMap(ChatMarkdownInlineChips.githubItem),
+                      named.reference.caseInsensitiveCompare(item.reference) == .orderedSame else { continue }
+                let label = parts.count > 1 ? parts[0] : ""
+                titles.insert(label.range(of: number, options: .regularExpression).map {
+                    label[$0.upperBound...].trimmingCharacters(in: .whitespaces)
+                })
             }
         }
-        return titles.count == 1 ? titles.first : nil
+        guard titles.count == 1, let title = titles.first else { return nil }
+        return title
     }
 }
 
