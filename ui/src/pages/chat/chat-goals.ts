@@ -1,7 +1,3 @@
-import type {
-  SessionsGoalClearParams,
-  SessionsGoalUpdateParams,
-} from "../../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import {
   matchSlashCommandToken,
   splitCommandAction,
@@ -18,10 +14,6 @@ import type {
   ChatGoalPending,
 } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import {
-  isSessionsGoalClearParams,
-  isSessionsGoalUpdateParams,
-} from "../../lib/protocol-validators.generated/session-input.js";
 import { t } from "../../lib/reactive/i18n.ts";
 import {
   scopedAgentIdForSession,
@@ -47,8 +39,6 @@ type ChatGoalHost = ChatHost & {
     submissionAction?: Event,
   ) => Promise<boolean | void>;
 };
-
-export type GoalParams = SessionsGoalUpdateParams | SessionsGoalClearParams;
 
 class GoalOperationOwner {
   private readonly pending = new Map<string, ChatGoalPending>();
@@ -301,7 +291,6 @@ export async function mutateChatGoal(
     host.connectionEpoch === epoch &&
     (host.currentSessionId ?? undefined) === sessionId &&
     visibleSessionMatches(host, sessionKey, agentId);
-  const note = action.action === "resume" ? action.note : undefined;
   if (action.action === "resume") {
     const row = currentChatGoalSession(host);
     const goal = row?.goal;
@@ -331,25 +320,6 @@ export async function mutateChatGoal(
     operationId: generateUUID(),
     issuedAtMs: Date.now(),
   };
-  const params: GoalParams =
-    action.action === "clear"
-      ? identity
-      : action.action === "replace"
-        ? {
-            ...identity,
-            action: "replace",
-            objective: action.objective,
-            expectedRunId: action.expectedRunId,
-            expectedGoalUpdatedAt: action.expectedGoalUpdatedAt,
-          }
-        : action.action === "edit"
-          ? { ...identity, action: "edit", objective: action.objective }
-          : { ...identity, action: action.action, ...(note ? { note } : {}) };
-  const validate =
-    action.action === "clear" ? isSessionsGoalClearParams : isSessionsGoalUpdateParams;
-  if (!validate(params)) {
-    return rejectGoalOperation(host, t("chat.goals.invalidRequest"));
-  }
   operations.set(signature, { goalId: action.goalId, action: action.action });
   setChatError(host, null);
   try {
@@ -358,9 +328,8 @@ export async function mutateChatGoal(
     );
     return await executeChatGoalOperation(host, {
       client,
-      params,
-      sessionKey,
-      sessionId,
+      action,
+      identity,
       rowAgentId,
       targetIsCurrent,
     });

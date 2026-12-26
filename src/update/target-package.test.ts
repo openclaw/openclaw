@@ -9,11 +9,11 @@ import { resolveTarget } from "./target.js";
 
 const packNpmSpecToArchive = vi.hoisted(() => vi.fn());
 const npmView = vi.hoisted(() => vi.fn());
-const resolveExecutablePath = vi.hoisted(() => vi.fn((): string | undefined => "/usr/bin/npm"));
+const isExecutableFile = vi.hoisted(() => vi.fn(() => true));
 
 vi.mock("../infra/executable-path.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/executable-path.js")>()),
-  resolveExecutablePath,
+  isExecutableFile,
 }));
 
 vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
@@ -68,7 +68,7 @@ it.skipIf(process.versions.bun)(
   "reads the public registry directly when npm is not installed",
   async () => {
     npmView.mockClear();
-    resolveExecutablePath.mockReturnValueOnce(undefined);
+    isExecutableFile.mockReturnValueOnce(false).mockReturnValueOnce(false);
     http.intercept({
       url: "https://registry.npmjs.org/openclaw/latest",
       reply: { json: { version: "2026.12.4", engines: { node: ">=24" } } },
