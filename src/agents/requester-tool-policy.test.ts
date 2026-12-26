@@ -9,6 +9,7 @@ import {
   registerSubagentCompletionToolHandoff,
 } from "../gateway/subagent-completion-tool-handoff.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../security/dangerous-tools.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { resolvePluginHarnessToolPolicies } from "./harness/execution-environment.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
@@ -17,7 +18,11 @@ import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-se
 import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
-const CODEX_NATIVE = ["exec", "process", "read", "write", "edit", "apply_patch"];
+const codex = await loadBundledPluginFacade<{
+  CODEX_NATIVE_TOOL_REQUIREMENTS: readonly string[];
+  CODEX_TOOL_POLICY_SAFE_DENY_NAMES: readonly string[];
+}>({ pluginId: "codex", artifactBasename: "test-api.js" });
+const CODEX_NATIVE = [...codex.CODEX_NATIVE_TOOL_REQUIREMENTS];
 const ROLE_DENIES = [...GATEWAY_OWNER_ONLY_CORE_TOOLS, "session_project"];
 
 describe("resolveRequesterToolPolicies", () => {
@@ -299,7 +304,11 @@ describe("resolveRequesterToolPolicies", () => {
       ...completionHandoffFacts(child, parent),
     };
     const completion = await withPreparedSessionCapabilityRead(() =>
-      resolvePluginHarnessToolPolicies(params, GATEWAY_OWNER_ONLY_CORE_TOOLS, CODEX_NATIVE),
+      resolvePluginHarnessToolPolicies(
+        params,
+        codex.CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
+        CODEX_NATIVE,
+      ),
     );
     expect(completion.toolPolicyScope).toBe(scope);
     expect(completion.toolPolicyRestricted).toBe(restricted);

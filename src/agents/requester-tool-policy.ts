@@ -242,7 +242,6 @@ function resolveDelegatedPolicy(
           entry.inheritedToolAllow.toSorted(),
           entry.inheritedToolDeny.toSorted(),
           entry.inheritedToolPolicySource,
-          entry.inheritedToolPolicyScope,
           entry.delegatedToolPolicy?.requesterDeny.toSorted(),
           entry.delegatedToolPolicy?.requesterAllow?.toSorted(),
         ]);
@@ -292,7 +291,13 @@ function resolveDelegatedPolicy(
               }
             : {}),
           inheritedToolPolicySource: envelope.inheritedToolPolicySource,
-          inheritedToolPolicyScope: envelope.inheritedToolPolicyScope,
+          inheritedToolPolicyScope: envelopes.every(
+            (entry) => entry?.inheritedToolPolicyScope === "conversation",
+          )
+            ? "conversation"
+            : envelopes.every((entry) => entry?.inheritedToolPolicyScope)
+              ? "restricted-conversation"
+              : undefined,
         }
       : { delegated: false };
   }

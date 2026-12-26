@@ -850,15 +850,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     setToolPolicyScope: (
       scope: "conversation" | "turn" | undefined,
       steerEligible?: boolean,
-      nativeToolsRestricted?: boolean,
+      childScope?: "conversation" | "restricted-conversation",
     ) => {
       toolPolicyScope = scope;
-      childToolPolicyScope =
-        scope !== "conversation"
-          ? undefined
-          : nativeToolsRestricted
-            ? "restricted-conversation"
-            : "conversation";
+      childToolPolicyScope = scope === "conversation" ? childScope : undefined;
       sessionEventSteerEligibility.eligible = scope === "conversation" && steerEligible === true;
       sessionEventSteerEligibility.narrowed = false;
     },
