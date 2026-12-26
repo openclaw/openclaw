@@ -735,10 +735,13 @@ internal class WearViewModel(
           if (err is CancellationException) throw err
           if (talkStartJob !== coroutineContext[Job]) return@launch
           talkAttemptId = null
+          val proxy = err as? WearProxyException
           val recovery =
-            (err as? WearProxyException)
-              ?.takeIf { it.code == "action_rejected" && it.message != "Real-Time Talk is unavailable" }
-              ?.message
+            when (proxy?.code) {
+              "phone_unavailable" -> app.getString(R.string.phone_unavailable)
+              "action_rejected" -> proxy.message.takeUnless { it == "Real-Time Talk is unavailable" }
+              else -> null
+            }
           mutableState.update {
             it.copy(
               talkBusy = false,

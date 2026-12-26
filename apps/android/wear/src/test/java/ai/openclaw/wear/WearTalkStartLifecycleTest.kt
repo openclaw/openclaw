@@ -146,6 +146,33 @@ class WearTalkStartLifecycleTest {
   @Test
   fun unavailablePhoneDoesNotShowTransportDiagnostics() = assertRefusedStart("unavailable", "Phone gateway request failed", "")
 
+  @Test
+  @Config(qualifiers = "de-rDE")
+  fun unreachablePhoneShowsLocalizedRecoveryAndOnlyRetryStartsCapture() =
+    withActivity { controller, vm ->
+      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val fixture = WearTalkTestFixture(controller.get(), client) { id -> WearRealtimeTalkSnapshot(attemptId = id, active = true) }
+      fixture.rpcReply.complete(Unit)
+      try {
+        fixture.channelOpenFailure = IllegalStateException("Audio channel transport failed")
+        vm.startRealtimeTalk()
+        idle()
+        assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+        assertEquals(controller.get().getString(R.string.phone_unavailable), vm.state.value.realtimeTalk.statusText)
+        assertFalse(vm.state.value.talkBusy)
+        assertEquals(0, CountingTalkStartAudioRecord.starts)
+
+        fixture.channelOpenFailure = null
+        vm.startRealtimeTalk()
+        idle()
+        assertTrue(vm.state.value.realtimeTalk.active)
+        assertTrue(client.isCapturing.value)
+        assertEquals(1, CountingTalkStartAudioRecord.starts)
+      } finally {
+        client.shutdown()
+      }
+    }
+
   private enum class ErrorOrder { BeforeReply, DuringStop, AfterReply }
 
   private fun assertRefusedStart(
