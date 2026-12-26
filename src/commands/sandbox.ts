@@ -108,6 +108,16 @@ export async function sandboxRecreateCommand(
   },
   runtime: RuntimeEnv,
 ): Promise<void> {
+  for (const [flag, value] of [
+    ["--session", opts.session],
+    ["--agent", opts.agent],
+  ] as const) {
+    if (value !== undefined && !value.trim()) {
+      runtime.error(`${flag} must not be blank.`);
+      runtime.exit(1);
+      return;
+    }
+  }
   if (!opts.all && !opts.session && !opts.agent) {
     runtime.error(
       `Choose the sandbox scope: --all, --session <key>, or --agent <id>. Run ${formatCliCommand(`openclaw sandbox list${opts.browser ? " --browser" : ""}`)} to inspect active runtimes first.`,

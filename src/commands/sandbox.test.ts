@@ -163,6 +163,25 @@ describe("sandboxRecreateCommand", () => {
     expect(mocks.listSandboxContainers).not.toHaveBeenCalled();
     expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
   });
+  it.each([
+    { options: { agent: "" }, flag: "--agent" },
+    { options: { agent: "   ", all: true }, flag: "--agent" },
+    { options: { session: "" }, flag: "--session" },
+    { options: { session: "   ", all: true }, flag: "--session" },
+    {
+      options: { all: true, session: "test-session", agent: "" },
+      flag: "--agent",
+    },
+  ])("rejects blank --session/--agent before scope selection: %j", async ({ options, flag }) => {
+    await recreate({ force: true, ...options });
+    expectOutput("error", `${flag} must not be blank.`);
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.listSandboxContainers).not.toHaveBeenCalled();
+    expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
+    expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
+    expect(mocks.removeSandboxBrowserContainer).not.toHaveBeenCalled();
+    expect(clackConfirm).not.toHaveBeenCalled();
+  });
   it("selects agent descendants but excludes unrelated sessions", async () => {
     const removed = ["agent:work", "agent:work:subtask"];
     const containers = [...removed, "test-session"].map((sessionKey) =>
