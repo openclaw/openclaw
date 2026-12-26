@@ -40,6 +40,7 @@ import { ModelSetupWizardRunner, type ModelSetupWizardCompletion } from "./wizar
 export type ModelSetupPageProps = {
   routeData?: ModelSetupRouteData;
   discoveryOpen?: boolean;
+  onPrepared?: () => void;
   /** Settings hosts the catalog inline and opens advanced setup only on request. */
   inlineCatalog?: (
     view: import("./view-types.ts").ModelSetupViewProps,
@@ -517,7 +518,15 @@ export function createModelSetup(
         const prepareOption = pendingPrepareOption;
         pendingPrepareOption = null;
         await completeModelSetupWizard(
-          { state, firstRun, isFirstRun: routeData()?.firstRun === true, wizard, detect, activate },
+          {
+            state,
+            firstRun,
+            isFirstRun: routeData()?.firstRun === true,
+            wizard,
+            detect,
+            activate,
+            onPrepared: props.onPrepared,
+          },
           completion,
           prepareOption,
         );

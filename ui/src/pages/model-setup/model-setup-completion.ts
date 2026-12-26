@@ -25,6 +25,7 @@ export async function completeModelSetupWizard(
     isFirstRun: boolean;
     wizard: ModelSetupWizardRunner;
     detect: () => Promise<SystemAgentSetupDetectResult | null>;
+    onPrepared?: () => void;
     activate: (params: SystemAgentSetupActivateParams, targetId: string) => Promise<void>;
   },
   {
@@ -71,13 +72,10 @@ export async function completeModelSetupWizard(
     return;
   }
   const keepPrimary = !owner.isFirstRun && prepareOption?.modelTarget !== "utility";
-  if (keepPrimary && preparedModelRef) {
-    wizard.close();
-    void detect();
-    return;
-  }
   let activation: ReturnType<typeof preparedModelActivation> | undefined;
-  if (prepareOption && preparedModelRef) {
+  if (keepPrimary && preparedModelRef) {
+    void detect();
+  } else if (prepareOption && preparedModelRef) {
     activation = preparedModelActivation(prepareOption, preparedModelRef);
   } else {
     const result = await detect();
@@ -97,7 +95,9 @@ export async function completeModelSetupWizard(
     }
   }
   wizard.close();
-  if (activation) {
+  if (keepPrimary) {
+    owner.onPrepared?.();
+  } else if (activation) {
     void activate(activation, activationTargetId(activation.kind, activation.modelRef));
   }
 }

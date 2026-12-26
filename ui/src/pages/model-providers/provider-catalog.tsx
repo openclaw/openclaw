@@ -37,13 +37,14 @@ function CatalogGroup(props: {
   title: string;
   count: number;
   connected: number;
-  searching: boolean;
+  query: string;
   actions?: JSX.Element;
   children: JSX.Element;
 }) {
   const id = createUniqueId();
   const [expanded, setExpanded] = createSignal(true);
-  const open = () => expanded() || props.searching;
+  const [matchesExpanded, setMatchesExpanded] = createSignal(() => Boolean(props.query));
+  const open = () => (props.query ? matchesExpanded() : expanded());
   return (
     <Show when={props.visible} fallback={props.fallback}>
       <div class="model-providers__catalog-group">
@@ -54,7 +55,7 @@ function CatalogGroup(props: {
               class="btn btn--ghost btn--sm"
               aria-expanded={open() ? "true" : "false"}
               aria-controls={id}
-              onClick={() => setExpanded(!expanded())}
+              onClick={() => (props.query ? setMatchesExpanded : setExpanded)(!open())}
             >
               <span aria-hidden="true">{open() ? "▾" : "▸"}</span>
               {props.title} <span class="muted">{props.count}</span>
@@ -325,7 +326,7 @@ export function ProviderCatalog(props: {
           title={t("modelProviders.catalog.remote")}
           count={needle() ? shown().length : providers().length}
           connected={providers().filter(connectedId).length}
-          searching={Boolean(needle())}
+          query={needle()}
         >
           <PluginCatalogGrid items={shown()}>
             {(provider, contentRef) => (
@@ -441,7 +442,7 @@ export function LocalCatalog(props: {
       title={t("modelProviders.catalog.local")}
       count={local().length}
       connected={local().filter(manageOnRow).length + sharedBrands().length}
-      searching={Boolean(props.query)}
+      query={props.query}
       actions={
         <>
           <For each={sharedBrands()}>

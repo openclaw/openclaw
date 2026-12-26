@@ -13,9 +13,14 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it.each([true, false])(
-    "does not activate a prepared model before an explicit switch (prepared ref: %s)",
-    async (preparedRef) => {
+  it.each([
+    { entry: "inline", preparedRef: true },
+    { entry: "inline", preparedRef: false },
+    { entry: "advanced", preparedRef: true },
+    { entry: "advanced", preparedRef: false },
+  ])(
+    "offers an explicit switch after $entry preparation without activating first (prepared ref: $preparedRef)",
+    async ({ entry, preparedRef }) => {
       await suite.withPage(
         setup.setupContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }),
         async ({ page }) => {
@@ -30,16 +35,36 @@ suite.define(() => {
           const gateway = await installSetupGateway(page, {
             agentModel: current,
             models: [{ id: "gpt-5", name: "GPT-5", provider: "openai", available: true }],
-            featureMethods: [rpc.detect, rpc.prepare, rpc.activate, rpc.next],
+            featureMethods: [
+              "openclaw.setup.options",
+              rpc.detect,
+              rpc.prepare,
+              rpc.activate,
+              rpc.next,
+            ],
             deferredMethods: [rpc.prepare],
             methodResponses: {
+              "config.get": sourceConfigSnapshot({ agents: { defaults: { model: current } } }),
+              "openclaw.setup.options": initial,
               [rpc.detect]: initial,
               [rpc.activate]: setup.activated(local),
             },
           });
-          await openModelSetup(page, suite.server.baseUrl);
-          await page.locator('[data-prepare-choice="ollama"] button').click();
-          await gateway.waitForRequest(rpc.prepare);
+          if (entry === "inline") {
+            await page.goto(suite.server.baseUrl + "settings/model-providers");
+            await page.locator('[data-models-catalog-provider="ollama"] button').click();
+          } else {
+            await openModelSetup(page, suite.server.baseUrl);
+            await page.locator('[data-prepare-choice="ollama"] button').click();
+          }
+          expect((await gateway.waitForRequest(rpc.prepare)).params).toMatchObject({
+            agentId: "main",
+            authChoice: "ollama",
+          });
+          const discovery = page.getByRole("dialog", { name: "Available models" });
+          if (entry === "inline") {
+            expect(await discovery.count()).toBe(0);
+          }
           await gateway.setMethodResponse(rpc.detect, {
             ...initial,
             candidates: [setup.candidate(kind, "Ollama", local, { brandId: "ollama" })],
@@ -49,10 +74,12 @@ suite.define(() => {
             status: "done",
             ...(preparedRef ? { preparedModelRef: local } : {}),
           });
-          const use = page
+          const use = discovery
             .locator(`[data-candidate-kind="${kind}"]`)
             .getByRole("button", { name: "Test & use for this agent" });
           await use.waitFor();
+          expect(await gateway.getRequests(rpc.detect)).toHaveLength(entry === "inline" ? 1 : 2);
+          expect(await gateway.getRequests("config.patch")).toHaveLength(0);
           expect(await gateway.getRequests(rpc.activate)).toHaveLength(0);
 
           await use.click();
@@ -168,10 +195,21 @@ suite.define(() => {
       await localCard.waitFor();
       await remoteGroup.waitFor({ state: "hidden" });
       expect(await remoteCard.isVisible()).toBe(false);
+      await localGroup.click();
+      await expect.poll(() => localGroup.getAttribute("aria-expanded")).toBe("false");
+      expect(await localCard.isVisible()).toBe(false);
+      await search.fill("extra");
+      await localCard.waitFor();
+      expect(await localGroup.getAttribute("aria-expanded")).toBe("true");
       await search.fill("openrouter");
       await remoteCard.waitFor();
       await localGroup.waitFor({ state: "hidden" });
+      await remoteGroup.click();
+      await expect.poll(() => remoteGroup.getAttribute("aria-expanded")).toBe("false");
+      expect(await remoteCard.isVisible()).toBe(false);
       await search.clear();
+      await expect.poll(() => remoteGroup.isVisible()).toBe(true);
+      await expect.poll(() => localGroup.isVisible()).toBe(true);
       await expect.poll(() => remoteGroup.getAttribute("aria-expanded")).toBe("false");
       await expect.poll(() => localGroup.getAttribute("aria-expanded")).toBe("false");
       expect(await localCard.isVisible()).toBe(false);

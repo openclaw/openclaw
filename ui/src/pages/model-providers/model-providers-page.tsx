@@ -133,6 +133,7 @@ export function ModelProvidersContent(props: {
                   agentLabel={discoveryData().agentLabel}
                   credentialChoices={discoveryData().credentialChoices}
                   discoveryOpen={advancedOpen()}
+                  onPrepared={() => setAdvancedOpen(true)}
                   onClose={() => {
                     setAdvancedOpen(false);
                     current().props.onRefresh();
