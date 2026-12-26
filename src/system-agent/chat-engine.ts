@@ -548,6 +548,16 @@ export class SystemAgentChatEngine {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
     this.proposalResolution = undefined;
+    await this.requireVerifiedInference();
+    if (approvalArmed && loopReply.directive?.kind !== "approved-operation") {
+      return {
+        text: this.getPendingOperatorProposal()
+          ? "The change you approved wasn't applied. Choose Yes to try again or No to cancel."
+          : "The change you approved wasn't applied. Ask for a new proposal.",
+        action: "none",
+        applied: false,
+      };
+    }
     if (loopReply.directive) {
       this.clearPendingProposals();
     } else if (this.inferenceRuntime.session.proposalRef.current !== undefined) {
@@ -555,7 +565,6 @@ export class SystemAgentChatEngine {
       this.pendingExactConfig = false;
       this.pendingDescription = undefined;
     }
-    await this.requireVerifiedInference();
     const reply = await applyTurnDirective({
       loopReply,
       runOperation: (operation) => this.runOperation(operation),
