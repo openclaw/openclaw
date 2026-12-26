@@ -41,10 +41,6 @@ const MSTEAMS_MARKERS = {
 const BLOCK_LINE_RE = /^(?:[ \t]*(?:[-*+]|\d+[.)])[ \t]|#{1,6}[ \t]|[ \t]*$)/u;
 const QUOTE_PREFIX_RE = /^(?:> ?)*/u;
 
-// Teams joins single newlines inside a paragraph or quote, so the "• item" lines the
-// list fallback writes and the author's line breaks ran together on one line. Keep them
-// as Markdown hard breaks (two trailing spaces, which message chunking trims cleanly),
-// except around block starts and block placeholders.
 function keepTeamsLineBreaks(text: string, isBlockLine: (line: string) => boolean): string {
   const lines = text.split("\n");
   return lines
@@ -236,8 +232,6 @@ export function formatMSTeamsMarkdown(
           tableInput.lastIndexOf("\n", source.start - 1),
           tableInput.lastIndexOf("\r", source.start - 1),
         ) + 1;
-      // If part of this header is already visible, a fence or bullet would split
-      // its first cell. Later tables still use the selected rendering mode.
       if (tableMode !== "off" && lineStart !== 0) {
         break;
       }

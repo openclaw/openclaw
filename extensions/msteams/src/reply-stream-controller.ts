@@ -37,8 +37,6 @@ function hasUnstreamedContent(payload: ReplyPayload): boolean {
   return Boolean(payload.presentation || payload.mediaUrl || payload.mediaUrls?.length);
 }
 
-// A snapshot can replace trailing whitespace, but it cannot rewrite an
-// acknowledged word. Keep the original offset when the whitespace survives.
 function retainedPrefix(text: string, previous: string): string | undefined {
   if (text.startsWith(previous)) {
     return previous;
@@ -47,12 +45,8 @@ function retainedPrefix(text: string, previous: string): string | undefined {
   return text.startsWith(trimmed) ? trimmed : undefined;
 }
 
-// How much of an unfinished line is safe to format and stream: it must not be able to
-// become a block (list, heading, quote, table), and inline markup must be closed. Cut at
-// the last word boundary where code, emphasis, strikethrough, and link syntax balance.
 function streamablePartialLineLength(line: string): number {
-  // A line with a pipe can turn out to be a table header once the next line arrives.
-  if (!/^[\p{L}"'({$]/u.test(line) || line.includes("|")) {
+  if (line.includes("|") || /^(?:[\s#>*+_~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line)) {
     return 0;
   }
   let safe = 0;
@@ -78,8 +72,6 @@ function streamablePartialLineLength(line: string): number {
         index += 1;
       }
       const run = line.slice(start, index + 1);
-      // A shorter closing run can still grow into another style. Leave mixed
-      // or nested runs to the full-line renderer instead of guessing a boundary.
       if (delimiter && run !== delimiter) {
         break;
       }
@@ -93,10 +85,6 @@ function streamablePartialLineLength(line: string): number {
 
 const FENCE_LINE_RE = /^[\s>*+\-\d.)]*(`{3,}|~{3,})(.*)$/u;
 
-// Teams rejects a stream update that does not extend the text it already accepted, and
-// formatting rewrites unfinished Markdown (heading and list markers, table layout, open
-// fences). Format and stream only complete lines outside open fences and tables, plus
-// the safe part of the unfinished line.
 function streamableMarkdownLength(text: string): number {
   const lineStart = text.lastIndexOf("\n") + 1;
   const end = lineStart + streamablePartialLineLength(text.slice(lineStart));
@@ -109,7 +97,6 @@ function streamableMarkdownLength(text: string): number {
     const line = text.slice(start, next);
     const fence = FENCE_LINE_RE.exec(line.replace(/\r?\n$/u, ""));
     if (openFence !== undefined) {
-      // Only a bare run of the same character, at least as long, closes a fence.
       if (fence?.[1]?.startsWith(openFence) && !fence[2]?.trim()) {
         openFence = undefined;
       }
@@ -150,13 +137,9 @@ export function createTeamsReplyStreamController(params: {
   let streamFinalizationPending = false;
   let pendingFinalPayload: ReplyPayload | undefined;
   let emittedText = "";
-  // Partial mode streams formatted text; keep the source Markdown it was rendered from
-  // and each rendered snapshot's source so acknowledgements map back to logical text.
   let emittedRawText = "";
   const renderedSourceLengths = new Map<number, number>();
   const recordEmission = (source: string, rendered: string) => {
-    // A snapshot can replace trailing whitespace. An older in-flight receipt must
-    // never credit new characters that now occupy those source offsets.
     if (!source.startsWith(emittedRawText)) {
       const end = emittedRawText.trimEnd().length;
       for (const [length, offset] of renderedSourceLengths) {
@@ -169,10 +152,7 @@ export function createTeamsReplyStreamController(params: {
     emittedRawText = source;
     renderedSourceLengths.set(rendered.length, source.length);
   };
-  // The latest partial snapshot, including text still held back from the stream.
   let lastPartialText = "";
-  // Text that went to block delivery before anything streamed; the stream must not then
-  // start on a later segment.
   let streamSkipped = false;
   let acknowledgedText = "";
   let acknowledgedLogicalText = "";
@@ -279,7 +259,6 @@ export function createTeamsReplyStreamController(params: {
     emittedRawText = text;
   };
 
-  // The finalized message text, as one string, for any source Markdown.
   const renderStreamText = (text: string) => finalStreamActivity(text).text ?? "";
 
   const deferredReplacementLogicalContent = (): string | undefined => {
@@ -352,8 +331,6 @@ export function createTeamsReplyStreamController(params: {
       }
       const fullText = payload.text;
       if (!lastPartialText.startsWith(fullText)) {
-        // A different segment arrived while the first was still held back: the stream
-        // can no longer own the first segment, so leave this turn to block delivery.
         if (!nativeDispatchStarted && !fullText.trimEnd().startsWith(lastPartialText.trimEnd())) {
           streamSkipped = true;
           return;
@@ -381,10 +358,6 @@ export function createTeamsReplyStreamController(params: {
         streamFinalizationPending = true;
         return;
       }
-      // Stream the same formatting the final message uses. Hold text until it is safe to
-      // format, and skip snapshots whose formatting would not extend what Teams accepted.
-      // Each snapshot formats the whole streamable text, so long replies advance in steps
-      // of about 1% instead of on every token.
       if (fullText.length - emittedRawText.length < emittedRawText.length / 100) {
         return;
       }
@@ -414,11 +387,14 @@ export function createTeamsReplyStreamController(params: {
       if (wasCanceled()) {
         return undefined;
       }
+      if (isToolResult && streamMode === "partial" && !replacementSettlementPending) {
+        return payload;
+      }
       if (payload.text) {
         progressDraft.markFinalReplyStarted();
       }
       if (replacementSettlementPending) {
-        if (!replacementFinalPending || !payload.text) {
+        if (isToolResult || !replacementFinalPending || !payload.text) {
           deferredReplacementEntries.push({ kind: "payload", payload });
           return undefined;
         }
@@ -436,11 +412,6 @@ export function createTeamsReplyStreamController(params: {
       }
       if (tokensEmitted) {
         const hasMedia = Boolean(payload.mediaUrl || payload.mediaUrls?.length);
-        // A tool can send media between previews. Keep its receipt separate so
-        // the assistant's own final payload can still settle this stream.
-        if (isToolResult && hasMedia) {
-          return payload;
-        }
         pendingFinalPayload = fallbackPayloadForSuppressedFinal(payload);
         streamFinalizationPending = true;
         tokensEmitted = false;
@@ -491,8 +462,6 @@ export function createTeamsReplyStreamController(params: {
         logicalContent ??= replacementSettlementPending
           ? deferredReplacementLogicalContent()
           : undefined;
-        // A media-only final still owns the latest partial. Preserve its held
-        // text for both a successful close and suffix recovery after a failure.
         if (!replacementSettlementPending && !pendingFinalPayload?.text) {
           logicalContent = lastPartialText.startsWith(emittedRawText.trimEnd())
             ? lastPartialText
@@ -502,9 +471,6 @@ export function createTeamsReplyStreamController(params: {
         const logicalText = pendingFinalPayload?.text;
         const prefix = logicalText && retainedPrefix(logicalText, emittedRawText);
         let finalActivity = queuedFinalActivity ?? finalStreamActivity(logicalText);
-        // Formatting the whole reply normally extends the formatted text already streamed.
-        // When it would rewrite streamed text instead, Teams would reject the final update,
-        // so format only the unstreamed rest.
         if (
           !queuedFinalActivity &&
           streamMode === "partial" &&
@@ -515,8 +481,6 @@ export function createTeamsReplyStreamController(params: {
         ) {
           const rest = logicalText.slice(prefix.length);
           const gap = `${/\s*$/u.exec(prefix)![0]}${/^\s*/u.exec(rest)![0]}`;
-          // Text that only has meaning with the streamed part (a link definition) renders
-          // to nothing alone; keep it as written.
           const continuingLine = !prefix.endsWith("\n") && !rest.startsWith("\n");
           const renderedRest = rest.trim()
             ? finalStreamActivity(rest, continuingLine).text || rest.trim()
@@ -536,8 +500,6 @@ export function createTeamsReplyStreamController(params: {
             replacementTextAwaitingAcknowledgement = { text: content, logicalText: logicalText! };
             stream.emit(finalActivity);
           } else {
-            // The SDK may still be sending a shorter prefix. Keep its receipt
-            // eligible if the suffix or close fails, and attach final metadata once.
             const suffix = content?.slice(emittedText.length);
             if (content && logicalText) {
               recordEmission(logicalText, content);

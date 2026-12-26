@@ -377,6 +377,27 @@ describe("createMSTeamsReplyDispatcher", () => {
     return createDispatcher("personal", { streaming: { mode: "partial" } });
   }
 
+  it.each(["42 servers passed", "✅ Deployment complete"])(
+    "streams a plain answer after a tool summary (%s)",
+    async (text) => {
+      renderMessagesMock.mockImplementation((payloads) =>
+        payloads.map((payload) => ({ text: payload.text })),
+      );
+      sendMessagesMock.mockResolvedValueOnce(["tool-id"]);
+      const teams = createDispatcher("personal", { streaming: { mode: "partial" } });
+      const tool = await teams.delivery.deliver({ text: "Checked hosts" }, { kind: "tool" });
+      teams.replyOptions.onPartialReply?.({ text });
+      expect(teams.stream().emit.mock.calls).toEqual([[text]]);
+      teams.stream().acknowledge(text);
+      const answer = await teams.send({ text });
+      await teams.dispatcherOptions.onSettled?.();
+
+      await expectFinalization(tool, "Checked hosts", ["tool-id"]);
+      await expectFinalization(answer, text, ["stream-final"]);
+      expect(sendMessagesMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("keeps a tool image separate from the preview and its final receipt", async () => {
     const teams = createImageDispatcher();
     const stream = teams.stream();

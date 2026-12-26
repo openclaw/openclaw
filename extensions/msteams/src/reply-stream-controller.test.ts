@@ -126,6 +126,16 @@ describe("createTeamsReplyStreamController", () => {
     });
   });
 
+  it.each(["1", "1.", "1)", "1. First", "1) First"])(
+    "holds a possible ordered list marker (%s)",
+    (text) => {
+      const stream = makeStream();
+      const ctrl = makeController(stream);
+      ctrl.onPartialReply({ text });
+      expect(stream.emit).not.toHaveBeenCalled();
+    },
+  );
+
   it("streams an unfinished line only up to closed inline markup", () => {
     const stream = makeStream();
     const ctrl = makeController(stream);
