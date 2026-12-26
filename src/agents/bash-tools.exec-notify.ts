@@ -39,7 +39,6 @@ import {
 import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
-  getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
