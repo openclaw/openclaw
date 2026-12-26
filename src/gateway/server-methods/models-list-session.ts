@@ -2,8 +2,7 @@ import type { ChatComposerMetadataResult } from "../../../packages/gateway-proto
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
-import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
-import { resolveCliRuntimeTwinRoute } from "../../agents/model-runtime-aliases.js";
+import { findModelInCatalog, findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
@@ -180,29 +179,22 @@ export async function prepareChatComposerMetadata(
     assertCurrent,
   });
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
-    const { catalog, target, turn, bindings: cliRuntimeBindings } = read(cfg);
+    const { catalog, target, turn, bindings } = read(cfg);
     const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
     void owner?.recheckNativeLogin?.();
     const { models, modelSelectionPolicy } = catalog;
     const locked = scope.sessionEntry?.modelSelectionLocked;
     let row = target && findSelectedCatalogEntry({ catalog: models, ...target });
-    if (!row && target && cliRuntimeBindings?.length) {
-      const route = { config: cfg, agentId, cliRuntimeBindings };
-      const { provider, model: id } = target;
-      const twin = resolveCliRuntimeTwinRoute({ provider, id }, route);
-      if (twin?.alias) {
-        row = models.find(
-          (model) =>
-            model.agentRuntime?.id === twin.runtime &&
-            resolveCliRuntimeTwinRoute(model, route)?.key === twin.key,
-        );
-      }
+    const cli =
+      target && !row ? bindings?.find((binding) => binding.runtime === target.provider) : undefined;
+    if (cli && target) {
+      row = findModelInCatalog(models, cli.provider, target.model);
     }
     if (row) {
       const replaced =
         turn?.replacedOverride || turn?.provider !== row.provider || turn.model !== row.id;
       const route = replaced ? { cfg, provider: row.provider } : undefined;
-      const runtime = resolveSessionCatalogRuntime(scope.sessionEntry, route);
+      const runtime = cli?.runtime ?? resolveSessionCatalogRuntime(scope.sessionEntry, route);
       if (!isDefaultAgentRuntimeId(runtime) && (row.agentRuntime?.id ?? "openclaw") !== runtime) {
         const match = row.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
         const { id, provider, name, alias, tags, providerName, providerIcon } = row;

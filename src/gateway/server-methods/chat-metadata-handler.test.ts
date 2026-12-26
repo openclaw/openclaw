@@ -295,10 +295,8 @@ describe("chat metadata ownership", () => {
       using recover = vi.spyOn(modelRuntime, "ensureGatewayPreparedModelRuntimeReady");
       recover.mockRejectedValueOnce(new Error("Retry later"));
       load.mockResolvedValue({ models: [] });
-      expect(await read()).toHaveBeenCalledWith(
-        true,
-        expect.objectContaining({ currentModel: null }),
-      );
+      const empty = expect.objectContaining({ currentModel: null });
+      expect(await read()).toHaveBeenCalledWith(true, empty);
       expect(load).toHaveBeenLastCalledWith(expect.anything(), { retainedOnly: true });
       expect(recover).toHaveBeenCalledWith({ agentId: "main" });
     }));

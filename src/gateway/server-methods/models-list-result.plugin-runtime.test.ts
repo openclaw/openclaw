@@ -458,14 +458,11 @@ describe("models.list plugin metadata handoff", () => {
           getRuntimeConfig: () => cfg,
           readPreparedModelsList: async () => result,
         });
+        const options = { context, client: null };
         const selected = async (model: string) => {
           const turnModel = { provider: "claude-cli", model };
           const scope = { agentId: "main", sessionKey: "agent:main:composer", turnModel };
-          const read = await prepareChatComposerMetadata(
-            { context, client: null },
-            scope,
-            () => {},
-          );
+          const read = await prepareChatComposerMetadata(options, scope, () => {});
           return read(cfg).currentModel;
         };
         expect(await selected("claude-opus-5")).toMatchObject({

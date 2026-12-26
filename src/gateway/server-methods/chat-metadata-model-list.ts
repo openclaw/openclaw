@@ -4,10 +4,12 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
+import { resolveProviderEnvAuthLookupMaps } from "../../agents/model-auth-env-vars.js";
 import { resolveAdditionalConfiguredModelRefs } from "../../agents/model-visibility-policy.js";
 import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import { collectConfigRuntimeEnvVars } from "../../config/config-env-values.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { CurrentReadAuthority } from "../../shared/current-read-authority.js";
@@ -137,10 +139,8 @@ export function retainPublishedModelsList(
       const pending = pendingProviders?.filter(keep);
       const { config, agentId, authStore } = current;
       const scope = (cfg: OpenClawConfig) => [cfg.agents, cfg.plugins, cfg.models?.mode];
-      if (
-        retained.length === models.length ||
-        !isDeepStrictEqual(scope(config), scope(previous.config))
-      ) {
+      const complete = retained.length === models.length;
+      if (complete || !isDeepStrictEqual(scope(config), scope(previous.config))) {
         return pending;
       }
       const agentDir = resolveEffectiveAgentDir(config, agentId);
@@ -152,8 +152,20 @@ export function retainPublishedModelsList(
       const configured = config.models?.providers ?? {};
       const keys = Object.keys(configured).filter((id) => configured[id]?.apiKey);
       const profiles = Object.values(authStore.profiles).map(({ provider }) => provider);
-      const providers = keys.concat(profiles).map(normalizeProviderId);
-      const rotating = providers.filter((id) => kept.get(id) === false);
+      const providers = new Set(keys.concat(profiles).map(normalizeProviderId));
+      const env = collectConfigRuntimeEnvVars(config);
+      const metadataSnapshot = recording?.projector.metadataSnapshot;
+      const vars =
+        config.env &&
+        metadataSnapshot &&
+        resolveProviderEnvAuthLookupMaps({
+          config,
+          metadataSnapshot,
+          includeUntrustedWorkspacePlugins: false,
+        }).envCandidateMap;
+      const rotating = [...kept.keys()].filter(
+        (id) => !kept.get(id) && (providers.has(id) || vars?.[id]?.some((key) => env[key])),
+      );
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
     },
   };
