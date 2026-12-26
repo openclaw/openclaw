@@ -38,7 +38,9 @@ import {
   isTerminalDiscardedSubagentRun,
   pendingLateExecRunId,
 } from "./subagent-delivery-state.js";
+import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
+import { updateSubagentArchiveAtMs } from "./subagent-registry-helpers.js";
 import type {
   RequesterSettleWakeEvaluation,
   RequesterSettleWakeWait,
@@ -76,6 +78,7 @@ import {
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isRequesterSettleMemberReady } from "./subagent-run-liveness.js";
+import { findSubagentStopMarks, type SubagentStopMark } from "./subagent-stop-mark.js";
 
 const pendingRequesterTransitions = new WeakMap<
   object,
@@ -131,10 +134,13 @@ export async function retireSubagentObligationsInContext(
     requesterNotified?: boolean;
     detachRequester?: boolean;
     retirePendingDelivery?: boolean;
+    keepUndeliveredResult?: boolean;
     retirementBatch?: SubagentRetirementBatch;
+    withdrawal?: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
   } = {},
 ): Promise<boolean> {
   assertCurrent();
+  let withdrawal = options.withdrawal;
   const ordinaryPending =
     options.retirePendingDelivery === true &&
     !entry.requesterSettleWake &&
@@ -153,6 +159,7 @@ export async function retireSubagentObligationsInContext(
     !pendingLateExecRunId(entry) &&
     !(options.retirePendingDelivery && requesterNotified && hasPendingRequesterDelivery(entry))
   ) {
+    withdrawal?.release();
     return false;
   }
   const batch = options.retirementBatch;
@@ -169,7 +176,6 @@ export async function retireSubagentObligationsInContext(
       context.scheduleResume(current, 0, stateContext, { waitForRegistryOutcome: true });
     }
   };
-  let withdrawal: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
   let uncertain = false;
   let retiredPendingDelivery = false;
   const retirement = await mutateSubagentRuns(
@@ -193,7 +199,7 @@ export async function retireSubagentObligationsInContext(
         !wake &&
         hasPendingRequesterDelivery(current);
       if (pendingDelivery) {
-        withdrawal = captureSubagentControllerInputWithdrawal(current);
+        withdrawal ??= captureSubagentControllerInputWithdrawal(current);
         pendingDelivery = withdrawal !== undefined;
       }
       if (!wake && !detach && !pendingDelivery) {
@@ -231,6 +237,21 @@ export async function retireSubagentObligationsInContext(
         // Stop cancels remaining delivery; history already appended stays recorded.
         retiredPendingDelivery = true;
         next.delivery = { ...next.delivery, status: "not_required", disposition: undefined };
+      }
+      if (
+        options.keepUndeliveredResult &&
+        continuationRetired &&
+        current.cleanup === "delete" &&
+        current.endedReason !== SUBAGENT_ENDED_REASON_KILLED
+      ) {
+        next.delivery = {
+          ...next.delivery,
+          status: "not_required",
+          disposition: undefined,
+          discardedAt: Date.now(),
+        };
+        next.retireAfterSettle = undefined;
+        updateSubagentArchiveAtMs(next, context.options.getRuntimeConfig());
       }
       if (options.retirePendingDelivery && continuationRetired && current.killReconciliation) {
         // A later completion must retain this decision when it replaces a provisional kill.
@@ -488,6 +509,24 @@ export function scheduleRequesterSettleWake(
   ) {
     return;
   }
+  let waitsForStop = false;
+  const resumeAfterStop = (marks: readonly SubagentStopMark[]) => {
+    if (waitsForStop) {
+      return;
+    }
+    waitsForStop = true;
+    void Promise.all(marks.map((mark) => mark.lifted)).then(() => {
+      const current = getCurrentSubagentRunOwner(params.runs, entry);
+      if (current) {
+        scheduleRequesterSettleWake(context, current.runId, current, originalContext, resume);
+      }
+    });
+  };
+  const stopMarks = findSubagentStopMarks(entry);
+  if (stopMarks.length > 0) {
+    resumeAfterStop(stopMarks);
+    return;
+  }
   const active = context.activeRequesterSettleWakes.get(scope);
   if (
     active &&
@@ -517,6 +556,11 @@ export function scheduleRequesterSettleWake(
       );
       if (pendingSettlement?.scope === scope && pendingSettlement.receipt.committed) {
         return hasPendingRequesterSettlement(context, entry);
+      }
+      const accepted = findSubagentStopMarks(entry).filter((mark) => mark.accepted);
+      if (accepted.length > 0) {
+        resumeAfterStop(accepted);
+        return false;
       }
       return (
         params.runs.get(entry.runId) === entry &&

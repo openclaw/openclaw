@@ -18,6 +18,7 @@ const {
   answerCallbackQuerySpy,
   dispatchReplyWithBufferedBlockDispatcher,
   editMessageReplyMarkupSpy,
+  getChatSpy,
   getLoadConfigMock,
   getOnHandler,
   replySpy,
@@ -60,11 +61,13 @@ async function pressButton(
   data: string,
   message: Record<string, unknown> = {},
   from?: { id: number },
+  updateId?: number,
 ) {
   await getOnHandler("callback_query")(
     createTelegramCallbackContext({
       id: "cbq-agent-choice",
       data,
+      updateId,
       ...(from ? { from: { ...from, first_name: "Eve" } } : {}),
       message: {
         reply_markup: { inline_keyboard: [[{ text: "Pick", callback_data: data }]] },
@@ -339,4 +342,78 @@ it("cancels the sender's waiting message when Stop is tapped", async () => {
   await pressButton(STOP_TAP.data, LIVE_STOP_MESSAGE);
 
   expect(dispatchedStops()).toEqual([{ ...STOPPED, cancelled: 1 }]);
+});
+
+it.each([
+  ["a Stop tap", -100777, "sent before", 103],
+  ["a typed /stop", -100778, "sent before", 103],
+  ["a Stop tap after a long message", -100779, "A".repeat(4090), 102],
+])(
+  "answers a message received while %s waits for its permission check",
+  async (name, chatId, before, nextMessageId) => {
+    getLoadConfigMock().mockReturnValue(
+      makeTelegramConfig(
+        {
+          groupPolicy: "allowlist",
+          groupAllowFrom: ["9"],
+          groups: { "*": { requireMention: false } },
+        },
+        { messages: { inbound: { debounceMs: 40_000 } } },
+      ),
+    );
+    liveTelegramStopButtons.add(`default:${chatId}:78`);
+    const chat = { id: chatId, type: "supergroup", title: "Ops" };
+    const send = async (id: number, text: string, isForum?: boolean, messageId = id) => {
+      const message = {
+        chat: { ...chat, ...(isForum === undefined ? {} : { is_forum: isForum }) },
+        from: { id: 9, first_name: "Ada" },
+        date: 1_736_380_800 + id,
+        message_id: messageId,
+        text,
+      };
+      await getOnHandler("message")({
+        update: { update_id: id, message },
+        message,
+        me: telegramBotInfoForTest,
+        getFile: async () => ({}),
+      });
+    };
+    const createBuffers = vi.spyOn(
+      await import("./bot-handlers.inbound-buffer.js"),
+      "createTelegramInboundBuffers",
+    );
+    await startBot();
+    const buffers = createBuffers.mock.results[0];
+    if (buffers?.type !== "return") {
+      throw new Error("Expected the bot's inbound buffers");
+    }
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      getChatSpy.mockImplementationOnce(async () => {
+        await send(101, before, false);
+        await send(103, "sent after", false, nextMessageId);
+        return { ...chat, is_forum: false };
+      });
+      await (name.startsWith("a Stop tap")
+        ? pressButton(STOP_TAP.data, { ...LIVE_STOP_MESSAGE, chat }, undefined, 102)
+        : send(102, "/stop"));
+      expect(getChatSpy).toHaveBeenCalledOnce();
+
+      const flush = timers.mock.calls.findLast(
+        ([, delay]) => Number(delay) > 39_000 && Number(delay) <= 40_000,
+      )?.[0];
+      (flush as () => void)();
+      await buffers.value.inboundDebouncer.drain();
+      expect(dispatchedStops().map(({ text }) => text)).toEqual(["/stop", "sent after"]);
+      expect(dispatchedStops()[0]).toEqual({ ...STOPPED, cancelled: 1 });
+    } finally {
+      timers.mockRestore();
+    }
+  },
+);
+
+it("leaves a button whose data only resembles Stop to its owner", async () => {
+  await tap(` ${STOP_TAP.data} `, LIVE_STOP_MESSAGE);
+
+  expect(replySpy.mock.calls[0]?.[0].Body).toContain("callback_data: tgstop");
 });
