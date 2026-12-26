@@ -360,6 +360,20 @@ export class MemorySourceIndexKernel {
     if (readMemorySourceHash(this.database, params.source, params.path) !== params.expectedHash) {
       return false;
     }
+    if (params.expectedHash === undefined) {
+      const orphan = executeSqliteQueryTakeFirstSync(
+        this.database,
+        getNodeSqliteKysely<SourceIndexDatabase>(this.database)
+          .selectFrom("memory_index_chunks")
+          .select("id")
+          .where("path", "=", params.path)
+          .where("source", "=", params.source)
+          .limit(1),
+      );
+      if (!orphan) {
+        return false;
+      }
+    }
     this.clear(params.path, params.source);
     executeSqliteQuerySync(
       this.database,
