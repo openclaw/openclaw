@@ -5,6 +5,7 @@ import {
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-loaded.js";
 import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
+import { resolveChannelGroups } from "../config/channel-groups.js";
 import { resolveChannelGroupToolsPolicy } from "../config/group-policy.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -14,6 +15,7 @@ import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
+import { normalizeSessionPeerId } from "../sessions/session-key-utils.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import {
   markFrozenTemplateToolAllowPolicy,
@@ -424,6 +426,8 @@ export function resolveGroupToolPolicy(params: {
   spawnedBy?: string | null;
   messageProvider?: string;
   groupId?: string | null;
+  /** Conversation ID as the channel sent it; session keys lowercase most group IDs. */
+  conversationId?: string | null;
   groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
@@ -494,7 +498,13 @@ export function resolveGroupToolPolicy(params: {
   if (groupIds.length === 0) {
     return undefined;
   }
-  for (const groupId of groupIds) {
+  const conversationId = params.conversationId?.trim() ?? "";
+  const foldedId = normalizeSessionPeerId({ channel, peerKind: "group", peerId: conversationId });
+  const groups = resolveChannelGroups(params.config, channel, accountId) ?? {};
+  const lookupIds = groupIds.map((id) =>
+    id === foldedId && Object.hasOwn(groups, conversationId) ? conversationId : id,
+  );
+  for (const groupId of lookupIds) {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,
       groupId,
@@ -518,8 +528,8 @@ export function resolveGroupToolPolicy(params: {
     cfg: params.config,
     channel,
     messageProvider: channel,
-    groupId: groupIds[0],
-    groupIdCandidates: groupIds.slice(1),
+    groupId: lookupIds[0],
+    groupIdCandidates: lookupIds.slice(1),
     accountId,
     senderPolicyMode: params.senderPolicyMode,
     senderId: params.senderId,

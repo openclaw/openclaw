@@ -93,6 +93,7 @@ export function resolveStableMessageToolAvailability(params: {
         normalizeOptionalString(ctx.Provider ?? ctx.Surface) ??
         sessionDeliveryOrigin(sessionEntry)?.provider,
     }),
+    conversationId: ctx.ChatId,
     groupChannel:
       normalizeOptionalString(ctx.GroupChannel) ??
       normalizeOptionalString(ctx.GroupSubject) ??

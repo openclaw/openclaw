@@ -152,6 +152,33 @@ describe("resolveGroupToolPolicy group context validation", () => {
     ).toEqual(allow ? { allow } : undefined);
   });
 
+  const none = { tools: { deny: ["*"] } };
+  const full = { tools: { allow: ["*"] } };
+  it.each([
+    ["exact entry", { ABC: none }, "ABC", false],
+    ["exact entry over the wildcard", { "*": none, ABC: full }, "ABC", true],
+    ["exact entry over another spelling", { ABC: full, abc: none }, "ABC", true],
+    ["another group's exact entry", { ABC: none, Abc: full }, "Abc", true],
+    ["another group's full entry", { "*": none, ABC: full }, "Abc", false],
+    ["lowercase entry", { abc: none }, "ABC", false],
+    ["unknown original ID", { "*": none, ABC: full }, undefined, false],
+    ["unrelated conversation", { "*": none, other: full }, "other", false],
+  ] as const)("uses the original group ID: %s", (_name, groups, conversationId, runs) => {
+    const sessionKey = "agent:main:whatsapp:group:abc";
+    const policy = resolveRequesterConversationToolPolicy({
+      config: whatsapp(groups as WhatsAppConfig["groups"]),
+      sessionKey,
+      requesterOrigin: {
+        sessionKey,
+        messageProvider: "whatsapp",
+        chatType: "group",
+        groupId: "abc",
+        conversationId,
+      },
+    });
+    expect(isToolAllowedByPolicyName("read", policy)).toBe(runs);
+  });
+
   it("honors the Telegram account deny in a routed group session", () => {
     const tools = { deny: ["exec"] };
     const cfg = {

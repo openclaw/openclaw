@@ -389,6 +389,7 @@ function resolveConversationToolPolicy(
           spawnedBy: params.requesterOrigin ? undefined : params.spawnedBy,
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
+          conversationId: params.requesterOrigin?.conversationId,
           groupParentId: params.requesterOrigin?.groupParentId,
           groupChannel: requester.groupChannel,
           groupSpace: requester.groupSpace,
