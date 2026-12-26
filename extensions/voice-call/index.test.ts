@@ -731,6 +731,7 @@ it.each<[string, Record<string, unknown>, string[], string?]>([
   ["fast context limited to notes", { fastContext: { enabled: true, sources: ["memory"] } }, []],
   ["realtime without tools", { toolPolicy: "none" }, []],
   ["fast context off", { fastContext: { enabled: false } }, []],
+  ["inbound consults pinned to one chat", { inboundConsultSessionKey: "agent:voice:main" }, []],
   ["a setup that cannot start", {}, [], "disabled"],
 ])(
   "declares which agents' chats Voice Call reads with %s",

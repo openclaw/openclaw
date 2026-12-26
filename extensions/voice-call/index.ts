@@ -93,7 +93,8 @@ export default definePluginEntry({
         realtime.enabled &&
         realtime.toolPolicy !== "none" &&
         realtime.fastContext.enabled &&
-        realtime.fastContext.sources.includes("sessions")
+        realtime.fastContext.sources.includes("sessions") &&
+        !realtime.inboundConsultSessionKey
           ? listVoiceCallInboundAgentIds(config, api.config)
           : [],
     });

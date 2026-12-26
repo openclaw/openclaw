@@ -709,5 +709,5 @@ function describeMemoryTranscriptReaders(registry: PluginRegistry): string {
       agentIds.add(agentId);
     }
   }
-  return [...agentIds].toSorted().join("\n");
+  return JSON.stringify([...agentIds].toSorted());
 }

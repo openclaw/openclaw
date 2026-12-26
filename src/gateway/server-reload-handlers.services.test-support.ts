@@ -211,12 +211,28 @@ export function registerGatewayTargetedServiceReloadTests({
     );
 
     it.each([
-      { change: "adds a chat reader", readers: [["reader", "all"]], restarted: ["memory-index"] },
-      { change: "keeps the chat readers", readers: [], restarted: [] },
-      { change: "adds a reader of no agents", readers: [["reader", []]], restarted: [] },
+      {
+        change: "adds a chat reader",
+        before: [],
+        readers: [["reader", "all"]],
+        restarted: ["memory-index"],
+      },
+      { change: "keeps the chat readers", before: [], readers: [], restarted: [] },
+      {
+        change: "adds a reader of no agents",
+        before: [],
+        readers: [["reader", []]],
+        restarted: [],
+      },
+      {
+        change: "narrows every agent to an agent named all",
+        before: [["reader", "all"]],
+        readers: [["reader", ["all"]]],
+        restarted: ["memory-index"],
+      },
     ] as const)(
       "restarts transcript-reader services only when a plugin reload changes the readers ($change)",
-      async ({ readers, restarted }) => {
+      async ({ before, readers, restarted }) => {
         const memoryIndex = createServiceRegistration(
           {
             id: "memory-index",
@@ -227,6 +243,9 @@ export function registerGatewayTargetedServiceReloadTests({
         );
         let registry = createTestRegistry([]);
         registry.services.push(memoryIndex);
+        for (const [pluginId, agentIds] of before) {
+          registry.memoryTranscriptReaders.push({ pluginId, reader: { agentIds } });
+        }
         const next = createTestRegistry([]);
         next.services.push(memoryIndex);
         for (const [pluginId, agentIds] of readers) {
