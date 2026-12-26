@@ -189,7 +189,7 @@ export function captureReplyToolAuthorityContinuation({
       (provenance?.sourceTool === "image_generate" &&
         !matchesImageSender(wakeRequesterOrigin, continuation.caller.senderId)))
   ) {
-    throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
+    throw new MessageInjectionPolicyMismatchError("requester-mismatch");
   }
   const continuationKind = backgroundOwner
     ? "owner-guidance"
