@@ -1487,11 +1487,7 @@ export function validateClawHubBootstrapEvidence(params: {
     recoveryApproval: recovery?.approvedWorkflowSha,
   });
   const expectedToolchain = clawHubToolchainIdentity(
-    recovery
-      ? (params.readProducerLock ?? readClawHubProducerLock)(producerWorkflowSha)
-      : readFileSync(
-          resolve(TRUSTED_TOOLING_ROOT, ".github/release/clawhub-cli/package-lock.json"),
-        ),
+    (params.readProducerLock ?? readClawHubProducerLock)(producerWorkflowSha),
   );
   for (const [key, expected] of Object.entries(expectedToolchain)) {
     if (params.evidence[key] !== expected) {

@@ -1102,9 +1102,8 @@ describe("parseReleaseVerifyBetaArgs", () => {
 describe("validateClawHubBootstrapEvidence", () => {
   const clawhubToolchainIntegrity =
     "sha512-of1IHTV2ZLDJkwsnnhRvfpvoTv4uUqbCQZMkLZCKDcoOByLx5GY8vhr9rsGkQT6GQKzfU/NDeOUNOIz83ZtJaQ==";
-  const clawhubToolchainSha256 = sha256(
-    readFileSync(".github/release/clawhub-cli/package-lock.json"),
-  );
+  const currentLock = readFileSync(".github/release/clawhub-cli/package-lock.json");
+  const clawhubToolchainSha256 = sha256(currentLock);
   const clawhubToolchainVersion = "0.28.0";
   const releaseSha = "a".repeat(40);
   const workflowSha = "b".repeat(40);
@@ -1203,7 +1202,7 @@ describe("validateClawHubBootstrapEvidence", () => {
       readbackArtifact: overrides.readbackArtifact ?? readbackArtifact,
       readbackArchiveSha256: readbackSha,
       packageArtifact: overrides.packageArtifact ?? packageArtifact,
-      readProducerLock: overrides.readProducerLock,
+      readProducerLock: overrides.readProducerLock ?? (() => currentLock),
       evidence: overrides.evidence ?? evidence,
     });
   }
@@ -1229,6 +1228,35 @@ describe("validateClawHubBootstrapEvidence", () => {
         clawhubToolchainVersion,
       },
     });
+  });
+
+  it("accepts an ordinary readback after the verifier's ClawHub pin changes", () => {
+    const previousVersion = "0.27.0";
+    const previousLock = Buffer.from(
+      JSON.stringify({
+        packages: {
+          "node_modules/clawhub": {
+            integrity: clawhubToolchainIntegrity,
+            version: previousVersion,
+          },
+        },
+      }),
+    );
+    const previousToolchain = {
+      ...evidence,
+      clawhubToolchainSha256: sha256(previousLock),
+      clawhubToolchainVersion: previousVersion,
+    };
+    const readProducerLock = vi.fn(() => previousLock);
+
+    expect(
+      validate({ evidence: previousToolchain, readProducerLock }).bootstrapEvidence,
+    ).toMatchObject({
+      clawhubToolchainSha256: previousToolchain.clawhubToolchainSha256,
+      clawhubToolchainVersion: previousVersion,
+    });
+    expect(readProducerLock).toHaveBeenCalledExactlyOnceWith(workflowSha);
+    expect(() => validate({ readProducerLock })).toThrow("clawhubToolchainSha256 mismatch");
   });
 
   it("binds a fresh readback to the failed producer, parent and original pack", () => {
