@@ -1781,6 +1781,27 @@ it.skipIf(!connection)("reserves cancellation only for work before a PostgreSQL 
   }),
 );
 
+it.skipIf(!connection)("reclaims a manual orphan with track_counts off", (context) =>
+  withSeededWorkboard(async (seeded) => {
+    const { client, namespace, storeId, anchorPath } = seeded;
+    if ((await client.query("SHOW is_superuser")).rows[0].is_superuser !== "on") {
+      context.skip("Disabling PostgreSQL track_counts requires a superuser");
+    }
+    const old = await captureDoctorServer(seeded);
+    await fs.rm(old.directory, { recursive: true });
+    await client.query("SET track_counts = off");
+    const dropped = await pruneOrphanedPostgresCaptures(client, {
+      namespace,
+      storeId,
+      directoryPrefix: `${anchorPath}.pre-startup-migration-`,
+      assertCurrent() {},
+    });
+    expect(dropped).toEqual([old.schema]);
+    expect(await schemaExists(client, old.schema)).toBe(false);
+    expect(await schemaExists(client, namespace)).toBe(true);
+  }),
+);
+
 it.skipIf(!connection)("reclaims a manually removed capture without directory sync support", () =>
   withSeededWorkboard(async (seeded) => {
     const old = await captureDoctorServer(seeded);
@@ -3580,11 +3601,13 @@ it.skipIf(!connection)(
       const attempted: string[] = [];
       const rename = fs.rename;
       {
+        const denied = Object.assign(new Error("private filesystem detail"), { code: "EACCES" });
+        using prune = vi.spyOn(databaseBackup, "prunePostgresSchemaCaptures");
         using failure = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
           if (batch.some((copy) => copy.directory === from)) {
             attempted.push(String(from));
             if (attempted.length === 2) {
-              throw new Error("staging unavailable");
+              throw denied;
             }
           }
           return rename(from, to);
@@ -3597,10 +3620,26 @@ it.skipIf(!connection)(
         const removed = partial.copies.find((copy) => copy.directory === attempted[0]);
         expect(removed?.status).toBe("removed");
         expect(partial.removedBytes).toBe(removed?.bytes);
-        expect(partial.copies.find((copy) => copy.directory === attempted[1])).toMatchObject({
+        const failed = batch.find((copy) => copy.directory === attempted[1]);
+        assert(failed);
+        expect(partial.copies.find((copy) => copy.directory === failed.directory)).toMatchObject({
           status: "not-removed",
-          nextStep: expect.stringContaining("--remove"),
+          reason: "staging-failed",
+          nextStep: partial.error,
         });
+        expect(partial.error).toContain("EACCES");
+        expect(partial.error).toContain(expectedRetirementPath(failed.directory, failed.schema));
+        expect(partial.error).toContain(
+          "write and search permissions on " + path.dirname(failed.directory),
+        );
+        expect(partial.error).toContain("openclaw backup cleanup-postgres --dry-run");
+        expect(partial.error).toContain(
+          `openclaw backup cleanup-postgres --remove ${failed.id} --yes`,
+        );
+        expect(JSON.stringify(partial)).not.toContain(denied.message);
+        const outcome = prune.mock.settledResults.at(-1);
+        assert(outcome?.type === "rejected" && outcome.value instanceof Error);
+        expect(outcome.value.cause).toBe(denied);
         expect(partial.copies.filter((copy) => copy.status === "not-attempted")).toHaveLength(1);
         for (const copy of batch) {
           expect(await present(copy.directory)).toBe(copy.directory !== attempted[0]);

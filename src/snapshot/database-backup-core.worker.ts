@@ -450,6 +450,29 @@ async function matchesDeferredStore(
     : undefined;
 }
 
+export class PostgresCaptureStagingError extends Error {
+  constructor(
+    readonly directory: string,
+    destination: string,
+    captureId: string,
+    cause: unknown,
+  ) {
+    const code = extractErrorCode(cause);
+    const reason = typeof code === "string" && /^E[A-Z0-9]{1,15}$/.test(code) ? ` (${code})` : "";
+    const parent = path.dirname(directory);
+    const remedy =
+      code === "EACCES" || code === "EPERM"
+        ? `Restore write and search permissions on ${parent}`
+        : `Check free space and write access on ${parent}`;
+    super(
+      `Cannot stage PostgreSQL capture at ${destination}${reason}. ${remedy}. ` +
+        "Preview with openclaw backup cleanup-postgres --dry-run. " +
+        `If still eligible, retry only this copy with openclaw backup cleanup-postgres --remove ${captureId} --yes.`,
+      { cause },
+    );
+  }
+}
+
 export class PostgresCaptureDependencyError extends Error {
   constructor(
     readonly schema: string,
@@ -490,6 +513,7 @@ async function assertCaptureHasNoExternalDependents(client: Client, schema: stri
 async function dropRetiredCapture(
   client: Client,
   schema: string,
+  automatic: boolean,
   assertCurrent: () => Promise<void>,
   verifyLocked: () => Promise<void>,
 ) {
@@ -523,6 +547,13 @@ async function dropRetiredCapture(
       await client.query(`DROP ${type} ${names.join(", ")} RESTRICT`);
     }
   }
+  const drop = `DROP SCHEMA ${namespace} RESTRICT`;
+  if (!automatic) {
+    await assertCurrent();
+    await assertCaptureHasNoExternalDependents(client, schema);
+    await client.query(drop);
+    return;
+  }
   const deletionCounts = async () => {
     const result = await client.query<{ schemas: string; memberships: string }>(
       `SELECT pg_catalog.pg_stat_get_xact_tuples_deleted('pg_catalog.pg_namespace'::regclass)::text AS schemas,
@@ -532,7 +563,7 @@ async function dropRetiredCapture(
   };
   const before = await deletionCounts();
   await assertCurrent();
-  await client.query(`SAVEPOINT capture_schema; DROP SCHEMA ${namespace} RESTRICT`);
+  await client.query(`SAVEPOINT capture_schema; ${drop}`);
   const after = await deletionCounts();
   if (before.memberships !== after.memberships) {
     await client.query("ROLLBACK TO SAVEPOINT capture_schema");
@@ -739,7 +770,7 @@ export async function pruneOrphanedPostgresCaptures(
         ? `BEGIN ISOLATION LEVEL READ COMMITTED;
            SELECT pg_catalog.set_config('synchronous_commit', 'on', true)
            WHERE pg_catalog.current_setting('synchronous_commit') <> 'remote_apply'`
-        : "BEGIN",
+        : "BEGIN ISOLATION LEVEL READ COMMITTED",
     );
     try {
       await assertCurrent();
@@ -760,7 +791,7 @@ export async function pruneOrphanedPostgresCaptures(
   const dropped = params.dropped ?? [];
   const deferred = new Map<string, "capture" | "retirement">();
   const selected = params.legacySelection ?? params.selected;
-  for (const { schema, note, marker, capture, directory, legacy, origin } of marked) {
+  for (const { schema, note, marker, capture, captureId, directory, legacy, origin } of marked) {
     params.signal?.throwIfAborted();
     if (schema === params.namespace || params.liveSchemas?.has(schema)) {
       params.retained?.set(directory, { schema, excluded: true });
@@ -858,7 +889,14 @@ export async function pruneOrphanedPostgresCaptures(
           }
           await assertCaptureHasNoExternalDependents(client, schema);
           await assertCurrent();
-          await fs.rename(directory, retired);
+          try {
+            await fs.rename(directory, retired);
+          } catch (cause) {
+            if (!params.legacySelection) {
+              throw cause;
+            }
+            throw new PostgresCaptureStagingError(directory, retired, captureId, cause);
+          }
           cleanupTarget = retired;
         }
         const anchor = { engine: "postgres" as const, namespace: schema, storeId: params.storeId };
@@ -906,13 +944,20 @@ export async function pruneOrphanedPostgresCaptures(
           }
         }
         await commit(automatic, synchronousStandby ? cleanupTarget : undefined, async () => {
-          await dropRetiredCapture(client, schema, assertCurrent, async () => {
+          await dropRetiredCapture(client, schema, automatic, assertCurrent, async () => {
             if (!automatic) {
               const { rows } = await client.query<{ store_id: string }>(
-                `SELECT store_id FROM "${schema}".openclaw_schema_meta LIMIT 2`,
+                `SELECT store_id FROM "${schema}".openclaw_schema_meta
+                  WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
+                    WHERE nspname = $1 AND pg_catalog.pg_has_role(nspowner, 'USAGE')
+                      AND pg_catalog.obj_description(oid, 'pg_namespace') = $2)
+                  LIMIT 2`,
+                [schema, note],
               );
               if (rows.length !== 1 || rows[0]?.store_id !== params.storeId) {
-                throw new Error("Cannot reclaim PostgreSQL capture: store ID mismatch.");
+                throw new Error(
+                  "Cannot reclaim PostgreSQL capture: store ID, owner or marker mismatch.",
+                );
               }
               return;
             }

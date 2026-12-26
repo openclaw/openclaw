@@ -462,9 +462,9 @@ Doctor and pre-migration update snapshots default to local exports. `recoveryCap
 
 Set `recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays` or both. Each store’s first verified and latest copies per run count but survive both limits. Doctor warns and skips unverifiable copies. Ownership or anchor changes stop cleanup.
 
-Cleanup requires `track_counts=on`. Automatic retirement also requires standalone Doctor, server captures, two connections and directory sync. Single-connection lock waits: one second.
+Retirement requires `track_counts=on`; reclaiming orphans doesn’t. Automatic limits require standalone Doctor, server captures, two connections and directory sync. Single-connection lock waits: one second.
 
-Startup, update and legacy copies don’t count. [Review legacy copies](/cli/backup#review-historical-postgresql-copies) with `openclaw backup cleanup-postgres --dry-run`. Match `openclawCapture.captureId` in `\dn+ restore_*` to `*.pre-startup-migration-<captureId>.postgres.bak` beside the anchor. Stop writers before deleting directories. The next capture can reclaim orphan schemas. Never drop by prefix: restored stores can be live.
+Startup, update and legacy copies don’t count. [Review legacy copies](/cli/backup#review-historical-postgresql-copies) with `openclaw backup cleanup-postgres --dry-run`. Match `openclawCapture.captureId` in `\dn+ restore_*` to `*.pre-startup-migration-<captureId>.postgres.bak`. Stop writers before deleting directories. Doctor can reclaim orphans on the next capture. Never drop by prefix: restored stores can be live.
 
 **Before downgrading**, stop writers. Older Doctors can delete recoverable schemas after interrupted retirement.
 

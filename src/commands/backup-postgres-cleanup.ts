@@ -29,6 +29,7 @@ import {
   inspectDoctorPostgresCapture,
   listDoctorPostgresCaptures,
   PostgresCaptureDependencyError,
+  PostgresCaptureStagingError,
   verifyPostgresCaptureOnConnection,
 } from "../snapshot/database-backup-core.worker.js";
 import {
@@ -357,6 +358,15 @@ async function removeSelected(
         copy.nextStep = advice;
       }
       return advice;
+    }
+    if (error instanceof PostgresCaptureStagingError) {
+      const message = sanitizeTerminalText(error.message);
+      const copy = selected.find((item) => item.directory === error.directory);
+      if (copy) {
+        copy.reason = "staging-failed";
+        copy.nextStep = message;
+      }
+      return message;
     }
     if (error instanceof PostgresCaptureDependencyError) {
       const message = dependencyAdvice(error);
