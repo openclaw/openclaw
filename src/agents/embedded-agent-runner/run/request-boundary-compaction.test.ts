@@ -2633,6 +2633,7 @@ describe("idle summary held by keep-warm", () => {
   it.each([true, false])(
     "does not apply a ready summary that exceeds the verified input limit (at the trigger: %s)",
     async (atTrigger) => {
+      hookCalls.length = 0;
       const summary = `${heldSummary}${" detail".repeat(2_500)}`;
       const f = await idleSession({
         ...(atTrigger ? { endedAt: Date.now() } : {}),
@@ -2644,6 +2645,7 @@ describe("idle summary held by keep-warm", () => {
       expect(requests.map(isSummaryRequest)).toEqual(atTrigger ? [true] : []);
       expect(compactionEntries(f.manager)).toHaveLength(atTrigger ? 1 : 0);
       expect(JSON.stringify(compactionEntries(f.manager))).not.toContain(" detail detail");
+      expect(hookCalls.filter((call) => call === "hooks:before")).toHaveLength(1);
     },
   );
 

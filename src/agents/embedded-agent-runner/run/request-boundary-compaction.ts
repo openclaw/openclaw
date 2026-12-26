@@ -294,6 +294,7 @@ export function createRequestBoundaryCompaction(params: {
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
     };
+    let startAnnounced = false;
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
       source: {
@@ -304,7 +305,8 @@ export function createRequestBoundaryCompaction(params: {
     ): Promise<Error | undefined> => {
       const idle = source.precomputed;
       let compactionError: Error | undefined;
-      if (params.hookContext) {
+      if (params.hookContext && !startAnnounced) {
+        startAnnounced = true;
         const { runCompactionHooks } = await import("../compaction-hooks.js");
         await runCompactionHooks({
           ...params.hookContext,

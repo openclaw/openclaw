@@ -9,11 +9,14 @@ import { isLiveTestEnabled, logLiveProgress } from "../agents/live-test-helpers.
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 
 const apiKey = process.env.OPENAI_API_KEY?.trim();
-const describeLive = isLiveTestEnabled() && apiKey ? describe : describe.skip;
+const enabled =
+  isLiveTestEnabled() && isTruthyEnvValue(process.env.OPENCLAW_LIVE_BACKGROUND_COMPACTION);
+const describeLive = enabled && apiKey ? describe : describe.skip;
 const MODEL = process.env.OPENCLAW_LIVE_BACKGROUND_MODEL || "gpt-6-luna";
 const OTHER_MODEL = process.env.OPENCLAW_LIVE_BACKGROUND_OTHER_MODEL || "gpt-6.1-terra";
 const WINDOW = Number(process.env.OPENCLAW_LIVE_BACKGROUND_WINDOW || 100_000);
