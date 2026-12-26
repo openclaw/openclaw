@@ -20,7 +20,6 @@ const mocks = vi.hoisted(() => ({
     chatgptAccountId: "account",
   })),
   mergeRateLimitUpdate: vi.fn(),
-  clearRateLimitsCache: vi.fn(),
 }));
 
 vi.mock("./auth-bridge.js", () => ({
@@ -28,7 +27,6 @@ vi.mock("./auth-bridge.js", () => ({
 }));
 
 vi.mock("./rate-limit-cache.js", () => ({
-  clearCodexRateLimitsCache: mocks.clearRateLimitsCache,
   mergeCodexRateLimitsUpdate: mocks.mergeRateLimitUpdate,
 }));
 
@@ -200,24 +198,13 @@ it("installs shared handlers once per physical client", async () => {
     params: { rateLimits: { primary: { usedPercent: 12 } } },
   });
   send({
-    method: "account/updated",
-    params: { authMode: "chatgpt", planType: "pro", reason: "workspaceRoutingReady" },
-  });
-  await vi.waitFor(() => expect(mocks.mergeRateLimitUpdate).toHaveBeenCalledTimes(1));
-  expect(mocks.clearRateLimitsCache).not.toHaveBeenCalled();
-  send({
-    method: "account/updated",
-    params: { authMode: "chatgpt", planType: "pro" },
-  });
-  send({
     id: "refresh-1",
     method: "account/chatgptAuthTokens/refresh",
     params: { reason: "expired" },
   });
 
-  await vi.waitFor(() => expect(mocks.clearRateLimitsCache).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(mocks.mergeRateLimitUpdate).toHaveBeenCalledTimes(1));
   await vi.waitFor(() => expect(mocks.refreshAuth).toHaveBeenCalledTimes(1));
-  expect(mocks.clearRateLimitsCache).toHaveBeenCalledWith(client);
   expect(mocks.refreshAuth).toHaveBeenCalledWith({
     ...context,
     config: updatedContext.config,

@@ -6,13 +6,9 @@ const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
 
 type CodexRateLimitCacheState = {
-  value: JsonValue | undefined;
+  value: JsonValue;
   updatedAtMs: number;
-  resetCredits?: JsonValue;
-  resetCreditsUpdatedAtMs?: number;
   revision: number;
-  accountGeneration: number;
-  writeVersion: number;
 };
 
 const rateLimitsByClient = defineCodexBuildState(
@@ -20,112 +16,18 @@ const rateLimitsByClient = defineCodexBuildState(
   () => new WeakMap<CodexAppServerClient, CodexRateLimitCacheState>(),
 )();
 
-export function readCodexRateLimitsAccountGeneration(client: CodexAppServerClient): number {
-  return rateLimitsByClient.get(client)?.accountGeneration ?? 0;
-}
-
-export function readCodexRateLimitsWriteVersion(client: CodexAppServerClient): number {
-  return rateLimitsByClient.get(client)?.writeVersion ?? 0;
-}
-
 export function rememberCodexRateLimitsRead(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
-  source?: JsonValue,
-  expectedAccountGeneration?: number,
-  options?: {
-    allowPositiveCount?: boolean | ((limits: JsonValue) => boolean);
-    sourceWriteVersion?: number;
-  },
-): JsonValue | undefined {
-  if (value === undefined) {
-    return undefined;
+): void {
+  if (value !== undefined) {
+    const currentState = rateLimitsByClient.get(client);
+    rateLimitsByClient.set(client, {
+      value,
+      updatedAtMs: Date.now(),
+      revision: (currentState?.revision ?? 0) + Number(hasCodexRateLimit(value)),
+    });
   }
-  const current = rateLimitsByClient.get(client);
-  const currentGeneration = current?.accountGeneration ?? 0;
-  if (expectedAccountGeneration !== undefined && currentGeneration !== expectedAccountGeneration) {
-    return undefined;
-  }
-  const now = Date.now();
-  const incoming = rateLimitBuckets(value);
-  const cachedNewerThanSource =
-    options?.sourceWriteVersion !== undefined &&
-    (current?.writeVersion ?? 0) > options.sourceWriteVersion;
-  const limits = preserveSpendControl(
-    value,
-    incoming,
-    source,
-    current?.value,
-    cachedNewerThanSource,
-  );
-  const hasResetCredits = isJsonObject(limits) && Object.hasOwn(limits, "rateLimitResetCredits");
-  const resetCredits = hasResetCredits ? limits.rateLimitResetCredits : undefined;
-  const allowPositiveCount =
-    typeof options?.allowPositiveCount === "function"
-      ? options.allowPositiveCount(limits)
-      : options?.allowPositiveCount;
-  const cacheResetCredits =
-    hasResetCredits && !(allowPositiveCount === false && hasPositiveResetCount(resetCredits));
-  const storedValue = hasResetCredits
-    ? (({ rateLimitResetCredits: _rc, ...rest }) => rest)(limits)
-    : limits;
-  rateLimitsByClient.set(client, {
-    value: storedValue,
-    updatedAtMs: now,
-    ...(cacheResetCredits ? { resetCredits, resetCreditsUpdatedAtMs: now } : {}),
-    revision: (current?.revision ?? 0) + Number(incoming.some(([id]) => id === "codex")),
-    accountGeneration: currentGeneration,
-    writeVersion: (current?.writeVersion ?? 0) + 1,
-  });
-  return limits;
-}
-
-export function rememberCodexResetCreditsRead(
-  client: CodexAppServerClient,
-  value: JsonValue | undefined,
-  expectedAccountGeneration?: number,
-  options?: { allowPositiveCount?: boolean },
-): boolean {
-  const current = rateLimitsByClient.get(client);
-  const currentGeneration = current?.accountGeneration ?? 0;
-  if (expectedAccountGeneration !== undefined && currentGeneration !== expectedAccountGeneration) {
-    return false;
-  }
-  if (!isJsonObject(value) || !Object.hasOwn(value, "rateLimitResetCredits")) {
-    return true;
-  }
-  const resetCredits = value.rateLimitResetCredits;
-  if (options?.allowPositiveCount === false && hasPositiveResetCount(resetCredits)) {
-    if (current?.resetCreditsUpdatedAtMs !== undefined) {
-      rateLimitsByClient.set(client, {
-        value: current.value,
-        updatedAtMs: current.updatedAtMs,
-        revision: current.revision,
-        accountGeneration: currentGeneration,
-        writeVersion: current.writeVersion,
-      });
-    }
-    return true;
-  }
-  rateLimitsByClient.set(client, {
-    value: current?.value,
-    updatedAtMs: current?.updatedAtMs ?? 0,
-    resetCredits,
-    resetCreditsUpdatedAtMs: Date.now(),
-    revision: current?.revision ?? 0,
-    accountGeneration: currentGeneration,
-    writeVersion: current?.writeVersion ?? 0,
-  });
-  return true;
-}
-
-function hasPositiveResetCount(resetCredits: JsonValue | undefined): boolean {
-  return (
-    isJsonObject(resetCredits) &&
-    typeof resetCredits.availableCount === "number" &&
-    Number.isFinite(resetCredits.availableCount) &&
-    resetCredits.availableCount > 0
-  );
 }
 
 export function mergeCodexRateLimitsUpdate(
@@ -143,26 +45,7 @@ export function mergeCodexRateLimitsUpdate(
   rateLimitsByClient.set(client, {
     value: mergeRateLimitUpdate(current, update),
     updatedAtMs: Date.now(),
-    ...(currentState?.resetCreditsUpdatedAtMs !== undefined
-      ? {
-          resetCredits: currentState.resetCredits,
-          resetCreditsUpdatedAtMs: currentState.resetCreditsUpdatedAtMs,
-        }
-      : {}),
     revision: (currentState?.revision ?? 0) + Number(limitId === "codex"),
-    accountGeneration: currentState?.accountGeneration ?? 0,
-    writeVersion: (currentState?.writeVersion ?? 0) + 1,
-  });
-}
-
-export function clearCodexRateLimitsCache(client: CodexAppServerClient): void {
-  const current = rateLimitsByClient.get(client);
-  rateLimitsByClient.set(client, {
-    value: undefined,
-    updatedAtMs: 0,
-    revision: current?.revision ?? 0,
-    accountGeneration: (current?.accountGeneration ?? 0) + 1,
-    writeVersion: (current?.writeVersion ?? 0) + 1,
   });
 }
 
@@ -175,71 +58,10 @@ export function readRecentCodexRateLimits(
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
 ): JsonValue | undefined {
   const state = rateLimitsByClient.get(client);
-  if (!state || state.value === undefined) {
+  if (!state) {
     return undefined;
   }
-  const now = Date.now();
-  if (maxAgeMs <= 0 || now - state.updatedAtMs >= maxAgeMs) {
-    return undefined;
-  }
-  if (
-    state.resetCreditsUpdatedAtMs !== undefined &&
-    now - state.resetCreditsUpdatedAtMs < maxAgeMs &&
-    isJsonObject(state.value)
-  ) {
-    return { ...state.value, rateLimitResetCredits: state.resetCredits ?? null };
-  }
-  return state.value;
-}
-
-function preserveSpendControl(
-  value: JsonValue,
-  incoming: [string, JsonObject][],
-  source: JsonValue | undefined,
-  cached: JsonValue | undefined,
-  cachedNewerThanSource = false,
-): JsonValue {
-  if (!isJsonObject(value)) {
-    return value;
-  }
-  const flags = new Map<string, boolean>();
-  const prior = cachedNewerThanSource
-    ? [...rateLimitBuckets(source), ...rateLimitBuckets(cached)]
-    : [...rateLimitBuckets(cached), ...rateLimitBuckets(source)];
-  for (const [id, bucket] of [...prior, ...incoming]) {
-    if (typeof bucket.spendControlReached === "boolean") {
-      flags.set(id, bucket.spendControlReached);
-    }
-  }
-  if (!flags.size) {
-    return value;
-  }
-  const primary = readObjectField(value, "rateLimits");
-  const keyed = readObjectField(value, "rateLimitsByLimitId");
-  const result = { ...value };
-  const buckets = new Map(incoming);
-  if (primary) {
-    const id = readLimitId(primary);
-    result.rateLimits = withSpendControl(primary, flags.get(id));
-  }
-  for (const [id, reached] of flags) {
-    const bucket = buckets.get(id);
-    if (bucket) {
-      buckets.set(id, withSpendControl(bucket, reached));
-    } else if (reached) {
-      buckets.set(id, { limitId: id, spendControlReached: true });
-    }
-  }
-  if (keyed || buckets.size > (primary ? 1 : 0)) {
-    result.rateLimitsByLimitId = Object.fromEntries(buckets);
-  }
-  return result;
-}
-
-function withSpendControl(bucket: JsonObject, previous: JsonValue | undefined): JsonObject {
-  return bucket.spendControlReached == null && typeof previous === "boolean"
-    ? { ...bucket, spendControlReached: previous }
-    : bucket;
+  return maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs ? undefined : state.value;
 }
 
 function mergeRateLimitUpdate(current: JsonValue | undefined, update: JsonObject): JsonObject {
@@ -251,10 +73,7 @@ function mergeRateLimitUpdate(current: JsonValue | undefined, update: JsonObject
   const currentForLimit =
     readObjectField(currentByLimitId, limitId) ??
     (currentPrimaryLimitId === limitId ? currentPrimary : undefined);
-  const merged: JsonObject = withSpendControl(
-    { ...update, limitId },
-    currentForLimit?.spendControlReached,
-  );
+  const merged: JsonObject = { ...update, limitId };
   for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
     const previous = currentForLimit?.[key] ?? currentPrimary?.[key];
     if (merged[key] == null && previous != null) {
@@ -279,28 +98,26 @@ function mergeRateLimitUpdate(current: JsonValue | undefined, update: JsonObject
   };
 }
 
-function rateLimitBuckets(value: JsonValue | undefined): [string, JsonObject][] {
-  const entries: [string, JsonObject][] = [];
+function hasCodexRateLimit(value: JsonValue): boolean {
   if (!isJsonObject(value)) {
-    return entries;
+    return false;
   }
-  const primary = readObjectField(value, "rateLimits");
-  if (primary) {
-    entries.push([readLimitId(primary), primary]);
-  } else if (typeof value.spendControlReached === "boolean") {
-    entries.push([readLimitId(value), value]);
+  if (isJsonObject(value.rateLimits) && readLimitId(value.rateLimits) === "codex") {
+    return true;
   }
-  for (const [key, bucket] of Object.entries(readObjectField(value, "rateLimitsByLimitId") ?? {})) {
-    if (isJsonObject(bucket)) {
-      entries.push([readLimitId(bucket, key), bucket]);
-    }
+  if (!isJsonObject(value.rateLimitsByLimitId)) {
+    return false;
   }
-  return entries;
+  return Object.entries(value.rateLimitsByLimitId).some(([key, snapshot]) => {
+    const id =
+      isJsonObject(snapshot) && typeof snapshot.limitId === "string" ? snapshot.limitId.trim() : "";
+    return (id || key) === "codex";
+  });
 }
 
-function readLimitId(snapshot: JsonObject, fallback = "codex"): string {
+function readLimitId(snapshot: JsonObject): string {
   const value = snapshot.limitId;
-  return typeof value === "string" && value.trim() ? value.trim() : fallback;
+  return typeof value === "string" && value.trim() ? value.trim() : "codex";
 }
 
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {

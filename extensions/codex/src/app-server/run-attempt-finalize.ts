@@ -224,14 +224,12 @@ export async function finalizeCodexAttempt(
       signal: runAbortController.signal,
     });
     if (refreshedUsageLimitPromptError) {
-      enrichedPromptError = refreshedUsageLimitPromptError.promptError;
-    }
-    if (refreshedUsageLimitPromptError?.rateLimitsForProfile !== undefined) {
       await markCodexAuthProfileBlockedFromRateLimits({
         params,
         authProfileId: startupAuthProfileId,
         rateLimits: refreshedUsageLimitPromptError.rateLimitsForProfile,
       });
+      enrichedPromptError = refreshedUsageLimitPromptError.promptError;
     } else if (
       enrichedPromptError instanceof CodexUsageLimitPromptError &&
       state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&

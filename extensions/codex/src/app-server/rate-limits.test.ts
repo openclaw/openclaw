@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { JsonObject } from "./protocol.js";
-import { formatCalendarResetTime } from "./rate-limit-time.js";
+import type { JsonObject, JsonValue } from "./protocol.js";
 import {
   buildCodexAppServerUsageSnapshot,
-  describeCodexUsageLimitError,
   formatCodexUsageLimitErrorMessage,
   resolveCodexUsageLimitResetAtMs,
+  shouldRefreshCodexRateLimitsForUsageLimitMessage,
   summarizeCodexAccountRateLimits,
   summarizeCodexAccountUsage,
   summarizeCodexRateLimits,
@@ -37,14 +36,12 @@ const usageError = (params: Parameters<typeof formatCodexUsageLimitErrorMessage>
 describe("formatCodexUsageLimitErrorMessage", () => {
   it("does not infer a Codex usage limit from unrelated prose", () => {
     expect(formatCodexUsageLimitErrorMessage({ message: "Workspace usage limit" })).toBeUndefined();
+    expect(shouldRefreshCodexRateLimitsForUsageLimitMessage("temporary usage limit warning")).toBe(
+      false,
+    );
   });
 
-  it.each<{
-    name: string;
-    options: Parameters<typeof usageError>[0];
-    expected: RegExp;
-    rejected: RegExp;
-  }>([
+  it.each([
     {
       name: "preserves provider retry hints",
       options: {
@@ -72,13 +69,12 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         message: "Quota exceeded. Check your plan and billing details.",
         rateLimits: {
           rateLimits: bucket({ primary: window(0, null, null), rateLimitReachedType: null }),
-          rateLimitResetCredits: { availableCount: 1 },
         },
         rateLimitsAuthoritative: true,
       },
       expected:
         /current account usage does not report an exhausted limit.*Quota exceeded\. Check your plan and billing details\./,
-      rejected: /subscription usage limit|could not determine a reset time|banked reset|redeem/i,
+      rejected: /subscription usage limit|could not determine a reset time/,
     },
     {
       name: "does not infer availability from empty authoritative usage",
@@ -93,80 +89,6 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     const message = usageError(options);
     expect(message).toMatch(expected);
     expect(message).not.toMatch(rejected);
-  });
-
-  it("keeps zero resets out of quota notices", () => {
-    const rateLimits = {
-      ordinaryUsageAllowed: false,
-      rateLimits: bucket({ primary: window(100, null) }),
-    };
-    expect(
-      usageError({
-        rateLimits: { ...rateLimits, rateLimitResetCredits: { availableCount: 0 } },
-        nowMs,
-      }),
-    ).toBe(usageError({ rateLimits, nowMs }));
-  });
-
-  it.each<JsonObject>([
-    { spendControlReached: true, primary: window(100, null) },
-    { spendControlReached: true, primary: window(0, null) },
-    { spendControlReached: true },
-    { rateLimitReachedType: "workspace_owner_credits_depleted" },
-    { rateLimitReachedType: "workspace_member_credits_depleted" },
-    { rateLimitReachedType: "workspace_owner_usage_limit_reached" },
-    { rateLimitReachedType: "workspace_member_usage_limit_reached" },
-  ])("does not offer banked resets for workspace or spend-control blocks %j", (block) => {
-    const rateLimits = {
-      ordinaryUsageAllowed: false,
-      rateLimits: bucket(block),
-      rateLimitResetCredits: { availableCount: 1 },
-    };
-    const message = usageError({ rateLimits, nowMs });
-    expect(message).toContain("Codex reported a usage or quota limit.");
-    expect(message).not.toMatch(/banked reset|redeem/i);
-    const described = describeCodexUsageLimitError({
-      codexErrorInfo: "usageLimitExceeded",
-      rateLimits: {
-        ordinaryUsageAllowed: false,
-        rateLimits: bucket({ ...block, primary: window(100, nowSeconds + 3600) }),
-      },
-      nowMs,
-    });
-    expect(described?.message).toContain("Next reset in");
-    expect(described?.refreshMode).toBeUndefined();
-  });
-
-  it("honors account spend control when the only exhausted window is model-specific", () => {
-    const message = usageError({
-      rateLimits: {
-        ordinaryUsageAllowed: false,
-        ...byLimitId(
-          bucket({ spendControlReached: true, primary: window(35, nowSeconds + 1800) }),
-          {
-            model: bucket({ limitId: "model", primary: window(100, nowSeconds + 3600) }),
-          },
-        ),
-        rateLimitResetCredits: { availableCount: 1 },
-      },
-      nowMs,
-    });
-    expect(message).toContain("Next reset in");
-    expect(message).not.toMatch(/banked reset|redeem/i);
-  });
-  it("honors a windowless spend cap on another bucket when ordinary usage is blocked", () => {
-    const message = usageError({
-      rateLimits: {
-        ordinaryUsageAllowed: false,
-        ...byLimitId(bucket({ primary: window(100, nowSeconds + 3600) }), {
-          model: bucket({ limitId: "model", spendControlReached: true }),
-        }),
-        rateLimitResetCredits: { availableCount: 2 },
-      },
-      nowMs,
-    });
-    expect(message).toContain("Next reset in");
-    expect(message).not.toMatch(/banked reset|redeem/i);
   });
 });
 
@@ -300,58 +222,100 @@ describe("summarizeCodexRateLimits", () => {
     expect(summarizeCodexRateLimits(byLimitId(namedBucket({ planType: "plus" })))).toBeUndefined();
   });
 
-  it("includes available banked resets and qualified expiry in rate-limit summaries", () => {
+  it("summarizes banked reset credits with qualified earliest integer expiry without leaking voucher details", () => {
     const payload: JsonObject = {
-      ...byLimitId(namedBucket({ primary: window(42, nowSeconds + 3600) })),
+      rateLimits: namedBucket({ primary: window(100, nowSeconds + 3600) }),
       rateLimitResetCredits: {
-        availableCount: 3,
+        availableCount: 2,
         credits: [
-          { id: "missing-discriminants", expiresAt: nowSeconds + 60 },
-          { id: "missing-type", status: "available", expiresAt: nowSeconds + 70 },
-          { id: "missing-status", resetType: "codexRateLimits", expiresAt: nowSeconds + 80 },
           {
-            id: "expired",
+            id: "expired-secret",
             status: "available",
             resetType: "codexRateLimits",
-            expiresAt: nowSeconds,
+            expiresAt: nowSeconds - 60,
           },
           {
-            id: "spent",
+            id: "redeemed-secret",
             status: "redeemed",
             resetType: "codexRateLimits",
-            expiresAt: nowSeconds + 100,
-          },
-          { id: "other", status: "available", resetType: "unknown", expiresAt: nowSeconds + 200 },
-          {
-            id: "",
-            status: "available",
-            resetType: "codexRateLimits",
-            expiresAt: nowSeconds + 300,
+            expiresAt: nowSeconds + 600,
           },
           {
-            id: "invalid",
+            id: "other-type-secret",
             status: "available",
-            resetType: "codexRateLimits",
-            expiresAt: "invalid",
+            resetType: "other",
+            expiresAt: nowSeconds + 900,
           },
           {
-            id: "later",
-            status: "available",
-            resetType: "codexRateLimits",
-            expiresAt: nowSeconds + 8600,
+            id: "incomplete-secret",
+            expiresAt: nowSeconds + 1200,
           },
           {
-            id: "next",
+            id: "   ",
             status: "available",
             resetType: "codexRateLimits",
-            expiresAt: nowSeconds + 7200,
+            expiresAt: nowSeconds + 1500,
           },
-          { id: "permanent", expiresAt: null },
+          {
+            id: "fractional-secret",
+            status: "available",
+            resetType: "codexRateLimits",
+            expiresAt: nowSeconds + 1800.5,
+          },
+          {
+            id: "voucher-late",
+            status: "available",
+            resetType: "codexRateLimits",
+            title: "Secret Late Title",
+            expiresAt: nowSeconds + 7 * 86_400,
+          },
+          {
+            id: "voucher-early",
+            status: "available",
+            resetType: "codexRateLimits",
+            title: "Secret Early Title",
+            expiresAt: nowSeconds + 3 * 86_400,
+          },
         ],
       },
     };
-    expect(summarizeCodexRateLimits(payload, nowMs)).toBe(
-      `Codex: primary 58% left ⏱1h; Banked resets: 3 available (earliest known expires ${formatCalendarResetTime(nowMs + 7_200_000, nowMs)})`,
+
+    const summary = summarizeCodexRateLimits(payload, nowMs);
+    expect(summary).toContain(
+      "Codex: primary 0% left ⏱1h; Banked resets: 2 available (earliest known expires ",
     );
+    expect(summary).toContain("Nov 17");
+    expect(summary).not.toMatch(/secret|voucher|Title|Nov 21/i);
+  });
+
+  it("renders authoritative count-only banked resets without expiry and preserves zero or invalid inventory", () => {
+    const base = { rateLimits: namedBucket({ primary: window(25, nowSeconds + 3600) }) };
+
+    expect(
+      summarizeCodexRateLimits(
+        { ...base, rateLimitResetCredits: { availableCount: 2, credits: null } },
+        nowMs,
+      ),
+    ).toBe("Codex: primary 75% left ⏱1h; Banked resets: 2 available");
+
+    expect(
+      summarizeCodexRateLimits(
+        { rateLimitResetCredits: { availableCount: 1, credits: [] } },
+        nowMs,
+      ),
+    ).toBe("Banked resets: 1 available");
+
+    const ignored: JsonValue[] = [
+      null,
+      { availableCount: 0, credits: [] },
+      { availableCount: -1 },
+      { availableCount: 1.5 },
+      { availableCount: "2" },
+    ];
+    for (const rateLimitResetCredits of ignored) {
+      expect(summarizeCodexRateLimits({ ...base, rateLimitResetCredits }, nowMs)).toBe(
+        "Codex: primary 75% left ⏱1h",
+      );
+    }
   });
 });

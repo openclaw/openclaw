@@ -281,9 +281,6 @@ export function registerCodexUsageLimitTests() {
             }
             throwUsageError();
           }
-          if (method === "account/rateLimits/read") {
-            throw new Error("Account usage unavailable.");
-          }
           return undefined;
         });
         if (!primary) {
@@ -291,7 +288,6 @@ export function registerCodexUsageLimitTests() {
         }
         const params = createUsageParams(primary ? "agent" : undefined);
         const result = await runCodexAppServerAttempt(params);
-        expectRateRead(harness, true);
         if (primary) {
           expect(readAttemptTerminal(result).promptErrorSource).toBe("prompt");
           expectResetError(result);
@@ -372,33 +368,19 @@ export function registerCodexUsageLimitTests() {
     });
 
     it.each([
-      { error: usageError, blocked: true, inventoryAvailable: false },
-      { error: usageError, blocked: true, inventoryAvailable: true },
+      { error: usageError, blocked: true },
       {
         error: {
           message: "Too many requests; please retry later.",
           codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
         },
         blocked: false,
-        inventoryAvailable: false,
       },
     ])(
-      "blocks only native usage exhaustion with trusted in-turn limits: $blocked (inventory $inventoryAvailable)",
-      async ({ error, blocked, inventoryAvailable }) => {
+      "blocks only native usage exhaustion with trusted in-turn limits: $blocked",
+      async ({ error, blocked }) => {
         const resetsAt = Math.ceil(Date.now() / 1000) + 120;
-        const harness = createStartedThreadHarness(async (method) => {
-          if (method === "account/rateLimits/read") {
-            if (inventoryAvailable) {
-              return {
-                ordinaryUsageAllowed: null,
-                rateLimits: {},
-                rateLimitResetCredits: { availableCount: 1 },
-              };
-            }
-            throw new Error("Account usage unavailable.");
-          }
-          return undefined;
-        });
+        const harness = createStartedThreadHarness(async () => undefined);
         const params = createUsageParams("trusted-streamed-usage-limit-agent");
         saveAuthProfileStore(params.authProfileStore, params.agentDir);
 
@@ -409,44 +391,14 @@ export function registerCodexUsageLimitTests() {
 
         const result = await run;
 
-        const promptError = expectUsageLimitPromptError(result);
-        expect(promptError.message).toContain(blocked ? "Next reset in" : error.message);
-        if (inventoryAvailable) {
-          expect(promptError.message).toContain("1 banked reset is available");
-        }
+        expect(expectUsageLimitPromptError(result).message).toContain(
+          blocked ? "Next reset in" : error.message,
+        );
         expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBe(
           blocked ? resetsAt * 1000 : undefined,
         );
-        expectRateRead(harness, blocked);
+        expectRateRead(harness, false);
       },
     );
-
-    it("uses the latest healthy in-turn quota for streamed cooldown persistence after a count-only refresh", async () => {
-      const resetsAt = Math.ceil(Date.now() / 1000) + 120;
-      const harness = createStartedThreadHarness(async (method) => {
-        if (method === "account/rateLimits/read") {
-          await harness.notify({
-            method: "account/rateLimits/updated",
-            params: { rateLimits: { limitId: "codex", primary: { usedPercent: 10 } } },
-          });
-          throw new Error("Account usage unavailable.");
-        }
-        return undefined;
-      });
-      const params = createUsageParams("recovered-streamed-usage-limit-agent");
-      saveAuthProfileStore(params.authProfileStore, params.agentDir);
-
-      const run = runCodexAppServerAttempt(params);
-      await waitForRequest(harness, run, "turn/start");
-      await harness.notify(rateLimitsUpdated(resetsAt));
-      await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error: usageError }));
-
-      const result = await run;
-
-      const promptError = expectUsageLimitPromptError(result);
-      expect(promptError.message).toContain("Next reset in");
-      expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
-      expectRateRead(harness, true);
-    });
   });
 }

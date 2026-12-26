@@ -33,7 +33,7 @@ import {
 } from "./client-workspace-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type CodexServiceTier } from "./protocol.js";
-import { clearCodexRateLimitsCache, mergeCodexRateLimitsUpdate } from "./rate-limit-cache.js";
+import { mergeCodexRateLimitsUpdate } from "./rate-limit-cache.js";
 import { withTimeout } from "./timeout.js";
 
 type ThreadRelease = CodexAppServerLiveThreadOwnership["release"];
@@ -206,15 +206,6 @@ export function ensureCodexAppServerClientRuntime(
       if (previous) {
         runtime.workspaceReferences.set(threadId, { ...previous, needsReintroduction: true });
       }
-    }
-    if (notification.method === "account/updated") {
-      if (
-        !isJsonObject(notification.params) ||
-        notification.params.reason !== "workspaceRoutingReady"
-      ) {
-        clearCodexRateLimitsCache(client);
-      }
-      return;
     }
     if (notification.method === "account/rateLimits/updated") {
       mergeCodexRateLimitsUpdate(client, notification.params);

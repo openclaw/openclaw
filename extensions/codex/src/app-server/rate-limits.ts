@@ -13,7 +13,6 @@ import {
   normalizeOptionalString,
   parseStrictFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { parse as parseSemver } from "semver";
 import { z } from "zod";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
@@ -23,7 +22,6 @@ import {
 } from "./rate-limit-time.js";
 
 const CODEX_LIMIT_ID = "codex";
-const CODEX_COMPACT_RATE_LIMITS_VERSION = "0.154.0";
 const CODEX_RESERVE_ROUTE = "gpt-reserve";
 const CODEX_RESERVE_USAGE_NOTICE =
   "Luna Reserve is a separate, backend-authorized route. Ordinary Luna does not use this reserve, even with Fast off. An unused reserve does not establish eligibility or per-request billing. Ordinary usage may consume credits after included limits are reached.";
@@ -65,13 +63,11 @@ const rateLimitSnapshotSchema = z
     primary: rateLimitWindowSchema,
     secondary: rateLimitWindowSchema,
     credits: creditsSchema,
-    spendControlReached: optionalBoolean,
   })
   .transform((snapshot) => ({
     primary: snapshot.primary,
     secondary: snapshot.secondary,
     credits: snapshot.credits,
-    spendControlReached: snapshot.spendControlReached,
     limitId: normalizeOptionalString(snapshot.limitId),
     limitName: normalizeOptionalString(snapshot.limitName),
     planType: normalizeOptionalString(snapshot.planType),
@@ -97,55 +93,13 @@ export type CodexAccountUsageSummary = {
   blockingReason?: string;
 };
 
-type CodexUsageLimitErrorParams = {
+export function formatCodexUsageLimitErrorMessage(params: {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
-  resetCreditsRateLimits?: JsonValue;
-  spendControlReached?: boolean;
   rateLimitsAuthoritative?: boolean;
-  priorRateLimitReachedType?: string;
   nowMs?: number;
-};
-
-export function hasCodexSpendControlReached(value: JsonValue | undefined): boolean {
-  return collectCodexRateLimitSnapshots(value).some((snapshot) => snapshot.spendControlReached);
-}
-
-export function resolveCodexRateLimitsReadParams(
-  serverVersion: string | undefined,
-): { excludeResetCreditDetails: true } | undefined {
-  const version = serverVersion ? parseSemver(serverVersion) : null;
-  return (version?.compare(CODEX_COMPACT_RATE_LIMITS_VERSION) ?? -1) >= 0
-    ? { excludeResetCreditDetails: true }
-    : undefined;
-}
-
-const NON_REDEEMABLE_REACHED_TYPES = new Set([
-  "workspace_owner_credits_depleted",
-  "workspace_member_credits_depleted",
-  "workspace_owner_usage_limit_reached",
-  "workspace_member_usage_limit_reached",
-]);
-
-function isNonRedeemableReachedType(type: string | undefined): boolean {
-  return type !== undefined && NON_REDEEMABLE_REACHED_TYPES.has(type);
-}
-
-export function formatCodexUsageLimitErrorMessage(
-  params: CodexUsageLimitErrorParams,
-): string | undefined {
-  return describeCodexUsageLimitError(params)?.message;
-}
-
-export function describeCodexUsageLimitError(params: CodexUsageLimitErrorParams):
-  | {
-      message: string;
-      refreshMode?: "full" | "count-only";
-      canOfferResetCredits: boolean;
-      offersResetCredits: boolean;
-    }
-  | undefined {
+}): string | undefined {
   const message = normalizeOptionalString(params.message);
   if (params.codexErrorInfo !== "usageLimitExceeded") {
     return undefined;
@@ -161,19 +115,14 @@ export function describeCodexUsageLimitError(params: CodexUsageLimitErrorParams)
     : undefined;
   if (
     params.rateLimitsAuthoritative &&
-    !params.resetCreditsRateLimits &&
     ((ordinaryUsageAllowed === true && !blockingSnapshot) ||
       (ordinaryUsageAllowed === undefined && usageSummary?.blocked === false))
   ) {
-    return {
-      message: [
-        CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE,
-        ...(message ? [message] : []),
-        "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
-      ].join(" "),
-      canOfferResetCredits: false,
-      offersResetCredits: false,
-    };
+    return [
+      CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE,
+      ...(message ? [message] : []),
+      "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
+    ].join(" ");
   }
   const blockingReset = blockingSnapshot
     ? selectSnapshotBlockingReset(blockingSnapshot, nowMs)
@@ -202,56 +151,19 @@ export function describeCodexUsageLimitError(params: CodexUsageLimitErrorParams)
       parts.push("OpenClaw could not determine a reset time from Codex.");
     }
   }
-  const accountBlock = allSnapshots.find(isCodexLimitSnapshot);
-  const refreshSnapshots = params.resetCreditsRateLimits
-    ? collectCodexRateLimitSnapshots(params.resetCreditsRateLimits)
-    : [];
-  const refreshAccountBlock = refreshSnapshots.find(isCodexLimitSnapshot);
-  const refreshForBlockingLimit = blockingSnapshot
-    ? refreshSnapshots.find(
-        (snapshot) =>
-          (snapshot.limitId ?? CODEX_LIMIT_ID) === (blockingSnapshot.limitId ?? CODEX_LIMIT_ID),
-      )
-    : undefined;
-  const refreshOrdinaryUsageAllowed = readOrdinaryUsageAllowed(params.resetCreditsRateLimits);
-  const canOfferResetCredits =
-    !params.spendControlReached &&
-    !allSnapshots.some((snapshot) => snapshot.spendControlReached) &&
-    !refreshSnapshots.some((snapshot) => snapshot.spendControlReached) &&
-    !isNonRedeemableReachedType(blockingSnapshot?.rateLimitReachedType) &&
-    !isNonRedeemableReachedType(accountBlock?.rateLimitReachedType) &&
-    !isNonRedeemableReachedType(refreshAccountBlock?.rateLimitReachedType) &&
-    !isNonRedeemableReachedType(refreshForBlockingLimit?.rateLimitReachedType) &&
-    !isNonRedeemableReachedType(params.priorRateLimitReachedType) &&
-    refreshOrdinaryUsageAllowed !== true &&
-    (ordinaryUsageAllowed === false ||
-      (ordinaryUsageAllowed === undefined &&
-        blockingSnapshot !== undefined &&
-        isCodexLimitSnapshot(blockingSnapshot)));
-  const count = canOfferResetCredits
-    ? readResetCount(params.resetCreditsRateLimits ?? params.rateLimits)
-    : undefined;
-  const offersResetCredits = Boolean(count && count > 0);
-  if (offersResetCredits) {
-    parts.push(`${count} banked reset${count === 1 ? " is" : "s are"} available.`);
-    recoveryAction += ", redeem a banked reset in Codex (/usage) or ChatGPT usage settings";
-  }
   parts.push(
     `${recoveryAction}, use another Codex account if available, or switch to another configured model/provider.`,
   );
-  const hasKnownResetCount = readResetCount(params.rateLimits) !== undefined;
-  return {
-    message: parts.join(" "),
-    canOfferResetCredits,
-    offersResetCredits,
-    ...(!params.rateLimitsAuthoritative
-      ? !nextReset
-        ? { refreshMode: "full" as const }
-        : canOfferResetCredits && !hasKnownResetCount
-          ? { refreshMode: "count-only" as const }
-          : {}
-      : {}),
-  };
+  return parts.join(" ");
+}
+
+export function shouldRefreshCodexRateLimitsForUsageLimitMessage(
+  message: string | null | undefined,
+): boolean {
+  const text = normalizeOptionalString(message);
+  return Boolean(
+    text?.startsWith(CODEX_USAGE_LIMIT_MESSAGE_PREFIX) && !text.includes("Next reset "),
+  );
 }
 
 export function summarizeCodexRateLimits(
@@ -275,6 +187,43 @@ export function summarizeCodexRateLimits(
     return undefined;
   }
   return [summaries.join("; "), reserveUsageNotice(snapshots)].filter(Boolean).join(". ");
+}
+
+function readResetCount(value: unknown): number | undefined {
+  return isJsonObject(value) && isJsonObject(value.rateLimitResetCredits)
+    ? asSafeIntegerInRange(value.rateLimitResetCredits.availableCount, { min: 0 })
+    : undefined;
+}
+
+function earliestKnownResetExpiry(value: JsonValue | undefined, nowMs: number): number | undefined {
+  const credits =
+    isJsonObject(value) && isJsonObject(value.rateLimitResetCredits)
+      ? value.rateLimitResetCredits.credits
+      : undefined;
+  let earliest: number | undefined;
+  for (const credit of Array.isArray(credits) ? credits : []) {
+    if (
+      !isJsonObject(credit) ||
+      !normalizeOptionalString(credit.id) ||
+      credit.status !== "available" ||
+      credit.resetType !== "codexRateLimits" ||
+      typeof credit.expiresAt !== "number" ||
+      !Number.isSafeInteger(credit.expiresAt)
+    ) {
+      continue;
+    }
+    const expiresAt = resolveExpiresAtMsFromEpochSeconds(credit.expiresAt, {
+      maxMs: MAX_DATE_TIMESTAMP_MS,
+    });
+    if (
+      expiresAt !== undefined &&
+      expiresAt > nowMs &&
+      (earliest === undefined || expiresAt < earliest)
+    ) {
+      earliest = expiresAt;
+    }
+  }
+  return earliest;
 }
 
 export function hasCodexRateLimitSnapshots(value: JsonValue | undefined): boolean {
@@ -418,42 +367,6 @@ export function buildCodexAppServerUsageSnapshot(
   return result;
 }
 
-function readResetCount(value: unknown): number | undefined {
-  return isJsonObject(value) && isJsonObject(value.rateLimitResetCredits)
-    ? asSafeIntegerInRange(value.rateLimitResetCredits.availableCount, { min: 0 })
-    : undefined;
-}
-
-function earliestKnownResetExpiry(value: JsonValue | undefined, nowMs: number): number | undefined {
-  const credits =
-    isJsonObject(value) && isJsonObject(value.rateLimitResetCredits)
-      ? value.rateLimitResetCredits.credits
-      : undefined;
-  let earliest: number | undefined;
-  for (const credit of Array.isArray(credits) ? credits : []) {
-    if (
-      !isJsonObject(credit) ||
-      !normalizeOptionalString(credit.id) ||
-      credit.status !== "available" ||
-      credit.resetType !== "codexRateLimits" ||
-      typeof credit.expiresAt !== "number"
-    ) {
-      continue;
-    }
-    const expiresAt = resolveExpiresAtMsFromEpochSeconds(credit.expiresAt, {
-      maxMs: MAX_DATE_TIMESTAMP_MS,
-    });
-    if (
-      expiresAt !== undefined &&
-      expiresAt > nowMs &&
-      (earliest === undefined || expiresAt < earliest)
-    ) {
-      earliest = expiresAt;
-    }
-  }
-  return earliest;
-}
-
 function selectBlockingRateLimitSnapshot(
   snapshots: RateLimitSnapshot[],
   ordinaryUsageAllowed?: boolean | null,
@@ -495,22 +408,13 @@ function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
     return [rateLimitSnapshotSchema.parse(value)];
   }
   const byLimitId = value.rateLimitsByLimitId;
-  if (!isJsonObject(byLimitId)) {
-    const primary = value.rateLimits;
-    return isJsonObject(primary) && isRateLimitSnapshot(primary)
-      ? [rateLimitSnapshotSchema.parse(primary)]
-      : [];
-  }
-  const snapshots: RateLimitSnapshot[] = [];
-  for (const key of sortedRateLimitKeys(Object.keys(byLimitId))) {
-    const bucket = byLimitId[key];
-    if (isJsonObject(bucket) && isRateLimitSnapshot(bucket)) {
-      const snapshot = rateLimitSnapshotSchema.parse(bucket);
-      snapshot.limitId ??= key;
-      snapshots.push(snapshot);
-    }
-  }
-  return snapshots;
+  const snapshots = isJsonObject(byLimitId)
+    ? sortedRateLimitKeys(Object.keys(byLimitId)).map((key) => byLimitId[key])
+    : [value.rateLimits];
+  return snapshots
+    .filter(isJsonObject)
+    .filter(isRateLimitSnapshot)
+    .map((snapshot) => rateLimitSnapshotSchema.parse(snapshot));
 }
 
 function readOrdinaryUsageAllowed(value: JsonValue | undefined): boolean | null | undefined {
@@ -534,7 +438,6 @@ function isRateLimitSnapshot(value: JsonObject): boolean {
   return (
     isJsonObject(value.primary) ||
     isJsonObject(value.secondary) ||
-    typeof value.spendControlReached === "boolean" ||
     value.rateLimitReachedType !== undefined ||
     value.limitId !== undefined ||
     value.limitName !== undefined
