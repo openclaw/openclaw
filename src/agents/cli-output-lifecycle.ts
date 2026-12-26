@@ -3,7 +3,9 @@ import { formatErrorMessage } from "../infra/errors.js";
 import type {
   CliBackendConfig,
   CliBackendParseJsonlLifecycleEvent,
+  CliBackendParseJsonlRetryEvent,
   CliBackendParsedJsonlLifecycleEvent,
+  CliBackendParsedJsonlRetryEvent,
 } from "../plugins/cli-backend.types.js";
 import type { CliCompactionDelta } from "./cli-output-contracts.js";
 
@@ -12,19 +14,25 @@ export function parseCliBackendLifecycleLine(params: {
   backendId: string;
   backend: CliBackendConfig;
   parse?: CliBackendParseJsonlLifecycleEvent;
+  parseRetry?: CliBackendParseJsonlRetryEvent;
   observe?: (line: string) => void;
-}): { events: readonly CliBackendParsedJsonlLifecycleEvent[] } | { errorText: string } | undefined {
-  if (!params.parse && !params.observe) {
+}):
+  | {
+      events: readonly CliBackendParsedJsonlLifecycleEvent[];
+      retry?: CliBackendParsedJsonlRetryEvent;
+    }
+  | { errorText: string }
+  | undefined {
+  if (!params.parse && !params.parseRetry && !params.observe) {
     return undefined;
   }
   try {
     params.observe?.(params.line);
-    const parsed = params.parse?.(params.line, {
-      backendId: params.backendId,
-      backend: params.backend,
-    });
+    const context = { backendId: params.backendId, backend: params.backend };
+    const parsed = params.parse?.(params.line, context);
     if (parsed == null) {
-      return undefined;
+      const retry = params.parseRetry?.(params.line, context);
+      return retry ? { events: [], retry } : undefined;
     }
     return { events: "kind" in parsed ? [parsed] : parsed };
   } catch (error) {

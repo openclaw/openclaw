@@ -325,6 +325,18 @@ export type CliBackendParseJsonlLifecycleEvent = (
   | null
   | undefined;
 
+export type CliBackendParsedJsonlRetryEvent = {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  reason: "rate_limit" | "overloaded" | "server_error" | "timeout";
+};
+
+export type CliBackendParseJsonlRetryEvent = (
+  line: string,
+  ctx: CliBackendParseJsonlEventContext,
+) => CliBackendParsedJsonlRetryEvent | null | undefined;
+
 export type CliBackendAuthEpochMode = "combined" | "profile-only";
 
 export type CliBackendNativeToolMode = "none" | "always-on" | "selectable";
@@ -437,6 +449,7 @@ type CliBackendPluginBase = {
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   classifyErrorCode?: (message: string) => string | undefined;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
+  parseJsonlRetryEvent?: CliBackendParseJsonlRetryEvent;
   nativeToolMode?: CliBackendNativeToolMode;
   hostOwnedTools?: readonly string[];
   sideQuestionToolMode?: CliBackendSideQuestionToolMode;

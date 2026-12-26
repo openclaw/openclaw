@@ -266,11 +266,13 @@ export async function executeCliProcess(params: {
         parseJsonlEvent: context.backendResolved.parseJsonlEvent,
         onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
+        parseJsonlRetryEvent: context.backendResolved.parseJsonlRetryEvent,
         onAssistantDelta: params.events.emitCliAssistantDelta,
         onCompletedReply: params.events.emitCliCompletedReply,
         onThinkingDelta: params.events.emitCliThinkingDelta,
         onThinkingProgress: params.events.emitCliThinkingProgress,
         onCompaction: params.events.emitCliCompaction,
+        onRetry: params.events.emitCliRetry,
         onToolUseStart: (tool) => {
           if (webSearch) {
             searchCalls += 1;

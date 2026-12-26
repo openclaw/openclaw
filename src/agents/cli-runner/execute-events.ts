@@ -11,6 +11,7 @@ import {
 } from "../../infra/agent-events.js";
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { markToolExecutionLivenessDiagnosticEvent } from "../../infra/diagnostic-tool-execution-liveness.js";
+import type { CliBackendParsedJsonlRetryEvent } from "../../plugins/cli-backend.types.js";
 import { projectProgressCardChannelUpdate } from "../../session-cards/progress-card-channel-summary.js";
 import { isAgentPlanProgressToolName } from "../../session-cards/progress-card-input.js";
 import { projectAgentActivityItem } from "../agent-activity-presentation.js";
@@ -515,6 +516,22 @@ export function createCliEventHandlers(params: {
     }
     emitLiveEvent("compaction", () => ({ ...event, backend: context.backendResolved.id }));
   };
+  const emitCliRetry = ({
+    attempt,
+    maxRetries,
+    delayMs,
+    reason,
+  }: CliBackendParsedJsonlRetryEvent) => {
+    emitLiveEvent("run_status", () => ({
+      phase: "retrying",
+      message: `${reason === "rate_limit" ? "Waiting for rate limit" : "Provider temporarily unavailable"}. Retrying in ${Math.ceil(delayMs / 1_000)}s (${attempt}/${maxRetries}).`,
+      delayMs,
+      retryAt: Date.now() + delayMs,
+      attempt,
+      maxAttempts: maxRetries,
+      reason,
+    }));
+  };
   const finalizeParsedTools = () => {
     for (const [toolCallId, activeTool] of Array.from(activeParsedTools)) {
       emitParsedToolTerminal({
@@ -668,6 +685,7 @@ export function createCliEventHandlers(params: {
     emitParsedToolUseStart,
     emitParsedToolResult,
     emitCliCompaction,
+    emitCliRetry,
     finalizeParsedTools,
     emitCliCommentaryText,
     emitCliAssistantDelta,
