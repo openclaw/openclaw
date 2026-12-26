@@ -384,6 +384,61 @@ it.each([
   },
 );
 
+it("enforces a confirmed swap overrun without waiting for optional status metadata", async () => {
+  const blocked = createDeferred<string>();
+  const { onLimit } = watch();
+  mockFiles({ "/proc/100/status": "VmRSS: 80 kB\n" });
+  await vi.advanceTimersByTimeAsync(5000);
+  procfs.readFile.mockImplementation(async (file) =>
+    file.endsWith("/status")
+      ? blocked.promise
+      : "rollup\nRss: 80 kB\nPss: 80 kB\nSwap: 80 kB\nSwapPss: 80 kB\n",
+  );
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(onLimit).toHaveBeenCalledOnce();
+  blocked.resolve("VmRSS: 80 kB\nVmSwap: 80 kB\n");
+});
+
+it("does not wait on a RAM-only contender for a confirmed swap breach", async () => {
+  const blocked = createDeferred<string>();
+  const usage = createDeferred<HostExecMemoryUsage>();
+  procfs.readFile.mockImplementation(async (file) =>
+    file.endsWith("/status") ? "VmRSS: 80 kB\n" : blocked.promise,
+  );
+  const ordinary = watch();
+  const onLimit = vi.fn();
+  stops.push(
+    watchHostExecMemory({ readUsage: () => usage.promise, onLimit, onDiagnostic: vi.fn() }),
+  );
+  await vi.advanceTimersByTimeAsync(1000);
+  usage.resolve({ memoryBytes: 0, swapBytes: 96 * 1024 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onLimit).toHaveBeenCalledOnce();
+  expect(ordinary.onLimit).not.toHaveBeenCalled();
+  blocked.resolve("rollup\nPss: 80 kB\n");
+});
+
+it("refreshes the root's shared charge when a child only permits status reads", async () => {
+  const files = {
+    "/proc/100/status": "VmRSS: 120 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nRss: 120 kB\nPss: 40 kB\n",
+    "/proc/100/task/100/children": "101",
+    "/proc/101/status": "VmRSS: 16 kB\n",
+  };
+  const reads = mockFiles(files, undefined, "EACCES");
+  procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+  const { onLimit } = watch();
+  await vi.advanceTimersByTimeAsync(2000);
+  files["/proc/100/status"] = "VmRSS: 40 kB\n";
+  files["/proc/100/smaps_rollup"] = "rollup\nRss: 40 kB\nPss: 40 kB\n";
+  await vi.advanceTimersByTimeAsync(5000);
+  reads.mockClear();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(reads).toHaveBeenCalledWith("/proc/101/status");
+  expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
+  expect(onLimit).not.toHaveBeenCalled();
+});
+
 it.each([0, 96])(
   "resumes cheap reads after processes release pages with %i kB of backing shmem swap",
   async (shmem) => {

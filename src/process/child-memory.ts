@@ -11,7 +11,6 @@ import { readSmallKernelFile, supportsKernelReadBuffer } from "./small-kernel-fi
 const rssField = Buffer.from("\nVmRSS:");
 const swapField = Buffer.from("\nVmSwap:");
 const rollupRssField = Buffer.from("\nRss:");
-const rollupSwapField = Buffer.from("\nSwap:");
 const pssField = Buffer.from("\nPss:");
 const swapPssField = Buffer.from("\nSwapPss:");
 const quietIntervalMs = 5000;
@@ -79,7 +78,6 @@ function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
 type SampledMemory = HostExecMemoryUsage & {
   exact?: boolean;
   rssBytes?: number;
-  vmSwapBytes?: number;
 };
 type Census = {
   memory: (pid: number) => Promise<SampledMemory>;
@@ -174,17 +172,12 @@ function createCensus(): { regular: Census; exact: Census } {
     try {
       const rollup = await readSmallKernelFile(`/proc/${pid}/smaps_rollup`);
       if (rollup.includes(pssField)) {
-        const status =
-          readStatusNumber(rollup, rollupSwapField) > 0
-            ? await readStatus(pid).catch(() => undefined)
-            : undefined;
         return {
           memoryBytes: readStatusNumber(rollup, pssField) * 1024,
           swapBytes: readStatusNumber(rollup, swapPssField) * 1024,
           rssBytes: rollup.includes(rollupRssField)
             ? readStatusNumber(rollup, rollupRssField) * 1024
             : undefined,
-          vmSwapBytes: status?.swapBytes,
           exact: true,
         };
       }
@@ -197,7 +190,9 @@ function createCensus(): { regular: Census; exact: Census } {
       return rollup;
     }
     const status = await readStatus(pid);
-    return status ? { ...status, exact: true } : { memoryBytes: 0, swapBytes: 0, exact: true };
+    return status
+      ? { ...status, rssBytes: status.memoryBytes, exact: true }
+      : { memoryBytes: 0, swapBytes: 0, rssBytes: 0, exact: true };
   });
   const memory = shareReads(async (pid: number): Promise<SampledMemory> => {
     const budget = owner.budget;
@@ -376,7 +371,6 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
   usage.memoryBytes = snapshot.extra.memoryBytes;
   usage.swapBytes = snapshot.extra.swapBytes;
   let rssBytes: number | undefined = watch.overcount ? 0 : undefined;
-  let vmSwapBytes = 0;
   let newDescendant = false;
   for (const [pid, charge] of snapshot.pids) {
     const oldCharge = previous.pids.get(pid);
@@ -385,13 +379,11 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
     usage.swapBytes += charge.swapBytes;
     if (rssBytes !== undefined) {
       rssBytes = charge.rssBytes === undefined ? undefined : rssBytes + charge.rssBytes;
-      vmSwapBytes += charge.vmSwapBytes ?? 0;
     }
     updatePidCharge(watch, pid, oldCharge, charge);
   }
   if (watch.overcount && rssBytes !== undefined) {
     watch.overcount.memoryBytes = Math.max(0, rssBytes - usage.memoryBytes);
-    watch.overcount.swapBytes = Math.max(0, vmSwapBytes - usage.swapBytes);
   }
   watch.snapshot = snapshot;
   return newDescendant;
@@ -531,7 +523,11 @@ function assess() {
             return true;
           }
           for (const charge of watch.snapshot.pids.values()) {
-            if (charge.exact === false && nearBudget(charge, budget)) {
+            if (
+              charge.exact === false &&
+              charge[confirmedDimension] > 0 &&
+              charge[confirmedDimension] >= limit / 2
+            ) {
               return true;
             }
           }
@@ -694,6 +690,11 @@ export function watchHostExecMemory(
             memoryBytes: Math.max(0, memoryBytes - watch.usage.memoryBytes),
             swapBytes: Math.max(0, swapBytes - watch.usage.swapBytes),
           };
+        } else if (
+          watch.overcount &&
+          (!watch.usage.swapBytes || watch.usage.swapBytes !== swapBytes)
+        ) {
+          watch.overcount.swapBytes = 0;
         }
         intervalMs = newDescendant ? 1000 : quietIntervalMs;
         assess();
