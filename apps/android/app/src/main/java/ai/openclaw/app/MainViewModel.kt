@@ -48,6 +48,9 @@ import ai.openclaw.app.ui.GatewayProxyAuthAction
 import ai.openclaw.app.ui.GatewaySavedAuthAction
 import ai.openclaw.app.ui.LaunchBrowserSignIn
 import ai.openclaw.app.ui.SettingsRoute
+import ai.openclaw.app.ui.chat.CHAT_COMPOSER_MAX_ATTACHMENTS
+import ai.openclaw.app.ui.chat.ChatAttachmentTooLargeException
+import ai.openclaw.app.ui.chat.ChatComposerAttachmentNotice
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
@@ -2012,17 +2015,24 @@ class MainViewModel internal constructor(
     mediaAuthorizationId: String,
     mainSessionKey: String,
     expectedCount: Int,
-    load: suspend () -> List<PendingAttachment>,
+    load: suspend (Int) -> PendingAttachment,
   ): Job? {
     val importId =
       chatComposerState.beginMediaImport(owner, mediaAuthorizationId, mainSessionKey) ?: return null
     return viewModelScope.launch(Dispatchers.IO) {
       try {
-        val loaded = runCatchingCancellable { load() }.getOrDefault(emptyList())
+        var tooLarge: ChatComposerAttachmentNotice.TooLarge? = null
+        val loaded =
+          (0 until minOf(expectedCount, CHAT_COMPOSER_MAX_ATTACHMENTS)).mapNotNull { index ->
+            runCatchingCancellable { load(index) }
+              .onFailure { if (it is ChatAttachmentTooLargeException && tooLarge == null) tooLarge = it.notice }
+              .getOrNull()
+          }
         chatComposerState.completeMediaImport(
           importId = importId,
           candidates = loaded,
           failedCount = expectedCount - loaded.size,
+          tooLarge = tooLarge,
         )
       } catch (err: CancellationException) {
         chatComposerState.cancelMediaImport(importId)

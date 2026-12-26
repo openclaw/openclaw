@@ -69,7 +69,7 @@ class ChatComposerFeedbackTest {
             val authorization = checkNotNull(model.chatComposerState.beginMediaAcquisition(owner))
             model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, expectedCount = 1) {
               entered.complete(Unit)
-              release.await()
+              release.await().single()
             }
           }
           withTimeout(5000) { entered.await() }
