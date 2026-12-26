@@ -302,6 +302,153 @@ class ShareLaunchTest {
   }
 
   @Test
+  fun stagesZippedChatExportWithItsSubjectAsOneDocument() {
+    val archive = Uri.parse("content://exports.example.com/chat/Chat export with Example Contact.zip")
+    val parsed =
+      parseShare(
+        intent =
+          Intent(Intent.ACTION_SEND)
+            .setType("application/zip")
+            .putExtra(Intent.EXTRA_SUBJECT, "Chat export with Example Contact")
+            .putExtra(Intent.EXTRA_STREAM, archive),
+        mimeTypes = mapOf(archive to "application/zip"),
+      )
+
+    requireNotNull(parsed)
+    assertEquals("Chat export with Example Contact", parsed.text)
+    assertEquals(listOf(archive), parsed.attachments.map(SharedAttachment::uri))
+    assertEquals(listOf(SharedAttachmentKind.Document), parsed.attachments.map(SharedAttachment::kind))
+    assertEquals(listOf("application/zip"), parsed.attachments.map(SharedAttachment::mimeType))
+    assertEquals(0, parsed.droppedAttachmentCount)
+  }
+
+  @Test
+  fun stagesZippedChatExportWhenProviderReportsNoType() {
+    val archive = Uri.parse("content://exports.example.com/chat/1")
+    val parsed =
+      parseShare(
+        Intent(Intent.ACTION_SEND)
+          .setType("application/zip")
+          .putExtra(Intent.EXTRA_STREAM, archive),
+      )
+
+    requireNotNull(parsed)
+    assertEquals(listOf("application/zip"), parsed.attachments.map(SharedAttachment::mimeType))
+  }
+
+  @Test
+  fun stagesTranscriptOnlyChatExportAsATextDocument() {
+    val transcript = Uri.parse("content://exports.example.com/chat/Chat export with Example Contact.txt")
+    val parsed =
+      parseShare(
+        intent =
+          Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "Chat export with Example Contact")
+            .putExtra(Intent.EXTRA_STREAM, transcript),
+        mimeTypes = mapOf(transcript to "text/plain"),
+      )
+
+    requireNotNull(parsed)
+    assertEquals("Chat export with Example Contact", parsed.text)
+    assertEquals(listOf(transcript), parsed.attachments.map(SharedAttachment::uri))
+    assertEquals(listOf(SharedAttachmentKind.Document), parsed.attachments.map(SharedAttachment::kind))
+    assertEquals(listOf("text/plain"), parsed.attachments.map(SharedAttachment::mimeType))
+    assertEquals(0, parsed.droppedAttachmentCount)
+  }
+
+  @Test
+  fun stagesTranscriptWithMediaFromAMultipleShareOfAnyDeclaredType() {
+    val transcript = Uri.parse("content://exports.example.com/chat/transcript")
+    val photo = Uri.parse("content://exports.example.com/chat/photo")
+    val voice = Uri.parse("content://exports.example.com/chat/voice")
+    val clip = Uri.parse("content://exports.example.com/chat/clip")
+    val mimeTypes =
+      mapOf(
+        transcript to "text/plain",
+        photo to "image/jpeg",
+        voice to "audio/ogg",
+        clip to "video/mp4",
+      )
+
+    for (declaredType in listOf("*/*", "text/plain", "text/*")) {
+      val parsed =
+        parseShare(
+          intent =
+            Intent(Intent.ACTION_SEND_MULTIPLE)
+              .setType(declaredType)
+              .putExtra(Intent.EXTRA_SUBJECT, "Chat export with Example Contact")
+              .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(transcript, photo, voice, clip)),
+          mimeTypes = mimeTypes,
+        )
+
+      requireNotNull(parsed)
+      assertEquals(declaredType, listOf(transcript, photo, voice, clip), parsed.attachments.map(SharedAttachment::uri))
+      assertEquals(
+        declaredType,
+        listOf(SharedAttachmentKind.Document, SharedAttachmentKind.Image, SharedAttachmentKind.Audio, SharedAttachmentKind.Video),
+        parsed.attachments.map(SharedAttachment::kind),
+      )
+      assertEquals(declaredType, 0, parsed.droppedAttachmentCount)
+    }
+  }
+
+  @Test
+  fun reportsChatExportMediaBeyondTheAttachmentCapAsDropped() {
+    val transcript = Uri.parse("content://exports.example.com/chat/transcript")
+    val photos = (1..10).map { Uri.parse("content://exports.example.com/chat/photo/$it") }
+    val mimeTypes = photos.associateWith { "image/jpeg" } + (transcript to "text/plain")
+    val parsed =
+      parseShare(
+        intent =
+          Intent(Intent.ACTION_SEND_MULTIPLE)
+            .setType("*/*")
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(listOf(transcript) + photos)),
+        mimeTypes = mimeTypes,
+      )
+
+    requireNotNull(parsed)
+    assertEquals(listOf(transcript) + photos.take(7), parsed.attachments.map(SharedAttachment::uri))
+    assertEquals(3, parsed.droppedAttachmentCount)
+  }
+
+  @Test
+  fun chatExportTypesStillRequireAProviderBackedContentUri() {
+    assertNull(
+      parseShare(
+        Intent(Intent.ACTION_SEND)
+          .setType("application/zip")
+          .putExtra(Intent.EXTRA_STREAM, Uri.parse("file:///data/data/ai.openclaw.app/files/Chat export with Example Contact.zip")),
+      ),
+    )
+    val archive = Uri.parse("content://exports.example.com/chat/archive")
+    val parsed =
+      parseShare(
+        intent =
+          Intent(Intent.ACTION_SEND)
+            .setType("application/zip")
+            .putExtra(Intent.EXTRA_STREAM, archive),
+        mimeTypes = mapOf(archive to "application/octet-stream"),
+      )
+
+    requireNotNull(parsed)
+    assertEquals(emptyList<SharedAttachment>(), parsed.attachments)
+    assertEquals(1, parsed.droppedAttachmentCount)
+  }
+
+  @Test
+  fun composerPickerOffersTheChatExportTypesButNotGenericBinaries() {
+    val pickerTypes = SHARED_AUDIO_DOCUMENT_MIME_TYPES.toSet()
+
+    assertTrue("application/zip" in pickerTypes)
+    assertTrue("text/plain" in pickerTypes)
+    assertFalse("application/octet-stream" in pickerTypes)
+    assertFalse("*/*" in pickerTypes)
+    assertNull(sharedAttachmentKindForMimeType("application/octet-stream"))
+    assertNull(sharedAttachmentKindForMimeType("application/*"))
+  }
+
+  @Test
   fun rejectsFileUrisAndEmptyOrUnrelatedIntents() {
     assertNull(
       parseShare(
