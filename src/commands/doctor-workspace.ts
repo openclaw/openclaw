@@ -25,7 +25,7 @@ const ROOT_MEMORY_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
 export const MEMORY_SYSTEM_PROMPT = [
   "Optional workspace MEMORY.md not found.",
-  "Details: /concepts/memory",
+  "Details: https://docs.openclaw.ai/concepts/memory",
 ].join("\n");
 
 export function collectWorkspaceBackupTip(workspaceDir: string): string | null {
