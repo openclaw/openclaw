@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { assertNpxSetupReady } from "../cli/install-completeness.js";
 import { resolveGatewayPort } from "../config/config.js";
 import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -137,13 +138,15 @@ function validatePreflightOptions(opts: OnboardOptions, runtime: RuntimeEnv): bo
       return reject(remoteUrlError);
     }
   }
-  if (
-    opts.nonInteractive &&
-    (opts.flow === "import" || opts.importSource || opts.importSecrets) &&
-    !opts.importFrom?.trim()
-  ) {
+  if (opts.importSource?.trim() === "") {
+    return reject("Provide a source directory for --import-source or omit the flag.");
+  }
+  const requiresProvider =
+    opts.importFrom !== undefined ||
+    (opts.nonInteractive && (opts.flow === "import" || opts.importSource || opts.importSecrets));
+  if (requiresProvider && !opts.importFrom?.trim()) {
     return reject(
-      `--import-from is required for non-interactive migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
+      `--import-from is required for migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
     );
   }
   return true;
@@ -424,6 +427,7 @@ const GUIDED_SAFE_ONBOARD_KEYS = new Set([
   "agentName",
   "team",
   "tui",
+  "gatewayBindDisplay",
   "skipUi",
   "suppressGatewayTokenOutput",
 ]);
@@ -517,7 +521,10 @@ export async function setupWizardCommand(
     return;
   }
 
-  if (normalizedOpts.resetScope && !VALID_RESET_SCOPES.has(normalizedOpts.resetScope)) {
+  if (
+    normalizedOpts.resetScope !== undefined &&
+    !VALID_RESET_SCOPES.has(normalizedOpts.resetScope)
+  ) {
     reject(
       `Invalid --reset-scope. Use "config", "config+creds+sessions", or "full". Run ${formatCliCommand("openclaw onboard --reset --reset-scope config")} for a config-only reset.`,
     );
@@ -574,6 +581,7 @@ export async function setupWizardCommand(
     }
   }
 
+  await assertNpxSetupReady(import.meta.url);
   let foregroundGateway: Promise<void> | undefined;
   const runSetup = normalizedOpts.nonInteractive
     ? (await import("./onboard-non-interactive.js")).runNonInteractiveSetup
@@ -608,13 +616,13 @@ export async function setupWizardCommand(
         snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")
       ) {
         reject(
-          "Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use openclaw reset --scope config.",
+          `Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use ${formatRecoveryCommand("openclaw reset --scope config")}.`,
         );
         return;
       }
       if (Object.values(resolveDatabaseFamilyEngines(snapshot.config)).includes("postgres")) {
         reject(
-          "Onboarding reset retains database state and cannot discard its PostgreSQL routing. Rerun without --reset, or use openclaw database port --to sqlite before resetting.",
+          `Onboarding reset retains database state and cannot discard its PostgreSQL routing. Rerun without --reset, or use ${formatRecoveryCommand("openclaw database port --to sqlite")} before resetting.`,
         );
         return;
       }

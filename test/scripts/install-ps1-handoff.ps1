@@ -38,22 +38,39 @@ if ($Scenario -eq "failure") {
         throw "Launch failure omitted its manual recovery command: $output $script:launchError"
     }
 } else {
-    foreach ($exitCode in @(0, 23)) {
-        $batch = "@echo off`r`n> `"%OPENCLAW_HANDOFF_MARKER%`" echo %~1`r`nexit /b $exitCode`r`n"
-        [System.IO.File]::WriteAllText($script:shimPath, $batch, [System.Text.Encoding]::ASCII)
-        $launchError = $null
-        try { Invoke-InteractiveOpenClawCommand onboard } catch { $launchError = $_.Exception.Message }
-        if ((Get-Content -LiteralPath $env:OPENCLAW_HANDOFF_MARKER -Raw).Trim() -ne "onboard") {
-            throw "The batch shim did not receive the onboarding command."
+    $driveName = 'Handoff' + [guid]::NewGuid().ToString('N')
+    $cwdProofName = 'cwd-' + [guid]::NewGuid().ToString('N')
+    $cwdProofDirectory = Join-Path $shimDirectory $cwdProofName
+    $cwdMarker = Join-Path $cwdProofDirectory 'marker.txt'
+    $null = New-Item -ItemType Directory -Path $cwdProofDirectory
+    $null = New-PSDrive -Name $driveName -PSProvider FileSystem -Root $shimDirectory
+    Push-Location -LiteralPath "${driveName}:\"
+    try {
+        foreach ($attempt in 1..8) {
+            foreach ($exitCode in @(0, 23)) {
+                $batch = "@echo off`r`n> `"%OPENCLAW_HANDOFF_MARKER%`" echo %~1`r`n> `"$cwdProofName\marker.txt`" echo ready`r`nexit /b $exitCode`r`n"
+                [System.IO.File]::WriteAllText($script:shimPath, $batch, [System.Text.Encoding]::ASCII)
+                $launchError = $null
+                try { Invoke-InteractiveOpenClawCommand onboard } catch { $launchError = $_.Exception.Message }
+                if ((Get-Content -LiteralPath $env:OPENCLAW_HANDOFF_MARKER -Raw).Trim() -ne "onboard") {
+                    throw "The batch shim did not receive the onboarding command on attempt $attempt."
+                }
+                if (-not (Test-Path -LiteralPath $cwdMarker -PathType Leaf)) {
+                    throw "The batch shim did not inherit the PowerShell working directory."
+                }
+                Remove-Item -LiteralPath $env:OPENCLAW_HANDOFF_MARKER, $cwdMarker
+                if ($exitCode -eq 0 -and $launchError) { throw $launchError }
+                if ($exitCode -ne 0 -and $launchError -ne "openclaw onboard failed with exit code 23.") {
+                    throw "Child exit status was not preserved: $launchError"
+                }
+                if ($env:OPENCLAW_INSTALLER_SETUP_SHIM -ne "previous-value") {
+                    throw "The launch did not restore its temporary environment value."
+                }
+            }
         }
-        Remove-Item -LiteralPath $env:OPENCLAW_HANDOFF_MARKER
-        if ($exitCode -eq 0 -and $launchError) { throw $launchError }
-        if ($exitCode -ne 0 -and $launchError -ne "openclaw onboard failed with exit code 23.") {
-            throw "Child exit status was not preserved: $launchError"
-        }
-        if ($env:OPENCLAW_INSTALLER_SETUP_SHIM -ne "previous-value") {
-            throw "The launch did not restore its temporary environment value."
-        }
+    } finally {
+        Pop-Location
+        Remove-PSDrive -Name $driveName
     }
 }
 if ($env:OPENCLAW_INSTALLER_SETUP_SHIM -ne "previous-value") {

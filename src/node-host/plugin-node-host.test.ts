@@ -88,6 +88,23 @@ it.each([true, false])(
   },
 );
 
+it("reports local agent session readers only while they are advertised", () => {
+  registerCommands(
+    {
+      command: "sessions.list",
+      readsLocalAgentSessions: true,
+      isAvailable: ({ config }) => config.browser?.enabled !== false,
+    },
+    { command: "photos.proxy" },
+  );
+  const reads = (enabled: boolean, commandAllowlist?: ReadonlySet<string>) =>
+    listCommands({ config: { browser: { enabled } }, env: {} }, { commandAllowlist })
+      .readsLocalAgentSessions;
+  expect(reads(true)).toBe(true);
+  expect(reads(false)).toBeUndefined();
+  expect(reads(true, new Set(["photos.proxy"]))).toBeUndefined();
+});
+
 it("scopes watcher callbacks, fences late notifications, and retries only failed cleanup", async () => {
   const retiring = createDeferred();
   const entered = createDeferred();

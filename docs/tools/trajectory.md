@@ -129,8 +129,10 @@ With SQLite, events are stored in a private folder next to the agent database:
 `openclaw-agent.sqlite.trajectories/` for the default store.
 
 <Warning>
-These files are **not** redacted. Use the export command to inspect or share a
-session.
+Trace files and their backups contain **unredacted** data. Expired events disappear
+from trace views and exports immediately. They can remain in the files until
+OpenClaw compacts the trace and in backups made before then. Use the export
+command to inspect or share a session.
 </Warning>
 
 Runs older than 14 days are removed. After that, the oldest runs are removed until
@@ -142,8 +144,8 @@ backup, or a full state archive; all of them include these events. To copy by ha
 stop the Gateway and copy the database and its trajectory folder together. Copying
 or restoring only the database loses or mixes history.
 
-**Rolling back.** Older OpenClaw versions cannot read this folder. Before you
-upgrade, keep a backup made by the older version. To roll back:
+**Rolling back.** Older versions may show expired events or fail to read the
+trace folder. Keep a backup from before the upgrade and follow these steps to roll back.
 
 1. Stop the Gateway and take an agent snapshot for later recovery.
 2. Export any diagnostics you still need.

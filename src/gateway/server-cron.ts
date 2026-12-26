@@ -50,6 +50,7 @@ import {
   type CronExitWatchers,
 } from "./cron-exit-watchers.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
+import { assertCronOwnerSignIn } from "./cron-operator-source.js";
 import { createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
 import {
   createScheduledGatewayRunner,
@@ -340,7 +341,10 @@ export function buildGatewayCronService(params: {
     cronConfig: params.cfg.cron,
     hostExecutionDisabled,
     listConfiguredChannels: () => listConfiguredMessageChannels(getRuntimeConfig()),
-    admitScheduledOccurrence: ({ job }) => admitGatewayCronOccurrence(job, resolveCronAgent),
+    admitScheduledOccurrence: async ({ job }) => {
+      await assertCronOwnerSignIn(job, scheduledGatewayContextResolver?.());
+      return await admitGatewayCronOccurrence(job, resolveCronAgent);
+    },
     ...(scriptRuntime ? { evaluateCronTrigger: scriptRuntime.evaluateTrigger } : {}),
     ...(defaultAgentId ? { defaultAgentId } : {}),
     resolveDefaultAgentId: () => tryResolveAmbientOwnerAgentId(getRuntimeConfig()),

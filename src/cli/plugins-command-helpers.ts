@@ -20,7 +20,7 @@ export function formatPluginInstallWithHookFallbackError(
 ): string {
   const formattedPluginError = formatPluginInstallAttemptError(pluginError);
   if (/plugin already exists: .+ \(delete it first\)/.test(pluginError)) {
-    return `${formattedPluginError}\nUse \`${formatCliCommand("openclaw plugins update <id-or-npm-spec>")}\` to upgrade the tracked plugin, or rerun install with \`--force\` to replace it.`;
+    return `${formattedPluginError}\nRerun install with \`--force\` to replace it. To upgrade the tracked plugin instead, stop the Gateway, run \`${formatCliCommand("openclaw plugins update <id-or-npm-spec>")}\`, then start the Gateway again, even if the update fails.`;
   }
   if (
     pluginError.startsWith("Invalid extensions directory:") ||

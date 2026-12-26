@@ -48,7 +48,6 @@ export function ActiveDictationStatus(props: {
               "agent-chat__dictation-phase",
               { "agent-chat__dictation-phase--listening text-shimmer": current === "listening" },
             ]}
-            style={{ "--text-shimmer-duration": "4s" }}
           >
             {current === "connecting" ? (
               <DictationStartingLabel />

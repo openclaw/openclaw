@@ -97,8 +97,7 @@ export function resolveSidebarUpdateAttention(
       ? context.gateway.snapshot.hello?.server
       : undefined,
   );
-  const statusBanner =
-    snapshot.updateStatusCheckBanner ?? (run ? null : snapshot.updateStatusBanner);
+  const statusBanner = run ? null : snapshot.updateStatusBanner;
   const busy =
     snapshot.updateRunning ||
     snapshot.updateReconciliationPending ||

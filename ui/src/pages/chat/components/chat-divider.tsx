@@ -29,17 +29,11 @@ registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
-  allowTextRecovery?: boolean;
   onOpenHelper?: (sessionKey: string) => void;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
   presented?: boolean;
-  recovery?: Partial<
-    Pick<
-      ChatThreadProps,
-      "sessionKey" | "messages" | "connected" | "selectedSession" | "historyState" | "userId"
-    >
-  > &
+  recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
     Pick<
       ChatThreadProps,
       | "currentAgentId"
@@ -55,6 +49,9 @@ export type ChatNoticeProps = {
       | "onStartNewSession"
       | "runFailureModelsAction"
       | "onRefreshRunFailure"
+      | "readUsageLimitDetails"
+      | "onRefresh"
+      | "connected"
       | "onDismissPendingInput"
     >;
 };
@@ -329,9 +326,10 @@ function OrdinaryNotice(props: ChatNoticeProps) {
                 <button
                   class="btn btn--sm"
                   type="button"
-                  aria-label={t("chat.pendingInputs.dismissCancelled", {
-                    preview: retired().preview,
-                  })}
+                  aria-label={
+                    retired().preview &&
+                    t("chat.pendingInputs.dismissCancelled", { preview: retired().preview! })
+                  }
                   onClick={() => dismiss()(retired().id)}
                 >
                   {t("chat.pendingInputs.dismiss")}

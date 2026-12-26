@@ -5,6 +5,7 @@ import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply
 import { isSilentReplyText } from "../auto-reply/tokens.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
+import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -211,9 +212,8 @@ export async function runCronCommandJob(params: {
 
   const command = formatCommand(payload.argv);
   const noOutputTimeoutMs = secondsToMs(payload.noOutputTimeoutSeconds);
-  const releaseCustody = isScheduledBackupCommand(params.job)
-    ? beginLifecycleWriteCustody("backup")
-    : undefined;
+  const scheduledBackup = isScheduledBackupCommand(params.job);
+  const releaseCustody = scheduledBackup ? beginLifecycleWriteCustody("backup") : undefined;
   let failure: unknown;
   try {
     const produced: { result?: SpawnResult } = {};
@@ -221,13 +221,19 @@ export async function runCronCommandJob(params: {
     let cleanupFailure: Error | undefined;
     try {
       result = await withCommandProcessScope(async () => {
-        const launch = resolveShellCommandLaunch(payload.argv);
+        const backup = scheduledBackup
+          ? resolveCurrentOpenClawCliInvocation(payload.argv.slice(1))
+          : undefined;
+        const launch = resolveShellCommandLaunch(
+          backup ? [backup.command, ...backup.args] : payload.argv,
+        );
+        const env = backup?.env ? { ...payload.env, ...backup.env } : payload.env;
         produced.result = await runCommandWithTimeout(launch.argv, {
           ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
           timeoutMs: secondsToMs(payload.timeoutSeconds) ?? DEFAULT_COMMAND_TIMEOUT_MS,
           ...(payload.cwd ? { cwd: payload.cwd } : {}),
           ...(payload.input !== undefined ? { input: payload.input } : {}),
-          ...(payload.env ? { env: payload.env } : {}),
+          ...(env ? { env } : {}),
           ...(noOutputTimeoutMs !== undefined ? { noOutputTimeoutMs } : {}),
           ...(payload.outputMaxBytes !== undefined
             ? { maxOutputBytes: payload.outputMaxBytes }

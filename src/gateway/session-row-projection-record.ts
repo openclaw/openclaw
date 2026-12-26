@@ -18,6 +18,7 @@ import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
 import type { PluginStateReadDependency } from "../plugin-state/plugin-state-publication.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
+import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
 import type { readSessionRowFacts } from "./server-methods/session-placement-read-projection.js";
@@ -91,7 +92,8 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   agentId: string;
   storeTarget: SessionStoreTarget;
   storedEntry?: SessionEntry;
-  entryAcquisitionPending?: true;
+  entryAcquisitionPending?: true | "config";
+  configDependency?: "pinned" | "reconcile" | "stored-title";
   pendingDatabaseFacts?: PreparedSessionRowDatabaseFacts;
   retainedDatabaseFacts?: RetainedSessionRowDatabaseFacts;
   missingWorktree?: SessionWorktreeObservation;
@@ -674,7 +676,7 @@ export function readSessionRowLineage(
     row.entry &&
     row.entry.parentSessionKey === projected.parentSessionKey &&
     row.entry.spawnedBy === projected.spawnedBy &&
-    ((!row.entryAcquisitionPending && row.storedEntry === storedEntry) ||
+    ((row.entryAcquisitionPending !== true && row.storedEntry === storedEntry) ||
       (Object.is(row.entry.updatedAt, projected.updatedAt) &&
         row.entry.label === projected.label &&
         isDeepStrictEqual(row.entry, projected)))
@@ -695,6 +697,31 @@ export function readSessionRowLineage(
         ? previous
         : selection,
   };
+}
+
+export function classifyConfigDependency(row: Row): Row["configDependency"] {
+  const entry = row.storedEntry;
+  if (!entry || resolveSessionPinnedHarnessId(entry)) {
+    return "pinned";
+  }
+  return entry.archivedAt !== undefined &&
+    (entry.label || entry.displayName) &&
+    !entry.parentSessionKey &&
+    !entry.spawnedBy &&
+    !parseRawSessionConversationRef(row.key)
+    ? "stored-title"
+    : "reconcile";
+}
+
+export function hasCurrentUnmaterializedFacts(row: Row) {
+  return (
+    !row.materialized &&
+    (row.entry?.archivedAt !== undefined
+      ? row.preparedAcpMeta !== undefined &&
+        row.preparedRuntimeOwnership !== undefined &&
+        row.hasBoard !== undefined
+      : isPreparedSessionRowDatabaseFacts(row.retainedDatabaseFacts))
+  );
 }
 
 export function acquireSessionRowEntry(params: {
@@ -722,7 +749,8 @@ export function acquireSessionRowEntry(params: {
     reparented ||
     storedEntry.parentSessionKey !== row.storedEntry?.parentSessionKey ||
     storedEntry.spawnedBy !== row.storedEntry?.spawnedBy;
-  if (!changed && row.sharingEntry === row.storedEntry && !row.entryAcquisitionPending) {
+  if (!changed && row.sharingEntry === row.storedEntry && row.entryAcquisitionPending !== true) {
+    row.entryAcquisitionPending = undefined;
     if (params.rows.get(identity(row)) !== row) {
       put(row);
     }

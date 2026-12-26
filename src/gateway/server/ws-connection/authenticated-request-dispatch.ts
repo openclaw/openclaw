@@ -48,7 +48,11 @@ import { onOperatorRolePolicyChanged } from "../../operator-role-policy.js";
 import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
-import { isGitHubPublicationReadMethod } from "../../session-method-policy.js";
+import {
+  isAuthenticatedBrowserOperator,
+  isBrowserSessionStop,
+  isGitHubPublicationReadMethod,
+} from "../../session-method-policy.js";
 import { SessionMutationFactsUnavailableError } from "../../session-sharing-incognito.js";
 import { classifyGatewayStaleInstall } from "../../stale-install.js";
 import { workerCapacityErrorShape } from "../../worker-overload-error.js";
@@ -68,7 +72,11 @@ import {
 import type { GatewayWsClient } from "../ws-types.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 import { createGatewayRpcDiagnostics } from "./request-diagnostics.js";
-import { GatewayRequestStartTimeoutError, scheduleGatewayRequestStart } from "./request-start.js";
+import {
+  createBrowserStopOrder,
+  GatewayRequestStartTimeoutError,
+  scheduleGatewayRequestStart,
+} from "./request-start.js";
 
 const MAX_UNAUTHORIZED_ROLE_FAILURES = 10;
 
@@ -102,6 +110,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     setCloseCause,
     logGateway,
   } = params.handler;
+  let orderBrowserStop: ReturnType<typeof createBrowserStopOrder> | undefined;
   let unauthorizedRoleFailures = 0;
   let deviceCredentialMutationBarrier: Promise<void> | undefined;
 
@@ -362,6 +371,16 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       });
       deviceCredentialMutationBarrier = barrier;
     }
+    const browserStart =
+      client.connect.role === "operator" && isAuthenticatedBrowserOperator(client)
+        ? (orderBrowserStop ??= createBrowserStopOrder())(
+            frameBytes,
+            req,
+            isBrowserSessionStop(req.method, req.params, client),
+            context.getRuntimeConfig,
+            context.resolveGatewayContext,
+          )
+        : undefined;
     let handlerStarted = false;
     const responseOutcome = (failure: ErrorShape) => {
       if (
@@ -554,6 +573,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
               connId,
               settled.promise,
               context.requestEntryLifetime?.signal,
+              browserStart,
             );
             if (!start) {
               respond(
@@ -595,6 +615,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 context,
                 ...(admission ? { admission } : {}),
                 requestEntry: entry,
+                onSessionQueueClearApplied: browserStart?.onQueueClearApplied,
+                onSessionLabelCommitted: browserStart?.onLabelCommitted,
+                onSessionMessageSubscriptionApplied: browserStart?.onMessageSubscriptionApplied,
+                takeSessionInterventionDecision: browserStart?.takeSessionInterventionDecision,
                 preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
                 prepareDispatchCurrent:
                   req.method === "gateway.suspend.prepare" && waitForConnectWork
@@ -688,6 +712,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         try {
           clientAuthority.release();
         } finally {
+          browserStart?.release?.();
           mutationCompletion?.resolve();
         }
       }

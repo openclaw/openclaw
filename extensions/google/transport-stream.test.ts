@@ -879,10 +879,71 @@ describe("google transport stream", () => {
     },
   );
 
-  it.each(["history", "consecutive", "batch", "tool continuation"] as const)(
+  it.each([true, false])(
+    "sends managed Vertex GenerateContent audio only when advertised (%s)",
+    async (supported) => {
+      mockGoogleTextResponse();
+      const handoff = vi.fn(async (): Promise<ProviderContext> => ({
+        messages: [
+          {
+            role: "user",
+            timestamp: 1,
+            content: [
+              { type: "text", text: "vertex listen" },
+              { type: "audio", mimeType: "audio/wav", data: "UklGRg==" },
+            ],
+          },
+        ],
+      }));
+      const streamFn = createGoogleVertexTransportStreamFn();
+      const model = {
+        ...buildGeminiModel({
+          id: "gemini-2.5-flash",
+          baseUrl: "https://us-central1-aiplatform.googleapis.com",
+        }),
+        api: "google-vertex" as const,
+        provider: "google-vertex",
+      };
+      const stream = await streamFn(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        withProviderContextHandoff(
+          {
+            apiKey: "test-key",
+            project: "test-project",
+            location: "us-central1",
+            [PROVIDER_MODEL_INPUT]: supported ? ["text", "audio"] : ["text"],
+          },
+          handoff,
+        ) as Parameters<typeof streamFn>[2],
+      );
+      const result = await stream.result();
+      expect(result.errorMessage).toBeUndefined();
+      expect(handoff).toHaveBeenCalledTimes(supported ? 1 : 0);
+      expect(guardedFetchMock).toHaveBeenCalledOnce();
+      const call = requireMockCall(guardedFetchMock, 0, "Vertex guarded fetch");
+      const payload = parseRequestJsonBody(requireRequestInit(call, "Vertex guarded fetch"));
+      expect(payload).toMatchObject({
+        contents: [
+          {
+            role: "user",
+            parts: supported
+              ? [
+                  { text: "vertex listen" },
+                  { inlineData: { mimeType: "audio/wav", data: "UklGRg==" } },
+                ]
+              : [{ text: "hello" }],
+          },
+        ],
+      });
+    },
+  );
+
+  it.each(["history", "copied history", "consecutive", "batch", "tool continuation"] as const)(
     "budgets encoded audio without splitting the current Google turn (%s)",
     async (scenario) => {
-      const history = scenario === "history" || scenario === "consecutive";
+      const history =
+        scenario === "history" || scenario === "copied history" || scenario === "consecutive";
       mockGoogleTextResponse();
       const clip = (byte: number, mib: number) => ({
         type: "audio" as const,
@@ -948,7 +1009,13 @@ describe("google transport stream", () => {
           baseUrl: "https://fixture.invalid/v1/native/google-gemini/v1beta",
         }),
         options: withProviderContextHandoff(
-          { apiKey: "fixture", [PROVIDER_MODEL_INPUT]: ["text", "audio"] },
+          {
+            apiKey: "fixture",
+            [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+            ...(scenario === "copied history"
+              ? { onPayload: (payload: unknown) => structuredClone(payload) }
+              : {}),
+          },
           async () => ({ messages }),
         ),
       });

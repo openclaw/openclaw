@@ -8,6 +8,9 @@
   "enabledByDefault": true,
   "name": "Azure Speech",
   "description": "Azure AI Speech text-to-speech (MP3, native Ogg/Opus voice notes, PCM telephony).",
+  "homepage": "https://azure.microsoft.com/en-us/products/ai-foundry/tools/speech",
+  "privacyPolicyUrl": "https://www.microsoft.com/en-us/privacy/privacystatement",
+  "termsOfServiceUrl": "https://www.microsoft.com/licensing/terms/productoffering/MicrosoftAzure/MCA",
   "setup": {
     "providers": [
       {

@@ -31,6 +31,7 @@ import {
 } from "../agents/local-model-lean.js";
 import { resolveCapturedOpenClawToolsFsPolicy } from "../agents/openclaw-tools.fs-policy.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
+import { sessionSandboxToolOptions } from "../agents/openclaw-tools.plugin-context.js";
 import {
   createSwarmCollectorWriteAuthority,
   resolveSwarmCollectorToolContext,
@@ -84,6 +85,7 @@ import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveOperatorScopedToolDenylist } from "../security/dangerous-tools.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import {
@@ -141,6 +143,7 @@ export async function resolveGatewayScopedTools(
     pairedNodeComputerUse?: import("../agents/computer-use-node-capabilities.js").PreparedPairedComputerUse;
     skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
     skillsSnapshot?: SkillSnapshot;
+    skillEnv?: SkillEnv;
     bundledTools?: readonly AnyAgentTool[];
   },
   assertPreparationCurrent?: () => void,
@@ -456,6 +459,7 @@ export async function resolveGatewayScopedTools(
     agentThreadId: params.agentThreadId,
     loopbackDeliveryThreadId: surface === "loopback" ? params.currentThreadTs : undefined,
     currentChannelId: params.currentChannelId ?? params.agentTo,
+    currentMessagingTarget: params.currentMessagingTarget,
     nativeChannelId: surface === "loopback" ? params.nativeChannelId : undefined,
     currentThreadTs: params.currentThreadTs ?? params.agentThreadId,
     replyToMode: params.replyToMode,
@@ -475,7 +479,10 @@ export async function resolveGatewayScopedTools(
     pinnedWidgetAuthoring: surface === "loopback" ? params.pinnedWidgetAuthoring : undefined,
     progressCardVisibleInChat:
       surface === "loopback" ? params.progressCardVisibleInChat : undefined,
-    sandboxed,
+    ...sessionSandboxToolOptions(
+      sandboxRuntime,
+      params.preparedSandbox ?? (surface === "http" ? "session" : undefined),
+    ),
     pluginToolSandbox:
       params.memoryImportRead && sandbox
         ? { context: sandbox, pluginId: "knowledge", toolName: "knowledge_memory_import_progress" }
@@ -586,6 +593,7 @@ export async function resolveGatewayScopedTools(
           ...commonToolOptions(),
           sandbox,
           skillsSnapshot: sandboxed ? undefined : params.skillsSnapshot,
+          skillEnv: params.skillEnv,
           sessionEventSourcePolicy: params.sessionEventSourcePolicy,
           sessionEventSteerEligible: params.sessionEventSteerEligible,
           ...(params.sessionEventSteerNarrowed ? { sessionEventSteerNarrowed: () => true } : {}),
@@ -597,6 +605,7 @@ export async function resolveGatewayScopedTools(
           messageProvider: params.messageProvider,
           messageChannel: params.messageProvider,
           currentChannelId: params.currentChannelId,
+          currentMessagingTarget: params.currentMessagingTarget,
           currentThreadTs: params.currentThreadTs,
           channelContext: params.channelContext,
           groupId: params.groupId,
@@ -679,6 +688,7 @@ export async function resolveGatewayScopedTools(
             }),
             messageProvider: params.messageProvider,
             currentChannelId: params.currentChannelId ?? params.agentTo,
+            currentMessagingTarget: params.currentMessagingTarget,
             currentThreadTs: params.currentThreadTs ?? params.agentThreadId,
             channelContext: params.channelContext,
             accountId: params.accountId,

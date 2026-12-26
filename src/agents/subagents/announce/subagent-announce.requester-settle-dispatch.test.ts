@@ -106,7 +106,8 @@ describe("requester settle dispatch deadline", () => {
 
   beforeEach(() => setRuntimeConfigSnapshot({}));
 
-  it.each(["host", "sandbox"] as const)("resumes a yielded %s requester in its cwd", (kind) =>
+  const requesters = ["host", "managed-worktree", "none", "ro", "rw"] as const;
+  it.each(requesters)("resumes a yielded %s requester in its cwd", (kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const context = createContext();
       const source = await retainedOperatorFixture("settle-cwd-owner", context);
@@ -115,10 +116,11 @@ describe("requester settle dispatch deadline", () => {
       const projectionRoot = state.path("private-projection");
       const projected = state.path("private-projection", "project");
       const sandbox =
-        kind === "sandbox"
+        kind !== "host"
           ? createSandboxTestContext({
               overrides: {
-                workspaceSource: "managed-worktree",
+                workspaceSource: kind === "managed-worktree" ? kind : undefined,
+                workspaceAccess: kind === "managed-worktree" ? "rw" : kind,
                 workspaceDir: projectionRoot,
                 agentWorkspaceDir: projectionRoot,
                 workspaceCwd: projected,
@@ -137,7 +139,9 @@ describe("requester settle dispatch deadline", () => {
         agentId: "main",
         sessionKey: REQUESTER_KEY,
         sandbox,
-        ...resolveHarnessWorkspace(workspaceDir, { cwd: assigned }, prepared, sandbox),
+        ...(sandbox && !sandbox.workspaceSource
+          ? { workspaceDir, cwd: kind === "rw" ? sandbox.containerWorkdir : sandbox.workspaceDir }
+          : resolveHarnessWorkspace(workspaceDir, { cwd: assigned }, prepared, sandbox)),
         config: {},
       };
       const bind = createCodingToolsGatewayCaller({
@@ -188,6 +192,7 @@ describe("requester settle dispatch deadline", () => {
           withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
         ).resolves.toBe(true);
         expect(startTurn).toHaveBeenCalledOnce();
+        expect(resumedCwd).toBe(sandbox ? undefined : assigned);
         const cwd = resolveSessionRuntimeCwd({
           requestedCwd: resumedCwd,
           sessionEntry: {
@@ -197,7 +202,7 @@ describe("requester settle dispatch deadline", () => {
           },
         });
         expect(resolveHarnessWorkspace(workspaceDir, { cwd }, prepared, sandbox).cwd).toBe(
-          sandbox ? projected : assigned,
+          kind === "managed-worktree" ? projected : assigned,
         );
       } finally {
         subagentRuns.releaseCompletionAuthority(child);

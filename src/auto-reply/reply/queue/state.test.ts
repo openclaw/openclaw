@@ -191,6 +191,17 @@ it("binds a switched queued recording to the selected account and endpoint", asy
     ),
   ).toBe(false);
 
+  expect(await recordingMatchesAttempt(recording, attempt, "main", "codex")).toBe(false);
+  refresh(queue, {
+    explicitModelSelection: true,
+    nextProvider: provider,
+    nextModel: modelId,
+    nextThinking: { agentRuntime: "codex", catalog: catalog.entries },
+  });
+  const switched = expectDefined(readUnsentRecording(recorder), "queued Codex recording");
+  expect(await recordingMatchesAttempt(switched, attempt, "main", "codex")).toBe(true);
+  expect(await recordingMatchesAttempt(switched, attempt, "main")).toBe(false);
+
   refresh(queue, { explicitModelSelection: true, nextModel: "Voice" });
   const missing = expectDefined(readUnsentRecording(recorder), "missing exact model");
   await expect(missing.queuedRevision).resolves.toBeUndefined();
@@ -469,6 +480,12 @@ describe("refreshQueuedFollowupSession", () => {
     { requested: "high", stored: "low", expected: ["high", "high", "high"] },
     { requested: "off", stored: "high", expected: ["off", "off", "off"] },
     { requested: "ultra", stored: "off", expected: ["ultra", "ultra", "ultra"] },
+    {
+      requested: "persistent",
+      stored: "off",
+      expected: ["persistent", "persistent", "persistent"],
+    },
+    { requested: undefined, stored: "extra-high", expected: ["xhigh", "xhigh", "xhigh"] },
     { requested: "default", stored: "off", expected: ["high", undefined, "low"] },
     { requested: undefined, stored: "low", expected: ["low", "low", "low"] },
   ] as const)(

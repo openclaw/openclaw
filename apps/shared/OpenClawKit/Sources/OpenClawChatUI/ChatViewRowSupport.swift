@@ -100,6 +100,8 @@ struct ChatRowPassInputs {
     var peers: [UUID: ChatPeerPlacement] = [:]
     /// "↩ name" lines by the row that shows them.
     var replyLines: [UUID: ChatReplyLine] = [:]
+    /// Consecutive messages forwarded from one chat, by row.
+    var forwarded: [UUID: ChatForwardedPlacement] = [:]
 
     @MainActor
     func tools(for message: OpenClawChatMessage, model: OpenClawChatViewModel) -> [OpenClawChatPendingToolCall] {

@@ -26,6 +26,7 @@ import {
   formatReplayToolResults,
 } from "./providers/tool-result-text.js";
 import {
+  allowsNativeToolReplay,
   resolveCompletionsReasoningField,
   type ResolvedOpenAICompletionsCompat,
 } from "./transports/openai-completions-compat.js";
@@ -64,7 +65,10 @@ export function convertMessages(
   } = {},
 ): ChatCompletionMessageParam[] {
   const params: ChatCompletionMessageParam[] = [];
-  const nativeToolProtocol = options.supportsTools !== false && !options.strictMessageKeys;
+  const nativeToolProtocol = allowsNativeToolReplay(
+    options.supportsTools,
+    options.strictMessageKeys,
+  );
   const nativeToolCalls = new Map<string, boolean>();
 
   const normalizeToolCallId = (id: string): string => {

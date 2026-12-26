@@ -15,8 +15,13 @@ import {
   retireSessionControllerInput,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
+import { isPersonInput } from "../../sessions/session-participant-input.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
-import { resolveCommandBody, resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import {
+  isExplicitFollowupCommandTurn,
+  resolveCommandBody,
+  resolveCommandTurnTargetSessionKey,
+} from "../command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
 import {
   isActiveRunSafeCommandTurn,
@@ -141,8 +146,11 @@ export async function prepareReplySourceInput(
       ? "serialized"
       : false;
   };
+  // /followup asks to run after the work already queued, so it keeps its place.
+  const fromPerson = isPersonInput(ctx) && !isExplicitFollowupCommandTurn(ctx);
   if (existing) {
     existing.resolvingControl ??= classifyControl();
+    existing.fromPerson ??= fromPerson;
     const signal = existing.claim?.operation?.abortSignal ?? existing.abortSignal;
     prepared.abortSignal =
       prepared.abortSignal && prepared.abortSignal !== signal
@@ -213,6 +221,7 @@ export async function prepareReplySourceInput(
   });
   prepared.abortSignal = input.abortSignal;
   input.resolvingControl = resolvingControl;
+  input.fromPerson = fromPerson;
   return { options: bindReplySourceInput(prepared, input), input, created: true };
 }
 

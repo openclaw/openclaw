@@ -751,7 +751,7 @@ export class SubagentLifecycleController {
         if (source === "restore") {
           this.markRequesterSettleWakeRestored(entry);
         }
-        scheduleRequesterSettleWake(this, runId, entry);
+        scheduleRequesterSettleWake(this, runId, entry, undefined, source === "restore");
       },
     });
 
