@@ -69,3 +69,34 @@ it("includes persisted runtime owners when loading sandbox managers", async () =
     persistedSandboxBackendIds: ["docker", "openshell"],
   });
 });
+
+it("forwards parsed local-agent model and channel options without reading flag-shaped messages", async () => {
+  await ensureCliPluginRegistryLoaded({
+    scope: "local-agent",
+    options: {
+      model: "google/gemini-2.5-pro",
+      channel: "telegram",
+      replyChannel: "slack",
+      message: "--model=openai/gpt-5 --channel=discord",
+    },
+  });
+
+  expect(ensurePluginRegistryLoadedMock).toHaveBeenCalledWith({
+    scope: "local-agent",
+    localAgent: {
+      model: "google/gemini-2.5-pro",
+      channelIds: ["telegram", "slack"],
+    },
+  });
+});
+
+it("omits localAgent options when no model or channel options are set", async () => {
+  await ensureCliPluginRegistryLoaded({
+    scope: "local-agent",
+    options: { local: true, message: "--model=openai/gpt-5" },
+  });
+
+  expect(ensurePluginRegistryLoadedMock).toHaveBeenCalledWith({
+    scope: "local-agent",
+  });
+});

@@ -1,14 +1,10 @@
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { getEnvApiKey } from "../env-api-keys.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
-import { supportsResponsesAudioInput } from "../provider-transcript-transform.js";
-import {
-  PROVIDER_MODEL_INPUT,
-  resolveProviderContext,
-  type ProviderContext,
-} from "../provider-types.js";
+import { PROVIDER_MODEL_INPUT, type ProviderContext } from "../provider-types.js";
 import { resolveOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
+import { resolveResponsesAudioHandoff } from "../transports/openai-responses-replay-messages-internal.js";
 import { formatResponsesJsonSseData } from "../transports/openai-responses-request-fetch.js";
 import { resolveProviderSimpleCompletionHeaders } from "../transports/provider-transport-turn-state.js";
 import type { SimpleStreamOptions, StreamFunction } from "../types.js";
@@ -96,9 +92,10 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
       );
     },
     buildParams: async (_requestModel, replayMode) => {
-      requestContext ??= supportsResponsesAudioInput(model.api, options?.[PROVIDER_MODEL_INPUT])
-        ? await resolveProviderContext(context, options)
-        : context;
+      if (!requestContext) {
+        const handoff = resolveResponsesAudioHandoff(model.api, context, options);
+        requestContext = handoff ? await handoff : context;
+      }
       const messages = convertResponsesMessages(model, requestContext, OPENAI_TOOL_CALL_PROVIDERS, {
         providerInput: options?.[PROVIDER_MODEL_INPUT],
         replayResponsesItemIds: options?.replayResponsesItemIds ?? false,

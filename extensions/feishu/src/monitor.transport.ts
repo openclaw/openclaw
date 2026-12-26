@@ -216,6 +216,12 @@ export async function monitorWebSocket({
     }
 
     let wsClient: Lark.WSClient | undefined;
+    const cleanupCycle = (clearIdentity: boolean) => {
+      const client = wsClient;
+      wsClient = undefined;
+      setSocketTerminator?.(undefined);
+      cleanupFeishuWsClient({ accountId, wsClient: client, error, clearIdentity });
+    };
     try {
       const { promise: terminalError, resolve: reportTerminalError } = createDeferred<Error>();
       const handleWsError = (err: Error) => {
@@ -228,7 +234,23 @@ export async function monitorWebSocket({
           `feishu[${accountId}]: WebSocket SDK reported recoverable error: ${formatFeishuWsErrorForLog(err)}`,
         );
       };
+      const installSocketTerminator = () => {
+        setSocketTerminator?.(() => {
+          reportTerminalError(new Error("Feishu ingress persistence failed"));
+          try {
+            wsClient?.close({ force: true });
+            wsClient = undefined;
+          } catch (err) {
+            error(
+              `feishu[${accountId}]: error force-closing WebSocket client: ${formatFeishuWsErrorForLog(err)}`,
+            );
+          }
+        });
+      };
       const publishWsConnected = () => {
+        if (!wsClient || abortSignal?.aborted) {
+          return;
+        }
         const connectedAt = Date.now();
         statusSink?.(
           channelReadyPatch({
@@ -238,6 +260,10 @@ export async function monitorWebSocket({
         );
       };
       const publishWsReconnecting = () => {
+        if (!wsClient || abortSignal?.aborted) {
+          return;
+        }
+        setSocketTerminator?.(undefined);
         const reconnectingAt = Date.now();
         statusSink?.({
           connected: false,
@@ -249,27 +275,30 @@ export async function monitorWebSocket({
       wsClient = await createFeishuWSClient(account, {
         onError: handleWsError,
         onReady: publishWsConnected,
-        onReconnected: publishWsConnected,
+        onReconnected: () => {
+          if (wsClient && !abortSignal?.aborted) {
+            installSocketTerminator();
+            publishWsConnected();
+          }
+        },
         onReconnecting: publishWsReconnecting,
       });
-      setSocketTerminator?.(() => wsClient?.close({ force: true }));
       if (abortSignal?.aborted) {
-        cleanupFeishuWsClient({ accountId, wsClient, error, clearIdentity: true });
+        cleanupCycle(true);
         break;
       }
+      installSocketTerminator();
       await wsClient.start({ eventDispatcher });
       attempt = 0;
       log(`feishu[${accountId}]: WebSocket client started`);
       const cycleEnd = await raceWithTimeoutAndAbort(terminalError, { abortSignal });
       if (cycleEnd.status !== "resolved") {
         log(`feishu[${accountId}]: abort signal received, stopping`);
-        cleanupFeishuWsClient({ accountId, wsClient, error, clearIdentity: true });
-        setSocketTerminator?.(undefined);
+        cleanupCycle(true);
         return;
       }
 
-      cleanupFeishuWsClient({ accountId, wsClient, error, clearIdentity: false });
-      setSocketTerminator?.(undefined);
+      cleanupCycle(false);
       if (abortSignal?.aborted) {
         break;
       }
@@ -286,8 +315,7 @@ export async function monitorWebSocket({
         break;
       }
     } catch (err) {
-      cleanupFeishuWsClient({ accountId, wsClient, error, clearIdentity: false });
-      setSocketTerminator?.(undefined);
+      cleanupCycle(false);
       if (abortSignal?.aborted) {
         break;
       }

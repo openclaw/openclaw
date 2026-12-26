@@ -232,10 +232,18 @@ export function ensurePageState(page: Page): PageState {
     }
     const actionCapture = state.actionDownloadCapture;
     const managedSave = saveBrowserDownload(download, actionCapture);
-    managedSave.catch(() => {});
+    managedSave.catch(() => {
+      const unreported = state.unreportedDownloads;
+      const index = unreported?.findIndex((entry) => entry.saved === managedSave) ?? -1;
+      if (index >= 0) {
+        unreported?.splice(index, 1);
+      }
+    });
     download.path = async () => (await managedSave).path;
     if (actionCapture) {
       actionCapture.lastEventAtMs = performance.now();
+    } else {
+      (state.unreportedDownloads ??= []).push({ download, saved: managedSave });
     }
     actionCapture?.pending.push(managedSave);
     for (const finish of actionCapture?.waiters.splice(0) ?? []) {

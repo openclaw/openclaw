@@ -27,7 +27,7 @@ import {
 import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   consumeChatOutboxRetry,
@@ -77,6 +77,8 @@ export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-fail
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
+  userInitiated?: boolean;
+  refreshTarget?: ChatRefreshSendTarget;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
   retryAbortedAttempt?: string;

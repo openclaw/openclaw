@@ -22,8 +22,7 @@ const english = {
     "The AI service is temporarily overloaded. Please try again in a moment.",
   PROVIDER_PROMPT_SIZE_LIMIT_USER_MESSAGE:
     "⚠️ The provider rejected this request because the prompt exceeds its per-request limit. Shorten the prompt and try again, or choose a model with a larger limit.",
-  GENERIC_EXTERNAL_RUN_FAILURE_TEXT:
-    "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT: "OpenClaw couldn’t finish this reply.",
   PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE:
     "⚠️ The model provider rejected the conversation state. Please try again, or use /new to start a fresh session.",
   PROVIDER_RATE_LIMIT_OR_QUOTA_ERROR_USER_MESSAGE:
@@ -57,8 +56,7 @@ const german: Record<MessageKey, string> = {
     "Der KI-Dienst ist vorübergehend überlastet. Bitte versuche es gleich noch einmal.",
   PROVIDER_PROMPT_SIZE_LIMIT_USER_MESSAGE:
     "⚠️ Die Anfrage überschreitet die Größenbegrenzung des Anbieters. Kürze sie oder wähle ein Modell mit einem größeren Limit.",
-  GENERIC_EXTERNAL_RUN_FAILURE_TEXT:
-    "⚠️ OpenClaw konnte diese Anfrage nicht abschließen. Prüfe den Gesprächsverlauf, bevor du es erneut versuchst. Details findest du unter Einstellungen → Protokolle oder mit `openclaw logs --follow`.",
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT: "OpenClaw konnte diese Antwort nicht abschließen.",
   PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE:
     "⚠️ Der Modellanbieter hat den Gesprächszustand abgewiesen. Versuche es erneut oder starte mit /new ein neues Gespräch.",
   PROVIDER_RATE_LIMIT_OR_QUOTA_ERROR_USER_MESSAGE:

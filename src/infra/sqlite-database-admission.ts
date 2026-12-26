@@ -320,6 +320,13 @@ export function beginSqliteDatabaseWrite(database: DatabaseSync, unscoped = fals
   }
 }
 
+function releasePendingWrite(references: SharedArrayBuffer): void {
+  const counts = new Int32Array(references);
+  if (Atomics.sub(counts, 1, 1) === 1) {
+    Atomics.notify(counts, 1);
+  }
+}
+
 export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = false): void {
   if (!state.dataWriters.has(database)) {
     return;
@@ -330,7 +337,7 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   if (noEffect) {
     scopedWrites.cancel(database);
     if (record) {
-      Atomics.sub(new Int32Array(record.references.get(threadId)!), 1, 1);
+      releasePendingWrite(record.references.get(threadId)!);
     }
     return;
   }
@@ -338,7 +345,7 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   scopedWrites.finish(database, record);
   if (record) {
     advanceSqliteDatabaseGeneration(record, "writeRevision");
-    Atomics.sub(new Int32Array(record.references.get(threadId)!), 1, 1);
+    releasePendingWrite(record.references.get(threadId)!);
     const listeners = state.writeListeners.get(record);
     if (listeners) {
       notifyListeners(listeners, undefined);
@@ -572,9 +579,20 @@ export function retireSqliteDatabaseAdmissionForPath(
       return;
     }
     state.localSchemaRevisions.delete(observed);
-    const record = threadId === 0 ? state.registry.records.get(observed) : pathAdmission(location);
-    if (state.registry.retireDescriptor(observed, options) && record) {
-      exchange(record);
+    if (threadId === 0) {
+      state.registry.retireDescriptor(observed, options);
+    } else {
+      exchange(location, undefined, undefined, {
+        identity: observed,
+        retire: true,
+        requireSoleDescriptor: options.requireSoleDescriptor,
+      });
+      const record = state.registry.records.get(observed);
+      if (record) {
+        state.registry.publish(record);
+      } else {
+        state.registry.observeLocation(location, undefined);
+      }
     }
   });
 }

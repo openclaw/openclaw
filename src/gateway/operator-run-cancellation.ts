@@ -1,5 +1,6 @@
 import { isAgentEventLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
+import type { InputProvenance } from "../sessions/input-provenance.js";
 import { captureSessionControllerSourceSettlement } from "../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceIdentity,
@@ -13,9 +14,9 @@ import { waitForChatAbortTerminalPersistence } from "./chat-abort-lifecycle-inte
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { abortChatRunById } from "./chat-abort.js";
 import { retainGatewayDeviceRevocation } from "./device-revocation.js";
+import { assertRoleOnlySignInRemains } from "./operator-admission.js";
 import type { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
-import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { formatForLog } from "./ws-log.js";
@@ -31,8 +32,15 @@ export async function retainGatewayOperatorRun(
     runId: string;
     entry?: RpcSourceRef;
     systemTurn?: Parameters<typeof prepareSessionSystemTurnAuthority>[0];
+    inputProvenance?: InputProvenance;
   },
 ) {
+  if (!params.systemTurn && !params.inputProvenance?.sourceTool?.startsWith("subagent_")) {
+    await assertRoleOnlySignInRemains(
+      params.client?.internal?.operatorRunAuthority,
+      params.context,
+    );
+  }
   const captured = params.systemTurn
     ? await prepareSessionSystemTurnAuthority(params.systemTurn)
     : await captureGatewayOperatorContinuation(params);
@@ -41,16 +49,10 @@ export async function retainGatewayOperatorRun(
   const authority = captured?.authority;
   const signal = authority?.signal;
   try {
-    if (!params.systemTurn && authority && params.entry && isRpcSourceRegistered(params.entry)) {
-      params.entry.adapter.admittedOperatorAuthority = authority;
-    }
-    if (
-      !params.systemTurn &&
-      authority &&
-      params.entry &&
-      isRpcSourceRegistered(params.entry) &&
-      resolveAuthenticatedPersonalGatewayProfileId(params.client) === authority.profileId
-    ) {
+    if (authority && params.entry && isRpcSourceRegistered(params.entry)) {
+      if (!params.systemTurn) {
+        params.entry.adapter.admittedOperatorAuthority = authority;
+      }
       params.entry.adapter.initiatingPersonalOperator = authority;
     }
     const cancellation =

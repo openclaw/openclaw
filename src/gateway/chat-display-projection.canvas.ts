@@ -10,7 +10,6 @@ import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import {
   MAX_TOOL_APPROVAL_REVIEWS,
-  normalizeToolApprovalNote,
   normalizeToolApprovalReview,
 } from "../shared/tool-approval-reviews.js";
 import {
@@ -119,13 +118,6 @@ export function projectToolResultDetails(
     const diff = truncateChatHistoryText(record.diff, maxChars);
     projected.diff = diff.text;
     truncated ||= diff.truncated;
-  }
-  const note =
-    record.approvalNote && typeof name === "string" && isExecLikeToolName(name)
-      ? normalizeToolApprovalNote(record.approvalNote)
-      : undefined;
-  if (note) {
-    projected.approvalNote = note;
   }
   if (Array.isArray(record.approvalReviews)) {
     const reviews = record.approvalReviews

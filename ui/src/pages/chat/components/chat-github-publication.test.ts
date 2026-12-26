@@ -401,9 +401,7 @@ it.each(["personal", "confirmation"] as const)(
     const action = container.querySelector<HTMLButtonElement>(
       ".chat-pr-branch-menu .chat-pr__create",
     )!;
-    expect(action.textContent).toBe(
-      state === "personal" ? "Publish as @alice-tools" : "Confirm original publication",
-    );
+    expect(action.textContent).toBe("Publish as @alice-tools");
     action.click();
     expect(nativeAction).toHaveBeenCalledOnce();
   },

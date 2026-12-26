@@ -66,9 +66,7 @@ export function prepareSessionManagerEntries(entries: readonly unknown[]) {
       const envelope = ownEnvelope(
         prepared,
         entriesFrozen || Object.isFrozen(entry),
-        prepared === entry && entry.type !== "session" && isOwnedTranscriptPayload(entry)
-          ? entry
-          : undefined,
+        prepared.type !== "session" && isOwnedTranscriptPayload(prepared) ? prepared : undefined,
       );
       partitioned.fileEntries[fileIndex++] = envelope;
       partitioned.fileEntriesByOriginalIndex[index] = envelope;
@@ -107,7 +105,7 @@ export function prepareSessionManagerBoundedIndexes(
   readBranch: () => readonly SessionEntry[],
   byId: ReadonlyMap<string, SessionEntry>,
 ) {
-  const boundedFirstKeptById = new Map<string, string>();
+  const boundedFirstKeptById = new Map<string, { entryId: string; truncated: boolean }>();
   for (const [boundaryId, range] of bounded.firstKeptRanges) {
     let firstKeptEntryId = boundaryId;
     for (let index = range.startIndex; index < range.endIndex; index++) {
@@ -117,7 +115,10 @@ export function prepareSessionManagerBoundedIndexes(
         break;
       }
     }
-    boundedFirstKeptById.set(boundaryId, firstKeptEntryId);
+    boundedFirstKeptById.set(boundaryId, {
+      entryId: firstKeptEntryId,
+      truncated: range.truncated === true,
+    });
   }
   const cacheTtlProjectionPrefixes = bindCacheTtlProjectionPrefixes(bounded, {
     getBranch: readBranch,
@@ -311,7 +312,7 @@ export function projectSessionModelContextEntries(
   pending?: ReadonlyMap<object, SessionEntry | undefined>,
 ): SessionEntry[] {
   const events: SessionEntry[] = [];
-  let needsCopy = false;
+  let writableIndexes: number[] | undefined;
   for (const entry of branch) {
     const source = pending?.get(entry);
     const retained =
@@ -319,11 +320,19 @@ export function projectSessionModelContextEntries(
         ? entry
         : (source ?? entry);
     const owned = isOwnedTranscriptPayload(retained);
-    needsCopy ||= !owned;
+    if (!owned) {
+      (writableIndexes ??= []).push(events.length);
+    }
     events.push(projectSessionModelContextEntry(retained, owned));
   }
-  if (needsCopy) {
-    return cloneTranscriptView(events, { freeze: true });
+  if (writableIndexes) {
+    const detached = cloneTranscriptView(
+      writableIndexes.map((index) => events[index]!),
+      { freeze: true },
+    );
+    for (const [offset, index] of writableIndexes.entries()) {
+      events[index] = detached[offset]!;
+    }
   }
   Object.freeze(events);
   return events;
@@ -332,6 +341,7 @@ export function projectSessionModelContextEntries(
 export function reuseResidentSessionEntryStrings(
   entries: readonly FileEntry[],
   residentEntries: ReadonlyMap<string, SessionEntry>,
+  pending?: PendingWritableTranscriptEntries,
 ): void {
   const samePayload = <T>(left: T, right: unknown): right is T => {
     if (Object.is(left, right)) {
@@ -376,6 +386,10 @@ export function reuseResidentSessionEntryStrings(
     const residentMessage: unknown = Object.getOwnPropertyDescriptor(resident, "message")?.value;
     if (entry.message === residentMessage) {
       continue;
+    }
+    if (Object.isFrozen(entry.message) && pending?.has(entry)) {
+      // The message is replaced below, so its decoded source is unused and would stay in memory.
+      pending.set(entry, undefined);
     }
     if (
       isOwnedTranscriptPayload(entry.message) &&

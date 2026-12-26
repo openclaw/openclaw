@@ -88,6 +88,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     log.warn(
       `Dangerous permission enabled: ${orchestrator} can send messages as you to its independent workers.`,
     );
+    gatewayRequestContext.startupRequiredAgentId = orchestrator;
     const matches = bindAgentLifecycleMatcher(binding);
     gatewayRequestContext.isSessionOrchestrator = (agentId) =>
       agentId === orchestrator && matches(getRuntimeConfig());

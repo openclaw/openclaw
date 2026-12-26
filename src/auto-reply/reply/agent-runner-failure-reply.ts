@@ -69,12 +69,14 @@ import {
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
   isProviderRefusalNoticeText,
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { resolveMessageLocale } from "../../shared/message-locale.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
@@ -154,6 +156,7 @@ export function resolveReplyFailureSummary(params: {
               message: params.message,
               reason: facts.reason,
               attempts,
+              requestedAttempt: facts.requestedAttempt,
               provider: facts.provider,
               code: facts.code,
               rateLimitRetriesExhausted: facts.rateLimitRetriesExhausted,
@@ -515,6 +518,14 @@ export function buildExternalRunFailureReply(
   if (codexAppServerFailure) {
     return { text: codexAppServerFailure, isGenericRunnerFailure: false };
   }
+  const ownError = failoverFacts.requestedAttempt?.error ?? normalizedMessage;
+  if (ownError.includes(HISTORY_SUMMARY_FAILED_MESSAGE)) {
+    return {
+      text: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`,
+      isGenericRunnerFailure: false,
+      summaryAsTitle: true,
+    };
+  }
   const classifiedFailure =
     failoverFacts.requestFailureText ??
     renderAssistantRequestFailureCopy(failoverFacts, options?.locale);
@@ -537,11 +548,15 @@ export function buildExternalRunFailureReply(
   };
 }
 
-export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(payload: T): T {
+export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(
+  payload: T,
+  generic = false,
+): T {
   payload.isError = true;
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
     runFailureReply: true,
+    ...(generic && payload.text ? { genericRunFailure: true as const } : {}),
   });
 }
 
@@ -570,17 +585,24 @@ export function renderPostCompactionModelFailurePayload(
     : payload;
 }
 
-export function resolveAgentRunFailureText(params: {
-  text: string;
+export function resolveAgentRunFailure(params: {
+  text?: string;
+  inputProvenance?: InputProvenance;
   replyExpectation: ReplyExpectation;
   isGenericRunnerFailure: boolean;
   visibleReplyDelivered: boolean;
-}): string {
-  return params.replyExpectation === "optional" &&
-    params.isGenericRunnerFailure &&
-    !params.visibleReplyDelivered
-    ? ""
-    : params.text;
+}): { text: string; suppressErrorNotice?: true } {
+  if (
+    !params.isGenericRunnerFailure ||
+    params.replyExpectation !== "optional" ||
+    params.visibleReplyDelivered
+  ) {
+    return { text: params.text ?? messageCopy(undefined, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT") };
+  }
+  const source = params.inputProvenance;
+  return source?.kind === "internal_system" && source.sourceTool === "session_state"
+    ? { text: "", suppressErrorNotice: true }
+    : { text: "" };
 }
 
 export function buildTerminalAgentRunFailureReplyPayload(params: {
@@ -588,13 +610,12 @@ export function buildTerminalAgentRunFailureReplyPayload(params: {
   replyExpectation: ReplyExpectation;
   visibleReplyDelivered: boolean;
 }): ReplyPayload {
-  return markAgentRunFailureReplyPayload({
-    text: resolveAgentRunFailureText({
-      ...params,
-      text: messageCopy(params.locale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
-      isGenericRunnerFailure: true,
-    }),
+  const { text } = resolveAgentRunFailure({
+    ...params,
+    text: messageCopy(params.locale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
+    isGenericRunnerFailure: true,
   });
+  return markAgentRunFailureReplyPayload({ text }, true);
 }
 
 export function shouldAppendRefusalToMediaOnlyReply(
@@ -621,6 +642,9 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
   run: Parameters<typeof shouldDeliverMissingReplyNotice>[0] & { messageLocale?: string };
   visibleReplyDelivered: () => Promise<boolean>;
 }): Promise<ReplyPayload | undefined> {
+  if (params.result.meta?.suppressErrorNotice === true) {
+    return undefined;
+  }
   const terminalError = params.result.meta?.error;
   const missingReplyNotice =
     terminalError?.kind === "incomplete_turn" &&

@@ -4,6 +4,7 @@ import {
 } from "../../agents/cron-creator-authority-context.js";
 import type { RunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { messageCopy } from "../../agents/failover/user-message-catalog.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
@@ -24,7 +25,10 @@ import type { ReplyPayload } from "../types.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
-import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import {
+  markAgentRunFailureReplyPayload,
+  resolveAgentRunFailure,
+} from "./agent-runner-failure-reply.js";
 import { resolveFollowupCurrentMessageId } from "./agent-runner-utils.js";
 import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.js";
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
@@ -66,6 +70,7 @@ function buildFollowupTemplateContext(turn: AdmittedFollowupTurn): TemplateConte
     OriginatingChannel: queued.originatingChannel,
     OriginatingTo: queued.originatingTo,
     To: queued.originatingTo,
+    ChatId: queued.originatingChatId,
     ...(queued.originatingDeliveryTo ? { NativeChannelId: queued.originatingChatId } : {}),
     AccountId: queued.originatingAccountId ?? run.agentAccountId,
     MessageLocale: run.messageLocale,
@@ -520,6 +525,13 @@ export async function executeFollowupTurn(params: {
     if (!accepted || (turn.operation.abortSignal.aborted && !ingressTimedOut)) {
       throw error;
     }
+    const { text, ...notice } = resolveAgentRunFailure({
+      text: messageCopy(turn.queued.run.messageLocale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
+      inputProvenance: turn.queued.run.inputProvenance,
+      replyExpectation: resolveFollowupReplyExpectation(turn),
+      isGenericRunnerFailure: true,
+      visibleReplyDelivered,
+    });
     if (
       turn.queued.controllerInput?.retirementRequested === true &&
       (turn.queued.controllerClaim?.custody ?? turn.queued.controllerInput.custody).failure ===
@@ -537,7 +549,7 @@ export async function executeFollowupTurn(params: {
             turn.operation.abortSignal,
             turn.operation,
           ),
-      }).emit("error", error);
+      }).emit("error", error, notice);
     }
     turn.operation.fail("run_failed", error);
     execution = {
@@ -545,11 +557,7 @@ export async function executeFollowupTurn(params: {
       outcome: {
         kind: "rejected",
         ...goalUsage,
-        payload: buildTerminalAgentRunFailureReplyPayload({
-          locale: turn.queued.run.messageLocale,
-          replyExpectation: terminalReplyExpectation,
-          visibleReplyDelivered,
-        }),
+        payload: markAgentRunFailureReplyPayload({ text }, true),
       },
     };
   }

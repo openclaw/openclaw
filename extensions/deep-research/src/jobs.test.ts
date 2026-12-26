@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+  createTestPluginServiceScheduler,
+} from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ResearchJobs, type ResearchJob } from "./jobs.js";
 import { createResearchJobsFixture, descriptor, handle, completed } from "./jobs.test-support.js";
@@ -789,7 +793,9 @@ describe("research recovery fault injection", () => {
   });
 
   it("replays retained native portable evidence after the deadline without new paid calls", async () => {
-    const { jobs, api, runtime, scheduler, context, readStore } = await fixture();
+    const clock = createGatewaySchedulerClock(1_000);
+    const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+    const { jobs, api, runtime, context, readStore } = await fixture({ scheduler });
     const quote = "The measured river length is twelve kilometers.";
     const modelResponse = (value: unknown) => ({
       text: JSON.stringify(value),

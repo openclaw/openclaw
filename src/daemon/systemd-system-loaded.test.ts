@@ -100,6 +100,32 @@ it("proves absence when systemd 245 busctl colors the missing-unit line", async 
   );
   await expect(absent()).resolves.toBeUndefined();
 });
+it("lets every probe use the whole remaining deadline", async () => {
+  await expect(absent()).resolves.toBeUndefined();
+  const timeouts = exec.mock.calls.map((call) => call[2]?.timeout ?? 0);
+  expect(timeouts).toHaveLength(3);
+  expect(Math.min(...timeouts)).toBeGreaterThan(500);
+  expect(Math.max(...timeouts)).toBeLessThanOrEqual(1000);
+});
+
+it.each(["not loaded", "not found"])(
+  "proves absence from systemd 239 text replies when the unit is %s",
+  async (state) => {
+    exec.mockImplementation(async (_command, args) => {
+      if (args.includes("--json=short")) {
+        return commandResult("", "busctl: unrecognized option '--json=short'\n", 1);
+      }
+      if (args.includes("GetNameOwner")) {
+        return commandResult(`s "${owner}"\n`);
+      }
+      return args.includes("GetUnit")
+        ? commandResult("", `Unit ${unit} ${state}.\n`, 1)
+        : commandResult('as 2 "/etc/systemd/system" "/run/systemd/system"\n');
+    });
+    await expect(absent()).resolves.toBeUndefined();
+    expect(fs.lstat).toHaveBeenCalledWith(`/run/systemd/system/${unit}`);
+  },
+);
 it("refuses filesystem uncertainty", async () => {
   vi.spyOn(fs, "lstat").mockRejectedValue(Object.assign(new Error("denied"), { code: "EACCES" }));
   await expect(absent()).rejects.toMatchObject({

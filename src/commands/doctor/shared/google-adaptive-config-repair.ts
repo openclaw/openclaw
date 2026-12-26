@@ -1,4 +1,3 @@
-import { resolveRemovedGoogleAdaptiveThinkingLevel } from "@openclaw/ai/internal/google-model-family";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeGooglePreviewModelId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
 import { asNullableRecord as asObjectRecord } from "@openclaw/normalization-core/record-coerce";
@@ -10,6 +9,7 @@ import { prepareProviderModelPolicySurfaces } from "../../../plugins/provider-mo
 import {
   createGoogleAdaptiveRouteResolver,
   preloadGoogleAdaptiveAuthStores,
+  resolveRemovedGoogleAdaptiveThinkingLevel,
   type GoogleAdaptiveRouteResolver,
 } from "./google-adaptive-route.js";
 
@@ -771,6 +771,7 @@ function migrateGoogleAdaptiveConfig(params: {
         ...(entriesChanged && nextEntries ? { entries: nextEntries } : {}),
         ...(listChanged && nextList ? { list: nextList } : {}),
       },
+      // SAFETY: the repair retains the input config shape and only replaces migrated agent settings.
     } as OpenClawConfig,
     changes,
   };

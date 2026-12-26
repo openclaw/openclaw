@@ -26,6 +26,7 @@ export const APPEARANCE_SETTINGS = defineSettingsPage({
     "local.chatShowTaskProgress": { label: "Show task progress cards" },
     "local.chatCollapseTaskProgress": { label: "Collapse task progress by default on desktop" },
     "local.catalogOpenTarget": { label: "Open external sessions in" },
+    "local.openGitHubLinksExternally": { label: "Open GitHub links in" },
     "local.openLinksExternally": { label: "Open links outside OpenClaw" },
     "local.realtimeTalkInputDeviceId": { label: "Microphone input" },
     "local.realtimeTalkVideoDeviceId": { label: "Camera" },

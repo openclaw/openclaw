@@ -23,10 +23,14 @@ import {
   extractAssistantVisibleText,
   sanitizeAssistantVisibleStreamText,
 } from "../../embedded-agent-utils.js";
-import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
+import {
+  appendProviderErrorDetail,
+  renderAssistantRequestFailureCopy,
+} from "../../failover/assistant-request-failure-copy.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import { renderRateLimitOrOverloadedCopy } from "../../failover/user-copy.js";
+import { messageCopy } from "../../failover/user-message-catalog.js";
 import { isProviderModelRerouted } from "../../provider-model-route.js";
 import type { ReplyDeliveryState } from "../../reply-completion.js";
 import { isExecLikeToolName } from "../../tool-error-summary.js";
@@ -205,7 +209,15 @@ export function prepareEmbeddedRunTerminal(input: {
       ? extractAssistantVisibleText(answerAssistant, (_text, final) => (final ? rawText : ""))
       : sanitizeAssistantVisibleStreamText(rawText);
   }
-  const finalAssistantVisibleText = parseReplyDirectives(preparedTerminalReply.text).text;
+  const answer = parseReplyDirectives(preparedTerminalReply.text);
+  const finalAssistantVisibleText = answer.text;
+  const answeredBeforeCommandTimeout =
+    runParams.oneShotCliRun === true &&
+    timedOutDuringToolExecution &&
+    timeoutFinal &&
+    terminalAssistant?.stopReason === "stop" &&
+    attempt.currentAttemptAssistant?.stopReason === "stop" &&
+    Boolean(answer.text.trim() || answer.mediaUrls?.length);
   if (preparedTerminalReply.terminalReply.disposition === "visible") {
     preparedTerminalReply.terminalReply = sanitizeAgentRunTerminalReply(finalAssistantVisibleText);
   }
@@ -266,7 +278,8 @@ export function prepareEmbeddedRunTerminal(input: {
     runId: runParams.runId,
     runAborted:
       isEmbeddedRunTerminalInterrupted(input.terminalState.outcome) &&
-      !(timedOutDuringPrompt && timeoutFinal),
+      !(timedOutDuringPrompt && timeoutFinal) &&
+      !answeredBeforeCommandTimeout,
     runStopReason: input.terminalState.outcome.stopReason,
     deferAssistantTimeoutError:
       timedOutDuringPrompt && (!hasMessagingToolDeliveryEvidence(attempt) || timeoutFinal),
@@ -285,17 +298,27 @@ export function prepareEmbeddedRunTerminal(input: {
         ? renderRateLimitOrOverloadedCopy({ reason: failure.reason, raw: message, locale })
         : (failure.providerRequestError?.userMessage ??
           renderAssistantRequestFailureCopy(failure, locale)));
-    if (copy) {
-      const failurePayload = {
-        text: sanitizeUserFacingText(copy, { errorContext: true }),
-        isError: true,
-      };
-      setReplyPayloadMetadata(failurePayload, { terminalProviderError: true });
-      if (runParams.sourceReplyDeliveryMode === "message_tool_only") {
-        markReplyPayloadForSourceSuppressionDelivery(failurePayload);
-      }
-      payloads.unshift(failurePayload);
+    const failurePayload = {
+      text: copy
+        ? sanitizeUserFacingText(copy, { errorContext: true })
+        : appendProviderErrorDetail(
+            `⚠️ ${messageCopy(locale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT")}`,
+            message,
+            failure.reason,
+            failure.code,
+            false,
+            locale,
+          ),
+      isError: true,
+    };
+    setReplyPayloadMetadata(failurePayload, {
+      terminalProviderError: true,
+      ...(copy ? {} : { providerFailure: { reason: failure.reason ?? null, rawError: message } }),
+    });
+    if (runParams.sourceReplyDeliveryMode === "message_tool_only") {
+      markReplyPayloadForSourceSuppressionDelivery(failurePayload);
     }
+    payloads.unshift(failurePayload);
   }
   if (input.sourceReplyDeliveryState === "missing" && input.replyDeliveryState === "delivered") {
     for (const payload of payloads) {
@@ -415,6 +438,7 @@ export function prepareEmbeddedRunTerminal(input: {
     payloadsWithToolMedia,
     payloadsForVisibleCompletion,
     timedOutDuringPrompt,
+    answeredBeforeCommandTimeout,
     recoveredFinalAssistantPayloadsAfterPromptTimeout,
     hasSuccessfulFinalAssistantAfterPromptTimeout,
     hasPartialAssistantTextAfterPromptTimeout,

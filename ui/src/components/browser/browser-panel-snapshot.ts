@@ -155,12 +155,15 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
       controller.native.activeTab ||
       !client ||
       !controller.operations.isLive(epoch, client) ||
-      controller.activeTargetId !== targetId ||
-      controller.mode !== "interact"
+      controller.activeTargetId !== targetId
     ) {
       return;
     }
-    if (controller.clearUnavailableView() || controller.stream.ownsView(targetId)) {
+    if (
+      controller.clearUnavailableView() ||
+      controller.mode !== "interact" ||
+      controller.stream.ownsView(targetId)
+    ) {
       return;
     }
     if (controller.screenshotUnavailable) {

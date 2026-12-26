@@ -5,9 +5,11 @@ import {
   CONTEXT_OVERFLOW_ERROR_TITLE,
   CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
   formatProviderCyberPolicyText,
+  GATEWAY_CREDENTIAL_COPY,
 } from "./assistant-error-format.js";
 import type { MessageLocale } from "./message-locale.js";
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
+import bundledProviderNames from "./provider-names.generated.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   FREE_TIER_INLINE_TITLE,
@@ -37,6 +39,20 @@ type RequestFailureCopy = ProviderRunFailurePresentation & {
   legacyTitle?: string;
   legacyDescription?: string;
 };
+
+export function refusedProviderRoutePresentation(
+  provider: unknown,
+): RunFailurePresentation | undefined {
+  const names: Readonly<Record<string, string>> = bundledProviderNames;
+  if (typeof provider !== "string" || !Object.hasOwn(names, provider)) {
+    return undefined;
+  }
+  return {
+    title: `${names[provider]} isn’t responding.`,
+    description: "Check that it’s running.",
+    recoveries: ["retry"],
+  };
+}
 
 export const ERROR_DETAILS_HINT =
   "For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
@@ -192,6 +208,26 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   free_tier_client_restricted: {
     title: FREE_TIER_INLINE_TITLE,
   },
+  gateway_credential_missing: {
+    title: "Credentials not found",
+    description: GATEWAY_CREDENTIAL_COPY.gateway_credential_missing,
+    legacyTitle: GATEWAY_CREDENTIAL_COPY.gateway_credential_missing,
+    legacyDescription: "",
+    recoveries: ["retry"],
+  },
+  gateway_provider_not_in_session: {
+    title: "Provider outside this session",
+    description: GATEWAY_CREDENTIAL_COPY.gateway_provider_not_in_session,
+    legacyTitle: GATEWAY_CREDENTIAL_COPY.gateway_provider_not_in_session,
+    legacyDescription: "",
+    recoveries: ["retry"],
+  },
+  persistent_chain_lost: {
+    title: "Persistent lost the response chain",
+    description:
+      "OpenClaw couldn't match this step to the previous response. Try again to check completed actions and continue from there.",
+    recoveries: ["retry"],
+  },
   item_conflict: {
     title: "Conversation state unavailable",
     description: "The AI service could not recover its saved state for this conversation.",
@@ -253,6 +289,12 @@ const GERMAN_REQUEST_FAILURE_COPY = {
     "Der Modellanbieter hat den API-Schlüssel abgelehnt. Prüfe oder ersetze den Schlüssel, den OpenClaw verwendet.",
   free_tier_client_restricted:
     "Du kannst dieses Modell im kostenlosen Tarif nur in der App des Anbieters nutzen. Wähle ein anderes Modell oder nutze einen kostenpflichtigen Tarif.",
+  gateway_credential_missing:
+    "Das Gateway hat für diesen Modellanbieter keine Zugangsdaten gefunden. Füge den Anbieter im Gateway oder im Zugangsdaten-Speicher hinzu oder verbinde ihn erneut.",
+  gateway_provider_not_in_session:
+    "Dieser Anbieter ist verbunden. Füge ihn der aktuellen Gateway-Sitzung hinzu und versuche es erneut.",
+  persistent_chain_lost:
+    "OpenClaw konnte diesen Schritt keiner vorherigen Antwort zuordnen. Versuche es erneut, damit OpenClaw bereits erledigte Aktionen prüft und dort fortfährt.",
   item_conflict:
     "Der KI-Dienst hat gespeicherte Gesprächsdaten abgewiesen (item_conflict). Versuche es erneut. Wenn das Problem bestehen bleibt, führe /compact aus oder wähle ein anderes Modell und gib dem Betreiber die Gateway-Protokolle.",
 } satisfies Record<RequestFailureId, string>;

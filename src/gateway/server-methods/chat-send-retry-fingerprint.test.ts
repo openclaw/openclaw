@@ -79,7 +79,7 @@ describe("chat.send persisted request identity", () => {
         false,
         undefined,
         expect.objectContaining({
-          message: `Error: Session "${fixture.scope.sessionKey}" changed while starting work. Retry.`,
+          message: `Error: Session "${fixture.scope.sessionKey}" changed while starting work (session removed). Retry.`,
         }),
       );
       await expectUnchanged(fixture, transcript, receipts);

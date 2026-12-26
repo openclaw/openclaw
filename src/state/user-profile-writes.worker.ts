@@ -27,7 +27,6 @@ import {
   USER_PROFILE_AVATAR_MIME_TYPES,
 } from "../shared/avatar-limits.js";
 import { tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
-import { CHANNEL_IDENTITY_PROVIDER } from "./user-channel-identities.js";
 import type { UserGitHubConnectionCommit } from "./user-github-connections.types.js";
 import { ensureUserPreferencesSchema } from "./user-preferences.store.js";
 import { assertProfilesAreNotDelegated } from "./user-profile-delegation.worker.js";
@@ -49,6 +48,7 @@ import {
   type UserProfileMutationOptions,
 } from "./user-profile-mutation.js";
 import {
+  CHANNEL_IDENTITY_PROVIDER,
   insertUserProfile,
   selectUserProfileEmailAlias,
   setUserProfileEmailBinding,

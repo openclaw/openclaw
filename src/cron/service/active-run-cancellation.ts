@@ -75,12 +75,11 @@ export function abortActiveCronTaskRuns(
 ): number {
   let aborted = 0;
   for (const handle of activeCronTaskRunsByRunId.values()) {
-    if (handle.controller.signal.aborted) {
-      continue;
+    if (!handle.controller.signal.aborted) {
+      handle.controller.abort(reason);
+      aborted += 1;
     }
-    handle.controller.abort(reason);
     handle.onCancel?.(typeof reason === "string" ? reason : reason.message);
-    aborted += 1;
   }
   for (const promise of settlingCronTaskRuns.keys()) {
     startActiveCronTaskRunSettlementGrace(promise);

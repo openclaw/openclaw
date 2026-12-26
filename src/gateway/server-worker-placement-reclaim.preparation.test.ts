@@ -509,6 +509,7 @@ it.each([
         }
         expect(action === "archive" ? f.placements.get(REQUEST.sessionId) : result).toMatchObject({
           state: advance === "completed" || advance === "observer" ? "reclaimed" : "local",
+          executionMode: "remote-exec",
         });
         expect(f.cancellationStarted).toHaveBeenCalled();
         expect(f.harness.environments.get(f.harness.ready.environmentId)?.state).toBe("destroyed");

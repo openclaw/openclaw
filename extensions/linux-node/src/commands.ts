@@ -8,9 +8,9 @@ import type {
 import { runCommandWithTimeout, type SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import {
   asFiniteNumber as readFiniteNumber,
-  safeParseJsonRecord,
   truncateUtf16Safe,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseJsonRecord } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import {
   resolveLinuxNodePluginConfigFromHost,

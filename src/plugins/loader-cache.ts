@@ -9,10 +9,7 @@ function isPluginRegistryCacheEnabled(options: PluginLoadOptions): boolean {
 
 export function isCachedPluginRegistryLoad(options: PluginLoadOptions): boolean {
   return (
-    !options.previousRegistry &&
-    !options.borrowRegistry &&
-    !options.moduleRecoveries &&
-    isPluginRegistryCacheEnabled(options)
+    !options.previousRegistry && !options.moduleRecoveries && isPluginRegistryCacheEnabled(options)
   );
 }
 

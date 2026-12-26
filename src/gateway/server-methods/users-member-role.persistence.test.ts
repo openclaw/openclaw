@@ -15,6 +15,7 @@ import * as profileWrites from "../../state/user-profile-writes.js";
 import { readStoredClaw, writeStoredClaw } from "../openclaw-id/claw-store.js";
 import { linkedClaw, serviceFor, TEST_K_SRV } from "../openclaw-id/openclaw-id.test-support.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import {
@@ -47,14 +48,11 @@ async function memberFixture() {
   const other = await profileWrites.ensureCanonicalUserProfileForEmail("other@example.test");
   const { service } = serviceFor(claw.authority);
   const context = createContext([], () => ({
-    gateway: {
-      roles: {
-        default: "reader",
-        definitions: {
-          reader: { agents: "*", scopes: ["operator.read"], sessions: { others: "none" } },
-        },
-      },
-    },
+    gateway: gatewayWithRole("reader", {
+      agents: "*",
+      scopes: ["operator.read"],
+      sessions: { others: "none" },
+    }),
   }));
   context.openclawIdService = service;
   context.disconnectClientsForUserProfile = vi.fn();

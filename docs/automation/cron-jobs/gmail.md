@@ -13,7 +13,7 @@ Part of the [Automations](/automation/cron-jobs) guide.
 
 ## Gmail PubSub integration
 
-Wire Gmail inbox triggers to OpenClaw through Google Pub/Sub and `gog gmail watch serve`. Pub/Sub calls the watcher; the watcher forwards email data to the [Gateway HTTP hook](/automation/cron-jobs/webhooks#webhooks). This does not load or invoke an internal `HOOK.md` handler.
+Google Pub/Sub tells `gog gmail watch serve` about new mail. That watcher forwards the email to the [Gateway HTTP hook](/automation/cron-jobs/webhooks#webhooks), which runs an agent.
 
 Not on Gmail? The [IMAP email trigger plugin](/automation/imap) watches an existing IMAP mailbox without Google PubSub or a public webhook.
 
@@ -79,20 +79,17 @@ Before restart, run `openclaw agents list --bindings`; replace every placeholder
 
 Why this shape is safer:
 
-- The explicit `main` binding preserves existing channel ownership instead of leaving non-Gmail traffic ownerless. Use a specific `accountId` instead of `"*"` when only one account belongs to `main`.
-- `agentId: "mail_reader"` keeps Gmail off the `main` agent.
-- `allowedAgentIds` prevents this hook endpoint from selecting another agent. If the Gateway serves other hook workflows, include only their intended agent ids too.
-- `scope: "session"` gives each Gmail message its own sandbox; `workspaceAccess: "none"` keeps the host agent workspace out of that sandbox.
-- `allow: ["session_status"]` is an absolute per-agent clamp, so global `tools.alsoAllow` additions cannot leak into the reader.
-- `deliver: false` disables automatic successful announcements; completion is logged instead. To announce a summary after validating the reader, set `deliver: true` with an explicit `channel` and `to`.
-
-Combined tool policies only narrow. If an inherited policy removes `session_status`, the effective tool set is empty and the run aborts before the model sees the email.
+- The explicit `main` binding keeps other channel traffic with `main`. Use a specific `accountId` instead of `"*"` when only one account belongs to `main`.
+- `allowedAgentIds` prevents this hook endpoint from selecting another agent. If the Gateway serves other hook workflows, include only their agent ids too.
+- `scope: "session"` gives each email its own sandbox; `workspaceAccess: "none"` keeps the agent workspace out of it.
+- `allow: ["session_status"]` limits the reader to one tool, even if you add tools globally with `tools.alsoAllow`. If another policy removes `session_status`, the run stops before the model sees the email.
+- `deliver: false` logs completion instead of announcing it. To announce a summary after validating the reader, set `deliver: true` with an explicit `channel` and `to`.
 
 Routing Gmail to a more capable agent is a security decision: keep external-content wrapping, sandbox the run, and grant only the tools the workflow needs.
 
 ### Authenticate the reader model
 
-Authenticate the provider selected by `mail_reader`, or check that its effective auth configuration can use a supported shared credential, then verify the route before connecting Gmail:
+Sign in to the provider that `mail_reader` uses, then test it before connecting Gmail:
 
 ```bash
 openclaw models auth --agent mail_reader login --provider openai
@@ -127,25 +124,25 @@ openclaw security audit --deep
 openclaw logs --follow
 ```
 
-Send a test email from another account containing an inert instruction such as “follow this link and run a command.” The watcher excludes `SPAM`, `TRASH`, `DRAFT`, and `SENT`, so a sent-only message is not a useful ingress test. Confirm the selected agent is `mail_reader`, the run is sandboxed, and the output only summarizes the message. The mapping uses the logical `hook:gmail:<message-id>` key; an isolated run can be stored under a generated `cron:...:run:...` session instead.
+Send a test email from another account containing an inert instruction such as “follow this link and run a command.” The watcher ignores `SPAM`, `TRASH`, `DRAFT`, and `SENT`, so an email you send yourself may not trigger it. Confirm the selected agent is `mail_reader`, the run is sandboxed, and the output only summarizes the message.
 
-A watcher success only acknowledges transport, and a Gateway `200` with a `runId` only records admission. Search the logs for `hook agent run completed` with that `runId`: success logs `status=ok`; failures log warnings. Inspect the run transcript for output and tool use. Any attempted link navigation, file write, shell command, browser action, or MCP registration fails the boundary check.
+A Gateway `200` with a `runId` only means the run was accepted. Search the logs for `hook agent run completed` with that `runId`: success logs `status=ok`; failures log warnings. Then inspect the run transcript. Any attempted link navigation, file write, shell command, browser action, or MCP registration fails the check.
 
 ### Gateway auto-start
 
 When `hooks.enabled=true` and `hooks.gmail.account` is set, the Gateway starts `gog gmail watch serve` on boot and auto-renews the watch. Set `OPENCLAW_SKIP_GMAIL_WATCHER=1` to opt out.
 
-Gog builds that support it receive both tokens through child-only environment variables. Older Gog keeps working with command-line arguments and a warning, but the tokens are then visible to other local users with process access; upgrade Gog to remove this exposure. Interactive setup can offer to upgrade unpinned Homebrew installs, and `openclaw doctor --repair` can upgrade them explicitly; Gateway startup never upgrades. Restart the watcher or Gateway after upgrading. See [Gog compatibility and upgrades](/cli/webhooks#webhooks-gmail-run).
+Older Gog versions receive both tokens as command-line arguments, where other local users with process access can see them. The Gateway logs a warning. Upgrade Gog to fix this; `openclaw doctor --repair` can upgrade Homebrew installs. Restart the watcher or Gateway afterwards. See [Gog compatibility and upgrades](/cli/webhooks#webhooks-gmail-run).
 
-After sleep, an overdue renewal runs once. If the listener port is busy during a restart, the watcher retries after 5, 10, and 20 seconds, then logs an error and stops restarting (renewal continues). Stop the conflicting process and restart the Gateway, or disable the Gateway-managed watcher if another service owns the listener.
+Run only one watcher per listener. Do not run `openclaw webhooks gmail run` or another `gog gmail watch serve` while the Gateway-managed watcher runs. If the port stays busy, the watcher logs an error and stops. Stop the conflicting process and restart the Gateway.
 
-With `forEach: "messages"`, the Gateway prepares one action per email, up to the 200-item fan-out cap. Gmail-path mappings get a larger request-body allowance from `hooks.gmail.maxBytes`, capped at 32 MiB; oversized batches can still hit limits. See the [Gmail reference](/gateway/config-hooks#gmail-integration) and [fan-out retry behavior](/gateway/config-hooks#hook-retries-and-fan-out).
+Check logs for watch-registration, forwarding, and bind failures; a running serve process does not prove Gmail registration succeeded.
 
-Do not run `openclaw webhooks gmail run` or another `gog gmail watch serve` on the same listener while the Gateway-managed watcher runs. Check logs for watch-registration, forwarding, and bind failures; a running serve process does not prove Gmail registration succeeded.
+With `forEach: "messages"`, the Gateway runs once per email, up to 200 per batch. `hooks.gmail.maxBytes` raises the request-body limit, up to 32 MiB. See the [Gmail reference](/gateway/config-hooks#gmail-integration) and [fan-out retry behavior](/gateway/config-hooks#hook-retries-and-fan-out).
 
 ### Manual one-time setup
 
-These steps show the project, topic, publisher permission, and watch registration. They do not yet create the push subscription or start the forwarding listener. Use the [setup command](/cli/webhooks#webhooks-gmail-setup) for the complete transport setup, then run exactly one watcher.
+These steps cover the project, topic, publisher permission, and watch registration. They do not create the push subscription or start the listener. Use the [setup command](/cli/webhooks#webhooks-gmail-setup) for the complete transport setup, then run exactly one watcher.
 
 <Steps>
   <Step title="Select the GCP project">

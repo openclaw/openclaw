@@ -1,3 +1,4 @@
+import { restorePausedSearchReplay } from "@openclaw/ai/internal/anthropic";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
@@ -262,7 +263,22 @@ function assistantTurnHasReplayToolCall(
   return Array.isArray(message.content) && message.content.some(isRunnerToolCallBlock);
 }
 
-function stripTrailingAssistantPrefillTurns(messages: AgentMessage[]): AgentMessage[] {
+function stripTrailingAssistantPrefillTurns(
+  messages: AgentMessage[],
+  model: Parameters<StreamFn>[0],
+  options: Parameters<typeof restorePausedSearchReplay>[2],
+  forwardedAuthProfileId?: string,
+): AgentMessage[] {
+  const tail = messages.at(-1);
+  if (
+    tail?.role === "assistant" &&
+    restorePausedSearchReplay(tail, model, {
+      sessionId: options?.sessionId,
+      authProfileId: options?.authProfileId || forwardedAuthProfileId,
+    })
+  ) {
+    return messages;
+  }
   let end = messages.length;
   while (end > 0) {
     const message = messages[end - 1];
@@ -321,6 +337,7 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
     "validateGeminiTurns" | "validateAnthropicTurns" | "preserveSignatures" | "dropThinkingBlocks"
   >,
   provider?: string | null,
+  forwardedAuthProfileId?: string,
 ): StreamFn {
   return (model, context, options) => {
     const messages = context.messages;
@@ -355,7 +372,12 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
     }
     if (transcriptPolicy?.validateAnthropicTurns || transcriptPolicy?.validateGeminiTurns) {
       const beforeStrip = nextMessages;
-      nextMessages = stripTrailingAssistantPrefillTurns(nextMessages);
+      nextMessages = stripTrailingAssistantPrefillTurns(
+        nextMessages,
+        model,
+        options,
+        forwardedAuthProfileId,
+      );
       strippedTrailingAssistantPrefill ||= nextMessages !== beforeStrip;
     }
     if (

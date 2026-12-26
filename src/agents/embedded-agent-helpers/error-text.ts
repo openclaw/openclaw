@@ -18,6 +18,7 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
+  formatGatewayCredentialError,
   formatProviderRefusalText,
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
@@ -27,13 +28,17 @@ import {
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import { resolveMessageLocale, type MessageLocale } from "../../shared/message-locale.js";
-import bundledProviderNames from "../../shared/provider-names.generated.js";
+import { plainTextProviderRejection } from "../../shared/provider-rejection-text.js";
+import { refusedProviderRoutePresentation } from "../../shared/provider-run-failure-presentation.js";
+import {
+  formatRunFailurePresentationText,
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+} from "../../shared/run-failure-notice.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   appendProviderErrorDetail,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
-  renderFormatErrorCopy,
   renderModelLoadFailureCopy,
   renderSpecificProviderAccessFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
@@ -46,7 +51,6 @@ import {
   isProviderCompletedErrorFinishReasonMessage,
   isTimeoutErrorMessage,
 } from "../failover/classify.js";
-import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "../failover/provider-access-failure.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
@@ -77,7 +81,7 @@ const TOOL_REPEAT_LIMIT_FALLBACK =
 const sandboxToolPolicyAuditMessages = new WeakSet<AssistantHistoryMessage>();
 export const GENERIC_ASSISTANT_ERROR_TEXT = "LLM request failed.";
 export const SYNTHESIZED_TIMEOUT_ERROR_TEXT = "LLM request timed out.";
-const MODEL_NOT_FOUND_USER_TEXT =
+export const MODEL_NOT_FOUND_USER_TEXT =
   "This model was not found. Choose another model in the OpenClaw app.";
 const RUNTIME_FAILURE_COPY: Partial<
   Record<ReturnType<typeof classifyProviderRuntimeFailureKind>, Record<MessageLocale, string>>
@@ -191,7 +195,6 @@ export function formatAssistantErrorText(
     return providerRefusalText;
   }
   const locale = resolveMessageLocale(opts?.locale, opts?.cfg?.messages?.locale);
-  const formatCopy = renderFormatErrorCopy(raw);
   const classifiedFacts = facts ?? classifyAssistantErrorFacts(msg, opts);
   if (classifiedFacts.storageFailure) {
     return renderAssistantRequestFailureCopy(classifiedFacts, locale);
@@ -265,26 +268,21 @@ export function formatAssistantErrorText(
     return transientCopy;
   }
 
-  if (
-    (formatStatus === 400 || formatStatus === 422) &&
-    formatCopy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT &&
-    !formatCopy.startsWith("LLM request rejected:")
-  ) {
-    return renderFormatErrorCopy(raw, { locale });
-  }
   if (failoverReason === "context_overflow") {
     return locale === "de"
       ? messageCopy(locale, "CONTEXT_OVERFLOW_ERROR_USER_MESSAGE")
       : CONTEXT_OVERFLOW_ERROR_MESSAGE;
   }
-  if (isReasoningConstraintErrorMessage(raw)) {
-    if (locale === "de") {
-      return "Dieser Modell-Endpunkt erfordert Reasoning. Verwende /think minimal oder eine andere Stufe als off und versuche es erneut.";
-    }
-    return (
-      "Reasoning is required for this model endpoint. " +
-      "Use /think minimal (or any non-off level) and try again."
-    );
+  if (providerRuntimeFailureKind === "schema" && failoverReason && failoverReason !== "format") {
+    return renderAssistantRequestFailureCopy(classifiedFacts, locale);
+  }
+  const formatCopy = renderAssistantFormatFailureCopy(
+    msg,
+    failoverReason ?? (providerRuntimeFailureKind === "schema" ? "format" : undefined),
+    { liveAssistant: true, locale },
+  );
+  if (formatCopy && !formatCopy.startsWith("LLM request rejected:")) {
+    return formatCopy;
   }
 
   if (isInvalidStreamingEventOrderError(raw)) {
@@ -325,11 +323,11 @@ export function formatAssistantErrorText(
     apiError?.type?.toLowerCase().includes("invalid_request") &&
     apiError.message?.trim()
   ) {
-    return `LLM request rejected: ${apiError.message.trim()}`;
+    return plainTextProviderRejection(formatCopy ?? PROVIDER_SCHEMA_REJECTION_USER_TEXT);
   }
 
   if (isGenericProviderInternalError(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   const transportCopy = formatTransportErrorCopy(
@@ -341,15 +339,17 @@ export function formatAssistantErrorText(
   }
 
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   if (isTimeoutErrorMessage(raw) && !(facts?.status !== undefined && facts.status >= 500)) {
     return SYNTHESIZED_TIMEOUT_ERROR_TEXT;
   }
 
-  if (providerRuntimeFailureKind === "schema" || failoverReason === "format") {
-    return formatCopy;
+  // A flat Responses event can name a rejected field without a validation type.
+  // Keep the sanitized explanation instead of falling through to its raw payload.
+  if (formatCopy || providerRuntimeFailureKind === "schema" || failoverReason === "format") {
+    return formatCopy ?? PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   }
 
   if (!raw) {
@@ -361,7 +361,7 @@ export function formatAssistantErrorText(
   }
 
   if (isRawApiErrorPayload(raw) || isLikelyHttpErrorText(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   if (isStreamingJsonParseError(raw)) {
@@ -443,16 +443,26 @@ export function formatUserFacingAssistantError(
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}` };
   }
-  const names: Readonly<Record<string, string>> = bundledProviderNames;
-  if (
-    !facts.storageFailure &&
-    isRefusedProviderRoute(facts.reason, facts.signal) &&
-    Object.hasOwn(names, msg.provider)
-  ) {
-    return { text: `${names[msg.provider]} isn’t responding. Check that it’s running.` };
+  if (!facts.storageFailure && isRefusedProviderRoute(facts.reason, facts.signal)) {
+    const refused = refusedProviderRoutePresentation(msg.provider);
+    if (refused) {
+      return { text: formatRunFailurePresentationText(refused) };
+    }
   }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
+  }
+  if (!facts.storageFailure && rawError === HISTORY_SUMMARY_FAILED_MESSAGE) {
+    return { text: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}` };
+  }
+  const credentialCopy = formatGatewayCredentialError(
+    rawError,
+    msg.errorCode,
+    facts.status,
+    msg.errorBody,
+  );
+  if (!facts.storageFailure && credentialCopy) {
+    return { text: credentialCopy };
   }
   const owner = opts?.providerOwner;
   if (
@@ -488,7 +498,7 @@ export function formatUserFacingAssistantError(
       : PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   const safeFriendlyError =
     (schemaFriendlyError
-      ? renderAssistantFormatFailureCopy(msg, facts.reason, { locale })
+      ? renderAssistantFormatFailureCopy(msg, facts.reason, { liveAssistant: true, locale })
       : undefined) ??
     (rawPassthrough ? (schemaFriendlyError ? schemaFallback : undefined) : friendlyError);
   const copy = safeFriendlyError
