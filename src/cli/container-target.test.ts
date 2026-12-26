@@ -1,6 +1,10 @@
 import type { SpawnSyncOptions } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { maybeRunCliInContainer, parseCliContainerArgs } from "./container-target.js";
+import {
+  isCliContainerDispatchActive,
+  maybeRunCliInContainer,
+  parseCliContainerArgs,
+} from "./container-target.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
 type SpawnResult = {
@@ -123,6 +127,19 @@ describe("parseCliContainerArgs", () => {
     const childCommand = ["docker", "run", "--container", "demo", "alpine"];
     const argv = ["node", "openclaw", "nodes", "run", "--", ...childCommand];
     expect(parseCliContainerArgs([...argv])).toEqual({ ok: true, container: null, argv });
+  });
+});
+
+describe("isCliContainerDispatchActive", () => {
+  it.each([
+    [["--container", "demo", "gateway", "run"], {}, true],
+    [["gateway", "run"], { OPENCLAW_CONTAINER: "demo" }, true],
+    [["gateway", "run"], { OPENCLAW_CONTAINER: "   " }, false],
+    [["--container", "demo", "gateway", "run"], { OPENCLAW_CLI_CONTAINER_BYPASS: "1" }, false],
+    [["--container"], { OPENCLAW_CONTAINER: "demo" }, false],
+    [["status"], {}, false],
+  ] as const)("returns %s for %j with %j", (args, env, expected) => {
+    expect(isCliContainerDispatchActive(["node", "openclaw", ...args], env)).toBe(expected);
   });
 });
 

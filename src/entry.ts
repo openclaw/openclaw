@@ -10,7 +10,11 @@ import {
 import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { normalizeRootHelpTargetArgv, resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { hasFlag, isRootHelpInvocation, normalizeRootNoColorArgv } from "./cli/argv.js";
-import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
+import {
+  isCliContainerDispatchActive,
+  parseCliContainerArgs,
+  resolveCliContainerTarget,
+} from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
 import { shouldPreserveGatewayProcessArgv } from "./cli/gateway-run-argv.js";
@@ -400,10 +404,13 @@ export async function runMainOrRootHelp(
         requestExitAfterOneShotOutput(defaultRuntime, exitCode);
         return;
       }
-      const profileEnvError = resolveCliProfileEnvError();
+      const containerDispatchActive = isCliContainerDispatchActive(argv);
+      const profileEnvError = containerDispatchActive ? null : resolveCliProfileEnvError();
       let helpArgv = argv;
-      if (profileEnvError) {
+      if (containerDispatchActive || profileEnvError) {
         dropInvalidCliProfileEnv();
+      }
+      if (profileEnvError) {
         helpArgv = await normalizeHelpArgv(argv);
       }
       if (await tryHandleRootHelpFastPath(helpArgv)) {

@@ -58,20 +58,43 @@ describe("entry run-main boundary", () => {
     }
   });
 
-  it.each<[string, NodeJS.ProcessEnv, string[], "rejected" | "help" | "runs"]>([
+  it.each<[string, NodeJS.ProcessEnv, string[], "rejected" | "help" | "runs" | "dispatches"]>([
     ["rejects", {}, ["status"], "rejected"],
-    ["rejects a container command with", {}, ["--container", "demo", "status"], "rejected"],
+    ["dispatches a container command with", {}, ["--container", "demo", "status"], "dispatches"],
+    [
+      "dispatches a container gateway run with",
+      {},
+      ["--container", "demo", "gateway", "run"],
+      "dispatches",
+    ],
+    [
+      "dispatches an env-selected container gateway run with",
+      { OPENCLAW_CONTAINER: "demo" },
+      ["gateway", "run"],
+      "dispatches",
+    ],
+    [
+      "rejects a bypassed container gateway run with",
+      { OPENCLAW_CONTAINER: "demo", OPENCLAW_CLI_CONTAINER_BYPASS: "1" },
+      ["gateway", "run"],
+      "rejected",
+    ],
     ["shows root help with", {}, ["--help"], "help"],
     ["shows root help for `help` with", {}, ["help"], "help"],
     ["shows root help for `help --help` with", {}, ["help", "--help"], "help"],
     ["shows root help for `help --no-color` with", {}, ["help", "--no-color"], "help"],
     ["shows root help for `help help` with", {}, ["help", "help"], "help"],
     ["shows root help for `--help help` with", {}, ["--help", "help"], "help"],
-    ["rejects container help with", {}, ["--container", "demo", "help"], "rejected"],
+    ["dispatches container help with", {}, ["--container", "demo", "help"], "dispatches"],
     ["keeps a custom state dir with", { OPENCLAW_STATE_DIR: "/custom" }, ["status"], "runs"],
     ["keeps a custom workspace with", { OPENCLAW_WORKSPACE_DIR: "/custom" }, ["status"], "runs"],
   ])("%s an invalid OPENCLAW_PROFILE", async (_name, overrides, args, outcome) => {
-    for (const key of ["OPENCLAW_CONTAINER", "OPENCLAW_STATE_DIR", "OPENCLAW_WORKSPACE_DIR"]) {
+    for (const key of [
+      "OPENCLAW_CONTAINER",
+      "OPENCLAW_CLI_CONTAINER_BYPASS",
+      "OPENCLAW_STATE_DIR",
+      "OPENCLAW_WORKSPACE_DIR",
+    ]) {
       vi.stubEnv(key, overrides[key]);
     }
     vi.stubEnv("OPENCLAW_PROFILE", "my profile");
@@ -86,7 +109,7 @@ describe("entry run-main boundary", () => {
     } finally {
       vi.doUnmock("./cli/root-help-metadata.js");
     }
-    expect(runCli).toHaveBeenCalledTimes(outcome === "runs" ? 1 : 0);
+    expect(runCli).toHaveBeenCalledTimes(outcome === "runs" || outcome === "dispatches" ? 1 : 0);
     expect(outputPrecomputedRootHelpText).toHaveBeenCalledTimes(outcome === "help" ? 1 : 0);
     expect(process.env.OPENCLAW_PROFILE).toBe(outcome === "runs" ? "my profile" : undefined);
     expect(process.exitCode ?? 0).toBe(outcome === "rejected" ? 2 : 0);

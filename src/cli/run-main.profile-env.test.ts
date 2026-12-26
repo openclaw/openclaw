@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { prepareDoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
+import { isFileLoggingSuppressed } from "../logging/state.js";
 import {
   finalizeDebugProxyCaptureAsync,
   initializeDebugProxyCaptureAsync,
@@ -11,6 +12,7 @@ import { ExitError } from "../runtime.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
+import * as containerTarget from "./container-target.js";
 import { runCliWithExitFinalization } from "./one-shot-exit.js";
 
 const startup = vi.hoisted(() => ({
@@ -28,10 +30,12 @@ const startup = vi.hoisted(() => ({
   selectGatewayRunEnvironment: vi.fn(async () => {}),
 }));
 
-vi.mock("./gateway-cli/pre-bootstrap.js", () => ({
+vi.mock("./gateway-cli/pre-bootstrap.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gateway-cli/pre-bootstrap.js")>()),
   selectGatewayRunEnvironment: startup.selectGatewayRunEnvironment,
 }));
-vi.mock("../update/launcher-usage-error.js", () => ({
+vi.mock("../update/launcher-usage-error.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../update/launcher-usage-error.js")>()),
   reportLauncherUsageError: startup.reportLauncherUsageError,
 }));
 
@@ -145,7 +149,10 @@ describe("runCli environment and passive startup", () => {
         setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
       }
       const originalExitCode = process.exitCode;
-      const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+      let suppressedDuringError = false;
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {
+        suppressedDuringError = isFileLoggingSuppressed();
+      });
       try {
         await runCli(["node", "openclaw", ...args]);
         expect(process.exitCode).toBe(2);
@@ -156,9 +163,43 @@ describe("runCli environment and passive startup", () => {
       expect(stderr).toHaveBeenCalledWith(
         expect.stringContaining('Invalid OPENCLAW_PROFILE "my profile"'),
       );
+      expect(suppressedDuringError).toBe(true);
       expect(startup.route).not.toHaveBeenCalled();
     },
   );
+
+  it("preserves container dispatch for an invalid OPENCLAW_PROFILE", async () => {
+    setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+    using containerSpy = vi
+      .spyOn(containerTarget, "maybeRunCliInContainer")
+      .mockReturnValueOnce({ handled: true, exitCode: 0 });
+    await runCli(["node", "openclaw", "--container", "demo", "gateway", "run"]);
+    expect(containerSpy).toHaveBeenCalledOnce();
+    expect(process.env.OPENCLAW_PROFILE).toBeUndefined();
+    expect(startup.reportLauncherUsageError).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid OPENCLAW_PROFILE for a bypassed container gateway run", async () => {
+    setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+    setTestEnvValue("OPENCLAW_CONTAINER", "demo");
+    setTestEnvValue("OPENCLAW_CLI_CONTAINER_BYPASS", "1");
+    const originalExitCode = process.exitCode;
+    let suppressedDuringError = false;
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {
+      suppressedDuringError = isFileLoggingSuppressed();
+    });
+    try {
+      await runCli(["node", "openclaw", "gateway", "run"]);
+      expect(process.exitCode).toBe(2);
+    } finally {
+      process.exitCode = originalExitCode;
+    }
+    expect(startup.reportLauncherUsageError.mock.calls).toEqual([[2]]);
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('Invalid OPENCLAW_PROFILE "my profile"'),
+    );
+    expect(suppressedDuringError).toBe(true);
+  });
 
   it.each(["OPENCLAW_STATE_DIR", "OPENCLAW_WORKSPACE_DIR"])(
     "leaves a dev reset with an explicit %s to the Gateway despite an invalid OPENCLAW_PROFILE",

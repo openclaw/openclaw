@@ -44,6 +44,20 @@ export function resolveCliContainerTarget(
   return parsed.container ?? normalizeOptionalString(env.OPENCLAW_CONTAINER) ?? null;
 }
 
+export function isCliContainerDispatchActive(
+  argv: string[],
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (env.OPENCLAW_CLI_CONTAINER_BYPASS === "1") {
+    return false;
+  }
+  const parsed = parseCliContainerArgs(argv);
+  if (!parsed.ok) {
+    return false;
+  }
+  return Boolean(parsed.container ?? normalizeOptionalString(env.OPENCLAW_CONTAINER));
+}
+
 function assertContainerProxyUrlIsReachable(proxyUrl: string): void {
   if (process.env[CONTAINER_ALLOW_LOOPBACK_PROXY_URL_ENV] === "1") {
     return;

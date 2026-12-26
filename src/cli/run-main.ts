@@ -19,6 +19,7 @@ import {
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
+import { withoutFileLogging } from "../logging/state.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
@@ -38,7 +39,11 @@ import {
   shouldSkipPluginCommandRegistration,
 } from "./command-registration-policy.js";
 import { resolveCliStartupPolicy as resolveCliStartupPolicyForArgv } from "./command-startup-policy.js";
-import { maybeRunCliInContainer, parseCliContainerArgs } from "./container-target.js";
+import {
+  isCliContainerDispatchActive,
+  maybeRunCliInContainer,
+  parseCliContainerArgs,
+} from "./container-target.js";
 import { tryRunGatewayServiceUpdateCapabilityProbe } from "./daemon-cli/update-capability.js";
 import { withCliFailureContext } from "./failure-context.js";
 import { shouldStartLocalOnboarding } from "./fresh-install-config.js";
@@ -604,6 +609,9 @@ export async function runCli(
   if (await tryRunUpdateAdmissionBeforeStartup(originalInvocation)) {
     return;
   }
+  if (isCliContainerDispatchActive(originalArgv)) {
+    dropInvalidCliProfileEnv();
+  }
   const builtInMachineOutput = resolveBuiltInMachineOutput(originalInvocation);
   const invoke = (resumeCapture?: () => void) =>
     withConsoleLogsRoutedToStderrForJson(
@@ -718,8 +726,7 @@ async function runCliWithPreparedOutputMode(
   } else if (
     isGatewayRunInvocationArgv(originalArgv) &&
     !originalInvocation.hasHelpOrVersion &&
-    !parsedContainer.container &&
-    !normalizeOptionalString(process.env.OPENCLAW_CONTAINER)
+    !isCliContainerDispatchActive(originalArgv)
   ) {
     const isDevReset =
       !earlyProfile.profile && resolveGatewayRunPreBootstrapOptions(originalArgv)?.reset;
@@ -729,8 +736,8 @@ async function runCliWithPreparedOutputMode(
     dropInvalidCliProfileEnv();
     await installConsoleCapture();
     await configureStartupTraces();
+    withoutFileLogging(() => console.error(`[openclaw] ${profileEnvError}`));
     reportLauncherUsageError(2);
-    console.error(`[openclaw] ${profileEnvError}`);
     process.exitCode = 2;
     return;
   }
