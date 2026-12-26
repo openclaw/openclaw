@@ -41,7 +41,7 @@ import { applyAgentCompactionSettingsFromConfig } from "../../agent-settings.js"
 import {
   clearBoundaryMaintenance,
   declineEngineCompaction,
-  markSummaryFallbackFailed,
+  settleSummaryHandOff,
 } from "../../context-pressure.js";
 import {
   extractObservedOverflowContextWindow,
@@ -1478,7 +1478,7 @@ describe("warm text compaction at the request boundary", () => {
     );
     expect(f.sessionManager.getBranch()).toEqual(before);
 
-    markSummaryFallbackFailed("warm-run");
+    settleSummaryHandOff("warm-run", "failed");
     replies = ["billing-error", "billing-error"];
     const afterFallbacksFailed = f.prepareRequest();
     if (need === "optional") {

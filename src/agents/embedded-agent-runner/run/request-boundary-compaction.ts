@@ -13,8 +13,10 @@ import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
   deferBoundaryMaintenanceOnce,
-  hasSummaryFallbackFailed,
   isEngineCompactionDeclined,
+  noteSummaryHandOff,
+  readSummaryHandOff,
+  settleSummaryHandOff,
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
@@ -290,6 +292,9 @@ export function createRequestBoundaryCompaction(params: {
           context.messages,
         );
       }
+      if (params.runId) {
+        settleSummaryHandOff(params.runId, "compacted");
+      }
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
     };
@@ -299,7 +304,7 @@ export function createRequestBoundaryCompaction(params: {
     ): Promise<Error | undefined> => {
       const idle = source.precomputed;
       let compactionError: Error | undefined;
-      if (params.hookContext) {
+      if (params.hookContext && readSummaryHandOff(params.runId) !== "pending") {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
         await runCompactionHooks({
           ...params.hookContext,
@@ -542,7 +547,7 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
-    const fallbackFailed = hasSummaryFallbackFailed(params.runId);
+    const fallbackFailed = readSummaryHandOff(params.runId) === "failed";
     if (fallbackFailed && !historyGuard.shouldCompact && !overWindow) {
       return undefined;
     }
@@ -620,17 +625,19 @@ export function createRequestBoundaryCompaction(params: {
               },
       },
     );
-    const { onFallbackRequested } = params;
+    const { onFallbackRequested, runId } = params;
     const fallbackFailure =
-      onFallbackRequested && !fallbackFailed && compactionError
+      onFallbackRequested && runId && !fallbackFailed && compactionError
         ? resolveCompactionFailoverError(compactionError, model)
         : undefined;
     if (
       onFallbackRequested &&
+      runId &&
       fallbackFailure &&
       fallbackFailure.reason !== "timeout" &&
       fallbackFailure.reason !== "context_overflow"
     ) {
+      noteSummaryHandOff(runId);
       onFallbackRequested(fallbackFailure);
       log.warn(
         "Request-boundary compaction failed; trying another account or the configured fallback models",

@@ -528,38 +528,40 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     expect((await readUsageStats(agentDir))["openai:p2"]?.lastUsed).toBe(2);
   });
 
-  it("moves a rate-limited automatic summary to the next account before the fallback models", async () => {
-    await writeAuthStore(agentDir);
-    runEmbeddedAttemptMock
-      .mockResolvedValueOnce(
-        makeAttempt({
-          terminal: {
-            kind: "failed",
-            source: "precheck",
-            error: new RequestBoundaryCompactedSignal(),
-          },
-          requestBoundaryCompacted: true,
-          engineCompactionRequested: true,
-          boundarySummaryFailure: new FailoverError("429 Too Many Requests", {
-            reason: "rate_limit",
-            provider: "openai",
-            model: "mock-1",
+  it.each([
+    { refusal: "rate_limit", profiles: ["openai:p1", "openai:p2"] },
+    { refusal: "format", profiles: ["openai:p1", "openai:p1"] },
+  ] as const)(
+    "handles a $refusal summary refusal like a reply before the fallback models",
+    async ({ refusal, profiles }) => {
+      await writeAuthStore(agentDir);
+      runEmbeddedAttemptMock
+        .mockResolvedValueOnce(
+          makeAttempt({
+            terminal: {
+              kind: "failed",
+              source: "precheck",
+              error: new RequestBoundaryCompactedSignal(),
+            },
+            requestBoundaryCompacted: true,
+            boundarySummaryFailure: new FailoverError("summary refused", {
+              reason: refusal,
+              provider: "openai",
+              model: "mock-1",
+            }),
           }),
-        }),
-      )
-      .mockResolvedValueOnce(makeSuccessfulAttempt());
+        )
+        .mockResolvedValueOnce(makeSuccessfulAttempt());
 
-    await runTurn({
-      authProfileId: "openai:p1",
-      runId: "run:summary-rotation",
-      config: makeConfig({ fallbacks: ["openai/mock-2"] }),
-    });
+      await runTurn({
+        authProfileId: "openai:p1",
+        runId: `run:summary-${refusal}`,
+        config: makeConfig({ fallbacks: ["openai/mock-2"] }),
+      });
 
-    expectAuthProfileAttempts(["openai:p1", "openai:p2"]);
-    expect((await readUsageStats(agentDir))["openai:p1"]).toMatchObject({
-      cooldownReason: "rate_limit",
-    });
-  });
+      expectAuthProfileAttempts([...profiles]);
+    },
+  );
 
   it("rotates from a rate-limited user pin to the next same-provider profile", async () => {
     await writeAuthStore(agentDir);

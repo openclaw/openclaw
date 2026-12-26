@@ -585,7 +585,6 @@ export async function runEmbeddedAttemptPromptPhase(
                   ? {
                       onFallbackRequested: (failure: FailoverError) => {
                         requestBoundaryCompacted = true;
-                        engineCompactionRequested = true;
                         promptState.boundarySummaryFailure = failure;
                       },
                     }

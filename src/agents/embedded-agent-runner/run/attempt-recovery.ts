@@ -8,7 +8,7 @@ import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../.
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
-import { markSummaryFallbackFailed } from "../../context-pressure.js";
+import { settleSummaryHandOff } from "../../context-pressure.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   describeFailoverError,
@@ -22,7 +22,11 @@ import {
 } from "../../failover/classification-rules.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { FailoverError, getFailoverErrorCode } from "../../failover/error.js";
-import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
+import {
+  classifyRateLimitWindow,
+  readErrorRetrySignal,
+  resolveRetryAfterMs,
+} from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
@@ -49,6 +53,8 @@ import type {
 } from "./compaction-runtime.js";
 import type { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
+import { createFailoverDecisionLogger } from "./failover-observation.js";
+import { resolveRunFailoverDecision } from "./failover-policy.js";
 import {
   isConnectionFailureCode,
   type createEmbeddedRunFailoverRetryController,
@@ -495,37 +501,90 @@ export async function recoverEmbeddedRunAttempt(input: {
       log.warn("Retry status callback failed. Continuing recovery.");
     }
   };
-  const rotateAfterSummaryFailure = async (failure: FailoverError) => {
+  const handleSummaryFailure = async (failure: FailoverError) => {
     const failedProfileId = runtime.lastProfileId;
-    const rotated = await failoverRetryController
-      .advanceAuthProfile(failure.reason, {
-        failoverProvider: preparedRuntime.provider,
-        failoverModel: preparedRuntime.modelId,
-        logFallbackDecision: () => {},
-      })
-      .catch((error: unknown) => {
-        if (error instanceof FailoverError) {
-          return false;
-        }
-        throw error;
+    const profileFailureReason = failoverRetryController.resolveAuthProfileFailureReason(
+      failure.reason,
+      {
+        providerStarted: true,
+        transientRateLimit:
+          failure.reason === "rate_limit" &&
+          classifyRateLimitWindow(failure.message).kind === "short",
+      },
+    );
+    const logFailoverDecision = createFailoverDecisionLogger({
+      stage: "prompt",
+      runId: params.runId,
+      rawError: failure.rawError ?? failure.message,
+      failoverReason: failure.reason,
+      profileFailureReason,
+      provider: preparedRuntime.provider,
+      model: preparedRuntime.modelId,
+      profileId: failedProfileId,
+      fallbackConfigured: runInput.fallbackConfigured,
+      aborted: false,
+      retryCount: failoverRetryController.transientRetryCount,
+    });
+    const decide = (profileRotated: boolean) =>
+      resolveRunFailoverDecision({
+        stage: "prompt",
+        externalAbort: false,
+        fallbackConfigured: runInput.fallbackConfigured,
+        failoverCode: failure.code,
+        failoverFailure: true,
+        failoverReason: failure.reason,
+        harnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
+        profileRotated,
       });
-    if (rotated) {
-      await failoverRetryController.maybeMarkAuthProfileFailure({
-        profileId: failedProfileId,
-        reason: failoverRetryController.resolveAuthProfileFailureReason(failure.reason),
-        modelId: preparedRuntime.modelId,
-      });
+    let decision = decide(false);
+    let rotated = false;
+    if (decision.action === "rotate_profile") {
+      rotated = await failoverRetryController
+        .advanceAuthProfile(failure.reason, {
+          failoverProvider: preparedRuntime.provider,
+          failoverModel: preparedRuntime.modelId,
+          logFallbackDecision: logFailoverDecision,
+        })
+        .catch((error: unknown) => {
+          if (error instanceof FailoverError) {
+            return false;
+          }
+          throw error;
+        });
+      if (!rotated) {
+        decision = decide(true);
+      }
     }
-    return rotated;
+    if (profileFailureReason) {
+      await failoverRetryController
+        .maybeMarkAuthProfileFailure({
+          profileId: failedProfileId,
+          reason: profileFailureReason,
+          modelId: preparedRuntime.modelId,
+          ...readErrorRetrySignal(failure.message, failure, failure.rawError ?? failure.message),
+        })
+        .catch((error: unknown) => {
+          log.warn(`summary profile failure mark failed: ${String(error)}`);
+        });
+    }
+    logFailoverDecision(rotated ? "rotate_profile" : decision.action, {
+      profileRotationCount: rotated ? 1 : 0,
+    });
+    if (rotated) {
+      return;
+    }
+    if (decision.action !== "fallback_model") {
+      settleSummaryHandOff(params.runId, "failed");
+      return;
+    }
+    const compacted = await compactForEngineRequest(commonRecoveryInput);
+    settleSummaryHandOff(params.runId, compacted ? "compacted" : "failed");
   };
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
-    const summaryFailure = attempt.boundarySummaryFailure;
-    const rotated = summaryFailure ? await rotateAfterSummaryFailure(summaryFailure) : false;
-    if (attempt.engineCompactionRequested && !rotated) {
-      const compacted = await compactForEngineRequest(commonRecoveryInput);
-      if (summaryFailure && !compacted) {
-        markSummaryFallbackFailed(params.runId);
-      }
+    if (attempt.boundarySummaryFailure) {
+      await handleSummaryFailure(attempt.boundarySummaryFailure);
+    } else if (attempt.engineCompactionRequested) {
+      await compactForEngineRequest(commonRecoveryInput);
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({ transcript: attempt.messagesSnapshot });

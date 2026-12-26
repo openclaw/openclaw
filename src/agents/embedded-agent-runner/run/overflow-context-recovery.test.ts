@@ -288,8 +288,7 @@ describe("engine-requested compaction", () => {
           })
           .mockResolvedValueOnce({ ok: true, compacted: false, reason: "nothing to compact" });
         input.contextEngine.compact = compact;
-        const boundarySummaryFailure = new FailoverError("limited", { reason: "rate_limit" });
-        const recovery = { ...input, attempt: makeAttemptResult({ boundarySummaryFailure }) };
+        const recovery = { ...input, attempt: makeAttemptResult({}) };
 
         await compactForEngineRequest(recovery);
         expect(compact).toHaveBeenCalledWith(
@@ -299,16 +298,42 @@ describe("engine-requested compaction", () => {
             runtimeContext: expect.objectContaining({ trigger: "budget" }),
           }),
         );
-        expect(
-          readCompactionAccountingRecorder(compact.mock.calls[0]?.[0].runtimeContext)
-            ?.primaryFailure,
-        ).toBe(boundarySummaryFailure);
         expect(input.state.autoCompactionCount).toBe(1);
         expect(isEngineCompactionDeclined(runId)).toBe(false);
 
         await compactForEngineRequest(recovery);
         expect(compact).toHaveBeenCalledTimes(2);
         expect(isEngineCompactionDeclined(runId)).toBe(true);
+      } finally {
+        clearBoundaryMaintenance(runId);
+      }
+    });
+  });
+});
+
+describe("summary hand-off", () => {
+  it("passes the refused summary on and leaves engine requests open when nothing is written", async () => {
+    const runId = "run-summary-hand-off";
+    await withRecovery(SessionManager.inMemory("/tmp/workspace"), runId, async (input) => {
+      try {
+        const compact = vi
+          .fn<ContextEngine["compact"]>()
+          .mockResolvedValue({ ok: true, compacted: false, reason: "every model refused" });
+        input.contextEngine.compact = compact;
+        const boundarySummaryFailure = new FailoverError("limited", { reason: "rate_limit" });
+
+        await expect(
+          compactForEngineRequest({
+            ...input,
+            attempt: makeAttemptResult({ boundarySummaryFailure }),
+          }),
+        ).resolves.toBe(false);
+
+        expect(
+          readCompactionAccountingRecorder(compact.mock.calls[0]?.[0].runtimeContext)
+            ?.primaryFailure,
+        ).toBe(boundarySummaryFailure);
+        expect(isEngineCompactionDeclined(runId)).toBe(false);
       } finally {
         clearBoundaryMaintenance(runId);
       }
