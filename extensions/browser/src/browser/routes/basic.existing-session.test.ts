@@ -1,15 +1,19 @@
+import fs from "node:fs";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import chromeExtensionManifest from "../../../chrome-extension/manifest.json" with { type: "json" };
+import { useAutoCleanupTempDirTracker } from "../../../test-support.js";
 import type { ProfileContext } from "../server-context.js";
 import { makeBrowserProfile } from "../server-context.test-harness.js";
 import { createRouteFixture } from "./request.test-support.js";
 
 const graphics = vi.hoisted(() => ({ endpoint: vi.fn(), read: vi.fn() }));
 
-vi.mock("../chrome-mcp.js", () => ({
+vi.mock("../chrome-mcp.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../chrome-mcp.js")>()),
   getChromeMcpPid: vi.fn(() => 4321),
-  takeChromeMcpSnapshot: vi.fn(async () => ({})),
+  probeChromeMcpSnapshot: vi.fn(async () => undefined),
 }));
 
 vi.mock("../chrome.js", async (importOriginal) => ({
@@ -126,6 +130,32 @@ function trackLaunch(
 }
 
 describe("basic browser routes", () => {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it.skipIf(process.platform !== "linux")(
+    "doctor diagnoses an executable that cannot load without launching a browser",
+    async () => {
+      const executablePath = path.join(tempDirs.make("browser-doctor-"), "chrome");
+      fs.writeFileSync(
+        executablePath,
+        "#!/bin/sh\necho 'error while loading shared libraries: libnss3.so: cannot open shared object file' >&2\nexit 127\n",
+        { mode: 0o700 },
+      );
+      const state = makeState({ executablePath });
+      const report = await callRoute({ state, route: "/doctor" });
+      expect(report.ok).toBe(false);
+      expect(report.checks).toContainEqual(
+        expect.objectContaining({
+          id: "managed-executable",
+          status: "fail",
+          summary: expect.stringContaining("libnss3.so"),
+        }),
+      );
+      expect(JSON.stringify(report.checks)).not.toContain("launchable");
+      expect((await callRoute({ state })).detectError).toBeNull();
+    },
+  );
+
   beforeEach(() => {
     graphics.endpoint.mockReset();
     graphics.read.mockReset();

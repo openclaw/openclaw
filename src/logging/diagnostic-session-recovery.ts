@@ -3,31 +3,22 @@ import type {
   DiagnosticSessionState,
 } from "../infra/diagnostic-events.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
+import type { SessionAttentionClassification } from "./diagnostic-session-attention.js";
 
 export type StuckSessionRecoveryRequest = {
-  /** Exact captured controller owner; diagnostic IDs and map absence grant no authority. */
   operation?: ReplyOperation;
   sessionId?: string;
   sessionKey?: string;
   sessionFile?: string;
   ageMs: number;
   queueDepth?: number;
-  /** Recorded controller decision for SDK recovery callbacks, never independent authority. */
   allowActiveAbort?: boolean;
-  /** Legacy diagnostic threshold metadata retained by the logging-core SDK callback contract. */
   repeatedRequestNoProgressAbortMs?: number;
   expectedState?: DiagnosticSessionState;
   stateGeneration?: number;
-  /**
-   * Legacy observation threshold retained for SDK callback compatibility.
-   * The captured controller alone decides whether its work can be recovered.
-   */
   staleActiveProgressAbortMs?: number;
-  /**
-   * Resolved compaction timeout metadata retained for SDK callbacks.
-   * It never grants ownerless recovery or changes the controller deadline.
-   */
   compactionSafetyTimeoutMs?: number;
+  classification?: SessionAttentionClassification;
 };
 
 type DiagnosticSessionRecoveryBaseOutcome = {
@@ -52,6 +43,7 @@ export type StuckSessionRecoveryOutcome =
       forceCleared: boolean;
       released: number;
       queuedCount?: number;
+      reason?: string;
     })
   | (DiagnosticSessionRecoveryBaseOutcome & {
       status: "released";

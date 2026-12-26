@@ -43,7 +43,13 @@ read_when:
   </Accordion>
 
   <Accordion title="Choose and configure models">
-    Set the primary model and optional fallbacks:
+    To change only the default primary model, run this on the Gateway host. Configured fallbacks stay as they are:
+
+    ```bash
+    openclaw config set agents.defaults.model.primary "anthropic/claude-sonnet-4-6"
+    ```
+
+    To set fallbacks and aliases too, merge this into your config. The array replaces any existing fallback list:
 
     ```json5
     {
@@ -62,10 +68,10 @@ read_when:
     }
     ```
 
-    - `agents.defaults.models` stores aliases and per-model settings; adding an entry never restricts `/model` or `--model` overrides.
-    - `agents.defaults.modelPolicy.allow` is the explicit allowlist for overrides and model pickers. It accepts exact refs and `provider/*` wildcards; omit it or use `[]` to allow any model.
+    - `agents.defaults.models` stores aliases and per-model settings. Adding an entry does not restrict which models `/model` or `--model` can select.
+    - `agents.defaults.modelPolicy.allow` limits which models people can select. It accepts exact refs and `provider/*`. Omit it or use `[]` to allow any model.
     - Model refs use `provider/model` format (e.g. `anthropic/claude-opus-4-6`).
-    - `agents.defaults.imageMaxDimensionPx` controls transcript/tool image downscaling (default `1200`); lower values usually reduce vision-token usage on screenshot-heavy runs.
+    - `agents.defaults.imageMaxDimensionPx` caps image size (default `1200`). Lower values usually use fewer vision tokens.
     - See [Models CLI](/concepts/models) for switching models in chat and [Model Failover](/concepts/model-failover) for auth rotation and fallback behavior.
     - For custom/self-hosted providers, see [Custom providers](/gateway/config-tools#custom-providers-and-base-urls) in the reference.
 
@@ -86,7 +92,7 @@ read_when:
   </Accordion>
 
   <Accordion title="Set up group chat mention gating">
-    Group messages default to **require mention**. Configure trigger patterns per agent. Normal group/channel replies post automatically; opt into the message-tool path for shared rooms where the agent should decide when to speak:
+    Group messages default to **require mention**. Set trigger patterns per agent. By default the agent's reply posts to the group. Use `message_tool` in shared rooms where the agent should decide when to speak:
 
     ```json5
     {
@@ -114,9 +120,8 @@ read_when:
     }
     ```
 
-    - **Metadata mentions**: native @-mentions (WhatsApp tap-to-mention, Telegram @bot, etc.)
-    - **Text patterns**: safe regex patterns in `mentionPatterns`
-    - **Visible replies**: `messages.visibleReplies` can require message-tool sends globally; `messages.groupChat.visibleReplies` overrides that for groups/channels.
+    - Native @-mentions (WhatsApp tap-to-mention, Telegram @bot) always count. `mentionPatterns` adds safe regex patterns.
+    - `messages.groupChat.visibleReplies` overrides `messages.visibleReplies` for groups and channels.
     - See [full reference](/gateway/config-channels#group-chat-mention-gating) for visible reply modes, per-channel overrides, and self-chat mode.
 
   </Accordion>
@@ -170,7 +175,7 @@ read_when:
     }
     ```
 
-    - Use `channels.<provider>.healthMonitor.enabled` or `channels.<provider>.accounts.<id>.healthMonitor.enabled` to control auto-restarts for one channel or account.
+    - The account setting overrides the channel setting.
     - See [Health Checks](/gateway/health) for operational debugging and the [full reference](/gateway/config-gateway#gateway) for all fields.
 
   </Accordion>
@@ -197,7 +202,7 @@ read_when:
     ```
 
     - `dmScope`: `main` (shared) | `per-peer` | `per-channel-peer` | `per-account-channel-peer`
-    - `threadBindings`: global defaults for thread-bound session routing. Spawn with `sessions_spawn({ thread: true })` or `/acp spawn --thread auto`. Use `/session unbind`, `/agents`, `/session idle`, and `/session max-age` to detach, list, and tune bindings (Discord binds threads, Telegram binds topics/conversations).
+    - `threadBindings`: defaults for sessions bound to a thread or topic. Bind one with `/acp spawn --thread auto`. List, tune, and detach with `/agents`, `/session idle`, `/session max-age`, and `/session unbind`.
     - See [Session Management](/concepts/session) for scoping, identity links, and send policy.
     - See [full reference](/gateway/config-agents/sessions#session) for all fields.
 
@@ -219,16 +224,16 @@ read_when:
     }
     ```
 
-    Build the image first - from a source checkout run `scripts/sandbox-setup.sh`, or from an npm install see the inline `docker build` command in [Sandboxing § Images and setup](/gateway/sandboxing#images-and-setup).
+    Build the image first. See [Images and setup](/gateway/sandboxing#images-and-setup).
 
     See [Sandboxing](/gateway/sandboxing) for the full guide and [full reference](/gateway/config-agents/sandbox#agentsdefaultssandbox) for all options.
 
   </Accordion>
 
   <Accordion title="Enable relay-backed push for official iOS builds">
-    Relay-backed push for public App Store builds uses the hosted OpenClaw relay: `https://ios-push-relay.openclaw.ai`.
+    The App Store build of the iOS app uses the hosted relay at `https://ios-push-relay.openclaw.ai` and needs no config.
 
-    Custom relay deployments require a deliberately separate iOS build/deployment path whose relay URL matches the gateway relay URL. If you are using a custom relay build, set this in gateway config:
+    Set a relay URL only if you build and distribute your own iOS app with a custom relay. The URL must match the one built into the app:
 
     ```json5
     {
@@ -252,32 +257,10 @@ read_when:
     openclaw config set gateway.push.apns.relay.baseUrl https://relay.example.com
     ```
 
-    What this does:
-
-    - Lets the gateway send `push.test`, wake nudges, and reconnect wakes through the external relay.
-    - Uses a registration-scoped send grant forwarded by the paired iOS app. The gateway does not need a deployment-wide relay token.
-    - Binds each relay-backed registration to the gateway identity that the iOS app paired with, so another gateway cannot reuse the stored registration.
-    - Keeps local/manual iOS builds on direct APNs. Relay-backed sends apply only to official distributed builds that registered through the relay.
-    - Must match the relay base URL baked into the iOS build, so registration and send traffic reach the same relay deployment.
-
-    End-to-end flow:
-
-    1. Install the official iOS app.
-    2. Optional: configure `gateway.push.apns.relay.baseUrl` on the gateway only when using a deliberately separate custom relay build.
-    3. Pair the iOS app to the gateway and let both node and operator sessions connect.
-    4. The iOS app fetches the gateway identity, registers with the relay using App Attest plus the app receipt, and then publishes the relay-backed `push.apns.register` payload to the paired gateway.
-    5. The gateway stores the relay handle and send grant, then uses them for `push.test`, wake nudges, and reconnect wakes.
-
-    Operational notes:
-
-    - If you switch the iOS app to a different gateway, reconnect the app so it can publish a new relay registration bound to that gateway.
-    - If you ship a new iOS build that points at a different relay deployment, the app refreshes its cached relay registration instead of reusing the old relay origin.
-
-    Compatibility note:
-
-    - `OPENCLAW_APNS_RELAY_BASE_URL` and `OPENCLAW_APNS_RELAY_TIMEOUT_MS` still work as temporary env overrides.
-    - Custom gateway relay URLs must match the relay base URL baked into the iOS build; the public App Store release lane rejects custom iOS relay URL overrides.
-    - `OPENCLAW_APNS_RELAY_ALLOW_HTTP=true` remains a loopback-only development escape hatch; do not persist HTTP relay URLs in config.
+    - iOS builds you install locally use direct APNs, not the relay.
+    - If you move the app to another Gateway, reconnect it so it registers again. A registration works only with the Gateway the app paired with.
+    - `OPENCLAW_APNS_RELAY_BASE_URL` and `OPENCLAW_APNS_RELAY_TIMEOUT_MS` override these settings.
+    - `OPENCLAW_APNS_RELAY_ALLOW_HTTP=true` allows an HTTP relay on loopback, for development only.
 
     See [iOS App](/platforms/ios#relay-backed-push-for-official-builds) for the end-to-end flow and [Authentication and trust flow](/platforms/ios#authentication-and-trust-flow) for the relay security model.
 
@@ -295,11 +278,7 @@ read_when:
     openclaw cron disable <job-id>
     ```
 
-    For an existing July 2026 or newer heartbeat config, run
-    `openclaw doctor --fix` first. Doctor transfers the settings into ordinary
-    jobs and removes the retired heartbeat blocks. Edit the jobs after that;
-    deleting a job does not cause it to reappear on restart or config reload.
-    Disabling a periodic job leaves event-driven follow-ups available.
+    If your config still has `heartbeat` blocks, run `openclaw doctor --fix` first to turn them into jobs.
 
     See [Cron jobs](/automation/cron-jobs) to create a job and
     [Heartbeat migration](/gateway/heartbeat) for the migration details.
@@ -316,8 +295,8 @@ read_when:
     }
     ```
 
-    - `sessionRetention`: prune completed isolated run sessions from SQLite session rows (default `24h`; set `false` or a zero duration such as `"0h"` to disable).
-    - Terminal run history is retained for 7 days (`lost` rows for 24 hours), with the newest 2000 rows per job and history class enforced as an additional ceiling.
+    - `sessionRetention`: how long to keep sessions of completed isolated runs (default `24h`). Use `false` or `"0h"` to keep them.
+    - Run history is kept for 7 days (`lost` rows for 24 hours), up to the newest 2000 rows per job and history class.
     - See [Cron jobs](/automation/cron-jobs) for feature overview and CLI examples.
 
   </Accordion>
@@ -348,15 +327,16 @@ read_when:
     }
     ```
 
-    Security note:
+    Security rules:
+
     - Treat all hook/webhook payload content as untrusted input.
     - Use a dedicated `hooks.token`; do not reuse active Gateway auth secrets (`gateway.auth.token` / `OPENCLAW_GATEWAY_TOKEN` or `gateway.auth.password` / `OPENCLAW_GATEWAY_PASSWORD`).
-    - Hook auth is header-only (`Authorization: Bearer ...` or `x-openclaw-token`); query-string tokens are rejected.
-    - `hooks.path` cannot be `/`; keep webhook ingress on a dedicated subpath such as `/hooks`.
-    - Keep unsafe-content bypass flags disabled (`hooks.gmail.allowUnsafeExternalContent`, `hooks.mappings[].allowUnsafeExternalContent`) unless doing tightly scoped debugging.
-    - If you enable `hooks.allowRequestSessionKey`, also set `hooks.allowedSessionKeyPrefixes` to bound caller-selected session keys.
-    - Keep hook sessions isolated unless durable context is intentional. Direct persistent hooks require an explicit, prefix-bounded request `sessionKey`; mapped persistent hooks require a stable mapping key or `hooks.defaultSessionKey`.
-    - For hook-driven agents, prefer strong modern model tiers and strict tool policy (for example messaging-only plus sandboxing where possible).
+    - Send the token in a header (`Authorization: Bearer ...` or `x-openclaw-token`). Tokens in the query string are rejected.
+    - `hooks.path` cannot be `/`. Use a subpath such as `/hooks`.
+    - Keep `hooks.gmail.allowUnsafeExternalContent` and `hooks.mappings[].allowUnsafeExternalContent` off except for short, contained debugging.
+    - If you enable `hooks.allowRequestSessionKey`, also set `hooks.allowedSessionKeyPrefixes` to limit which sessions a caller can choose.
+    - Keep hook sessions isolated unless you need durable context.
+    - For agents driven by hooks, use a strong modern model, a strict tool policy, and sandboxing where possible.
 
     See [full reference](/gateway/config-hooks#hooks) for all mapping options and Gmail integration.
 
@@ -405,46 +385,12 @@ read_when:
     }
     ```
 
-    - **Single file**: replaces the containing object
-    - **Array of files**: deep-merged in order (later wins), up to 10 nested levels deep
-    - **Sibling keys**: merged after includes (override included values)
-    - **Relative paths**: resolved relative to the including file
-    - **Path format**: include paths must not contain null bytes and must be strictly shorter than 4096 characters before and after resolution
-    - **OpenClaw-owned writes**: when every changed key is owned by one
-      single-file include at an object-key path, OpenClaw updates the deepest
-      owning include and leaves `openclaw.json` intact. This works for both
-      top-level sections such as `plugins: { $include: "./plugins.json5" }` and
-      nested object-map entries. Write-through only targets include files inside
-      the top-level config directory; includes admitted through
-      `OPENCLAW_INCLUDE_ROOTS` stay read-only for OpenClaw-owned writes.
-    - **Control UI form saves**: the form edits the include-resolved authored
-      config. Unchanged redacted credentials, including SecretRef ids, channel
-      tokens, and provider headers, survive a save even when they are authored
-      only in an included file. The same write-through limits below apply.
-    - **Unsupported write-through**: root includes (every section of a config
-      whose root object authors `$include`), actual array-entry includes,
-      include arrays, sibling overrides, files shared by multiple logical paths,
-      changes spanning ownership boundaries,
-      any nested include beneath a merged owner, and any include whose own file
-      still authors a nested `$include` directive reject writes instead of
-      flattening the config. Numeric object keys are treated as map keys, not
-      array positions.
-      Include targets and contents are rechecked around persistence; a concurrent
-      edit to an intermediate include refuses the write or rolls back its unchanged leaf.
-    - **Doctor repairs**: `openclaw doctor --fix` writes through the same
-      boundary. A run whose candidate mixes a root-owned repair with an
-      include-owned repair is refused as a whole. That refused write leaves every
-      file unchanged (earlier writes in the same run stay saved), and Doctor names
-      the boundary to repair by hand before rerunning, plus the included file or
-      files when the root file authors that boundary's `$include` (an agent-roster
-      boundary is named without its file).
-    - **Confinement**: `$include` paths must resolve under the directory holding
-      `openclaw.json`. To share a tree across machines or users, set
-      `OPENCLAW_INCLUDE_ROOTS` to a path-list (`:` on POSIX, `;` on Windows) of
-      additional directories that includes may reference. Symlinks are resolved
-      and re-checked, so a path that lexically lives in a config dir but whose
-      real target escapes every allowed root is still rejected.
-    - **Error handling**: clear errors for missing files, parse errors, circular includes, invalid path format, and excessive length
+    - A single file replaces the object that contains it. A list of files is deep-merged in order, and the later file wins.
+    - Keys next to `$include` override the included values.
+    - Paths are relative to the including file and must stay inside the config directory. Set `OPENCLAW_INCLUDE_ROOTS` (separated by `:` on POSIX, `;` on Windows) to allow more directories.
+    - When you change a setting that lives in a single-file include, the CLI and Control UI update that file. They refuse changes they cannot place in one file, such as with include lists or an `$include` at the root. Edit those files by hand.
+
+    See [Config includes](/gateway/config-secrets-env#config-includes-$include) for limits and write rules.
 
   </Accordion>
 </AccordionGroup>

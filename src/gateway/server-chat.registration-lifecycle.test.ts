@@ -62,6 +62,23 @@ describe("chat run registration lifecycle", () => {
   });
 
   it.each([false, true])(
+    "marks bounded history when WebChat gets a separate notice (%s)",
+    async (webchatCompactionNotices) => {
+      const h = createHarness();
+      const runId = "webchat-bounded";
+      const sessionKey = "agent:main:bounded";
+      h.register(runId, sessionKey, "client-bounded");
+      registerAgentRunContext(runId, { sessionKey });
+      registerAgentRunContext(runId, { sessionKey, webchatCompactionNotices });
+      const data = { phase: "context_bounded", message: "Older history is omitted." };
+      await h.emit(runId, "compaction", data);
+      expect(h.agent().map(([, payload]) => payload.data)).toEqual([
+        webchatCompactionNotices ? { ...data, webchatNotice: true } : data,
+      ]);
+    },
+  );
+
+  it.each([false, true])(
     "delivers hidden compaction lifecycle only to its session subscribers (completed=%s)",
     async (completed) => {
       const h = createHarness();
@@ -79,6 +96,7 @@ describe("chat run registration lifecycle", () => {
       await h.emitMany(runId, [
         ["compaction", { phase: "start", itemId: "recovery-compaction" }],
         ["compaction", { phase: "notice", messages: ["Synthetic private hook notice"] }],
+        ["compaction", { phase: "context_bounded", message: "Older history is omitted." }],
         ["compaction", { phase: "end", itemId: "recovery-compaction", completed }],
       ]);
 
@@ -89,6 +107,12 @@ describe("chat run registration lifecycle", () => {
           sessionKey,
           stream: "compaction",
           data: { phase: "start", itemId: "recovery-compaction" },
+        }),
+        expect.objectContaining({
+          runId: "client-compaction",
+          sessionKey,
+          stream: "compaction",
+          data: { phase: "context_bounded", message: "Older history is omitted." },
         }),
         expect.objectContaining({
           runId: "client-compaction",
@@ -364,7 +388,6 @@ describe("chat run registration lifecycle", () => {
         chatRunState.registry.remove(runId, runId);
       }
 
-      // Drain pending persistence or legacy grace after the dispatch owner's action.
       await vi.runAllTimersAsync();
 
       const terminals = chatBroadcastCalls(broadcast);

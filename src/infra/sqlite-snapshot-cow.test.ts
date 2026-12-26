@@ -30,7 +30,6 @@ async function expectIndependent(paths: string[], mode: "auto" | "off") {
   expect(new Set(stats.map((stat) => stat.ino)).size).toBe(paths.length);
   expect(stats.map((stat) => stat.nlink)).toEqual(paths.map(() => 1));
   const metadata = await readCloneFileMetadata(paths);
-  // APFS exposes extent sharing; other filesystems still prove inode independence.
   if (metadata[0]) {
     const ids = metadata.map((entry) => entry?.cloneId);
     const required = paths.length === 2 ? ids.slice(1) : ids;
@@ -84,11 +83,24 @@ it.each(["auto", "off"] as const)(
       const previous = getFsSafeNativeConfig();
       using _ = defer(() => configureFsSafeNative(previous));
       configureFsSafeNative({ mode });
+      const capture = { stage: 0, validate: 0, online: 0 };
       for (const targetPath of paths.slice(1)) {
         const snapshot = await createVerifiedSqliteSnapshot({
           sourcePath,
           targetPath,
           preserveRowIds: true,
+          captureSource: {
+            stage: async () => {
+              capture.stage++;
+            },
+            validate: async () => {
+              capture.validate++;
+            },
+            captureSource: async (begin) => {
+              capture.online++;
+              begin();
+            },
+          },
           sourceAcquisition: {
             mode: "isolated-process",
             stagingRoot: directory,
@@ -97,6 +109,7 @@ it.each(["auto", "off"] as const)(
         });
         expect(snapshot).toMatchObject({ ...content, userVersion: 7 });
       }
+      expect(capture).toEqual({ stage: 2, validate: 2, online: 0 });
       const restored = path.join(directory, "restored.sqlite");
       await publishVerifiedSqliteFile({
         sourcePath: paths[1]!,

@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { AgentHarnessModelRequestPolicyError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, expect, it, vi } from "vitest";
+import { CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS } from "./attempt-client-cleanup.js";
 import { runBoundedCodexAppServerTurn } from "./bounded-turn.js";
 import {
   codexModel,
@@ -74,6 +76,48 @@ function runRestricted(
 ) {
   return runTurn(fake.factory, { requireNoExternalCapabilities: true, ...params });
 }
+
+it("retires an unsettled shared thread start after the caller's cancellation grace", async () => {
+  const started = createDeferred<void>();
+  const results: Record<string, unknown> = wireResults();
+  const harness = createClientHarness({
+    onWrite: (line, send) => {
+      const request = JSON.parse(line) as { id: number; method: string };
+      if (request.method === "thread/start") {
+        started.resolve();
+        return;
+      }
+      send({ id: request.id, result: results[request.method] });
+    },
+  });
+  const controller = new AbortController();
+  vi.spyOn(shared, "getLeasedSharedCodexAppServerClient").mockResolvedValue(harness.client);
+  vi.spyOn(shared, "readCodexAppServerClientHome").mockReturnValue(process.cwd());
+  const retire = vi.spyOn(shared, "retireSharedCodexAppServerClientIfCurrent");
+  const release = vi.spyOn(shared, "releaseLeasedSharedCodexAppServerClient");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const run = runTurn(createClientFactory().factory, {
+    privateClientScope: ["fixture"],
+    signal: controller.signal,
+    timeoutMs: 60_000,
+  }).catch((error: unknown) => error);
+  try {
+    await started.promise;
+    controller.abort(new Error("fixture cancellation"));
+    await vi.advanceTimersByTimeAsync(CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS - 1);
+    expect(release).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(retire).toHaveBeenCalledWith(harness.client);
+    expect(release).toHaveBeenCalledWith(harness.client);
+    await expect(run).resolves.toMatchObject({
+      message: "codex app-server isolated completion turn aborted",
+    });
+  } finally {
+    vi.useRealTimers();
+    harness.emitExit();
+    await run;
+  }
+});
 
 it("preserves mandatory hooks in a private tool-free turn", async () => {
   const fake = createClientFactory({
@@ -148,6 +192,69 @@ it.each([true, false])(
     } else {
       await expect(run).rejects.toThrow("returned no text");
     }
+  },
+);
+
+const policyDenial = {
+  message:
+    'unexpected status 403 Forbidden: {"error":"middleware_denied","reason_code":"request_credential_denied","layer":"l7"}',
+  codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } },
+};
+it.each([
+  {
+    notice: policyDenial,
+    completion: {
+      message: "ordinary refusal",
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+    },
+    denied: false,
+  },
+  { notice: { message: "incomplete notice" }, completion: policyDenial, denied: true },
+  { notice: policyDenial, completion: { message: policyDenial.message }, denied: true },
+  { notice: policyDenial, completion: undefined, denied: true },
+])(
+  "selects available terminal evidence in a bounded turn: %j",
+  async ({ notice, completion, denied }) => {
+    const fake = createClientFactory({
+      errorBeforeCompletion: { ...notice, willRetry: false },
+      terminalStatus: "failed",
+      terminalError: completion,
+    });
+    const error = await runRestricted(fake).then(
+      () => {
+        throw new Error("Expected failed bounded turn");
+      },
+      (failure: unknown) => failure,
+    );
+    expect(error instanceof AgentHarnessModelRequestPolicyError).toBe(denied);
+    expect(error).toMatchObject(
+      denied
+        ? { code: "model_request_policy_denied", status: 403 }
+        : { message: "ordinary refusal", status: 401 },
+    );
+  },
+);
+
+it.each([
+  { info: { httpConnectionFailed: { httpStatusCode: 401 } }, status: 401 },
+  { info: "usageLimitExceeded", status: 429 },
+  { info: undefined, status: undefined },
+])(
+  "retains ordinary failure before a detail-less completion: $status",
+  async ({ info, status }) => {
+    const message = status === 429 ? "You've reached your usage limit." : "ordinary refusal";
+    const fake = createClientFactory({
+      errorBeforeCompletion: { message, codexErrorInfo: info, willRetry: false },
+      terminalStatus: "failed",
+      terminalError: { message: status === undefined ? "" : message },
+    });
+    await expect(runRestricted(fake)).rejects.toMatchObject({
+      ...(status === undefined ? {} : { status }),
+      message:
+        status === 429
+          ? expect.stringContaining(`Codex reported a usage or quota limit. ${message}`)
+          : message,
+    });
   },
 );
 

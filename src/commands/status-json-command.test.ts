@@ -1,4 +1,3 @@
-// Agent selection must not silently change the scope of aggregate status output.
 import { expect, it, vi } from "vitest";
 import { runStatusJsonCommand } from "./status-json-command.ts";
 import { createStatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
@@ -12,8 +11,8 @@ it.each([
   [{ agent: "beta" }, "--agent is only valid with --usage"],
   [{ usage: true, agent: "" }, "--agent must not be blank"],
 ] as const)("rejects invalid agent selection %j before scanning", async (selection, error) => {
-  const runtime = createTestRuntime();
   const opts = { ...createStatusGatewayProbeBudget(), ...selection };
-  await expect(runStatusJsonCommand({ opts, runtime })).rejects.toThrow(error);
+  const run = runStatusJsonCommand({ opts, runtime: createTestRuntime() });
+  await expect(run).rejects.toMatchObject({ name: "ExpectedCliError", message: error });
   expect(scanStatusJsonFast).not.toHaveBeenCalled();
 });

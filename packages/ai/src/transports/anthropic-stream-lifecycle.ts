@@ -1,4 +1,4 @@
-import type { MessageCreateParamsStreaming } from "@anthropic-ai/sdk/resources/messages.js";
+import type { MessageCreateParams } from "@anthropic-ai/sdk/resources/messages.js";
 import type { AssistantMessageEvent, Context, MaybePromise, Model } from "@openclaw/llm-core";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
 import {
@@ -7,15 +7,21 @@ import {
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import { calculateCost } from "../model-utils.js";
-import type { AnthropicOptions } from "../provider-options.js";
+import { providerToolResultObserver, type AnthropicOptions } from "../provider-options.js";
 import {
   usesClaudeStreamingRefusalContract,
   mapAnthropicStopReason,
+  isUnsupportedClaudeFastModeError,
+  isWebSearchDisabledError,
+  raiseClaudeCodeVersionFloor,
+  readRequiredClaudeCodeVersion,
 } from "../providers/anthropic-model-contract.js";
+import { toAnthropicProgressUpdateText } from "../providers/anthropic-progress-update.js";
 import { applyAnthropicRefusal } from "../providers/anthropic-refusal.js";
 import {
   applyAnthropicFallbackBoundary,
   readAnthropicFallbackBoundary,
+  resolveAnthropicBillingModel,
   resolveAnthropicFallbackServingModelCost,
 } from "../providers/anthropic-server-fallback.js";
 import {
@@ -35,15 +41,16 @@ import {
   type ToolArgumentPreviewSchedule,
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
-import {
-  createCompactionCapture,
-  isAnthropicReplayRejection,
-  suppressAnthropicCompaction,
-  type AnthropicCompactionBlock,
-} from "./anthropic-compaction-replay.js";
+import { isMessagesWebSearchTool } from "./anthropic-messages-api.js";
 import { buildAnthropicRequest, prepareAnthropicRequest } from "./anthropic-messages.js";
 import { isDirectAnthropicModel, logAnthropicContextEdits } from "./anthropic-payload-policy.js";
+import { anthropicMessageEvents, assertAnthropicPrewarmable } from "./anthropic-prewarm.js";
 import { serializeAnthropicRequestBody } from "./anthropic-request-body.js";
+import {
+  createSearchCollector,
+  pendingSearchUses,
+  saveSearchReplay,
+} from "./anthropic-search-replay.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
@@ -61,62 +68,170 @@ import {
 
 type LifecycleOptions = AnthropicOptions & { authProfileId?: string };
 
-/** Entry points retain their SDK/fetch adapters; request and terminal ownership is shared. */
+function notifyOwner(callback: () => void): void {
+  try {
+    callback();
+  } catch {}
+}
+
+type PreparedAnthropicRequest = {
+  context: Context;
+  options: LifecycleOptions | undefined;
+  isOAuthToken: boolean;
+  serverSideFallback: boolean;
+  directApiKeyBetaHeader?: string;
+  claudeCodeVersion?: string;
+  request: (
+    body: MessageCreateParams,
+    headers: Record<string, string> | undefined,
+    encodeBody: () => string | Uint8Array<ArrayBuffer>,
+  ) => Promise<{ response: Response; events: AsyncIterable<object> | Iterable<object> }>;
+  checkResponse?: (response: Response) => Promise<void>;
+};
+
+type SentAnthropicRequest = {
+  billingModel: Model<"anthropic-messages">;
+  prepared: PreparedAnthropicRequest;
+  built: Awaited<ReturnType<typeof buildAnthropicRequest>>;
+  events: AsyncIterable<object> | Iterable<object>;
+  maxTokens: number;
+  hostedSearch: boolean;
+};
+
+function canOmitRejectedSearch(body: MessageCreateParams): boolean {
+  if (body.messages.at(-1)?.role !== "user") {
+    return false;
+  }
+  const choice = body.tool_choice;
+  if (choice && choice.type !== "auto" && choice.type !== "none") {
+    if (
+      !body.tools?.some(
+        (tool) =>
+          !isMessagesWebSearchTool(tool) &&
+          (choice.type === "any" ||
+            (choice.type === "tool" &&
+              choice.name !== "web_search" &&
+              "name" in tool &&
+              tool.name === choice.name)),
+      )
+    ) {
+      return false;
+    }
+  }
+  return pendingSearchUses(body.messages).size === 0;
+}
+
+function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
+  const index = Number(/\bmessages\.(\d+)\./u.exec(errorMessage ?? "")?.[1]);
+  return Number.isInteger(index) && index < sentMessages - 1 ? `messages.${index}` : undefined;
+}
+
 export async function runAnthropicStreamLifecycle(params: {
   model: Model<"anthropic-messages">;
   stream: WritableTransportStream;
   options?: LifecycleOptions;
   profile: "provider" | "transport";
-  prepare: () => MaybePromise<{
-    context: Context;
-    options: LifecycleOptions | undefined;
-    isOAuthToken: boolean;
-    serverSideFallback: boolean;
-    directApiKeyBetaHeader?: string;
-    claudeCodeVersion?: string;
-    request: (
-      body: MessageCreateParamsStreaming,
-      headers: Record<string, string> | undefined,
-      encodeBody: () => string | Blob,
-    ) => Promise<{ response: Response; events: AsyncIterable<object> | Iterable<object> }>;
-    checkResponse?: (response: Response) => Promise<void>;
-  }>;
+  prepare: () => MaybePromise<PreparedAnthropicRequest>;
 }): Promise<void> {
   const { model, stream, options, profile } = params;
   const output = createAssistantOutput(model, "anthropic-messages");
-  // Classifier refusals can invalidate partial output until the terminal stop reason is known.
   const refusalBuffer = usesClaudeStreamingRefusalContract(model)
     ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
     : undefined;
-  let replayedCompaction: AnthropicCompactionBlock | undefined;
+  let sentMessages = 0;
   try {
-    const prepared = await params.prepare();
-    const built = await buildAnthropicRequest(
-      model,
-      prepared.context,
-      prepared.options,
-      profile,
-      prepared.isOAuthToken,
-      prepared.serverSideFallback,
-      prepared.claudeCodeVersion,
-    );
-    replayedCompaction = built.replayedCompaction;
-    const {
-      params: body,
-      headers,
-      messageSources,
-    } = await prepareAnthropicRequest(
-      built.params,
-      model,
-      prepared.options,
-      prepared.directApiKeyBetaHeader,
-    );
-    const wireBody = { ...body, stream: true as const };
-    const { response, events } = await prepared.request(wireBody, headers, () =>
-      serializeAnthropicRequestBody(wireBody, messageSources),
-    );
-    await notifyProviderHttpResponse({ options: prepared.options, response, model });
-    await prepared.checkResponse?.(response);
+    const send = async (retry: {
+      version: boolean;
+      speed: boolean;
+      search: boolean;
+    }): Promise<SentAnthropicRequest> => {
+      const prepared = await params.prepare();
+      const built = await buildAnthropicRequest(
+        model,
+        prepared.context,
+        prepared.options,
+        profile,
+        prepared.isOAuthToken,
+        prepared.serverSideFallback,
+        prepared.claudeCodeVersion,
+      );
+      const {
+        params: body,
+        headers,
+        messageSources,
+      } = await prepareAnthropicRequest(
+        built.params,
+        model,
+        prepared.options,
+        prepared.directApiKeyBetaHeader,
+      );
+      const prewarm = prepared.options?.cachePrewarm === true;
+      if (prewarm) {
+        assertAnthropicPrewarmable(body);
+      }
+      const wireBody: MessageCreateParams = prewarm
+        ? { ...body, max_tokens: 0, stream: false }
+        : { ...body, stream: true };
+      if (!retry.search && wireBody.tools) {
+        const tools = wireBody.tools.filter((tool) => !isMessagesWebSearchTool(tool));
+        if (tools.length) {
+          wireBody.tools = tools;
+        } else {
+          delete wireBody.tools;
+          delete wireBody.tool_choice;
+        }
+      }
+      const hostedSearch = wireBody.tools?.some(isMessagesWebSearchTool) === true;
+      sentMessages = wireBody.messages.length;
+      if (!retry.speed) {
+        delete wireBody.speed;
+      }
+      try {
+        const { response, events } = await prepared.request(wireBody, headers, () =>
+          serializeAnthropicRequestBody(wireBody, messageSources),
+        );
+        await notifyProviderHttpResponse({ options: prepared.options, response, model });
+        await prepared.checkResponse?.(response);
+        return {
+          billingModel: resolveAnthropicBillingModel(model, wireBody.speed),
+          prepared,
+          built,
+          events: prewarm ? anthropicMessageEvents(asRecord(await response.json())) : events,
+          maxTokens: wireBody.max_tokens,
+          hostedSearch,
+        };
+      } catch (error) {
+        if (
+          hostedSearch &&
+          retry.search &&
+          !prepared.options?.signal?.aborted &&
+          isWebSearchDisabledError(error) &&
+          canOmitRejectedSearch(wireBody)
+        ) {
+          return send({ ...retry, search: false });
+        }
+        const required = prepared.isOAuthToken ? readRequiredClaudeCodeVersion(error) : undefined;
+        if (retry.version && required && raiseClaudeCodeVersionFloor(required)) {
+          notifyOwner(() => prepared.options?.onClaudeCodeVersionRequired?.(required));
+          return send({ ...retry, version: false });
+        }
+        if (
+          retry.speed &&
+          wireBody.speed !== undefined &&
+          isUnsupportedClaudeFastModeError(error)
+        ) {
+          notifyOwner(() => prepared.options?.onFastModeUnsupported?.(model.id));
+          return send({ ...retry, speed: false });
+        }
+        throw error;
+      }
+    };
+    const { billingModel, prepared, built, events, maxTokens, hostedSearch } = await send({
+      version: true,
+      speed: true,
+      search: true,
+    });
+    let terminalStopReason: string | undefined;
     await (async () => {
       const reducerOptions = prepared.options ?? {};
       const isOAuthToken = prepared.isOAuthToken;
@@ -124,24 +239,44 @@ export async function runAnthropicStreamLifecycle(params: {
       type AnthropicStreamBlock = (typeof output.content)[number];
       const managed = profile === "transport";
       const eventSink = refusalBuffer ?? stream;
-      let costModel = model;
+      let costModel = billingModel;
       const applyServingModelCost = (servingModelId: string | null) => {
         costModel = {
           ...model,
           cost: resolveAnthropicFallbackServingModelCost({
             requestedModelId: model.id,
             servingModelId,
-            requestedCost: model.cost,
+            requestedCost: billingModel.cost,
           }),
         };
         calculateCost(costModel, output.usage);
       };
       let messageStartPromptUsage: AnthropicPromptUsageSnapshot | undefined;
       let inputTransformations: unknown[] | undefined;
+      let terminalSearchUsed: boolean | undefined;
+      let observedSearch = false;
+      const observeSearchUsage = (usage: Record<string, unknown> | undefined, terminal = false) => {
+        const count = asOptionalObjectRecord(usage?.server_tool_use)?.web_search_requests;
+        if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
+          if (terminal) {
+            terminalSearchUsed = count > 0;
+          } else if (count > 0) {
+            observedSearch = true;
+          }
+        }
+      };
       try {
         const blocks: AnthropicStreamBlock[] = output.content;
+        const observer = providerToolResultObserver.get(options);
+        const createHostedSearch = () =>
+          hostedSearch
+            ? createSearchCollector(() => {
+                observedSearch = true;
+                observer?.({ toolName: "web_search", resultContentSource: "network" });
+              })
+            : undefined;
+        let search = createHostedSearch();
         const blockIndexes = new Map<number, number>();
-        // Preview schedules are per active tool call; WeakMap keys die with the block.
         const toolArgumentPreviewSchedules = new WeakMap<
           Extract<AnthropicStreamBlock, { type: "toolCall" }>,
           ToolArgumentPreviewSchedule
@@ -151,9 +286,6 @@ export async function runAnthropicStreamLifecycle(params: {
           block: Extract<AnthropicStreamBlock, { type: "toolCall" }>;
           contentIndex: number;
         }> = [];
-        const compactionCapture = createCompactionCapture(output, model, reducerOptions);
-        // Signature deltas are opaque and only complete at content_block_stop.
-        // Keep partial bytes out of output so interrupted streams cannot poison replay.
         const pendingThinkingSignatures = new Map<number, string>();
         const allowReasoningContentReplay =
           managed && resolveProviderEndpoint(model).endpointClass === "xiaomi-native";
@@ -246,7 +378,6 @@ export async function runAnthropicStreamLifecycle(params: {
         };
         for await (const rawEvent of iterateModelStream(events, reducerOptions.signal)) {
           const event = asRecord(rawEvent);
-          // A serving-model fallback replaces the initial snapshot; report only once at completion.
           inputTransformations = readAnthropicInputTransformations(event) ?? inputTransformations;
           if (managed) {
             notifyLlmRequestActivity(reducerOptions.signal);
@@ -262,14 +393,11 @@ export async function runAnthropicStreamLifecycle(params: {
             sawMessageStart = true;
             const message = asOptionalObjectRecord(event.message);
             const usage = asRecord(message?.usage);
+            observeSearchUsage(usage);
             output.responseId = typeof message?.id === "string" ? message.id : undefined;
             output.responseModel = typeof message?.model === "string" ? message.model : undefined;
-            messageStartPromptUsage = applyAnthropicMessageStartUsage(output.usage, usage);
+            messageStartPromptUsage = applyAnthropicMessageStartUsage(output.usage, usage, model);
             calculateCost(costModel, output.usage);
-            // Defer start until after message_start so that pre-stream SSE errors
-            // (e.g. invalid thinking signatures) arrive before any non-error event
-            // is yielded, keeping yieldedOutput=false in pumpStreamWithRecovery
-            // and allowing the thinking-block recovery retry to fire.
             eventSink.push({ type: "start", partial: output });
             continue;
           }
@@ -280,22 +408,13 @@ export async function runAnthropicStreamLifecycle(params: {
           if (event.type === "content_block_start") {
             const contentBlock = asOptionalObjectRecord(event.content_block);
             const index = typeof event.index === "number" ? event.index : -1;
-            if (
-              reducerOptions.anthropicServerCompaction === true &&
-              compactionCapture.begin(index, contentBlock, output.content.length)
-            ) {
-              continue;
-            }
             const fallbackBoundary = refusalBuffer
               ? readAnthropicFallbackBoundary(contentBlock)
               : null;
             if (fallbackBoundary) {
               sawFallbackBoundary = true;
-              // Server-side fallback boundary: pre-boundary thinking/tool
-              // blocks must not replay or execute, and the buffered preview
-              // events reference them, so rebuild the deferred timeline from
-              // the surviving text prefix the fallback model continued from.
               refusalBuffer?.discard();
+              search = createHostedSearch();
               sealedToolCalls.length = 0;
               blockIndexes.clear();
               pendingThinkingSignatures.clear();
@@ -304,9 +423,6 @@ export async function runAnthropicStreamLifecycle(params: {
                 boundary: fallbackBoundary,
                 provider: model.provider,
               });
-              // Fallback-only iteration partials stay outside the serving-model
-              // estimate. Compaction responses are the exception: usage policy
-              // aggregates their complete billed iteration list.
               applyServingModelCost(fallbackBoundary.toModel);
               eventSink.push({ type: "start", partial: output });
               for (const [i, block] of blocks.entries()) {
@@ -319,6 +435,9 @@ export async function runAnthropicStreamLifecycle(params: {
               continue;
             }
             pendingThinkingSignatures.delete(index);
+            if (search?.start(index, blocks.length, contentBlock)) {
+              continue;
+            }
             if (
               contentBlock?.type === "text" ||
               contentBlock?.type === "thinking" ||
@@ -353,6 +472,11 @@ export async function runAnthropicStreamLifecycle(params: {
               output.content.push(block);
               const contentIndex = output.content.length - 1;
               blockIndexes.set(index, contentIndex);
+              if (block.type === "text" && Array.isArray(contentBlock.citations)) {
+                for (const citation of contentBlock.citations) {
+                  search?.cite(contentIndex, citation);
+                }
+              }
               emitContentStart(block.type, contentIndex, delta);
               continue;
             }
@@ -371,7 +495,6 @@ export async function runAnthropicStreamLifecycle(params: {
               };
               output.content.push(block);
               blockIndexes.set(index, output.content.length - 1);
-              // Standalone callers may supply encoded input; terminal validation owns its shape.
               seededToolArguments.set(
                 block,
                 managed ? block.arguments : (contentBlock.input ?? {}),
@@ -388,9 +511,6 @@ export async function runAnthropicStreamLifecycle(params: {
           if (event.type === "content_block_delta") {
             const delta = asOptionalObjectRecord(event.delta);
             const eventIndex = typeof event.index === "number" ? event.index : undefined;
-            if (eventIndex !== undefined && compactionCapture.delta(eventIndex, delta)) {
-              continue;
-            }
             let index = eventIndex === undefined ? undefined : blockIndexes.get(eventIndex);
             let block = index === undefined ? undefined : blocks[index];
             if (allowReasoningContentReplay) {
@@ -438,6 +558,14 @@ export async function runAnthropicStreamLifecycle(params: {
               }
               emitContentStart("text", index);
             }
+            if (
+              index === undefined &&
+              eventIndex !== undefined &&
+              delta?.type === "input_json_delta" &&
+              typeof delta.partial_json === "string"
+            ) {
+              search?.input(eventIndex, delta.partial_json);
+            }
             if (index === undefined) {
               continue;
             }
@@ -447,6 +575,10 @@ export async function runAnthropicStreamLifecycle(params: {
               typeof delta.text === "string"
             ) {
               appendContentDelta(block, index, delta.text);
+              continue;
+            }
+            if (block?.type === "text" && delta?.type === "citations_delta") {
+              search?.cite(index, delta.citation);
               continue;
             }
             if (
@@ -464,8 +596,6 @@ export async function runAnthropicStreamLifecycle(params: {
             ) {
               const partialJson = `${block.partialJson ?? ""}${delta.partial_json}`;
               block.partialJson = partialJson;
-              // Preview refresh is scheduled geometrically; content_block_stop
-              // re-parses the full buffer authoritatively either way.
               if (toolArgumentPreviewSchedules.get(block)?.(partialJson.length)) {
                 block.arguments = managed
                   ? coerceTransportToolCallArguments(
@@ -490,7 +620,6 @@ export async function runAnthropicStreamLifecycle(params: {
               const signatureIndex = eventIndexKey(event.index);
               const pendingSignature = pendingThinkingSignatures.get(signatureIndex);
               if (pendingSignature === undefined) {
-                // The streamed signature replaces any seed from content_block_start.
                 block.thinkingSignature = "";
                 pendingThinkingSignatures.set(signatureIndex, delta.signature);
               } else {
@@ -501,13 +630,11 @@ export async function runAnthropicStreamLifecycle(params: {
           }
           if (event.type === "content_block_stop") {
             const eventIndex = typeof event.index === "number" ? event.index : undefined;
-            if (eventIndex !== undefined && compactionCapture.complete(eventIndex)) {
-              continue;
-            }
             const pendingSignature =
               eventIndex === undefined ? undefined : pendingThinkingSignatures.get(eventIndex);
             if (eventIndex !== undefined) {
               pendingThinkingSignatures.delete(eventIndex);
+              search?.stop(eventIndex);
             }
             const index = eventIndex === undefined ? undefined : blockIndexes.get(eventIndex);
             const block = index === undefined ? undefined : blocks[index];
@@ -519,9 +646,21 @@ export async function runAnthropicStreamLifecycle(params: {
             if (block.type === "thinking" && pendingSignature !== undefined) {
               block.thinkingSignature = pendingSignature;
             }
-            if (block.type === "toolCall") {
+            const update =
+              block.type === "thinking" ? toAnthropicProgressUpdateText(block) : undefined;
+            if (update) {
+              blocks[index] = update;
+              emitContentStart("text", index, update.text);
+              emitContentEnd(update, index);
+            } else if (block.type === "toolCall") {
               sealedToolCalls.push({ block, contentIndex: index });
             } else {
+              if (block.type === "text") {
+                const suffix = search?.finishText(index, block.text);
+                if (suffix) {
+                  appendContentDelta(block, index, suffix);
+                }
+              }
               emitContentEnd(block, index);
             }
             finishReasoningContentSidecars(event.index);
@@ -531,8 +670,12 @@ export async function runAnthropicStreamLifecycle(params: {
             logAnthropicContextEdits(event);
             const delta = asOptionalObjectRecord(event.delta);
             const usage = asOptionalObjectRecord(event.usage);
-            if (typeof delta?.stop_reason === "string" && delta.stop_reason) {
+            const stopReason = delta?.stop_reason;
+            const terminal = typeof stopReason === "string" && stopReason.length > 0;
+            observeSearchUsage(usage, terminal);
+            if (terminal) {
               sawStopReason = true;
+              terminalStopReason = stopReason;
               const iteration = Array.isArray(usage?.iterations)
                 ? asOptionalObjectRecord(usage.iterations.at(-1))
                 : undefined;
@@ -542,13 +685,16 @@ export async function runAnthropicStreamLifecycle(params: {
                 iteration.model.trim()
                   ? iteration.model
                   : undefined;
-              if (delta.stop_reason === "refusal") {
-                applyAnthropicRefusal(output, delta.stop_details, model.provider);
+              if (stopReason === "refusal") {
+                applyAnthropicRefusal(output, delta?.stop_details, model.provider);
               } else {
-                output.stopReason = mapAnthropicStopReason(delta.stop_reason);
+                output.stopReason =
+                  reducerOptions.cachePrewarm === true && stopReason === "max_tokens"
+                    ? "stop"
+                    : mapAnthropicStopReason(stopReason);
               }
             }
-            applyAnthropicMessageDeltaUsage(output.usage, usage, messageStartPromptUsage);
+            applyAnthropicMessageDeltaUsage(output.usage, usage, messageStartPromptUsage, model);
             if (
               sawStopReason &&
               messageStartPromptUsage &&
@@ -559,8 +705,6 @@ export async function runAnthropicStreamLifecycle(params: {
             calculateCost(costModel, output.usage);
           }
         }
-        // Anthropic completes every SSE response with message_stop. Compatible
-        // proxy providers are not held to that first-party transport contract.
         if ((isDirectAnthropicModel(model) || (!managed && refusalBuffer)) && !sawMessageStop) {
           throw new Error("Anthropic stream ended before message_stop");
         }
@@ -571,15 +715,15 @@ export async function runAnthropicStreamLifecycle(params: {
           throw new Error(output.errorMessage ?? "An unknown error occurred");
         }
         if ([...blockIndexes.values()].some((index) => blocks[index]?.type === "toolCall")) {
-          throw new Error("Provider completed stream with an incomplete tool call");
+          throw new Error(
+            terminalStopReason === "max_tokens"
+              ? `Provider completed stream with an incomplete tool call: output token limit reached (max_tokens ${maxTokens}); raise the model's maxTokens`
+              : "Provider completed stream with an incomplete tool call",
+          );
         }
-        // Proxies may omit message_stop, but EOF cannot complete a started response
-        // without a terminal fact. Preserve their existing empty/ping-only behavior.
         if ((sawMessageStart || blocks.length > 0) && !sawMessageStop && !sawStopReason) {
           throw new Error("Anthropic stream ended before a terminal event");
         }
-        // Fine-grained tool streaming delivers tool input without server-side JSON
-        // validation, so repair invalid string literals before rejecting the turn.
         finalizeTerminalToolCallArguments(
           sealedToolCalls.map(({ block }) => block),
           (block) =>
@@ -589,8 +733,6 @@ export async function runAnthropicStreamLifecycle(params: {
           undefined,
           { repairStringLiterals: true },
         );
-        // Sticky fallback has no content boundary. Commit its explicit terminal identity
-        // only after validation; failed streams must not acquire a fallback diagnostic.
         if (refusalBuffer && terminalFallbackModel && !sawFallbackBoundary) {
           output.responseModel = terminalFallbackModel;
           applyServingModelCost(terminalFallbackModel);
@@ -616,8 +758,25 @@ export async function runAnthropicStreamLifecycle(params: {
             partial: output,
           });
         }
+        if (search) {
+          if (terminalStopReason === "pause_turn") {
+            if (!search.entries.length && !output.content.length) {
+              throw new Error("Anthropic paused hosted search without any content to continue");
+            }
+            output.endTurn = false;
+          }
+          saveSearchReplay(output, search.entries, model, options);
+        }
         refusalBuffer?.flush();
       } finally {
+        const unpricedSearch = terminalSearchUsed ?? observedSearch;
+        if (
+          unpricedSearch &&
+          output.usage.cost.totalOrigin !== "provider-billed" &&
+          output.usage.cost.status !== "unavailable"
+        ) {
+          output.usage.cost.status = "partial";
+        }
         logAnthropicThinkingDrops(inputTransformations);
       }
     })();
@@ -633,11 +792,12 @@ export async function runAnthropicStreamLifecycle(params: {
         output.content = refusalBuffer
           ? []
           : output.content.filter((block) => block.type !== "toolCall");
-        if (
-          replayedCompaction &&
-          isAnthropicReplayRejection(profile === "provider" ? error : output)
-        ) {
-          suppressAnthropicCompaction(output, model, options, replayedCompaction);
+        const rejectedEarlierItem =
+          output.stopReason === "error"
+            ? readRejectedEarlierMessage(output.errorMessage, sentMessages)
+            : undefined;
+        if (rejectedEarlierItem) {
+          output.rejectedEarlierItem = rejectedEarlierItem;
         }
       },
     });

@@ -11,6 +11,7 @@ import type { GatewayServerLiveState } from "./server-live-state.js";
 import type { createGatewayRequestContext } from "./server-request-context.js";
 import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
+import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 
 type GatewayRequestContextParams = Parameters<typeof createGatewayRequestContext>[0];
 type TestCronState = GatewayServerLiveState["cronState"];
@@ -36,7 +37,12 @@ export function makeContextParams(
     runtime: {
       scheduler: createTestGatewayScheduler(),
       getSessionRowProjection: () => undefined,
-      getReadiness: () => ({ ready: true, coreReady: true, failing: [], uptimeMs: 0 }),
+      getReadiness: createPreparedReadinessFixture(() => ({
+        ready: true,
+        coreReady: true,
+        failing: [],
+        uptimeMs: 0,
+      })),
       forgetConnectionAncestors: vi.fn(),
       connectionWork: { track: trackAsyncWork },
       deps: {} as never,
@@ -177,5 +183,13 @@ export function makeGatewayClient(params: {
     socket: { close: vi.fn(), readyState: 1 },
     ...(params.approvalRuntime ? { internal: { approvalRuntime: true } } : {}),
     ...(params.invalidated ? { invalidated: true } : {}),
+  };
+}
+
+export function makeDeviceClient(connId: string, deviceId: string, role = "primary") {
+  return {
+    connId,
+    connect: { device: { id: deviceId }, role },
+    socket: { close: vi.fn() },
   };
 }

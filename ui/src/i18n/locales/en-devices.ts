@@ -2,18 +2,40 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerRouteSubtitlesEnglish } from "./en-route-subtitles.ts";
 import { en } from "./en.ts";
 
-// Devices-page and pairing-dialog copy follows those lazy consumers, rather
-// than making every Control UI startup pay for controls it may never open.
 const enDevices = {
   devices: {
     readOnly: {
       browserPairingRequired:
         "You can view devices, but this browser needs approval to change them.",
       pairingRequired: "You can view devices, but only admins can change them.",
+      pairingRequiredTooltip: "Admin access required to manage devices.",
       adminRequired:
         "You can view command approvals and device bindings, but only admins can change them.",
       pairingAndAdminRequired:
         "You can view devices, command approvals, and device bindings, but only admins can change them.",
+    },
+    ssh: {
+      pair: "Pair a device",
+      use: "Use SSH",
+      description:
+        "Let agents run commands over SSH without installing OpenClaw on the other computer.",
+      name: "Machine name",
+      example: "Try asking “How much disk space is left on {name}?”",
+      host: "Host name or IP address",
+      port: "Port",
+      user: "SSH username",
+      keyHint:
+        "The computer running OpenClaw needs an SSH key that works with this account. Your command approval rules still apply.",
+      checking: "Checking connection",
+      save: "Verify and save",
+      edit: "Edit SSH machine",
+      editAction: "Edit",
+      removeTitle: "Remove {name}?",
+      removeHint: "Agents will no longer be able to use this saved name to run commands.",
+      duplicate: "Another SSH machine has this name. Choose a different name.",
+      changed:
+        "This machine changed while you were editing it. Reopen it to see the latest settings.",
+      failed: "Couldn’t save the SSH settings. Check the connection and try again.",
     },
     binding: {
       loadConfigHint: "Load settings to edit bindings.",
@@ -24,15 +46,23 @@ const enDevices = {
       defaultBindingHint: "Used when agents don’t have their own device binding.",
       node: "Device",
       anyNode: "Any device",
-      noNodes: "No devices can run commands yet.",
+      noNodes: "No paired devices can run commands yet.",
       defaultAgent: "Default agent",
       binding: "Binding",
       useDefaultValue: "Use default ({node})",
       loadFailed: "Couldn’t load bindings. Try again.",
       unavailable: "Unavailable",
     },
+    errors: {
+      editor: {
+        title: "Device name editor unavailable",
+        description:
+          "OpenClaw couldn’t open the field for editing this device’s name. Reload the page, then select Edit alias again.",
+      },
+    },
     inventory: {
       title: "Paired devices",
+      withSsh: "Paired devices and SSH machines",
       connected: "Connected",
       desktop: "Desktop",
       openDesktop: "Open desktop",
@@ -51,7 +81,7 @@ const enDevices = {
       showDetails: "Show details",
       requestedAccessLabel: "Requested access",
       approvedAccessLabel: "Approved access",
-      desktopOpenWindow: "Open this desktop in a new window",
+      desktopOpenWindowTooltip: "Open in new window",
       desktopEnableHint:
         "Desktop sharing starts enabled on desktop devices. In the desktop app on that device, check the Desktop sharing switch under Settings. Approve any pending desktop access request here. If sharing still doesn’t work, ask an admin to check the desktop policy. The device needs Screen Sharing or an authenticated local VNC server.",
       uptime: "up {time}",
@@ -70,11 +100,24 @@ const enDevices = {
       olderPairing: "{count} older pairing of {name}",
       olderPairings: "{count} older pairings of {name}",
       autoPaired: "auto-paired",
+      openclawIdLabel: "Access",
+      openclawIdManaged:
+        "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Signed-in devices in the account menu.",
+      openclawIdOpen: "Open Access",
       versionDrift: "Version drift",
       versionDriftTitle:
-        "Device {nodeVersion}; Gateway {gatewayVersion}. Update the older version to match.",
+        "Device {nodeVersion}; Gateway {gatewayVersion}. A matching release may not be available.",
       workerVersion: "Device software {version}",
       workerMissing: "Device software missing",
+      backgroundStopUnavailable: "Can’t confirm command stops",
+      backgroundStopUnavailableTitle:
+        "If someone loses access, this device can’t confirm that their background commands have stopped.",
+      backgroundStopUpdateCli:
+        "If the node runs as a service, run openclaw node stop, openclaw update, then openclaw node start, even if the update fails. If you installed it with npx or started it in a terminal, follow the steps in the docs.",
+      backgroundStopUpdateMac:
+        "In the OpenClaw Mac app, go to Dashboard → Settings → Updates → This Mac and choose Check for Updates. Reopen the app if it doesn’t relaunch.",
+      backgroundStopUpdateOther: "Update OpenClaw on this device, then reconnect it.",
+      backgroundStopUpdateGuide: "Update instructions",
       workerMissingTitle:
         "Required device software is missing. Start a new session on this device to reinstall it.",
       manualWake: "Manual wake required",
@@ -91,6 +134,7 @@ const enDevices = {
       deviceToken: "Device token",
       capabilities: "Capabilities",
       commands: "Commands",
+      permissions: "Permissions",
       offline: "Disconnected",
       approve: "Approve",
       approveName: "Approve {name}",
@@ -108,6 +152,7 @@ const enDevices = {
       rejectNodePromptTitle: "Reject this device pairing request?",
       rejectPromptBody: "The device must send a new pairing request before it can connect.",
       revokePromptTitle: "Revoke this token?",
+      revokeNamedPromptTitle: "Revoke the token for {name}?",
       revokePromptBody: "This token stops working immediately and can’t be restored.",
       rotatePromptTitle: "New token",
       rotatePromptBody:
@@ -115,11 +160,10 @@ const enDevices = {
       rotateAcknowledge: "I saved this token",
       rotateDismissHint: "This dialog stays open until you confirm the token is saved.",
       rotateWithheldTitle: "Token rotated · {device}",
-      rotateWithheldNext:
-        "It will reconnect with the new token automatically — nothing else to do.",
+      rotateWithheldNext: "The previous token no longer works.",
       rotateWithheldException: "If it doesn’t reconnect on its own, pair it again.",
-      rotateWithheldNote: "For security, the new token is only revealed on the device itself.",
-      gateway: "This computer",
+      rotateWithheldNote: "The new token isn’t shown here because it belongs to another device.",
+      gateway: "Computer running OpenClaw",
       unknownClient: "Unknown device",
       revoked: "Revoked",
       rotate: "Rotate",
@@ -136,10 +180,12 @@ const enDevices = {
     },
     execApprovals: {
       title: "Command approvals",
-      subtitlePrefix: "Choose which device’s command approvals to edit.",
+      subtitlePrefix:
+        "Host rules can restrict commands, but can’t relax stricter Gateway settings.",
       loadHint: "Load command approvals to edit allowlists.",
       loadFailed: "Couldn’t load approvals. Try again.",
-      saved: "Saved",
+      saved: "Host rules saved",
+      savedWithDefault: "Host rules saved. Gateway default: {value}.",
       usesDefaults: "Uses defaults",
       fieldValue: "{field}: {value}",
       onePattern: "1 pattern",
@@ -153,10 +199,10 @@ const enDevices = {
         "Switching devices discards unsaved command approval changes for the current device. These changes can’t be recovered.",
       discardConfirm: "Discard changes",
       host: "Device",
-      gateway: "This computer",
+      gateway: "Computer running OpenClaw",
       selectNode: "Select device",
-      noNodes: "No devices support command approvals yet.",
-      defaults: "Defaults",
+      noNodes: "No paired devices support command approvals yet.",
+      defaults: "Host defaults",
       security: "Security",
       useDefaultValue: "Use default ({value})",
       ask: "Ask",
@@ -167,7 +213,6 @@ const enDevices = {
       allowlist: "Allowlist",
       allowlistHint: "Case-insensitive glob patterns.",
       addPattern: "Add pattern",
-      emptyAllowlist: "No allowlist entries yet.",
       newPattern: "New pattern",
       lastUsed: "Last used: {time}",
       pattern: "Pattern",
@@ -184,7 +229,6 @@ const enDevices = {
     },
     pairing: {
       subtitle: "Connect a mobile app or another device.",
-      noApp: "Don’t have the app yet?",
       getApps: "Get the apps",
       generating: "Creating a secure setup code…",
       accessTitle: "Setup type",
@@ -198,12 +242,13 @@ const enDevices = {
       transportLimitedTitle: "Limited to protect your connection",
       transportLimitedHint:
         "This Gateway URL uses plaintext ws://. Use wss:// or Tailscale Serve, then create a new code for full access.",
-      failed: "Couldn’t create a setup code. Try again.",
+      failed: "Couldn’t get a setup code.",
       copyFailed: "Couldn’t copy the setup code. Try copying it manually.",
       gatewayUnavailable: "Reconnect to check whether the device connected.",
       invalidStatus: "Couldn’t read the connection status. Try again.",
       lifecycleUnavailable: "Couldn’t track this connection. Update the Gateway and try again.",
-      statusFailed: "Couldn’t check whether the device connected. Try again.",
+      statusFailed: "Couldn’t check whether the device connected.",
+      checkConnectionStatus: "Check connection status",
       qrAlt: "OpenClaw mobile pairing QR code",
       qrUnavailable: "QR unavailable. Copy the setup code instead.",
       copySetupCode: "Copy setup code",
@@ -224,7 +269,6 @@ const enDevices = {
       expiredTitle: "Setup code expired",
       generateNewCode: "Create new code",
       nodeWaiting: "Run the command on the device, then review its pairing request here.",
-      help: "Connection help",
       helpNewTab: "Connection help (opens in a new tab)",
       manageDevices: "Manage devices",
     },

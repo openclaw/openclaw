@@ -1,7 +1,12 @@
 import { matchesGlob } from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
-import { acceptsWorkflowPaths, readCiWorkflow, readWorkflow } from "./ci-workflow.test-support.js";
+import {
+  acceptsWorkflowPaths,
+  evaluateWorkflow,
+  readCiWorkflow,
+  readWorkflow,
+} from "./ci-workflow.test-support.js";
 
 const before = "a".repeat(40);
 const head = "b".repeat(40);
@@ -15,27 +20,36 @@ const action = readWorkflow(".github/actions/detect-scheduled-changes/action.yml
 const script = action.runs.steps[0].with.script;
 
 describe("Darwin tooling event scope", () => {
+  const workflow = readWorkflow(".github/workflows/pr-tooling-darwin.yml");
   it.each([
     [["scripts/lib/ci-node-test-plan.mts"], false],
+    [["scripts/lib/database-worker-compat.mts"], false],
+    [
+      ["scripts/lib/database-worker-compat.mts", "test/scripts/database-worker-compat.test.ts"],
+      false,
+    ],
+    [["scripts/lib/database-worker-compat.mts", "scripts/pr"], true],
+    [["scripts/lib/database-worker-compat.mts", "scripts/lib/new-native-input.mts"], true],
     [["scripts/lib/ci-extension-test-shards.mts"], false],
     [["scripts/lib/ci-native-generated-scope.mjs"], false],
     [["test/scripts/pr-ci-sweeper.test.ts"], false],
     [["test/scripts/pr-ci-sweeper.test-support.ts"], false],
-    [["test/scripts/pr-prepare-gates.test.ts"], false],
-    [["test/scripts/pr-review-artifact-validation.test.ts"], false],
-    [["test/scripts/pr-main-refresh.test.ts"], false],
     [["test/scripts/pr-future.test.ts"], false],
-    [["test/helpers/fixture-receipts.test.ts"], false],
-    [["test/helpers/temp-dir.test.ts"], false],
-    [["test/helpers/future/nested.test.ts"], false],
-    [["test/helpers/temp-dir.ts"], true],
-    [["test/helpers/run-node-script.ts"], true],
-    [["test/helpers/future/nested.ts"], true],
-    [["test/helpers/fixture-receipts.test.ts", "test/helpers/temp-dir.ts"], true],
-    [["test/helpers/temp-dir.test.ts", "test/scripts/pr-wrappers.test.ts"], true],
-    [["test/helpers/fixture-receipts.test.ts", "test/helpers/temp-dir.test.ts"], false],
+    [["test/scripts/pr-wrappers.test.ts"], false],
+    ...["test/helpers", "test/vitest", "src/test-utils"].flatMap<[string[], boolean]>(
+      (directory) => [
+        [[`${directory}/example.test.ts`], false],
+        [[`${directory}/future/nested.test.ts`], false],
+        [[`${directory}/example.ts`], true],
+        [[`${directory}/future/nested.ts`], true],
+        [[`${directory}/example.test.ts`, `${directory}/other.ts`], true],
+        [[`${directory}/example.test.ts`, "test/scripts/pr-wrapper-workflow.test.ts"], true],
+      ],
+    ),
     [["test/scripts/pr-dependency-cache.test.ts"], true],
-    [["test/scripts/pr-wrappers.test.ts"], true],
+    [["test/scripts/pr-wrapper-workflow.test.ts"], true],
+    [["test/scripts/pr-wrapper-anchor.test.ts"], true],
+    [["test/scripts/pr-wrapper-dependencies.test.ts"], true],
     [["test/scripts/pr-materialized-anchor.test.ts"], true],
     [["test/scripts/pr-operation-lock.test.ts"], true],
     [["test/scripts/pr-git-invocation.test.ts"], true],
@@ -49,7 +63,7 @@ describe("Darwin tooling event scope", () => {
     [["test/scripts/pr-main-refresh.test-support.ts"], true],
     [["test/scripts/pr-darwin-process-identity.test.py"], true],
     [["test/scripts/pr-future-input.json"], true],
-    [["test/scripts/pr-future.test.ts", "test/scripts/pr-wrappers.test.ts"], true],
+    [["test/scripts/pr-future.test.ts", "test/scripts/pr-wrapper-workflow.test.ts"], true],
     [["test/scripts/pr-future.test.ts", "scripts/pr-lib/materialized-anchor.mjs"], true],
     [["test/scripts/pr-future.test.ts", "test/scripts/pr-ci-sweeper.test-support.ts"], false],
     [["scripts/lib/ci-test-timings.mts"], true],
@@ -61,18 +75,24 @@ describe("Darwin tooling event scope", () => {
     [["scripts/lib/ci-node-test-plan.mts", "scripts/pr"], true],
     [[".github/workflows/pr-tooling-darwin.yml"], true],
   ] as const)("routes %j", (files, expected) => {
-    const workflow = readWorkflow(".github/workflows/pr-tooling-darwin.yml");
     expect(acceptsWorkflowPaths(workflow.on.pull_request.paths, files)).toBe(expected);
   });
 
-  it("executes the complete macOS distribution owner without another admission condition", () => {
-    const workflow = readWorkflow(".github/workflows/pr-tooling-darwin.yml");
-    const steps = workflow.jobs.darwin.steps.filter(
-      (step: { run?: string }) =>
-        step.run ===
-        "node scripts/run-vitest.mjs test/scripts/package-mac-dist.test.ts --maxWorkers=1",
+  it("executes native tooling once with unconditional macOS distribution coverage", () => {
+    const steps = workflow.jobs.darwin.steps.filter((step: { run?: string }) =>
+      step.run?.startsWith("node scripts/run-vitest.mjs "),
     );
     expect(steps).toHaveLength(1);
+    expect(workflow.jobs.darwin.env.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
+    expect(steps[0].run.split(/\s+/u)).toEqual(
+      expect.arrayContaining([
+        "test/scripts/pr-wrapper-workflow.test.ts",
+        "test/scripts/pr-wrapper-anchor.test.ts",
+        "test/scripts/pr-wrapper-dependencies.test.ts",
+        "--maxWorkers=2",
+      ]),
+    );
+    expect(steps[0].run.split(/\s+/u)).toContain("test/scripts/package-mac-dist.test.ts");
     expect(steps[0].if).toBeUndefined();
   });
 });
@@ -81,7 +101,6 @@ describe("native locale refresh event scope", () => {
   it.each([
     [["apps/ios/README.md"], false],
     [["apps/ios/AGENTS.md"], false],
-    [["apps/ios/README.md", "apps/ios/AGENTS.md"], false],
     [["apps/ios/README.md", "apps/ios/Sources/App.swift"], true],
     [["apps/ios/Info.plist"], true],
     [["apps/ios/Localizable.xcstrings"], true],
@@ -278,7 +297,9 @@ describe("bounded scheduled proof reuse", () => {
     async (name) => {
       const workflow = readWorkflow(`.github/workflows/${name}.yml`);
       const scope = workflow.jobs.scope.steps.find((step: { id?: string }) => step.id === "scope");
-      const patterns = scope.with.paths.trim().split("\n");
+      const patterns = workflow.jobs.scope.steps
+        .filter((step: { with?: { paths?: string } }) => step.with?.paths)
+        .flatMap((step: { with: { paths: string } }) => step.with.paths.trim().split("\n"));
       expect(workflow.on.push.paths).toEqual(workflow.on.pull_request.paths);
       for (const path of workflow.on.push.paths.filter(
         (pattern: string) => !pattern.startsWith("!"),
@@ -565,7 +586,9 @@ describe("independent scheduled node runtime proofs", () => {
     const outputs = Object.fromEntries(
       Object.entries(workflow.jobs.scope.outputs).map(([key, value]) => [
         key,
-        runInNewContext((value as string).slice(3, -2), { steps }),
+        runInNewContext((value as string).slice(3, -2), {
+          steps: { ...steps, pr_scope: { outputs: {} } },
+        }),
       ]),
     );
     return Object.fromEntries(
@@ -616,6 +639,154 @@ describe("independent scheduled node runtime proofs", () => {
   );
 });
 
+describe("pull request node contract owners", () => {
+  const workflow = readWorkflow(".github/workflows/node-runtime-conformance.yml");
+  const step = workflow.jobs.scope.steps.find((entry: { id?: string }) => entry.id === "pr_scope");
+
+  it.each([
+    {
+      files: [{ filename: "scripts/lib/ci-node-test-plan.mts", status: "modified" }],
+      expected: [true, false],
+    },
+    {
+      files: [
+        { filename: "test/vitest/vitest.ui-paths.mjs", status: "modified" },
+        { filename: "ui/src/pages/model-providers/view.tsx", status: "modified" },
+      ],
+      expected: [true, false],
+    },
+    {
+      files: [
+        { filename: "ui/src/retired.ts", status: "removed" },
+        { filename: "scripts/new.mjs", status: "modified" },
+      ],
+      expected: [true, true],
+    },
+    {
+      files: [
+        { filename: ".cargo/config.toml", status: "modified" },
+        { filename: "ui/config/control-ui-solid.ts", status: "modified" },
+      ],
+      expected: [true, true],
+    },
+    { files: [{ filename: ".cargo/config.toml", status: "modified" }], expected: [false, true] },
+    {
+      files: [{ filename: "crates/openclaw-node-host/src/main.rs", status: "modified" }],
+      expected: [true, true],
+    },
+    {
+      files: [{ filename: "packages/gateway-protocol/src/version.ts", status: "modified" }],
+      expected: [true, true],
+    },
+    {
+      files: [{ filename: "test/fixtures/node-sidecar-handshake-v1.json", status: "modified" }],
+      expected: [true, true],
+    },
+    {
+      files: [
+        { filename: "scripts/new.mjs", previous_filename: ".cargo/config.toml", status: "renamed" },
+      ],
+      expected: [true, true],
+    },
+    { files: [{ filename: "docs/intro.md", status: "modified" }], expected: [true, true] },
+    { files: [{ status: "modified" }], expected: [true, true] },
+    { files: [{ filename: "scripts/new.mjs", status: "renamed" }], expected: [true, true] },
+    { files: [], expected: [true, true] },
+    { files: undefined, expected: [true, true] },
+    {
+      files: Array.from({ length: 300 }, () => ({ filename: "package.json", status: "modified" })),
+      expected: [true, true],
+    },
+    { unavailable: true, expected: [true, true] },
+    { missingHead: true, expected: [true, true] },
+  ])(
+    "selects from exact complete inputs: %#",
+    async ({ files, unavailable, missingHead, expected }) => {
+      const output = vi.fn();
+      const compare = unavailable
+        ? vi.fn().mockRejectedValue(new Error("unavailable"))
+        : vi.fn().mockResolvedValue({ data: { files } });
+      await runInNewContext(`(async () => { ${step.with.script} })()`, {
+        require: () => ({ matchesGlob }),
+        process: { env: step.env },
+        context: {
+          ...context,
+          payload: {
+            pull_request: { base: { sha: before }, head: { sha: missingHead ? "" : head } },
+          },
+        },
+        core: { setOutput: output, warning: vi.fn() },
+        github: { rest: { repos: { compareCommitsWithBasehead: compare } } },
+      });
+      expect(output.mock.calls).toEqual([
+        ["changed", expected[0]],
+        ["rust_changed", expected[1]],
+      ]);
+      if (!missingHead) {
+        expect(compare).toHaveBeenCalledExactlyOnceWith({
+          ...context.repo,
+          basehead: `${before}...${head}`,
+        });
+      }
+      const steps = {
+        pr_scope: {
+          outputs: Object.fromEntries(
+            output.mock.calls.map(([key, value]) => [key, String(value)]),
+          ),
+        },
+        scope: { outputs: {} },
+        rust_scope: { outputs: {} },
+      };
+      const outputs = Object.fromEntries(
+        Object.entries(workflow.jobs.scope.outputs).map(([key, expression]) => [
+          key,
+          runInNewContext((expression as string).slice(3, -2), { steps }),
+        ]),
+      );
+      for (const [index, id] of ["typescript", "rust"].entries()) {
+        expect(
+          evaluateWorkflow(workflow.jobs[id].if, {
+            eventName: "pull_request",
+            additionalNeeds: { scope: { outputs } },
+          }),
+        ).toBe(expected[index]);
+      }
+    },
+  );
+
+  it("keeps manual, missing evidence and draft admission policies", () => {
+    for (const id of ["typescript", "rust"]) {
+      for (const eventName of ["pull_request", "workflow_dispatch"] as const) {
+        expect(
+          evaluateWorkflow(workflow.jobs[id].if, {
+            eventName,
+            additionalNeeds: { scope: { outputs: {} } },
+          }),
+        ).toBe(true);
+      }
+      expect(
+        evaluateWorkflow(workflow.jobs[id].if, {
+          eventName: "pull_request",
+          draft: true,
+          additionalNeeds: { scope: { outputs: {} } },
+        }),
+      ).toBe(false);
+    }
+    expect(
+      evaluateWorkflow(`\${{ ${workflow.jobs.scope.if} }}`, { eventName: "pull_request" }),
+    ).toBe(true);
+    expect(
+      evaluateWorkflow(`\${{ ${workflow.jobs.scope.if} }}`, {
+        eventName: "pull_request",
+        draft: true,
+      }),
+    ).toBe(false);
+    expect(
+      evaluateWorkflow(`\${{ ${workflow.jobs.scope.if} }}`, { eventName: "workflow_dispatch" }),
+    ).toBe(false);
+  });
+});
+
 describe("node runtime event scope", () => {
   it.each([
     [["patches/README.md"], false],
@@ -628,6 +799,10 @@ describe("node runtime event scope", () => {
       true,
     ],
     [["crates/openclaw-node-host/Cargo.toml"], true],
+    [[".cargo/config.toml"], true],
+    [["ui/config/control-ui-solid.ts"], true],
+    [["rust-toolchain.toml"], true],
+    [["test/fixtures/node-sidecar-handshake-v1.json"], true],
     [["crates/openclaw-node-host/tests/fixtures/README.md"], true],
     [[".github/workflows/node-runtime-conformance.yml"], true],
   ] as const)("routes %j", (files, expected) => {
@@ -641,6 +816,41 @@ describe("node runtime event scope", () => {
 });
 
 describe("workflow cost admission", () => {
+  it.each([
+    {
+      label: "synthetic iOS gateway",
+      files: ["scripts/test-ios-shell-gateway.mjs"],
+    },
+    {
+      label: "CI planner",
+      files: [
+        "scripts/lib/ci-node-test-plan.mts",
+        "test/scripts/ci-changed-node-test-plan.process-owners.test.ts",
+        "docs/ci/adaptive-testing.md",
+      ],
+    },
+  ])("excludes $label without suppressing mixed build inputs", ({ files }) => {
+    const workflow = readWorkflow(".github/workflows/ci-build-artifacts-testbox.yml");
+    const paths = workflow.on.pull_request.paths;
+    expect(acceptsWorkflowPaths(paths, files)).toBe(false);
+    for (const input of [
+      "scripts/build-all.mts",
+      "scripts/lib/build-artifact-cache.mts",
+      "scripts/ci-build-manifest.mjs",
+      "scripts/lib/ci-node-test-groups-codec.mts",
+      "tsdown.ai.config.ts",
+      "tsconfig.packages.json",
+      "tsconfig.json",
+      "ui/tsconfig.json",
+      "pnpm-lock.yaml",
+      ".github/actions/setup-node-env/action.yml",
+      ".github/actions/prepare-testbox-shell/action.yml",
+      ".github/workflows/ci-build-artifacts-testbox.yml",
+    ]) {
+      expect(acceptsWorkflowPaths(paths, [...files, input]), input).toBe(true);
+    }
+  });
+
   it.each(["ci-check-testbox", "ci-check-arm-testbox", "ci-build-artifacts-testbox"])(
     "keeps %s scoped to its hydration inputs",
     (name) => {

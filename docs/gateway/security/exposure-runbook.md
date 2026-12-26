@@ -14,8 +14,7 @@ authenticated, which agents they can trigger, and which tools those agents can
 use. When in doubt, return to loopback-only access and re-run the audit.
 </Note>
 
-This runbook turns the broader [Security](/gateway/security) guidance into an
-operator checklist for remote access and messaging exposure.
+Follow this checklist before you open remote access or let other people message the bot. See [Security](/gateway/security) for the background.
 
 ## Choose the exposure pattern
 
@@ -46,8 +45,7 @@ Record these before changing bind, proxy, Tailscale, or channel policy:
 - External credentials available to those agents.
 - Backup location for `~/.openclaw/openclaw.json` and credentials.
 
-If more than one person can message the bot, treat this as shared delegated
-tool authority, not per-user host isolation.
+Everyone who can message the bot shares its tool access. They are not isolated from each other.
 
 ## Baseline checks
 
@@ -141,9 +139,8 @@ For identity-aware proxies:
 - Use `gateway.auth.trustedProxy.allowLoopback` only for a same-host proxy
   where local processes are trusted and the proxy owns the identity headers.
 
-Run `openclaw security audit --deep` after proxy changes. Trusted-proxy
-findings are high-signal because the proxy becomes the authentication
-boundary.
+Run `openclaw security audit --deep` after proxy changes. Take
+trusted-proxy findings seriously: the proxy now decides who gets in.
 
 ## Tool and sandbox review
 
@@ -152,7 +149,7 @@ Before exposing an agent to remote senders:
 - Confirm which sessions run on host versus sandbox.
 - Deny or require approval for host exec.
 - Keep elevated tools disabled unless a specific, trusted sender needs them.
-- Avoid browser, canvas, node, cron, gateway, and session-spawn tools for open
+- Avoid browser, canvas, node, automation, gateway, and session-spawn tools for open
   or semi-open messaging surfaces.
 - Keep bind mounts narrow; avoid credential, home, Docker socket, and system
   paths.
@@ -161,6 +158,8 @@ Before exposing an agent to remote senders:
 
 If remote users are not fully trusted, isolation must come from separate
 deployments, not only from prompts or session labels.
+
+<a id="review-checklist" />
 
 ## Post-change validation
 
@@ -203,21 +202,14 @@ Then:
 
 1. Stop public forwarding, Tailscale Funnel, or reverse proxy routes.
 2. Rotate Gateway tokens/passwords and affected integration credentials.
-3. Remove `"*"` and unexpected senders from allowlists.
-4. Review recent audit logs, run history, tool calls, and config changes.
-5. Re-run `openclaw security audit --deep`.
-6. Re-enable access with the narrowest pattern that satisfies the workflow.
+3. Review [`openclaw devices list`](/cli/devices) and [`openclaw nodes list`](/cli/nodes#status). Paired CLI and node tokens keep working after you rotate the shared secret. Browser tokens created with the old secret are revoked. Remove unrecognized devices with [`openclaw devices remove <deviceId>`](/cli/devices). To revoke only a node role, use [`openclaw nodes remove --node <id>`](/cli/nodes#pairing). Use [`openclaw devices clear --yes`](/cli/devices) only for a bulk reset, which also removes trusted pairings.
+4. Remove `"*"` and unexpected senders from allowlists.
+5. Review recent audit logs, run history, tool calls, and config changes.
+6. Re-run `openclaw security audit --deep`.
+7. Re-enable access with the narrowest pattern that satisfies the workflow.
 
-## Review checklist
+## Related
 
-- Gateway remains loopback-only unless there is a documented reason.
-- Non-loopback access has auth, firewalling, and no public direct route.
-- Trusted-proxy deployments have strict proxy IPs and header controls.
-- DMs use pairing or allowlists, not open access by default.
-- Groups require mentions or explicit allowlists.
-- Shared channels do not reach personal credentials.
-- Non-main sessions run in sandbox mode.
-- Host exec and elevated tools are denied or approval-gated.
-- Log tails, console output, and exports redact secrets; raw log files stay private.
-- Critical audit findings are resolved.
-- Rollback steps are tested and documented.
+- [Hardened baselines](/gateway/security/hardened-baseline)
+- [Network exposure](/gateway/security/network-exposure)
+- [Trusted proxy auth](/gateway/trusted-proxy-auth)

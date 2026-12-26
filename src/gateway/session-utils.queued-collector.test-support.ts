@@ -112,7 +112,10 @@ export function useQueuedCollectorFixture() {
     state = await createOpenClawTestState({ label: "queued-collector-projection" });
     await state.writeConfig({
       tools: { swarm: { enabled: true, maxConcurrent: 1 } },
-      agents: { entries: { main: { workspace: state.workspaceDir } } },
+      agents: {
+        defaults: { model: { primary: "openai/gpt-6-astra" } },
+        entries: { main: { workspace: state.workspaceDir } },
+      },
     });
     await captureRuntimeConfigAsyncReader()();
     await loadOrCreateProcessDeviceIdentityAsync();
@@ -134,7 +137,6 @@ export function useQueuedCollectorFixture() {
           normalizedSpawned: {},
           requestDeliveryHint: undefined,
           expectedExistingSessionId: entry?.sessionId,
-          hasRestoredCronContinuation: false,
           resetPolicy: resolveSessionResetPolicy({ resetType: "direct" }),
           now: Date.now(),
           isSystemGatewayRun: true,
@@ -161,9 +163,7 @@ export function useQueuedCollectorFixture() {
   });
 
   afterEach(async () => {
-    // Settle synthetic lifecycle requests before cleanup joins their producers.
     lifecycleRequests.controller.abort(new Error("Queued collector fixture closed"));
-    // Keep dispatch dependencies and session state alive until owned launch cleanup settles.
     await schedulerWork.close();
     await flushPendingSessionsChangedEvents();
     launchedRunIds.splice(0).forEach((runId) => clearAgentRunContext(runId));
@@ -186,7 +186,13 @@ export function useQueuedCollectorFixture() {
       ...bindSessionRowProjection({}, () => projection),
       loadGatewayModelCatalog: async () => [],
       addChatRun: vi.fn(),
-      logGateway: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      logGateway: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        isEnabled: () => false,
+      },
       getSessionEventSubscriberConnIds: () => new Set(["observer"]),
       broadcastToConnIds: vi.fn(),
     }) as unknown as Context;
@@ -301,6 +307,7 @@ export function useQueuedCollectorFixture() {
     reserveSwarmRun({ runId, groupId, maxConcurrent: 1, activeRunIds: [] });
     const created = await createInitialSubagentSession({
       cfg: getRuntimeConfig(),
+      projectRequester: { kind: "internal" },
       requesterAgentId: "main",
       targetAgentId: "main",
       childSessionKey,

@@ -16,18 +16,23 @@ it("generates identical executable assets across dependency store locations", as
   const root = tempDirs.make("runtime-script-assets-");
   const checkout = path.join(root, "checkout");
   fs.mkdirSync(path.join(checkout, "src/node-host"), { recursive: true });
+  fs.mkdirSync(path.join(checkout, "apps/linux/ui"), { recursive: true });
+  fs.mkdirSync(path.join(checkout, "scripts/e2e/lib/upgrade-survivor"), { recursive: true });
   const put = (file: string, contents: string) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, contents);
   };
   const source = 'import { value } from "fixture-dependency"; console.log(value);';
   for (const [entry, exportName] of [
+    ["src/shared/provider-rejection-text.ts", "plainTextProviderRejection"],
     ["src/shared/keyboard-shortcuts.ts", "createKeyboardShortcutMatcher"],
+    ["src/agents/sandbox-relay-admission.ts", "createRelayAdmission"],
     ["src/gateway/mcp-app-standalone-host.ts", "runStandaloneMcpAppHost"],
     [
       "src/gateway/worker-environments/repository-node-requirement.ts",
       "resolveRepositoryNodeRequirement",
     ],
+    ["src/update/launcher-config.ts", "resolveLauncherConfig"],
   ] as const) {
     put(path.join(checkout, entry), `${source} export function ${exportName}() { return value; }`);
   }
@@ -47,7 +52,9 @@ it("generates identical executable assets across dependency store locations", as
   }
   put(
     path.join(checkout, "src/infra/runtime-process-script-file.ts"),
-    `${source} export function materializeRuntimeProcessScriptFile() { return value; }`,
+    `${source}
+export function materializeRuntimeProcessScriptFile() { return value; }
+export async function materializeRuntimeProcessScriptFileAsync() { return value; }`,
   );
   const link = path.join(checkout, "node_modules/fixture-dependency");
   fs.mkdirSync(path.dirname(link), { recursive: true });
@@ -59,7 +66,6 @@ it("generates identical executable assets across dependency store locations", as
       "fixture-dependency@1.0.0/node_modules/fixture-dependency",
     );
     put(path.join(dependency, "package.json"), '{"type":"module","main":"index.js"}');
-    // A comment-like string must survive; only bundler provenance is disposable.
     put(
       path.join(dependency, "index.js"),
       'export const value = "// keep this /node_modules/path";',

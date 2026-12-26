@@ -27,7 +27,6 @@ it(
         try {
           const body = JSON.parse(await readRequestText(request)) as Record<string, unknown>;
           providerRequests += 1;
-          // Keep the provider response open: only cancellation may close it before cleanup.
           response.once("close", () => {
             providerAborted = !response.writableFinished;
           });
@@ -80,17 +79,16 @@ it(
             ).resolves.toMatchObject([{ runId, status: "accepted" }, { model: modelId }]);
             expect(providerAborted).toBe(false);
 
-            // Readiness uses HTTP and setup uses only agent: this is the first chat-family RPC.
             expect(await client.request("chat.abort", { sessionKey, runId })).toMatchObject({
               aborted: true,
               runIds: [runId],
             });
-            // The agent RPC retains its cancellation wire status; agent.wait retains the terminal outcome.
             expect(await final).toEqual({
               runId,
               status: "timeout",
               summary: "aborted",
               stopReason: "rpc",
+              replaySafe: true,
             });
             expect(await client.request("agent.wait", { runId, timeoutMs: 1_000 })).toMatchObject({
               status: "error",

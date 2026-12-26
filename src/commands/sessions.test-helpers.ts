@@ -1,7 +1,7 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { vi } from "vitest";
+import { captureRuntimeConfigWithSource } from "../config/runtime-config-capture-state.js";
 import { drainSessionDiskBudgetWorkers } from "../config/sessions/disk-budget-runtime.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
@@ -10,6 +10,7 @@ import {
   closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import { resolveTestTempRoot } from "../test-utils/env.js";
 import type { sessionsCommand } from "./sessions.js";
 import { createCapturingTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -31,7 +32,12 @@ const defaultSessionsConfigLoader = sessionsConfigState.loadConfig;
 vi.mock("../config/config.js", () => ({
   getRuntimeConfig: () => sessionsConfigState.loadConfig(),
   loadConfig: () => sessionsConfigState.loadConfig(),
-  captureRuntimeConfigAsyncReader: () => async () => sessionsConfigState.loadConfig(),
+  captureRuntimeConfigAsyncReader: (options?: { capture?: boolean }) => async () => {
+    const config = sessionsConfigState.loadConfig();
+    return options?.capture
+      ? { config: captureRuntimeConfigWithSource(config, config), env: {} }
+      : config;
+  },
 }));
 
 export function setMockSessionsConfig(loader: () => Record<string, unknown>) {
@@ -55,7 +61,7 @@ export async function writeStore(
   prefix = "sessions",
   options: { agentId?: string } = {},
 ): Promise<string> {
-  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-`));
+  const storeDir = fs.mkdtempSync(path.join(resolveTestTempRoot(), `${prefix}-`));
   const storePath = path.join(storeDir, "sessions.json");
   const agentId = options.agentId ?? "main";
   const databasePath = resolveSqliteTargetFromSessionStorePath(storePath, { agentId }).path;
@@ -63,7 +69,6 @@ export async function writeStore(
   for (const [sessionKey, entry] of Object.entries(data)) {
     await replaceSessionEntry({ agentId, sessionKey, storePath }, entry);
   }
-  // Disk-budget scans inspect suffixed database owners; join them before handing off the fixture.
   await drainSessionDiskBudgetWorkers();
   await closeOpenClawAgentDatabaseByPathAsync(databasePath);
   return databasePath;

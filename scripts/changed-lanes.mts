@@ -4,21 +4,18 @@ import { stableStringify } from "../packages/normalization-core/src/stable-strin
 import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { getChangedPathFacts, normalizeChangedPath } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { resolveMergeHeadDiffBase } from "./lib/merge-head-diff-base.mjs";
+import { ensureGitCommit, resolveMergeHeadDiffBase } from "./lib/merge-head-diff-base.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import { isReleaseChangelogPath } from "./lib/release-changelog.mjs";
 import { isChangedTsgoCoreTestInput } from "./lib/tsgo-core-test-shards.mts";
+import { readWindowsTargets } from "./lib/windows-test-targets.mts";
 
 const GIT_OUTPUT_MAX_BUFFER = 64 * 1024 * 1024;
 const IMPLAUSIBLE_NO_MERGE_BASE_DIFF_PATHS = 200;
 const RAW_SYNC_CHANGED_LANES_ENV = "OPENCLAW_CHANGED_LANES_RAW_SYNC";
 
-// Application, script, and test sources read by the export scans. Import-only
-// edits and deleted tests can orphan exports in unchanged files, so select by
-// path rather than inspecting changed lines.
 const DEADCODE_SOURCE_PATH_RE = /^(?:src|extensions|ui|packages|scripts|test)\/.+\.[cm]?[jt]sx?$/u;
 
-/** Returns whether a changed source path selects the existing export scans. */
 export function hasDeadcodeScannedSource(changedPaths: string[]): boolean {
   return changedPaths.some((path) => DEADCODE_SOURCE_PATH_RE.test(path));
 }
@@ -27,7 +24,6 @@ const PROTOCOL_EVENT_COVERAGE_INPUT_RE =
   /^(?:src\/gateway\/(?:server-methods-list|events)\.ts|scripts\/(?:(?:check-protocol-event-coverage|changed-lanes|check-changed)\.m[jt]s|tsx\.mjs|lib\/(?:(?:tsx-cli-shim|record-shared)\.mjs|local-check-runtime\.mts)|protocol-event-coverage\.allowlist\.json)|apps\/(?:ios\/Sources|shared\/OpenClawKit\/Sources)\/.+\.swift|apps\/android\/app\/src\/main\/java\/ai\/openclaw\/app\/.+\.kt)$/u;
 
 export function hasProtocolEventCoverageInput(changedPaths: string[]): boolean {
-  // Match the guard's scan roots and excluded directories, including deleted inputs.
   return changedPaths.some(
     (path) =>
       PROTOCOL_EVENT_COVERAGE_INPUT_RE.test(path) && !/\/(?:Tests|\.build|build)\//u.test(path),
@@ -57,7 +53,7 @@ const LIVE_DOCKER_PACKAGE_SCRIPT_RE = /^test:docker:live-[\w:-]+$/u;
 const PUBLIC_EXTENSION_CONTRACT_RE =
   /^(?:src\/plugin-sdk\/|src\/plugins\/contracts\/|src\/channels\/plugins\/|scripts\/lib\/plugin-sdk-entrypoints\.json$|scripts\/(?:sync-plugin-sdk-exports|plugin-sdk-api-diff)\.mts$)/u;
 const BUNDLED_CHANNEL_CONFIG_METADATA_PATH_RE =
-  /^(?:src\/config\/(?:bundled-channel-config-metadata\.generated|zod-schema\.[^/]+)\.ts|src\/channels\/(?:bundled-channel-ids\.generated|plugins\/config-schema)\.ts|src\/plugin-sdk\/(?:bundled-channel-config-schema|channel-config-schema)\.ts|src\/plugins\/(?:bundled-dir|public-surface-loader|public-surface-runtime|sdk-alias(?:-normalization)?)\.ts|scripts\/(?:generate-bundled-channel-config-metadata\.ts|load-channel-config-surface\.ts|lib\/(?:bundled-plugin-source-utils|format-generated-module|generated-output-utils)\.mts)|extensions\/[^/]+\/(?:openclaw\.plugin\.json|package\.json|(?:config|security-contract)-api\.[cm]?[jt]sx?|src\/config-(?:schema(?:-[^/]+)?|surface|ui-hints)\.[cm]?[jt]sx?))$/u;
+  /^(?:src\/config\/(?:bundled-channel-config-metadata\.generated|zod-schema\.[^/]+)\.ts|src\/channels\/(?:bundled-channel-(?:ids|registration)\.generated|plugins\/config-schema)\.ts|src\/plugin-sdk\/(?:bundled-channel-config-schema|channel-config-schema)\.ts|src\/plugins\/(?:bundled-dir|public-surface-loader|public-surface-runtime|sdk-alias(?:-normalization)?)\.ts|scripts\/(?:generate-bundled-channel-config-metadata\.ts|load-channel-config-surface\.ts|lib\/(?:bundled-plugin-source-utils|format-generated-module|generated-output-utils)\.mts)|extensions\/[^/]+\/(?:openclaw\.plugin\.json|package\.json|(?:config|security-contract)-api\.[cm]?[jt]sx?|src\/config-(?:schema(?:-[^/]+)?|surface|ui-hints)\.[cm]?[jt]sx?))$/u;
 const CONFIG_DOC_INPUT_PATH_RE =
   /^(?:src\/config\/[^/]+\.ts|src\/channels\/ids\.ts|src\/plugin-sdk\/(?:channel-core|secret-input)\.ts|src\/plugins\/(?:manifest(?:-registry|-setup-normalizers)?|package-manifest|discovery|bundled-channel-config-metadata)\.ts|scripts\/(?:generate-config-doc-baseline\.ts|(?:check-changed|changed-lanes)\.m[jt]s|lib\/changed-path-facts\.mjs))$/u;
 const CONFIG_DOC_BASELINE_PATHS = new Set([
@@ -65,8 +61,6 @@ const CONFIG_DOC_BASELINE_PATHS = new Set([
   "docs/.generated/config-baseline.sha256",
 ]);
 
-// Bridge shared schema/hint owners consumed through SDK/workspace aliases.
-// Facades in CONFIG_DOC_INPUT_PATH_RE are direct inputs, not runtime traversal roots.
 const CONFIG_DOC_SCHEMA_SOURCE_PATHS = new Set([
   "src/config/schema.ts",
   "src/plugin-sdk/channel-config-ui-hints.ts",
@@ -74,7 +68,6 @@ const CONFIG_DOC_SCHEMA_SOURCE_PATHS = new Set([
   "packages/net-policy/src/redact-sensitive-url.ts",
 ]);
 
-/** Source entries and shared owners consumed by core schema and bundled metadata collectors. */
 export function isConfigDocSchemaSourcePath(file: string): boolean {
   return (
     CONFIG_DOC_SCHEMA_SOURCE_PATHS.has(file) ||
@@ -84,7 +77,6 @@ export function isConfigDocSchemaSourcePath(file: string): boolean {
   );
 }
 
-/** Config docs consume core schema/help plus the bundled plugin metadata pipeline. */
 export function hasConfigDocInput(changedPaths: string[]): boolean {
   return changedPaths.some(
     (changedPath) =>
@@ -96,19 +88,18 @@ export function hasConfigDocInput(changedPaths: string[]): boolean {
   );
 }
 
-/** Line-cap ratchet inputs: counted sources plus the Oxlint cap configuration. */
-export function hasLineCapRatchetInput(changedPaths: string[]): boolean {
-  return changedPaths.some(
-    (file) => /\.(?:ts|tsx|mts|mjs)$/u.test(file) || file === ".oxlintrc.json",
+export function hasSourcePolicyInput(changedPaths: string[]): boolean {
+  return changedPaths.some((file) =>
+    /^(?:src\/|ui\/src\/|packages\/|extensions\/|\.oxlintrc\.json$|config\/env-var-count-budget\.txt$|scripts\/(?:check-env-var-count|check-lint-disables|lib\/shrink-ratchet)\.mts$)/u.test(
+      file,
+    ),
   );
 }
 
-/** Markdown that CI's check-docs lints; config/markdownlint-cli2.jsonc still applies its ignores. */
 export function isDocsMarkdownLintPath(file: string): boolean {
   return /^(?:docs\/.+\.mdx?|README\.md)$/u.test(file);
 }
 
-/** Native app sources and generators that feed apps/.i18n/native-source.json. */
 export function hasNativeI18nInput(changedPaths: string[]): boolean {
   return changedPaths.some((file) =>
     /^(?:apps\/|scripts\/(?:native-app-i18n|native-i18n-(?:inventory|locales)|android-app-i18n|apple-app-i18n)\.ts$)/u.test(
@@ -117,7 +108,6 @@ export function hasNativeI18nInput(changedPaths: string[]): boolean {
   );
 }
 
-/** Agent instruction files bounded by the workspace bootstrap cap. */
 export function hasAgentsInstructionInput(changedPaths: string[]): boolean {
   return changedPaths.some((file) => /(?:^|\/)AGENTS\.md$/u.test(file));
 }
@@ -129,15 +119,13 @@ export function hasAgentsInstructionInput(changedPaths: string[]): boolean {
 export const RELEASE_METADATA_PATHS = new Set([
   "CHANGELOG.md",
   "apps/android/CHANGELOG.md",
-  "apps/android/Config/Version.properties",
   "apps/android/fastlane/metadata/android/en-US/release_notes.txt",
-  "apps/android/version.json",
   "apps/ios/CHANGELOG.md",
   "apps/macos/Sources/OpenClaw/Resources/Info.plist",
   ...CONFIG_DOC_BASELINE_PATHS,
+  "docs/cli/update/repair-and-recovery.md",
   "docs/install/updating.md",
   "docs/install/updating/automatic-updates.md",
-  "docs/install/updating/rollback-and-recovery.md",
   "docs/install/updating/update-methods.md",
   "package.json",
 ]);
@@ -152,13 +140,11 @@ export type ChangedLaneResult = {
   reasons: string[];
 };
 
-/** Eligible source inputs; compiler inventories still decide all consuming graphs. */
 export function getChangedCoreTestPaths(result: ChangedLaneResult): string[] | undefined {
   const { lanes } = result;
   if (lanes.all || lanes.liveDockerTooling) {
     return undefined;
   }
-  // Styles keep their UI and lint gates but do not change compiler input types.
   const paths = result.paths.filter(
     (file) => getChangedPathFacts(file).surface !== "docs" && !/^ui\/.+\.css$/u.test(file),
   );
@@ -166,7 +152,7 @@ export function getChangedCoreTestPaths(result: ChangedLaneResult): string[] | u
 }
 
 type DetectChangedLanesOptions = {
-  packageJsonChangeKind?: "liveDockerTooling" | "tooling" | null;
+  packageJsonChangeKind?: "liveDockerTooling" | "windowsTestTooling" | "tooling" | null;
 };
 
 type PackageJsonGitParams = {
@@ -221,7 +207,9 @@ export function detectChangedLanes(
   const packageJsonIsLiveDockerTooling =
     paths.includes("package.json") && options.packageJsonChangeKind === "liveDockerTooling";
   const packageJsonIsTooling =
-    paths.includes("package.json") && options.packageJsonChangeKind === "tooling";
+    paths.includes("package.json") &&
+    (options.packageJsonChangeKind === "tooling" ||
+      options.packageJsonChangeKind === "windowsTestTooling");
 
   if (paths.length === 0) {
     reasons.push("no changed paths");
@@ -295,7 +283,6 @@ export function detectChangedLanes(
       continue;
     }
 
-    // Test leaves exercise contracts; shared helpers and suites can affect their consumers.
     if (
       PUBLIC_EXTENSION_CONTRACT_RE.test(changedPath) &&
       !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(changedPath)
@@ -321,7 +308,6 @@ export function detectChangedLanes(
       continue;
     }
 
-    // Shared inputs retain their Node/tooling owner as well as browser checks.
     if (
       changedPath === "tsconfig.json" ||
       /^packages\/normalization-core\/(?:package\.json|src\/record-coerce\.ts)$/u.test(changedPath)
@@ -330,7 +316,6 @@ export function detectChangedLanes(
       reasons.push(`${changedPath}: shared browser renderer input`);
     }
 
-    // Native hosts bundle this DOM runtime; the Node-only core graph cannot own it.
     if (changedPath.startsWith("packages/mermaid-renderer/")) {
       lanes.ui = true;
       lanes.coreTests = true;
@@ -430,9 +415,6 @@ export function detectChangedLanesForPaths(params: {
   return detectChangedLanes(params.paths, { packageJsonChangeKind });
 }
 
-/**
- * Lists changed paths from git for a base/head comparison.
- */
 export function listChangedPathsFromGit(params: {
   base: string;
   head?: string;
@@ -440,8 +422,11 @@ export function listChangedPathsFromGit(params: {
   cwd?: string;
   mergeHeadFirstParent?: boolean;
 }): string[] {
-  const head = params.head ?? "HEAD";
   const cwd = params.cwd ?? process.cwd();
+  if (!params.base) {
+    return [];
+  }
+  const head = ensureGitCommit(params.head ?? "HEAD", cwd);
   const resolvedBase = resolveMergeHeadDiffBase({
     base: params.base,
     head,
@@ -449,10 +434,7 @@ export function listChangedPathsFromGit(params: {
     maxBuffer: GIT_OUTPUT_MAX_BUFFER,
     preferFirstParent: params.mergeHeadFirstParent === true,
   });
-  const base = typeof resolvedBase === "string" ? resolvedBase : "";
-  if (!base) {
-    return [];
-  }
+  const base = ensureGitCommit(resolvedBase, cwd);
   let rangePaths: string[];
   let noMergeBase = false;
   try {
@@ -472,8 +454,6 @@ export function listChangedPathsFromGit(params: {
     ...runGitNameOnlyDiff([], cwd),
     ...runGitLsFiles(["--others", "--exclude-standard"], cwd),
   ];
-  // Raw Crabbox syncs can have unrelated synthetic refs; prefer the synced
-  // worktree delta instead of turning that into an accidental whole-repo gate.
   if (
     noMergeBase &&
     process.env[RAW_SYNC_CHANGED_LANES_ENV] === "1" &&
@@ -488,8 +468,6 @@ export function listChangedPathsFromGit(params: {
 }
 
 function runGitNameOnlyDiff(extraArgs: string[], cwd = process.cwd()): string[] {
-  // Keep rename sources so checks still cover the removed path's consumers.
-  // Keep every status too: file/symlink type changes still need their owner's checks.
   const output = execFileSync("git", ["diff", "--no-renames", "--name-only", "-z", ...extraArgs], {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
@@ -526,16 +504,10 @@ function runGitLsFiles(extraArgs: string[], cwd = process.cwd()): string[] {
   return output.split("\0").filter(Boolean);
 }
 
-/**
- * Lists staged changed paths for pre-commit checks.
- */
 export function listStagedChangedPaths(cwd = process.cwd(), base?: string) {
-  return runGitNameOnlyDiff(["--cached", ...(base ? [base] : [])], cwd);
+  return runGitNameOnlyDiff(["--cached", ...(base ? [ensureGitCommit(base, cwd)] : [])], cwd);
 }
 
-/**
- * Classifies package.json script-only changes from git content.
- */
 function classifyPackageJsonChangeFromGit(params: PackageJsonGitParams) {
   try {
     const { before, after } = readPackageJsonBeforeAfter(params);
@@ -545,10 +517,10 @@ function classifyPackageJsonChangeFromGit(params: PackageJsonGitParams) {
   }
 }
 
-function classifyPackageJsonScriptChange(
+export function classifyPackageJsonScriptChange(
   before: string,
   after: string,
-): "liveDockerTooling" | "tooling" | null {
+): "liveDockerTooling" | "windowsTestTooling" | "tooling" | null {
   const beforePackage = parsePackageJson(before);
   const afterPackage = parsePackageJson(after);
   if (!beforePackage || !afterPackage) {
@@ -563,7 +535,22 @@ function classifyPackageJsonScriptChange(
   ) {
     return null;
   }
-  // Coercing missing/non-record scripts to {} must not grant the narrower live-Docker lane.
+  if (isRecord(beforeScripts) && isRecord(afterScripts)) {
+    const withoutWindows = (scripts: Record<string, unknown>) =>
+      Object.fromEntries(
+        Object.entries(scripts).filter(([name]) => !/^test:windows:ci:[12]$/u.test(name)),
+      );
+    if (
+      stableStringify(withoutWindows(beforeScripts)) ===
+      stableStringify(withoutWindows(afterScripts))
+    ) {
+      try {
+        readWindowsTargets(beforeScripts);
+        readWindowsTargets(afterScripts);
+        return "windowsTestTooling";
+      } catch {}
+    }
+  }
   return isRecord(beforeScripts) &&
     isRecord(afterScripts) &&
     stableStringify(withoutLiveDockerScripts(beforeScripts)) ===
@@ -597,7 +584,8 @@ function readGitText(ref: string, filePath: string) {
   if (ref === "WORKTREE") {
     return readFileSync(filePath, "utf8");
   }
-  const spec = ref === "INDEX" ? `:${filePath}` : `${ref}:${filePath}`;
+  const spec =
+    ref === "INDEX" || ref === "" ? `:${filePath}` : `${ensureGitCommit(ref)}:${filePath}`;
   return execFileSync("git", ["show", spec], {
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
@@ -611,9 +599,6 @@ function withoutLiveDockerScripts(scripts: Record<string, unknown>) {
   );
 }
 
-/**
- * Writes changed-lane booleans to the GitHub Actions output file.
- */
 function writeChangedLaneGitHubOutput(
   result: ChangedLaneResult,
   outputPath = process.env.GITHUB_OUTPUT,

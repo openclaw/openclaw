@@ -1,17 +1,30 @@
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isTranscriptArtifactProvider } from "../../../../packages/agent-core/src/harness/session/transcript-model.js";
+import { isLegacyCodexProviderId } from "../../../../src/config/legacy-codex-provider.js";
+import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
+import {
+  normalizeMessage,
+  normalizeRoleForGrouping,
+  resolveMessageRole,
+} from "../../lib/chat/message-normalizer.ts";
+import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, isToolCardError } from "../../lib/chat/tool-cards.ts";
 import {
   assistantGroupCanOwnActiveRunStatus,
+  assistantMessageCanOwnTurnActions,
   assistantMessageIsInterrupted,
   assistantMessageKind,
   groupEndsRunInFailure,
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "./chat-assistant-reply.ts";
+import { isHandoffBoundaryItem, readHandoffDisplay } from "./chat-sessions-yield.ts";
+import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
   chatItemStartsUserTurn,
@@ -20,6 +33,28 @@ import {
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 
 const TERMINAL_WORK_STATUSES = new Set(["done", "failed", "timeout", "killed"]);
+
+export function isActivityMessageGroup(group: MessageGroup, bubbleMode = false): boolean {
+  if (normalizeRoleForGrouping(group.role) !== "tool") {
+    return false;
+  }
+  if (
+    bubbleMode &&
+    group.messages.some(
+      (item) => item.hasVisibleContent && resolveMessageRole(item.message) === "assistant",
+    )
+  ) {
+    return false;
+  }
+  const cards = group.messages.flatMap((item) => extractToolCardsCached(item.message));
+  return (
+    Boolean(group.compaction) ||
+    bubbleMode ||
+    group.messages.length > 1 ||
+    cards.length > 0 ||
+    group.messages.some(({ message }) => hasVisiblePreparedActivity(message))
+  );
+}
 
 type RenderChatItem = ChatItem | MessageGroup;
 export type StreamRunRenderItem = {
@@ -70,17 +105,12 @@ export function coalesceStreamRuns(
   return result;
 }
 
-/** Collapsed rollup of a completed turn's activity (tools, commentary, reasoning). */
 export type WorkGroupRenderItem = {
   kind: "work-group";
   key: string;
   groups: MessageGroup[];
-  /** Terminal reply owning this rollup’s presentation, not its nested execution identities. */
   replyRunId?: string;
-  /** No visible reply owns this rollup; nested execution identities must not frame it. */
   ownerless?: true;
-  /** Hidden group -> preceding preserved output; absent entries stay under the summary. */
-  previewAfterGroup?: ReadonlyMap<string, string>;
   durationMs: number | null;
 };
 
@@ -92,11 +122,11 @@ export type ActivityRunRenderItem = {
 
 type TurnRenderItem = RenderChatItem | StreamRunRenderItem;
 
-// User input, forwarded messages and structural markers bound presentation reordering.
 function isTurnOutputGroup(item: TurnRenderItem): item is MessageGroup {
   return (
     item.kind === "group" &&
     (item.role === "assistant" || item.role === "tool") &&
+    !(item.compaction && !item.runId) &&
     !assistantGroupIsIndependentBoundary(item)
   );
 }
@@ -104,6 +134,7 @@ function isTurnOutputGroup(item: TurnRenderItem): item is MessageGroup {
 function isCollapsibleWorkGroup(item: TurnRenderItem): item is MessageGroup {
   if (
     item.kind !== "group" ||
+    (item.compaction && !item.runId) ||
     item.isStreaming ||
     groupHasVisibleReplyContent(item, false) ||
     item.messages.some(({ message }) => isProviderVoiceTranscript(message))
@@ -115,7 +146,9 @@ function isCollapsibleWorkGroup(item: TurnRenderItem): item is MessageGroup {
     role === "tool" ||
     (role === "assistant" &&
       !assistantGroupIsIndependentBoundary(item) &&
-      assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "final_answer")
+      assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "final_answer" &&
+      (item.visibleContent !== "text" ||
+        item.messages.every(({ message }) => resolveAssistantReplyPhase(message) === "commentary")))
   );
 }
 
@@ -126,11 +159,16 @@ function groupHasFailedResult(group: MessageGroup): boolean {
 }
 
 function groupHasVisibleReplyContent(group: MessageGroup, includeText: boolean): boolean {
+  if (group.role.toLowerCase() === "tool") {
+    return group.messages.some(({ message }) =>
+      normalizeMessage(message).content.some(
+        (part) => part.type === "canvas" && part.preview.surface === "assistant_message",
+      ),
+    );
+  }
   return group.visibleContent === "non-text" || (includeText && group.visibleContent === "text");
 }
 
-// Unphased providers keep the last-visible-reply policy. Explicit commentary
-// cannot move the completed-work boundary past an already delivered answer.
 function isFinalReplyGroup(item: TurnRenderItem): item is MessageGroup {
   return (
     item.kind === "group" &&
@@ -138,6 +176,61 @@ function isFinalReplyGroup(item: TurnRenderItem): item is MessageGroup {
     assistantGroupCanOwnActiveRunStatus(item) &&
     assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "commentary"
   );
+}
+
+function isRecordedOpenAIModel(record: Record<string, unknown>): boolean {
+  const model = normalizeLowercaseStringOrEmpty(record.model);
+  const provider = normalizeLowercaseStringOrEmpty(record.provider);
+  if (!provider || !model) {
+    return false;
+  }
+  const served = normalizeLowercaseStringOrEmpty(record.responseModel);
+  const direct = provider === "openai" || isLegacyCodexProviderId(provider);
+  const upstream = (id: string) =>
+    parseProviderModelRef(
+      !direct && id.startsWith(`${provider}/`) ? id.slice(provider.length + 1) : id,
+    );
+  const requested = upstream(model);
+  const actual = upstream(served);
+  if (actual) {
+    return actual.provider === "openai";
+  }
+  if (direct) {
+    return !requested || requested.provider === "openai";
+  }
+  return (
+    requested?.provider === "openai" &&
+    (!served ||
+      served === requested.model ||
+      served.replace(/-\d{4}-\d{2}-\d{2}$/, "") === requested.model)
+  );
+}
+
+function isOpenAIWorkSegment(turn: TurnRenderItem[], start: number, end: number): boolean {
+  let foundAuthor = false;
+  for (let index = start; index <= end; index++) {
+    const item = turn[index]!;
+    if (item.kind !== "group") {
+      continue;
+    }
+    for (const { message } of item.messages) {
+      const record = asRecord(message);
+      if (
+        record?.role !== "assistant" ||
+        isTranscriptArtifactProvider(record.provider) ||
+        isKeyedAssistantStreamFallbackMessage(record) ||
+        readHandoffDisplay(record) ||
+        messageSubagentCompletions(record).length > 0
+      ) {
+        continue;
+      }
+      if (!isRecordedOpenAIModel(record)) {
+        return false;
+      }
+      foundAuthor = true;
+    }
+  }
+  return foundAuthor;
 }
 
 function turnUserMessages(turn: TurnRenderItem[]): unknown[] {
@@ -153,11 +246,65 @@ function turnUserMessages(turn: TurnRenderItem[]): unknown[] {
   return boundary.kind === "message" && chatItemStartsUserTurn(boundary) ? [boundary.message] : [];
 }
 
-/**
- * Once a turn is done, collect its activity above the preserved answers in one
- * "Worked for X" disclosure. Each partition retains source order without changing
- * the stored transcript. Live turns stay expanded; structural markers stay anchored.
- */
+type RunTimingOptions = {
+  sessionKey: string;
+  session?: Pick<GatewaySessionRow, "key" | "lastRunId" | "status" | "runtimeMs">;
+};
+
+function recordedOutputTime(message: unknown) {
+  const time = asRecord(asRecord(message)?.["__openclaw"])?.recordTimestampMs;
+  return typeof time === "number" && Number.isFinite(time) ? time : undefined;
+}
+
+export function resolveTurnRunDurations(
+  items: readonly TurnRenderItem[],
+  opts: RunTimingOptions,
+): ReadonlyMap<string, number> {
+  const durations = new Map<string, number>();
+  const session = opts.session;
+  if (session && session.key !== opts.sessionKey) {
+    return durations;
+  }
+  const starts = new Map<string, number>();
+  const ends = new Map<string, number>();
+  for (const item of items) {
+    if (item.kind === "group" && hasForwardedSource(item)) {
+      continue;
+    }
+    const messages =
+      item.kind === "group"
+        ? item.messages.map(({ message }) => message)
+        : item.kind === "message"
+          ? [item.message]
+          : [];
+    for (const message of messages) {
+      const promptRunId = userTurnRunId(message);
+      const timestamp = asRecord(message)?.timestamp;
+      if (promptRunId) {
+        if (typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp >= 0) {
+          starts.set(promptRunId, starts.get(promptRunId) ?? timestamp);
+        }
+        continue;
+      }
+      const runId = item.kind === "group" && item.role !== "user" ? item.runId : undefined;
+      const recordedAt = recordedOutputTime(message);
+      if (runId && recordedAt !== undefined) {
+        ends.set(runId, Math.max(ends.get(runId) ?? Number.NEGATIVE_INFINITY, recordedAt));
+      }
+    }
+  }
+  for (const [runId, startedAt] of starts) {
+    const endedAt = ends.get(runId);
+    if (endedAt !== undefined && endedAt >= startedAt) {
+      durations.set(runId, endedAt - startedAt);
+    }
+  }
+  if (session?.lastRunId && !TERMINAL_WORK_STATUSES.has(session.status ?? "")) {
+    durations.delete(session.lastRunId);
+  }
+  return durations;
+}
+
 export function collapseCompletedTurnWork(
   items: TurnRenderItem[],
   opts: {
@@ -166,6 +313,7 @@ export function collapseCompletedTurnWork(
     bubbleMode?: boolean;
     searchActive?: boolean;
     session?: Pick<GatewaySessionRow, "key" | "lastRunId" | "status" | "runtimeMs">;
+    runDurations?: ReadonlyMap<string, number>;
   },
 ): Array<TurnRenderItem | WorkGroupRenderItem> {
   const [scope, agentId, kind, sessionId, ...extraParts] = normalizeLowercaseStringOrEmpty(
@@ -177,13 +325,10 @@ export function collapseCompletedTurnWork(
     kind === "dashboard" &&
     Boolean(sessionId) &&
     extraParts.length === 0;
-  // Channel sessions can also be opened in the Control UI, but their full
-  // transcript remains the canonical presentation on message surfaces.
-  // Bubble mode keeps commentary in place and lets contiguous tool activity
-  // use the existing activity disclosure instead of folding narration into work.
   if (!isDashboardSession || opts.searchActive || opts.bubbleMode) {
     return items;
   }
+  const runDurations = opts.runDurations ?? resolveTurnRunDurations(items, opts);
   const turns: TurnRenderItem[][] = [];
   let currentTurn: TurnRenderItem[] = [];
   for (const item of items) {
@@ -215,7 +360,6 @@ export function collapseCompletedTurnWork(
 
   const result: Array<TurnRenderItem | WorkGroupRenderItem> = [];
   for (const [turnIndex, turn] of turns.entries()) {
-    // A trailing steer names the still-working turn above it; it does not own that work.
     const isLive =
       turnIndex === liveTurnIndex ||
       turn.some(
@@ -226,30 +370,33 @@ export function collapseCompletedTurnWork(
       continue;
     }
     const terminalReply = turn.findLast(isFinalReplyGroup);
-    // Without a final reply, the tool rows are the turn's only visible result.
-    // Keep them exposed instead of replacing the result with an opaque rollup.
     if (!terminalReply) {
       result.push(...turn);
       continue;
     }
     const finalReplyIndex = turn.lastIndexOf(terminalReply);
-    // Partition the answer's output segment, including work after the last answer.
-    // Never move activity across a user, forwarded input, or structural marker.
     let segmentStart = finalReplyIndex;
     let segmentEnd = segmentStart;
-    while (segmentStart > 0 && isTurnOutputGroup(turn[segmentStart - 1]!)) {
+    const lastHandoff = turn.findLastIndex(isHandoffBoundaryItem);
+    while (segmentStart > 0) {
+      const previous = turn[segmentStart - 1]!;
+      if (
+        !isTurnOutputGroup(previous) &&
+        !(previous.kind === "notice" && previous.handoffBoundary && !previous.startsTurn)
+      ) {
+        break;
+      }
       segmentStart -= 1;
     }
-    // A turn that handed off keeps its work in place: while it waits, between
-    // the wait ending and the resume, and once the resumed run has answered in
-    // the same block. Its closing line reports the whole request instead of a
-    // rollup timed for the last run.
-    if (turn.some((item) => item.kind === "notice" && item.handoffBoundary)) {
-      // Work the answering run recorded after its answer, such as the step
-      // that sent it, still goes above that answer, where a rollup puts it, so
-      // the answer stays last. Nothing moves past a handoff, which keeps a
-      // handoff's own sentence above its work, and nothing moves when any of
-      // it failed or ended the run: that stays where it happened.
+    if (
+      lastHandoff >= 0 &&
+      (lastHandoff >= finalReplyIndex ||
+        !terminalReply.messages.some(
+          ({ message }) =>
+            assistantMessageCanOwnTurnActions(message, true) &&
+            isRecordedOpenAIModel(asRecord(message) ?? {}),
+        ))
+    ) {
       const trailing = turn.slice(finalReplyIndex + 1);
       const answerLast =
         terminalReply.runId !== undefined &&
@@ -266,10 +413,6 @@ export function collapseCompletedTurnWork(
       );
       continue;
     }
-    // Independent reply-less runs retain their own activity rollup, rather than
-    // becoming work for an earlier answer merely because no user spoke between them.
-    // Completed work may include activity after an answer only when that activity
-    // belongs to a run with a visible reply, not an independent background wake.
     const replyRunIds = new Set<string>();
     for (const item of turn) {
       if (item.kind === "stream-run") {
@@ -281,8 +424,6 @@ export function collapseCompletedTurnWork(
       if (item.kind !== "group" || item.runId === undefined) {
         continue;
       }
-      // Tool-group text is the tool's own output shown inside the card, never a
-      // reply; assistant/user text is the run's visible response.
       const includeText = item.role.toLowerCase() !== "tool";
       if (item.isStreaming || groupHasVisibleReplyContent(item, includeText)) {
         replyRunIds.add(item.runId);
@@ -295,10 +436,10 @@ export function collapseCompletedTurnWork(
       }
       segmentEnd += 1;
     }
-    // The last-visible-reply policy applies per run. A later run in the same
-    // turn, such as a subagent completion the agent answered without new user
-    // input, must not demote an earlier run's reply to work. A run that ended
-    // in failure has no reply; the later answer recovers it.
+    if (!isOpenAIWorkSegment(turn, segmentStart, segmentEnd)) {
+      result.push(...turn);
+      continue;
+    }
     const earlierRunReplies = new Set<MessageGroup>();
     if (terminalReply.runId !== undefined) {
       const answeredRuns = new Set([terminalReply.runId]);
@@ -317,15 +458,9 @@ export function collapseCompletedTurnWork(
     }
     const groups: MessageGroup[] = [];
     const answers: TurnRenderItem[] = [];
-    const previewAfterGroup = new Map<string, string>();
-    let precedingAnswerKey: string | undefined;
-    // CLI runtimes import tool rows and interim text without a run id; only the
-    // persisted reply that follows them carries it. Such rows belong to that run.
     const workRunIds = new Set<string | undefined>();
     for (let index = segmentStart; index <= segmentEnd; index += 1) {
       const item = turn[index]!;
-      // Only a later answer can put a failed result inside completed work.
-      // Share the renderer's error classification, including structured results.
       if (
         index !== finalReplyIndex &&
         isCollapsibleWorkGroup(item) &&
@@ -341,23 +476,14 @@ export function collapseCompletedTurnWork(
           }
           workRunIds.add(runId);
         }
-        if (precedingAnswerKey) {
-          previewAfterGroup.set(item.key, precedingAnswerKey);
-        }
       } else {
         answers.push(item);
-        precedingAnswerKey = item.key;
       }
     }
     if (groups.length === 0) {
       result.push(...turn);
       continue;
     }
-    // A completed rollup may span automatic resumptions. Its reply owns the
-    // display only when earlier answers belong to that same run. When earlier
-    // runs keep their replies, the rollup sits above the first of them; that
-    // reply owns it only when all of the work belongs to its run. Work across
-    // several runs stays outside any run frame.
     const firstAnswer = answers.find((answer): answer is MessageGroup => answer.kind === "group");
     const ownerReply =
       earlierRunReplies.size === 0
@@ -365,47 +491,43 @@ export function collapseCompletedTurnWork(
         : workRunIds.size === 1 && firstAnswer && workRunIds.has(firstAnswer.runId)
           ? firstAnswer
           : undefined;
-    // Message timestamps describe creation, not completion of the final model
-    // request. Only the lifecycle owner can supply elapsed time for this run.
-    // Older history without matching lifecycle facts, and work spanning several
-    // runs, keep an untimed disclosure.
-    const session = opts.session;
-    const runtimeMs = session?.runtimeMs;
-    const durationMs =
-      session?.key === opts.sessionKey &&
-      ownerReply?.runId !== undefined &&
-      session.lastRunId === ownerReply.runId &&
-      TERMINAL_WORK_STATUSES.has(session.status ?? "") &&
-      typeof runtimeMs === "number" &&
-      Number.isFinite(runtimeMs) &&
-      runtimeMs >= 0
-        ? runtimeMs
-        : null;
+    const firstOutput = turn[segmentStart]!;
+    const resumed = lastHandoff >= segmentStart;
+    const owner = resumed && isTurnOutputGroup(firstOutput) ? firstOutput : ownerReply;
     const replyRunId =
-      ownerReply &&
-      !hasForwardedSource(ownerReply) &&
+      owner &&
+      !hasForwardedSource(owner) &&
       !groups.some(hasForwardedSource) &&
-      answers
-        .slice(0, answers.indexOf(ownerReply))
-        .every(
-          (answer) =>
-            answer.kind === "group" &&
-            !hasForwardedSource(answer) &&
-            answer.runId === ownerReply.runId,
-        )
-        ? ownerReply.runId
+      (owner === firstOutput ||
+        answers
+          .slice(0, answers.indexOf(owner))
+          .every(
+            (answer) =>
+              answer.kind === "group" &&
+              !hasForwardedSource(answer) &&
+              answer.runId === owner.runId,
+          ))
+        ? owner.runId
         : undefined;
+    let durationMs = replyRunId ? (runDurations.get(replyRunId) ?? null) : null;
+    if (resumed && replyRunId && replyRunId !== terminalReply.runId) {
+      const prompt = turnUserMessages(turn).find(
+        (message) => userTurnRunId(message) === replyRunId,
+      );
+      const start = asRecord(prompt)?.timestamp;
+      const end = recordedOutputTime(terminalReply.messages.at(-1)?.message);
+      durationMs =
+        typeof start === "number" && start >= 0 && end !== undefined && end >= start
+          ? end - start
+          : null;
+    }
     result.push(...turn.slice(0, segmentStart));
     result.push({
       kind: "work-group",
-      // The final reply survives older-history prepends; the first work row does not.
       key: `work:${terminalReply.key}`,
       groups,
       ...(replyRunId ? { replyRunId } : {}),
-      // Above several runs' replies, work owned by none of them stays unframed
-      // even when its rows share one run.
       ...(earlierRunReplies.size > 0 && !replyRunId ? { ownerless: true as const } : {}),
-      ...(previewAfterGroup.size > 0 ? { previewAfterGroup } : {}),
       durationMs,
     });
     result.push(...answers, ...turn.slice(segmentEnd + 1));
@@ -415,15 +537,13 @@ export function collapseCompletedTurnWork(
 
 export type CompletedTurnRenderItem = TurnRenderItem | WorkGroupRenderItem;
 
-// Adjacent activity is one disclosure even when automatic continuations use
-// new run IDs. Visible content, not other output elsewhere in those runs,
-// bounds the log. Reuse prepared visibility and cached cards in this pass.
 function isActivityGroup(group: MessageGroup): boolean {
+  if (group.compaction && !group.runId) {
+    return false;
+  }
   if (group.isStreaming || group.visibleContent === "non-text" || hasForwardedSource(group)) {
     return false;
   }
-  // Tool-call content is normalized to the tool role. Its original assistant
-  // envelope still owns narration and terminal outcomes; do not hide those.
   if (
     group.messages.some(({ message, hasVisibleContent }) => {
       const record = asRecord(message);
@@ -451,10 +571,6 @@ function activityRun(groups: MessageGroup[]): ActivityRunRenderItem {
   return { kind: "activity-run", key: `activity:${groups[0]!.key}`, groups };
 }
 
-/**
- * One log for two operation rows that nothing visible separates, keeping the
- * first row's identity. Undefined when either side is not an operation row.
- */
 export function joinActivityRuns(
   first: CompletedTurnRenderItem | ActivityRunRenderItem,
   next: CompletedTurnRenderItem | ActivityRunRenderItem,
@@ -467,10 +583,11 @@ export function joinActivityRuns(
         : undefined;
   const before = groupsOf(first);
   const after = groupsOf(next);
-  return before && after ? activityRun([...before, ...after]) : undefined;
+  return before && after && !after[0]?.startsActivityGroup
+    ? activityRun([...before, ...after])
+    : undefined;
 }
 
-/** Presentation-only rollup for tool groups separated by projected turn boundaries. */
 export function coalesceActivityRuns(
   items: CompletedTurnRenderItem[],
   opts: { searchActive?: boolean } = {},
@@ -485,11 +602,14 @@ export function coalesceActivityRuns(
     if (!first) {
       return;
     }
-    result.push(groups.length === 1 ? first : activityRun(groups));
+    result.push(activityRun(groups));
     groups = [];
   };
   for (const item of items) {
     if (item.kind === "group" && isActivityGroup(item)) {
+      if (item.startsActivityGroup) {
+        flush();
+      }
       groups.push(item);
       continue;
     }

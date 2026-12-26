@@ -52,14 +52,18 @@ brew install openclaw/tap/openclaw-facetime
 
 The native companion is maintained in
 [openclaw/openclaw-facetime](https://github.com/openclaw/openclaw-facetime).
-Use its matching signed release. If the package or formula is not available,
-installation cannot continue until it is published.
+Use its matching signed release.
 
-## Configure owner identities
+## Configure allowed callers
 
 Add your FaceTime email address or full international phone number to
-`ownerHandles`. Only listed handles can use the integration. Every listed handle
-has owner authority; there is no guest tier.
+`allowedCallers`. Only listed handles can place or receive bridged calls.
+
+Owner tools follow [`commands.ownerAllowFrom`](/gateway/config-channels/commands),
+the same list that decides owner status for channel messages. Add each handle
+that should get owner tools as `facetime:<handle>`: a lowercase email address, or
+a phone number with only `+` and digits. A caller in `allowedCallers` but not in
+`commands.ownerAllowFrom` can talk to the agent without owner tools.
 
 Merge this into your OpenClaw configuration. Preserve existing plugin entries
 and add `facetime` to your existing `plugins.allow` list if you use one.
@@ -72,7 +76,7 @@ and add `facetime` to your existing `plugins.allow` list if you use one.
       facetime: {
         enabled: true,
         config: {
-          ownerHandles: ["owner@example.com", "+12065550123"],
+          allowedCallers: ["owner@example.com", "+12065550123"],
           realtime: {
             provider: "openai",
             sessionKey: "main",
@@ -82,14 +86,16 @@ and add `facetime` to your existing `plugins.allow` list if you use one.
       },
     },
   },
+  commands: {
+    ownerAllowFrom: ["facetime:owner@example.com", "facetime:+12065550123"],
+  },
 }
 ```
 
 ### Configure voice credentials
 
-The example selects OpenAI for realtime speech. Voice credentials are separate
-from your text agent's login. Configure credentials supported by the selected
-realtime provider; a text-agent subscription alone may not provide voice access.
+The example selects OpenAI for realtime speech. Voice credentials are separate from
+your text agent's login; a text-agent subscription alone may not provide voice access.
 
 Provider authentication uses the agent selected by `realtime.sessionKey`. For
 OpenAI, that agent's API-key auth profile can supply voice credentials when no
@@ -144,18 +150,16 @@ Choose a `realtime.toolPolicy`:
 | `safe-read-only`  | Limit agent requests to a fixed set of file, search, web-fetch, and memory tools. Other plugin tools are not included automatically. |
 | `none`            | Disable agent consults. Voice conversation and call control remain available.                                                        |
 
-Invalid policy values are rejected. Only add your own identities to
-`ownerHandles`, even when choosing a restricted tool policy.
+Invalid policy values are rejected. Only add people you trust to
+`allowedCallers`: every caller can use the agent's tools that do not need owner
+status, even when choosing a restricted tool policy.
 
 ### Choose a voice
 
-Set `realtime.provider` explicitly to keep provider selection consistent.
-`realtime.model` and `realtime.voice` are optional; when omitted, the selected
-provider supplies its defaults. Set a supported voice explicitly if you do not
-want to follow changes to the provider's default voice.
-
-If `realtime.provider` is omitted, the registered realtime providers select the
-provider automatically. OpenAI is an example here, not the plugin's default.
+Set `realtime.provider` explicitly. If you omit it, OpenClaw picks a registered
+realtime provider automatically. `realtime.model` and `realtime.voice` are optional;
+the provider supplies its defaults. Set a voice if you do not want it to change when
+the provider's default changes.
 
 ## Prepare the Mac
 
@@ -247,9 +251,8 @@ openclaw gateway call facetime.status --json
 ```
 
 Resolve reported setup or preflight errors before making a call. These commands
-do not dial anyone. `setup` and `preflight` are admin operations that can perform
-live setup and audio checks. `status` can inspect an inactive runtime without
-opening apps, staging helpers, or starting call audio.
+do not dial anyone. `setup` and `preflight` require admin access and can open
+FaceTime. `status` only reads state.
 
 ## Verify your first call
 
@@ -276,7 +279,7 @@ openclaw gateway call facetime.dial \
   --json
 ```
 
-The target must be in `ownerHandles`. Direct dialing requires `operator.write`
+The target must be in `allowedCallers`. Direct dialing requires `operator.write`
 access and counts as an explicit operator action.
 
 To end a call and check its status:
@@ -291,9 +294,7 @@ A hangup acknowledgement means the request was sent, not that the call has
 already ended.
 
 A pending outbound dial reserves the call slot, so incoming calls are not
-automatically answered until it finishes or its cancellation is confirmed. If a
-helper disconnects or reports an uncertain dial outcome, the pending state stays
-visible while OpenClaw reconciles the call.
+automatically answered until it finishes or its cancellation is confirmed.
 
 ## Update the integration
 
@@ -304,9 +305,17 @@ If the driver is outdated, update it from an interactive administrator session:
 openclaw gateway call facetime.updateDriver --json
 ```
 
-If upgrading a prototype configuration, run `openclaw doctor --fix`. Doctor
-migrates `whitelistHandles` to `ownerHandles` and removes the retired
+If you upgrade an older configuration, run `openclaw doctor --fix`. Doctor moves `ownerHandles` (or the
+older `whitelistHandles`) to `allowedCallers` and removes the retired
 `helperHost`, `helperPort`, and `realtime.brain` settings.
+
+The old keys made every listed caller the owner. If `commands.ownerAllowFrom`
+is absent, Doctor keeps that behavior by adding the migrated callers as
+`facetime:<handle>`. It does not change an existing owner list, even an empty one, and
+it does not make existing `allowedCallers` entries owners.
+
+Doctor also copies `id:` and `channel:voice:` tool policies for each caller to
+`channel:voice:facetime:<handle>`, unless a FaceTime policy already exists.
 
 ## Remove the integration
 
@@ -317,7 +326,7 @@ openclaw gateway call facetime.uninstall --json
 openclaw plugins disable facetime
 ```
 
-Follow [FaceTime recovery and removal](/plugins/facetime-recovery) to restart the
+Follow [FaceTime recovery and removal](/plugins/facetime-recovery) to restart
 FaceTime, check that the audio devices are removed, and restore SIP.
 
 ## Limits
@@ -328,14 +337,14 @@ FaceTime, check that the audio devices are removed, and restore SIP.
 - Start with FaceTime Audio in FaceTime.app. Video remains experimental and may
   behave differently across macOS versions.
 - Requests that use the agent's tools can take longer than ordinary voice replies.
-- There is no FaceTime-specific realtime model fallback; provider behavior and
-  defaults come from the selected realtime provider.
+- The plugin has no realtime model fallback of its own. Behavior and defaults come
+  from the selected realtime provider.
 
 ## Troubleshooting
 
 | Symptom                                      | What to check                                                                                                                                          |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Plugin does not start                        | Confirm that it is enabled, `ownerHandles` is nonempty, and the Gateway runs in the signed-in Mac user session.                                        |
+| Plugin does not start                        | Confirm that it is enabled, `allowedCallers` is nonempty, and the Gateway runs in the signed-in Mac user session.                                      |
 | Native helper is missing or rejected         | Install the matching signed, notarized native companion. Do not bypass its signature or protocol checks.                                               |
 | Setup reports debugger attachment is blocked | Check developer-tools access and SIP debugging status in [Prepare the Mac](/plugins/facetime#prepare-the-mac).                                         |
 | Audio driver installation fails              | Verify full Xcode is installed at `/Applications/Xcode.app`, then follow [driver recovery](/plugins/facetime-recovery#recover-a-failed-driver-update). |
@@ -343,7 +352,7 @@ FaceTime, check that the audio devices are removed, and restore SIP.
 | Voice authentication fails                   | Check the selected realtime provider's credentials in the Gateway process. A text-agent login is not sufficient for every voice provider.              |
 | Voice changes unexpectedly                   | Set `realtime.provider` and a supported `realtime.voice` explicitly.                                                                                   |
 | Voice works but agent tools do not           | Check `realtime.sessionKey`, `realtime.toolPolicy`, and the selected agent's tool credentials and approvals.                                           |
-| Slow tool-backed responses                   | Use [Gateway logs](/logging) and [session inspection](/cli/sessions) to distinguish agent response time from tool execution time.                      |
+| Slow tool-backed responses                   | Use [Gateway logs](/gateway/logging) and [session inspection](/cli/sessions) to distinguish agent response time from tool execution time.              |
 | Call does not end                            | Check `facetime.status` before dialing again. Use the Apple call app to end the call if needed.                                                        |
 
 Remove account identifiers, credentials, and private conversation content before
@@ -351,7 +360,6 @@ sharing logs.
 
 ## Related
 
-- [Configuration reference](/plugins/reference/facetime)
 - [FaceTime recovery and removal](/plugins/facetime-recovery)
 - [Plugin management](/plugins/manage-plugins)
 - [Secrets](/gateway/secrets)

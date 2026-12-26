@@ -463,6 +463,7 @@ function writeFileAtomic(filePath: string, content: string): void {
   replaceFileAtomicSync({
     filePath,
     content,
+    allowDrvfsRenameRecovery: true,
     dirMode: 0o755,
     mode: 0o644,
     tempPrefix: path.basename(filePath),
@@ -510,7 +511,7 @@ function collectConfigBaselineCountViolations(
     }
     const message =
       current[kind] > budget[kind]
-        ? `${kind}: current ${current[kind]} > budget ${budget[kind]}; config surface grew; either remove config elsewhere or consciously raise the budget in docs/.generated/config-baseline.counts.json in this PR and justify it in the PR body. See the AGENTS.md config-surface bar.`
+        ? `${kind}: current ${current[kind]} > budget ${budget[kind]}; config surface grew; remove unnecessary paths or, after review, run \`pnpm config:docs:gen --accept-growth=${kind}:${current[kind]}\` and justify the increase in the PR.`
         : `${kind}: current ${current[kind]} < budget ${budget[kind]}; budget is stale; run pnpm config:docs:gen to ratchet it down.`;
     violations.push({
       kind,
@@ -526,6 +527,7 @@ export async function writeConfigDocBaselineArtifacts(
   params?: ConfigDocBaselinePathOptions & {
     repoRoot?: string;
     check?: boolean;
+    acceptGrowth?: readonly string[];
     hashPath?: string;
     countsPath?: string;
     rendered?: ConfigDocBaselineArtifactsRender | Promise<ConfigDocBaselineArtifactsRender>;
@@ -550,7 +552,6 @@ export async function writeConfigDocBaselineArtifacts(
     channel: rendered.baseline.channelEntries.length,
     plugin: rendered.baseline.pluginEntries.length,
   };
-  const nextCountsContent = `${JSON.stringify(counts, null, 2)}\n`;
   const currentHashContent = readFileIfExists(hashPath);
   const hashChanged = currentHashContent !== nextHashContent;
   let countBudgetError: string | undefined;
@@ -565,9 +566,17 @@ export async function writeConfigDocBaselineArtifacts(
   }
   const changed = hashChanged || countBudgetError !== undefined || countViolations.length > 0;
 
-  if (!params?.check) {
+  const wrote = !params?.check && countBudgetError === undefined;
+  if (wrote) {
+    countViolations = countViolations.filter(
+      ({ kind, current, budget }) =>
+        current > budget && !params?.acceptGrowth?.includes(`${kind}:${current}`),
+    );
+    for (const { kind, budget } of countViolations) {
+      counts[kind] = budget;
+    }
     writeFileAtomic(hashPath, nextHashContent);
-    writeFileAtomic(countsPath, nextCountsContent);
+    writeFileAtomic(countsPath, `${JSON.stringify(counts, null, 2)}\n`);
     for (const key of Object.keys(jsonPaths) as Array<keyof ConfigDocBaselineArtifacts>) {
       writeFileAtomic(jsonPaths[key], rendered.json[key]);
     }
@@ -576,11 +585,11 @@ export async function writeConfigDocBaselineArtifacts(
   return {
     changed,
     hashChanged,
-    wrote: !params?.check,
+    wrote,
     jsonPaths,
     hashPath,
     countsPath,
-    countViolations: params?.check ? countViolations : [],
-    ...(params?.check && countBudgetError ? { countBudgetError } : {}),
+    countViolations,
+    ...(countBudgetError !== undefined ? { countBudgetError } : {}),
   };
 }

@@ -4,6 +4,7 @@ import {
   UI_PERSONAL_SESSION_GROUPS_PREFERENCE_KEY,
   UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
 } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { recordInboundSession } from "../../channels/session.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
@@ -14,6 +15,7 @@ import {
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -206,6 +208,60 @@ it("returns bounded finalization outcomes while preserving conflicts and duplica
   expect(database.db.prepare("SELECT count(*) AS count FROM session_windows").get()?.count).toBe(3);
 });
 
+it("reports only the last current owner of a captured MCP session, including retained windows", async () => {
+  const { database, key, set, load } = createPlannerStore();
+  for (const name of ["last", "shared", "changed", "history", "uncaptured"]) {
+    set(name, {});
+  }
+  set("alias", {
+    sessionId: load("shared")!.sessionId,
+    previousSessionId: load("history")!.sessionId,
+  });
+  const options = { agentId: "main", path: database.path, env: process.env };
+  const entries = ["last", "shared", "changed", "history", "uncaptured"].map((name) => ({
+    sessionKey: key(name),
+    expectedEntry: load(name)!,
+  }));
+  const [last, shared, changed, history] = entries.map(
+    ({ expectedEntry }) => expectedEntry.sessionId,
+  );
+  set("changed", { label: "newer" });
+  const result = await withSqliteSessionDeletions(
+    options,
+    entries.map(({ sessionKey, expectedEntry: entry }) => ({ sessionKey, entry })),
+    async () =>
+      runSqliteSessionDeletionTransaction(
+        (current) =>
+          finalizeSessionMaintenanceInDatabase(current, {
+            kind: "maintenance-finalize",
+            agentId: "main",
+            databaseOptions: options,
+            entries,
+            materializedPlans: [],
+            retainedMcpSessionIds: [last!, shared!, changed!, history!],
+          }),
+        options,
+      ),
+  );
+  const source = readOpenClawAgentDatabaseIdentity(database);
+  expect(result.value.mcpRelease).toEqual({
+    sessionIds: [last, history],
+    source: {
+      agentId: "main",
+      databaseIdentity: source.identity,
+      databaseBirthtime: source.birthtime,
+    },
+  });
+  expect(load("alias")?.sessionId).toBe(shared);
+  expect(load("changed")?.sessionId).toBe(changed);
+  expect(load("last")).toBeUndefined();
+  expect(
+    database.db
+      .prepare("SELECT entry_valid FROM session_nodes WHERE session_key = ?")
+      .get(key("last")),
+  ).toEqual({ entry_valid: -1 });
+});
+
 it("preserves current provider keys", async () => {
   const now = freezeTime();
   const expired = now - 40 * day;
@@ -265,7 +321,6 @@ it("preserves active ancestry and cyclic or missing parents", async () => {
   const now = freezeTime();
   const { key, set, load, prepare } = createPlannerStore(32, now);
   const expired = now - 40 * day;
-  // Root 0; child 1 -> 2; cycle 3 <-> 4; child 5 -> absent 32; unrelated victim 6.
   const parents = [undefined, 2, undefined, 4, 3, 32, undefined];
   for (const [index, parent] of parents.entries()) {
     set(index, {
@@ -461,12 +516,8 @@ it.for(["channel recording", "reply initialization"] as const)(
     });
     const staleKey = seedStale("");
 
-    const materializationStarted = createDeferredCore();
-    const materializationReleased = createDeferredCore();
-    archiveMaterializationHook.beforeMaterialize = async () => {
-      materializationStarted.resolve();
-      await materializationReleased.promise;
-    };
+    const materializationStartedGate = createEnteredGate();
+    archiveMaterializationHook.beforeMaterialize = materializationStartedGate.wait;
 
     const write = async (suffix: string) => {
       const sessionId = `maintenance-ingress${suffix}`;
@@ -510,18 +561,17 @@ it.for(["channel recording", "reply initialization"] as const)(
     const entryWrite = write("");
     const writeCompletedFirst = await Promise.race([
       entryWrite.then(() => true),
-      materializationStarted.promise.then(() => false),
+      materializationStartedGate.entered.then(() => false),
     ]);
     if (writeCompletedFirst) {
-      await materializationStarted.promise;
+      await materializationStartedGate.entered;
       seedStale("-later");
       await write("-later");
     }
-    materializationReleased.resolve();
+    materializationStartedGate.release();
     await entryWrite;
 
     expect(writeCompletedFirst).toBe(true);
-    // Join the second cleanup before inspecting its writes; worker startup can exceed polling deadlines.
     await racePromiseWithAbortSignal(finalized.promise, signal);
     expect(loadSessionEntry({ sessionKey: staleKey, storePath })).toBeUndefined();
     expect(loadSessionEntry({ sessionKey: laterKey, storePath })).toBeUndefined();
@@ -694,4 +744,32 @@ it("waits for a pending preference write before preparing cleanup", async () => 
   await writer;
   const pins = await preparing;
   expect(pins.sessionKeys).toEqual(["agent:main:pending"]);
+});
+
+it("removes disposable cap rows while ordinary archiving is deferred", async () => {
+  const { storePath, load } = createPlannerStore(2);
+  const disposableKey = "agent:main:subagent:deferred-cap-disposable";
+  replaceSessionEntrySync(
+    { sessionKey: disposableKey, storePath },
+    { sessionId: "deferred-cap-disposable", updatedAt: 3 },
+  );
+  const unregister = registerSessionMaintenancePreserveKeysProvider(async () => ({
+    capture: () => [],
+    isPending: () => true,
+    dispose() {},
+  }));
+  onTestFinished(unregister);
+  const result = await applySessionEntryLifecycleMutation({
+    storePath,
+    maintenanceOverride: {
+      ...resolveMaintenanceConfigFromInput(),
+      archiveDashboardAfterMs: null,
+      pruneAfterMs: Number.MAX_SAFE_INTEGER,
+      maxEntries: 1,
+    },
+  });
+  expect(result).toMatchObject({ archived: 0, capped: 1, afterCount: 2 });
+  expect(loadSessionEntry({ storePath, sessionKey: disposableKey })).toBeUndefined();
+  expectUnarchived(load(0));
+  expectUnarchived(load(1));
 });

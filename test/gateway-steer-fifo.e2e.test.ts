@@ -64,7 +64,6 @@ const modelServers: MockModelServer[] = [];
 
 afterEach(async () => {
   const failures: unknown[] = [];
-  // Finish each ownership layer before closing the resources beneath it.
   for (const tasks of [
     () => clients.splice(0).map((client) => client.stop()),
     () => diagnosticsClients.splice(0).map((client) => client.stopAndWait()),
@@ -233,7 +232,6 @@ async function writeSteeringAdmissionPlugin(
   fixtureDir: string,
   marker: string,
 ): Promise<SteeringAdmissionFixture> {
-  // The isolated Gateway child owns this observer of the real, successful admission.
   const pluginDir = path.join(fixtureDir, "steering-admission-plugin");
   const receiptPath = path.join(fixtureDir, "steering-admission.trace");
   await writeRestartPlugin(
@@ -305,7 +303,6 @@ function createConfig(params: {
     tools: steeringTools
       ? {
           profile: "minimal",
-          // This scripted provider emits direct calls to the steering fixture tools.
           codeMode: false,
           toolSearch: false,
           alsoAllow: [STEERING_GATE_TOOL, STEERING_TAIL_TOOL],
@@ -323,7 +320,6 @@ async function connectDiagnosticsClient(
   const hello = createDeferred();
   const gatewayUrl = new URL(instance.url);
   gatewayUrl.protocol = gatewayUrl.protocol === "wss:" ? "https:" : "http:";
-  // UI diagnostics share the TUI identity; CLI requests own a separate connection.
   const options: GatewayClientOptions = {
     url: instance.url,
     origin: cliMode ? undefined : gatewayUrl.origin,
@@ -474,8 +470,6 @@ function redactedFixtureLogs(instance: OpenClawTestInstance): string {
 }
 
 async function sendHeldTurn(fixture: GatewayFixture, directSteer = false) {
-  // Direct chat.send steering retains this connection's admitted authority.
-  // The TUI path below exercises follow-up queue admission instead.
   const first = directSteer
     ? await directChat(fixture, "INITIAL_HELD_TURN", "initial-held-turn")
     : await sendChat(fixture, "INITIAL_HELD_TURN", "initial-held-turn");
@@ -519,7 +513,6 @@ async function queueSteer(fixture: GatewayFixture, marker = "QUEUED_STEER_A") {
       expect.objectContaining({ type: "message.queued", source: "followup-queue-steer" }),
     );
     if (fixture.steeringAdmission) {
-      // Parking precedes async authority preparation; release tools only after runtime admission.
       expect(await readTrace(fixture.steeringAdmission.receiptPath)).toContain(marker);
     }
     expect(fixture.modelServer.requests).toHaveLength(1);
@@ -603,7 +596,6 @@ function userInputs(request: ModelRequest | undefined): string[] {
 }
 
 function currentUserInput(request: ModelRequest | undefined): string {
-  // Conversation metadata can follow the user message as a separate protected block.
   return userInputs(request).findLast((text) => !text.startsWith(RUNTIME_CONTEXT_HEADER)) ?? "";
 }
 
@@ -641,11 +633,11 @@ describe("Gateway steer FIFO", () => {
         {
           withSteeringTools: true,
           steeringGateMode: mode,
-          observeSteering: preflight ? steerMarker : undefined,
+          observeSteering: steerMarker,
         },
       );
-      const steeringTools = fixture.steeringTools;
-      if (!steeringTools) {
+      const { steeringTools, steeringAdmission } = fixture;
+      if (!steeringTools || !steeringAdmission) {
         throw new Error("steering tool fixture was not configured");
       }
       const first = await sendHeldTurn(fixture, !preflight);
@@ -663,7 +655,11 @@ describe("Gateway steer FIFO", () => {
           const steerResult = await directChat(fixture, steerMarker, steerRunId, "steer");
           expect(steerResult).toMatchObject({ runId: steerRunId, status: "started" });
           expect(fixture.modelServer.requests).toHaveLength(1);
-          await setImmediate();
+          await vi.waitFor(
+            async () =>
+              expect(await readTrace(steeringAdmission.receiptPath)).toContain(steerMarker),
+            WAIT_OPTS,
+          );
           expect(fixture.chatFinalRunIds).not.toContain(steerRunId);
         }
       } finally {
@@ -740,14 +736,18 @@ describe("Gateway steer FIFO", () => {
   it(
     "withdraws a canceled CLI steer before the active run consumes it",
     async () => {
+      const steerMarker = "CANCELED_STEER_SENTINEL";
       const fixture = await createGatewayFixture("steer-cancellation", {
         cliMode: true,
         holdSecondResponse: true,
+        observeSteering: steerMarker,
       });
-      const { diagnosticsClient: client, modelServer, sessionKey } = fixture;
+      const { diagnosticsClient: client, modelServer, sessionKey, steeringAdmission } = fixture;
+      if (!steeringAdmission) {
+        throw new Error("steering admission observer was not configured");
+      }
       const firstRunId = "initial-held-turn";
       const steerRunId = "canceled-steer";
-      const steerMarker = "CANCELED_STEER_SENTINEL";
       const steerParams = {
         sessionKey,
         message: steerMarker,
@@ -758,6 +758,7 @@ describe("Gateway steer FIFO", () => {
       const historyWithoutSteer = async () => {
         const history = await client.request<{
           messages: Array<{ role: string; content?: unknown }>;
+          pendingInputs?: ChatPendingInputsPage;
           sessionInfo: { hasActiveRun: boolean; status?: string };
         }>("chat.history", { sessionKey, limit: 100 });
         expect(
@@ -786,12 +787,24 @@ describe("Gateway steer FIFO", () => {
           runId: steerRunId,
           status: "started",
         });
+        await vi.waitFor(
+          async () => expect(await readTrace(steeringAdmission.receiptPath)).toContain(steerMarker),
+          WAIT_OPTS,
+        );
         await historyWithoutSteer();
 
-        expect(await client.request("chat.abort", { sessionKey, runId: steerRunId })).toEqual({
+        const abort = await client.request("chat.abort", {
+          sessionKey,
+          runId: steerRunId,
+        });
+        expect(abort).toEqual({
           ok: true,
           aborted: true,
           runIds: [steerRunId],
+        });
+        await expect(client.request("chat.send", steerParams)).rejects.toMatchObject({
+          gatewayCode: "INVALID_REQUEST",
+          details: { reason: "chat-input-cancelled", endCause: "user-stop" },
         });
         expect((await historyWithoutSteer()).sessionInfo).toMatchObject({
           hasActiveRun: true,
@@ -803,9 +816,18 @@ describe("Gateway steer FIFO", () => {
           limit: 1,
         });
 
-        // No response bytes are released until the steer cancellation is acknowledged.
         modelServer.releaseFirst("tool");
-        await vi.waitFor(() => expect(modelServer.requests).toHaveLength(2), WAIT_OPTS);
+        await vi.waitFor(async () => {
+          expect(modelServer.requests).toHaveLength(2);
+          const history = await historyWithoutSteer();
+          expect(history.pendingInputs?.items).toContainEqual(
+            expect.objectContaining({
+              runId: steerRunId,
+              state: "cancelled",
+              endCause: "user-stop",
+            }),
+          );
+        }, WAIT_OPTS);
         const continuation = modelServer.requests[1];
         expect(userInputs(continuation).join("\n")).not.toContain(steerMarker);
         const statusResult = responseInputItems(continuation).find(
@@ -829,16 +851,10 @@ describe("Gateway steer FIFO", () => {
           ),
         ).toEqual([]);
 
-        expect(await client.request("chat.send", steerParams)).toMatchObject({
-          runId: steerRunId,
-          status: "timeout",
-          summary: "aborted",
-        });
         modelServer.releaseSecond();
         await waitForRunTerminal(fixture, firstRunId);
         await vi.waitFor(() => expect(fixture.chatFinalRunIds).toContain(firstRunId), WAIT_OPTS);
         await waitForSessionIdle(fixture, idleBaseline.lastSeq ?? 0);
-        // Runtime terminal/idle events can precede reply accounting and dispatch cleanup.
         expect(
           await client.request("agent.wait", { runId: firstRunId, timeoutMs: WAIT_OPTS.timeout }),
         ).toMatchObject({ runId: firstRunId, status: "ok" });
@@ -862,10 +878,6 @@ describe("Gateway steer FIFO", () => {
       });
       const first = await sendHeldTurn(fixture, true);
 
-      // Real gateway protocol send with a file attachment while the initial
-      // run is still live: admission must steer the active run instead of
-      // dispatching a reply, and the extracted document context must reach
-      // the prompt the run actually sends to the model.
       const steer = await fixture.diagnosticsClient.request<{ runId?: unknown; status?: unknown }>(
         "chat.send",
         {
@@ -891,7 +903,6 @@ describe("Gateway steer FIFO", () => {
       if (!admission) {
         throw new Error("steering admission observer was not configured");
       }
-      // The upload ACK precedes document preparation and runtime steering admission.
       await vi.waitFor(
         async () =>
           expect(await readTrace(admission.receiptPath)).toContain("QUEUED_STEER_DOCUMENT"),
@@ -902,7 +913,6 @@ describe("Gateway steer FIFO", () => {
       await vi.waitFor(() => expect(fixture.modelServer.requests).toHaveLength(2), WAIT_OPTS);
       const currentSteer = currentUserInput(fixture.modelServer.requests[1]);
       expect(currentSteer).toContain("QUEUED_STEER_DOCUMENT");
-      // Extraction preserves the sender's filename, not the media-store basename.
       expect(currentSteer).toContain('<file name="notes.txt" mime="text/plain">');
       expect(currentSteer).toContain("steered document body");
       await waitForRunTerminal(fixture, first.runId);

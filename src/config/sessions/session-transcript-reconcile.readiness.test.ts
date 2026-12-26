@@ -1,11 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as timers from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -15,7 +18,10 @@ import {
 } from "./session-accessor.sqlite-transcript-rewrite.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import * as transcriptMaintenance from "./session-transcript-index-maintenance.js";
-import { readSessionTranscriptIndexStatus } from "./session-transcript-projection-writer.js";
+import {
+  readSessionTranscriptIndexStatus,
+  readTranscriptIndexBacklog,
+} from "./session-transcript-projection-writer.js";
 import * as readiness from "./session-transcript-reconcile-readiness.js";
 import * as fixtures from "./session-transcript-reconcile.fixtures.test-support.js";
 import {
@@ -35,6 +41,97 @@ vi.mock("node:timers/promises", async (importOriginal) => ({
 }));
 
 const { observer, tempDirs } = fixtures.useReconcileTestRuntime();
+
+it("repairs a late session while every session reader is busy", async () => {
+  const stateDir = tempDirs.make("openclaw-projection-busy-readers-");
+  const { options, scope } = fixtures.reconcileScope(stateDir, "zz-late");
+  setRuntimeConfigSnapshot({});
+  try {
+    await fixtures.seedTranscript(scope, "late", "Late projection", null);
+    await waitForSessionTranscriptIndexReconcile(options);
+    const { db } = openOpenClawAgentDatabase(options);
+    fixtures.seedScanBacklog(db, scope.sessionKey);
+    db.exec(`INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+      SELECT 'b' || session_id, session_key, 1, 1 FROM session_windows WHERE session_id LIKE 'a-%'
+      UNION ALL
+      SELECT 'c' || session_id, session_key, 1, 1 FROM session_windows WHERE session_id LIKE 'a-%'`);
+    fixtures.markRebuild(db);
+    const { sessionStoreLane } = await import("./session-transcript-worker-resources.js");
+    using read = vi.spyOn(sessionStoreLane.pool, "runDatabaseRead").mockRejectedValue(
+      new WorkerTaskError("worker task capacity reached", "overloaded", {
+        capacityAvailable: createDeferred().promise,
+      }),
+    );
+    await fixtures.expectReconciled(reconcileSessionTranscriptIndexes(options));
+    expect(read).toHaveBeenCalled();
+    expect(fixtures.rows(db, "SELECT needs_rebuild FROM session_transcript_index_state")).toEqual([
+      { needs_rebuild: 0 },
+    ]);
+  } finally {
+    await waitForSessionTranscriptIndexReconcile(options);
+    await fixtures.closeReconcileDatabases();
+    clearRuntimeConfigSnapshot();
+  }
+});
+
+it("asks busy readers once per traversal and keeps a finished scan when a writer turn is lost", async () => {
+  const stateDir = tempDirs.make("openclaw-projection-scan-reuse-");
+  const { options, scope } = fixtures.reconcileScope(stateDir, "zz-late");
+  setRuntimeConfigSnapshot({});
+  try {
+    await fixtures.seedTranscript(scope, "late", "Late projection", null);
+    await waitForSessionTranscriptIndexReconcile(options);
+    const { db, path } = openOpenClawAgentDatabase(options);
+    fixtures.seedScanBacklog(db, scope.sessionKey);
+    const at = (after: string) => ({
+      sessionIds: [],
+      hasMore: true,
+      traversalComplete: false,
+      traversal: {
+        schemaVersion: 1,
+        completedTraversals: 0,
+        position: { after, siblingWriteRevision: 0 },
+      },
+    });
+    const lostTurn = { sessionIds: [], hasMore: true, traversalComplete: false };
+    const done = { sessionIds: [], hasMore: false, traversalComplete: true };
+    const scansSeen = async (replies: object[]) => {
+      const scans: unknown[] = [];
+      const executeExisting = async (command: { input: { scan?: { end: boolean } } }) => {
+        scans.push(command.input.scan?.end);
+        return { value: replies.shift() };
+      };
+      await readTranscriptIndexBacklog(
+        { ...options, path },
+        { executeExisting } as never,
+        () => {},
+        new AbortController().signal,
+      );
+      return scans;
+    };
+    const { sessionStoreLane } = await import("./session-transcript-worker-resources.js");
+    using read = vi.spyOn(sessionStoreLane.pool, "runDatabaseRead");
+    // Other readers share this pool, so count only the index scans.
+    const scanReads = () =>
+      read.mock.calls.filter(([, request]) => request?.diagnosticOperation === "projection-scan");
+    expect(await scansSeen([at("a-000"), lostTurn, done])).toEqual([undefined, true, true]);
+    expect(scanReads()).toHaveLength(1);
+    read.mockClear();
+    // Without a capacity signal each scan makes one attempt, so the count does not depend on timers.
+    read.mockRejectedValue(new WorkerTaskError("worker task capacity reached", "overloaded"));
+    expect(await scansSeen([at("a-000"), at("a-050"), at("a-100"), done])).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(scanReads()).toHaveLength(1);
+  } finally {
+    await waitForSessionTranscriptIndexReconcile(options);
+    await fixtures.closeReconcileDatabases();
+    clearRuntimeConfigSnapshot();
+  }
+});
 
 it("observes foreground traversal completion while foreign writes continue", async () => {
   const stateDir = tempDirs.make("openclaw-projection-backlog-admission-");
@@ -87,7 +184,6 @@ it("observes foreground traversal completion while foreign writes continue", asy
           }
           return receipt;
         };
-        // Return one genuine incomplete batch first; its remaining work must precede planning.
         if (preflightBatches === 0) {
           const first = await next();
           const { traversal, ...status } = first;
@@ -185,19 +281,18 @@ it.each([
         await closing;
         await waiting;
       } else if (boundary === "queued-status") {
-        const {
-          historyLane: { pool: historyPages },
-        } = await import("./session-transcript-worker-resources.js");
+        const { sessionStoreLane } = await import("./session-transcript-worker-resources.js");
+        const storePool = sessionStoreLane.pool;
         const { withSessionHistoryWorkerDatabase } =
           await import("./session-transcript-worker-runtime.js");
         const preparing = createDeferred();
         const releasePreparation = createDeferred();
         const queued = createDeferred();
-        const run = historyPages.run.bind(historyPages);
-        const capacity = historyPages.getSnapshot().maxWorkers;
+        const run = storePool.run.bind(storePool);
+        const capacity = storePool.getSnapshot().maxWorkers;
         let submissions = 0;
         let enteredCount = 0;
-        using _ = vi.spyOn(historyPages, "run").mockImplementation((input, taskOptions) => {
+        using _ = vi.spyOn(storePool, "run").mockImplementation((input, taskOptions) => {
           if (submissions++ >= capacity) {
             const pending = run(input, taskOptions);
             queued.resolve();
@@ -212,8 +307,10 @@ it.each([
           }, taskOptions);
         });
         const blockers = Array.from({ length: capacity }, () =>
-          withSessionHistoryWorkerDatabase(options, (owner) =>
-            owner.readProjectionStatus({ env: options.env, sessionId: scope.sessionId }),
+          withSessionHistoryWorkerDatabase(
+            options,
+            (owner) => owner.readProjectionStatus({ env: options.env, sessionId: scope.sessionId }),
+            sessionStoreLane,
           ),
         );
         const controller = new AbortController();
@@ -230,12 +327,12 @@ it.each([
             (error: unknown) => ({ kind: "rejected" as const, error }),
           );
           await queued.promise;
-          expect(historyPages.getSnapshot()).toMatchObject({
+          expect(storePool.getSnapshot()).toMatchObject({
             activeTasks: capacity,
             pendingTasks: capacity + 1,
           });
           controller.abort(reason);
-          expect(historyPages.getSnapshot()).toMatchObject({
+          expect(storePool.getSnapshot()).toMatchObject({
             activeTasks: capacity,
             pendingTasks: capacity,
           });
@@ -260,20 +357,41 @@ it.each([
             inspected.resolve();
             return pending;
           });
-        const controller = new AbortController();
-        const waiting = waitForSessionTranscriptProjection(scope, controller.signal);
-        await inspected.promise;
         if (boundary === "publication-cancel") {
-          const reason = new Error("cancel projection publication wait");
-          controller.abort(reason);
-          await expect(waiting).rejects.toMatchObject({ name: "AbortError", cause: reason });
+          const requestContext = new AsyncLocalStorage<object>();
+          const cancelReader = async () => {
+            const context = {};
+            const controller = new AbortController();
+            const waiting = requestContext.run(context, () =>
+              waitForSessionTranscriptProjection(scope, controller.signal),
+            );
+            await inspected.promise;
+            await timers.setImmediate();
+            const reason = new Error("cancel projection publication wait");
+            controller.abort(reason);
+            let aborted = false;
+            try {
+              await waiting;
+            } catch (error) {
+              aborted =
+                error instanceof Error && error.name === "AbortError" && error.cause === reason;
+            }
+            return { cancelled: new WeakRef(context), aborted };
+          };
+          const { cancelled, aborted } = await cancelReader();
+          expect(aborted).toBe(true);
+          expect(status).toHaveBeenCalledTimes(1);
+          status.mockClear();
+          await expectCollected(cancelled);
           expect(isSessionTranscriptIndexReconcileRunning(options)).toBe(true);
         } else {
+          const waiting = waitForSessionTranscriptProjection(scope);
+          await inspected.promise;
           const closing = retire();
           await expect(waiting).resolves.toBeUndefined();
           await closing;
+          expect(status).toHaveBeenCalledTimes(1);
         }
-        expect(status).toHaveBeenCalledTimes(1);
       }
     } finally {
       resume?.();

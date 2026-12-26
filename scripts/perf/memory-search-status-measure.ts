@@ -1,17 +1,3 @@
-/**
- * Real Gateway memory.search work counts, using synthetic keyword memory.
- * Build qaRuntime first. Run with node --import ./scripts/tsx.mjs <this file>.
- * Required: PGCENSUS_OUT (new directory), PGCENSUS_ENGINE (sqlite/postgres).
- * PostgreSQL also needs PGCENSUS_CONNECTION (a throwaway database).
- * Optional: PGCENSUS_EXPECT_COUNT_STATEMENTS enforces the per-search count budget.
- * PGCENSUS_SOURCE_COUNT, PGCENSUS_ROUNDS, and PGCENSUS_WARMUPS scale the fixture.
- * PGCENSUS_RUNTIME_ROOT and PGCENSUS_BUILD_ROOT keep state/builds on a chosen volume.
- * PGCENSUS_RESOURCES=1 records CPU and memory in a separate instrumented pass;
- * use the default unprofiled pass for latency comparisons.
- * PGCENSUS_CPU_PROFILE=1 captures warm-query CPU across threads for diagnosis only.
- * PGCENSUS_MODE=migration seeds with PGCENSUS_SEED_BUILD_ROOT, then runs Doctor
- * with PGCENSUS_BUILD_ROOT when the builds differ. The default mode is bulk.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
@@ -102,7 +88,6 @@ try {
     ["harbor", "The Harbor robotics checkpoint is DELTA-731."],
     ["quartz", "The Quartz weather station reference temperature is 18 degrees Celsius."],
   ] as const;
-  // Provenance exposes file mtime, so both revisions need identical input timestamps.
   const fixtureTime = new Date("2026-10-01T00:00:00.000Z");
   for (const [name, text] of corpus) {
     const file = path.join(workspace, "memory", `${name}.md`);
@@ -127,7 +112,6 @@ try {
     },
     plugins: {
       enabled: true,
-      entries: { "memory-core": { config: { dreaming: { enabled: false } } } },
     },
     gateway: {
       ...BASE_GATEWAY_BENCH_CONFIG.gateway,
@@ -255,7 +239,6 @@ try {
     const seeded = await readFixtureState("seeded");
     if (mode === "migration") {
       assert.equal(seeded.schemaVersion, 35, "Migration comparison must start at schema 35");
-      // The same build is the explicit predecessor control for the paired comparison.
       if (seedBuildRoot !== buildRoot) {
         await runCli(["doctor", "--fix", "--yes", "--non-interactive"], "doctor", buildRoot);
         const migrated = await readFixtureState("migrated");
@@ -380,8 +363,6 @@ try {
     }
   }
   if (profileResources) {
-    // Worker registry samples are asynchronous. Use the native worker probe for
-    // retained heap; these synchronous Gateway samples measure process RSS.
     resources.push({
       phase: "after-search",
       snapshot: await readGatewayResources(gateway),

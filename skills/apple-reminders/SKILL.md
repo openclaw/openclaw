@@ -31,7 +31,7 @@ Use `remindctl` to manage Apple Reminders directly from the terminal.
 
 Use when:
 
-- User explicitly mentions "reminder" or "Reminders app"
+- User names Apple Reminders or wants the task in their Reminders app
 - Creating personal to-dos with due dates that sync to iOS
 - Managing Apple Reminders lists
 - User wants tasks to appear in their iPhone/iPad Reminders app

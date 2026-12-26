@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   composeInstalledRuntime,
@@ -13,6 +13,7 @@ import {
   resolveInstalledRuntimeImageRecipe,
 } from "../../scripts/compose-installed-runtime.mts";
 import { verifyInstalledRuntimeImageInputs } from "../../scripts/lib/installed-runtime-image-inputs.mjs";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const runtimeCommit = execFileSync("git", ["rev-parse", "HEAD"], {
@@ -75,7 +76,6 @@ async function fixture(
   await write(source, "dist/build-info.json", JSON.stringify(build));
   await write(source, "Dockerfile", "FROM qualified-fixture\n");
   await write(source, "docker-entrypoint.mjs", 'import "./cli-root-options.mjs";\n');
-  // Portable packages omit Docker's lock/entrypoint, but include these public runtime files.
   for (const name of [
     "pnpm-workspace.yaml",
     "node-version.mjs",
@@ -94,6 +94,7 @@ async function fixture(
     "node-host-launcher.mjs",
     "node-compile-cache.mjs",
     "openclaw.mjs",
+    "release-launcher-forward.mjs",
   ]) {
     await write(pack, name, "// portable fixture\n");
   }
@@ -287,7 +288,6 @@ async function fixture(
     "package-receipt.json",
     JSON.stringify({ sha256: digest(archive), bytes: archive.length, buildInfo: build }),
   );
-  // Independent fixed filesystem inventory supplied by the input owner, not the subject.
   const rows: Record<string, unknown>[] = [];
   async function visit(relative = "") {
     const file = path.join(deps, relative);
@@ -299,7 +299,6 @@ async function fixture(
     };
     if (stat.isSymbolicLink()) {
       row.target = await fs.readlink(file);
-      // Declare the other physical representation, as a cross-OS input producer would.
       row.mode = (stat.mode & 0o777) === 0o755 ? "0o777" : "0o755";
     }
     if (stat.isFile()) {
@@ -434,7 +433,6 @@ describe("offline installed runtime composition", () => {
     };
     const relocated = path.join(root, "relocated");
     await fs.cp(deps, relocated, { recursive: true, verbatimSymlinks: true });
-    // Unselected payloads are not admitted by reuse. Their graph metadata still is.
     await write(relocated, "node_modules/private/index.js", 'export default "8.0.0";\n');
     const reuse = {
       ...options,
@@ -489,7 +487,6 @@ describe("offline installed runtime composition", () => {
       ).rejects.toThrow(/Dependency inventory|Unsafe dependency link/);
       await expect(fs.access(path.join(outputDir, "receipt.json"))).rejects.toThrow();
     }
-    // A partial composition must never become a full qualification for another reuse.
     const partial = path.join(reuse.outputDir, "receipt.json");
     await expect(
       composeInstalledRuntime({
@@ -675,6 +672,44 @@ describe("offline installed runtime composition", () => {
           "dist/extensions/demo/package.json",
         ]),
       );
+      const manifestPath = path.join(app, "package.json");
+      const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      manifest.exports = { "./plugin-sdk/demo": "./dist/plugin-sdk/demo.js" };
+      await fs.writeFile(manifestPath, JSON.stringify(manifest));
+      const sdkFiles = {
+        "dist/plugin-sdk/demo.js": "export const singleton = {};\n",
+        "dist/plugin-sdk/private.js": "export const privateValue = true;\n",
+        "dist/extensions/demo/.setup/session-binding.mjs":
+          'export { singleton } from "openclaw/plugin-sdk/demo";\n' +
+          'export const loadPrivate = () => import("openclaw/plugin-sdk/private");\n',
+        "dist/extensions/demo/catalog-page.worker.js":
+          'export { singleton } from "openclaw/plugin-sdk/demo";\n',
+      };
+      for (const [file, contents] of Object.entries(sdkFiles)) {
+        await write(app, file, contents);
+      }
+      const inventoryPath = path.join(app, "dist/postinstall-inventory.json");
+      const inventory = JSON.parse(await fs.readFile(inventoryPath, "utf8"));
+      await fs.writeFile(inventoryPath, JSON.stringify([...inventory, ...Object.keys(sdkFiles)]));
+      const nativeImport = (cwd: string) =>
+        spawnSync(
+          resolveTestNodeExecPath(),
+          [
+            "--input-type=module",
+            "-e",
+            `
+import assert from "node:assert/strict";
+import { singleton } from "./dist/plugin-sdk/demo.js";
+import * as setup from "./dist/extensions/demo/.setup/session-binding.mjs";
+import * as worker from "./dist/extensions/demo/catalog-page.worker.js";
+assert.equal(setup.singleton, singleton);
+assert.equal(worker.singleton, singleton);
+await assert.rejects(setup.loadPrivate(), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
+`,
+          ],
+          { cwd, encoding: "utf8" },
+        );
+      expect(nativeImport(app).stderr).toContain("ERR_MODULE_NOT_FOUND");
       await write(app, "dist/stale.js", "obsolete");
       const finalize = () =>
         spawnSync(
@@ -696,6 +731,11 @@ describe("offline installed runtime composition", () => {
       }
       const finalized = finalize();
       expect(finalized.status, finalized.stderr).toBe(0);
+      const relocated = path.join(options.outputDir, "relocated");
+      await fs.rename(app, relocated);
+      const imported = nativeImport(relocated);
+      expect(imported.status, imported.stderr).toBe(0);
+      await fs.rename(relocated, app);
       await expect(fs.access(path.join(app, ".openclaw-lifecycle-pending"))).rejects.toThrow();
       await expect(fs.access(path.join(app, "dist/stale.js"))).rejects.toThrow();
       expect(

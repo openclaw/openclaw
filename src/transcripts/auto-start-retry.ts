@@ -5,11 +5,10 @@ import {
   type TranscriptStartRetry,
 } from "./capture-startup.js";
 import { isTranscriptSessionStarting } from "./capture.js";
-import type { TranscriptSessionDescriptor } from "./provider-types.js";
 import { TranscriptsSummaryChangedError } from "./store-errors.js";
 import { transcriptSessionSelector, type TranscriptsStore } from "./store.js";
+import type { TranscriptSessionDescriptor } from "./types.js";
 
-/** Own one configured entry's failed admission through retry and abandonment. */
 export function createTranscriptAutoStartRetry(params: {
   stateDir: string;
   store: TranscriptsStore;
@@ -33,8 +32,6 @@ export function createTranscriptAutoStartRetry(params: {
       const retry = error.retry;
       try {
         if (retry) {
-          // Retries update an existing row; insertion provenance remains with the
-          // same live admission even when startup settles during shutdown.
           previous?.assertCurrent();
           const discardOnAbandon =
             retry.discardOnAbandon ||
@@ -57,8 +54,6 @@ export function createTranscriptAutoStartRetry(params: {
         error.cause instanceof TranscriptsSummaryChangedError &&
         !(await params.store.readSession(transcriptSessionSelector(existingSession)))
       ) {
-        // A retiring service may discard a merely selected candidate before
-        // admission. Rescan on the normal bounded retry; never revive the row.
         throw new Error("transcript reopen candidate was discarded before admission", {
           cause: error,
         });
@@ -89,8 +84,6 @@ export function createTranscriptAutoStartRetry(params: {
           });
         }
       } catch (error) {
-        // Revocation and changed state retire discard authority. Storage failures
-        // remain visible without rejecting an unobserved timer callback.
         if (
           !(
             error instanceof TranscriptStartError || error instanceof TranscriptsSummaryChangedError

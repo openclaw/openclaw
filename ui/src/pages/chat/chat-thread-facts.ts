@@ -1,4 +1,6 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.js";
+import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import type { ReplyAttributionFacts } from "./chat-thread-grouping.ts";
 import {
@@ -6,35 +8,39 @@ import {
   transcriptRunId,
 } from "./chat-thread-run-identity.ts";
 
-/**
- * Transcript-wide facts of one build. An older-page prepend reuses retained rows
- * only while the new page cannot change them (see chat-thread-prepend.ts).
- */
 export type ChatItemsFacts = ReplyAttributionFacts & {
-  /** Display history after heartbeat/commentary filtering and composition. */
-  history?: readonly unknown[];
-  /** First history message owning each persisted canvas identity or inline view key. */
+  hasContentBeforeProgress?: boolean;
+  streamOnset?: Extract<ChatItem, { kind: "stream" }>;
+  history?: unknown[];
+  completionIds?: ReadonlySet<string>;
   firsts: Map<string, unknown>;
-  /** History messages whose divider key includes their transcript index. */
   indexedDividers: unknown[];
-  /** Model-selection state entering this message. */
   probe?: unknown;
   modelBefore?: string;
+  fallbackBefore?: string;
 };
 
-/** Messages the transcript displays, in display order. */
-export function displayChatHistory(
-  props: { messages: unknown[]; persistCommentary?: boolean },
+export function isHiddenChatCommentary(
+  props: { persistCommentary?: boolean },
+  message: unknown,
   activeCommentaryRunId?: string,
-): unknown[] {
+): boolean {
+  return (
+    props.persistCommentary === false &&
+    isKeyedAssistantStreamFallbackMessage(message) &&
+    (activeCommentaryRunId === undefined || transcriptRunId(message) !== activeCommentaryRunId)
+  );
+}
+
+export function displayChatHistory(props: {
+  messages: unknown[];
+  persistCommentary?: boolean;
+}): unknown[] {
   return composeTranscriptDisplay(
     props.messages.filter(
       (message) =>
-        !isAssistantHeartbeatAckForDisplay(message) &&
-        (props.persistCommentary !== false ||
-          !isKeyedAssistantStreamFallbackMessage(message) ||
-          (activeCommentaryRunId !== undefined &&
-            transcriptRunId(message) === activeCommentaryRunId)),
+        asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.silentTurnActivity !== true &&
+        !isAssistantHeartbeatAckForDisplay(message),
     ),
   );
 }

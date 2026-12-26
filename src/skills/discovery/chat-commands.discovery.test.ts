@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { mergeNativeCommandSpecs } from "../../auto-reply/commands-registry.js";
 import { createSkillCommandLoaders } from "../../auto-reply/reply/skill-command-loaders.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -53,13 +54,13 @@ async function remoteFixture(name: string, description: string, bins?: string[])
   const release = registerAgentWorkspaceAccess(gateway, {
     bridge: bridge(),
     loadSkills: async (request) => ({
-      ...readWorkspaceSkillSources({
+      ...(await readWorkspaceSkillSources({
         ...request,
         sourcePlan:
           bins && request.sourcePlan.roots.length === 0
             ? request.sourcePlan
             : resolveWorkspaceSkillSourcePlan(remote, { workspaceOnly: true }),
-      }),
+      })),
       ...(bins ? { runtime: { platform: process.platform, bins } } : {}),
     }),
   });
@@ -87,28 +88,106 @@ function menuNames(cfg: OpenClawConfig, workspace: string) {
 }
 
 describe("skill command discovery through workspace loading", () => {
-  it("keeps distinct commands across workspaces with truncated-name collisions", async () => {
+  it("advertises agent-local aliases and omits shortcuts that select different skills", async () => {
     const root = tempDirs.make("agent-skill-command-collision-");
-    const firstName = `${"a".repeat(31)}-one`;
-    const secondName = `${"a".repeat(31)}-two`;
-    const entries = Object.fromEntries(
-      await Promise.all(
-        [firstName, secondName].map(async (name, index) => {
-          const workspace = path.join(root, String(index));
-          await putSkill(path.join(workspace, "skills"), name);
-          const agent = { workspace, skills: [name] };
-          return [String(index), agent] as const;
-        }),
-      ),
-    );
-    const cfg = configFor(entries, { allowBundled: [] });
+    const prefix = "a".repeat(31);
+    const first = path.join(root, "first");
+    const second = path.join(root, "second");
+    for (const [workspace, names] of [
+      [first, ["code-review", "manual", `${prefix}-one`]],
+      [
+        second,
+        ["code_review", "code_review_2", "code-review", "code-review-3", "manual", `${prefix}-two`],
+      ],
+    ] as const) {
+      await Promise.all(names.map((name) => putSkill(path.join(workspace, "skills"), name)));
+    }
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: { first: { workspace: first }, second: { workspace: second } },
+      },
+      plugins: { enabled: false },
+      skills: { allowBundled: [], load: { watch: false } },
+    };
     await withBundledDir(root, async () => {
-      const commands = await prepareSkillCommandsForAgents({ cfg, agentIds: ["0", "1"] });
-      expect(commands.map(({ skillName, name }) => ({ skillName, name }))).toEqual([
-        { skillName: firstName, name: `${"a".repeat(31)}_` },
-        { skillName: secondName, name: `${"a".repeat(30)}_2` },
+      const shared = await prepareSkillCommandsForAgents({ cfg, agentIds: ["first", "second"] });
+      const local = await prepareSkillCommandsForAgents({ cfg, agentIds: ["second"] });
+      expect(local.find((cmd) => cmd.skillName === `${prefix}-two`)?.name).toBe(`${prefix}_`);
+      expect(shared.find((cmd) => cmd.skillName === "code-review-3")?.name).toBe("code_review_3_2");
+      for (const cmd of shared) {
+        expect(
+          resolveSkillCommandInvocation({
+            commandBodyNormalized: `/${cmd.name}`,
+            skillCommands: local,
+          })?.command.skillName,
+        ).toBe(cmd.skillName);
+      }
+      expect(shared.map((cmd) => cmd.name).toSorted()).toEqual([
+        "code_review_2",
+        "code_review_3",
+        "code_review_3_2",
+        "manual",
       ]);
+      for (const [id, dir] of [
+        ["first", first],
+        ["second", second],
+      ] as const) {
+        const commands =
+          id === "second" ? local : await prepareSkillCommandsForAgents({ cfg, agentIds: [id] });
+        const manual = resolveSkillCommandInvocation({
+          commandBodyNormalized: "/manual",
+          skillCommands: commands,
+        });
+        expect(manual?.command.skillFile).toBe(
+          await fs.realpath(path.join(dir, "skills/manual/SKILL.md")),
+        );
+      }
     });
+  });
+
+  it("keeps a numbered alias that only one agent uses and reserves a genuinely ambiguous alias", async () => {
+    const root = tempDirs.make("shared-skill-alias-");
+    const first = path.join(root, "first");
+    const second = path.join(root, "second");
+    const common = path.join(root, "common");
+    await putSkill(common, "code-review");
+    await putSkill(path.join(first, "skills"), "code_review");
+    await fs.mkdir(second);
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: { first: { workspace: first }, second: { workspace: second } },
+      },
+      plugins: { enabled: false },
+      skills: { allowBundled: [], load: { extraDirs: [common], watch: false } },
+    };
+    const reserved = new Set<string>();
+    const shared = await prepareSkillCommandsForAgents({ cfg, collectReservedNames: reserved });
+    expect(shared.map(({ name, skillName }) => [name, skillName])).toEqual([
+      ["code_review_2", "code-review"],
+    ]);
+    for (const [agentId, expected] of [
+      ["first", "code-review"],
+      ["second", undefined],
+    ] as const) {
+      const local = await prepareSkillCommandsForAgents({ cfg, agentIds: [agentId] });
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/code_review_2",
+          skillCommands: local,
+        })?.command.skillName,
+      ).toBe(expected);
+    }
+    const plugin = { name: "code_review", description: "Plugin command", acceptsArgs: false };
+    const other = { ...plugin, name: "other" };
+    expect(
+      mergeNativeCommandSpecs({
+        primary: [],
+        secondary: [plugin, other],
+        reservedSecondaryNames: reserved,
+      }),
+    ).toEqual([other]);
   });
 
   it("discovers remote skills while keeping live and retired native menus Gateway-only", async () => {
@@ -142,7 +221,6 @@ describe("skill command discovery through workspace loading", () => {
   });
 
   it("loads Gateway bundled instructions with Harness binary eligibility despite a workspace collision", async () => {
-    // Host facts differ from the Gateway; command filtering must use these facts.
     const { root, release, params } = await remoteFixture("control-ui", "Workspace replacement", [
       "remote-dashboard-helper",
     ]);
@@ -208,7 +286,6 @@ describe("skill command discovery through workspace loading", () => {
           ...params,
           includeAllowlistHidden: true,
         });
-        // Learned (Workshop) skills belong to their agent and bypass its allowlist.
         const visible = source === "workshop" ? ["allowed", "hidden"] : ["allowed"];
         expect(skillNames(skillCommands)).toEqual(visible);
         expect(await prepareSkillCommandsForAgents({ cfg: config, agentIds: ["alpha"] })).toEqual(
@@ -232,8 +309,6 @@ describe("skill command discovery through workspace loading", () => {
     },
   );
 
-  // The Gateway preview takes the same host routing from the registry; the commands.list
-  // owner proves that half in commands.project-skills.test.ts.
   it("keeps a created session's registered project root Gateway-owned", async () => {
     const root = tempDirs.make("node-agent-created-project-");
     const gateway = path.join(root, "missing-gateway-workspace");
@@ -251,7 +326,6 @@ describe("skill command discovery through workspace loading", () => {
       const skills = skillNames(await load()).toSorted();
       return { skills, nodeRoots: [...node.executionRoots] };
     };
-    // Reply-path loaders and the commands.list catalog resolve a session's root alike.
     const sessionCommands = async (entry: Record<string, unknown>) => {
       const sessionEntry: SessionEntry = { sessionId: "s", updatedAt: 0, ...entry };
       const reply = await observe(() =>
@@ -266,21 +340,17 @@ describe("skill command discovery through workspace loading", () => {
     };
     const both = ["gateway-project-skill", "node-agent-skill"];
     await withBundledDir(root, async () => {
-      // sessions.create records a registered project as projectId plus its admitted spawnedCwd.
       expect(await sessionCommands({ projectId: "registered-alpha", spawnedCwd: project })).toEqual(
         { skills: both, nodeRoots: [undefined] },
       );
-      // A cwd without a registered project is node-owned: the node is asked, the Gateway never reads it.
       expect(await sessionCommands({ spawnedCwd: project })).toEqual({
         skills: ["node-agent-skill"],
         nodeRoots: [project],
       });
-      // The agent-workspace pseudo-project is the node workspace itself.
       expect(await sessionCommands({ projectId: "workspace:main", spawnedCwd: project })).toEqual({
         skills: ["node-agent-skill"],
         nodeRoots: [project],
       });
-      // Managed worktrees keep their canonical Gateway source.
       const worktree = {
         id: "wt",
         branch: "main",
@@ -288,6 +358,10 @@ describe("skill command discovery through workspace loading", () => {
         canonicalWorkspaceDir: project,
       };
       expect((await sessionCommands({ worktree })).skills).toEqual(both);
+      const toolOverrides = { skills: { "node-agent-skill": false } };
+      expect((await sessionCommands({ worktree, toolOverrides })).skills).toEqual([
+        "gateway-project-skill",
+      ]);
     });
   });
 

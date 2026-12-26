@@ -16,16 +16,17 @@ const effectGate = await vi.hoisted(async () =>
 vi.mock("openclaw/plugin-sdk/fetch-runtime", effectGate.mockRuntime);
 
 const dnsGate = vi.hoisted(() => ({ prepare: undefined as (() => Promise<void>) | undefined }));
-// Delay external DNS preparation while preserving the real guard and HTTP transport.
 vi.mock("node:dns/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:dns/promises")>();
-  return {
-    ...actual,
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
     lookup: async (...args: Parameters<typeof actual.lookup>) => {
       await dnsGate.prepare?.();
       return actual.lookup(...args);
     },
   };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
 const LOOPBACK_RESPONSE_BYTES = 18 * 1024 * 1024;
@@ -143,7 +144,6 @@ function createOversizedJsonServer(): { server: Server; closed: Promise<number> 
       closed.resolve(sentBytes);
     });
     req.on("aborted", () => res.destroy());
-    // pipe owns backpressure; response closure stops the remaining generator.
     stream.pipe(res);
   });
   return { server, closed: closed.promise };
@@ -610,7 +610,6 @@ describe("createClickClackClient websocket", () => {
     ["accepts a valid frame above the request limit", CLICKCLACK_REQUEST_BODY_LIMIT_BYTES, true],
     ["rejects a frame above the inbound limit", CLICKCLACK_INBOUND_JSON_LIMIT_BYTES + 1, false],
   ] as const)("%s", async (_label, size, delivered) => {
-    // Accepted request payloads grow when the server wraps them as events.
     const frame = delivered
       ? JSON.stringify({
           id: "evt-1",

@@ -1,4 +1,6 @@
-/** Production-private runtime seam for bundled and separately published official plugins. */
+import type { resolveSandboxedSessionCreation as ResolveSandboxedSessionCreation } from "../gateway/operator-session-run.js";
+import type { TrustedSessionCreation } from "../gateway/session-creation-provenance.js";
+
 export {
   registerRealtimeVoiceSelection,
   type RealtimeVoiceSelectionHandle,
@@ -7,6 +9,12 @@ export {
 } from "../talk/voice-selection-control.js";
 export type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
 export { projectInternalRealtimeVoicePublicConfig } from "../talk/provider-internal.js";
+export type {
+  RealtimeVoiceBrowserSessionCreateRequest,
+  RealtimeVoiceBridgeCreateRequest,
+  RealtimeVoiceProviderConfiguredContext,
+  RealtimeVoiceProviderResolveConfigContext,
+} from "../talk/provider-contexts.js";
 export type {
   OpenAICompatibleRealtimeAudioFormat,
   RealtimeVoiceAudioFormat,
@@ -20,14 +28,10 @@ export type {
   RealtimeVoiceCloseDisposition,
   RealtimeVoiceCloseOptions,
   RealtimeVoiceBrowserSession,
-  RealtimeVoiceBrowserSessionCreateRequest,
   RealtimeVoiceGatewayControl,
-  RealtimeVoiceBridgeCreateRequest,
   RealtimeVoiceProviderCapabilities,
   RealtimeVoiceCloseReason,
   RealtimeVoiceProviderConfig,
-  RealtimeVoiceProviderConfiguredContext,
-  RealtimeVoiceProviderResolveConfigContext,
   RealtimeVoiceResponseError,
   RealtimeVoiceResponseOutcome,
   RealtimeVoiceRole,
@@ -103,8 +107,17 @@ export {
   resolveRealtimeVoiceSessionPolicy,
   type RealtimeVoiceWakeNamePolicy,
 } from "../talk/realtime-session-policy.js";
+export async function resolveSandboxedSessionCreation(
+  ...args: Parameters<typeof ResolveSandboxedSessionCreation>
+): Promise<TrustedSessionCreation | undefined> {
+  const runtime = await import("../gateway/operator-session-run.js");
+  return runtime.resolveSandboxedSessionCreation(...args);
+}
+
+export { sessionWorkTargetFromEntry } from "../config/sessions/session-work-start.js";
 export {
   assertRealtimeVoiceAgentConsultModelSelectionUnlocked,
+  assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync,
   consultRealtimeVoiceAgent,
   REALTIME_VOICE_AGENT_CONSULT_SENDER_AUTH_VERSION,
 } from "../talk/agent-consult-runtime.js";

@@ -1,7 +1,14 @@
 import { expect, it } from "vitest";
 import type { AssistantMessage } from "../../llm/types.js";
+import { prepareTerminalAssistantReply } from "../assistant-terminal-reply.js";
 import type { EmbeddedRunAttemptResult } from "../embedded-agent-runner/run/types.js";
-import { createAttemptResult, createFinalAssistant } from "./lifecycle.test-support.js";
+import { runAgentHarnessLifecycleFinalization } from "./lifecycle.js";
+import {
+  createAttemptResult,
+  createFinalAssistant,
+  createFinalizationParams,
+  createLifecycleHarness,
+} from "./lifecycle.test-support.js";
 import { EmptySettledTurnFinalizationError } from "./settled-turn-finalization-outcome.js";
 import {
   assertSettledTurnFinalizationResult,
@@ -15,9 +22,7 @@ function safeResult(
   return { assistant: { ...createFinalAssistant(), ...assistant } };
 }
 
-function successfulAttempt(
-  overrides: Partial<EmbeddedRunAttemptResult> = {},
-): EmbeddedRunAttemptResult {
+function successfulAttempt(overrides: Partial<EmbeddedRunAttemptResult>): EmbeddedRunAttemptResult {
   const assistant = createFinalAssistant();
   return {
     ...createAttemptResult(),
@@ -40,6 +45,23 @@ it("classifies a normally completed empty rendered answer", () => {
     expect(error).toBeInstanceOf(EmptySettledTurnFinalizationError);
     expect((error as EmptySettledTurnFinalizationError).result).toMatchObject(result);
   }
+});
+
+it("accepts a media-only answer", () => {
+  const result = safeResult({ content: [{ type: "text", text: "MEDIA:./reply.txt" }] });
+
+  // The prepared text keeps the directive so reply payloads still attach the file.
+  expect(assertSettledTurnFinalizationResult(result).preparedTerminalReply.text).toBe(
+    "MEDIA:./reply.txt",
+  );
+});
+
+it("classifies a voice tag without media as empty", () => {
+  expect(() =>
+    assertSettledTurnFinalizationResult(
+      safeResult({ content: [{ type: "text", text: "[[audio_as_voice]]" }] }),
+    ),
+  ).toThrow(EmptySettledTurnFinalizationError);
 });
 
 it.each<[string, AgentHarnessSettledTurnFinalizationResult]>([
@@ -65,6 +87,53 @@ it.each<[string, AgentHarnessSettledTurnFinalizationResult]>([
 ])("rejects invalid finals: %s", (error, result) => {
   expect(() => assertSettledTurnFinalizationResult(result)).toThrow(error);
 });
+
+it.each([
+  ["MEDIA:./reply.txt", "answered"],
+  ["[[audio_as_voice]]", "empty"],
+] as const)("classifies a prepared built-in finalization of %s as %s", async (text, outcome) => {
+  const assistant = { ...createFinalAssistant(), content: [{ type: "text" as const, text }] };
+  const attempt = successfulAttempt({
+    messagesSnapshot: [assistant],
+    assistantTexts: [text],
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    currentAttemptCompletedAssistant: assistant,
+    preparedTerminalReply: prepareTerminalAssistantReply(assistant),
+  });
+  const result = await runAgentHarnessLifecycleFinalization(
+    createLifecycleHarness(),
+    createFinalizationParams(),
+    async () => projectSettledTurnFinalizationAttemptResult(attempt),
+  );
+
+  expect(result.outcome).toBe(outcome);
+});
+
+it.each([
+  ["MEDIA:./reply.txt", "answered"],
+  ["[[audio_as_voice]]", "empty"],
+] as const)(
+  "keeps an unprepared finalization of %s %s through revalidation",
+  async (text, outcome) => {
+    const assistant = { ...createFinalAssistant(), content: [{ type: "text" as const, text }] };
+    const attempt = successfulAttempt({
+      messagesSnapshot: [assistant],
+      assistantTexts: [text],
+      lastAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      currentAttemptCompletedAssistant: assistant,
+      preparedTerminalReply: undefined,
+    });
+    const result = await runAgentHarnessLifecycleFinalization(
+      createLifecycleHarness(),
+      createFinalizationParams(),
+      async () => projectSettledTurnFinalizationAttemptResult(attempt),
+    );
+
+    expect(result.outcome).toBe(outcome);
+  },
+);
 
 it("projects a successful full attempt into the narrow result", () => {
   const attempt = successfulAttempt({ lastAssistantTextMessageIndex: 2 });

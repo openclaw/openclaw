@@ -81,7 +81,6 @@ describe("normalizePluginsConfig", () => {
         expect(Object.isFrozen(value)).toBe(true);
       }
     }
-    // Mutable sources can change in place, so every read normalizes again.
     const mutable = { entries: { "voice-call": { enabled: true } } };
     expect(normalizePluginsConfig(mutable)).not.toBe(normalizePluginsConfig(mutable));
   });
@@ -112,12 +111,14 @@ describe("normalizePluginsConfig", () => {
       {
         allowPromptModification: false,
         allowConversationAccess: true,
+        allowModelRequest: true,
         timeoutMs: 250,
         timeouts: { before_prompt_build: 90_000, agent_end: 60_000 },
       },
       {
         allowPromptModification: false,
         allowConversationAccess: true,
+        allowModelRequest: true,
         timeoutMs: 250,
         timeouts: { before_prompt_build: 90_000, agent_end: 60_000 },
       },
@@ -127,6 +128,7 @@ describe("normalizePluginsConfig", () => {
       {
         allowPromptModification: "nope",
         allowConversationAccess: "nope",
+        allowModelRequest: "yes",
         timeoutMs: 0,
         timeouts: { before_prompt_build: 900_000 },
       },
@@ -194,7 +196,6 @@ describe("resolveEffectivePluginActivationState", () => {
   it.each([
     ["multi-channel", false, true, true],
     ["multi-channel", false, undefined, true],
-    // Manifest ownership overrides the same-named built-in channel.
     ["telegram", false, false, false],
     ["telegram", undefined, undefined, true],
   ] as const)(
@@ -430,7 +431,7 @@ describe("context engine ownership", () => {
     { id: owner, contextEngineIds: [engine, "second-engine"] },
     { id: "legacy-plugin" },
   ];
-  const engineConfig = (contextEngine = engine, policy: OpenClawConfig["plugins"] = {}) => ({
+  const engineConfig = (contextEngine: string, policy: OpenClawConfig["plugins"]) => ({
     plugins: { ...policy, slots: { contextEngine } },
   });
   const resolve = (policy: OpenClawConfig["plugins"] = {}, owners = records) =>

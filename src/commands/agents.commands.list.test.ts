@@ -17,12 +17,16 @@ import { withTestDir } from "../test-helpers/temp-dir.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { withEnvAsync } from "../test-utils/env.js";
 
-const mocks = vi.hoisted(() => ({
-  plugins: vi.fn<() => ChannelPlugin[]>(() => []),
-  provenance: vi.fn(),
-  displayProvenance: vi.fn(),
-  config: vi.fn(),
-}));
+const mocks = vi.hoisted(() => {
+  const plugins = vi.fn<() => ChannelPlugin[]>(() => []);
+  return {
+    plugins,
+    asyncPlugins: vi.fn(async () => plugins()),
+    provenance: vi.fn(),
+    displayProvenance: vi.fn(),
+    config: vi.fn(),
+  };
+});
 
 // mock-isolation: List fixture-owned configurations without reading operator state.
 vi.mock("./config-validation.js", () => ({ requireValidConfig: mocks.config }));
@@ -30,6 +34,7 @@ vi.mock("./config-validation.js", () => ({ requireValidConfig: mocks.config }));
 // mock-isolation: Use synthetic plugin descriptors, retaining the command's real provider projection.
 vi.mock("../channels/plugins/read-only.js", () => ({
   listReadOnlyChannelPluginsForConfig: mocks.plugins,
+  listReadOnlyChannelPluginsForConfigAsync: mocks.asyncPlugins,
 }));
 
 // mock-isolation: Control provenance rows without opening the state database.
@@ -75,6 +80,19 @@ describe("agentsListCommand", () => {
   beforeEach(() => {
     setEntries({ main: {} }, telegramBinding);
     mocks.plugins.mockReturnValue([telegramPlugin()]);
+  });
+  it.each([false, true])("shows rules for an unlisted main agent with tree=%s", async (tree) => {
+    setEntries({ office: {} }, [
+      { agentId: "main", match: { channel: "telegram", accountId: "sun" } },
+      { agentId: "office", match: { channel: "telegram", accountId: "moon" } },
+    ]);
+    const { text } = await list({ tree, bindings: true });
+    expect(text).toContain("Routing rules for unlisted agents:");
+    expect(text).toContain("main: telegram accountId=sun");
+    expect(text.match(/accountId=moon/g)).toHaveLength(1);
+    expect((await list({ tree })).text).not.toContain("unlisted agents");
+    setEntries({ main: {} }, telegramBinding);
+    expect((await list({ tree, bindings: true })).text).not.toContain("unlisted agents");
   });
   it("keeps the migrated default in JSON after reloading explicit ownership", async () => {
     const migrated = createCanonicalAgentConfigFixture({
@@ -272,7 +290,7 @@ async function listProviders(cfg: OpenClawConfig = {}, bindings: AgentRouteBindi
 
 const plugin = (
   id: string,
-  config: Partial<Plugin["config"]> = {},
+  config: Partial<Plugin["config"]>,
   accounts: ChannelAccountSnapshot[] = [{ accountId: "default" }],
   label = id,
 ): Plugin => ({
@@ -422,6 +440,7 @@ describe("agent provider inventories", () => {
     const bindings = providerMocks.plugins().map((entry) => route(entry.id, "*"));
     bindings.push(route("feishu"));
     providerMocks.plugins.mockClear();
+    providerMocks.asyncPlugins.mockClear();
     const output = await listProviders(cfg, bindings);
     expectProviders(output, [
       "workchat default (Work): linked",
@@ -442,7 +461,7 @@ describe("agent provider inventories", () => {
     expect(isLinked).not.toHaveBeenCalled();
     expect(calls).toEqual(raw.config.listAccountIds(cfg));
     expect(cfg.channels?.imessage?.accounts?.Alpha?.name).toBe("Alias");
-    expect(providerMocks.plugins).toHaveBeenCalledWith(expect.objectContaining(cfg), {
+    expect(providerMocks.asyncPlugins).toHaveBeenCalledWith(expect.objectContaining(cfg), {
       includeSetupFallbackPlugins: false,
     });
   });
@@ -454,6 +473,16 @@ describe("agent provider inventories", () => {
       }),
     ]);
     await expect(listProviders()).rejects.toThrow("plugin crash");
+  });
+
+  it("keeps explicit routes visible when the channel plugin is unavailable", async () => {
+    providerMocks.normalize.mockReturnValue(null);
+    expect(await listProviders({}, [route("AcmeChat", "work")])).toMatchObject([
+      {
+        routes: ["acmechat work"],
+        providers: ["acmechat work: unknown"],
+      },
+    ]);
   });
 
   it("renders canonical account scopes, deduplicating aliases without merging wildcard diagnostics", async () => {

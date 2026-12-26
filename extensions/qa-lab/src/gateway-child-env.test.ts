@@ -1,3 +1,5 @@
+import { lstat } from "node:fs/promises";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createQaGatewaySetupHarness } from "./gateway-child-setup.test-support.js";
 
@@ -5,6 +7,13 @@ const setup = createQaGatewaySetupHarness();
 afterEach(() => setup.cleanup());
 
 describe("QA child service identity", () => {
+  it.skipIf(process.platform === "win32")("creates private state, home and XDG roots", async () => {
+    const { tempRoot } = await setup.prepare();
+    for (const name of ["state", "home", "xdg-config", "xdg-data", "xdg-cache"]) {
+      expect((await lstat(path.join(tempRoot, name))).mode & 0o777, name).toBe(0o700);
+    }
+  });
+
   it("keeps cron suppression under the child's runtime controls", async () => {
     expect(
       (await setup.prepare({}, { OPENCLAW_SKIP_CRON: "1" })).env.OPENCLAW_SKIP_CRON,

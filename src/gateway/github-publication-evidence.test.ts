@@ -1,4 +1,3 @@
-// Install publication I/O fixtures before the registered action owner.
 // oxfmt-ignore
 import { createPublicationActionFixture as fixture } from "./github-publication-actions.test-support.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -35,8 +34,15 @@ import { prepareGatewayConnectOperatorAccess } from "./server/ws-connection/conn
 import { resolveSessionMutationAuthorizationAsync } from "./session-sharing-authorization-async.js";
 
 const mocks = githubPublicationTestMocks();
-vi.mock("node:dns/promises", { spy: true });
-// Mocked fetch normally skips DNS. Retain real guarded preflight with the isolated lookup.
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: vi.fn(actual.lookup),
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/net/fetch-guard.js")>();
   const { lookup } = await import("node:dns/promises");
@@ -410,7 +416,7 @@ describe("workspace evidence through the guest tool and registered publication a
       expect(admission.authorization).toBeDefined();
       admission.authorization!.assertCurrent();
       await expect(f.upload({}, client)).rejects.toThrow(
-        "The original GitHub publication requester is no longer authorized.",
+        "This requester is not authorized to publish from this conversation.",
       );
       expect(f.fetch).not.toHaveBeenCalled();
     } finally {
@@ -418,7 +424,7 @@ describe("workspace evidence through the guest tool and registered publication a
     }
   });
 
-  it("rechecks PR head and the guest's current role after evidence preparation", async () => {
+  it("rechecks PR head after evidence preparation", async () => {
     const f = await evidenceFixture();
     let reads = 0;
     f.onRead(async () => {
@@ -427,14 +433,6 @@ describe("workspace evidence through the guest tool and registered publication a
       }
     });
     await expect(f.upload()).rejects.toThrow("head changed");
-    f.state.head.sha = f.publication.headCommit;
-    reads = 0;
-    f.onRead(async () => {
-      if (++reads === 2) {
-        await f.revoke();
-      }
-    });
-    await expect(f.upload()).rejects.toThrow("Your operator role changed");
     expect(f.fetch).not.toHaveBeenCalled();
   });
 

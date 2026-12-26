@@ -83,7 +83,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
         resetGlobalHookRunner();
         resetPluginRuntimeStateForTest();
       }
-      // Worker lease retirement still needs its original shared-state file.
       await closeAgents();
       await closeOpenClawStateDatabaseAsync();
       closeOpenClawStateDatabaseForTest();
@@ -218,8 +217,17 @@ function readStored(id: string) {
     .get(id);
 }
 
-async function registerHooks() {
+async function registerHooks(knowledge?: "full" | "memory-backend") {
   const config: OpenClawConfig = { agents: { ownership: "explicit", entries: { main: {} } } };
+  if (knowledge) {
+    config.plugins = {
+      slots: { memory: "knowledge" },
+      entries: {
+        knowledge: { enabled: true },
+        "memory-core": { memoryBackend: knowledge === "memory-backend" },
+      },
+    };
+  }
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   const builder = createPluginRegistry({
     logger,
@@ -232,15 +240,15 @@ async function registerHooks() {
     kind: "memory",
     contracts: manifest.contracts,
   });
+  record.memoryBackend = knowledge === "memory-backend";
   builder.registry.plugins.push(record);
-  plugin.register(builder.createApi(record, { config, registrationMode: "full" }));
+  plugin.register(builder.createApi(record, { config, registrationMode: knowledge ?? "full" }));
   setActivePluginRegistry(builder.registry);
   initializeGlobalHookRunner(builder.registry);
   const runner = getGlobalHookRunner();
   if (!runner) {
     throw new Error("Expected the real registered hook runner");
   }
-  // Finish lazy hook loading before the writer barrier; loading delay is not admission proof.
   await runner.runBeforePromptBuild({ prompt: "", messages: [] }, { ...context, trigger: "user" });
   return { runner, logger, registry: builder.registry, config };
 }
@@ -319,12 +327,22 @@ describe("standing-intent admitted operations", () => {
     expect(predecessor.warn).not.toHaveBeenCalled();
   });
 
+  it("keeps learned deadlines across a service reload instead of sweeping every agent", async () => {
+    const predecessor = maintenance();
+    await predecessor.clock.wake();
+    await seed({ nowMs: 1_000, expiresAt: 5_000 });
+    await predecessor.clock.wake();
+    expect(predecessor.gateway.nextWakeAtMs).toBe(5_000);
+    predecessor.stop();
+    const reloaded = maintenance();
+    expect(reloaded.gateway.nextWakeAtMs).toBe(5_000);
+  });
+
   it("reuses service-owned absence without hiding a queued creation or another agent", async () => {
     const { clock, stop } = maintenance();
     await clock.wake();
     const match = () => matchStandingIntents({ agentId: "main", prompt: "launch", nowMs: 1_000 });
     await expect(match()).resolves.toEqual([]);
-    // Startup recovery must not create an unused agent database.
     expect(fs.existsSync(resolveOpenClawAgentSqlitePath({ agentId: "main" }))).toBe(false);
 
     const other = await seed({ agentId: "other" });
@@ -471,6 +489,31 @@ describe("standing-intent admitted operations", () => {
     },
   );
 
+  it.each(["full", "memory-backend"] as const)(
+    "fires an armed intent only on active workspace registration alongside Knowledge (%s)",
+    async (mode) => {
+      const existing = await seed();
+      const { runner, registry } = await registerHooks(mode);
+      if (mode === "memory-backend") {
+        expect(registry.memoryBackends.map(({ pluginId }) => pluginId)).toEqual(["memory-core"]);
+        expect(registry.tools).toEqual([]);
+        expect(registry.typedHooks).toEqual([]);
+        expect(registry.services).toEqual([]);
+        expect(registry.cliRegistrars).toEqual([]);
+        expect(Object.keys(registry.gatewayHandlers)).toEqual([]);
+        expect((await promptHook(runner))?.prependContext).toBeUndefined();
+        expect(readStored(existing.id)).toMatchObject({ fire_count: 0, status: "armed" });
+        return;
+      }
+      expect(registry.tools.flatMap((tool) => tool.names)).toEqual(["intent"]);
+      expect(registry.services.map(({ service }) => service.id)).toEqual([
+        "memory-core-standing-intents",
+      ]);
+      expect((await promptHook(runner))?.prependContext).toContain("Confirm the rollback owner.");
+      expect(readStored(existing.id)).toMatchObject({ fire_count: 1, status: "done" });
+    },
+  );
+
   it("waits for the registered prompt hook's claim before injecting context", async () => {
     const existing = await seed();
     const { runner } = await registerHooks();
@@ -520,8 +563,6 @@ describe("standing-intent admitted operations", () => {
   it("preserves a queued live caller after an expired hook and a cold database reopen", async () => {
     const existing = await seed();
     const { runner } = await registerHooks();
-    // Drain before either caller captures its capability, then hold only admission.
-    // Closing again at release would revoke the live caller's capability too.
     const held = await holdWriter(undefined, () => closeOpenClawAgentDatabasesAsync(stateDir));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const hookWork = keep(promptHook(runner));
@@ -554,7 +595,6 @@ describe("standing-intent admitted operations", () => {
     expect(fs.statSync(replacementPath)).not.toMatchObject({ dev, ino });
 
     const held = await holdWriter(() => {
-      // No worker has entered this queued operation; do not await our own writer drain.
       closeOpenClawAgentDatabasesForTest();
       expect(sourceDb.isOpen).toBe(false);
       fs.renameSync(databasePath, retiredPath);
@@ -564,9 +604,8 @@ describe("standing-intent admitted operations", () => {
     const work = keep(seed());
     await expectWaiting(work, held.entered);
     held.release();
-    // Either physical admission or the captured executor can refuse the retired source first.
     await expect(work).rejects.toThrow(
-      /^Agent database (target changed before write admission|execution admission is closed)$/,
+      /^Agent database (target changed before write admission|execution admission is closed|Worker owner is closed: admission revoked)$/,
     );
     await held.done;
     await closeAgents();
@@ -589,7 +628,6 @@ describe("standing-intent admitted operations", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(100);
     const work = keep(matchStandingIntents({ agentId: "main", prompt: "launch" }));
     await expectWaiting(work, held.entered);
-    // Only queue-time host reads see 100; the admitted native worker keeps its real clock.
     clock.mockRestore();
     held.release();
     await expect(work).resolves.toEqual([]);

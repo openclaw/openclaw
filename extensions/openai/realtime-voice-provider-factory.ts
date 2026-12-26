@@ -27,13 +27,16 @@ import {
   OPENAI_QUICKSILVER_CAPABILITIES,
   isOpenAIGptLiveModel,
   isOpenAIGptLiveSubscriptionModel,
+  requiresOpenAIGptLiveSubscriptionAuth,
   resolveOpenAIQuicksilverVoiceCapabilities,
+  supportsOpenAIGptLiveVideo,
 } from "./realtime-quicksilver.js";
 import { OpenAIRealtimeBridge } from "./realtime-voice-bridge.js";
 import {
   OPENAI_REALTIME_CAPABILITIES,
   OPENAI_REALTIME_CONFIGURED_API_KEY_REJECTED,
   OPENAI_REALTIME_DEFAULT_MODEL,
+  OPENAI_REALTIME_DEFAULT_VOICE,
   OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
   OPENAI_REALTIME_MODELS,
   OPENAI_REALTIME_PLATFORM_AUTH_REQUIRED,
@@ -48,6 +51,8 @@ import {
   normalizeOpenAIRealtimeVoice,
   normalizeProviderConfig,
   requireOpenAIRealtimePlatformAuth,
+  resolveOpenAIRealtimeAutoResponse,
+  resolveOpenAIRealtimeInputInterruption,
   resolveOpenAIRealtimePlatformAuth,
   resolveOpenAIQuicksilverBridgeAuth,
   type OpenAIRealtimeVoiceProviderConfig,
@@ -67,7 +72,6 @@ function prepareOpenAIRealtimeVoiceConfig({
   requiredCapabilities,
 }: RealtimeVoiceProviderResolveConfigContext): OpenAIRealtimeVoiceProviderConfig {
   const config = normalizeProviderConfig(rawConfig);
-  // Live delegates natively; GA still owns manually triggered replies and video.
   if (
     !config.model &&
     (surface === "browser-session" || surface === "gateway-relay") &&
@@ -82,7 +86,6 @@ function prepareOpenAIRealtimeVoiceConfig({
   return config;
 }
 
-// Retained for public synchronous SDK calls through 2026-12-31.
 function resolveOpenAIRealtimeVoiceConfig(
   params: RealtimeVoiceProviderResolveConfigContext,
   context: OpenAIRealtimeHost,
@@ -145,6 +148,8 @@ export function buildOpenAIRealtimeVoiceProvider(
     }
     return {
       authParams: { configuredApiKey: config.apiKey, cfg, agentId },
+      model,
+      allowsPlatform: !requiresOpenAIGptLiveSubscriptionAuth(model),
       allowsSubscription: hasBroker && (!isGptLive || isOpenAIGptLiveSubscriptionModel(model)),
     };
   };
@@ -152,16 +157,17 @@ export function buildOpenAIRealtimeVoiceProvider(
     id: "openai",
     label: "OpenAI Realtime Voice",
     defaultModel: OPENAI_REALTIME_DEFAULT_MODEL,
-    // Direct tool bridges retain GA; Talk resolves its account-specific default below.
     models: OPENAI_REALTIME_MODELS,
     voices: OPENAI_REALTIME_VOICES,
     autoSelectOrder: 10,
     capabilities: OPENAI_REALTIME_CAPABILITIES,
-    // Retained for public synchronous SDK calls through 2026-12-31.
     resolveConfig: (params) => resolveOpenAIRealtimeVoiceConfig(params, context),
     resolveConfigAsync: (params) => resolveOpenAIRealtimeVoiceConfigAsync(params, context),
     isConfigured: ({ cfg, providerConfig, agentId }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (requiresOpenAIGptLiveSubscriptionAuth(config.model)) {
+        return false;
+      }
       if (config.azureEndpoint || config.azureDeployment) {
         return hasOpenAIRealtimeApiKeyInput(config.apiKey);
       }
@@ -176,6 +182,9 @@ export function buildOpenAIRealtimeVoiceProvider(
     },
     isConfiguredAsync: async ({ cfg, providerConfig, agentId }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (requiresOpenAIGptLiveSubscriptionAuth(config.model)) {
+        return false;
+      }
       if (config.azureEndpoint || config.azureDeployment) {
         return hasOpenAIRealtimeApiKeyInput(config.apiKey);
       }
@@ -222,6 +231,11 @@ export function buildOpenAIRealtimeVoiceProvider(
                 resolveOpenAIQuicksilverBridgeAuth({ ...authParams, model }, context),
             },
             context,
+          );
+        }
+        if (requiresOpenAIGptLiveSubscriptionAuth(model)) {
+          throw new Error(
+            "gpt-live-1.1-codex requires the ChatGPT voice route in Talk or a Gateway relay",
           );
         }
         return new OpenAIQuicksilverVoiceBridge(
@@ -286,7 +300,7 @@ export function buildOpenAIRealtimeVoiceProvider(
       const voice =
         normalizeOpenAIRealtimeVoice(req.voice) ??
         normalizeOpenAIRealtimeVoice(config.voice) ??
-        "alloy";
+        OPENAI_REALTIME_DEFAULT_VOICE;
       if (req.clientControl) {
         if (!quicksilverBroker) {
           throw new Error("OpenAI realtime browser session broker is unavailable");
@@ -375,8 +389,8 @@ export function buildOpenAIRealtimeVoiceProvider(
             noise_reduction: { type: "near_field" },
             turn_detection: {
               type: "server_vad",
-              create_response: true,
-              interrupt_response: true,
+              create_response: resolveOpenAIRealtimeAutoResponse(),
+              interrupt_response: resolveOpenAIRealtimeInputInterruption(),
               threshold: req.vadThreshold ?? config.vadThreshold,
               prefix_padding_ms: req.prefixPaddingMs ?? config.prefixPaddingMs,
               silence_duration_ms: req.silenceDurationMs ?? config.silenceDurationMs,
@@ -439,9 +453,6 @@ export function buildOpenAIRealtimeVoiceProvider(
         context,
         "https://api.openai.com/v1/realtime/calls",
       );
-      // Strip server-side-only attribution headers: browser direct fetches to
-      // api.openai.com fail CORS preflight when these are present (only
-      // authorization,content-type are allowed by the endpoint's CORS policy).
       const SERVER_ONLY_HEADERS = new Set(["user-agent", "originator", "version"]);
       const browserHeaders = Object.fromEntries(
         Object.entries(headers).filter(([key]) => !SERVER_ONLY_HEADERS.has(key.toLowerCase())),
@@ -466,29 +477,72 @@ export function buildOpenAIRealtimeVoiceProvider(
     const prepared = prepareBrowserSessionAuth({ cfg, providerConfig, agentId });
     return (
       prepared &&
-      ((await hasOpenAIRealtimePlatformAuthInputAsync(prepared.authParams, context)) ||
+      ((prepared.allowsPlatform &&
+        (await hasOpenAIRealtimePlatformAuthInputAsync(prepared.authParams, context))) ||
         (prepared.allowsSubscription &&
           (await hasOpenAIChatGptSubscriptionAuthInputAsync({ cfg, agentId }, context))))
     );
   };
-  const projectGptLiveCapabilities = (model: string, supportsGatewayControl = false) => ({
+  const projectGptLiveCapabilities = (
+    model: string,
+    supportsGatewayControl = false,
+    supportsVideo = false,
+  ) => ({
     ...OPENAI_REALTIME_CAPABILITIES,
     ...OPENAI_QUICKSILVER_CAPABILITIES,
+    supportsWebRTCVideo: supportsVideo && supportsOpenAIGptLiveVideo(model),
     ...resolveOpenAIQuicksilverVoiceCapabilities(model),
     ...(supportsGatewayControl ? { supportsGatewayControl: true } : {}),
   });
   const internalApi: InternalRealtimeVoiceProviderApi = {
-    // Retained for public synchronous SDK calls through 2026-12-31.
     isBrowserSessionConfigured: ({ cfg, providerConfig, agentId }) => {
       const prepared = prepareBrowserSessionAuth({ cfg, providerConfig, agentId });
       return (
         prepared &&
-        (hasOpenAIRealtimePlatformAuthInput(prepared.authParams, context) ||
+        ((prepared.allowsPlatform &&
+          hasOpenAIRealtimePlatformAuthInput(prepared.authParams, context)) ||
           (prepared.allowsSubscription &&
             hasOpenAIChatGptSubscriptionAuthInput({ cfg, agentId }, context)))
       );
     },
     isBrowserSessionConfiguredAsync,
+    resolveBrowserSessionAuthRoute: async ({ cfg, providerConfig, agentId }) => {
+      const prepared = prepareBrowserSessionAuth({ cfg, providerConfig, agentId });
+      if (!prepared) {
+        return undefined;
+      }
+      const routes = isOpenAIGptLiveSubscriptionModel(prepared.model)
+        ? (["chatgpt-sign-in", "api-key"] as const)
+        : (["api-key", "chatgpt-sign-in"] as const);
+      for (const route of routes) {
+        if (route === "api-key") {
+          if (
+            prepared.allowsPlatform &&
+            (await hasOpenAIRealtimePlatformAuthInputAsync(prepared.authParams, context))
+          ) {
+            return route;
+          }
+        } else if (prepared.allowsSubscription) {
+          if (
+            await hasOpenAIChatGptSubscriptionAuthInputAsync(
+              { cfg, agentId, profileTypes: ["oauth"] },
+              context,
+            )
+          ) {
+            return route;
+          }
+          if (
+            await hasOpenAIChatGptSubscriptionAuthInputAsync(
+              { cfg, agentId, profileTypes: ["token"] },
+              context,
+            )
+          ) {
+            return undefined;
+          }
+        }
+      }
+      return undefined;
+    },
     resolveBrowserSessionCapabilities: ({ cfg, providerConfig, agentId, model, clientControl }) => {
       const config = normalizeProviderConfig(providerConfig);
       if (config.baseUrl) {
@@ -496,7 +550,6 @@ export function buildOpenAIRealtimeVoiceProvider(
       }
       const effectiveModel = model ?? config.model ?? "";
       if (isOpenAIGptLiveModel(effectiveModel)) {
-        // Native delegation callbacks alone do not grant Gateway control of client media.
         const supportsGatewayControl =
           clientControl?.owner === "gateway" &&
           internalApi.isBrowserSessionConfigured({
@@ -504,7 +557,7 @@ export function buildOpenAIRealtimeVoiceProvider(
             providerConfig: { ...providerConfig, model: effectiveModel },
             agentId,
           });
-        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl);
+        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl, true);
       }
       return {
         ...OPENAI_REALTIME_CAPABILITIES,
@@ -530,7 +583,6 @@ export function buildOpenAIRealtimeVoiceProvider(
       }
       const effectiveModel = model ?? config.model ?? "";
       if (isOpenAIGptLiveModel(effectiveModel)) {
-        // Native delegation callbacks alone do not grant Gateway control of client media.
         const supportsGatewayControl =
           clientControl?.owner === "gateway" &&
           (await isBrowserSessionConfiguredAsync({
@@ -538,7 +590,7 @@ export function buildOpenAIRealtimeVoiceProvider(
             providerConfig: { ...providerConfig, model: effectiveModel },
             agentId,
           }));
-        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl);
+        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl, true);
       }
       return {
         ...OPENAI_REALTIME_CAPABILITIES,
@@ -560,10 +612,11 @@ export function buildOpenAIRealtimeVoiceProvider(
         return false;
       }
       return (
-        hasOpenAIRealtimePlatformAuthInput(
-          { configuredApiKey: config.apiKey, cfg, agentId },
-          context,
-        ) ||
+        (!requiresOpenAIGptLiveSubscriptionAuth(config.model) &&
+          hasOpenAIRealtimePlatformAuthInput(
+            { configuredApiKey: config.apiKey, cfg, agentId },
+            context,
+          )) ||
         (isOpenAIGptLiveSubscriptionModel(config.model) &&
           hasOpenAIChatGptSubscriptionAuthInput({ cfg, agentId }, context))
       );
@@ -577,14 +630,16 @@ export function buildOpenAIRealtimeVoiceProvider(
         return false;
       }
       return (
-        (await hasOpenAIRealtimePlatformAuthInputAsync(
-          { configuredApiKey: config.apiKey, cfg, agentId },
-          context,
-        )) ||
+        (!requiresOpenAIGptLiveSubscriptionAuth(config.model) &&
+          (await hasOpenAIRealtimePlatformAuthInputAsync(
+            { configuredApiKey: config.apiKey, cfg, agentId },
+            context,
+          ))) ||
         (isOpenAIGptLiveSubscriptionModel(config.model) &&
           (await hasOpenAIChatGptSubscriptionAuthInputAsync({ cfg, agentId }, context)))
       );
     },
+    isBridgeExpired: (bridge) => bridge instanceof OpenAIQuicksilverGatewayBridge && bridge.expired,
     resolveGatewayRelayCapabilities: ({ providerConfig, model }) => {
       const config = normalizeProviderConfig(providerConfig);
       if (config.baseUrl) {

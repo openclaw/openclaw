@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { clearConfigCache } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getActiveRuntimePluginRegistry } from "../plugins/active-runtime-registry.js";
 import { clawHubSecurityResponse } from "../plugins/clawhub.test-fixtures.js";
@@ -89,11 +88,11 @@ it("lets the installed plugin request review and gates its effect on Allow once 
       `---\n${JSON.stringify({
         schemaVersion: 1,
         agent: { id: "approval-template", name: "Approval Template" },
-        packages: [{ kind: "plugin", source: "clawhub", ref: packageName, version }],
+        skills: [],
+        plugins: [{ ref: packageName, version }],
       })}\n---\n`,
     );
 
-    // Synthetic package uses the official catalog identity but no Lobster runtime dependency.
     const archive = await createClawHubArchive({
       "package.json": JSON.stringify({
         name: packageName,
@@ -254,7 +253,6 @@ it("lets the installed plugin request review and gates its effect on Allow once 
       }),
       async () => server?.close(),
       () => state.cleanup(),
-      () => clearConfigCache(),
       () => vi.clearAllMocks(),
     );
   }

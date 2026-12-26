@@ -1,4 +1,3 @@
-// Native append kernels borrow database ownership; host actor acquisition stays outside.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ok, type Result } from "@openclaw/normalization-core/result";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -49,7 +48,6 @@ import { projectCanonicalSessionEntryShape } from "./store-entry-shape.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 import { withOwnedSessionTranscriptWriterFence } from "./transcript-write-context.js";
 
-/** Replaces the active session identity and branch inside the maintenance worker transaction. */
 export function replaceSessionWithBranchedTranscriptInTransaction(
   database: OpenClawAgentDatabase,
   scope: SessionTranscriptWriteScope,
@@ -150,7 +148,6 @@ export function appendTranscriptEventSnapshotSync(
   );
 }
 
-/** Appends one transcript message synchronously for sync session runtimes. */
 export function appendTranscriptMessageSync<TMessage>(
   scope: SessionTranscriptWriteScope,
   options: TranscriptMessageAppendOptions<TMessage>,
@@ -161,7 +158,11 @@ export function appendTranscriptMessageSync<TMessage>(
 
 export function appendTranscriptMessageSnapshotSync<TMessage>(
   scope: SessionTranscriptWriteScope,
-  options: TranscriptMessageAppendOptions<TMessage>,
+  options: TranscriptMessageAppendOptions<TMessage> &
+    Pick<
+      import("./session-accessor.types.js").SessionTranscriptTurnMessageAppend,
+      "mentionInvitation"
+    >,
   preparedMessage?: PreparedTranscriptMessageAppend<TMessage>,
   workerOptions?: {
     scheduleProjectionReconcile?: boolean;

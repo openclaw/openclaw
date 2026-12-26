@@ -2,11 +2,8 @@ import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { WORKSPACE_DOWNLOAD_CHUNK_BYTES } from "../workspace-file-limits.js";
 import { resolveSessionFileReadTarget } from "./session-file-read.js";
 import { getSessionWorkspaceFile, type LoadedSessionFiles } from "./workspace-files.js";
-import { openWorkspaceRoot } from "./workspace-fs.js";
+import { literalWorkspaceRelativePath, openWorkspaceRoot } from "./workspace-fs.js";
 
-/** No offset prepares metadata only; GET pulls one bounded window at a time.
- * Concurrent edits fail at the next window; bytes already delivered cannot be recalled.
- */
 export async function readSessionFileDownloadWindow(
   params: LoadedSessionFiles & {
     path: string;
@@ -15,14 +12,14 @@ export async function readSessionFileDownloadWindow(
     assertCurrent: () => void;
   },
 ) {
-  const { file } = await getSessionWorkspaceFile({ ...params, includeContent: false });
+  const { file, reason } = await getSessionWorkspaceFile({ ...params, includeContent: false });
   params.assertCurrent();
   if (!file || file.missing || !file.workspacePath) {
-    return { status: "missing" as const };
+    return { status: "missing" as const, reason };
   }
   const target = await resolveSessionFileReadTarget(
     { ...params, fileRoot: params.root },
-    file.workspacePath,
+    literalWorkspaceRelativePath(file.workspacePath),
   );
   params.assertCurrent();
   if (!target || target === "outside_session_boundary") {

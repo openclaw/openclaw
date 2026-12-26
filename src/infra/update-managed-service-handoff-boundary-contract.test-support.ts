@@ -3,9 +3,11 @@ import type { UpdateRunRecord } from "./update-run-record.js";
 
 export type ManagedServiceBoundaryOptions = ManagedServiceManagerBoundaryOptions & {
   updaterStopped?: "native" | "legacy";
-  interruptedUpdate?: "before" | "prepared" | "publishing" | "after" | "risk";
-  /** The killed updater reserved a cohort for this run or another; risk fails its repair. */
-  pluginCohort?: "own" | "foreign" | "risk";
+  interruptedUpdate?: "before" | "prepared" | "exchanging" | "publishing" | "after" | "risk";
+  olderMark?: true;
+  finalizeFailure?: true;
+  candidateWorker?: "killed" | "exits";
+  finalizerTimeout?: true;
   trigger?: "cli" | "api" | "campaign";
   origin?: UpdateRunRecord["origin"];
   controlDisconnect?: "transferred" | "unarmed" | "dead-parent";

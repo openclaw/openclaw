@@ -32,10 +32,8 @@ import {
 import * as pluginRuntime from "../plugins/runtime.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
-import {
-  getPluginRuntimeGenerationRegistry,
-  withPluginRuntimeGenerationScope,
-} from "../plugins/runtime/generation-scope.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import {
   createColdPluginFixture,
   isColdPluginRuntimeLoaded,
@@ -77,7 +75,6 @@ const warmMcp = vi.hoisted(() => {
   return state;
 });
 
-// Keep real catalog construction and provider preparation; only supply the already-warm catalog.
 vi.mock("./agent-bundle-mcp-tools.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./agent-bundle-mcp-tools.js")>();
   return {
@@ -94,7 +91,7 @@ vi.mock("./agent-bundle-mcp-tools.js", async (importOriginal) => {
 });
 
 // mock-isolation: Keep tool assembly inert while provider normalization and lifetime stay real.
-vi.mock("./agent-tools.js", () => {
+vi.mock("./agent-tools.async.js", () => {
   const execute = async () => {
     throw new Error("Inventory must not execute tools");
   };
@@ -122,7 +119,6 @@ const curatedId = "chat-latest";
 const persistedId = "Persisted-Session-Model";
 
 function ownerCount() {
-  // Reuse the existing owner API without importing the harness that mocks preparation.
   const api = (globalThis as Record<PropertyKey, unknown>)[
     Symbol.for("openclaw.preparedModelRuntimeTestApi")
   ] as { getPreparedModelRuntimeOwnerCountForTest(): number };
@@ -847,7 +843,6 @@ it("isolates catalog-only and selected-runtime generations", async () => {
         api: "openai-completions",
       });
       expect(resolved.error).toBeUndefined();
-      // Loading B must not lend hooks to A: a generation miss remains authoritative.
       const catalogResolved = await resolveFixtureModel(fixture, catalogLease.snapshot);
       expect(catalogResolved.model).toBeUndefined();
       expect(catalogResolved.error).toContain(`Unknown model: ${provider}/${pinnedId}`);

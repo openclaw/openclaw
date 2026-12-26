@@ -14,7 +14,7 @@ import {
   getUpdateDoctorConfigWriteAuthority,
   assertUpdateDoctorConfigInputHash,
   recordUpdateDoctorConfigWrite,
-} from "../infra/update-doctor-result.js";
+} from "../infra/update-doctor-config-capture.js";
 import { initializeNativeSessionCatalogPreferences } from "../plugins/native-session-catalog-config.js";
 import { assertAgentDeletionTargetsUnchanged } from "./agent-workspace-roster-transition.js";
 import { prepareConfigFileWrite } from "./backup-rotation.js";
@@ -77,6 +77,7 @@ import {
 import {
   configWriteCommittedSnapshot,
   configWritePostCommitRollback,
+  configWriteSecretMigration,
   type ConfigWriteInputBasis,
   type ConfigWriteOptions,
   type InternalConfigWriteResult,
@@ -105,6 +106,10 @@ import {
 import { prepareConfigWriteTopology } from "./io.write-topology.js";
 import { formatConfigIssueLines } from "./issue-format.js";
 import { warnIfJSON5CommentsWillBeStripped } from "./json5-comments.js";
+import {
+  normalizeLegacyWorkboardDatabaseConfig,
+  projectLegacyWorkboardWrite,
+} from "./legacy-workboard-database.js";
 import { applyMergePatch, createMergePatch } from "./merge-patch.js";
 import { prepareRootPluginCohortIntent } from "./plugin-cohort-publication.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
@@ -143,7 +148,7 @@ export async function writeConfigFileFromContext(
     : undefined;
   const configForWrite = preserveDeferredPluginMigrationConfig({
     sourceConfig: snapshot.sourceConfig,
-    nextConfig: cfg,
+    nextConfig: normalizeLegacyWorkboardDatabaseConfig(cfg, deps.env),
     pending: pendingMigrations ?? [],
     writeOptions: options,
   });
@@ -197,7 +202,7 @@ export async function writeConfigFileFromContext(
     ...(options.unsetPaths ?? []),
   ]);
   const hasAuthoredIncludes = containsConfigIncludeDirective(snapshot.parsed);
-  // Preserve roster includes during Doctor repairs; bootstrap rosters use explicitSetPaths.
+  const rootAuthoredConfig = projectLegacyWorkboardWrite(snapshot, configForWrite, deps.env);
   if (snapshot.valid || (snapshot.exists && hasAuthoredIncludes)) {
     const webhookMigration = hasAuthoredIncludes
       ? projectWebhookMigrationIncludeWrite(authoredSourceConfig, authoredConfig)
@@ -213,7 +218,7 @@ export async function writeConfigFileFromContext(
       sourceConfigValid: snapshot.valid,
       sourceConfigBeforeMigrations: snapshot.sourceConfigBeforeMigrations,
       nextConfig: webhookMigration?.config ?? authoredConfig,
-      rootAuthoredConfig: snapshot.parsed,
+      rootAuthoredConfig,
       agentRosterIncludeOwned: snapshot.agentRosterIncludeOwned,
       keyedAgentEntryIncludePaths: keyedAgentEntryIncludes?.includePaths,
       unsetPaths,
@@ -232,7 +237,7 @@ export async function writeConfigFileFromContext(
         persistedCandidate: persistCandidate,
         runtimeConfig: authoredRuntimeConfig,
         sourceConfig: authoredSourceConfig,
-        rootAuthoredConfig: snapshot.parsed,
+        rootAuthoredConfig,
         explicitSetPaths: webhookMigration.paths,
         allowIncludeAncestorExplicitSetPaths: true,
       });
@@ -243,7 +248,6 @@ export async function writeConfigFileFromContext(
     deps.env,
   );
   const resolveValidationCandidate = (candidate: unknown) => {
-    // Validate removals now; apply them once to the final authored output after materialization.
     const config = applyUnsetPathsForWrite(candidate, unsetPaths);
     if (containsConfigIncludeDirective(config)) {
       return context.resolveRuntimePreflightSourceConfig(
@@ -253,7 +257,6 @@ export async function writeConfigFileFromContext(
         validationEnvBase,
       );
     }
-    // Plain writes resolve references without running the preflight's compatibility migrations.
     const resolution = resolveConfigForRead(
       config,
       cloneEnvWithPlatformSemantics(validationEnvBase),
@@ -277,7 +280,6 @@ export async function writeConfigFileFromContext(
     }
     return result;
   };
-  // Validate authored structure before stamping can replace malformed parents.
   validateCandidate(validationCandidate);
   // SAFETY: the original resolved input was just validated; retain raw values, not parser defaults.
   const validatedCandidate = validationCandidate as OpenClawConfig;
@@ -291,14 +293,12 @@ export async function writeConfigFileFromContext(
     snapshot.exists ? previousSource : null,
     deps.env,
   );
-  // Resolve policy from included facts, but persist only its delta beside authored directives.
   persistCandidate = applyMergePatch(
     persistCandidate,
     createMergePatch(validationCandidate, materialized),
   );
   const validated = validateCandidate(resolveValidationCandidate(persistCandidate));
   const previousWarningFingerprint = loggedConfigWarningFingerprints.get(configPath);
-  // Capture before commit so rollback cannot restore a watcher-updated slot.
   options.assertConfigPathForWrite?.();
   let stateSelection = databaseAccessAllowed
     ? await resolveConfigWriteStateSelection(snapshot.sourceConfig, deps.env)
@@ -346,14 +346,12 @@ export async function writeConfigFileFromContext(
   const includeFileHashes: Record<string, string> = {};
   const includeFileTargets: Record<string, string> = {};
   const sourceConfigForPreflight = context.resolveRuntimePreflightSourceConfig(
-    // Receipts must reflect JSON omissions, just like a later read of this file.
     JSON.parse(json),
     includeFileHashes,
     includeFileTargets,
     validationEnvBase,
   );
   const committedRevision = hashConfigRevision(json, includeFileHashes, includeFileTargets);
-  // Compare resolved modes: an unchanged authored $include has no local mode literal.
   const gatewayModeAfter = resolveGatewayMode(sourceConfigForPreflight);
   const suspiciousReasons = resolveConfigWriteSuspiciousReasons({
     existsBefore: snapshot.exists,
@@ -485,6 +483,7 @@ export async function writeConfigFileFromContext(
         stateDirectory,
         targetPathProof: pathProof,
         includeGraph: { hashes: includeFileHashes, targets: includeFileTargets },
+        validateUtf8: options.allowDestructiveWrite !== true,
         onRootRemoved: () => {
           publication.phase = "removed";
         },
@@ -493,7 +492,6 @@ export async function writeConfigFileFromContext(
         },
       },
     );
-    // The writer owns compensation identity; callers supply the still-live enclosing owner.
     restoreFile = (assertCurrent) =>
       rollbackConfigFileWriteIfUnchanged({
         configPath: publicationPath,
@@ -515,7 +513,7 @@ export async function writeConfigFileFromContext(
       configPath: publicationPath,
       dirMode: stateRootDirectoryMode(path.dirname(publicationPath), stateDirectory.path),
       content: json,
-      previousRaw: snapshot.raw,
+      previousRaw: configWriteSecretMigration in options ? null : snapshot.raw,
       warn: (message) => (options.skipOutputLogs ? undefined : deps.logger.warn(message)),
       fsModule: writeGuard.fileSystem,
       assertCurrent: writeGuard.assertCurrent,
@@ -573,7 +571,7 @@ export async function writeConfigFileFromContext(
       const offlineChangedPaths = new Set<string>();
       collectChangedPaths(
         priorSnapshotAuditRecord.fingerprintedAuthoredConfig,
-        fingerprintConfigSnapshotAuthoredConfig(snapshot.parsed, stateContext),
+        await fingerprintConfigSnapshotAuthoredConfig(snapshot.parsed, stateContext),
         "",
         offlineChangedPaths,
       );
@@ -685,7 +683,6 @@ export async function writeConfigFileFromContext(
         writeOptions.assertConfigPathForWrite?.();
         pathProof.assertCurrent();
       } catch {
-        // Lost path provenance forbids auditing, but does not replace the original failure.
         throw error;
       }
       try {

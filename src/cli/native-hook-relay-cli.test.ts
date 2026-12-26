@@ -111,6 +111,30 @@ describe("native hook relay CLI", () => {
     expect(call?.timeoutMs).toBeLessThanOrEqual(1234);
   });
 
+  it("forwards the exact digits of rounded PermissionRequest numbers", async () => {
+    const callGateway = vi.fn(async (_opts: unknown) => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const { run } = relayFixture();
+
+    await run(
+      { event: "permission_request" },
+      {
+        stdin: Readable.from([
+          '{"tool_name":"mcp__records__get","tool_input":{"ids":[1,9007199254740993],"exact":7}}',
+        ]),
+        invokeBridge: rejectMissingBridge,
+        callGateway: callGateway as never,
+      },
+    );
+
+    expect(callGateway.mock.calls[0]![0]).toMatchObject({
+      params: {
+        rawPayload: {
+          openclaw_inexact_number_sources: JSON.stringify([[["ids", "1"], "9007199254740993"]]),
+        },
+      },
+    });
+  });
+
   it.each(["", "5000ms"])(
     "rejects invalid timeout %j before reading relay input",
     async (timeout) => {
@@ -245,7 +269,6 @@ describe("native hook relay CLI", () => {
         expect(signal.aborted).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
         expect(signal.aborted).toBe(true);
-        // Cancellation is not settlement: no terminal output until cleanup joins.
         expect(stderr.text()).toBe("");
         response.resolve({ stdout: "late-response", stderr: "", exitCode: 0 });
         expect(await pending).toBe(0);
@@ -260,6 +283,45 @@ describe("native hook relay CLI", () => {
       }
     },
   );
+
+  it("counts the deadline from process start and refuses before Codex's hook timeout", async () => {
+    const entered = createDeferred<AbortSignal>();
+    const response = createDeferred<NativeHookRelayProcessResponse>();
+    const { stdout, stderr, run } = relayFixture();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const pending = run(
+      { event: "pre_tool_use", timeout: "25" },
+      {
+        processAgeMs: 20,
+        invokeBridge: ({ signal }) => {
+          if (!signal) {
+            throw new Error("Relay transport requires its cancellation signal");
+          }
+          entered.resolve(signal);
+          return response.promise;
+        },
+      },
+    );
+    try {
+      const signal = await awaitGateBeforeSettlement(
+        entered.promise,
+        pending,
+        "Relay finished before transport admission",
+      );
+      await vi.advanceTimersByTimeAsync(4);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      response.resolve({ stdout: "late-allow", stderr: "", exitCode: 0 });
+      expect(await pending).toBe(0);
+      expect(JSON.parse(stdout.text()).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(stderr.text()).toContain("native hook relay timed out");
+    } finally {
+      response.resolve({ stdout: "", stderr: "", exitCode: 0 });
+      await pending;
+      vi.useRealTimers();
+    }
+  });
 
   it.each([60_000])("keeps a timely response after wall-clock shift %s", async (shift) => {
     let wallNow = 0;
@@ -347,22 +409,54 @@ describe("native hook relay CLI", () => {
     expect(callGateway).not.toHaveBeenCalled();
   });
 
-  it("rejects oversized hook input without touching the gateway", async () => {
-    const callGateway = vi.fn();
-    const { stderr, run } = relayFixture();
-
-    const exitCode = await run(
-      { event: "post_tool_use" },
-      {
-        stdin: Readable.from(["x".repeat(1024 * 1024 + 1)]),
-        callGateway: callGateway as never,
-      },
-    );
-
-    expect(exitCode).toBe(1);
-    expect(stderr.text()).toContain("native hook input exceeds");
-    expect(callGateway).not.toHaveBeenCalled();
-  });
+  it.each(["malformed", "oversized"])(
+    "renders policy decisions for %s hook input",
+    async (input) => {
+      const stdin = () =>
+        Readable.from([
+          input === "malformed"
+            ? "{"
+            : JSON.stringify({ tool_input: { command: "\u0001".repeat(300 * 1024) } }),
+        ]);
+      const invokeBridge = vi.fn();
+      const callGateway = vi.fn();
+      for (const event of ["pre_tool_use", "permission_request"] as const) {
+        const { stdout, stderr, run } = relayFixture();
+        const exitCode = await run({ event }, { stdin: stdin(), invokeBridge, callGateway });
+        expect(exitCode).toBe(0);
+        expect(JSON.parse(stdout.text())).toEqual({
+          hookSpecificOutput:
+            event === "pre_tool_use"
+              ? {
+                  hookEventName: "PreToolUse",
+                  permissionDecision: "deny",
+                  permissionDecisionReason:
+                    "Native hook input could not be read; shorten or split tool input and retry",
+                }
+              : {
+                  hookEventName: "PermissionRequest",
+                  decision: {
+                    behavior: "deny",
+                    message:
+                      "Native hook input could not be read; shorten or split tool input and retry",
+                  },
+                },
+        });
+        expect(stderr.text()).toContain("failed to read native hook input");
+      }
+      for (const event of ["pre_tool_use", "post_tool_use"] as const) {
+        const { stdout, stderr, run } = relayFixture();
+        const exitCode = await run(
+          { event, preToolUseUnavailable: "noop" },
+          { stdin: stdin(), invokeBridge, callGateway },
+        );
+        expect({ exitCode, stdout: stdout.text() }).toEqual({ exitCode: 0, stdout: "" });
+        expect(stderr.text()).toContain("failed to read native hook input");
+      }
+      expect(invokeBridge).not.toHaveBeenCalled();
+      expect(callGateway).not.toHaveBeenCalled();
+    },
+  );
 
   it("fails closed for PermissionRequest when the gateway relay is unavailable", async () => {
     const callGateway = vi.fn(async () => {

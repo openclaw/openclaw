@@ -7,10 +7,13 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { captureMemoryExactSessionReader } from "../config/sessions/session-accessor.memory-exact-read.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toAgentStoreSessionKey } from "../routing/session-key.js";
 import type { SessionOperatorScope } from "../shared/session-method-scopes-base.js";
+import { readParticipantPublicationAuthority } from "./github-publication-participation.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import {
   authenticatedProfileUnavailableError,
@@ -26,6 +29,7 @@ import {
   isAgentRunStartMethod,
   isSessionArchiveMutation,
   isSessionProfileDependentMethod,
+  isRequiredSessionTargetMethod,
 } from "./session-method-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
@@ -37,13 +41,15 @@ import {
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
 import { captureSessionMutationRouting } from "./session-sharing-preparation.js";
-import type {
-  createSessionSharingConsumption,
-  PreparedMutationSharing,
-  PreparedSessionSharingProfiles,
+import {
+  prepareSessionSharing,
+  type createSessionSharingConsumption,
+  type PreparedMutationSharing,
+  type PreparedSessionSharingProfiles,
 } from "./session-sharing-read.js";
 import {
   resolveChatSendAuthorizationParams,
+  resolveSessionMutationTargets,
   resolveTalkSessionTargetInput,
   type SessionMutationTarget,
 } from "./session-sharing-target-input.js";
@@ -56,13 +62,11 @@ export type SessionMutationAuthorizationParams = {
   method: string;
   requestParams: unknown;
   context: GatewayRequestContext;
-  /** Trusted prepared identity; never adopt a later target while capturing authority. */
   expectedTarget?: ExpectedSessionMutationTarget;
-  /** Recorded-principal input requires an existing, unarchived physical destination. */
   assertPrincipalTargetCurrent?: (target: SessionSharingTarget | null) => void;
-  /** The router's actual alternative admission, not other grants on the same client. */
   sessionScope?: SessionOperatorScope;
-  /** Database access classified by the host-owned method registry. */
+  participationRequired?: true;
+  participantRunAuthority?: import("../agents/admitted-run-context.js").AdmittedRunOperatorAuthority;
   databaseAdmission?: "read" | "write";
   sessionRowRead?: SessionRowReadView;
   preparedSharing?: PreparedMutationSharing;
@@ -86,9 +90,18 @@ export type SessionMutationAuthorizationParams = {
 export function prepareSessionMutationAuthorizationRequest(
   request: SessionMutationAuthorizationParams,
 ) {
-  let params = { ...request };
+  const publicationAuthority = readParticipantPublicationAuthority(
+    request.method,
+    request.requestParams,
+  );
+  let params = {
+    ...request,
+    ...(publicationAuthority
+      ? { participantRunAuthority: publicationAuthority, participationRequired: undefined }
+      : {}),
+  };
   params.preparedProfiles?.readCurrent();
-  if (params.method === "chat.send") {
+  if (params.method === "chat.send" || params.method === "chat.videoUpload") {
     const normalized = resolveChatSendAuthorizationParams(
       params.context.getRuntimeConfig(),
       params.requestParams,
@@ -103,7 +116,6 @@ export function prepareSessionMutationAuthorizationRequest(
       ? params.client?.internal?.agentRuntimeIdentity
       : undefined;
   if (requester && isRecord(params.requestParams)) {
-    // The question owner uses the admitted run, not caller-supplied correlation fields.
     params = {
       ...params,
       requestParams: {
@@ -118,6 +130,10 @@ export function prepareSessionMutationAuthorizationRequest(
     params.method === "sessions.patchMany" && isRecord(params.requestParams)
       ? params.requestParams.patch
       : params.requestParams;
+  const movesSidebarSession =
+    (params.method === "sessions.patch" || params.method === "sessions.patchMany") &&
+    isRecord(patch) &&
+    Object.hasOwn(patch, "sidebarParentKey");
   const requiresCommunicationAuthority =
     ["sessions.create", "sessions.patch", "sessions.patchMany"].includes(params.method) &&
     isRecord(patch) &&
@@ -135,10 +151,8 @@ export function prepareSessionMutationAuthorizationRequest(
     };
   }
   const authorizesAgentRun = isAgentRunStartMethod(params.method, params.requestParams);
-  // Progress remains bound to its captured conversation even for administrators.
   const bindsProgressLifecycle =
     params.method === "progressCard.put" || params.method === "progressCard.refresh";
-  // Administrator access still needs the exact Talk target for transport ownership.
   const bindsTalkTarget =
     resolveTalkSessionTargetInput(params.method, params.requestParams, params.client?.connId) !==
     undefined;
@@ -161,12 +175,23 @@ export function prepareSessionMutationAuthorizationRequest(
       requiresCommunicationAuthority ||
       bindsProgressLifecycle ||
       bindsTalkTarget ||
+      params.method === "chat.send" ||
       params.expectedTarget !== undefined,
     targetOwnership: {
       requireOwner:
         requiresCommunicationAuthority ||
-        isSessionArchiveMutation(params.method, params.requestParams),
-      ownerAction: requiresCommunicationAuthority ? "change communication settings" : undefined,
+        movesSidebarSession ||
+        isSessionArchiveMutation(params.method, params.requestParams) ||
+        params.method === "worktrees.restore",
+      ownerAction: requiresCommunicationAuthority
+        ? "change communication settings"
+        : movesSidebarSession
+          ? "move sessions in the sidebar"
+          : undefined,
+      ownerRefusalMessage:
+        params.method === "worktrees.restore"
+          ? operatorRefusalText("workspace-not-owned", "restore this workspace")
+          : undefined,
     },
   };
 }
@@ -190,8 +215,6 @@ export type ExpectedSessionMutationTarget = Readonly<{
 
 export type { PreparedMutationSharing } from "./session-sharing-read.js";
 
-// docs/gateway/protocol.md gives these handlers visibility-based authorization.
-// The router still prevents view/suggest-capped callers from reassigning foreign sessions.
 export const VISIBILITY_AUTHORIZED_METHODS = new Set(["sessions.assignOwner"]);
 
 export function resolveOwnSessionProfileAuthorization(params: {
@@ -218,22 +241,31 @@ export function resolveOwnSessionProfileAuthorization(params: {
 
 export function sessionMutationTargetChanged(method: string, sessionKey: string) {
   return new SessionMutationAuthorizationChangedError(
-    errorShape(ErrorCodes.INVALID_REQUEST, `session changed before ${method}; retry the request`, {
-      details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method, sessionKey },
-    }),
+    errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      `session changed before ${method}; ${method === "sessions.dispatch" ? "retry dispatch" : "retry the request"}`,
+      {
+        details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method, sessionKey },
+      },
+    ),
   );
 }
 
 export function expectedSessionMutationTargetError(
   expected: ExpectedSessionMutationTarget | undefined,
-  target: SessionSharingTarget | null,
+  target:
+    | (Pick<SessionSharingTarget, "agentId" | "canonicalKey" | "storePath" | "readSource"> & {
+        entry: Pick<SessionEntry, "sessionId">;
+      })
+    | null,
   method: string,
 ): ErrorShape | null {
   return expected &&
     (!target ||
       target.agentId !== expected.agentId ||
       target.canonicalKey !== expected.sessionKey ||
-      target.storePath !== expected.storePath ||
+      (target.storePath !== expected.storePath &&
+        !sameSessionTranscriptStorePath(target.readSource?.path, expected.storePath)) ||
       target.entry.sessionId?.trim() !== expected.sessionId)
     ? sessionMutationTargetChanged(method, expected.sessionKey).error
     : null;
@@ -269,7 +301,6 @@ export function prepareAuthorizedSessionMutationFacts(params: {
         }
       : undefined;
   const expectedReadSource = original?.readSource ?? params.source;
-  // Compare qualified identities; chat retains logical global/unknown routes.
   if (
     !expectedRoute ||
     facts.agentId !== expectedRoute.agentId ||
@@ -286,8 +317,6 @@ export function prepareAuthorizedSessionMutationFacts(params: {
   ) {
     throw params.targetChanged();
   }
-  // Qualified worker reads use agent store keys. Preserve the validated logical
-  // route so a global request does not acquire a different session identity.
   return {
     storageTarget: {
       agentId: expectedRoute.agentId,
@@ -319,7 +348,6 @@ export function assertSessionMutationProjectionCurrent(
   }
 }
 
-/** Only an acknowledged creation may advance an absent or idless Talk admission. */
 export function createSessionCreationAuthorizationRecorder(params: {
   targets: AuthorizedSessionMutationTarget[];
   talkSessionTarget: SessionMutationAuthorization["talkSessionTarget"];
@@ -327,8 +355,6 @@ export function createSessionCreationAuthorizationRecorder(params: {
 }): NonNullable<SessionMutationAuthorization["recordCreatedSession"]> {
   let createdSessionRecorded = false;
   return (created) => {
-    // Only the creation owner's COMMIT notification may replace an absent snapshot.
-    // Never adopt a response/reload result, or a later incarnation of the same key.
     if (createdSessionRecorded) {
       return;
     }
@@ -440,7 +466,6 @@ export async function withCurrentSessionSharingSource<T>(params: {
   );
 }
 
-/** Missing rows bind to their memory namespace or configured durable write target. */
 export function resolveSessionMutationWriteRoute(
   cfg: OpenClawConfig,
   target: SessionMutationTarget,
@@ -454,4 +479,59 @@ export function resolveSessionMutationWriteRoute(
     ...identity,
     storePath: memory?.path ?? resolveSessionStorePathCore(cfg.session?.store, identity),
   };
+}
+
+export function resolveRequiredSessionMutationTargets(
+  params: SessionMutationAuthorizationParams,
+  talkTargets: SessionMutationTarget[] | undefined,
+  readPolicy: () => ReturnType<typeof prepareSessionSharing> | undefined,
+): { targets?: SessionMutationTarget[]; error: ErrorShape | null } {
+  const targetRefs =
+    talkTargets ??
+    resolveSessionMutationTargets({
+      participationRequired: params.participationRequired,
+      hasInvitedAccessCeiling:
+        (params.method === "session.typing" || params.method === "session.suggestions.add") &&
+        params.sessionScope === "operator.sessions.write" &&
+        Boolean(
+          (
+            readPolicy() ??
+            prepareSessionSharing({
+              cfg:
+                params.context.getCommittedRuntimeConfig?.() ?? params.context.getRuntimeConfig(),
+              client: params.client,
+            })
+          ).invitedAccessCeiling,
+        ),
+      sessionScope: params.sessionScope,
+      client: params.client,
+      method: params.method,
+      requestParams: params.requestParams,
+      context: params.context,
+    }) ??
+    (params.sessionScope === "operator.sessions.write" &&
+    !isRequiredSessionTargetMethod(params.method)
+      ? []
+      : undefined);
+  if (params.expectedTarget && targetRefs?.length !== 1) {
+    return {
+      error: sessionMutationTargetChanged(params.method, params.expectedTarget.sessionKey).error,
+    };
+  }
+  if (params.participationRequired && targetRefs?.length !== 1) {
+    return {
+      error: errorShape(ErrorCodes.FORBIDDEN, "Participation requires one existing session."),
+    };
+  }
+  if (!targetRefs) {
+    if (isRequiredSessionTargetMethod(params.method)) {
+      return {
+        error: errorShape(ErrorCodes.INVALID_REQUEST, "session mutation target is unavailable", {
+          details: { code: "SESSION_MUTATION_TARGET_REQUIRED", method: params.method },
+        }),
+      };
+    }
+    return { error: null };
+  }
+  return { targets: targetRefs, error: null };
 }

@@ -1,17 +1,13 @@
-import {
-  getGatewaySessionMessageSubscriptionCoordinator,
-  releaseGatewaySessionMessageSubscription,
-  resetGatewaySessionMessageSubscriptionCoordinator,
-  type GatewaySessionMessageSubscription,
-  type GatewaySessionMessageSubscriptionOptions,
+import type {
+  GatewaySessionMessageSubscription,
+  GatewaySessionMessageSubscriptionOptions,
 } from "@openclaw/gateway-client/browser";
-import { hasOperatorApprovalsAccess } from "../app/operator-access.ts";
+import { canSubscribeSessionApprovals } from "../app/session-approval-access.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import {
   GatewayBrowserClient,
   type GatewayBrowserClientOptions,
   type GatewayEventFrame,
-  type GatewayHelloOk,
 } from "./gateway.ts";
 
 const MAX_BOOT_EVENTS = 256;
@@ -19,30 +15,40 @@ const MAX_BOOT_BYTES = 2 * 1024 * 1024;
 const MAX_BOOT_WAIT_MS = 10_000;
 const boots = new WeakMap<GatewayBrowserClient, EarlyGateway>();
 
-/** One transport retains delivery until its application and foreground consumer exist. */
 export class EarlyGateway {
   readonly client: GatewayBrowserClient;
   private owner: GatewayBrowserClientOptions | undefined;
-  private hello: GatewayHelloOk | undefined;
+  private earlyCatalog: GatewayBrowserClientOptions["modelCatalog"];
   private closed: Parameters<NonNullable<GatewayBrowserClientOptions["onClose"]>>[0] | undefined;
   private events: GatewayEventFrame[] = [];
   private bytes = 0;
   private active = true;
   private draining = false;
   private subscription: Promise<GatewaySessionMessageSubscription> | undefined;
+  private subscriptionRuntime:
+    | typeof import("../lib/sessions/session-message-subscriptions.runtime.ts")
+    | undefined;
   private readonly timeout: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly options: GatewayBrowserClientOptions,
     private readonly sessionKey: string,
-    private readonly history: GatewaySessionMessageSubscriptionOptions["initialHistory"],
+    private history: GatewaySessionMessageSubscriptionOptions["initialHistory"],
     private readonly location: string,
   ) {
+    const readCatalog = () =>
+      this.owner ? this.owner.modelCatalog : (this.earlyCatalog = options.modelCatalog);
     const currentOptions = () => this.owner ?? options;
     this.client = new GatewayBrowserClient({
       ...options,
+      get knownModelCatalogRevision() {
+        return currentOptions().knownModelCatalogRevision;
+      },
+      get foregroundReconnect() {
+        return currentOptions().foregroundReconnect;
+      },
       get modelCatalog() {
-        return currentOptions().modelCatalog;
+        return readCatalog();
       },
       get includeSessionMessageBodies() {
         return currentOptions().includeSessionMessageBodies;
@@ -52,42 +58,23 @@ export class EarlyGateway {
         if (this.active && !this.retain(hello)) {
           return;
         }
-        if (this.active && this.subscription && hasOperatorApprovalsAccess(hello.auth ?? null)) {
-          this.subscription = this.subscription.then((subscription) =>
-            this.withApprovals(subscription),
-          );
-          void this.subscription.catch(() => undefined);
-        }
-        if (this.owner) {
-          void this.owner.modelCatalog;
-          this.owner.onHello?.(hello);
-        } else {
-          this.hello = hello;
-        }
+        this.startHistory();
+        this.owner?.onHello?.(hello, this.earlyCatalog);
       },
       onEvent: (event) => {
         if (!this.active) {
           this.owner?.onEvent?.(event);
-          return;
-        }
-        if (this.events.length >= MAX_BOOT_EVENTS) {
+        } else if (this.events.length >= MAX_BOOT_EVENTS) {
           this.fallback();
-          return;
+        } else if (this.retain(event)) {
+          this.events.push(event);
         }
-        if (!this.retain(event)) {
-          return;
-        }
-        this.events.push(event);
       },
       onClose: (info) => {
+        this.earlyCatalog = undefined;
         if (this.active && !this.owner && info.error && info.willRetry) {
-          // Keep the protocol's retry and its error receipt. Replacing this
-          // client would hide admission errors and restart its retry budget.
-          this.hello = undefined;
-          this.events = [];
-          this.bytes = 0;
-          this.subscription = undefined;
-          resetGatewaySessionMessageSubscriptionCoordinator(this.client);
+          this.history = undefined;
+          this.clearBuffer();
           if (this.retain(info)) {
             this.closed = info;
           }
@@ -96,8 +83,6 @@ export class EarlyGateway {
         if (this.active) {
           this.retire();
           if (!this.owner) {
-            // Terminal admission failures belong to the login UI; transient
-            // failures leave startup free to establish its normal connection.
             if (!info.willRetry) {
               this.closed = info;
             }
@@ -115,22 +100,48 @@ export class EarlyGateway {
     this.timeout = setTimeout(() => this.fallback(), MAX_BOOT_WAIT_MS);
     boots.set(this.client, this);
     this.client.start();
-    if (history) {
-      this.subscription = this.client.connectSent.then(async (sent) => {
-        if (!sent || !this.active) {
-          throw new Error("Early Gateway connection retired");
+  }
+
+  startHistory(history = this.history): void {
+    if (!history || !this.active || this.draining || this.subscription) {
+      return;
+    }
+    this.history = history;
+    const hello = this.client.hello;
+    if (
+      !hello ||
+      (this.options.offlineRecoveryScope &&
+        this.client.offlineRecoveryScope !== this.options.offlineRecoveryScope)
+    ) {
+      return;
+    }
+    this.subscription = import("../lib/sessions/session-message-subscriptions.runtime.ts")
+      .then((runtime) => {
+        if (
+          !this.active ||
+          this.client.hello !== hello ||
+          (this.options.offlineRecoveryScope &&
+            this.client.offlineRecoveryScope !== this.options.offlineRecoveryScope)
+        ) {
+          throw new Error("Early Gateway retired");
         }
-        const subscription = await getGatewaySessionMessageSubscriptionCoordinator(this.client, {
-          keysEquivalent: areUiSessionKeysEquivalent,
-        }).acquire(sessionKey, { initialHistory: history });
+        this.subscriptionRuntime = runtime;
+        return runtime
+          .getGatewaySessionMessageSubscriptionCoordinator(this.client, {
+            keysEquivalent: areUiSessionKeysEquivalent,
+          })
+          .acquire(this.sessionKey, {
+            initialHistory: history,
+            includeApprovals: canSubscribeSessionApprovals(hello, this.client.instanceId),
+          });
+      })
+      .then((subscription) => {
         if (!this.active || !this.retain(subscription)) {
-          throw new Error("Early Gateway connection retired");
+          throw new Error("Early Gateway retired");
         }
         return subscription;
       });
-      // The foreground owner applies its existing read-retry policy on attach.
-      void this.subscription.catch(() => undefined);
-    }
+    void this.subscription.catch(() => undefined);
   }
 
   private retain(value: unknown): boolean {
@@ -163,18 +174,15 @@ export class EarlyGateway {
       return null;
     }
     this.owner = options;
-    // The store must install the returned client before any hello callback runs.
+    const hello = this.client.hello;
     queueMicrotask(() => {
       if (this.closed) {
         const closed = this.closed;
         this.closed = undefined;
         this.owner?.onClose?.(closed);
-      } else if (this.active && this.hello) {
-        const hello = this.hello;
-        this.hello = undefined;
+      } else if (this.active && hello && this.client.hello === hello) {
         try {
-          void this.owner?.modelCatalog;
-          this.owner?.onHello?.(hello);
+          this.owner?.onHello?.(hello, this.earlyCatalog);
         } catch (error) {
           console.error("[gateway] hello handler error:", error);
         }
@@ -191,7 +199,6 @@ export class EarlyGateway {
       this.fallback();
       throw new Error("Early Gateway route changed");
     }
-    // Sidebar and subagent observers are independent of the foreground handoff.
     if (key !== this.sessionKey || options.agentId?.trim() || options.mode) {
       return null;
     }
@@ -203,17 +210,29 @@ export class EarlyGateway {
     }
     const historyMatches = JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
     try {
-      let subscription = await pending;
-      if (!this.active) {
-        throw new Error("Early Gateway connection retired");
+      const subscription = await pending;
+      const runtime = this.subscriptionRuntime;
+      if (!this.active || !runtime) {
+        throw new Error("Early Gateway retired");
+      }
+      if (options.includeLiveToolOutput) {
+        const upgraded = await runtime
+          .getGatewaySessionMessageSubscriptionCoordinator(this.client)
+          .acquire(this.sessionKey, {
+            includeApprovals: subscription.includeApprovals,
+            includeLiveToolOutput: true,
+          });
+        if (
+          !this.active ||
+          (upgraded.approvalReplay !== undefined && !this.retain(upgraded.approvalReplay))
+        ) {
+          throw new Error("Early Gateway connection retired");
+        }
+        await runtime.releaseGatewaySessionMessageSubscription(subscription);
+        return upgraded;
       }
       if (!historyMatches) {
-        // The pane may learn a recovery cursor or pending input during boot.
-        // Keep live delivery; its history owner will request the correct snapshot.
         delete subscription.initialHistory;
-      }
-      if (options.includeApprovals && !subscription.includeApprovals) {
-        subscription = await this.withApprovals(subscription);
       }
       return subscription;
     } finally {
@@ -221,28 +240,11 @@ export class EarlyGateway {
     }
   }
 
-  private async withApprovals(subscription: GatewaySessionMessageSubscription) {
-    const upgraded = await getGatewaySessionMessageSubscriptionCoordinator(this.client, {
-      keysEquivalent: areUiSessionKeysEquivalent,
-    }).acquire(this.sessionKey, { includeApprovals: true });
-    if (
-      !this.active ||
-      (upgraded.approvalReplay !== undefined && !this.retain(upgraded.approvalReplay))
-    ) {
-      throw new Error("Early Gateway connection retired");
-    }
-    upgraded.initialHistory = subscription.initialHistory;
-    await releaseGatewaySessionMessageSubscription(subscription);
-    return upgraded;
-  }
-
   private drain() {
     if (this.draining) {
       return;
     }
     this.draining = true;
-    // A microtask checkpoint between events preserves promise continuations, just
-    // as separate WebSocket tasks do. Arrivals join this FIFO until it is empty.
     const next = () => {
       if (!this.active) {
         return;
@@ -279,14 +281,17 @@ export class EarlyGateway {
 
   private retire() {
     this.active = false;
-    this.hello = undefined;
     this.closed = undefined;
+    clearTimeout(this.timeout);
+    boots.delete(this.client);
+    this.clearBuffer();
+  }
+
+  private clearBuffer() {
     this.events = [];
     this.bytes = 0;
     this.subscription = undefined;
-    clearTimeout(this.timeout);
-    boots.delete(this.client);
-    resetGatewaySessionMessageSubscriptionCoordinator(this.client);
+    this.subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(this.client);
   }
 }
 

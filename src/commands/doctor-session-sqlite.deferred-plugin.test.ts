@@ -109,7 +109,13 @@ async function expectInterruptedPublication(run: () => Promise<DoctorSessionSqli
 }
 
 function importSessions(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
-  return runDoctorSessionSqlite({ cfg, env, allAgents: true, mode: "import" });
+  return runDoctorSessionSqlite({
+    cfg,
+    env,
+    allAgents: true,
+    mode: "import",
+    integrityCheck: "quick",
+  });
 }
 function expectReady(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   expect(() => assertMigrated({ cfg, env })).not.toThrow();
@@ -243,7 +249,7 @@ it.each([
       );
       expect(retainedIssue?.message).toContain("expected=[]");
       expect(retainedIssue?.message).toContain("current=[fixture-plugin]");
-      expect(retainedIssue?.message).toContain("changed=[]");
+      expect(retainedIssue?.message).toContain("changed=[fixture-plugin:added]");
       expect(retainedIssue?.message).toContain("Retained inputs remain protected");
 
       await editAndDeleteImportedSessions(scope, "edited after interrupted archival");
@@ -641,6 +647,7 @@ it.each(["unimported-owner", "malformed", "unreadable"] as const)(
           cfg,
           env: state.env,
           mode: "import",
+          integrityCheck: "quick",
           ...(kind === "unimported-owner"
             ? { store: storePath, agent: "main" }
             : { allAgents: true }),

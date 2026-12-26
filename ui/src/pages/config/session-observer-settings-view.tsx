@@ -14,19 +14,26 @@ import {
 } from "solid-js";
 import { dedupeByKey } from "../../../../src/shared/dedupe-by-key.js";
 import type { ModelCatalogEntry } from "../../api/types.ts";
-import { ModelPicker } from "../../components/solid/model-picker.tsx";
-import { SettingsRow, SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
+import { MIN_WINDOWED_MODELS, ModelPicker } from "../../components/solid/model-picker.tsx";
+import {
+  SettingsLoadingSkeleton,
+  SettingsRow,
+  SettingsToggleRow,
+} from "../../components/solid/settings-ui.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatCompletionRoute } from "../../lib/model-runtime-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionObserverModelSelection } from "./session-observer-settings.ts";
-import { ConfigReadStatus } from "./view-readiness.tsx";
+import { ConfigReadBoundary } from "./view-readiness.tsx";
 import type { ConfigProps } from "./view-types.ts";
 
 const AUTO_VALUE = "__openclaw_observer_auto__";
 
 function resolvedModelLabel(status: ConfigProps["sessionObserverResolvedModel"]): string {
-  if (!status || status.status === "unavailable") {
+  if (!status) {
+    return t("configView.sessionObserver.modelNotLoaded");
+  }
+  if (status.status === "unavailable") {
     return t("configView.sessionObserver.modelUnavailable");
   }
   if (status.status === "disabled") {
@@ -41,7 +48,7 @@ function resolvedModelLabel(status: ConfigProps["sessionObserverResolvedModel"])
   );
 }
 
-function modelOptions(models: readonly ModelCatalogEntry[]) {
+function modelOptions(models: readonly ModelCatalogEntry[], disabled: boolean) {
   return dedupeByKey(
     models
       .filter((model) => model.available !== false)
@@ -51,6 +58,7 @@ function modelOptions(models: readonly ModelCatalogEntry[]) {
           : `${model.provider}/${model.id}`,
         label: model.name || model.id,
         provider: model.provider,
+        disabled,
       })),
     (model) => model.value,
   ).toSorted((a, b) => a.label.localeCompare(b.label));
@@ -127,12 +135,12 @@ export function SessionObserverSettings(props: { config: ConfigProps }) {
     if (!pending) {
       return;
     }
-    // Admission publishes owner facts before the optimistic transition joins this tick.
     void setCompletion(Promise.resolve().then(() => present(view, pending, retired, edit)));
   }
   const resolved = () => (
     <Loading>{resolvedModelLabel(latest(() => presentation().values.resolved))}</Loading>
   );
+  const pending = () => !props.config.configLoaded;
   const disabled = () =>
     !props.config.configLoaded ||
     props.config.loading ||
@@ -140,67 +148,86 @@ export function SessionObserverSettings(props: { config: ConfigProps }) {
     props.config.sessionObserverDisabled === true;
   return (
     <>
-      <ConfigReadStatus config={props.config} />
-      <div class="settings-group">
-        <SettingsToggleRow
-          title={t("configView.sessionObserver.toggle")}
-          description={t("configView.sessionObserver.toggleHint")}
-          checked={presentation().values.enabled}
-          disabled={
-            !props.config.configLoaded ||
-            props.config.loading ||
-            props.config.sessionObserverDisabled === true ||
-            presentation().saving() === "model"
-          }
-          saving={presentation().saving() === "enabled"}
-          onChange={(enabled) => submit({ enabled })}
-        />
-        <Errored
-          fallback={(_error) => (
-            <SessionObserverModelPicker
-              value={presentation().values.model}
-              disabled={disabled()}
-              onChange={(model) => submit({ model })}
-              models={[]}
-              unavailable
-              resolved={resolved()}
-            />
-          )}
-        >
-          <Loading
-            on={modelsScope()}
-            fallback={
-              <SessionObserverModelPicker
-                value={presentation().values.model}
-                disabled={disabled()}
-                onChange={(model) => submit({ model })}
-                models={[]}
-                unavailable={props.config.sessionObserverModelsUnavailable === true}
-                resolved={resolved()}
-              />
-            }
-          >
-            <SessionObserverModelPicker
-              value={presentation().values.model}
-              disabled={disabled()}
-              onChange={(model) => submit({ model })}
-              models={props.config.sessionObserverModels ?? []}
-              unavailable={props.config.sessionObserverModelsUnavailable === true}
-              resolved={resolved()}
-            />
-          </Loading>
-        </Errored>
-      </div>
-      <p
-        class="settings-section__desc settings-section__scope"
-        role={presentation().saving() ? "status" : undefined}
+      <Show
+        when={
+          props.config.configReadAccess !== "denied" &&
+          props.config.appearanceDataRequested !== false
+        }
       >
-        {t(presentation().saving() ? "common.saving" : "configView.sessionObserver.scope")}
-      </p>
-      <Show when={!presentation().saving()}>
-        <Errored fallback={(error) => <p role="alert">{formatUiError(error())}</p>}>
-          <Loading>{outcome()}</Loading>
-        </Errored>
+        <ConfigReadBoundary
+          config={props.config}
+          displayReady={props.config.configLoaded || props.config.loading}
+          fallback={<SettingsLoadingSkeleton rows={2} />}
+        >
+          <Show when={props.config.configLoaded || props.config.loading}>
+            <div class="settings-group">
+              <SettingsToggleRow
+                setting="gateway.controlUi.sessionObserver"
+                title={t("configView.sessionObserver.toggle")}
+                description={t("configView.sessionObserver.toggleHint")}
+                checked={presentation().values.enabled}
+                pending={!props.config.configLoaded}
+                disabled={
+                  !props.config.configLoaded ||
+                  props.config.loading ||
+                  props.config.sessionObserverDisabled === true ||
+                  presentation().saving() === "model"
+                }
+                saving={presentation().saving() === "enabled"}
+                onChange={(enabled) => submit({ enabled })}
+              />
+              <Errored
+                fallback={(_error) => (
+                  <SessionObserverModelPicker
+                    value={presentation().values.model}
+                    disabled={disabled()}
+                    pending={pending()}
+                    onChange={(model) => submit({ model })}
+                    models={[]}
+                    unavailable
+                    resolved={resolved()}
+                  />
+                )}
+              >
+                <Loading
+                  on={modelsScope()}
+                  fallback={
+                    <SessionObserverModelPicker
+                      value={presentation().values.model}
+                      disabled={disabled()}
+                      pending={pending()}
+                      onChange={(model) => submit({ model })}
+                      models={[]}
+                      unavailable={props.config.sessionObserverModelsUnavailable === true}
+                      resolved={resolved()}
+                    />
+                  }
+                >
+                  <SessionObserverModelPicker
+                    value={presentation().values.model}
+                    disabled={disabled()}
+                    pending={pending()}
+                    onChange={(model) => submit({ model })}
+                    models={props.config.sessionObserverModels ?? []}
+                    unavailable={props.config.sessionObserverModelsUnavailable === true}
+                    resolved={resolved()}
+                  />
+                </Loading>
+              </Errored>
+            </div>
+            <p
+              class="settings-section__desc settings-section__scope"
+              role={presentation().saving() ? "status" : undefined}
+            >
+              {t(presentation().saving() ? "common.saving" : "configView.sessionObserver.scope")}
+            </p>
+            <Show when={!presentation().saving()}>
+              <Errored fallback={(error) => <p role="alert">{formatUiError(error())}</p>}>
+                <Loading>{outcome()}</Loading>
+              </Errored>
+            </Show>
+          </Show>
+        </ConfigReadBoundary>
       </Show>
     </>
   );
@@ -208,6 +235,7 @@ export function SessionObserverSettings(props: { config: ConfigProps }) {
 
 function SessionObserverModelPicker(props: {
   value: string | undefined;
+  pending?: boolean;
   disabled: boolean;
   onChange: (selection: SessionObserverModelSelection) => void;
   models: readonly ModelCatalogEntry[];
@@ -215,29 +243,22 @@ function SessionObserverModelPicker(props: {
   resolved: JSX.Element;
 }) {
   const selected = () => (props.value === undefined ? AUTO_VALUE : props.value);
+  const catalog = createMemo(() => modelOptions(props.models, props.unavailable));
   const options = createMemo(() => {
-    const catalog = modelOptions(props.models);
-    const result = [
+    const value = selected();
+    const missing =
+      value !== AUTO_VALUE && value !== "" && !catalog().some((option) => option.value === value);
+    return [
       { value: AUTO_VALUE, label: t("configView.sessionObserver.auto") },
       { value: "", label: t("configView.sessionObserver.disabled") },
-      ...(selected() !== AUTO_VALUE &&
-      selected() !== "" &&
-      !catalog.some((option) => option.value === selected())
-        ? [
-            {
-              value: selected(),
-              label: selected(),
-              disabled: props.unavailable,
-            },
-          ]
-        : []),
-      ...catalog.map((option) => Object.assign({}, option, { disabled: props.unavailable })),
+      ...(missing ? [{ value, label: value, disabled: props.unavailable }] : []),
+      ...catalog(),
     ];
-    return result;
   });
 
   return (
     <SettingsRow
+      setting="appearance.sessionObserverModel"
       title={t("configView.sessionObserver.modelPicker")}
       description={
         <>
@@ -252,8 +273,10 @@ function SessionObserverModelPicker(props: {
           {props.resolved}
         </>
       }
+      controlPending={props.pending}
       control={
         <ModelPicker
+          windowed={catalog().length >= MIN_WINDOWED_MODELS}
           label={t("configView.sessionObserver.modelPicker")}
           value={selected()}
           options={options()}

@@ -8,8 +8,6 @@ import type {
   UpdateCandidatePluginHashRequest,
 } from "./update-candidate-plugin-hash.js";
 
-// Internal one-shot subprocess: a hard process deadline can interrupt synchronous
-// SQLite inspection, backup/VACUUM, and retained-runtime file verification.
 async function snapshotCandidateState(): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) {
@@ -17,7 +15,6 @@ async function snapshotCandidateState(): Promise<void> {
   }
   // SAFETY: Only typed updater launchers serialize this private worker's stdin.
   const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as UpdateStateInspectionInput;
-  // A killed launcher cannot release this worker's inspection/publication lifetime.
   const release = input.stagingTokenDirectory
     ? (await import("./sqlite-staging-token.js")).acquireSqliteStagingToken(
         input.stagingTokenDirectory,
@@ -27,7 +24,12 @@ async function snapshotCandidateState(): Promise<void> {
   try {
     const value = await inspectCandidateState(input);
     const { writeUpdateStateResult } = await import("./update-candidate-state.result.js");
-    await writeUpdateStateResult(value, input.resultPath);
+    const verifiedDatabases =
+      input.mode === "sqlite-generations" ||
+      (input.mode === "database-generations" && input.generationFormat === "paired")
+        ? input.verifiedDatabases
+        : undefined;
+    await writeUpdateStateResult(value, input.resultPath, verifiedDatabases);
   } finally {
     release?.();
   }
@@ -61,13 +63,19 @@ type UpdateStateInspectionInput = { resultPath?: string; stagingTokenDirectory?:
   | (Parameters<
       typeof import("./update-database-restore-source.js").prepareUpdateDatabaseRestoreSourceInProcess
     >[0] & { mode: "database-restore-preparation" })
-  | { mode: "sqlite-generations"; paths: string[]; stateDir: string }
+  | {
+      mode: "sqlite-generations";
+      paths: string[];
+      stateDir: string;
+      verifiedDatabases?: Record<string, string>;
+    }
   | { mode: "migration-filesystem-backup"; output: string; userPathBaseDirectory: string }
   | {
       mode: "database-generations";
       paths: string[];
       stateDir: string;
       generationFormat?: "committed" | "paired";
+      verifiedDatabases?: Record<string, string>;
       pluginOwners?: import("./database-engine/port-descriptor.js").DatabasePortPluginOwners;
     }
 );
@@ -75,7 +83,7 @@ type UpdateStateInspectionInput = { resultPath?: string; stagingTokenDirectory?:
 async function inspectCandidateState(input: UpdateStateInspectionInput): Promise<unknown> {
   if (input.mode === "sqlite-generations") {
     const { readUpdateDatabaseGenerationPair } = await import("./update-database-generations.js");
-    return readUpdateDatabaseGenerationPair(input.paths);
+    return readUpdateDatabaseGenerationPair(input.paths, undefined, input.verifiedDatabases);
   }
   if (input.mode === "runtime-retention") {
     const { prepareRetainedRuntimeFiles } = await import("./update-retained-runtime-files.js");
@@ -85,8 +93,6 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
     const { createBackupArchive } = await import("./backup-create.js");
     const { verifyBackupArchive } = await import("../commands/backup-verify.js");
     const { withUserPathBaseDirectory } = await import("./home-dir.js");
-    // The parent renews the suspension and joins this child before releasing custody.
-    // Archive creation preserves source artifacts, including during config discovery.
     const archive = await withUserPathBaseDirectory(input.userPathBaseDirectory, () =>
       createBackupArchive({
         output: input.output,
@@ -94,15 +100,35 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
       }),
     );
     await verifyBackupArchive(archive.archivePath);
-    // Keep the private result bounded instead of returning the complete inventory.
     return { archivePath: archive.archivePath, verified: true };
   }
   if ("stateDir" in input && input.mode !== "database-generations" && input.mode !== "snapshot") {
-    // Older installed drivers omit this from their restricted environment payload.
-    // Metadata discovery must use the same installation as the inspected databases.
     input.env = { ...input.env, OPENCLAW_STATE_DIR: input.stateDir };
   }
-  // Runtime retention needs no database/config inspection graph.
+  if ("config" in input && "stateDir" in input) {
+    const { normalizeLegacyWorkboardDatabaseConfig } =
+      await import("../config/legacy-workboard-database.js");
+    input.config = normalizeLegacyWorkboardDatabaseConfig(input.config, {
+      ...process.env,
+      OPENCLAW_STATE_DIR: input.stateDir,
+    });
+  }
+  if (input.mode === "database-generations") {
+    const {
+      readUpdatePhysicalDatabaseGenerationPair,
+      readUnmarkedUpdatePhysicalDatabaseGenerations,
+    } = await import("./update-physical-database-generations.js");
+    if (input.generationFormat === undefined) {
+      return readUnmarkedUpdatePhysicalDatabaseGenerations(input);
+    }
+    const pair = await readUpdatePhysicalDatabaseGenerationPair(
+      input.paths,
+      input.pluginOwners,
+      undefined,
+      input.generationFormat === "paired" ? input.verifiedDatabases : undefined,
+    );
+    return input.generationFormat === "paired" ? pair : pair.committed;
+  }
   const { createUpdateStateInspectionReporter } =
     await import("./update-candidate-state.diagnostics.js");
   const {
@@ -117,21 +143,6 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
         await import("./update-database-restore-source.js");
       return prepareUpdateDatabaseRestoreSourceInProcess(input);
     }
-    case "database-generations": {
-      const { readUpdatePhysicalDatabaseGenerationPair, isLegacyUpdateGenerationRequest } =
-        await import("./update-physical-database-generations.js");
-      const pair = await readUpdatePhysicalDatabaseGenerationPair(input.paths, input.pluginOwners);
-      if (input.generationFormat === "paired") {
-        return pair;
-      }
-      return input.generationFormat === undefined &&
-        (await isLegacyUpdateGenerationRequest({
-          ...process.env,
-          OPENCLAW_STATE_DIR: input.stateDir,
-        }))
-        ? pair.physical
-        : pair.committed;
-    }
     case "inventory": {
       const { resolveDatabaseFamilyEngines } = await import("./database-engine/registry.js");
       const { databases, ...inventory } = await readUpdateCandidateStateInventoryInProcess({
@@ -141,8 +152,6 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
       return {
         ...inventory,
         databases: [...databases],
-        // PostgreSQL snapshots retain portable exports alongside their private copies.
-        // External stores still follow the global engine when built-in families override it.
         ...(input.config.database?.engine !== "postgres" &&
         !Object.values(resolveDatabaseFamilyEngines(input.config)).includes("postgres")
           ? { snapshotSpace: "single-generation" }
@@ -163,18 +172,34 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
         includeClientCredentialStoreVersion: input.includeClientCredentialStoreVersion === true,
         onProgress: createUpdateStateInspectionReporter(!input.streamProgress),
       });
-    case "discover":
-      return discoverUpdateStateSchemaInspectionInProcess({
+    case "discover": {
+      const plan = await discoverUpdateStateSchemaInspectionInProcess({
         ...input,
+        preserveSourceArtifacts:
+          input.preserveSourceArtifacts ?? input.additionalPaths === undefined,
         onProgress: createUpdateStateInspectionReporter(),
       });
-    case "versions":
+      const { writeUpdateStateSchemaOwnership } =
+        await import("./update-candidate-state.shared.js");
+      await writeUpdateStateSchemaOwnership(input.stagingRoot, plan.files);
+      return plan;
+    }
+    case "versions": {
+      if (input.inspectionPlan) {
+        const { rehydrateUpdateStateSchemaOwnership } =
+          await import("./update-candidate-state.shared.js");
+        input.inspectionPlan = await rehydrateUpdateStateSchemaOwnership(
+          input,
+          input.inspectionPlan,
+        );
+      }
       return readUpdateStateSchemaVersionsInProcess({
         ...input,
         includeLocalStoreVersions: input.includeLocalStoreVersions === true,
         includeClientCredentialStoreVersion: input.includeClientCredentialStoreVersion === true,
         onProgress: createUpdateStateInspectionReporter(!input.inspectionPlan),
       });
+    }
     default:
       throw new Error("Unknown update state inspection mode");
   }
@@ -223,7 +248,6 @@ if (parentPort) {
       ),
   );
 } else {
-  // Stdout carries only the JSON result; raised console levels must not prefix it.
   const { routeLogsToStderr } = await import("../logging/console.js");
   routeLogsToStderr();
   const { formatUpdateStateInspectionError } =

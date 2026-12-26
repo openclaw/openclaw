@@ -134,6 +134,20 @@ it.each([
   },
 );
 
+it("reads the target's unpacked size from both metadata readers", async () => {
+  mockHttp.intercept({
+    url: "https://registry.npmjs.org/openclaw/2026.11.9",
+    reply: { json: { name: "openclaw", version: "2026.11.9", dist: { unpackedSize: 275525970 } } },
+  });
+  const registry = await fetchNpmPackageTargetStatus({ target: "2026.11.9" });
+  const npm = await fetchNpmPackageTargetStatus({
+    target: "2026.11.9",
+    runCommand: async () => commandResult({ version: "2026.11.9", "dist.unpackedSize": 275525970 }),
+  });
+  expect(registry.unpackedSize).toBe(275525970);
+  expect(npm.unpackedSize).toBe(275525970);
+});
+
 it("normalizes npm 12 singleton-array metadata", async () => {
   const schemaVersions = { state: 3, agent: 11 };
   const runCommand = async () =>
@@ -355,7 +369,23 @@ it.each([
     status: "resolved",
     selector: "extended-stable",
     version,
+    nodeEngine: null,
+    ...(name === "openclaw" ? { schemaVersions: legacySchemaVersions } : {}),
     packageSpec: `${name}@${version}`,
+  });
+});
+
+it("keeps the Node requirement and database limits of the exact extended-stable release", async () => {
+  registryReply("extended-stable", { json: { version: "2026.6.33" } });
+  const schemaVersions = { state: 40, agent: 42 };
+  registryReply("2026.6.33", {
+    json: { ...packageMetadata("2026.6.33", ">=999"), openclaw: { schemaVersions } },
+  });
+  await expect(
+    resolveNpmChannelTag({ channel: "extended-stable", timeoutMs: 1000 }),
+  ).resolves.toMatchObject({
+    version: "2026.6.33",
+    metadata: { nodeEngine: ">=999", schemaVersions },
   });
 });
 
@@ -382,6 +412,20 @@ it("returns exact_package_mismatch when exact readback differs", async () => {
     "https://registry.npmjs.org/openclaw/latest",
   );
 });
+
+it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ"])(
+  "rejects archive-shaped extended-stable version %s before exact lookup",
+  async (version) => {
+    registryReply("extended-stable", { json: { version } });
+    await expect(extendedStable()).resolves.toEqual({
+      status: "failed",
+      reason: "selector_query_failed",
+    });
+    expect(mockHttp.requests().map((request) => request.fullUrl)).toEqual([
+      registryUrl("extended-stable"),
+    ]);
+  },
+);
 
 it("rejects Git installs before making a registry request", async () => {
   await expect(extendedStable({ installKind: "git" })).resolves.toEqual({

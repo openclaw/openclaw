@@ -19,18 +19,11 @@ import { prepareSessionSharingSource } from "./session-sharing-source.js";
 import { prepareSessionSharingRead } from "./session-sharing-target-read.js";
 import { sharingPolicyClient } from "./session-sharing.test-utils.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory sharing opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory sharing allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory sharing opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory sharing allocated a worker"));
 
 const sessionKey = "agent:main:dashboard:incognito-memory-sharing";
 const authority = { assertCurrent() {}, authorize() {} };

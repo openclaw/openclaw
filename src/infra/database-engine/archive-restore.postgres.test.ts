@@ -1,3 +1,4 @@
+// @module-tag postgres-backup
 import assert from "node:assert/strict";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import "./database-suite-workers.test-support.js";
@@ -6,7 +7,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import { backupRestoreCommand } from "../../commands/backup-restore.js";
 import { verifyBackupArchive } from "../../commands/backup-verify.js";
@@ -62,15 +63,36 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
       scenario: "compatibility",
       name: "preserves unlisted legacy exports and cleans failed provider restores",
     },
+    {
+      scenario: "override",
+      name: "imports into the --postgres-connection-env server while the archived connection resolves elsewhere",
+    },
+    {
+      scenario: "override-alias",
+      name: "imports into the --postgres-connection-env server through the captured env provider alias",
+    },
+    {
+      scenario: "override-cleanup",
+      name: "cleans failed imports only on the --postgres-connection-env destination",
+    },
   ])(
     "$name",
     async ({ scenario }) => {
       const sqliteAgent = scenario === "mixed";
+      const override = scenario.startsWith("override");
+      const restoreConnection = override
+        ? { postgresConnectionEnv: "OPENCLAW_ARCHIVE_TEST_RECOVERY_PG" }
+        : {};
+      const envProvider = scenario === "override-alias" ? "primary" : "default";
       const clientIdentity =
         scenario === "credentials" ? generateStoredDeviceIdentity(23) : undefined;
       assert(connection);
       await withEnvAsync(
-        { OPENCLAW_ARCHIVE_TEST_PG: connection, OPENCLAW_INCLUDE_ROOTS: undefined },
+        {
+          OPENCLAW_ARCHIVE_TEST_PG: connection,
+          OPENCLAW_ARCHIVE_TEST_RECOVERY_PG: undefined,
+          OPENCLAW_INCLUDE_ROOTS: undefined,
+        },
         async () => {
           await withOpenClawTestState(
             { scenario: "minimal", prefix: "pg-archive-" },
@@ -93,11 +115,27 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                   postgres: {
                     connection: {
                       source: "env",
-                      provider: "default",
+                      provider: envProvider,
                       id: "OPENCLAW_ARCHIVE_TEST_PG",
                     },
                   },
                 },
+                ...(envProvider === "primary"
+                  ? {
+                      secrets: {
+                        defaults: { env: "primary" },
+                        providers: {
+                          primary: {
+                            source: "env" as const,
+                            allowlist: [
+                              "OPENCLAW_ARCHIVE_TEST_PG",
+                              "OPENCLAW_ARCHIVE_TEST_RECOVERY_PG",
+                            ],
+                          },
+                        },
+                      },
+                    }
+                  : {}),
                 agents: {
                   ...(sqliteAgent ? { defaults: { workspace: state.path("workspace") } } : {}),
                   entries: { main: {} },
@@ -258,6 +296,8 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                     } else if (store.family === "agent") {
                       source.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};
                 INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);
+                ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER;
+                UPDATE schema_meta SET min_reader = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
                 INSERT INTO session_key_contract (id, main_key, updated_at) VALUES (1, 'main', 0);`);
                       source
                         .prepare(
@@ -354,19 +394,29 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                 for (const store of stores) {
                   await fs.unlink(store.file);
                 }
-                process.env.OPENCLAW_ARCHIVE_TEST_PG = recoveryConnection.href;
+                if (override) {
+                  process.env.OPENCLAW_ARCHIVE_TEST_RECOVERY_PG = recoveryConnection.href;
+                } else {
+                  process.env.OPENCLAW_ARCHIVE_TEST_PG = recoveryConnection.href;
+                }
                 if (sqliteAgent) {
                   await fs.writeFile(
                     includePath,
                     JSON.stringify({ database: { engine: "sqlite" } }),
                   );
                 }
-                // The archived selection, not the current installation, must drive recovery.
                 await state.writeConfig({ database: { engine: "sqlite" } });
                 resetDatabaseEngineSelectionForTest();
                 clearRuntimeConfigSnapshot();
-                if (scenario !== "compatibility") {
-                  const targetPath = state.path("restored");
+                if (scenario !== "compatibility" && scenario !== "override-cleanup") {
+                  const aliasedParent = state.path("restore-alias");
+                  if (scenario === "all" && process.platform !== "win32") {
+                    await fs.symlink(state.root, aliasedParent, "dir");
+                  }
+                  const targetPath =
+                    scenario === "all" && process.platform !== "win32"
+                      ? path.join(aliasedParent, "restored")
+                      : state.path("restored");
                   const restoredConfig = path.join(
                     targetPath,
                     buildBackupArchivePath(backup.archiveRoot, configSourcePath),
@@ -397,6 +447,13 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                                 `SELECT "${store.column}" AS value FROM "${anchor.namespace}"."${store.table}"`,
                               ),
                             ).toEqual([{ value: store.value }]);
+                            if (store.family === "agent") {
+                              expect(
+                                await recoveryRows(
+                                  `SELECT min_reader::int FROM "${anchor.namespace}".openclaw_schema_meta`,
+                                ),
+                              ).toEqual([{ min_reader: OPENCLAW_AGENT_SCHEMA_VERSION - 1 }]);
+                            }
                           }
                         }
                         selectionPublished = true;
@@ -408,6 +465,9 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                     restored = await backupRestoreCommand(createTestRuntime(), {
                       archive: backup.archivePath,
                       target: targetPath,
+                      ...(override
+                        ? { postgresConnectionEnv: "OPENCLAW_ARCHIVE_TEST_RECOVERY_PG" }
+                        : {}),
                     });
                   } finally {
                     publication.mockRestore();
@@ -487,6 +547,12 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                   ).toEqual([]);
 
                   expect(await fs.readFile(restoredConfig)).toEqual(configBytes);
+                  if (override) {
+                    expect(restored).toMatchObject({
+                      postgresConnectionEnv: "OPENCLAW_ARCHIVE_TEST_RECOVERY_PG",
+                    });
+                    return;
+                  }
                   if (clientIdentity) {
                     const restoredEnv = {
                       ...state.env,
@@ -510,7 +576,6 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                     return;
                   }
 
-                  // Activate the entire restored state asset, including any retained capsule directories.
                   await fs.cp(
                     path.join(
                       targetPath,
@@ -650,6 +715,7 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                   const legacyResult = await backupRestoreCommand(createTestRuntime(), {
                     archive: legacyArchive,
                     target: legacyTarget,
+                    ...restoreConnection,
                   });
                   expect(legacyResult.warnings).toContainEqual(
                     expect.stringContaining("Re-run backup with this version"),
@@ -676,7 +742,6 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                     ),
                   ).toEqual([{ count: 1 }]);
 
-                  // A later unavailable provider must clean namespaces already prepared for earlier stores.
                   const corruptRoot = state.path("corrupt");
                   await fs.mkdir(corruptRoot);
                   await tar.x({ file: backup.archivePath, cwd: corruptRoot });
@@ -718,13 +783,24 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                     backupRestoreCommand(createTestRuntime(), {
                       archive: corruptArchive,
                       target: state.path("failed"),
+                      ...restoreConnection,
                     }),
-                  ).rejects.toThrow("incomplete target was cleaned");
+                  ).rejects.toThrow(/incomplete target was cleaned.*Unknown database family/s);
                   expect(
                     await recoveryRows(
                       "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'restore_%' ORDER BY nspname",
                     ),
                   ).toEqual(before);
+                  await expect(fs.access(state.path("failed"))).rejects.toMatchObject({
+                    code: "ENOENT",
+                  });
+                  expect(
+                    (
+                      await client.query(
+                        "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'restore_%'",
+                      )
+                    ).rows,
+                  ).toEqual([]);
 
                   await fs.writeFile(corruptManifest, originalManifest);
                   lastCapture.manifestSha256 = originalHash;
@@ -746,6 +822,7 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                     backupRestoreCommand(createTestRuntime(), {
                       archive: missingArchive,
                       target: state.path("missing-capsule"),
+                      ...restoreConnection,
                     }),
                   ).rejects.toThrow("manifest.json");
                   expect(
@@ -774,7 +851,6 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
         },
       );
     },
-    // Green CI runs 39068774273/39071119824 measured p95 at 151s for seven-store archive recovery.
     320_000,
   );
 });

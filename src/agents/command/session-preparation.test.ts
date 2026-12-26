@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildSourceConversationContext, buildGroupIntro } from "../../auto-reply/reply/groups.js";
@@ -36,7 +37,8 @@ vi.mock("../subagents/registry/subagent-registry-read.js", () => ({
 vi.mock("../../sessions/session-state-events.js", () => ({
   recordSessionHumanDirectMessage: vi.fn(),
 }));
-vi.mock("../../skills/discovery/agent-filter.js", () => ({
+vi.mock("../../skills/discovery/agent-filter.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../skills/discovery/agent-filter.js")>()),
   resolveEffectiveAgentSkillFilter: () => undefined,
 }));
 // mock-isolation: Session-preparation tests own their skill snapshot and exec eligibility without host storage.
@@ -51,7 +53,7 @@ vi.mock("./runtime-loaders.js", () => ({
 }));
 
 const { skillSnapshot } = vi.hoisted(() => ({
-  skillSnapshot: vi.fn(() => ({
+  skillSnapshot: vi.fn<(params: never) => unknown>(() => ({
     snapshot: undefined as SessionEntry["skillsSnapshot"],
     shouldRefresh: false,
   })),
@@ -181,6 +183,43 @@ it.each([
 );
 
 it.each([
+  { opts: { verboseOnce: "off" }, verboseOverride: undefined, saved: "full" },
+  { opts: {}, verboseOverride: "off" as const, saved: "off" },
+])("runs at verbose off and saves $saved for $opts", async ({ opts, verboseOverride, saved }) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:shared-voice";
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      storePath: path.join(state.sessionsDir(), "sessions.json"),
+    };
+    const initial = (await replaceSessionEntry(scope, {
+      sessionId: "shared-session",
+      updatedAt: 1,
+      verboseLevel: "full",
+    }))!;
+
+    const prepared = await prepare({
+      opts: { message: "hello", ...opts },
+      sessionEntry: initial,
+      sessionStore: { [sessionKey]: initial },
+      sessionKey,
+      sessionId: initial.sessionId,
+      storePath: scope.storePath,
+      executionWorkspaceDir: state.workspaceDir,
+      suppressVisibleSessionEffects: false,
+      sessionStateActor: { actorType: "human" },
+      verboseOverride,
+      persistedVerbose: "full",
+    });
+
+    expect(prepared.resolvedVerboseLevel).toBe("off");
+    expect(getAgentRunContext(preparedRunId)?.verboseLevel).toBe("off");
+    expect(loadSessionEntry({ ...scope, readConsistency: "latest" })?.verboseLevel).toBe(saved);
+  });
+});
+
+it.each([
   { internal: false, intake: "public" },
   { internal: true, intake: "public" },
   { internal: false, intake: "coordination" },
@@ -203,7 +242,6 @@ it.each([
     let releaseWait: (() => void) | undefined;
     try {
       if (intake === "private") {
-        // Gateway admission registers private completion intake hidden before the command runs.
         claimAgentRunContext(preparedRunId, {
           sessionKey,
           agentId: "main",
@@ -262,7 +300,6 @@ it.each([
 it.each([
   ["subagent_settle", "persistent"],
   ["sessions_send", "persistent"],
-  ["sessions_send", "turn"],
   ["subagent_announce", "turn"],
   ["sessions_send", "span"],
 ])("keeps %s instructions in their %s scope", async (sourceTool, placement) => {
@@ -275,7 +312,6 @@ it.each([
         extraSystemPrompt: prompt,
         inputProvenance: { kind: "inter_session", sourceTool },
         runContext: { messageChannel: "webchat" },
-        replyExpectation: completion && sourceTool === "sessions_send" ? "optional" : undefined,
         privateCompletion: completion && sourceTool === "subagent_announce" ? true : undefined,
         extraSystemPromptTurnContext:
           placement === "span" ? { start: 0, text: "Turn instructions." } : undefined,
@@ -309,7 +345,7 @@ it.each([
   async (channel, chatType, privateCompletion, returned) => {
     const sessionKey = "agent:main:conversation";
     const shared = chatType === "channel";
-    const sourceTool = returned ? "sessions_send" : "subagent_settle";
+    const sourceTool = returned ? "subagent_announce" : "subagent_settle";
     const guidance = returned ? "Consume this returned result once." : undefined;
     const ctx: TemplateContext = {
       Provider: channel,
@@ -364,11 +400,7 @@ it.each([
   },
 );
 
-it.each([
-  { deliver: true, replyAccountId: "rich", markup: "markdown_telegram_rich" },
-  { deliver: true, replyAccountId: "plain", markup: "markdown" },
-  { deliver: false, replyAccountId: undefined, markup: undefined },
-])("uses the delivering account's format once ($deliver, $replyAccountId)", async (testCase) => {
+function registerTelegramFormatPlugin() {
   setActivePluginRegistry(
     createTestRegistry([
       {
@@ -389,6 +421,24 @@ it.each([
       },
     ]),
   );
+}
+
+const telegramConversation: SessionEntry = {
+  sessionId: "conversation-id",
+  updatedAt: 1,
+  chatType: "direct",
+  delivery: normalizeSessionDeliveryState({
+    context: { channel: "telegram", to: "1222", accountId: "rich" },
+    origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
+  }),
+};
+
+it.each([
+  { deliver: true, replyAccountId: "rich", markup: "markdown_telegram_rich" },
+  { deliver: true, replyAccountId: "plain", markup: "markdown" },
+  { deliver: false, replyAccountId: undefined, markup: "markdown_telegram_rich" },
+])("uses the delivering account's format once ($deliver, $replyAccountId)", async (testCase) => {
+  registerTelegramFormatPlugin();
   const ctx: TemplateContext = {
     Provider: "telegram",
     Surface: "telegram",
@@ -406,23 +456,13 @@ it.each([
       runContext: { messageChannel: "telegram", currentChannelId: "1222", accountId: "rich" },
     },
     sessionKey: "agent:main:telegram:direct:1222",
-    sessionEntry: {
-      sessionId: "conversation-id",
-      updatedAt: 1,
-      chatType: "direct",
-      delivery: normalizeSessionDeliveryState({
-        context: { channel: "telegram", to: "1222", accountId: "rich" },
-        origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
-      }),
-    },
+    sessionEntry: telegramConversation,
   });
   const prompt = prepared.extraSystemPrompt ?? "";
   expect(prompt).toContain('"account_id": "rich"');
-  expect(prompt.split("### Delivery Format")).toHaveLength(testCase.deliver ? 2 : 1);
-  if (testCase.markup) {
-    expect(prompt).toContain(`"text_markup": "${testCase.markup}"`);
-  }
-  if (testCase.replyAccountId === "rich") {
+  expect(prompt.split("### Delivery Format")).toHaveLength(2);
+  expect(prompt).toContain(`"text_markup": "${testCase.markup}"`);
+  if (testCase.markup === "markdown_telegram_rich") {
     expect(prompt).toBe(
       [
         buildInboundMetaSystemPrompt(ctx, {}),
@@ -430,4 +470,86 @@ it.each([
       ].join("\n\n"),
     );
   }
+});
+
+it("describes the session's conversation on internal-channel peer turns", async () => {
+  registerTelegramFormatPlugin();
+  const turn = (opts: Omit<Prepare["opts"], "message">) =>
+    prepare({
+      opts: { message: "Peer message.", ...opts },
+      sessionKey: "agent:main:telegram:direct:1222",
+      sessionEntry: telegramConversation,
+    }).then((prepared) => prepared.opts.extraSystemPrompt);
+  const delivering = await turn({
+    deliver: true,
+    inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+    runContext: { messageChannel: "telegram", currentChannelId: "1222", accountId: "rich" },
+  });
+  const peer = await turn({
+    channel: "webchat",
+    inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+  });
+
+  expect(delivering).toContain("### Delivery Format");
+  expect(peer).toBe(delivering);
+});
+
+it("keeps the chat's switched-off skills when an agent turn prepares the session", async () => {
+  const actual = await vi.importActual<typeof import("../../skills/runtime/session-snapshot.js")>(
+    "../../skills/runtime/session-snapshot.js",
+  );
+  skillSnapshot.mockImplementation(actual.resolveReusableWorkspaceSkillSnapshot);
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    for (const name of ["team-notes", "release-notes"]) {
+      const dir = path.join(state.workspaceDir, "skills", name);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, "SKILL.md"),
+        `---\nname: ${name}\ndescription: ${name} instructions\n---\nUse ${name}.\n`,
+      );
+    }
+    const cfg = { agents: { defaults: { workspace: state.workspaceDir } } };
+    const sessionKey = "agent:main:chat-b";
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      storePath: path.join(state.sessionsDir(), "sessions.json"),
+    };
+    const skillOverrides = { "team-notes": false };
+    const { snapshot } = await actual.resolveReusableWorkspaceSkillSnapshot({
+      workspaceDir: state.workspaceDir,
+      config: cfg,
+      agentId: "main",
+      skillOverrides,
+      watch: false,
+    });
+    const names = (saved?: SessionEntry["skillsSnapshot"]) =>
+      saved?.skills.map((skill) => skill.name).filter((name) => name.endsWith("-notes"));
+    expect(names(snapshot)).toEqual(["release-notes"]);
+    const initial = (await replaceSessionEntry(scope, {
+      sessionId: "chat-b-session",
+      updatedAt: 1,
+      toolOverrides: { skills: skillOverrides },
+      skillsSnapshot: snapshot,
+    }))!;
+
+    const prepared = await prepare({
+      cfg,
+      opts: { message: "report back" },
+      sessionEntry: initial,
+      sessionStore: { [sessionKey]: initial },
+      sessionKey,
+      sessionId: initial.sessionId,
+      storePath: scope.storePath,
+      executionWorkspaceDir: state.workspaceDir,
+      isSubagentLaneTurn: true,
+      suppressVisibleSessionEffects: false,
+    });
+
+    const saved = loadSessionEntry({ ...scope, readConsistency: "latest" });
+    for (const entry of [prepared.sessionEntry, saved]) {
+      expect(names(entry?.skillsSnapshot)).toEqual(["release-notes"]);
+      expect(entry?.skillsSnapshot?.prompt).not.toContain("team-notes");
+    }
+  });
 });

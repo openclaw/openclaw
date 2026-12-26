@@ -3,6 +3,10 @@ import type { SessionsResolveParams } from "../../packages/gateway-protocol/src/
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import {
+  awaitSessionProjectionPreparation,
+  sessionProjectionNotReady,
+} from "./session-projection-work.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
   resolveSessionKeyFromResolveParams,
@@ -10,7 +14,6 @@ import {
   type SessionsResolveResult,
 } from "./sessions-resolve.js";
 
-/** Both HTTP readers use the same URL grammar and the existing session resolution owner. */
 export async function resolveControlUiSessionPath(params: {
   target: ControlUiSessionPathTarget;
   projection: SessionRowProjection;
@@ -62,8 +65,6 @@ export async function resolveControlUiSessionPath(params: {
           if (projection.sharingRevision === revision) {
             return true;
           }
-          // Unrelated session activity must not invalidate an app document.
-          // Reapply the original selector's current access policy without yielding.
           try {
             const current = resolveSessionKeyFromResolveParams(selection);
             return (
@@ -82,9 +83,11 @@ export async function resolveControlUiSessionPath(params: {
   };
   let result: SessionsResolveResult;
   if (target.kind === "main") {
-    result = await resolve({
-      key: resolveAgentMainSessionKey({ cfg: projection.state.cfg, agentId: target.agentId }),
-    });
+    const key = resolveAgentMainSessionKey({ cfg: projection.state.cfg, agentId: target.agentId });
+    result = await resolve({ key });
+    if (params.client && !params.publicOnly && result.ok && "missing" in result) {
+      return { key, agentId: target.agentId, isCurrent: () => params.isCurrent?.() !== false };
+    }
   } else if (target.kind === "short") {
     result = await resolve({ shortId: target.shortId, slugHint: target.slugHint });
     if (result.ok && "missing" in result) {
@@ -98,12 +101,22 @@ export async function resolveControlUiSessionPath(params: {
       },
     });
   }
-  // Never disclose candidates, names, or the difference between hidden and absent rows.
-  return result.ok && "key" in result
-    ? {
-        key: result.key,
-        agentId: result.agentId,
-        isCurrent,
-      }
-    : null;
+  if (!result.ok || !("key" in result)) {
+    return null;
+  }
+  if (
+    !isIncognitoSessionKey(result.key) &&
+    projection.sharingTargetState(result).status === "pending"
+  ) {
+    if (projection.needsMembershipPreparation()) {
+      await awaitSessionProjectionPreparation(
+        projection.prepareMembership(),
+        () => !projection.membershipPublished,
+      );
+    }
+    if (projection.sharingTargetState(result).status === "pending") {
+      throw sessionProjectionNotReady();
+    }
+  }
+  return { key: result.key, agentId: result.agentId, isCurrent };
 }

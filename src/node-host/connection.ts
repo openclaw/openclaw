@@ -1,4 +1,3 @@
-/** Connection-scoped publication shared by the CLI and native app node transports. */
 import { isDeepStrictEqual } from "node:util";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/schema/frames.js";
 import {
@@ -15,19 +14,22 @@ import {
   NODE_WORKER_HOST_DISABLED_REASON_MAX_LENGTH,
   NODE_WORKER_ENVIRONMENT_SESSION_VERSION,
   NODE_WORKER_STATUS_WAIT_VERSION,
+  NODE_WORKER_REQUESTER_PROCESS_STOP_VERSION,
   NODE_WORKER_PORTAL_STREAM_VERSION,
   NODE_WORKER_PREPARED_WORKSPACE_VERSION,
   NODE_WORKER_NATIVE_INFERENCE_VERSION,
   NODE_WORKER_PROMPT_CONTEXT_VERSION,
+  NODE_WORKER_SANDBOX_EXEC_VERSION,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   NODE_WORKSPACE_RESULT_VERSION,
+  NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   type NodeWorkerCapacitySnapshot,
 } from "../infra/node-runner-inventory.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { NODE_HOST_STATS_EVENT, NODE_HOST_STATS_INTERVAL_MS } from "../shared/node-host-stats.js";
 import type { NodeHostClient } from "./client.js";
-import { sampleNodeHostStats } from "./host-stats.js";
+import { sampleNodeHostStats, sampleNodeHostStatsDetails } from "./host-stats.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import type { prepareNodeHostRuntime, NodeHostInventory } from "./runtime.js";
 
@@ -129,13 +131,15 @@ export function startNodeHostConnection({
     const connectionClient = publicationClient;
     let failureLogged = false;
     const publish = async () => {
-      // A queued timer or late rejection must never act for a replacement connection.
-      if (generation !== gatewayConnectionGeneration || !gatewayHelloReceived) {
-        return;
-      }
       try {
-        // payloadJSON keeps the native bridge's fire-and-forget node-event frame usable.
-        const params = buildNodeEventParams(NODE_HOST_STATS_EVENT, sampleNodeHostStats());
+        // Sample first so the single ownership check below also covers the detail read's await.
+        const stats = gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS)
+          ? await sampleNodeHostStatsDetails()
+          : sampleNodeHostStats();
+        if (generation !== gatewayConnectionGeneration || !gatewayHelloReceived) {
+          return;
+        }
+        const params = buildNodeEventParams(NODE_HOST_STATS_EVENT, stats);
         await connectionClient.request("node.event", params);
       } catch (error) {
         if (generation === gatewayConnectionGeneration && !failureLogged) {
@@ -233,9 +237,6 @@ export function startNodeHostConnection({
                 state.pendingParams = undefined;
               }
             } else {
-              // A timeout or transport failure can occur after the Gateway applied
-              // the update. Forget the acknowledged baseline so the next desired
-              // value is never skipped against an uncertain remote state.
               state.publishedParams = undefined;
               if (!state.pendingParams || isDeepStrictEqual(state.pendingParams, nextParams)) {
                 state.pendingParams = nextParams;
@@ -352,7 +353,16 @@ export function startNodeHostConnection({
                 ? { workspaceQuiescence: NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION }
                 : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_RESULT)
-                ? { workspaceResultVersion: NODE_WORKSPACE_RESULT_VERSION }
+                ? {
+                    workspaceResultVersion: NODE_WORKSPACE_RESULT_VERSION,
+                    publicationIntegration: 1 as const,
+                  }
+                : {}),
+              ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_GIT_INSPECTION)
+                ? { workspaceGitInspection: NODE_WORKSPACE_GIT_INSPECTION_VERSION }
+                : {}),
+              ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP)
+                ? { requesterProcessStop: NODE_WORKER_REQUESTER_PROCESS_STOP_VERSION }
                 : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT)
                 ? { statusWait: NODE_WORKER_STATUS_WAIT_VERSION }
@@ -360,11 +370,21 @@ export function startNodeHostConnection({
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_CAPTURED_EXEC_POLICY)
                 ? { capturedExecPolicy: true }
                 : {}),
+              ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_EXEC_MEMORY_BOUNDARY)
+                ? { execMemoryBoundary: true }
+                : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_LAUNCH_TOOL_NAMES)
                 ? { launchToolNames: [...CORE_WORKER_LAUNCH_TOOL_NAMES] }
                 : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT)
                 ? { promptContext: NODE_WORKER_PROMPT_CONTEXT_VERSION }
+                : {}),
+              ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_SANDBOX_EXEC)
+                ? process.platform === "win32"
+                  ? { sandboxExecIsolation: "windows" as const }
+                  : prepared.workerIsolation
+                    ? { sandboxExecIsolation: prepared.workerIsolation }
+                    : { sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION }
                 : {}),
               ...(prepared.localMcpEnabled &&
               gatewayCapabilities.has(WORKER_LOCAL_MCP_PROTOCOL_FEATURE)
@@ -398,7 +418,6 @@ export function startNodeHostConnection({
     writeStderrLine(`node host worker hosting disabled: ${redactSensitiveText(reason)}`);
     publishRunnerInventory();
   };
-  // Preparation failures have no supervisor left to report them. Emit once before hello.
   if (prepared.workerHostingDisabledReason) {
     onWorkerHostingDisabled(prepared.workerHostingDisabledReason);
   }
@@ -426,7 +445,6 @@ export function startNodeHostConnection({
       if (!gatewayHelloReceived) {
         return;
       }
-      // Retained processes outlive invocation routes; the current connection owns publication.
       const generation = gatewayConnectionGeneration;
       void publicationClient
         .request("node.event", buildNodeEventParams("worker.processes.changed", binding))
@@ -454,8 +472,6 @@ export function startNodeHostConnection({
       if (previous?.retryTimer) {
         clearTimeout(previous.retryTimer);
       }
-      // Approval retires the Gateway's declaration without replacing this transport.
-      // Retire its acknowledgment too, including requests still settling in flight.
       optionalPublicationStates.delete(NODE_RUNNER_INVENTORY_UPDATE_METHOD);
       publishRunnerInventory();
     },
@@ -469,11 +485,11 @@ export function startNodeHostConnection({
         publicationClient = connectionClient;
         runtime.updateGatewayConnection(connection);
         gatewayHelloReceived = true;
+        connectedGatewayProtocol = connection.protocol;
+        gatewayCapabilities = new Set(connection.capabilities);
         if (!prepared.restrictedSurface) {
           startHostStatsPublication();
         }
-        connectedGatewayProtocol = connection.protocol;
-        gatewayCapabilities = new Set(connection.capabilities);
         publishRunnerInventory();
         publishInventory();
       };

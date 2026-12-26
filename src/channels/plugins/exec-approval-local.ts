@@ -14,8 +14,6 @@ export async function shouldSuppressLocalExecApprovalPromptAsync(params: {
   if (!channel) {
     return false;
   }
-  // Native-route state is process-local and transient. Pass it as a hint so the
-  // channel owns the UX decision without duplicating route lookup logic.
   const outbound = getChannelPlugin(channel)?.outbound;
   const hook =
     outbound?.shouldSuppressLocalPayloadPromptAsync ?? outbound?.shouldSuppressLocalPayloadPrompt;

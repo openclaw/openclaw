@@ -108,3 +108,120 @@ it.each([
     );
   },
 );
+
+it.each(["loaded", "cold", "embedding-only"])(
+  "keeps embedding variants out of chat preload (%s)",
+  async (scenario) => {
+    const alias = "shared@q4_k_m";
+    const baseUrl = `http://variant-${scenario}.localhost:1234/v1`;
+    const chat = {
+      type: "llm",
+      key: "chat",
+      variants: [alias],
+      max_context_length: 16384,
+      loaded_instances:
+        scenario === "loaded" ? [{ id: "chat-instance", config: { context_length: 16384 } }] : [],
+    };
+    const embedding = {
+      type: "embedding",
+      key: "embed",
+      selected_variant: alias,
+      max_context_length: 512,
+      loaded_instances: [{ id: "embed-instance", config: { context_length: 512 } }],
+    };
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/load")
+        ? Response.json({ status: "loaded", instance_id: "chat-instance" })
+        : Response.json({
+            models: scenario === "embedding-only" ? [embedding] : [embedding, chat],
+          }),
+    );
+    const sent: string[] = [];
+    const wrapped = wrapLmstudioInferencePreload({
+      provider: "lmstudio",
+      modelId: alias,
+      streamFn: async (model, _context, options) => {
+        const payload = { model: model.id };
+        await options?.onPayload?.(payload, model);
+        sent.push(payload.model);
+        const stream = createAssistantMessageEventStream();
+        stream.end();
+        return stream;
+      },
+    });
+    await wrapped(streamModel(baseUrl, { id: alias }), { messages: [] }, { apiKey: "fixture-key" });
+    expect(sent).toEqual([scenario === "embedding-only" ? alias : "chat-instance"]);
+    expect(loads.map((entry) => entry.body)).toEqual(
+      scenario === "cold" ? [{ model: "chat", context_length: 16384 }] : [],
+    );
+  },
+);
+
+it.each(["preferred", "short", "missing", "cold", "canonical", "other-task"] as const)(
+  "routes a requested instance: %s",
+  async (scenario) => {
+    const requested = "Bench";
+    const baseUrl = `http://explicit-${scenario}.localhost:1234/v1`;
+    const instances = [
+      ...(scenario === "cold" ? [] : [{ id: "sibling", config: { context_length: 32768 } }]),
+      {
+        id: requested,
+        config:
+          scenario === "missing"
+            ? {}
+            : { context_length: scenario === "short" || scenario === "cold" ? 4096 : 16384 },
+      },
+    ];
+    const models = [
+      {
+        key: "owner",
+        type: scenario === "other-task" ? "embedding" : "llm",
+        loaded_instances: instances,
+        max_context_length: 32768,
+      },
+      ...(scenario === "canonical"
+        ? [
+            {
+              key: requested,
+              type: "llm",
+              loaded_instances: [{ id: "canonical-long", config: { context_length: 16384 } }],
+            },
+          ]
+        : []),
+    ];
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/load")
+        ? Response.json({ status: "loaded", instance_id: "new" })
+        : Response.json({ models }),
+    );
+    const sent: unknown[] = [];
+    const wrapped = wrapLmstudioInferencePreload({
+      provider: "lmstudio",
+      modelId: requested,
+      streamFn: async (model, _context, options) => {
+        const payload = { model: model.id };
+        sent.push((await options?.onPayload?.(payload, model)) ?? payload);
+        const stream = createAssistantMessageEventStream();
+        stream.end();
+        return stream;
+      },
+    });
+    await wrapped(
+      streamModel(baseUrl, { id: requested }),
+      { messages: [] },
+      { apiKey: "fixture-key", onPayload: async () => ({ model: requested }) },
+    );
+    expect(loads.map((x) => x.body)).toEqual(
+      scenario === "cold" ? [{ model: "owner", context_length: 16384 }] : [],
+    );
+    const expected = {
+      preferred: requested,
+      short: "sibling",
+      missing: "sibling",
+      cold: "new",
+      canonical: "canonical-long",
+      "other-task": requested,
+    };
+    expect(sent).toEqual([{ model: expected[scenario] }]);
+  },
+);

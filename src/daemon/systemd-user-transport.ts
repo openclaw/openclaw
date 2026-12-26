@@ -25,7 +25,6 @@ import {
   resolveUnavailableSystemdInspectionReason,
 } from "./systemd-unavailable.js";
 
-// Reachability is a process-local routing fact, never a connection or mutation grant.
 type Selection = { transport: SystemdUserTransport; timedOut: boolean };
 const transports = new Map<string, Promise<Selection>>();
 const manager = "org.freedesktop.systemd1";
@@ -50,7 +49,6 @@ const transportKey = (env: GatewayServiceEnv, uid = process.geteuid?.()) => {
   ]);
 };
 
-/** Presentation consumes the recorded route without creating another probe. */
 export async function readSystemdUserTransport(env: GatewayServiceEnv) {
   return (await transports.get(transportKey(env))?.catch(() => undefined))?.transport;
 }
@@ -89,8 +87,6 @@ export async function resolveSystemdUserTransport(
       const explicit = source.DBUS_SESSION_BUS_ADDRESS?.trim();
       const key = transportKey(source, uid);
       const joined = transports.has(key);
-      // Discovery and waiters use their own selected clocks; only the initiating
-      // scope accounts for its synchronous admission checks.
       const discovery = getOrCreatePromise(transports, key, () => Promise.resolve().then(select), {
         cacheRejections: false,
       });
@@ -104,15 +100,12 @@ export async function resolveSystemdUserTransport(
       } catch (error) {
         assertServiceInspectionFallbackAllowed(error);
         check();
-        // A failed shared discovery does not consume this caller's independent custody/budget.
         if (joined) {
           return await resolveSystemdUserTransport(env, deadline, assertCurrent, purpose);
         }
         throw error;
       }
       if (selected === ABSOLUTE_DEADLINE_EXPIRED) {
-        // The initiating caller owns native cleanup even after its deadline. A
-        // joining waiter must not cancel another caller's independent discovery.
         if (!joined) {
           await discovery.catch(assertServiceInspectionFallbackAllowed);
         }
@@ -120,7 +113,6 @@ export async function resolveSystemdUserTransport(
         throw new SystemdInspectionTimeout(checking, failure);
       }
       check();
-      // A timed-out earlier candidate remains unresolved for a later admission.
       if (joined && purpose === "admission" && selected.timedOut) {
         if (transports.get(key) === discovery) {
           transports.delete(key);
@@ -130,14 +122,18 @@ export async function resolveSystemdUserTransport(
       return selected.transport;
 
       async function select(): Promise<Selection> {
+        const exists = (pathname: string) => {
+          check();
+          return fs.existsSync(pathname);
+        };
         const runtimeAddress = addressFor(path.posix.join(runtimeDir, "bus"));
         const socket = path.posix.join(runtimeDir, "systemd/private");
         const candidates: SystemdUserTransport[] = [
           ...(explicit ? [{ kind: "session-bus" as const, address: explicit, runtimeDir }] : []),
-          ...(explicit !== runtimeAddress && fs.existsSync(path.posix.join(runtimeDir, "bus"))
+          ...(explicit !== runtimeAddress && exists(path.posix.join(runtimeDir, "bus"))
             ? [{ kind: "runtime-bus" as const, address: runtimeAddress, runtimeDir }]
             : []),
-          ...(path.posix.isAbsolute(socket) && fs.existsSync(socket)
+          ...(path.posix.isAbsolute(socket) && exists(socket)
             ? [{ kind: "private" as const, address: addressFor(socket), runtimeDir }]
             : []),
           ...(machineUser ? [{ kind: "machine" as const, user: machineUser }] : []),
@@ -278,18 +274,16 @@ function resolveSystemctlUserScope(env: GatewayServiceEnv): {
   };
 }
 
-/** True when root-owned paths would be paired with the sudo caller's user manager. */
 export function hasSudoToRootSystemdUserManagerMismatch(env: GatewayServiceEnv): boolean {
   return resolveSystemctlUserScope(env).preferMachineScope;
 }
 
-/**
- * Resolves the account whose user manager owns the service operation.
- * Keep linger diagnostics on this identity so sudo never checks root while
- * systemctl targets the invoking user's manager.
- */
-export function resolveSystemdUserServiceAccount(env: GatewayServiceEnv): string | null {
-  const { machineUser } = resolveSystemctlUserScope(env);
+export async function resolveSystemdUserServiceAccount(
+  env: GatewayServiceEnv,
+): Promise<string | null> {
+  const transport = await readSystemdUserTransport(env);
+  const machineUser =
+    transport && transport.kind !== "machine" ? null : resolveSystemctlUserScope(env).machineUser;
   return (
     machineUser ?? readSystemctlEffectiveUser() ?? env.USER?.trim() ?? env.LOGNAME?.trim() ?? null
   );

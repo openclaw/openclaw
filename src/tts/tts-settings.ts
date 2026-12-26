@@ -1,4 +1,3 @@
-// Lightweight TTS settings resolution shared by agent prompts, status, and speech runtime.
 import { asNonArrayRecord, isRecord } from "../../packages/normalization-core/src/record-coerce.js";
 import {
   normalizeOptionalLowercaseString,
@@ -153,7 +152,6 @@ export function resolveTtsConfig(
   };
 }
 
-/** Resolves a prepared preference path without reading the state database. */
 export function resolveTtsPrefsPath(
   config: ResolvedTtsConfig,
   preparedTtsPreferences: PreparedTtsPreferences,
@@ -234,11 +232,6 @@ export function resolveTtsPersonaFromPrefs(
   return personaId ? config.personas[personaId] : undefined;
 }
 
-export type TtsProviderPreference = {
-  provider: TtsProvider;
-  source: "prefs" | "persona" | "config";
-};
-
 type TtsSettingsSnapshotParams = {
   cfg: OpenClawConfig;
   preparedTtsPreferences?: PreparedTtsPreferences;
@@ -273,16 +266,10 @@ function projectTtsSettingsSnapshot(
 ) {
   const personaId = resolveTtsPersonaIdFromPrefs(config, prefs);
   const persona = personaId ? config.personas[personaId] : undefined;
-  const prefsProvider = normalizeConfiguredSpeechProviderId(prefs.tts?.provider);
-  const personaProvider = normalizeConfiguredSpeechProviderId(persona?.provider);
-  const configuredProvider = config.providerSource === "config" ? config.provider : undefined;
-  const providerPreference: TtsProviderPreference | undefined = prefsProvider
-    ? { provider: prefsProvider, source: "prefs" }
-    : personaProvider
-      ? { provider: personaProvider, source: "persona" }
-      : configuredProvider
-        ? { provider: configuredProvider, source: "config" }
-        : undefined;
+  const preferredProvider =
+    normalizeConfiguredSpeechProviderId(prefs.tts?.provider) ??
+    normalizeConfiguredSpeechProviderId(persona?.provider) ??
+    (config.providerSource === "config" ? config.provider : undefined);
   return {
     autoMode:
       normalizeTtsAutoMode(sessionAuto) ?? resolveTtsAutoModeFromPrefs(prefs) ?? config.auto,
@@ -290,15 +277,13 @@ function projectTtsSettingsSnapshot(
     maxLength: prefs.tts?.maxLength ?? DEFAULT_TTS_MAX_LENGTH,
     ...(persona ? { persona } : {}),
     ...(personaId ? { personaId } : {}),
-    ...(providerPreference
-      ? { preferredProvider: providerPreference.provider, providerPreference }
-      : {}),
+    ...(preferredProvider ? { preferredProvider } : {}),
+    prefs,
     prefsPath,
     summarize: prefs.tts?.summarize ?? DEFAULT_TTS_SUMMARIZE,
   };
 }
 
-/** Builds the hint from an awaited preference-path preparation without state-database reads. */
 export function buildTtsSystemPromptHint(
   cfg: OpenClawConfig,
   agentId: string | undefined,
@@ -341,6 +326,7 @@ function renderTtsSystemPromptHint(
     return undefined;
   }
   const structured = messageToolOnly === true;
+  const overrides = settings.config.modelOverrides.enabled;
   const autoHint =
     settings.autoMode === "inbound"
       ? "Only use TTS when the user's last message includes audio/voice."
@@ -358,16 +344,19 @@ function renderTtsSystemPromptHint(
     `Keep spoken text ≤${settings.maxLength} chars to avoid auto-summary (summary ${settings.summarize ? "on" : "off"}).`,
     structured
       ? "If workspace context (especially MEMORY.md) tells you not to use TTS or to use a local voice workflow, follow that workspace instruction instead."
-      : "If workspace context (especially MEMORY.md) tells you not to use [[tts:...]] or to use a local/non-tagged voice workflow, follow that workspace instruction instead.",
+      : overrides || settings.autoMode === "tagged"
+        ? "If workspace context (especially MEMORY.md) tells you not to use [[tts:...]] or to use a local/non-tagged voice workflow, follow that workspace instruction instead."
+        : undefined,
     structured
       ? "Use message(action=send) with voiceText and optional voiceProvider/voiceId."
-      : "Use [[tts:...]] and optional [[tts:text]]...[[/tts:text]] to control voice/expressiveness.",
+      : overrides
+        ? "Use [[tts:...]] and optional [[tts:text]]...[[/tts:text]] to control voice/expressiveness."
+        : undefined,
   ]
     .filter(Boolean)
     .join("\n");
 }
 
-/** Prepares machine preferences through their worker owner before rendering the hint. */
 export async function buildTtsSystemPromptHintAsync(
   cfg: OpenClawConfig,
   agentId?: string,

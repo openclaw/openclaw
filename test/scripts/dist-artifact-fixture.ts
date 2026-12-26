@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { materializeNativeCompiler } from "./native-boundary-fixture.js";
+import { resolveNativeDeclarationFixtureSources } from "./native-declaration-fixture-sources.js";
 
 function write(root: string, relative: string, content: string) {
   const target = path.join(root, relative);
@@ -15,7 +16,6 @@ export function installDistArtifactScripts(
   { compiler = true, dependencies = ["tsx", "@openclaw/fs-safe"] } = {},
 ) {
   const sourceRoot = process.cwd();
-  // Keep the checkpoint launcher when installCompiler already owns this toolchain.
   if (compiler && !fs.existsSync(path.join(root, "node_modules/typescript/package.json"))) {
     materializeNativeCompiler(root);
   }
@@ -28,9 +28,12 @@ export function installDistArtifactScripts(
   }
   for (const file of [
     "scripts/lib",
+    "scripts/prepare-protocol-validators.mjs",
+    "scripts/runtime-postbuild-shared.mjs",
     "scripts/windows-cmd-helpers.mjs",
     "packages/normalization-core/src",
     "packages/normalization-core/package.json",
+    ...(compiler ? resolveNativeDeclarationFixtureSources() : []),
   ]) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.cpSync(path.join(sourceRoot, file), path.join(root, file), { recursive: true });

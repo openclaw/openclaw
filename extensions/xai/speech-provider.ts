@@ -25,7 +25,7 @@ import { listXaiTtsVoices, xaiTTS, xaiTTSStream } from "./tts.js";
 async function resolveXaiSpeechSynthesisRequest(
   req: Pick<
     SpeechSynthesisRequest,
-    "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
+    "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
   > & { target?: SpeechSynthesisTarget },
   forcedResponseFormat?: XaiSpeechResponseFormat,
 ) {
@@ -43,6 +43,7 @@ async function resolveXaiSpeechSynthesisRequest(
     responseFormat:
       forcedResponseFormat ?? resolveXaiSpeechResponseFormat(req.target, config.responseFormat),
     timeoutMs: req.timeoutMs,
+    signal: req.signal,
     maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "audio"),
   };
 }
@@ -92,10 +93,6 @@ export function buildXaiSpeechProvider() {
   } satisfies SpeechProviderPlugin;
 }
 
-// Resolve an xAI bearer for `/v1/tts`:
-// 1. Configured `tts.providers.xai.apiKey` (or talk equivalent)
-// 2. `XAI_API_KEY` env var
-// 3. xAI OAuth auth profile (cfg-scoped)
 async function resolveOptionalXaiAudioApiKey(
   configApiKey: string | undefined,
   cfg?: OpenClawConfig,

@@ -13,6 +13,9 @@
   },
   "name": "WhatsApp",
   "description": "OpenClaw WhatsApp channel plugin for WhatsApp Web chats.",
+  "homepage": "https://www.whatsapp.com/",
+  "privacyPolicyUrl": "https://www.whatsapp.com/legal/privacy-policy",
+  "termsOfServiceUrl": "https://www.whatsapp.com/legal/terms-of-service",
   "skills": [
     "./skills"
   ],
@@ -61,8 +64,15 @@
       {
         "section": "channels",
         "panel": "detail",
-        "channelId": "whatsapp"
+        "channelId": "whatsapp",
+        "settings": {
+          "plugin.whatsapp.linkedPhone": { "label": "Linked phone" }
+        }
       }
     ]
-  }
+  },
+  "recommendedPrompts": [
+    "Help me plan a WhatsApp connection and choose who can access this agent.",
+    "Draft a WhatsApp message for my chosen contact or group without sending it."
+  ]
 }

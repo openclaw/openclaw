@@ -4,13 +4,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
+import { createSnapshot } from "../config/mutate.test-support.js";
 import { clearRuntimeConfigSnapshot, readRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import { writeChannelPairingStateSnapshot } from "../pairing/pairing-store-sqlite.test-helpers.js";
 import { buildPluginCapabilityConsentReview } from "../plugins/capability-summary.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnv } from "../test-utils/env.js";
 import { noteDoctorConfigPreflightIssues } from "./doctor-config-analysis.js";
 import { warmDoctorConfigFlow } from "./doctor-config-flow-warmup.test-support.js";
@@ -188,24 +188,23 @@ vi.mock("./doctor-config-preflight.js", async (importOriginal) => {
       const config = structuredClone(input.config);
       const raw = input.exists ? JSON.stringify(parsed) : null;
       const legacyIssues =
-        input.preflightMode === "fast" ? [] : findDoctorLegacyConfigIssues(parsed, parsed);
+        input.preflightMode === "fast" ? [] : await findDoctorLegacyConfigIssues(parsed, parsed);
       return {
         snapshot: {
+          ...createSnapshot({
+            path: input.path,
+            raw,
+            hash: hashConfigRaw(raw),
+            parsed,
+            sourceConfig: config,
+          }),
           exists: input.exists,
-          path: input.path,
-          raw,
-          hash: hashConfigRaw(raw),
-          parsed,
           agentRosterIncludeOwned: input.agentRosterIncludeOwned === true,
           ...(input.includeProvenance ? { includeProvenance: input.includeProvenance } : {}),
           sourceConfigBeforeMigrations: structuredClone(
             input.sourceConfigBeforeMigrations ?? config,
           ),
-          config,
-          runtimeConfig: config,
-          sourceConfig: config,
           valid: legacyIssues.length === 0,
-          warnings: [],
           legacyIssues,
         },
         baseConfig: config,
@@ -230,7 +229,16 @@ async function inspectConfig(...params: Parameters<typeof runConfig>) {
 }
 
 function repairResult(state: unknown, overrides: Record<string, unknown> = {}) {
-  return { state, changeNotes: [], warningNotes: [], authProfilesRepaired: false, ...overrides };
+  return {
+    state,
+    changeNotes: [],
+    warningNotes: [],
+    repairWarningNotes: overrides.warningNotes ?? [],
+    advisoryNotes: [],
+    modelRetirementBlockers: [],
+    authProfilesRepaired: false,
+    ...overrides,
+  };
 }
 
 function mockRepair(overrides: Record<string, unknown> = {}) {
@@ -676,22 +684,18 @@ describe("doctor config flow", () => {
   });
 
   it('repairs dmPolicy="allowlist" by restoring allowFrom from pairing store on repair', async () => {
-    const result = await withTempHome(
-      async () => {
-        writeChannelPairingStateSnapshot("telegram", {
-          version: 1,
-          requests: [],
-          allowFrom: { default: ["12345"] },
-        });
-        await using repaired = await runConfig({
-          config: { channels: { telegram: { botToken: "fake-token", dmPolicy: "allowlist" } } },
-          repair: true,
-        });
-        return repaired.cfg;
-      },
-      { skipSessionCleanup: true },
-    );
-    closeOpenClawStateDatabaseForTest();
+    const result = await withTempHome(async () => {
+      writeChannelPairingStateSnapshot("telegram", {
+        version: 1,
+        requests: [],
+        allowFrom: { default: ["12345"] },
+      });
+      await using repaired = await runConfig({
+        config: { channels: { telegram: { botToken: "fake-token", dmPolicy: "allowlist" } } },
+        repair: true,
+      });
+      return repaired.cfg;
+    });
 
     expect(result.channels?.telegram?.dmPolicy).toBe("allowlist");
     expect(result.channels?.telegram?.allowFrom).toEqual(["12345"]);
@@ -743,17 +747,13 @@ describe("doctor config flow", () => {
   it("surfaces include confinement hint for escaped include paths", () => {
     noteDoctorConfigPreflightIssues(
       {
-        path: "/tmp/openclaw-config/openclaw.json",
-        exists: true,
-        raw: '{"$include":"/etc/passwd"}',
-        parsed: { $include: "/etc/passwd" },
-        sourceConfig: {},
-        resolved: {},
-        runtimeConfig: {},
-        config: {},
+        ...createSnapshot({
+          path: "/tmp/openclaw-config/openclaw.json",
+          raw: '{"$include":"/etc/passwd"}',
+          parsed: { $include: "/etc/passwd" },
+          sourceConfig: {},
+        }),
         valid: false,
-        warnings: [],
-        legacyIssues: [],
         issues: [
           {
             path: "$include",
@@ -820,7 +820,11 @@ describe("doctor config flow", () => {
       "session-plan-refused",
     ],
     ["unsettled preflight", { preflightLegacyStateConfig: undefined }, "preflight-unsettled"],
-    ["repair warning", { warnings: ["Unfinished repair"] }, "repair-warning"],
+    [
+      "all config blockers",
+      { configChanged: true, stateMigrationUnsettled: true, warnings: ["Unfinished repair"] },
+      "preflight-config-changed,state-migration-unsettled,repair-warning",
+    ],
   ])(
     "admits retirement with bound session work: %s",
     async (_name, facts, expected, exists = true) => {
@@ -834,9 +838,19 @@ describe("doctor config flow", () => {
         postSessionPluginMigration: sessionPlan(),
         ...facts,
       };
-      mockRepair({ modelRetirementRepairRan: true, modelRetirementOnly: true });
+      const advisory = "Custom Codex app-server command bypasses the managed binary.";
+      mockRepair({
+        modelRetirementRepairRan: true,
+        warningNotes: [advisory],
+        repairWarningNotes: [],
+        advisoryNotes: [advisory],
+      });
       await using result = await runConfig({ config, exists, repair: true });
-      expect([result.retirementOnly, result.retirementOnlyBlocker]).toEqual([!expected, expected]);
+      expect([result.retirementOnly, result.retirementOnlyBlockers.join(",") || undefined]).toEqual(
+        [!expected, expected],
+      );
+      expect(result.warnings).toContain(advisory);
+      expect(noteText("Doctor warnings")).toContain(advisory);
     },
   );
 });

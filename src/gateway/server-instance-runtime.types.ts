@@ -16,28 +16,20 @@ import type { AgentRunRequest } from "./server-methods/agent-request-types.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 
 export type GatewayInstanceAgentDispatchOptions = {
-  /** Host-issued source authority for independently accepted native work. */
   operatorRunAuthority?: AdmittedRunOperatorAuthority;
   agentToolCaller?: NonNullable<GatewayClient["internal"]>["agentToolCaller"];
-  /** Exact process-local source reserved by a durable lifecycle owner. */
   controllerInput?: SessionControllerInput;
-  /** Host-owned input semantics, never supplied by wire request parameters. */
   replyExpectation?: ReplyExpectation;
 
   assertAdmissionCurrent?: () => void;
-  /** Live source permission retained by accepted execution, independently of its admission claim. */
   executionSource?: SessionSourceAssertion;
-  /** Refresh source facts immediately before dispatch; the accepted turn owns execution. */
   prepareDispatchCurrent?: () => Promise<void>;
   allowModelOverride?: boolean;
   allowSyntheticModelOverride?: boolean;
-  allowSyntheticCronRunContinuation?: boolean;
   delegatedToolPolicyHandoff?: SubagentCompletionToolHandoffRegistration;
   expectFinal?: boolean;
-  /** Instance-owned dispatch always uses a synthetic client. */
   forceSyntheticClient?: boolean;
   runtimeContextFragments?: RuntimeContextFragment[];
-  /** Keep runtime error payloads (timeouts, provider failures) out of the delivered reply. */
   internalDeliverySuppressErrors?: boolean;
   onAccepted?: (payload: unknown) => void;
   onStartOwner?: (owner: AgentTurnStartOwner) => void;
@@ -64,6 +56,8 @@ export type GatewayLifecycleSessionMethod = "chat.history" | "chat.abort" | "ses
 export type GatewayLifecycleTypingParams = {
   agentId?: string;
   runId: string;
+  key?: string;
+  onStop?: () => void;
   channel: string;
   to: string;
   accountId?: string;
@@ -75,7 +69,13 @@ export type GatewayLifecycleRuntime = {
   dispatchSessionMethod: <T = unknown>(
     method: GatewayLifecycleSessionMethod,
     params: unknown,
-    options?: { timeoutMs?: number; signal?: AbortSignal; assertCurrent?: () => void },
+    options?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      assertCurrent?: () => void;
+      onDispatch?: () => void;
+      expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
+    },
   ) => Promise<T>;
   startTyping?: (params: GatewayLifecycleTypingParams) => () => void;
   dispatchAgent: <T = unknown>(
@@ -93,11 +93,11 @@ export type GatewayLifecycleRuntime = {
     to: string;
     accountId?: string;
     threadId?: string | number;
+    replyToId?: string;
     text: string;
     idempotencyKey: string;
     isCurrent?: (cfg: OpenClawConfig) => boolean;
   }) => Promise<{
-    /** True when delivery produced zero platform results (policy/channel suppression). */
     suppressed: boolean;
   }>;
 };

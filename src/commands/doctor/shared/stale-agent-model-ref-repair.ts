@@ -2,13 +2,22 @@ import fs from "node:fs";
 import path from "node:path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  isDefaultAgentRuntimeId,
+  normalizeOptionalAgentRuntimeId,
+} from "../../../agents/agent-runtime-id.js";
+import {
   listAgentEntries,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
   tryResolveDefaultAgentId,
 } from "../../../agents/agent-scope.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../../agents/defaults.js";
+import { isCliRuntimeModelBackendForProvider } from "../../../agents/cli-backends.js";
+import { DEFAULT_PROVIDER } from "../../../agents/defaults.js";
+import { resolveAgentHarnessOwnerPluginIds } from "../../../agents/harness/runtime-plugin-load-plan.js";
 import { parseModelCatalogJson } from "../../../agents/model-catalog-json.js";
+import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
+import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
+import { isCliProvider } from "../../../agents/model-selection-cli.js";
 import { normalizeProviderId } from "../../../agents/model-selection.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -37,8 +46,6 @@ type RepairOptions = {
   modelReplacements?: readonly import("./model-replacement.js").DoctorModelReplacement[];
 };
 
-const DEFAULT_MODEL_REF = `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}`;
-
 function providerFromModelRef(ref: string): string | undefined {
   const trimmed = ref.trim();
   const slash = trimmed.indexOf("/");
@@ -48,20 +55,25 @@ function providerFromModelRef(ref: string): string | undefined {
   return normalizeProviderId(trimmed.slice(0, slash)) || undefined;
 }
 
-function collectPluginProviderIds(
-  cfg: OpenClawConfig,
-  options: RepairOptions,
-): { providerIds?: Set<string>; warnings: string[] } {
+function resolveRepairSnapshot(cfg: OpenClawConfig, options: RepairOptions) {
   const defaultAgentId = tryResolveDefaultAgentId(cfg);
   const workspaceDir = defaultAgentId ? resolveAgentWorkspaceDir(cfg, defaultAgentId) : undefined;
-  const snapshot =
+  return (
     options.pluginMetadataSnapshot ??
     resolvePluginMetadataSnapshot({
       config: cfg,
       workspaceDir: workspaceDir ?? undefined,
       env: options.env ?? process.env,
       allowWorkspaceScopedCurrent: true,
-    });
+    })
+  );
+}
+
+function collectPluginProviderIds(
+  cfg: OpenClawConfig,
+  options: RepairOptions,
+): { providerIds?: Set<string>; snapshot?: PluginMetadataSnapshot; warnings: string[] } {
+  const snapshot = resolveRepairSnapshot(cfg, options);
   if (hasIncompletePluginDiscovery(snapshot.diagnostics)) {
     return {
       warnings: [
@@ -92,7 +104,7 @@ function collectPluginProviderIds(
       providerIds.add(providerId);
     }
   }
-  return { providerIds, warnings: [] };
+  return { providerIds, snapshot, warnings: [] };
 }
 
 function collectPersistedProviderIds(params: {
@@ -204,14 +216,12 @@ export function repairStaleAgentModelRefs(
   const configuredModels = asOptionalRecord(cfg.models);
   const replaceMode = configuredModels?.mode === "replace";
   const pluginProviders = replaceMode
-    ? { providerIds: new Set<string>(), warnings: [] }
+    ? { providerIds: new Set<string>(), snapshot: options.pluginMetadataSnapshot, warnings: [] }
     : collectPluginProviderIds(cfg, options);
   if (!pluginProviders.providerIds) {
     return { config: cfg, changes: [], warnings: pluginProviders.warnings };
   }
 
-  // Bundled core providers declare provider ownership in their plugin manifests,
-  // so the metadata snapshot is the canonical inventory for both core and plugins.
   const baseAvailableProviders = pluginProviders.providerIds;
   if (!replaceMode) {
     baseAvailableProviders.add(normalizeProviderId(DEFAULT_PROVIDER));
@@ -277,9 +287,51 @@ export function repairStaleAgentModelRefs(
       aggregation,
     );
   };
-  const makeStaleChecker = (available: ReadonlySet<string>) => (ref: string) => {
+  const defaultRuntimeConfig: OpenClawConfig = {
+    ...cfg,
+    agents: { defaults: asOptionalRecord(asOptionalRecord(cfg.agents)?.defaults) },
+  };
+  const harnessAgentId = tryResolveDefaultAgentId(cfg);
+  let harnessSnapshot = pluginProviders.snapshot;
+  const isPluginHarnessRuntime = (runtime: string | undefined, provider: string) => {
+    if (
+      provider !== runtime &&
+      !isDefaultAgentRuntimeId(normalizeOptionalAgentRuntimeId(runtime))
+    ) {
+      return false;
+    }
+    const snapshot = (harnessSnapshot ??= resolveRepairSnapshot(cfg, options));
+    return resolveAgentHarnessOwnerPluginIds({
+      runtime: provider,
+      provider,
+      config: cfg,
+      workspaceDir: harnessAgentId && resolveAgentWorkspaceDir(cfg, harnessAgentId),
+      metadataSnapshot: snapshot,
+    }).some(
+      (id) =>
+        runtime === provider ||
+        snapshot.plugins.some(
+          (plugin) => plugin.id === id && plugin.activation?.agentHarnessesUseProviderId,
+        ),
+    );
+  };
+  const makeStaleChecker = (available: ReadonlySet<string>, agentId?: string) => (ref: string) => {
     const provider = providerFromModelRef(ref);
-    return provider && !available.has(provider) ? provider : undefined;
+    if (!provider || available.has(provider)) {
+      return undefined;
+    }
+    const runtime = resolveModelRuntimePolicy({
+      config: agentId === undefined ? defaultRuntimeConfig : cfg,
+      provider,
+      modelId: splitTrailingAuthProfile(ref).model,
+      agentId,
+    }).policy?.id;
+    return (runtime &&
+      isCliProvider(runtime, cfg, options.pluginMetadataSnapshot) &&
+      isCliRuntimeModelBackendForProvider({ provider, runtime, config: cfg })) ||
+      isPluginHarnessRuntime(runtime, provider)
+      ? undefined
+      : provider;
   };
 
   const defaults = asOptionalRecord(asOptionalRecord(config.agents)?.defaults);
@@ -292,13 +344,13 @@ export function repairStaleAgentModelRefs(
       return agent.id;
     }
     const agentAvailability = availabilityForAgent(agent.id);
-    const provider = providerFromModelRef(explicitPrimary);
-    // This stale override will be removed or replaced later in the same repair.
-    return agentAvailability && provider && !agentAvailability.has(provider) ? agent.id : undefined;
+    return agentAvailability && makeStaleChecker(agentAvailability, agent.id)(explicitPrimary)
+      ? agent.id
+      : undefined;
   });
   const configuredDefaultPrimary = modelPrimaryRef(defaults?.model);
   let repairedDefaultPrimary =
-    configuredDefaultPrimary ?? (replaceMode ? firstExplicitModelRef(cfg) : DEFAULT_MODEL_REF);
+    configuredDefaultPrimary ?? (replaceMode ? firstExplicitModelRef(cfg) : undefined);
   const repairModel = (
     owner: Record<string, unknown>,
     modelPath: string,
@@ -336,23 +388,20 @@ export function repairStaleAgentModelRefs(
         const configuredReplacement = isDefault
           ? replaceMode
             ? firstExplicitModelRef(cfg)
-            : DEFAULT_MODEL_REF
+            : undefined
           : availableDefault;
         const fallbacks: unknown[] = Array.isArray(selector?.fallbacks) ? selector.fallbacks : [];
         replacement =
-          isDefault && !replaceMode
-            ? configuredReplacement
-            : (fallbacks.find(
-                (fallback): fallback is string =>
-                  typeof fallback === "string" && !isStale(fallback),
-              ) ?? configuredReplacement);
+          fallbacks.find(
+            (fallback): fallback is string => typeof fallback === "string" && !isStale(fallback),
+          ) ?? configuredReplacement;
         if (replacement) {
           container[key] = replacement;
           changed = true;
           changes.push(
             `Replaced stale ${primaryPath} "${primary}" with ${isDefault ? "default " : ""}"${replacement}" (provider "${provider}" is unavailable).`,
           );
-        } else if (isDefault) {
+        } else if (isDefault && replaceMode) {
           delete container[key];
           changed = true;
           changes.push(
@@ -367,7 +416,6 @@ export function repairStaleAgentModelRefs(
     }
     if (selector) {
       if (Array.isArray(selector.fallbacks)) {
-        // An empty array disables inherited fallbacks, including after stale refs are removed.
         const fallbacks: unknown[] = selector.fallbacks;
         const filtered = fallbacks.filter((ref) => {
           if (typeof ref !== "string") {
@@ -408,8 +456,7 @@ export function repairStaleAgentModelRefs(
       makeStaleChecker(defaultAvailability),
     );
     repairedDefaultPrimary =
-      modelPrimaryRef(defaults.model) ??
-      (replaceMode ? firstExplicitModelRef(cfg) : DEFAULT_MODEL_REF);
+      modelPrimaryRef(defaults.model) ?? (replaceMode ? firstExplicitModelRef(cfg) : undefined);
     const modelMapAvailability = availabilityForDefaults("union", (agent) =>
       isRecord(agent) && typeof agent.id === "string" && !isRecord(agent.models)
         ? agent.id
@@ -434,7 +481,7 @@ export function repairStaleAgentModelRefs(
     if (!available) {
       continue;
     }
-    const isStale = makeStaleChecker(available);
+    const isStale = makeStaleChecker(available, entry.agentId);
     const agentPrimaryChanged = repairModel(agent, `${entry.path}.model`, isStale, entry.agentId);
     const effectiveAgentPrimary = modelPrimaryRef(agent.model) ?? repairedDefaultPrimary;
     repairModelMap({

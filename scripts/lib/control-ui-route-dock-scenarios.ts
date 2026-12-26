@@ -1,5 +1,3 @@
-// Opt-in cold Browser/Link Reader cells for bench-control-ui-route-leaks.ts.
-// Native recipes: browser-route-handoff, chat-sidebar-panel-contract, and activity-session-git E2E.
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -250,7 +248,6 @@ export function dockAsset(id: DockScenarioId, pathname: string) {
     : undefined;
 }
 
-// Called by the driver's init script, before navigation. Only observes native input.
 export function installDockInputTrace() {
   const events: Array<{ type: string; ms: number; target: string }> = [];
   Object.assign(window, { __routeDockNativeInputs: events });
@@ -403,10 +400,7 @@ async function coldReady(page: Page, id: DockScenarioId) {
           }),
       sessionKey,
     );
-    assert.equal(
-      await page.locator("openclaw-browser-panel, openclaw-browser-tab-card").count(),
-      0,
-    );
+    assert.equal(await page.locator("openclaw-browser-panel").count(), 0);
     return;
   }
   await routeReady(page, "activity");
@@ -436,7 +430,6 @@ async function coldReady(page: Page, id: DockScenarioId) {
 }
 async function openDock(page: Page, id: DockScenarioId) {
   if (isBrowserSession(id)) {
-    // Native chat-layout-menu.ts recipe; avoid its Vitest runtime import.
     const pane = nativePane(page);
     const host = pane.locator(".chat-mobile-host");
     const mobileHeader = pane.locator(".agent-chat__header--mobile");
@@ -491,7 +484,6 @@ async function openDock(page: Page, id: DockScenarioId) {
   assert.equal(page.context().pages().length, 1);
 }
 
-// Explicit reads/subscription management. Any unlisted method fails qualification.
 const readMethods = new Set([
   "connect",
   "health",
@@ -590,7 +582,6 @@ function validateRequests(id: DockScenarioId, requests: MockGatewayRequest[]) {
       }
     } else if (["forge.detail", "forge.preview"].includes(request.method)) {
       assert(id.startsWith("reader-"), "Browser sent a reader request");
-      // Row previews use their row agent; the shell dock uses the selected agent.
       assert.deepEqual(params, {
         url: prUrl,
         agentId: request.method === "forge.preview" ? "reviewer" : "main",
@@ -605,7 +596,6 @@ function validateRequests(id: DockScenarioId, requests: MockGatewayRequest[]) {
       assert.deepEqual(request.params, {});
     } else if (request.method === "sessions.describe") {
       assert(isBrowserSession(id));
-      // Cold remote startup may briefly describe the default session before route resolution.
       assert(params.key === sessionKey || params.key === "agent:main:main");
       assert.deepEqual(request.params, { key: params.key });
     } else if (request.method === "question.list") {
@@ -619,8 +609,6 @@ function validateRequests(id: DockScenarioId, requests: MockGatewayRequest[]) {
   }
 }
 
-// Each coverage interval has its own nested zero-count ranges. Flattening reports
-// together would let a later zero erase work executed in an earlier interval.
 function unionCoverage(phases: Coverage[]): Coverage {
   const urls = new Set(phases.flatMap((phase) => phase.map((entry) => entry.url)));
   return [...urls].map((url) => {
@@ -695,7 +683,7 @@ export async function captureDockScenario(api: CaptureApi) {
     phases,
   };
   api.result.dock = state;
-  let coverageActive = api.mode === "coverage"; // The driver starts cold coverage only in coverage mode.
+  let coverageActive = api.mode === "coverage";
   async function snapshot() {
     return page.evaluate(() => ({
       ms: performance.now(),
@@ -764,7 +752,6 @@ export async function captureDockScenario(api: CaptureApi) {
     api.result.readyMs = cold.endedMs;
     api.result.cpu = cold.cpu;
     if (id !== "browser-focus-existing") {
-      // Begin action coverage before any native menu/link input or artifact processing.
       if (api.mode === "coverage") {
         await page.coverage.startJSCoverage({
           resetOnNavigation: false,
@@ -849,7 +836,6 @@ export async function captureDockScenario(api: CaptureApi) {
         "Panel evaluated before native first-open",
       );
     }
-    // Post-cutoff diagnostic reads do not enter the native timing/coverage packets above.
     state.visual = await page.evaluate(() => {
       const selectors = [
         ".sidebar-region--mobile-host",
@@ -938,7 +924,6 @@ export async function captureDockScenario(api: CaptureApi) {
       assert.equal(await draftLink(page).isVisible(), true);
     }
     const closeStart = await snapshot();
-    // Bounded post-close observation; not part of cold/first-open timing.
     await page.waitForTimeout(500);
     const closeEnd = await snapshot();
     validateRequests(id, closeEnd.rpc);
@@ -971,11 +956,9 @@ export async function captureDockScenario(api: CaptureApi) {
     };
   } finally {
     if (activeCapture) {
-      // Preserve captured evidence before cleanup observations can fail too.
       state.incompleteCapture = { ...activeCapture, incomplete: true };
     }
     if (coverageActive) {
-      // Keep failure coverage before the outer driver closes this context.
       const requests =
         activeCapture?.requests ?? Array.from(api.requests.values(), (request) => ({ ...request }));
       const failure: Record<string, unknown> = {
@@ -1019,8 +1002,6 @@ export async function captureDockScenario(api: CaptureApi) {
         }
       }
     }
-    // Reconstruct the boundary from raw CDP clocks; a late completion is still
-    // pending at cutoff even when its bytes are present in the later observation.
     const cutoffRequests = packets.map((packet) => {
       const cutoff = packet.navigationStart + packet.endedMs / 1_000;
       return packet.requests
@@ -1059,7 +1040,6 @@ export async function captureDockScenario(api: CaptureApi) {
       (clock) => clock === undefined || (clock.passed && clock.unmatchedRequestIds.length === 0),
     );
     state.clockQualifications = clocks;
-    // Keep raw evidence on failure, but publish no phase totals from an unqualified clock.
     for (const [index, packet] of packets.entries()) {
       const { requests: observedRequests, ...phasePacket } = packet;
       const phaseQualified = clockPassed && packet.id !== "failure";

@@ -9,9 +9,9 @@ import {
   runtimeMediaRequestSecretOwnerId,
 } from "../secrets/runtime-media-secret-owner.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
+import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { runProviderEntry } from "./runner.entries.js";
 import { withAudioFixture } from "./runner.test-utils.js";
-import type { MediaUnderstandingProvider } from "./types.js";
 
 afterEach(() => setActiveDegradedSecretOwners([]));
 
@@ -152,10 +152,10 @@ it.each([
       expect(transcribeAudioWithContext).toHaveBeenCalledOnce();
       const request = transcribeAudioWithContext.mock.calls[0]![0].request;
       const headers = { [headerName]: "healthy-header" };
-      expect(request?.headers).toEqual(headers);
-      expect(resolveProviderRequestHeaders({ provider: "fixture", request })).toEqual(
-        sharedHeader === "constructor" ? undefined : headers,
-      );
+      expect(request?.headers).toEqual(sharedHeader === "constructor" ? undefined : headers);
+      expect(
+        resolveProviderRequestHeaders({ provider: "fixture", request: { ...request, headers } }),
+      ).toEqual(sharedHeader === "constructor" ? undefined : headers);
     } else {
       await expect(result).rejects.toMatchObject({
         code: "SECRET_SURFACE_UNAVAILABLE",

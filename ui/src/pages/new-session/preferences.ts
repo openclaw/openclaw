@@ -9,7 +9,6 @@ import type { DraftRemoteProject } from "./project-chip.ts";
 const STORAGE_KEY_PREFIX = "openclaw.new-session.preferences.v1:";
 const IDENTITY_KEY_PREFIX = "new-session.v1:";
 export const PREFS_MIGRATION_KEY = "new-session.migration.v1";
-// users.prefs is already authenticated-user and Gateway scoped. Null deletes this key.
 export const PALETTE_PREFERENCE_KEY = "new-session.palette.v1";
 
 export type PaletteSessionPreference = {
@@ -25,20 +24,17 @@ export function decodePalettePreference(value: unknown): PaletteSessionPreferenc
   if (!selection || !isRecord(value.selection)) {
     return null;
   }
-  // Empty placement fields are explicit overrides, not permission to inherit a /new choice.
   for (const key of ["folder", "projectId", "baseRef"] as const) {
     const field = value.selection[key];
     if (typeof field === "string") {
       selection[key] = field.trim();
     }
   }
-  // The palette owns placement knobs; model/thinking continue to follow ordinary defaults.
   delete selection.model;
   delete selection.agentRuntime;
   delete selection.thinkingLevel;
   delete selection.fastMode;
   delete selection.cyberAccessProgram;
-  delete selection.daybreakAccessProgram;
   delete selection.worktreeName;
   return { agentId: normalizeAgentId(value.agentId), selection };
 }
@@ -79,7 +75,6 @@ export type NewSessionPreference = {
   thinkingLevel?: string;
   fastMode?: FastMode;
   cyberAccessProgram?: CyberAccessProgram;
-  daybreakAccessProgram?: Exclude<CyberAccessProgram, "standard">;
 };
 
 export function hasNewSessionModelPreference(
@@ -157,19 +152,12 @@ function normalizePreference(value: unknown): NewSessionPreference | null {
   ) {
     preference.cyberAccessProgram = value.cyberAccessProgram;
   }
-  if (
-    value.daybreakAccessProgram === "daybreak_blue" ||
-    value.daybreakAccessProgram === "daybreak_red"
-  ) {
-    preference.daybreakAccessProgram = value.daybreakAccessProgram;
-  }
   if (typeof value.worktree === "boolean") {
     preference.worktree = value.worktree;
   }
   if (typeof value.freshWorkspace === "boolean") {
     preference.freshWorkspace = value.freshWorkspace;
   } else if (preference.worktree === true) {
-    // Preserve the legacy source choice before Git discovery clears worktree availability.
     preference.freshWorkspace = false;
   }
   if (typeof value.defaultRepositoryOptOut === "boolean") {
@@ -190,21 +178,21 @@ function normalizePreference(value: unknown): NewSessionPreference | null {
     }
   }
   const where = normalizeWhere(value.where);
-  if (where) {
+  if (where?.kind === "device" && where.id.startsWith("ssh:")) {
+    preference.where = { kind: "local" };
+    preference.worktree = false;
+  } else if (where) {
     preference.where = where;
   }
   return Object.keys(preference).length ? preference : null;
 }
 
-/** Browser-origin fallback is shared by people; remote choices belong to authenticated users.prefs. */
 function normalizeBrowserPreference(value: unknown): NewSessionPreference | null {
   const preference = normalizePreference(value);
   if (!preference) {
     return null;
   }
-  // Access choices belong to the authenticated user, never a shared browser origin.
   delete preference.cyberAccessProgram;
-  delete preference.daybreakAccessProgram;
   delete preference.remoteProject;
   delete preference.defaultRepositoryOptOut;
   return Object.keys(preference).length ? preference : null;
@@ -308,7 +296,6 @@ export function replaceBrowserPreference(
   if (normalized) {
     agents[normalizedAgentId] = normalized;
   } else {
-    // Clearing the final selection removes the preference; it is not an omitted patch.
     delete agents[normalizedAgentId];
   }
   try {
@@ -318,7 +305,6 @@ export function replaceBrowserPreference(
     );
     return true;
   } catch {
-    // Browser storage can be disabled or full; callers can report unconfirmed writes.
     return false;
   }
 }

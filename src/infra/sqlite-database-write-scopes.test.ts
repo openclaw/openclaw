@@ -2,6 +2,9 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   readSqliteDatabaseScopedWriteToken,
+  readSqliteDatabasePendingWriteToken as pendingToken,
+  readSqliteDatabaseWriteTokenForPath as pathToken,
+  retireSqliteDatabaseAdmissionForPath as retireAdmission,
   readSqliteDatabasePendingScopedWriteToken,
   withSqliteDatabaseWriteScope,
   prepareSqliteDatabaseScopedWriteRevisionForPath,
@@ -28,7 +31,6 @@ describe("scoped SQLite write receipts", () => {
     for (const value of [Promise.resolve(), { then }, Object.assign(() => {}, { then })]) {
       expect(() =>
         runSqliteImmediateTransactionSync(database, () => {
-          // Discarding the result must not hide it from the write-scope owner.
           void withSqliteDatabaseWriteScope(database, ["entry"], () => {
             database.exec("INSERT INTO original VALUES (1)");
             return value;
@@ -45,6 +47,56 @@ describe("scoped SQLite write receipts", () => {
     });
     expect(readSqliteDatabaseScopedWriteToken(database, "entry")).not.toBe(before);
     expect(readSqliteDatabaseScopedWriteToken(database, "sibling")).not.toBe(sibling);
+  });
+
+  it("prepares the actual autocommit receipt before one scoped statement and publishes it after settlement", () => {
+    const location = path.join(tempDirs.make("sqlite-prepared-receipt-"), "proof.sqlite");
+    const database = openDatabase(
+      "CREATE TABLE proof(value INTEGER); INSERT INTO proof VALUES(42)",
+      true,
+      location,
+    );
+    try {
+      const before = readSqliteDatabaseScopedWriteToken(database, "entry");
+      const statement = database.prepare("INSERT INTO proof VALUES (?)");
+      let pending: string | undefined;
+      let pendingDatabase: string | undefined;
+      let installed: { scoped: string | undefined; database: string | undefined } | undefined;
+      withSqlitePostCommitPublications(database, () =>
+        withSqliteDatabaseWriteScope(database, ["entry"], () =>
+          withSqlitePreparedNativeMutation(
+            database,
+            () => {
+              expect(database.isTransaction).toBe(false);
+              pending = readSqliteDatabasePendingScopedWriteToken(database, "entry");
+              pendingDatabase = pendingToken(database);
+              stageSqliteTransactionState(database, {
+                commit: () => {
+                  installed = {
+                    scoped: readSqliteDatabaseScopedWriteToken(database, "entry"),
+                    database: pathToken(location),
+                  };
+                },
+              });
+            },
+            () => statement.run(43),
+          ),
+        ),
+      );
+      expect(installed).toEqual({ scoped: pending, database: pendingDatabase });
+      expect(pending).not.toBe(before);
+      expect(pendingDatabase).toBeTypeOf("string");
+      expect(pendingToken(database)).toBeUndefined();
+      expect(database.prepare("SELECT value FROM proof").all()).toEqual([
+        { value: 42 },
+        { value: 43 },
+      ]);
+    } finally {
+      if (database.isOpen) {
+        database.close();
+      }
+      retireAdmission(location);
+    }
   });
 
   it("keeps prepared epochs settled, scoped, and bounded by their retained owner", () => {
@@ -72,7 +124,7 @@ describe("scoped SQLite write receipts", () => {
           throw new Error("rollback");
         }),
       ).toThrow("rollback");
-      expect(prepared.read()).toBeDefined();
+      expect(prepared.read(), "Rollback must preserve the settled write receipt").toBe(changed);
       expect(database.prepare("SELECT id FROM original ORDER BY id").all()).toEqual([
         { id: 1 },
         { id: 2 },
@@ -83,6 +135,54 @@ describe("scoped SQLite write receipts", () => {
     expect(prepared.read()).toBeUndefined();
   });
 
+  it.each(["commit-and-begin", "autocommit-and-begin", "nested-control"])(
+    "preserves committed write receipts across %s batches before rollback",
+    (batch) => {
+      const database = openDatabase(
+        undefined,
+        true,
+        path.join(tempDirs.make("mixed-write-receipt-"), "state.sqlite"),
+      );
+      const before = readSqliteDatabaseScopedWriteToken(database, "entry");
+      if (batch !== "autocommit-and-begin") {
+        database.exec("BEGIN");
+        withSqliteDatabaseWriteScope(database, ["entry"], () => {
+          database.exec("INSERT INTO original VALUES (1)");
+        });
+        if (batch === "commit-and-begin") {
+          database.exec("COMMIT; BEGIN");
+        } else {
+          database.function("commit_and_begin", () => {
+            database.exec("COMMIT");
+            database.exec("BEGIN");
+            return 1;
+          });
+          database.prepare("SELECT commit_and_begin()").get();
+        }
+      } else {
+        withSqliteDatabaseWriteScope(database, ["entry"], () => {
+          database.exec("INSERT INTO original VALUES (1); BEGIN");
+        });
+      }
+      database.exec("ROLLBACK");
+      expect(database.prepare("SELECT id FROM original").all()).toEqual([{ id: 1 }]);
+      const committed = readSqliteDatabaseScopedWriteToken(database, "entry");
+      expect(committed, "Committed writes must survive receipt settlement after rollback").not.toBe(
+        before,
+      );
+      expect(() =>
+        runSqliteImmediateTransactionSync(database, () => {
+          withSqliteDatabaseWriteScope(database, ["entry"], () => {
+            database.exec("INSERT INTO original VALUES (2)");
+          });
+          throw new Error("later rollback");
+        }),
+      ).toThrow("later rollback");
+      expect(database.prepare("SELECT id FROM original").all()).toEqual([{ id: 1 }]);
+      expect(readSqliteDatabaseScopedWriteToken(database, "entry")).toBe(committed);
+    },
+  );
+
   it.each(["commit", "rollback", "savepoint rollback", "nested rollback", "temp"])(
     "predicts the committed data and schema generation after %s",
     (outcome) => {
@@ -91,7 +191,7 @@ describe("scoped SQLite write receipts", () => {
         true,
         path.join(tempDirs.make("write-receipt-"), "state.sqlite"),
       );
-      readSqliteDatabaseScopedWriteToken(database, "entry");
+      const before = readSqliteDatabaseScopedWriteToken(database, "entry");
       let pending: string | undefined;
       const transact = () =>
         runSqliteImmediateTransactionSync(database, () => {
@@ -128,6 +228,9 @@ describe("scoped SQLite write receipts", () => {
       expect(readSqliteDatabaseScopedWriteToken(database, "entry") === pending).toBe(
         outcome !== "rollback",
       );
+      if (outcome === "rollback") {
+        expect(readSqliteDatabaseScopedWriteToken(database, "entry")).toBe(before);
+      }
       if (outcome !== "rollback") {
         using sibling = openDatabase("", true, database.location()!);
         withSqliteDatabaseWriteScope(sibling, ["entry"], () => {

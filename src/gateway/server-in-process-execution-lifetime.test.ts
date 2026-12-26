@@ -23,7 +23,6 @@ describe("in-process Gateway original execution ownership", () => {
       let dispatch: Promise<unknown> | undefined;
       try {
         await scope.track(() => {
-          // A callback retained by local work keeps its original async owner after drain.
           dispatch = releaseCallback.promise.then(() =>
             withLocalGatewayRequestScope({ deps: {}, getRuntimeConfig: () => cfg }, () => {
               const context = getPluginRuntimeGatewayRequestScope()?.context;
@@ -73,7 +72,7 @@ describe("in-process Gateway original execution ownership", () => {
         await fixture.configure();
         kernel = await fixture.open({ sidecarStartup: undefined });
         kernel.kernel.setDispatchReady(true);
-        kernel.kernel.unlockStartupMethods();
+        await kernel.kernel.unlockStartupMethods();
         kernel.kernel.markSidecarsReady();
         const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
         const methodRegistry = createGatewayMethodRegistry([
@@ -99,7 +98,6 @@ describe("in-process Gateway original execution ownership", () => {
             return service;
           });
         }
-        // These public in-process entry points must acquire their owner without ambient WS work.
         expect(getAsyncWorkSignal()).toBeUndefined();
         const options = { client, context: kernel.gatewayRequestContext, methodRegistry };
         request =

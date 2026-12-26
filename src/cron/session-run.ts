@@ -1,15 +1,23 @@
-/** Scheduled shared-session turns use the ordinary reply admission and delivery owners. */
-import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { classifyAgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.js";
 import { resolveCronStyleNow } from "../agents/current-time.js";
+import type { ScheduledSessionAutomation } from "../auto-reply/reply/session-event-contract.js";
 import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
   enqueueSessionEventForHost as enqueueSessionEvent,
 } from "../auto-reply/reply/session-event-handoff.js";
+import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveSessionStoreIdentity } from "../gateway/session-store-key.js";
+import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { scheduledNoticeBatches, scheduledNoticePreparations } from "../infra/scheduled-notice.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { prepareAutomationSystemEvents } from "../infra/system-events.js";
+import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../security/external-content-source.js";
 import { isCronWithinActiveHours } from "./active-hours.js";
@@ -22,15 +30,37 @@ import {
 } from "./isolated-agent/run-delivery-trace.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { CronOperatorSourceError } from "./operator-source-error.js";
+import { resolveCronAgentErrorClassification } from "./run-error-reason.js";
 import { appendCronJobScratchPrompt, buildCronCommandBody } from "./run-prompt.js";
+import { normalizeCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import { isCronScratchEffectivelyEmpty } from "./scratch-contract.js";
 import { readCronScratchSnapshot } from "./scratch-read.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { resolveCronDeliverySessionKey } from "./session-target.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "./store.js";
-import type { CronResolvedDeliveryState } from "./types.js";
+import type { CronResolvedDeliveryState, CronRunErrorClassification } from "./types.js";
 
 type SessionRun = NonNullable<CronServiceDeps["runSessionEvent"]>;
+
+function sameDeliveryThread(
+  current: { channel: string; to: string; threadId?: string | number },
+  admittedThreadId: string | number | undefined,
+): boolean {
+  if (current.threadId === admittedThreadId) {
+    return true;
+  }
+  if (current.threadId !== undefined && admittedThreadId !== undefined) {
+    return false;
+  }
+  const threadId = current.threadId ?? admittedThreadId;
+  return (
+    threadId !== undefined &&
+    getLoadedChannelPluginForRead(current.channel)?.threading?.isThreadAddressedByTarget?.({
+      to: current.to,
+      threadId,
+    }) === true
+  );
+}
 
 export async function runCronSessionTurn(
   params: Parameters<SessionRun>[0] & {
@@ -56,53 +86,63 @@ export async function runCronSessionTurn(
   }
   const notices =
     params.sessionPreparation?.notices ??
-    (await prepareAutomationSystemEvents(queueKey, job.id, job.state.runningAtMs));
+    (await prepareAutomationSystemEvents(queueKey, job, job.state.runningAtMs));
+  const batch = scheduledNoticeBatches.get(notices.assertCurrent);
   let noticesStarted = false;
-  let operatorAuthority: AdmittedRunOperatorAuthority | undefined;
-  let controlUiAdmin: true | undefined;
-  using operatorLease = new DisposableStack();
+  let exposure: Promise<void> | undefined;
+  let noticePreflightFailure: CronRunErrorClassification | undefined;
+  let operator: Awaited<
+    ReturnType<typeof import("../gateway/cron-operator-source.js").restoreCronOperatorSource>
+  >;
+  using _ = { [Symbol.dispose]: () => operator?.release() };
+  let operatorAdmissionFailure: CronRunErrorClassification | undefined;
   const assertCurrent = () => {
     params.assertCurrent();
-    operatorAuthority?.assertCurrent();
     if (!noticesStarted) {
       notices.assertCurrent();
     }
+  };
+  const restoreOperator = async (
+    signal?: AbortSignal,
+  ): Promise<Pick<ScheduledSessionAutomation, "operatorAuthority">> => {
+    operator?.release();
+    operator = undefined;
+    const { restoreCronOperatorSource } = await import("../gateway/cron-operator-source.js");
+    try {
+      operator = await restoreCronOperatorSource({
+        job,
+        target: { agentId: params.agentId, sessionKey: params.sessionKey },
+        signal,
+        deliveryAttemptFence: params.deliveryAttemptFence,
+      });
+    } catch (error) {
+      if (error instanceof CronOperatorSourceError) {
+        operatorAdmissionFailure = { kind: "permanent" };
+      } else if (
+        isOperatorAuthorityUnavailable(error) ||
+        (error instanceof GatewayDispatchUnavailableError && error.retryable)
+      ) {
+        operatorAdmissionFailure = { kind: "reason", reason: "server_error" };
+      }
+      throw error;
+    }
+    assertCurrent();
+    return { operatorAuthority: operator?.authority };
   };
   try {
     const delivery =
       job.payload.kind === "agentTurn" ? await resolveCronDeliveryContext(params) : undefined;
     assertCurrent();
+    const policy = normalizeCronScheduledToolPolicy(job.scheduledToolPolicy);
     const expectedTarget = await captureSessionEventTarget(params.agentId, params.sessionKey, {
       assertCurrent,
     });
     assertCurrent();
-    if (job.operatorSource) {
-      const { restoreCronOperatorSource } = await import("../gateway/cron-operator-source.js");
-      const operator = await restoreCronOperatorSource({
-        job,
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-        entry: expectedTarget,
-        signal: params.abortSignal,
-        deliveryAttemptFence: params.deliveryAttemptFence,
-      });
-      if (operator) {
-        operatorLease.defer(operator.release);
-        operatorAuthority = operator.authority;
-        controlUiAdmin = operator.controlUiAdmin ? true : undefined;
-      }
-      assertCurrent();
-    }
+    const admission = job.operatorSource ? await restoreOperator(params.abortSignal) : undefined;
     const requestedChat = delivery?.deliveryRequested && delivery.deliveryPlan.mode !== "webhook";
     const deliverySessionKey = resolveCronDeliverySessionKey(job);
-    // Only a result committed to this same destination can satisfy an internal announcement.
-    const conversationDelivery = Boolean(
-      requestedChat &&
-      delivery &&
-      !delivery.resolvedDelivery.ok &&
-      !delivery.resolvedDelivery.sourceConversationUnavailable &&
-      !requiresExternalCronDelivery(delivery.deliveryPlan, delivery.resolvedDelivery) &&
-      deliverySessionKey &&
+    const resultInRunSession =
+      deliverySessionKey !== undefined &&
       resolveSystemEventQueueKey(
         resolveCronAgentSessionKey({
           sessionKey: deliverySessionKey,
@@ -111,8 +151,17 @@ export async function runCronSessionTurn(
           cfg: params.cfg,
         }),
         params.agentId,
-      ) === queueKey,
+      ) === queueKey;
+    const conversationDelivery = Boolean(
+      requestedChat &&
+      delivery &&
+      !delivery.resolvedDelivery.ok &&
+      !delivery.resolvedDelivery.sourceConversationUnavailable &&
+      !requiresExternalCronDelivery(delivery.deliveryPlan, delivery.resolvedDelivery) &&
+      (resultInRunSession || job.sourceConversation),
     );
+    const resultConversation =
+      conversationDelivery && !resultInRunSession ? job.sourceConversation : undefined;
     const deliverySuppressionReason =
       delivery && !delivery.resolvedDelivery.ok
         ? delivery.resolvedDelivery.deliverySuppressionReason
@@ -124,21 +173,19 @@ export async function runCronSessionTurn(
       !deliverySuppressionReason
         ? delivery.resolvedDelivery.error.message
         : undefined;
-    // Failed owner resolution cannot inherit a remembered group route.
     const route = delivery
       ? delivery.resolvedDelivery.ok
         ? delivery.resolvedDelivery
         : undefined
       : params.deliveryContext;
     let checkedDeliveryConfig: OpenClawConfig | undefined;
-    const assertDeliveryCurrent = () => {
-      // Delivery owners also assert before the first preparation; beforeDeliver
-      // pins policy before transport custody and every subsequent effect check.
-      if (checkedDeliveryConfig && checkedDeliveryConfig !== getRuntimeConfig()) {
+    const assertDeliveryConfig = (cfg: OpenClawConfig | undefined) => {
+      if (cfg && cfg !== getRuntimeConfig()) {
         throw new Error("Automation delivery policy changed before send");
       }
     };
-    const beforeDeliver = async () => {
+    const assertDeliveryCurrent = () => assertDeliveryConfig(checkedDeliveryConfig);
+    const checkDelivery = async () => {
       await params.prepare?.();
       assertCurrent();
       const cfg = getRuntimeConfig();
@@ -154,16 +201,20 @@ export async function runCronSessionTurn(
             current.resolvedDelivery.channel === route.channel &&
             current.resolvedDelivery.to === route.to &&
             current.resolvedDelivery.accountId === route.accountId &&
-            current.resolvedDelivery.threadId === route.threadId;
+            sameDeliveryThread(current.resolvedDelivery, route.threadId);
         if (!current.deliveryRequested || !sameRoute) {
           throw new Error(
             "Automation delivery policy or route changed while queued; inspect the run and retry with the current destination",
           );
         }
       }
+      assertDeliveryConfig(cfg);
+      return cfg;
+    };
+    const beforeDeliver = async () => {
+      checkedDeliveryConfig = await checkDelivery();
       await params.deliveryAttemptFence?.beforeAttempt();
       assertCurrent();
-      checkedDeliveryConfig = cfg;
     };
     const scratch = (
       params.sessionPreparation?.scratch ??
@@ -184,11 +235,12 @@ export async function runCronSessionTurn(
       isCronScratchEffectivelyEmpty(scratch?.content)
     ) {
       return {
-        status: "skipped",
+        status: "ok",
         summary: "Automation scratch is explicitly empty",
         executionStarted: false,
         delivered: false,
         deliveryAttempted: false,
+        deliverySuppressionReason: "empty",
       };
     }
     const baseSessionKey = parseAgentSessionKey(params.sessionKey)?.rest ?? params.sessionKey;
@@ -197,6 +249,23 @@ export async function runCronSessionTurn(
       resolveHookExternalContentSource(baseSessionKey);
     const promptTimeMs = Date.now();
     let sessionId: string | undefined;
+    if (batch) {
+      scheduledNoticePreparations.set(
+        assertCurrent,
+        (assertInputCurrent, source) =>
+          (exposure ??= batch.markExposure(assertInputCurrent, source).catch((error: unknown) => {
+            if (
+              error instanceof PluginStateStoreError &&
+              error.code === "PLUGIN_STATE_WRITE_FAILED" &&
+              isSqliteLockError(error.cause) &&
+              !hasSqliteWorkerOutcomeUnknown(error)
+            ) {
+              noticePreflightFailure = { kind: "transient-preflight" };
+            }
+            throw error;
+          })),
+      );
+    }
     const receipt = enqueueSessionEvent(params.text, {
       agentId: params.agentId,
       sessionKey: params.sessionKey,
@@ -208,10 +277,31 @@ export async function runCronSessionTurn(
       abortSignal: params.abortSignal,
       scheduledAutomation: {
         job,
+        readOwnerReadOnly:
+          policy?.mode === "account"
+            ? async () => {
+                // The saved scheduling address survives retargeting and session scope changes.
+                const { agentId, canonicalKey: sessionKey } = resolveSessionStoreIdentity({
+                  cfg: params.cfg,
+                  agentId: job.owner?.agentId,
+                  sessionKey: policy.ownerSessionKey,
+                  preserveQualifiedAddress: true,
+                });
+                const owner = await readSessionEntryInWorker({
+                  agentId,
+                  sessionKey,
+                  storePath: resolveSessionStorePathCore(params.cfg.session?.store, { agentId }),
+                  projection: "list",
+                  readConsistency: "latest",
+                });
+                return owner?.permissionMode === "read-only";
+              }
+            : undefined,
         occurrence: params.occurrence,
-        operatorAuthority,
-        controlUiAdmin,
+        ...admission,
+        readmitOperator: admission ? restoreOperator : undefined,
         admissionSource: params.admissionSource,
+        providerRunSlot: params.providerRunSlot,
         prepare: params.prepare,
         preparePrompt: async (cfg) => {
           const { applyLegacyHeartbeatPromptContribution } =
@@ -226,7 +316,7 @@ export async function runCronSessionTurn(
             assertCurrent,
           });
           assertCurrent();
-          const { commandBody } = await buildCronCommandBody({
+          const { commandBody } = buildCronCommandBody({
             job,
             cfg,
             message,
@@ -244,6 +334,10 @@ export async function runCronSessionTurn(
         deliveryAttemptFence:
           requestedChat && (route || conversationDelivery)
             ? {
+                recordWithheld: params.deliveryAttemptFence?.recordWithheld,
+                prepare: async () => {
+                  await checkDelivery();
+                },
                 beforeAttempt: beforeDeliver,
                 assertCurrent: () => {
                   params.deliveryAttemptFence?.assertCurrent();
@@ -274,15 +368,21 @@ export async function runCronSessionTurn(
             ? "busy"
             : true;
         },
-        onStarted: () => {
-          notices.start();
+        onStarted: (source) => {
+          if (source === "cli") {
+            notices.settleStarted();
+          } else {
+            notices.start();
+          }
           noticesStarted = true;
         },
         sourceDelivery: delivery?.sourceDelivery,
+        ...(resultConversation && { resultConversation }),
         finalizePromptForResolvedTools: delivery
           ? (candidate) =>
               finalizeCronPromptForResolvedTools({
                 ...candidate,
+                execution: "conversation",
                 deliveryRequested: delivery.deliveryRequested,
                 resolvedDelivery: delivery.resolvedDelivery,
                 sourceDelivery: delivery.sourceDelivery,
@@ -305,16 +405,25 @@ export async function runCronSessionTurn(
           });
         },
         onExecutionPhase: params.onExecutionPhase,
+        onPotentialSideEffects: params.onPotentialSideEffects,
+        onReplyCommitted: params.onReplyCommitted,
       },
       deliver: delivery
         ? Boolean(requestedChat && !deliveryError && !deliverySuppressionReason)
         : true,
     });
-    // Source, notice, and Cron custody remain live until the controller settles.
     const result = await receipt.settled;
-    const classification = result.terminalOutcome
-      ? classifyAgentRunTerminalOutcome(result.terminalOutcome)
-      : undefined;
+    const unsubmittedNoticeAtMs =
+      exposure && batch && !noticesStarted
+        ? await exposure.then(
+            () => batch.restoreUnsubmitted(),
+            () => undefined,
+          )
+        : undefined;
+    const confirmedNoticeFailure =
+      result.status === "failed" && !result.executionStarted ? noticePreflightFailure : undefined;
+    const failureClassification =
+      confirmedNoticeFailure ?? result.automationResult?.errorClassification;
     const conversationDelivered =
       conversationDelivery && result.conversationResultCommitted === true;
     const delivered = result.deliveryAmbiguous
@@ -322,19 +431,25 @@ export async function runCronSessionTurn(
       : result.delivered || conversationDelivered;
     return {
       ...result.automationResult,
+      ...(unsubmittedNoticeAtMs !== undefined && { unsubmittedNoticeAtMs }),
       status: result.admissionDeferred ? "skipped" : result.status === "completed" ? "ok" : "error",
       admissionDeferred: result.admissionDeferred,
       admissionDeferredReason: result.admissionDeferredReason,
       interruptedByRestart: result.interruptedByRestart,
       errorClassification:
-        classification === "cancellation"
-          ? { kind: "aborted" }
-          : classification === "timeout"
-            ? { kind: "reason", reason: "timeout" }
-            : undefined,
+        operatorAdmissionFailure ??
+        (result.terminalOutcome
+          ? resolveCronAgentErrorClassification(
+              result.terminalOutcome,
+              result.errorReason,
+              failureClassification,
+            )
+          : failureClassification),
       error:
-        result.error ??
-        (result.status === "cancelled" ? "Automation session turn was cancelled" : undefined),
+        confirmedNoticeFailure && !operatorAdmissionFailure
+          ? "Notice inbox is busy. The notice is still queued."
+          : (result.error ??
+            (result.status === "cancelled" ? "Automation session turn was cancelled" : undefined)),
       summary: result.summary,
       sessionId,
       sessionKey: expectedTarget.sessionKey,
@@ -368,16 +483,19 @@ export async function runCronSessionTurn(
       ...(result.nextCheckMs !== undefined ? { nextCheck: { delayMs: result.nextCheckMs } } : {}),
     };
   } catch (error) {
-    if (!(error instanceof CronOperatorSourceError)) {
+    if (!operatorAdmissionFailure) {
       throw error;
     }
     return {
       status: "error",
-      error: error.message,
-      errorClassification: { kind: "permanent" },
+      error: error instanceof Error ? error.message : String(error),
+      errorClassification: operatorAdmissionFailure,
       executionStarted: false,
     };
   } finally {
+    if (batch) {
+      scheduledNoticePreparations.delete(assertCurrent);
+    }
     if (!params.sessionPreparation) {
       notices.release();
     }

@@ -91,10 +91,11 @@ export function buildFrozenTargetWorkflowRequest(env) {
       sha: frozenAdmissionText(env.ADMISSION_TOOLING_SHA, "tooling SHA"),
     },
     allowFrozenTargetScenarioOmissions:
-      flag(get("allow_frozen_target_scenario_omissions")) ||
-      (workflow === "parent" &&
-        Boolean(get("target_context_ref")) &&
-        env.ADMISSION_SELECTED_SHA !== env.ADMISSION_TOOLING_SHA),
+      !env.QUALIFICATION_ADMISSION_JSON &&
+      (flag(get("allow_frozen_target_scenario_omissions")) ||
+        (workflow === "parent" &&
+          Boolean(get("target_context_ref")) &&
+          env.ADMISSION_SELECTED_SHA !== env.ADMISSION_TOOLING_SHA)),
     workflow,
     options,
     requestedBaselines: {

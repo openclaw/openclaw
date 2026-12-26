@@ -4,7 +4,6 @@ const timestamp = Type.String({ maxLength: 40 });
 const message = Type.String({ maxLength: 1000 });
 const count = Type.Integer({ minimum: 0 });
 
-/** One store's part of a maintenance pass. Unready stores are skipped, never created. */
 export const MaintenanceVault = Type.Object(
   {
     binding: Type.String({ maxLength: 120 }),
@@ -25,7 +24,6 @@ export type MaintenanceVault = Static<typeof MaintenanceVault>;
 export const MaintenanceRun = Type.Object(
   {
     trigger: Type.Union([Type.Literal("scheduled"), Type.Literal("catch-up")]),
-    /** The schedule slot this pass ran for. */
     slot: timestamp,
     startedAt: timestamp,
     finishedAt: timestamp,
@@ -39,11 +37,9 @@ export type MaintenanceRun = Static<typeof MaintenanceRun>;
 export const MaintenanceStatus = Type.Object(
   {
     enabled: Type.Boolean(),
-    /** Writes disabled plugin-wide: nothing is scheduled. */
     writesEnabled: Type.Boolean(),
     schedule: Type.String({ maxLength: 100 }),
     timezone: Type.String({ maxLength: 100 }),
-    /** Why the schedule could not be used; the pass does not run until it is fixed. */
     configError: Type.Optional(message),
     running: Type.Boolean(),
     nextRunAt: Type.Union([timestamp, Type.Null()]),

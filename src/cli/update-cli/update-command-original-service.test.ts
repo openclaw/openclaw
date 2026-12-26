@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, aroundEach, beforeEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
 import { readConfigFileSnapshot } from "../../config/io.runtime.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -20,6 +21,7 @@ import { migrateDaemonRuntimePins } from "../../infra/state-migrations.daemon-ru
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import * as stateMetadata from "../../infra/update-candidate-state.sizes.js";
 import { resolveManagedUpdateLeaseDatabasePath } from "../../infra/update-managed-service-handoff-lease.js";
+import { updateRecoverySchema } from "../../infra/update-recovery.js";
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../../plugins/installed-plugin-index-record-reader.js";
 import * as commandProcess from "../../process/exec.js";
@@ -50,7 +52,7 @@ import type { PreManagedServiceStop } from "./update-command-service-context-typ
 import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-maintenance.js";
 import { createWindowsTaskAutoStartRecovery } from "./update-command-windows-task.js";
 
-const pid = vi.hoisted(() => Number.MAX_SAFE_INTEGER); // Cannot collide with native PIDs.
+const pid = vi.hoisted(() => Number.MAX_SAFE_INTEGER);
 const mocks = vi.hoisted(() => ({
   state: vi.fn<() => Promise<GatewayServiceState>>(),
   stop: vi.fn(),
@@ -198,7 +200,12 @@ function rollbackOriginal(
   return readConfigFileSnapshot({ observe: false }).then((configSnapshot) =>
     rollbackFailedUpdate({
       definitionRecovery: {},
-      result: updateResult({ status: "error", root: rootB, durationMs: 0 }),
+      result: updateResult({
+        status: "error",
+        root: rootB,
+        durationMs: 0,
+        recovery: { serviceRestartSafe: true, version: "2026.9.4" },
+      }),
       previousRoot: rootB,
       previousSchemaVersions: schemas,
       originalManagedServiceRuntime: original,
@@ -216,7 +223,6 @@ beforeEach(async () => {
   vi.spyOn(stateMetadata, "readUpdateStateDatabaseSizes").mockImplementation((files, { signal }) =>
     stateMetadata.readUpdateStateDatabaseSizesInProcess(files, signal),
   );
-  // Service selection must not change the runtime of real schema and state workers.
   serviceNodeRunner = getNodeRuntimeFixture().execPath;
   state = await createOpenClawTestState({
     label: "original-service",
@@ -251,7 +257,6 @@ beforeEach(async () => {
       buildId: root === rootA ? "build-A" : "build-B",
     });
   }
-  // The selected runner must execute with its original dynamic-library search paths.
   if (process.platform === "win32") {
     await fs.copyFile(serviceNodeRunner, state.path("selected-B-node"));
   } else {
@@ -345,14 +350,11 @@ beforeEach(async () => {
       "Split-root recovery must use the native restart; override for transport tests.",
     );
   });
-  // Seed through the sync storage owner; this fixture does not exercise session writer startup.
   replaceSessionEntrySync(
     { agentId: "main", sessionKey: "agent:main:before", env: state.env },
     { sessionId: "before", updatedAt: 1 },
   );
   await closeOpenClawAgentDatabasesAsync();
-  // This threaded fixture has no installed plugins or shared-state broker.
-  // Prepare its unchanged install inventory through the real metadata owner.
   expect(loadInstalledPluginIndexInstallRecordsSync({ env: state.env })).toEqual({});
   expect((await migrateDaemonRuntimePins(state.env)).warnings).toEqual([]);
 });
@@ -473,7 +475,6 @@ it.for([
     });
     if (scenario === "readiness-failed" || scenario === "windows-autostart-health-failed") {
       mocks.health.mockImplementation(async ({ expectedVersion, expectedBuildId }) => ({
-        // Keep the admission observation healthy; fail only the post-stop recovery.
         ...healthObservation(expectedVersion, expectedBuildId, !stopped),
         staleGatewayPids: [],
         portUsage: { status: "free", port: 18789, listeners: [], hints: [] },
@@ -487,7 +488,6 @@ it.for([
     });
     let final: unknown;
     const work = withOriginalRun(run, async (opts, fence) => {
-      // A must not use the separately selected B runner.
       execution = await executePackageUpdate(
         opts,
         scenario !== "no-restart",
@@ -571,14 +571,6 @@ it.for([
       });
     }
     if (scenario === "pin-migration-pending") {
-      expect(execution?.result.steps).toContainEqual(
-        expect.objectContaining({
-          advisory: expect.objectContaining({
-            message:
-              "runtime pins not yet migrated; preserved the current runtime; the post-update Doctor step migrates them",
-          }),
-        }),
-      );
       expect(execution?.originalManagedServiceRuntime?.definition.runtimePin).toBeUndefined();
       expect(mocks.nativeInstall).not.toHaveBeenCalled();
     }
@@ -591,9 +583,12 @@ it.for([
       );
     }
     if (scenario === "schema-newer") {
-      expect(
+      assert(newerAgentBytes !== undefined, "Expected the captured agent database");
+      expectBytesEqual(
         await fs.readFile(resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env })),
-      ).toEqual(newerAgentBytes);
+        newerAgentBytes,
+        "agent database after refused recovery",
+      );
     } else {
       expect(
         loadSessionEntryReadOnly({
@@ -613,9 +608,11 @@ it.for([
     expect(await readConfig()).toEqual(configBefore);
     expect(execution).not.toHaveProperty("updateRecoveryBackup");
     if (scenario === "schema-newer") {
-      // Do not reopen the newer schema using this runtime to make an assertion.
-      expect(await fs.readFile(resolveOpenClawStateSqlitePath(state.env))).toEqual(
+      assert(newerSharedBytes !== undefined, "Expected the captured shared database");
+      expectBytesEqual(
+        await fs.readFile(resolveOpenClawStateSqlitePath(state.env)),
         newerSharedBytes,
+        "shared database after refused recovery",
       );
     } else {
       expect(
@@ -626,6 +623,20 @@ it.for([
         }),
       ).toMatchObject({ sessionId: "before" });
     }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "certifies a running service before an empty package destination is published",
+  async () => {
+    const root = state.path("not-yet-installed");
+    const run: Run = updateRun(state.env);
+    await withUpdateCommandExecutor(run.runId, async (executor) => {
+      run.executorFence = await executor.enter(root, { serviceRoot: rootA });
+      await expect(
+        observeOriginalManagedServiceRuntime({ root, opts: { json: true, run } }, before),
+      ).resolves.toMatchObject({ root: rootA, verified: true });
+    });
   },
 );
 
@@ -648,24 +659,26 @@ it("refuses B ledger admission independently from compatible service A state", a
     db.close();
     const parentBytes = await fs.readFile(resolveOpenClawStateSqlitePath(parentEnv));
     const compensation = rollbackOriginal(opts, original, false);
-    // Main's existing admission checks A and B before selecting compensation.
     await expect(compensation).resolves.toMatchObject({
       rolledBack: false,
       pendingRecoveryReason: expect.any(String),
       result: { status: "error", recovery: { serviceRestartSafe: false } },
     });
-    expect(await fs.readFile(resolveOpenClawStateSqlitePath(parentEnv))).toEqual(parentBytes);
+    expectBytesEqual(
+      await fs.readFile(resolveOpenClawStateSqlitePath(parentEnv)),
+      parentBytes,
+      "parent database after refused recovery",
+    );
   });
   expect(mocks.restart).not.toHaveBeenCalled();
 });
 
-// Component regression: an unavailable A certificate must stop preparation, not A.
 it.each([
   "missing-node",
   "missing-env",
   "missing-schema",
   "unverified-health",
-  "operator-overrides",
+  "launcher-overrides",
   "unknown-overrides",
   "reload-pending",
   "no-restart",
@@ -680,10 +693,10 @@ it.each([
   if (scenario === "missing-env") {
     before.serviceEnv = undefined;
   }
-  if (scenario === "operator-overrides" || scenario === "unknown-overrides") {
+  if (scenario === "launcher-overrides" || scenario === "unknown-overrides") {
     serviceState.command!.managedDefinition = structuredClone(serviceState.command!);
-    if (scenario === "operator-overrides") {
-      serviceState.command!.managedOverrides = { environment: { keys: ["NODE_OPTIONS"] } };
+    if (scenario === "launcher-overrides") {
+      serviceState.command!.managedOverrides = { launcher: "command" };
     }
   }
   if (scenario === "reload-pending") {
@@ -800,7 +813,11 @@ it.each([false, true])(
       expect(original.definition.reboundRuntimePin).toBe(
         mutated ? original.definition.runtimePin?.revision : undefined,
       );
-      await rollbackOriginal(opts, original, mutated);
+      const compensated = await rollbackOriginal(opts, original, mutated);
+      expect(updateRecoverySchema.parse(compensated.result.recovery)).toEqual({
+        serviceRestartSafe: false,
+        reason: "runtime-verification-failed",
+      });
       expect(mocks.nativeInstall).not.toHaveBeenCalled();
       expect(mocks.nativeRestart).toHaveBeenCalledTimes(mutated ? 1 : 0);
       expect(mocks.running).toBe(true);

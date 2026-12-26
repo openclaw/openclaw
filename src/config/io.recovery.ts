@@ -19,7 +19,7 @@ import type { ConfigFileSnapshot } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
 import { captureConfigWriteLockGuard, withConfigWriteLock } from "./write-lock.js";
 
-function findJsonRootSuffix(raw: string): { raw: string; parsed: unknown } | null {
+export function findJsonRootSuffix(raw: string): { raw: string; parsed: unknown } | null {
   if (/^\s*(?:\{|\[)/.test(raw)) {
     return null;
   }
@@ -140,10 +140,10 @@ async function recoverConfigJsonRootSuffixUnderLock(
     );
     return false;
   }
-  // Recovery must publish by rename; a copy fallback can truncate the live config.
   await replaceFileAtomic({
     filePath: publicationPath,
     content: suffixRecovery.raw,
+    allowDrvfsRenameRecovery: true,
     dirMode:
       stateRootDirectoryMode(
         path.dirname(publicationPath),

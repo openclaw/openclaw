@@ -1,15 +1,15 @@
-import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildOpenAICompatibleLiveModels,
   createUpstreamProviderCatalog,
   listProviderCatalogSnapshotEntries,
+  normalizeProjectedCatalogModelCompat,
   projectProviderCatalogSnapshotRows,
+  toProjectedCatalogRuntimeModel,
   type ProviderCatalogSnapshot,
   type ProjectedUpstreamProviderCatalogModel as OpencodeZenModelDefinition,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { normalizeBaseUrl } from "openclaw/plugin-sdk/provider-http";
-import { normalizeModelCompat } from "openclaw/plugin-sdk/provider-model-shared";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const PROVIDER_ID = "opencode";
@@ -24,12 +24,12 @@ const OPENCODE_ZEN_MANIFEST_PROVIDER = manifest.modelCatalog.providers.opencode;
 const OPENCODE_ZEN_SEED_CATALOG: ProviderCatalogSnapshot = new Map(
   OPENCODE_ZEN_MANIFEST_PROVIDER.models.map((row) => {
     // SAFETY: Bundled rows and inherited transport supply the complete runtime model shape.
-    const model = normalizeModelCompat({
+    const model = normalizeProjectedCatalogModelCompat({
       ...row,
       provider: PROVIDER_ID,
       api: row.api ?? OPENCODE_ZEN_MANIFEST_PROVIDER.api,
       baseUrl: row.baseUrl ?? OPENCODE_ZEN_MANIFEST_PROVIDER.baseUrl,
-    } as OpencodeZenModelDefinition) as OpencodeZenModelDefinition;
+    } as OpencodeZenModelDefinition);
     return [
       model.id,
       {
@@ -51,7 +51,6 @@ const OPENCODE_ZEN_PROVIDER_ROUTE = {
 const opencodeZenCatalog = createUpstreamProviderCatalog({
   providerId: PROVIDER_ID,
   seed: OPENCODE_ZEN_SEED_CATALOG,
-  // Zen refreshes lifecycle entirely from upstream; Go retains omitted seed lifecycle.
   upstreamSeed: new Map(
     Array.from(OPENCODE_ZEN_SEED_CATALOG, ([id, { model }]) => [id, { model }]),
   ),
@@ -61,9 +60,11 @@ const opencodeZenCatalog = createUpstreamProviderCatalog({
     ...buildOpenAICompatibleLiveModels(rows, { ...OPENCODE_ZEN_PROVIDER_ROUTE, models: [] })
       .filter((model) => !snapshot.has(model.id.toLowerCase()))
       .map((model): OpencodeZenModelDefinition => {
-        const input: OpencodeZenModelDefinition["input"] = model.input.includes("image")
-          ? ["text", "image"]
-          : ["text"];
+        const input: OpencodeZenModelDefinition["input"] = [
+          "text",
+          ...(model.input.includes("image") ? (["image"] as const) : []),
+          ...(model.input.includes("audio") ? (["audio"] as const) : []),
+        ];
         return Object.assign(model, OPENCODE_ZEN_PROVIDER_ROUTE, {
           provider: PROVIDER_ID,
           input,
@@ -78,8 +79,6 @@ const opencodeZenCatalog = createUpstreamProviderCatalog({
   auditContext: "opencode-zen-model-discovery",
   starterModelAuditContext: "opencode-zen-onboarding-model-discovery",
   isStaticEntryActive: (entry) => entry?.status !== "deprecated",
-  // Zen accepts none/low/high/max, but its public K3 feed still lists only max.
-  // Preserve the verified seed contract so refresh cannot silently re-enable Off.
   decorateModel: (model) =>
     model.id === "kimi-k3"
       ? {
@@ -97,7 +96,7 @@ export async function prepareOpencodeZenModel(params: {
   modelId: string;
 }): Promise<ProviderRuntimeModel | undefined> {
   const snapshot = await opencodeZenCatalog.refreshMetadata({});
-  return snapshot?.get(params.modelId.trim().toLowerCase())?.model;
+  return toProjectedCatalogRuntimeModel(snapshot?.get(params.modelId.trim().toLowerCase())?.model);
 }
 
 export const {
@@ -106,12 +105,14 @@ export const {
   resolveStarterModel: resolveOpencodeZenStarterModel,
 } = opencodeZenCatalog;
 
-export function listOpencodeZenModelCatalogEntries(): ModelCatalogEntry[] {
+export function listOpencodeZenModelCatalogEntries() {
   return listProviderCatalogSnapshotEntries(opencodeZenCatalog.getSnapshot());
 }
 
 export function resolveOpencodeZenModel(modelId: string): ProviderRuntimeModel | undefined {
-  return opencodeZenCatalog.getSnapshot().get(modelId.trim().toLowerCase())?.model;
+  return toProjectedCatalogRuntimeModel(
+    opencodeZenCatalog.getSnapshot().get(modelId.trim().toLowerCase())?.model,
+  );
 }
 
 export function normalizeOpencodeZenBaseUrl(params: {

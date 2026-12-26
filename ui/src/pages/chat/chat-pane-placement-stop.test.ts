@@ -394,7 +394,8 @@ describe("chat pane worker stop", () => {
       expect(actions.querySelector<HTMLButtonElement>(".btn[autofocus]")?.disabled).toBe(true);
       expect(actions.querySelector<HTMLButtonElement>(".btn.danger")?.disabled).toBe(true);
       expect(
-        document.querySelector<HTMLButtonElement>(".session-worker-stop__close")?.disabled,
+        document.querySelector<HTMLButtonElement>(".session-worker-stop-dialog .oc-dialog__close")
+          ?.disabled,
       ).toBe(true);
       answerConfirmDialog(actions, "confirm");
       await pane.changeHeaderPlacement(sessionA, "reclaim");
@@ -402,18 +403,15 @@ describe("chat pane worker stop", () => {
       expect(document.querySelector("openclaw-modal-dialog")).toBe(modal);
 
       state.sessionKey = sessionB.key;
-      const placementA = resolveChatPanePlacement({
-        gatewaySnapshot: pane.context.gateway.snapshot,
-        movingKey: null,
-        reclaimingKey: pane.headerPresentation.placementReclaimingKey,
-        row: sessionA,
-      });
-      const placementB = resolveChatPanePlacement({
-        gatewaySnapshot: pane.context.gateway.snapshot,
-        movingKey: null,
-        reclaimingKey: pane.headerPresentation.placementReclaimingKey,
-        row: sessionB,
-      });
+      const placementFor = (row: GatewaySessionRow) =>
+        resolveChatPanePlacement({
+          gatewaySnapshot: pane.context.gateway.snapshot,
+          movingKey: null,
+          reclaimingKey: pane.headerPresentation.placementReclaimingKey,
+          row,
+        });
+      const placementA = placementFor(sessionA);
+      const placementB = placementFor(sessionB);
       expect(placementA.reclaimDisabledReason).toBe(t("common.loading"));
       expect(placementB.reclaimDisabledReason).toBeUndefined();
 

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 import WebKit
@@ -52,7 +53,12 @@ enum AuthenticatedControlUI {
         default:
             components.scheme = "http"
         }
-        components.percentEncodedPath = self.pagePath(basePath: components.percentEncodedPath, path: path)
+        // Discovered and host:port routes carry no mount; the Gateway advertises it in hello-ok.
+        let urlPath = components.percentEncodedPath
+        let basePath = urlPath.isEmpty || urlPath == "/"
+            ? config.controlUiBasePath?.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? urlPath
+            : urlPath
+        components.percentEncodedPath = self.pagePath(basePath: basePath, path: path)
         components.fragment = nil
         let encodedItems = queryItems.compactMap { item -> String? in
             guard let name = Self.percentEncodedQueryComponent(item.name) else { return nil }
@@ -127,8 +133,9 @@ enum AuthenticatedControlUI {
     {
         guard let config, let pageURL else { return nil }
         var payload: [String: Any] = ["gatewayUrl": config.url.absoluteString]
-        let token = config.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let password = config.password?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let credentials = config.operatorCredentials
+        let token = credentials.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let password = credentials.password?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let storedToken = storedOperatorToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let usesNativeConnectAuth = Self.storedOperatorAuthorization(
             config: config,
@@ -163,24 +170,22 @@ enum AuthenticatedControlUI {
     /// Basic proxy credentials stay native and are reread from their existing owner for each challenge.
     static func basicProxyCredential(config: GatewayConnectConfig?) -> URLCredential? {
         guard let config,
-              config.ingressAuthorization == nil,
+              config.ingressAuthorization?.requiresForegroundSignIn != true,
               ["wss", "https"].contains(config.url.scheme?.lowercased() ?? "")
         else { return nil }
+        if config.ingressAuthorization?.basicLogin != nil {
+            guard let login = GatewaySettingsStore.loadGatewayBasicProxyLogin(
+                gatewayStableID: config.effectiveStableID),
+                login.contains(config.url), let password = login.password
+            else { return nil }
+            return URLCredential(user: login.username, password: password, persistence: .none)
+        }
         let authorizations = GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: config.effectiveStableID)
-            .filter { $0.key.caseInsensitiveCompare("Authorization") == .orderedSame }
-            .map(\.value)
-        guard authorizations.count == 1 else { return nil }
-        let fields = authorizations[0].split(whereSeparator: { $0.isWhitespace })
-        guard fields.count == 2,
-              fields[0].caseInsensitiveCompare("Basic") == .orderedSame,
-              let data = Data(base64Encoded: String(fields[1])),
-              let decoded = String(data: data, encoding: .utf8),
-              let separator = decoded.firstIndex(of: ":")
+            .filter { $0.key.caseInsensitiveCompare("Authorization") == .orderedSame }.map(\.value)
+        guard authorizations.count == 1,
+              let credential = GatewayBasicProxyLogin.decodeHeader(authorizations[0])
         else { return nil }
-        return URLCredential(
-            user: String(decoded[..<separator]),
-            password: String(decoded[decoded.index(after: separator)...]),
-            persistence: .none)
+        return URLCredential(user: credential.username, password: credential.password, persistence: .none)
     }
 
     @MainActor
@@ -272,20 +277,39 @@ enum AuthenticatedControlUI {
 /// WebKit cookies ignore ports. Match the macOS Dashboard's resource-layer rule
 /// before the Access cookie is installed, so another port cannot receive it.
 enum AuthenticatedControlUIAccessCookieBoundary {
-    static func rules(for url: URL) -> String? {
+    static func rules(for url: URL, restrictToMount: Bool = false) -> String? {
         guard let authority = GatewayTLSAuthority(url: url),
               authority.scheme == "https",
               let host = url.host
         else { return nil }
         let escapedHost = NSRegularExpression.escapedPattern(for: host)
         let port = authority.port == 443 ? "(:443)?" : ":\(authority.port)"
-        let rules: [[String: Any]] = [
-            ["trigger": ["url-filter": ".*"], "action": ["type": "block-cookies"]],
-        ] + ["https", "wss"].map { scheme in
-            [
-                "trigger": ["url-filter": "^\(scheme)://\(escapedHost)\(port)/"],
-                "action": ["type": "ignore-previous-rules"],
-            ]
+        let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? "/"
+        let mount = path.hasSuffix("/") ? String(path.dropLast()) : path
+        // WebKit's content-rule regular expressions do not support alternation.
+        let pathFilters = restrictToMount && !mount.isEmpty
+            ? ["/", "\\?", "$"].map { NSRegularExpression.escapedPattern(for: mount) + $0 } : ["/"]
+        var rules: [[String: Any]] = [
+            ["trigger": ["url-filter": ".*"], "action": ["type": restrictToMount ? "block" : "block-cookies"]],
+        ] + ["https", "wss"].flatMap { scheme in
+            pathFilters.map { pathFilter in
+                [
+                    "trigger": [
+                        "url-filter": "^\(scheme)://\(escapedHost)\(port)\(pathFilter)",
+                        "url-filter-is-case-sensitive": restrictToMount,
+                    ],
+                    "action": ["type": "ignore-previous-rules"],
+                ]
+            }
+        }
+        if restrictToMount {
+            // Match the native request owner's rejection of ambiguous, decoded paths.
+            rules += ["%2e", "%2f", "%5c", "%25", "%00", "%0a", "%0d", "//"].map { unsafe in
+                [
+                    "trigger": ["url-filter": "^[a-z]+://[^/]+/[^?]*" + unsafe],
+                    "action": ["type": "block"],
+                ]
+            }
         }
         guard let data = try? JSONSerialization.data(withJSONObject: rules) else { return nil }
         return String(data: data, encoding: .utf8)
@@ -337,23 +361,48 @@ enum AuthenticatedControlUIWebViewNavigationDecision: Equatable {
 @MainActor
 @Observable
 final class DashboardEmbedCompatibility {
+    enum LoadError: Equatable {
+        case http(Int)
+        case navigation
+    }
+
     private var documentID: UUID?
     private var receivedStatus = false
+    private var supportsNativeSignIn = false
     private var hasEmbedMarker = false
     private var deadlineReached = false
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
     @ObservationIgnored private var markerTask: Task<Void, Never>?
     @ObservationIgnored private weak var loadedWebView: WKWebView?
+    fileprivate(set) var loadError: LoadError?
 
     var needsGatewayUpgrade: Bool {
         self.deadlineReached && !(self.receivedStatus && self.hasEmbedMarker)
     }
 
-    func beginDocument() -> UUID {
+    var needsNativeSignInUpgrade: Bool {
+        self.deadlineReached && !self.supportsNativeSignIn
+    }
+
+    func didFailAccessNavigation(_ error: (any Error)? = nil) {
+        guard self.documentID == nil, self.loadError == nil, (error as? URLError)?.code != .cancelled else { return }
+        self.loadError = .navigation
+    }
+
+    func reload() {
+        self.loadError = nil
+    }
+
+    func beginDocument(nativeAuth: ControlUINativeGatewayAuthHandler) -> UUID {
         self.cancelChecks()
         let id = UUID()
         self.documentID = id
         self.receivedStatus = false
+        self.supportsNativeSignIn = false
+        nativeAuth.onNativeSignInSupport = { [weak self] in
+            guard let self, self.documentID == id else { return }
+            self.supportsNativeSignIn = true
+        }
         self.hasEmbedMarker = false
         self.deadlineReached = false
         return id
@@ -417,10 +466,12 @@ final class DashboardEmbedCompatibility {
 }
 
 @MainActor
-final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDelegate {
+final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDelegate, WKDownloadDelegate {
     let deviceSettingsBridge: IOSDeviceSettingsBridge?
     let nativeAuth: ControlUINativeGatewayAuthHandler
     private let embedCompatibility: DashboardEmbedCompatibility?
+    private let documentState: AuthenticatedControlUIDocumentState?
+    private var reloadID: Int
     private var compatibilityDocumentID: UUID?
     private let url: URL
     private var authScript: String?
@@ -429,12 +480,15 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     private let expectedOrigin: GatewayTLSAuthority?
     private let allowedMainFramePathPrefix: String?
     private let onMainFrameNavigationOutsideScope: (() -> Void)?
+    private let onDownload: ((ChatDownloadedFile?) -> Void)?
+    private var downloads: [WKDownload: ChatDownloadedFile] = [:]
     private let tls: GatewayTLSParams?
     private let accessCookie: HTTPCookie?
     private let accessAdmissionIsCurrent: AuthenticatedControlUIAccessCookieInstaller.Admission?
     private let accessResponseCheck: (@Sendable (HTTPURLResponse) async throws -> Void)?
     private let onAccessCookieBoundaryFailure: (@MainActor () -> Void)?
     private let basicProxyCredentialProvider: (() -> URLCredential?)?
+    private let basicProxyDestination: URL?
     private var hasExitedNavigationScope = false
     private var hasRetiredAccess = false
     private var activeNavigation: WKNavigation?
@@ -443,14 +497,17 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         url: URL,
         tls: GatewayTLSParams?,
         basicProxyCredentialProvider: (() -> URLCredential?)? = nil,
+        basicProxyDestination: URL? = nil,
         allowedMainFramePathPrefix: String? = nil,
         onMainFrameNavigationOutsideScope: (() -> Void)? = nil,
+        onDownload: ((ChatDownloadedFile?) -> Void)? = nil,
         authScript: String? = nil,
         authScriptProvider: (@MainActor () async -> String?)? = nil,
         nativeGatewayAuthProvider: IOSDashboardNativeGatewayAuthProvider? = nil,
         deviceSettingsBridge: IOSDeviceSettingsBridge? = nil,
         usesNativeEmbed: Bool = false,
         embedCompatibility: DashboardEmbedCompatibility? = nil,
+        documentState: AuthenticatedControlUIDocumentState? = nil,
         accessCookie: HTTPCookie? = nil,
         accessAdmissionIsCurrent: AuthenticatedControlUIAccessCookieInstaller.Admission? = nil,
         accessResponseCheck: (@Sendable (HTTPURLResponse) async throws -> Void)? = nil,
@@ -467,18 +524,25 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         self.deviceSettingsBridge = deviceSettingsBridge
         self.usesNativeEmbed = usesNativeEmbed
         self.embedCompatibility = embedCompatibility
+        self.documentState = documentState
+        self.reloadID = documentState?.reloadID ?? 0
         self.expectedOrigin = GatewayTLSAuthority(url: url)
         self.allowedMainFramePathPrefix = allowedMainFramePathPrefix.map(Self.normalizedPath)
         self.onMainFrameNavigationOutsideScope = onMainFrameNavigationOutsideScope
+        self.onDownload = onDownload
         self.tls = tls
         self.accessCookie = accessCookie
         self.accessAdmissionIsCurrent = accessAdmissionIsCurrent
         self.accessResponseCheck = accessResponseCheck
         self.onAccessCookieBoundaryFailure = onAccessCookieBoundaryFailure
         self.basicProxyCredentialProvider = basicProxyCredentialProvider
+        self.basicProxyDestination = basicProxyDestination
     }
 
     func isAccessAdmissionCurrent() -> Bool {
+        if self.basicProxyDestination != nil {
+            return !self.hasRetiredAccess && self.accessAdmissionIsCurrent?() == true
+        }
         guard let accessCookie = self.accessCookie else { return true }
         return !self.hasRetiredAccess &&
             accessCookie.isSecure &&
@@ -488,7 +552,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     }
 
     func retireAccess(in webView: WKWebView) {
-        guard self.accessCookie != nil, !self.hasRetiredAccess else { return }
+        guard self.accessCookie != nil || self.basicProxyDestination != nil, !self.hasRetiredAccess else { return }
         self.hasRetiredAccess = true
         self.nativeAuth.document.retire()
         self.nativeAuth.webView = nil
@@ -504,16 +568,17 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     }
 
     func failAccessCookieBoundary(in webView: WKWebView) {
-        guard self.accessCookie != nil else { return }
+        guard self.accessCookie != nil || self.basicProxyDestination != nil else { return }
         let shouldReportFailure = self.isAccessAdmissionCurrent()
         self.retireAccess(in: webView)
         if shouldReportFailure { self.onAccessCookieBoundaryFailure?() }
     }
 
-    func installUserScripts(in controller: WKUserContentController) {
+    func installUserScripts(in controller: WKUserContentController, preparedSettingsBody: String? = nil) {
         controller.removeAllUserScripts()
         let embedScript = self.usesNativeEmbed ? Self.embedScript(url: self.url) : nil
-        for script in [self.authScript, embedScript, self.deviceSettingsBridge?.seedScript(for: self.url)] {
+        let settingsScript = self.deviceSettingsBridge?.seedScript(for: self.url, preparedBody: preparedSettingsBody)
+        for script in [self.authScript, embedScript, settingsScript] {
             guard let script else { continue }
             controller.addUserScript(WKUserScript(
                 source: script,
@@ -543,14 +608,38 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         self.nativeAuth.webView = webView
     }
 
+    func setPresented(_ presented: Bool, in webView: WKWebView) {
+        guard webView.isHidden == presented else { return }
+        webView.isHidden = !presented
+        webView.setAllMediaPlaybackSuspended(!presented, completionHandler: nil)
+        if presented { self.hasExitedNavigationScope = false }
+    }
+
+    func reloadIfRequested(in webView: WKWebView) {
+        guard let documentState, self.reloadID != documentState.reloadID else { return }
+        self.reloadID = documentState.reloadID
+        Task { @MainActor [weak self, weak webView] in
+            guard let self, let webView, await self.prepareInitialLoad(),
+                  self.nativeAuth.webView === webView
+            else { return }
+            _ = webView.load(URLRequest(url: self.url, cachePolicy: .reloadIgnoringLocalCacheData))
+        }
+    }
+
     static func embedScript(url: URL, isPad: Bool = UIDevice.current.userInterfaceIdiom == .pad) -> String? {
         let formFactor = isPad ? "pad" : "phone"
         return IOSDeviceSettingsBridge.originGatedScript(
-            "window.__OPENCLAW_NATIVE_EMBED__ = { platform: 'ios', formFactor: '\(formFactor)' };", url: url)
+            """
+            window.__OPENCLAW_NATIVE_EMBED__ = { platform: 'ios', formFactor: '\(formFactor)' };
+            window.addEventListener('openclaw:native-gateway-auth-ready', () => {
+              window.webkit.messageHandlers.OpenClawNativeGatewayAuth.postMessage('ready').catch(() => {});
+            }, { once: true });
+            """, url: url)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         self.activeNavigation = navigation
+        self.documentState?.phase = .loading
         self.deviceSettingsBridge?.willNavigate(in: webView)
         self.nativeAuth.document.startNavigation()
         self.installUserScripts(in: webView.configuration.userContentController)
@@ -559,32 +648,46 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard self.activeNavigation === navigation else { return }
         // WebKit retains the previous committed page when a provisional navigation fails.
-        self.compatibilityDocumentID = self.embedCompatibility?.beginDocument()
+        self.compatibilityDocumentID = self.embedCompatibility?.beginDocument(nativeAuth: self.nativeAuth)
         self.deviceSettingsBridge?.didCommitDocument(in: webView)
         self.nativeAuth.document.commitNavigation()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard self.activeNavigation === navigation, let compatibilityDocumentID else { return }
+        guard self.activeNavigation === navigation else { return }
+        self.documentState?.phase = .ready
+        guard let compatibilityDocumentID else { return }
         self.embedCompatibility?.didFinishLoading(documentID: compatibilityDocumentID, in: webView)
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError _: any Error) {
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         guard self.activeNavigation === navigation else { return }
-        self.retireEmbedCompatibility()
-        self.deviceSettingsBridge?.retireDocument(in: webView)
-        self.nativeAuth.document.retire()
+        self.activeNavigation = nil
+        self.retireFailedDocument(in: webView, error: error)
     }
 
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError _: any Error) {
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: any Error)
+    {
         guard self.activeNavigation === navigation else { return }
+        self.activeNavigation = nil
+        self.documentState?.phase = .failed
+        if self.accessCookie != nil { self.embedCompatibility?.didFailAccessNavigation(error) }
         self.deviceSettingsBridge?.didFailProvisionalNavigation(in: webView)
         self.nativeAuth.document.failProvisionalNavigation()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         self.activeNavigation = nil
+        self.retireFailedDocument(in: webView)
+    }
+
+    private func retireFailedDocument(in webView: WKWebView, error: (any Error)? = nil) {
+        self.documentState?.phase = .failed
         self.retireEmbedCompatibility()
+        if self.accessCookie != nil { self.embedCompatibility?.didFailAccessNavigation(error) }
         self.deviceSettingsBridge?.retireDocument(in: webView)
         self.nativeAuth.document.retire()
     }
@@ -600,9 +703,65 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void)
     {
-        let decision = self.navigationDecision(
+        if self.onDownload != nil, navigationAction.shouldPerformDownload,
+           navigationAction.request.url?.scheme == "blob"
+        {
+            let allowed = navigationAction.sourceFrame.isMainFrame && self.isAccessAdmissionCurrent() &&
+                self.navigationDecision(to: navigationAction.sourceFrame.request.url, isMainFrame: true) == .allow
+            decisionHandler(allowed ? .download : .cancel)
+            return
+        }
+        if let externalURL = self.externalNavigationURL(
             to: navigationAction.request.url,
-            isMainFrame: navigationAction.targetFrame?.isMainFrame)
+            sourceURL: navigationAction.sourceFrame.request.url,
+            sourceIsMainFrame: navigationAction.sourceFrame.isMainFrame,
+            targetIsMainFrame: navigationAction.targetFrame?.isMainFrame,
+            navigationType: navigationAction.navigationType)
+        {
+            decisionHandler(.cancel)
+            // Open only the destination URL, never the authenticated WebKit request.
+            UIApplication.shared.open(externalURL)
+            return
+        }
+        self.decideNavigation(
+            to: navigationAction.request.url,
+            isMainFrame: navigationAction.targetFrame?.isMainFrame,
+            decisionHandler: decisionHandler)
+    }
+
+    func webView(_: WKWebView, navigationAction _: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing _: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping @MainActor @Sendable (URL?) -> Void)
+    {
+        let file = try? ChatDownloadedFile(destinationFor: suggestedFilename)
+        self.downloads[download] = file
+        if file == nil { self.onDownload?(nil) }
+        completionHandler(file?.url)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let file = self.downloads.removeValue(forKey: download),
+              self.nativeAuth.document.isAvailable, self.isAccessAdmissionCurrent() else { return }
+        self.onDownload?(file)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: any Error, resumeData _: Data?) {
+        self.downloads.removeValue(forKey: download)
+        if (error as? URLError)?.code != .cancelled { self.onDownload?(nil) }
+    }
+
+    func decideNavigation(
+        to url: URL?,
+        isMainFrame: Bool?,
+        decisionHandler: (WKNavigationActionPolicy) -> Void)
+    {
+        let decision = self.navigationDecision(to: url, isMainFrame: isMainFrame)
         decisionHandler(decision == .allow ? .allow : .cancel)
         if decision == .cancelAndExitScope, !self.hasExitedNavigationScope {
             self.hasExitedNavigationScope = true
@@ -615,8 +774,12 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
     {
-        guard self.accessCookie != nil else {
-            decisionHandler(.allow)
+        // Access admission decides first; a response it admits may still be a Gateway error page.
+        let httpErrorStatus = self.mainFrameHTTPErrorStatus(
+            navigationResponse.response,
+            isMainFrame: navigationResponse.isForMainFrame)
+        guard self.accessCookie != nil || self.basicProxyDestination != nil else {
+            self.allowResponse(httpErrorStatus: httpErrorStatus, decisionHandler: decisionHandler)
             return
         }
         guard self.isAccessAdmissionCurrent() else {
@@ -629,7 +792,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
               let responseURL = response.url,
               GatewayTLSAuthority(url: responseURL) == self.expectedOrigin
         else {
-            decisionHandler(.allow)
+            self.allowResponse(httpErrorStatus: httpErrorStatus, decisionHandler: decisionHandler)
             return
         }
         Task {
@@ -640,12 +803,41 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
                     decisionHandler(.cancel)
                     return
                 }
-                decisionHandler(.allow)
+                self.allowResponse(httpErrorStatus: httpErrorStatus, decisionHandler: decisionHandler)
             } catch {
                 self.retireAccess(in: webView)
                 decisionHandler(.cancel)
             }
         }
+    }
+
+    private func allowResponse(
+        httpErrorStatus: Int?,
+        decisionHandler: @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
+    {
+        if let documentState, httpErrorStatus != nil {
+            documentState.phase = .failed
+            decisionHandler(.cancel)
+            return
+        }
+        guard let embedCompatibility, let httpErrorStatus else {
+            decisionHandler(.allow)
+            return
+        }
+        decisionHandler(.cancel)
+        embedCompatibility.loadError = .http(httpErrorStatus)
+    }
+
+    /// Gateway errors such as a disabled Control UI or assets still being prepared arrive as
+    /// plain text; HTML error pages (for example a proxy's sign-in page) stay in the web view.
+    /// The navigation action policy already keeps the main frame on the Gateway's origin.
+    private func mainFrameHTTPErrorStatus(_ response: URLResponse, isMainFrame: Bool) -> Int? {
+        guard isMainFrame,
+              let response = response as? HTTPURLResponse,
+              response.statusCode >= 400
+        else { return nil }
+        let mimeType = response.mimeType?.lowercased()
+        return mimeType == "text/html" || mimeType == "application/xhtml+xml" ? nil : response.statusCode
     }
 
     func webView(
@@ -663,6 +855,10 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
                host: challenge.protectionSpace.host,
                port: challenge.protectionSpace.port),
            challenge.previousFailureCount == 0,
+           self.basicProxyDestination.map({ destination in
+               challenge.failureResponse?.url.map { GatewayBasicProxyLogin.contains($0, destination: destination) }
+                   ?? true
+           }) ?? true,
            let credential = self.basicProxyCredentialProvider?()
         {
             // Let WebKit authenticate document, resource, and WebSocket requests. Injecting
@@ -700,6 +896,30 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         case .reject:
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
+    }
+
+    func externalNavigationURL(
+        to candidateURL: URL?,
+        sourceURL: URL?,
+        sourceIsMainFrame: Bool,
+        targetIsMainFrame: Bool?,
+        navigationType: WKNavigationType) -> URL?
+    {
+        guard self.usesNativeEmbed,
+              self.allowedMainFramePathPrefix == nil,
+              let expectedOrigin = self.expectedOrigin,
+              navigationType == .linkActivated,
+              sourceIsMainFrame,
+              targetIsMainFrame != false,
+              let sourceURL,
+              GatewayTLSAuthority(url: sourceURL) == expectedOrigin,
+              let candidateURL,
+              ["https", "http"].contains(candidateURL.scheme?.lowercased() ?? ""),
+              candidateURL.host?.isEmpty == false,
+              candidateURL.user == nil, candidateURL.password == nil,
+              GatewayTLSAuthority(url: candidateURL) != expectedOrigin
+        else { return nil }
+        return candidateURL
     }
 
     func navigationDecision(
@@ -753,11 +973,15 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
     let tls: GatewayTLSParams?
     let nativeGatewayAuthProvider: IOSDashboardNativeGatewayAuthProvider?
     let basicProxyCredentialProvider: (() -> URLCredential?)?
+    let basicProxyDestination: URL?
     let allowedMainFramePathPrefix: String?
     let onMainFrameNavigationOutsideScope: (() -> Void)?
+    let onDownload: ((ChatDownloadedFile?) -> Void)?
+    let isPresented: Bool
     let deviceSettingsBridge: IOSDeviceSettingsBridge?
     let usesNativeEmbed: Bool
     let embedCompatibility: DashboardEmbedCompatibility?
+    let documentState: AuthenticatedControlUIDocumentState?
     let accessCookie: HTTPCookie?
     let accessAdmissionIsCurrent: AuthenticatedControlUIAccessCookieInstaller.Admission?
     let accessResponseCheck: (@Sendable (HTTPURLResponse) async throws -> Void)?
@@ -770,11 +994,15 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         authScriptProvider: (@MainActor () async -> String?)? = nil,
         nativeGatewayAuthProvider: IOSDashboardNativeGatewayAuthProvider? = nil,
         basicProxyCredentialProvider: (() -> URLCredential?)? = nil,
+        basicProxyDestination: URL? = nil,
         allowedMainFramePathPrefix: String? = nil,
         onMainFrameNavigationOutsideScope: (() -> Void)? = nil,
+        onDownload: ((ChatDownloadedFile?) -> Void)? = nil,
+        isPresented: Bool = true,
         deviceSettingsBridge: IOSDeviceSettingsBridge? = nil,
         usesNativeEmbed: Bool = false,
         embedCompatibility: DashboardEmbedCompatibility? = nil,
+        documentState: AuthenticatedControlUIDocumentState? = nil,
         accessCookie: HTTPCookie? = nil,
         accessAdmissionIsCurrent: AuthenticatedControlUIAccessCookieInstaller.Admission? = nil,
         accessResponseCheck: (@Sendable (HTTPURLResponse) async throws -> Void)? = nil,
@@ -786,11 +1014,15 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         self.tls = tls
         self.nativeGatewayAuthProvider = nativeGatewayAuthProvider
         self.basicProxyCredentialProvider = basicProxyCredentialProvider
+        self.basicProxyDestination = basicProxyDestination
         self.allowedMainFramePathPrefix = allowedMainFramePathPrefix
         self.onMainFrameNavigationOutsideScope = onMainFrameNavigationOutsideScope
+        self.onDownload = onDownload
+        self.isPresented = isPresented
         self.deviceSettingsBridge = deviceSettingsBridge
         self.usesNativeEmbed = usesNativeEmbed
         self.embedCompatibility = embedCompatibility
+        self.documentState = documentState
         self.accessCookie = accessCookie
         self.accessAdmissionIsCurrent = accessAdmissionIsCurrent
         self.accessResponseCheck = accessResponseCheck
@@ -802,14 +1034,17 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
             url: self.url,
             tls: self.tls,
             basicProxyCredentialProvider: self.basicProxyCredentialProvider,
+            basicProxyDestination: self.basicProxyDestination,
             allowedMainFramePathPrefix: self.allowedMainFramePathPrefix,
             onMainFrameNavigationOutsideScope: self.onMainFrameNavigationOutsideScope,
+            onDownload: self.onDownload,
             authScript: self.authScript,
             authScriptProvider: self.authScriptProvider,
             nativeGatewayAuthProvider: self.nativeGatewayAuthProvider,
             deviceSettingsBridge: self.deviceSettingsBridge,
             usesNativeEmbed: self.usesNativeEmbed,
             embedCompatibility: self.embedCompatibility,
+            documentState: self.documentState,
             accessCookie: self.accessCookie,
             accessAdmissionIsCurrent: self.accessAdmissionIsCurrent,
             accessResponseCheck: self.accessResponseCheck,
@@ -835,9 +1070,9 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         context.coordinator.attachNativeAuthDocument(to: webView)
-        self.deviceSettingsBridge?.attach(to: webView) { [weak coordinator = context.coordinator, weak webView] in
+        self.deviceSettingsBridge?.attach(to: webView) { [weak coordinator = context.coordinator, weak webView] body in
             guard let coordinator, let webView else { return }
-            coordinator.installUserScripts(in: webView.configuration.userContentController)
+            coordinator.installUserScripts(in: webView.configuration.userContentController, preparedSettingsBody: body)
         }
         self.applyAppearance(to: webView)
         webView.navigationDelegate = context.coordinator
@@ -860,6 +1095,27 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
             guard await coordinator.prepareInitialLoad() else {
                 coordinator.retireAccess(in: webView)
                 return
+            }
+            if let destination = self.basicProxyDestination {
+                guard GatewayBasicProxyLogin.contains(self.url, destination: destination),
+                      let rules = AuthenticatedControlUIAccessCookieBoundary.rules(
+                          for: destination, restrictToMount: true)
+                else {
+                    coordinator.failAccessCookieBoundary(in: webView)
+                    return
+                }
+                do {
+                    guard let rule = try await WKContentRuleListStore.default().compileContentRuleList(
+                        forIdentifier: "openclaw.gateway-basic-mount", encodedContentRuleList: rules)
+                    else {
+                        coordinator.failAccessCookieBoundary(in: webView)
+                        return
+                    }
+                    webView.configuration.userContentController.add(rule)
+                } catch {
+                    coordinator.failAccessCookieBoundary(in: webView)
+                    return
+                }
             }
             guard let accessCookie = self.accessCookie else {
                 _ = webView.load(request)
@@ -910,6 +1166,10 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
             return
         }
         self.applyAppearance(to: webView)
+        if self.onMainFrameNavigationOutsideScope != nil {
+            context.coordinator.setPresented(self.isPresented, in: webView)
+        }
+        context.coordinator.reloadIfRequested(in: webView)
         // Connection changes recreate the view via `.id`; unrelated SwiftUI passes must not reload it.
     }
 

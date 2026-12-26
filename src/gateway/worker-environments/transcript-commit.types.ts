@@ -3,6 +3,8 @@ import type {
   SessionTranscriptRuntimeTarget,
   SessionTranscriptWriteScope,
 } from "../../config/sessions/session-accessor.types.js";
+import type { SessionPendingInputWorkerFacts } from "../../config/sessions/session-pending-input.types.js";
+import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 
 export type CommittedAgentMessage = Extract<
   AgentMessage,
@@ -14,6 +16,8 @@ export type AppliedTranscriptMessage = {
   message: AgentMessage;
   messageId: string;
   messageSeq?: number;
+  anchor?: TranscriptEntryAnchor;
+  recordTimestamp?: string;
 };
 
 export type ApplyTranscriptCommitResult =
@@ -28,4 +32,10 @@ export type TranscriptCommitInput = {
   runId?: string | null;
   messages: readonly CommittedAgentMessage[];
   cwd: string;
+};
+
+export type WorkerTranscriptCustody = {
+  idempotencyKey: string;
+  facts: SessionPendingInputWorkerFacts;
+  relocation?: string;
 };

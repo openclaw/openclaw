@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { FsSafeError, root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
 import {
   asNullableRecord,
@@ -35,7 +36,6 @@ import {
 import { initializeMemoryWikiVault } from "./vault.js";
 
 const OKF_RESERVED_FILENAMES = new Set(["index.md", "log.md"]);
-const OKF_MARKDOWN_LINK_PATTERN = /(!?)\[([^\]]*)\]\(([^)]+)\)/g;
 const OKF_RELATED_SECTION_PATTERN = new RegExp(
   `\\n+## Related\\n${WIKI_RELATED_START_MARKER}[\\s\\S]*?${WIKI_RELATED_END_MARKER}\\n?`,
   "g",
@@ -137,7 +137,7 @@ function parseOkfMarkdown(
 } {
   const normalizedContent = content.replace(/\r\n/g, "\n");
   try {
-    return parseWikiMarkdown(normalizedContent);
+    return parseWikiMarkdown(normalizedContent, "okf");
   } catch (err) {
     return {
       frontmatter: {},
@@ -179,30 +179,8 @@ async function readOkfTextFile(params: {
   }
 }
 
-function splitMarkdownLinkDestination(target: string): {
-  destination: string;
-  titleSuffix: string;
-} {
-  const trimmed = target.trim();
-  if (trimmed.startsWith("<")) {
-    const end = trimmed.indexOf(">");
-    if (end > 0) {
-      return {
-        destination: trimmed.slice(1, end),
-        titleSuffix: trimmed.slice(end + 1),
-      };
-    }
-  }
-  const match = trimmed.match(/^(\S+)(\s+[\s\S]+)?$/);
-  return {
-    destination: match?.[1] ?? trimmed,
-    titleSuffix: match?.[2] ?? "",
-  };
-}
-
 function resolveOkfMarkdownTarget(sourceRelativePath: string, target: string): string | null {
-  const { destination } = splitMarkdownLinkDestination(target);
-  const trimmed = destination.trim();
+  const trimmed = target.trim();
   if (!trimmed || trimmed.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
     return null;
   }
@@ -244,45 +222,44 @@ function rewriteOkfMarkdownLinks(params: {
   if (!params.body.includes("[")) {
     return { body: params.body, linkedPages: [] };
   }
-  const rewriteLinks = (markdown: string) =>
-    markdown.replace(
-      OKF_MARKDOWN_LINK_PATTERN,
-      (match, imagePrefix: string, label: string, rawTarget: string) => {
-        const conceptId = resolveOkfMarkdownTarget(params.sourceRelativePath, rawTarget);
-        if (!conceptId) {
-          return match;
-        }
-        const target = params.pageByConceptId.get(conceptId);
-        if (!target) {
-          return match;
-        }
-        linkedPages.add(target);
-        const { destination, titleSuffix } = splitMarkdownLinkDestination(rawTarget);
-        const relativeTarget = path.posix.relative(
-          path.posix.dirname(params.sourcePagePath),
-          target.pagePath,
-        );
-        const suffix = destination.match(/[?#].*$/s)?.[0] ?? "";
-        return `${imagePrefix}[${label}](${relativeTarget}${suffix}${titleSuffix})`;
+  const destinations: Array<{ start: number; end: number; link: { url: string } }> = [];
+  fromMarkdown(params.body, {
+    mdastExtensions: [
+      {
+        beforeEnter(token) {
+          if (token.type !== "resourceDestinationString") {
+            return;
+          }
+          const link = this.stack.at(-1);
+          if (link?.type === "link" || link?.type === "image") {
+            destinations.push({ start: token.start.offset, end: token.end.offset, link });
+          }
+        },
       },
-    );
-  const body = rewriteMarkdownOutsideCode(params.body, rewriteLinks);
-  return { body, linkedPages: [...linkedPages] };
-}
-
-function rewriteMarkdownOutsideCode(
-  markdown: string,
-  rewriteLinks: (markdown: string) => string,
-): string {
-  const parts: string[] = [];
-  const rewriteLines = (text: string) => text.split("\n").map(rewriteLinks).join("\n");
-  let cursor = 0;
-  forEachMarkdownCodeRange(markdown, (start, end) => {
-    parts.push(rewriteLines(markdown.slice(cursor, start)), markdown.slice(start, end));
-    cursor = end;
+    ],
   });
-  parts.push(rewriteLines(markdown.slice(cursor)));
-  return parts.join("");
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const { start, end, link } of destinations) {
+    const conceptId = resolveOkfMarkdownTarget(params.sourceRelativePath, link.url);
+    const target = conceptId ? params.pageByConceptId.get(conceptId) : undefined;
+    if (!target) {
+      continue;
+    }
+    linkedPages.add(target);
+    const relativeTarget = path.posix.relative(
+      path.posix.dirname(params.sourcePagePath),
+      target.pagePath,
+    );
+    const suffix = link.url.match(/[?#].*$/s)?.[0] ?? "";
+    const replacement = `${relativeTarget}${suffix}`.replace(/[\\()<> &\t\r\n]/g, (char) =>
+      /\s/u.test(char) ? encodeURIComponent(char) : `\\${char}`,
+    );
+    parts.push(params.body.slice(cursor, start), replacement);
+    cursor = end;
+  }
+  parts.push(params.body.slice(cursor));
+  return { body: parts.join(""), linkedPages: [...linkedPages] };
 }
 
 function normalizeOkfRenderedPageForComparison(content: string): string {
@@ -305,7 +282,6 @@ function renderOkfBodyWithHumanNotes(producerBody: string): string {
   const rendered = body + "\n\n" + notes;
   const notesOffset = body.length + 2;
   let closingFence = "";
-  // Unclosed producer fences are valid Markdown, but must not swallow the local editing area.
   forEachMarkdownCodeRange(rendered, (start, end) => {
     if (start <= notesOffset && notesOffset < end) {
       closingFence = /^ {0,3}(`{3,}|~{3,})/u.exec(rendered.slice(start))?.[1] ?? "";
@@ -367,7 +343,7 @@ async function removeStaleOkfConceptPages(params: {
       continue;
     }
     const raw = await readExistingWikiPageUtf8(vault, pagePath, () => "");
-    const parsed = parseWikiMarkdown(raw);
+    const parsed = parseWikiMarkdown(raw, "okf");
     if (
       asNullableRecord(parsed.frontmatter.okf)?.bundleKey === params.bundleKey &&
       !extractHumanNotesBlock(raw, { producerMarkdown: true })

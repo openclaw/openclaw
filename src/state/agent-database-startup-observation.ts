@@ -1,77 +1,132 @@
-import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import {
+  isPendingChatRecovery,
+  markPendingChatRecovery,
+} from "../infra/operator-authority-error.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
 import {
   AgentDatabaseAdmissionError,
   assertAgentDatabaseAdmitted,
   readAgentDatabaseAdmissionRefusal,
 } from "./agent-database-admission.js";
-import type { AgentDatabasePreparation } from "./agent-database-preparation-context.js";
+import type {
+  AgentDatabasePreparation,
+  AgentInputRecoveryAdmission,
+} from "./agent-database-preparation-context.js";
 import type { PendingAgentDatabaseRecovery } from "./agent-database-startup.types.js";
-import { AGENT_DATABASE_PREFLIGHT_CONCURRENCY } from "./openclaw-agent-db-contract.js";
 
-/** Observe the startup owner's current work without exposing its lifecycle or write borrow. */
 export function createAgentDatabaseStartupObservation(
   pendingAgents: ReadonlyMap<string, PendingAgentDatabaseRecovery>,
   lifetime: AbortSignal,
 ): AgentDatabasePreparation {
+  const inputs = new Map<string, AgentInputRecoveryAdmission>();
+  const completed = new WeakSet<AgentInputRecoveryAdmission>();
+  const retireWhenComplete = (key: string, recovery: AgentInputRecoveryAdmission) => {
+    const retire = async () => {
+      completed.add(recovery);
+      const deferred = recovery.deferred;
+      if (deferred?.pending?.size) {
+        await Promise.allSettled(deferred.pending);
+      }
+      if (!deferred?.size && !deferred?.pending?.size && inputs.get(key) === recovery) {
+        inputs.delete(key);
+      }
+    };
+    void recovery.completion.then(retire, retire);
+  };
   return {
     get hasPendingAgents() {
-      return pendingAgents.size > 0;
+      return pendingAgents.size > 0 || inputs.size > 0;
     },
-    isAgentInputRecoveryPending(agentId) {
-      return pendingAgents.get(normalizeAgentId(agentId))?.inputReady !== undefined;
+    registerInputRecovery(agentId, recovery) {
+      const key = normalizeAgentId(agentId);
+      inputs.set(key, recovery);
+      retireWhenComplete(key, recovery);
     },
-    /** Join only the current agent preparation, without holding channel startup or healthy agents. */
-    waitForAgentPreparation(
-      agentId: string,
-      options: {
-        env?: NodeJS.ProcessEnv;
-        signal?: AbortSignal;
-        forWrite?: boolean;
-        forInput?: boolean;
-      } = {},
-    ): Promise<void> | undefined {
-      const pending = pendingAgents.get(normalizeAgentId(agentId));
-      if (
-        !pending ||
-        (readAgentDatabaseAdmissionRefusal(agentId, options) !== pending.refusal &&
-          !(options.forInput && pending.inputReady))
-      ) {
+    isAgentInputRecoveryPending(agentId, sessionKey) {
+      const key = normalizeAgentId(agentId);
+      const recovery = inputs.get(key);
+      if (sessionKey === undefined) {
+        return recovery !== undefined;
+      }
+      return (
+        pendingAgents.has(key) ||
+        (recovery !== undefined &&
+          (!completed.has(recovery) || recovery.deferred?.get(sessionKey)?.settled !== undefined))
+      );
+    },
+    waitForAgentPreparation(agentId, options = {}) {
+      const key = normalizeAgentId(agentId);
+      const pending = pendingAgents.get(key);
+      if (!pending && !options.forInput) {
         return undefined;
       }
       const signal = options.signal ? AbortSignal.any([lifetime, options.signal]) : lifetime;
-      if (
-        options.forInput &&
-        readAgentDatabaseAdmissionRefusal(agentId, options) !== pending.refusal
-      ) {
-        return pending.inputReady && racePromiseWithAbortSignal(pending.inputReady, signal);
+      const waitForInputs = (): Promise<void> | undefined => {
+        const recovery = options.forInput ? inputs.get(key) : undefined;
+        const sessionKey = options.sessionKey
+          ? normalizeSessionKeyPreservingOpaquePeerIds(options.sessionKey)
+          : undefined;
+        const selected = sessionKey ? recovery?.sessions.get(sessionKey) : recovery?.completion;
+        if (selected && sessionKey && !signal.aborted) {
+          recovery?.prioritize?.(sessionKey);
+        }
+        return selected && recovery
+          ? racePromiseWithAbortSignal(
+              selected === recovery.completion
+                ? selected
+                : Promise.race([selected, recovery.completion]),
+              signal,
+            ).then(async () => {
+              const resume = sessionKey ? recovery.deferred?.get(sessionKey) : undefined;
+              if (sessionKey && resume) {
+                const replay = resume().then(
+                  () => retireWhenComplete(key, recovery),
+                  (error: unknown) => {
+                    if (resume.settled && recovery.deferred?.get(sessionKey) === resume) {
+                      markPendingChatRecovery(error);
+                    }
+                    throw error;
+                  },
+                );
+                try {
+                  await racePromiseWithAbortSignal(replay, signal);
+                } catch (error) {
+                  if (!resume.settled || !options.waitForAccess || !isPendingChatRecovery(error)) {
+                    throw error;
+                  }
+                  await racePromiseWithAbortSignal(resume.settled, signal);
+                  await waitForInputs();
+                }
+              }
+            })
+          : undefined;
+      };
+      if (!pending || readAgentDatabaseAdmissionRefusal(agentId, options) !== pending.refusal) {
+        return waitForInputs();
       }
-      if (!options.forWrite && !options.forInput) {
-        const readiness = options.forWrite === false ? pending.readReady : pending.completion;
-        return readiness && racePromiseWithAbortSignal(readiness, signal);
+      if (!options.forWrite) {
+        const readiness =
+          options.forWrite === false && !options.forInput ? pending.readReady : pending.completion;
+        return readiness && racePromiseWithAbortSignal(readiness, signal).then(waitForInputs);
       }
-      // Allow five minutes for slow-host startup, plus a minute per queued inspection batch.
-      const timeoutMs =
-        GATEWAY_STARTUP_ADMISSION_WAIT_MS +
-        Math.ceil(pendingAgents.size / AGENT_DATABASE_PREFLIGHT_CONCURRENCY) * 60_000;
       return raceWithTimeout(
         pending.completion,
-        timeoutMs,
+        1_000,
         () => {
           throw new AgentDatabaseAdmissionError({
             ...pending.refusal,
             repairHint:
-              "This agent is still preparing. Retry the request after background inspection and preparation finish.",
+              "Agent database verification and preparation in progress. Retry the request shortly.",
           });
         },
         { signal, ref: false },
       ).then(() => {
         assertAgentDatabaseAdmitted(agentId, options);
-        return options.forInput && pending.inputReady
-          ? racePromiseWithAbortSignal(pending.inputReady, signal)
-          : undefined;
+        return waitForInputs();
       });
     },
   };
@@ -87,4 +142,29 @@ export function recoveryTiming(recovery: PendingAgentDatabaseRecovery, now = per
       ),
     },
   };
+}
+
+export function startAgentDatabasePreparationProgress(
+  pending: ReadonlyMap<string, PendingAgentDatabaseRecovery>,
+  publishingAgentId: () => string | undefined,
+) {
+  const timer = setInterval(() => {
+    const now = performance.now();
+    for (const [agentId, recovery] of pending) {
+      createSubsystemLogger("state/agent-admission").warn(
+        "agent database startup preparation still running",
+        {
+          agentId,
+          phase: recovery.phase,
+          elapsedMs: Math.round(now - recovery.startedAt),
+          phaseElapsedMs: Math.round(now - recovery.phaseStartedAt),
+          ...(recovery.phase === "publication-wait"
+            ? { publishingAgentId: publishingAgentId() }
+            : {}),
+        },
+      );
+    }
+  }, 60_000);
+  timer.unref();
+  return timer;
 }

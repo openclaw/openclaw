@@ -6,11 +6,13 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.DeviceAuthStore
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayClientInfo
 import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.gateway.GatewaySessionRouting
 import ai.openclaw.app.gateway.testDeviceIdentityStore
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.NativeText
@@ -113,6 +115,85 @@ import kotlin.time.Duration.Companion.seconds
 @Config(sdk = [34])
 class TalkModeManagerTest {
   @Test
+  fun selectedOwnerStaysBoundUntilTalkRestarts() = checkTalkSelection("custom", "custom", "custom")
+
+  @Test
+  fun qualifiedTalkKeysKeepTheirOwnerAndCase() = checkTalkSelection("agent:scout:Custom", "agent:writer:Custom", "Custom")
+
+  @Test
+  fun talkPreservesExplicitMainAddress() = checkTalkSelection("agent:scout:main", "agent:writer:main", "main")
+
+  @Test
+  fun globalTalkUsesTheSelectedOwnersMainAlias() = checkTalkSelection("global", "global", "workbench", "global")
+
+  @Test
+  fun relayCreationDuringPushToTalkFinalizationKeepsTheCallOwner() = checkTalkSelection("custom", "custom", "custom", finishingPtt = true)
+
+  @Test
+  fun relayRefusesConfirmedBareRowBeforeOpeningItsQualifiedTwin() =
+    runBlocking {
+      val destinations = ConcurrentLinkedQueue<String>()
+      withStartedTalk(responseForRequest = { request, _ ->
+        val method = request.getValue("method").jsonPrimitive.content
+        if (method == "talk.session.create") {
+          val params = request.getValue("params").jsonObject
+          destinations.add(params.getValue("sessionKey").jsonPrimitive.content)
+        }
+        if (method == "sessions.resolve") """{"ok":true,"key":"Legacy","agentId":"scout"}""" else null
+      }) { proof ->
+        proof.manager.stopAllCapture()
+        proof.drainCancelledCapture()
+        proof.manager.setEnabled(true, sessionKey = "agent:scout:Legacy", selectedKey = "Legacy")
+        awaitTalkWork(proof) { !proof.manager.isEnabled.value }
+        val notice = proof.manager.failureNotice.value
+        assertEquals("Select an agent conversation to start Talk.", notice?.text)
+        assertEquals(listOf("main"), destinations.toList())
+      }
+    }
+
+  private fun checkTalkSelection(
+    first: String,
+    second: String,
+    expectedSuffix: String,
+    mainSessionKey: String = "agent:main:workbench",
+    finishingPtt: Boolean = false,
+  ) = runBlocking {
+    val destinations = ConcurrentLinkedQueue<String>()
+    val app = RuntimeEnvironment.getApplication()
+    val runtime = NodeRuntime(app, SecurePrefs(app, app.getSharedPreferences("talk-owner", 0)), mode = NodeRuntimeMode.ScreenshotFixture)
+    try {
+      withStartedTalk(
+        enable = { manager ->
+          setPrivateField(runtime, "talkMode\$delegate", lazyOf(manager))
+          setPrivateField(runtime.chat, "sessionRouting", { GatewaySessionRouting(mainSessionKey, "workbench") })
+          runtime.switchChatSession(first, "scout")
+          runtime.setTalkModeEnabled(true)
+          if (finishingPtt) setPrivateField(manager, "finishingPttCaptureId", "finishing")
+          runtime.switchChatSession(second, "writer")
+          manager.setMainSessionKey("agent:main:phone")
+        },
+        responseForRequest = { request, _ ->
+          if (request.getValue("method").jsonPrimitive.content == "talk.session.create") {
+            val params = request.getValue("params").jsonObject
+            destinations.add(params.getValue("sessionKey").jsonPrimitive.content)
+          }
+          null
+        },
+      ) { proof ->
+        if (finishingPtt) setPrivateField(proof.manager, "finishingPttCaptureId", null)
+        assertEquals(listOf("agent:scout:$expectedSuffix"), destinations.toList())
+        runtime.setTalkModeEnabled(false)
+        proof.drainCancelledCapture()
+        runtime.setTalkModeEnabled(true)
+        awaitTalkWork(proof) { destinations.size == 2 && proof.manager.isListening.value }
+        assertEquals("agent:writer:$expectedSuffix", destinations.last())
+      }
+    } finally {
+      closeNodeRuntimeTestFixture(runtime)
+    }
+  }
+
+  @Test
   fun phoneRealtimeRetriesWithoutLanguageWhenOlderGatewayRejectsCreateParams() =
     runTest {
       val requestedLanguages = mutableListOf<String?>()
@@ -122,7 +203,7 @@ class TalkModeManagerTest {
           requestedLanguages += language
           if (requestedLanguages.size == 1) {
             throw GatewayRequestRejected(
-              GatewaySession.ErrorShape(
+              ErrorShape(
                 code = "INVALID_REQUEST",
                 message = "invalid talk.session.create params at root",
               ),
@@ -145,7 +226,7 @@ class TalkModeManagerTest {
           requestPhoneRealtimeSessionWithLanguageFallback("de") {
             attempts += 1
             throw GatewayRequestRejected(
-              GatewaySession.ErrorShape(
+              ErrorShape(
                 code = "INVALID_REQUEST",
                 message = "invalid talk.session.appendAudio params",
               ),
@@ -251,6 +332,89 @@ class TalkModeManagerTest {
     }
 
   @Test
+  fun standalonePushToTalkStillListensWithARetainedTalkMute() =
+    runTest {
+      installSpeechRecognitionService()
+      val manager = createManager(scope = this)
+      withMain(cleanup = { manager.stopAllCapture() }) {
+        manager.setMicrophoneMuted(true)
+        val start = manager.beginPushToTalk(allowNewCapture = true)
+        assertTrue(manager.isMicrophoneMuted.value)
+        assertFalse(manager.isEnabled.value)
+        assertTrue("Standalone PTT is not the muted continuous call", manager.isListening.value)
+        manager.cancelPushToTalk(start.captureId)
+      }
+    }
+
+  @Test
+  fun microphoneMuteDuringPushToTalkStartupCannotReopenTheRecognizer() =
+    runBlocking {
+      withNativeTalk { proof, _ ->
+        val retirement = CompletableDeferred<Unit>()
+        proof.manager.audioRetirement.retire(cleanup = retirement)
+        val beginning = proof.scope.async { proof.manager.beginPushToTalk(allowNewCapture = true) }
+        awaitTalkWork(proof) { proof.manager.activePushToTalkCaptureId != null }
+        assertTrue(beginning.isActive)
+        assertTrue(proof.manager.audioRetirement.pending)
+        proof.manager.setMicrophoneMuted(true)
+        retirement.complete(Unit)
+        awaitTalkWork(proof) { beginning.isCompleted }
+        assertTrue(runCatching { beginning.await() }.isFailure)
+        shadowOf(Looper.getMainLooper()).idle()
+        proof.scheduler.runCurrent()
+        assertTrue(proof.manager.isMicrophoneMuted.value)
+        assertFalse(proof.manager.isListening.value)
+        assertNull(proof.manager.activePushToTalkCaptureId)
+        assertNull(readPrivateField(proof.manager, "pttRecognitionRung"))
+        assertNull(readPrivateField(proof.manager, "recognizer"))
+      }
+    }
+
+  @Test
+  fun microphoneMuteDuringPushToTalkReleaseKeepsTheFinalTranscript() =
+    runBlocking {
+      val lookups = ConcurrentLinkedQueue<JsonObject>()
+      withNativeTalk(interceptRequest = { request, _ ->
+        if (request.getValue("method").jsonPrimitive.content == "sessions.resolve") lookups.add(request)
+        false
+      }) { proof, sends ->
+        proof.manager.setMainSessionKey("agent:main:phone")
+        setPrivateField(proof.manager, "enabledSessionKey", "agent:scout:custom")
+        val beginning = proof.scope.async { proof.manager.beginPushToTalk(allowNewCapture = true) }
+        awaitTalkWork(proof) { beginning.isCompleted }
+        val capture = beginning.await()
+        val ptt = currentRecognizer()
+        ptt.triggerOnPartialResults(recognitionResults("book"))
+        val ending = proof.scope.async { proof.manager.endPushToTalk() }
+        awaitTalkWork(proof) { !proof.manager.isListening.value }
+
+        proof.manager.setMicrophoneMuted(true)
+        ptt.triggerOnResults(recognitionResults("book tomorrow"))
+        awaitTalkWork(proof) { ending.isCompleted }
+
+        val ended = ending.await()
+        assertEquals(capture.captureId, ended.captureId)
+        assertEquals("queued", ended.status)
+        assertEquals("book tomorrow", ended.transcript)
+        awaitTalkWork(proof) { sends.isNotEmpty() }
+        assertEquals(1, sends.size)
+        val destination = sends.single().getValue("sessionKey")
+        assertEquals("agent:main:phone", destination.jsonPrimitive.content)
+        assertTrue(lookups.isEmpty())
+        assertEquals(
+          "book tomorrow",
+          sends
+            .single()
+            .getValue("message")
+            .jsonPrimitive.content,
+        )
+        assertTrue(proof.manager.isEnabled.value)
+        assertTrue(proof.manager.isMicrophoneMuted.value)
+        assertFalse(proof.manager.isListening.value)
+      }
+    }
+
+  @Test
   fun stopAllCaptureClearsPttWhenContinuousModeIsDisabled() {
     val manager = createManager()
     val finishingJob = Job()
@@ -332,13 +496,13 @@ class TalkModeManagerTest {
       val completion = CompletableDeferred<TalkPttStopPayload>()
       setPrivateField(manager, "activePttCaptureId", "capture-new")
       setPrivateField(manager, "pttCompletion", completion)
-      setPrivateField(manager, "lastTranscript", "new partial transcript")
+      setPrivateField(manager, "pttLivePartial", "new partial transcript")
       withMain {
         val payload = manager.endPushToTalk("capture-old")
 
         assertEquals("idle", payload.status)
         assertEquals("capture-new", readPrivateField(manager, "activePttCaptureId"))
-        assertEquals("new partial transcript", readPrivateField(manager, "lastTranscript"))
+        assertEquals("new partial transcript", readPrivateField(manager, "pttLivePartial"))
         assertFalse(completion.isCompleted)
       }
     }
@@ -459,6 +623,138 @@ class TalkModeManagerTest {
         assertEquals(emptyList<String>(), readPrivateField(manager, "pttFinalSegments"))
       }
     }
+
+  private fun TalkModeManager.bindResolvedChat(
+    selected: String,
+    resolved: String,
+  ) {
+    setMutableStateFlow(this, "_isEnabled", true)
+    setPrivateField(this, "enabledSessionKey", selected)
+    setPrivateField(this, "resolvedCallKey", resolved)
+  }
+
+  @Test
+  fun nativeReplyMatchesCanonicalKeyForPendingRunOnly() {
+    val manager = createManager()
+    manager.bindResolvedChat("agent:scout:Custom", "agent:scout:custom")
+    val final = CompletableDeferred<Boolean>()
+    setPrivateField(manager, "pendingRunId", "mine")
+    setPrivateField(manager, "pendingFinal", final)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:writer:custom","runId":"mine","state":"final"}""")
+    assertFalse(final.isCompleted)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:custom","runId":"mine","state":"final"}""")
+    assertTrue(final.isCompleted)
+  }
+
+  @Test
+  fun typedReplyUsesCanonicalAddressWhenAllResponseSpeechIsEnabled() {
+    val manager = createManager()
+    manager.bindResolvedChat("agent:scout:Custom", "agent:scout:custom")
+    manager.ttsOnAllResponses = true
+    val event = chatFinalPayload("typed", "reply").replace("\"main\"", "\"agent:scout:custom\"")
+    manager.handleGatewayEvent("chat", event)
+    assertEquals(1L, playbackGeneration(manager).get())
+  }
+
+  @Test
+  fun nativeReplyMatchesStructuredKeyForPendingRunOnly() {
+    val manager = createManager()
+    manager.bindResolvedChat("agent:scout:Custom:topic", "agent:scout:custom:topic")
+    val final = CompletableDeferred<Boolean>()
+    setPrivateField(manager, "pendingRunId", "mine")
+    setPrivateField(manager, "pendingFinal", final)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:writer:custom:topic","runId":"mine","state":"final"}""")
+    assertFalse(final.isCompleted)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:custom:topic","runId":"mine","state":"final"}""")
+    assertTrue(final.isCompleted)
+  }
+
+  @Test
+  fun nativeReplyUsesExactGatewayMatrixRoomAndThreadIdentity() {
+    fun matches(
+      selected: String,
+      confirmed: String,
+      received: String,
+    ): Boolean {
+      val manager = createManager()
+      manager.bindResolvedChat("agent:scout:matrix:$selected", "agent:scout:matrix:$confirmed")
+      val final = CompletableDeferred<Boolean>()
+      setPrivateField(manager, "pendingRunId", "mine")
+      setPrivateField(manager, "pendingFinal", final)
+      manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:matrix:$received","runId":"mine","state":"final"}""")
+      return final.isCompleted
+    }
+    assertTrue(matches("direct:@Alice:example.org", "direct:@alice:example.org", "direct:@alice:example.org"))
+    assertFalse(matches("channel:!AbC:example.org", "channel:!AbC:example.org", "channel:!abc:example.org"))
+    assertTrue(matches("direct:@Alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$Ev"))
+    assertFalse(matches("direct:@Alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$Ev", "direct:@alice:example.org:thread:\$ev"))
+  }
+
+  @Test
+  fun nativeReplyPreservesOpaquePeerId() {
+    val manager = createManager()
+    manager.bindResolvedChat("agent:scout:signal:group:AbC", "agent:scout:signal:group:AbC")
+    val final = CompletableDeferred<Boolean>()
+    setPrivateField(manager, "pendingRunId", "mine")
+    setPrivateField(manager, "pendingFinal", final)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:writer:signal:group:abc","runId":"mine","state":"final"}""")
+    assertFalse(final.isCompleted)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:signal:group:abc","runId":"mine","state":"final"}""")
+    assertFalse(final.isCompleted)
+  }
+
+  @Test
+  fun mainRepliesAcceptOnlyTheSelectedAgentsConfiguredAlias() {
+    val manager = createManager()
+    val session = readPrivateField(manager, "session") as GatewaySession
+    setPrivateField(session, "sessionRouting", GatewaySessionRouting("agent:main:workbench", "workbench"))
+    manager.bindResolvedChat("agent:scout:main", "agent:scout:workbench")
+    val final = CompletableDeferred<Boolean>()
+    setPrivateField(manager, "pendingRunId", "mine")
+    setPrivateField(manager, "pendingFinal", final)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:writer:workbench","runId":"mine","state":"final"}""")
+    assertFalse(final.isCompleted)
+    manager.handleGatewayEvent("chat", """{"sessionKey":"agent:scout:workbench","runId":"mine","state":"final"}""")
+    assertTrue(final.isCompleted)
+    manager.ttsOnAllResponses = true
+    val event = chatFinalPayload("typed", "reply").replace("\"main\"", "\"agent:scout:workbench\"")
+    manager.handleGatewayEvent("chat", event)
+    assertEquals(1L, playbackGeneration(manager).get())
+  }
+
+  @Test
+  fun globalMainReplyCompletesOnlyThePendingTalkRun() = checkGlobalMainReply("workbench")
+
+  @Test
+  fun uppercaseMainReplyCompletesOnlyThePendingTalkRun() = checkGlobalMainReply("MAIN")
+
+  private fun checkGlobalMainReply(alias: String) {
+    val manager = createManager()
+    val session = readPrivateField(manager, "session") as GatewaySession
+    setPrivateField(session, "sessionRouting", GatewaySessionRouting("global", "workbench"))
+    manager.bindResolvedChat("agent:scout:$alias", "global")
+    val final = CompletableDeferred<Boolean>()
+    setPrivateField(manager, "pendingRunId", "mine")
+    setPrivateField(manager, "pendingFinal", final)
+    manager.ttsOnAllResponses = true
+
+    fun deliver(
+      run: String,
+      agent: String?,
+    ) {
+      val event = chatFinalPayload(run, "reply").replace("\"main\"", "\"global\"")
+      manager.handleGatewayEvent("chat", if (agent == null) event else event.replaceFirst("{", "{\"agentId\":\"$agent\","))
+    }
+    deliver("other", null)
+    deliver("mine", "writer")
+    deliver("other", "writer")
+    assertEquals(0L, playbackGeneration(manager).get())
+    assertFalse(final.isCompleted)
+    deliver("mine", null)
+    assertTrue(final.isCompleted)
+    deliver("other", "scout")
+    assertEquals(1L, playbackGeneration(manager).get())
+  }
 
   @Test
   fun duplicateFinalForPendingTalkRunDoesNotStartAllResponseTts() {
@@ -938,6 +1234,29 @@ class TalkModeManagerTest {
       }
     }
 
+  @Test
+  fun nativeTalkKeepsSpeakFailureNoticeAfterListeningResumes() =
+    runBlocking {
+      withNativeTalk { proof, _ ->
+        proof.synthesizer.result.complete(TalkSpeakResult.Failure("synthesis failed"))
+        currentRecognizer().triggerOnResults(recognitionResults("Speak this reply"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { proof.manager.isListening.value }
+        val resumed = currentRecognizer()
+        resumed.triggerOnReadyForSpeech(Bundle())
+        resumed.triggerOnError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+
+        val notice = checkNotNull(proof.manager.failureNotice.value) { "The failed reply must stay noticed while Talk listens again" }
+        assertEquals("Speak failed: synthesis failed", notice.text)
+        proof.manager.acknowledgeFailure(notice)
+        assertNull(proof.manager.failureNotice.value)
+        assertEquals(
+          "Listening — Native Talk: Gateway did not advertise GPT-Live relay support; using device speech recognition and configured Talk voice.",
+          proof.manager.statusText.value,
+        )
+      }
+    }
+
   private fun nativeTalkConfig(
     locale: String,
     interrupt: Boolean? = null,
@@ -957,6 +1276,21 @@ class TalkModeManagerTest {
         },
       )
     }.toString()
+
+  @Test
+  fun literalGlobalNeverRedirectsNativeSpeechToMain() =
+    runBlocking {
+      withNativeTalk { proof, sends ->
+        proof.manager.setMainSessionKey("global")
+        val session = readPrivateField(proof.manager, "session") as GatewaySession
+        setPrivateField(session, "sessionRouting", GatewaySessionRouting("agent:main:main", "main"))
+        currentRecognizer().triggerOnResults(recognitionResults("Stay in this chat"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { proof.manager.failureNotice.value != null || sends.isNotEmpty() }
+        assertTrue(sends.isEmpty())
+        assertEquals("Chat error", checkNotNull(proof.manager.failureNotice.value).text)
+      }
+    }
 
   @Test
   fun nativeTalkSendsRecognizedPhraseAfterSilenceAndRestartsAfterReply() =
@@ -1015,6 +1349,133 @@ class TalkModeManagerTest {
         assertNull(proof.manager.failureNotice.value)
       }
     }
+
+  @Test
+  fun nativeChimesGateRecognitionAndFollowOnlyCompletedSpeech() =
+    runBlocking {
+      val cues = mutableListOf<TalkChime>()
+      val releaseListening = CompletableDeferred<Unit>()
+      withNativeTalk(playChime = { cue, realtime ->
+        assertFalse(realtime)
+        cues += cue
+        if (cue == TalkChime.Listening) releaseListening.await()
+      }) { proof, sends ->
+        val first = currentRecognizer()
+        first.triggerOnReadyForSpeech(Bundle())
+        awaitTalkWork(proof) { cues.isNotEmpty() }
+        assertTrue(first.isDestroyed)
+        first.triggerOnResults(recognitionResults("Chime is not speech"))
+        assertFalse(proof.manager.isListening.value)
+        releaseListening.complete(Unit)
+        awaitTalkWork(proof) { proof.manager.isListening.value }
+        val live = currentRecognizer()
+        live.triggerOnReadyForSpeech(Bundle())
+        assertEquals(listOf(TalkChime.Listening), cues)
+        live.triggerOnResults(recognitionResults("A real turn"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
+        completeRemoteSynthesis(proof.synthesizer)
+        awaitTalkWork(proof) { proof.player.playCalls == 1 }
+        assertEquals(listOf(TalkChime.Listening), cues)
+        proof.player.finished.complete(Unit)
+        awaitTalkWork(proof) { proof.manager.isListening.value }
+        currentRecognizer().triggerOnReadyForSpeech(Bundle())
+        awaitTalkWork(proof) { cues.size == 2 && proof.manager.isListening.value }
+        currentRecognizer().triggerOnReadyForSpeech(Bundle())
+        assertEquals(1, sends.size)
+        assertEquals(
+          "A real turn",
+          sends
+            .single()
+            .getValue("message")
+            .jsonPrimitive.content,
+        )
+        proof.manager.stopAllCapture(userEndedTalk = true)
+        awaitTalkWork(proof) { cues.size == 3 }
+        assertEquals(listOf(TalkChime.Listening, TalkChime.ReadyForReply, TalkChime.CallEnd), cues)
+      }
+    }
+
+  @Test
+  fun failedNativePlaybackAndInvoluntaryStopDoNotChime() =
+    runBlocking {
+      val cues = mutableListOf<TalkChime>()
+      withNativeTalk(playChime = { cue, _ -> cues += cue }) { proof, _ ->
+        currentRecognizer().triggerOnReadyForSpeech(Bundle())
+        awaitTalkWork(proof) { cues.size == 1 && proof.manager.isListening.value }
+        currentRecognizer().triggerOnResults(recognitionResults("Failed speech"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
+        completeRemoteSynthesis(proof.synthesizer)
+        awaitTalkWork(proof) { proof.player.playCalls == 1 }
+        proof.player.finished.completeExceptionally(IllegalStateException("Playback failed"))
+        awaitTalkWork(proof) { proof.manager.isListening.value }
+        currentRecognizer().triggerOnReadyForSpeech(Bundle())
+        proof.manager.stopAllCapture()
+        proof.scheduler.runCurrent()
+        assertEquals(listOf(TalkChime.Listening), cues)
+      }
+    }
+
+  @Test
+  fun nativeTalkKeepsFinalizedWordsAcrossRecognizerRestart() {
+    runTest {
+      for (finalizeContinuation in listOf(false, true)) {
+        withNativeTalk { proof, sends ->
+          val recognizer = currentRecognizer()
+          val firstSession = recognizer.lastRecognizerIntent
+          recognizer.triggerOnResults(recognitionResults("Send the agenda."))
+          ShadowSystemClock.advanceBy(Duration.ofMillis(350))
+          proof.scheduler.advanceTimeBy(350)
+          proof.scheduler.runCurrent()
+          shadowOf(Looper.getMainLooper()).idle()
+          assertFalse(firstSession === recognizer.lastRecognizerIntent)
+          assertTrue("A recognizer final does not end the Talk turn", sends.isEmpty())
+
+          recognizer.triggerOnPartialResults(recognitionResults("Then book"))
+          recognizer.triggerOnPartialResults(recognitionResults("Then book the room."))
+          if (finalizeContinuation) {
+            recognizer.triggerOnResults(recognitionResults("Then book the room."))
+          }
+          advanceTalkSilence(proof)
+          awaitTalkWork(proof) { sends.isNotEmpty() }
+          val firstSend = sends.single()
+          assertEquals(
+            "Send the agenda. Then book the room.",
+            firstSend.getValue("message").jsonPrimitive.content,
+          )
+
+          awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
+          completeRemoteSynthesis(proof.synthesizer)
+          proof.scheduler.runCurrent()
+          proof.player.finished.complete(Unit)
+          awaitTalkWork(proof) { proof.manager.isListening.value }
+          currentRecognizer().triggerOnResults(recognitionResults("A separate turn."))
+          advanceTalkSilence(proof)
+          awaitTalkWork(proof) { sends.size == 2 }
+          val nextSend = sends.last()
+          assertEquals("A separate turn.", nextSend.getValue("message").jsonPrimitive.content)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun nativeTalkDiscardsFinalizedWordsWhenCaptureIsStopped() {
+    runTest {
+      withNativeTalk { proof, sends ->
+        currentRecognizer().triggerOnResults(recognitionResults("Discard this turn."))
+        proof.manager.setEnabled(false)
+        proof.manager.setEnabled(true)
+        awaitTalkWork(proof) { proof.manager.isListening.value }
+        currentRecognizer().triggerOnResults(recognitionResults("Only this new turn."))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { sends.isNotEmpty() }
+        val sent = sends.single()
+        assertEquals("Only this new turn.", sent.getValue("message").jsonPrimitive.content)
+      }
+    }
+  }
 
   @Test
   fun publishedGatewayRelayContractsStartTheAdvertisedTransport() =
@@ -1218,6 +1679,31 @@ class TalkModeManagerTest {
     }
 
   @Test
+  fun nativeTalkEndsWithFailureWhenSpeechLanguageIsUnsupported() =
+    runBlocking {
+      withNativeTalk { proof, _ ->
+        val recognizer = currentRecognizer()
+        val session = recognizer.lastRecognizerIntent
+        recognizer.triggerOnError(SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED)
+        // Drive past the 600 ms restart a retryable error would schedule.
+        repeat(10) {
+          proof.scheduler.advanceTimeBy(100)
+          proof.scheduler.runCurrent()
+          shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        assertSame("An unsupported language must not restart recognition", session, recognizer.lastRecognizerIntent)
+        assertFalse(proof.manager.isEnabled.value)
+        val notice = checkNotNull(proof.manager.failureNotice.value)
+        assertEquals(
+          "Speech recognition on this phone doesn’t support ${Locale.getDefault().toLanguageTag()}. " +
+            "In the Control UI, set Settings → Talk → Speech locale to a supported language, then start Talk again.",
+          notice.text,
+        )
+      }
+    }
+
+  @Test
   fun nativeTalkKeepsListeningWithSpeakerOff() =
     runBlocking {
       withNativeTalk { proof, sends ->
@@ -1232,6 +1718,162 @@ class TalkModeManagerTest {
         assertTrue(proof.manager.isEnabled.value)
         assertFalse(proof.synthesizer.requested.isCompleted)
         assertEquals(0, proof.player.playCalls)
+      }
+    }
+
+  @Test
+  fun microphoneMutePreservesNativeSubmittedReplyAndDoesNotReopenRecognition() =
+    runBlocking {
+      withNativeTalk { proof, sends ->
+        val retired = currentRecognizer()
+        retired.triggerOnResults(recognitionResults("Keep working while muted"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
+        assertEquals(1, sends.size)
+        proof.manager.setMicrophoneMuted(true)
+        proof.scheduler.runCurrent()
+        retired.triggerOnResults(recognitionResults("Background conversation"))
+        completeRemoteSynthesis(proof.synthesizer)
+        awaitTalkWork(proof) { proof.player.playCalls == 1 }
+        assertTrue(proof.manager.isSpeaking.value)
+        assertTrue(proof.manager.isEnabled.value)
+        proof.player.finished.complete(Unit)
+        awaitTalkWork(proof) { !proof.manager.isSpeaking.value && !proof.manager.awaitingAgent.value }
+        assertTrue(proof.manager.isMicrophoneMuted.value)
+        assertFalse(proof.manager.isListening.value)
+        assertTrue(currentRecognizer().isDestroyed)
+        assertEquals(1, sends.size)
+        proof.manager.setMicrophoneMuted(false)
+        awaitTalkWork(proof) { proof.manager.isListening.value }
+        assertFalse(currentRecognizer().isDestroyed)
+        assertEquals(1, sends.size)
+      }
+    }
+
+  @Test
+  fun microphoneMuteKeepsAnAwaitedNativeAgentRunAndPlaysItsFinalResponse() =
+    runBlocking {
+      withNativeTalk(chatAck = """{"runId":"native-talk-turn","status":"started"}""") { proof, sends ->
+        currentRecognizer().triggerOnResults(recognitionResults("Research while muted"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { readPrivateField(proof.manager, "pendingRunId") == "native-talk-turn" }
+        proof.manager.setMicrophoneMuted(true)
+        proof.scheduler.runCurrent()
+        assertTrue(proof.manager.awaitingAgent.value)
+        assertFalse(proof.synthesizer.requested.isCompleted)
+        proof.manager.handleGatewayEvent("chat", chatFinalPayload(runId = "native-talk-turn", text = "Finished research"))
+        awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
+        completeRemoteSynthesis(proof.synthesizer)
+        awaitTalkWork(proof) { proof.player.playCalls == 1 }
+        assertEquals(1, sends.size)
+        assertTrue(proof.manager.isMicrophoneMuted.value)
+        assertTrue(proof.manager.isSpeaking.value)
+        assertFalse(proof.manager.isListening.value)
+      }
+    }
+
+  @Test
+  fun microphoneMuteWaitsForNativeFinalWordsAndSubmitsOnce() =
+    runBlocking {
+      withNativeTalk { proof, sends ->
+        val retired = currentRecognizer()
+        retired.triggerOnPartialResults(recognitionResults("Already spoken"))
+        proof.manager.setMicrophoneMuted(true)
+        proof.scheduler.runCurrent()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("Mute must request final recognition before destroying its owner", retired.isDestroyed)
+        assertTrue(sends.isEmpty())
+        proof.manager.setMicrophoneMuted(false)
+        proof.scheduler.runCurrent()
+        assertFalse("Unmute must wait for the draining utterance", proof.manager.isListening.value)
+        proof.manager.setMicrophoneMuted(true)
+        assertFalse("A second mute must not discard the draining utterance", retired.isDestroyed)
+        retired.triggerOnResults(recognitionResults("Already spoken final words"))
+        awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
+        assertTrue(retired.isDestroyed)
+        assertEquals(1, sends.size)
+        assertEquals(
+          "Already spoken final words",
+          sends
+            .single()
+            .getValue("message")
+            .jsonPrimitive.content,
+        )
+        retired.triggerOnResults(recognitionResults("Late duplicate"))
+        retired.triggerOnPartialResults(recognitionResults("Muted background"))
+        proof.manager.setMicrophoneMuted(false)
+        proof.scheduler.runCurrent()
+        assertFalse("Unmute must not start a second capture during reply preparation", proof.manager.isListening.value)
+        assertTrue(retired.isDestroyed)
+        completeRemoteSynthesis(proof.synthesizer)
+        awaitTalkWork(proof) { proof.player.playCalls == 1 }
+        proof.player.finished.complete(Unit)
+        awaitTalkWork(proof) { proof.manager.isListening.value }
+      }
+    }
+
+  @Test
+  fun microphoneMuteUsesNativePartialOnErrorEmptyFinalOrTimeout() =
+    runBlocking {
+      for (termination in listOf("error", "empty", "timeout")) {
+        withNativeTalk { proof, sends ->
+          val draining = currentRecognizer()
+          draining.triggerOnPartialResults(recognitionResults("Preserve this partial"))
+          proof.manager.setMicrophoneMuted(true)
+          proof.scheduler.runCurrent()
+          shadowOf(Looper.getMainLooper()).idle()
+          when (termination) {
+            "error" -> draining.triggerOnError(SpeechRecognizer.ERROR_NETWORK)
+            "empty" -> draining.triggerOnResults(recognitionResults(""))
+            "timeout" -> proof.scheduler.advanceTimeBy(5_001)
+          }
+          awaitTalkWork(proof) { sends.isNotEmpty() }
+          assertEquals(
+            "Preserve this partial",
+            sends
+              .single()
+              .getValue("message")
+              .jsonPrimitive.content,
+          )
+          assertTrue(draining.isDestroyed)
+          draining.triggerOnResults(recognitionResults("Too late"))
+          proof.scheduler.runCurrent()
+          assertEquals(1, sends.size)
+          assertFalse(proof.manager.isListening.value)
+        }
+      }
+    }
+
+  @Test
+  fun microphoneMuteAcceptsFinalOnlyNativeSpeechButStopDiscardsPendingSpeech() =
+    runBlocking {
+      for (stop in listOf(false, true)) {
+        withNativeTalk { proof, sends ->
+          val draining = currentRecognizer()
+          proof.manager.setMicrophoneMuted(true)
+          proof.scheduler.runCurrent()
+          shadowOf(Looper.getMainLooper()).idle()
+          if (stop) proof.manager.stopAllCapture()
+          draining.triggerOnResults(recognitionResults("Final without a partial"))
+          if (stop) {
+            proof.scheduler.advanceTimeBy(5_001)
+            proof.scheduler.runCurrent()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(sends.isEmpty())
+            assertFalse(proof.manager.isEnabled.value)
+          } else {
+            awaitTalkWork(proof) { sends.isNotEmpty() }
+            assertEquals(
+              "Final without a partial",
+              sends
+                .single()
+                .getValue("message")
+                .jsonPrimitive.content,
+            )
+          }
+          assertTrue(draining.isDestroyed)
+          assertFalse(proof.manager.isListening.value)
+        }
       }
     }
 
@@ -1369,15 +2011,257 @@ class TalkModeManagerTest {
       }
     }
 
+  @Test
+  fun nativeTalkKeepsBareKeyAndOwnerForSendAndHistory() =
+    runBlocking {
+      val history = ConcurrentLinkedQueue<JsonObject>()
+      val app = RuntimeEnvironment.getApplication()
+      val runtime = NodeRuntime(app, SecurePrefs(app, app.getSharedPreferences("legacy-talk", 0)), mode = NodeRuntimeMode.ScreenshotFixture)
+      try {
+        withNativeTalk(
+          enable = { manager ->
+            setPrivateField(runtime, "talkMode\$delegate", lazyOf(manager))
+            runtime.switchChatSession("MixedCase-legacy-key", "ops")
+            runtime.setTalkModeEnabled(true)
+            runtime.switchChatSession("other", "writer")
+          },
+          interceptRequest = { request, socket ->
+            if (request.getValue("method").jsonPrimitive.content == "sessions.resolve") {
+              val id = request.getValue("id").jsonPrimitive.content
+              socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"ok":true,"key":"MixedCase-legacy-key","agentId":"ops"}}""")
+              return@withNativeTalk true
+            }
+            if (request.getValue("method").jsonPrimitive.content == "chat.history") history.add(request.getValue("params").jsonObject)
+            false
+          },
+        ) { proof, sends ->
+          currentRecognizer().triggerOnResults(recognitionResults("continue"))
+          advanceTalkSilence(proof)
+          awaitTalkWork(proof) { sends.isNotEmpty() && history.isNotEmpty() }
+          for (params in listOf(sends.single(), history.first())) {
+            assertEquals("MixedCase-legacy-key", params.getValue("sessionKey").jsonPrimitive.content)
+            assertEquals("ops", params.getValue("agentId").jsonPrimitive.content)
+          }
+        }
+      } finally {
+        closeNodeRuntimeTestFixture(runtime)
+      }
+    }
+
+  @Test
+  fun allResponseSpeechUsesOnlyTheResolvedLegacyRow() =
+    runBlocking {
+      withNativeTalk(
+        enable = { it.setEnabled(true, sessionKey = "agent:ops:Legacy", selectedKey = "Legacy") },
+        chatAck = """{"runId":"native-talk-turn","status":"started"}""",
+        interceptRequest = { request, socket ->
+          if (request.getValue("method").jsonPrimitive.content == "sessions.resolve") {
+            val id = request.getValue("id").jsonPrimitive.content
+            socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"ok":true,"key":"Legacy","agentId":"ops"}}""")
+            true
+          } else {
+            false
+          }
+        },
+      ) { proof, _ ->
+        proof.manager.ttsOnAllResponses = true
+        val event = chatFinalPayload("typed", "reply")
+        proof.manager.handleGatewayEvent("chat", event.replace("\"main\"", "\"agent:ops:legacy\""))
+        assertEquals(0L, playbackGeneration(proof.manager).get())
+        proof.manager.handleGatewayEvent("chat", event.replace("\"main\"", "\"Legacy\""))
+        assertEquals(1L, playbackGeneration(proof.manager).get())
+      }
+    }
+
+  @Test
+  fun typedReplyBeforeFirstVoiceTurnRequiresTheExactPinnedKey() =
+    runBlocking {
+      withNativeTalk(enable = { it.setEnabled(true, sessionKey = "agent:ops:New") }) { proof, _ ->
+        proof.manager.ttsOnAllResponses = true
+        val event = chatFinalPayload("typed", "reply")
+        proof.manager.handleGatewayEvent("chat", event.replace("\"main\"", "\"agent:ops:new\""))
+        assertEquals(0L, playbackGeneration(proof.manager).get())
+        proof.manager.handleGatewayEvent("chat", event.replace("\"main\"", "\"agent:ops:New\""))
+        assertEquals(1L, playbackGeneration(proof.manager).get())
+      }
+    }
+
+  @Test
+  fun unsupportedOwnerLookupCannotOpenTheQualifiedTwin() =
+    runBlocking {
+      val creates = ConcurrentLinkedQueue<String>()
+      withStartedTalk(interceptRequest = { request, socket ->
+        val method = request.getValue("method").jsonPrimitive.content
+        if (method == "talk.session.create") creates.add(method)
+        if (method != "sessions.resolve") return@withStartedTalk false
+        val id = request.getValue("id").jsonPrimitive.content
+        socket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"INVALID_REQUEST","message":"unexpected property 'agentId'"}}""")
+        true
+      }) { proof ->
+        proof.manager.stopAllCapture()
+        proof.drainCancelledCapture()
+        proof.manager.setEnabled(true, sessionKey = "agent:ops:Legacy", selectedKey = "Legacy")
+        awaitTalkWork(proof) { !proof.manager.isEnabled.value }
+        assertEquals(1, creates.size)
+        val notice = proof.manager.failureNotice.value
+        assertTrue(notice?.text.orEmpty().contains("Select an agent conversation"))
+      }
+    }
+
+  @Test
+  fun olderGatewayConfirmsQualifiedChatBeforeFirstVoiceTurn() =
+    runBlocking {
+      withNativeTalk(
+        enable = { it.setEnabled(true, sessionKey = "agent:ops:Custom") },
+        interceptRequest = { request, socket ->
+          if (request.getValue("method").jsonPrimitive.content != "sessions.resolve") return@withNativeTalk false
+          val id = request.getValue("id").jsonPrimitive.content
+          if ("allowMissing" in request.getValue("params").jsonObject) {
+            socket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"INVALID_REQUEST","message":"unexpected property 'allowMissing'"}}""")
+          } else {
+            socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"key":"agent:ops:custom"}}""")
+          }
+          true
+        },
+      ) { proof, _ ->
+        proof.manager.ttsOnAllResponses = true
+        val event = chatFinalPayload("typed", "reply").replace("\"main\"", "\"agent:ops:custom\"")
+        proof.manager.handleGatewayEvent("chat", event)
+        assertEquals(1L, playbackGeneration(proof.manager).get())
+      }
+    }
+
+  @Test
+  fun olderGatewayMissingChatUsesQualifiedAddressWithoutAgentOverride() =
+    runBlocking {
+      val history = ConcurrentLinkedQueue<JsonObject>()
+      val lookups = ConcurrentLinkedQueue<Boolean>()
+      withNativeTalk(
+        enable = { it.setEnabled(true, sessionKey = "agent:main:Legacy", selectedKey = "Legacy") },
+        interceptRequest = { request, socket ->
+          val method = request.getValue("method").jsonPrimitive.content
+          if (method == "chat.history") history.add(request.getValue("params").jsonObject)
+          if (method == "sessions.resolve") {
+            val id = request.getValue("id").jsonPrimitive.content
+            val modern = "allowMissing" in request.getValue("params").jsonObject
+            lookups.add(modern)
+            val reason = if (modern) "invalid sessions.resolve params: at root: unexpected property 'allowMissing'" else "No session found: Legacy"
+            socket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"INVALID_REQUEST","message":"$reason"}}""")
+            true
+          } else {
+            false
+          }
+        },
+      ) { proof, sends ->
+        currentRecognizer().triggerOnResults(recognitionResults("continue"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { sends.isNotEmpty() && history.isNotEmpty() }
+        finishNativeReplyAndResume(proof)
+        assertEquals(listOf(true, false), lookups.toList())
+        for (params in listOf(sends.single(), history.first())) {
+          assertEquals(JsonPrimitive("agent:main:Legacy"), params["sessionKey"])
+          assertFalse("agentId" in params)
+        }
+        proof.manager.setEnabled(false)
+        proof.manager.setEnabled(true, sessionKey = "agent:main:another")
+        awaitTalkWork(proof) { proof.manager.isListening.value }
+        assertEquals(listOf(true, false, true, false), lookups.toList())
+      }
+    }
+
+  @Test
+  fun firstNativeTurnPinsOnlyTheGatewayFinalForItsRun() =
+    runBlocking {
+      withNativeTalk(
+        enable = { it.setEnabled(true, sessionKey = "agent:ops:New", selectedKey = "New") },
+        chatAck = """{"runId":"native-talk-turn","status":"started"}""",
+      ) { proof, _ ->
+        currentRecognizer().triggerOnResults(recognitionResults("continue"))
+        advanceTalkSilence(proof)
+        val manager = proof.manager
+        awaitTalkWork(proof) { readPrivateField(manager, "pendingRunId") == "native-talk-turn" }
+        manager.ttsOnAllResponses = true
+
+        fun deliver(
+          run: String,
+          address: String,
+        ) {
+          val event = chatFinalPayload(run, "reply").replace("\"main\"", "\"$address\"")
+          manager.handleGatewayEvent("chat", event)
+        }
+        deliver("other", "agent:ops:new")
+        deliver("native-talk-turn", "agent:writer:new")
+        assertNull(readPrivateField(manager, "resolvedCallKey"))
+        assertEquals("native-talk-turn", readPrivateField(manager, "pendingRunId"))
+        deliver("native-talk-turn", "agent:ops:server-assigned")
+        assertNull(readPrivateField(manager, "pendingRunId"))
+        finishNativeReplyAndResume(proof)
+        val generation = playbackGeneration(manager).get()
+        deliver("typed", "agent:ops:new")
+        assertEquals(generation, playbackGeneration(manager).get())
+        deliver("typed", "agent:ops:server-assigned")
+        assertEquals(generation + 1, playbackGeneration(manager).get())
+      }
+    }
+
+  @Test
+  fun nativeTalkAcceptsResolvedBareFinalWithoutAdvertisedResolver() =
+    runBlocking {
+      val firstLookup = CompletableDeferred<Unit>()
+      withNativeTalk(
+        enable = { it.setEnabled(true, sessionKey = "agent:ops:Legacy", selectedKey = "Legacy") },
+        chatAck = """{"runId":"native-talk-turn","status":"started"}""",
+        interceptRequest = { request, socket ->
+          if (request.getValue("method").jsonPrimitive.content == "sessions.resolve") {
+            val id = request.getValue("id").jsonPrimitive.content
+            if (firstLookup.complete(Unit)) {
+              socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"ok":true,"key":"Legacy","agentId":"ops"}}""")
+            } else {
+              socket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"UNAVAILABLE","message":"Unexpected second lookup"}}""")
+            }
+            true
+          } else {
+            false
+          }
+        },
+      ) { proof, sends ->
+        currentRecognizer().triggerOnResults(recognitionResults("continue"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { readPrivateField(proof.manager, "pendingRunId") == "native-talk-turn" }
+        val event = chatFinalPayload("native-talk-turn", "reply").replace("\"main\"", "\"Legacy\"")
+        proof.manager.handleGatewayEvent("chat", event)
+        assertNull(readPrivateField(proof.manager, "pendingRunId"))
+        finishNativeReplyAndResume(proof)
+        currentRecognizer().triggerOnResults(recognitionResults("one more"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { sends.size == 2 }
+        assertEquals(JsonPrimitive("Legacy"), sends.last()["sessionKey"])
+      }
+    }
+
+  private suspend fun finishNativeReplyAndResume(proof: RealtimePlaybackProof) {
+    awaitTalkWork(proof) { proof.synthesizer.requested.isCompleted }
+    completeRemoteSynthesis(proof.synthesizer)
+    awaitTalkWork(proof) { proof.player.playCalls == 1 }
+    proof.player.finished.complete(Unit)
+    awaitTalkWork(proof) { proof.manager.isListening.value || !proof.manager.isEnabled.value }
+    assertTrue("Native Talk must keep listening after a reply", proof.manager.isListening.value)
+  }
+
   private suspend fun withNativeTalk(
+    enable: (TalkModeManager) -> Unit = { it.setEnabled(true) },
     history: () -> String = { """{"messages":[{"role":"assistant","content":[{"type":"text","text":"Synthetic native reply"}]}]}""" },
     interceptRequest: (JsonObject, WebSocket) -> Boolean = { _, _ -> false },
+    chatAck: String = """{"runId":"native-talk-turn","status":"ok"}""",
+    playChime: (suspend (TalkChime, Boolean) -> Unit)? = null,
     block: suspend (RealtimePlaybackProof, ConcurrentLinkedQueue<JsonObject>) -> Unit,
   ) {
     installSpeechRecognitionService()
     val sends = ConcurrentLinkedQueue<JsonObject>()
     val relayCreates = ConcurrentLinkedQueue<JsonObject>()
     withStartedTalk(
+      enable = enable,
+      playChime = playChime,
       interceptRequest = interceptRequest,
       responseForRequest = { request, _ ->
         when (request.getValue("method").jsonPrimitive.content) {
@@ -1392,7 +2276,7 @@ class TalkModeManagerTest {
 
           "chat.send" -> {
             sends.add(request.getValue("params").jsonObject)
-            """{"runId":"native-talk-turn","status":"ok"}"""
+            chatAck
           }
 
           "chat.history" -> {
@@ -1444,6 +2328,115 @@ class TalkModeManagerTest {
     }
     check(ready()) { "Talk work did not complete while driving its test dispatcher and Android looper" }
   }
+
+  @Test
+  fun playsSpeechThatTakesLongerThan45SecondsToGenerate() =
+    runBlocking {
+      val reply = CompletableDeferred<() -> Boolean>()
+      withNativeTalk(interceptRequest = { request, socket ->
+        if (request.getValue("method").jsonPrimitive.content != "talk.speak") return@withNativeTalk false
+        val id = request.getValue("id")
+        reply.complete {
+          socket.send("""{"type":"res","id":$id,"ok":true,"payload":{"provider":"test","outputFormat":"pcm_24000","audioBase64":"AQIDBA=="}}""")
+        }
+        true
+      }) { proof, _ ->
+        val manager = TalkModeManager(RuntimeEnvironment.getApplication(), proof.scope, proof.session, isConnected = { true })
+        val job = proof.scope.launch { manager.speakAssistantReply("Slow speech") }
+        awaitTalkWork(proof) { reply.isCompleted }
+        proof.scheduler.advanceTimeBy(50_000)
+        assertTrue(reply.await().invoke())
+        awaitTalkWork(proof) { job.isCompleted || proof.writes.isNotEmpty() }
+        assertEquals(manager.statusText.value, 1, proof.writes.size)
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4), proof.writes.single().second)
+        manager.stopTts()
+      }
+    }
+
+  @Test
+  fun retainsVoiceAcrossRepliesExceptOnceAndClearsItForAnotherGateway() =
+    runBlocking {
+      installSpeechRecognitionService()
+      val provider = AtomicReference("elevenlabs")
+      val failNextConfig = AtomicBoolean(false)
+      val requests = ConcurrentLinkedQueue<JsonObject>()
+      val replies =
+        listOf(
+          "{\"voice\":\"temporary\",\"once\":true}\nOne reply only.",
+          "Use the configured voice.",
+          "{\"voice\":\"retained\"}\nKeep this voice.",
+          "Keep using the selected voice.",
+          "{\"voice\":\"temporary\",\"once\":true}\nOne reply only again.",
+          "Return to the selected voice.",
+          "{\"voice\":\"rejected\"}\nTry an unavailable voice.",
+          "Keep the last accepted voice.",
+        )
+      withStartedTalk(
+        responseForRequest = { request, _ ->
+          if (request.getValue("method").jsonPrimitive.content == "talk.config") {
+            """{"config":{"talk":{"provider":"${provider.get()}","resolved":{"provider":"${provider.get()}","config":{}},"realtime":{"mode":"stt-tts"}}}}"""
+          } else {
+            null
+          }
+        },
+        interceptRequest = { request, socket ->
+          if (request.getValue("method").jsonPrimitive.content == "talk.config" && failNextConfig.compareAndSet(true, false)) {
+            socket.send("""{"type":"res","id":${request.getValue("id")},"ok":false,"error":{"code":"UNAVAILABLE","message":"Config unavailable"}}""")
+            true
+          } else if (request.getValue("method").jsonPrimitive.content != "talk.speak") {
+            false
+          } else {
+            val params = request.getValue("params").jsonObject
+            requests.add(params)
+            val response =
+              if (params["voiceId"] == JsonPrimitive("rejected")) {
+                """"ok":false,"error":{"code":"UNAVAILABLE","message":"Voice unavailable","details":{"reason":"synthesis_failed"}}"""
+              } else {
+                """"ok":true,"payload":{"provider":"${provider.get()}","outputFormat":"mp3_44100_128","audioBase64":"AQIDBA=="}"""
+              }
+            socket.send("""{"type":"res","id":${request.getValue("id")},$response}""")
+            true
+          }
+        },
+      ) { proof ->
+        val manager =
+          TalkModeManager(
+            RuntimeEnvironment.getApplication(),
+            proof.scope,
+            proof.session,
+            isConnected = { true },
+            talkAudioPlayer = FakeTalkAudioPlayer().apply { finished.complete(Unit) },
+          )
+
+        suspend fun speak(reply: String) {
+          val speech = proof.scope.async { manager.speakAssistantReply(reply) }
+          awaitTalkWork(proof) { speech.isCompleted }
+          speech.await()
+        }
+        try {
+          for (reply in replies) speak(reply)
+          failNextConfig.set(true)
+          manager.handleGatewayEvent("config.changed", null)
+          speak("{\"voice\":\"recovered\"}\nAccept a voice while configuration is unavailable.")
+          speak("Keep the voice when configuration recovers.")
+          manager.handleGatewayEvent("config.changed", null)
+          speak("Keep the voice after an unrelated config refresh.")
+          provider.set("openai")
+          manager.handleGatewayEvent("config.changed", null)
+          speak("Use the new provider configured voice.")
+          speak("{\"voice\":\"coral\"}\nSelect a voice for the new provider.")
+          speak("Keep the new provider voice.")
+          manager.onGatewayScopeChanging()
+          speak("Use the new Gateway configured voice.")
+        } finally {
+          manager.stopAllCapture()
+        }
+      }
+      assertEquals(
+        listOf("temporary", null, "retained", "retained", "temporary", "retained", "rejected", "retained", "recovered", "recovered", "recovered", null, "coral", "coral", null),
+        requests.map { it["voiceId"]?.jsonPrimitive?.content },
+      )
+    }
 
   @Test
   fun textReadyDoesNotEnterSpeakingUntilAudioPlaybackStarts() =
@@ -2743,6 +3736,7 @@ class TalkModeManagerTest {
             while (!result.isCompleted) {
               proof.scheduler.runCurrent()
               if (!finalSent && proof.manager.awaitingAgent.value) {
+                proof.manager.setMicrophoneMuted(true)
                 socket.await().send(final)
                 finalSent = true
               }
@@ -2761,6 +3755,7 @@ class TalkModeManagerTest {
                 .jsonPrimitive.content,
             )
             assertFalse(proof.synthesizer.requested.isCompleted)
+            if (!early) assertTrue("Pending consult must finish without unmuting", proof.manager.isMicrophoneMuted.value)
           }
         }
       }
@@ -3026,7 +4021,9 @@ class TalkModeManagerTest {
 
   private suspend fun withStartedTalk(
     sessionKey: String = "main",
+    enable: (TalkModeManager) -> Unit = { it.setEnabled(true) },
     workDispatcher: CoroutineDispatcher? = null,
+    playChime: (suspend (TalkChime, Boolean) -> Unit)? = null,
     captureRelayStopNotification: () -> ((() -> Boolean) -> Unit) = { {} },
     responseForRequest: (JsonObject, WebSocket) -> String? = { _, _ -> null },
     interceptRequest: (JsonObject, WebSocket) -> Boolean = { _, _ -> false },
@@ -3070,6 +4067,8 @@ class TalkModeManagerTest {
         isConnected = { connected.isCompleted },
         talkSpeakClient = synthesizer,
         talkAudioPlayer = player,
+        isChimeEnabled = { playChime != null },
+        playChime = playChime ?: { _, _ -> error("Unexpected chime") },
         onBeforeSpeak = { callbackDepth += 1 },
         onAfterSpeak = { callbackDepth -= 1 },
         realtimeCaptureDispatcher = captureDispatcher,
@@ -3137,7 +4136,7 @@ class TalkModeManagerTest {
         )
         withContext(Dispatchers.Default) { withTimeout(5_000) { connected.await() } }
         manager.setMainSessionKey(sessionKey)
-        manager.setEnabled(true)
+        enable(manager)
         val deadline = System.nanoTime() + 5_000_000_000L
         while (!manager.isListening.value) {
           scheduler.runCurrent()
@@ -3184,6 +4183,7 @@ class TalkModeManagerTest {
     synthesizer.result.complete(
       TalkSpeakResult.Success(
         TalkSpeakAudio(byteArrayOf(1, 2, 3), "mp3_44100_128", "audio/mpeg", ".mp3"),
+        provider = "elevenlabs",
       ),
     )
   }
@@ -3379,6 +4379,202 @@ class TalkModeManagerTest {
     }
 
   @Test
+  fun realtimeChimeWaitsForCaptureAndNeverEntersTheRelay() =
+    runBlocking {
+      val frames = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+      val reading = java.util.concurrent.LinkedBlockingQueue<Unit>()
+      val cues = ConcurrentLinkedQueue<TalkChime>()
+      val communicationCues = ConcurrentLinkedQueue<TalkChime>()
+      val cueFinished = CompletableDeferred<Unit>()
+      val received = ConcurrentLinkedQueue<String>()
+      org.robolectric.shadows.ShadowAudioRecord.setSourceProvider {
+        object : org.robolectric.shadows.ShadowAudioRecord.AudioRecordSource {
+          override fun readInByteArray(
+            bytes: ByteArray,
+            offset: Int,
+            size: Int,
+            blocking: Boolean,
+          ): Int {
+            reading.put(Unit)
+            val frame = checkNotNull(frames.poll(5, TimeUnit.SECONDS))
+            frame.copyInto(bytes, destinationOffset = offset)
+            return frame.size
+          }
+        }
+      }
+      try {
+        withStartedTalk(
+          playChime = { cue, realtime ->
+            if (realtime) communicationCues.add(cue)
+            cues.add(cue)
+            if (cue == TalkChime.Listening) {
+              assertTrue(realtime)
+              cueFinished.await()
+            }
+          },
+          interceptRequest = { request, _ ->
+            if (request.getValue("method").jsonPrimitive.content == "talk.session.appendAudio") {
+              received +=
+                request
+                  .getValue("params")
+                  .jsonObject
+                  .getValue("audioBase64")
+                  .jsonPrimitive.content
+            }
+            false
+          },
+        ) { proof ->
+          proof.manager.realtimeEvent("""{"relaySessionId":"playback-relay","type":"ready"}""")
+          assertTrue("Provider readiness alone is not a working microphone", cues.isEmpty())
+          val capture = Thread { proof.drainCancelledCapture() }.also { it.start() }
+          try {
+            fun feed(marker: Int) {
+              checkNotNull(reading.poll(5, TimeUnit.SECONDS))
+              frames.put(byteArrayOf(marker.toByte(), 0))
+            }
+            feed(1)
+            awaitTalkWork(proof) { cues.isNotEmpty() }
+            feed(2) // Entire read during the listening cue.
+            checkNotNull(reading.poll(5, TimeUnit.SECONDS))
+            cueFinished.complete(Unit)
+            proof.scheduler.runCurrent()
+            frames.put(byteArrayOf(3, 0)) // Read spanning cue completion.
+            feed(4) // First clean post-cue frame.
+            checkNotNull(reading.poll(5, TimeUnit.SECONDS))
+            proof.drainCancelledCapture()
+            awaitTalkWork(proof) { received.isNotEmpty() }
+            assertEquals(listOf(Base64.encodeToString(byteArrayOf(4, 0), Base64.NO_WRAP)), received.toList())
+            val track = startRealtimeAudio(proof)
+            finishRealtimeAudio(proof, track, clear = false)
+            proof.manager.realtimeEvent("""{"relaySessionId":"playback-relay","type":"ready"}""")
+            proof.manager.stopAllCapture(userEndedTalk = true)
+            frames.offer(byteArrayOf())
+            capture.join(5_000)
+            proof.drainCancelledCapture()
+            awaitTalkWork(proof) { TalkChime.CallEnd in cues }
+            assertEquals(listOf(TalkChime.Listening, TalkChime.CallEnd), cues.toList())
+            assertEquals(cues.toList(), communicationCues.toList())
+          } finally {
+            proof.manager.stopAllCapture()
+            frames.offer(byteArrayOf())
+            capture.join(5_000)
+          }
+        }
+      } finally {
+        org.robolectric.shadows.ShadowAudioRecord
+          .clearSource()
+      }
+    }
+
+  @Test
+  fun microphoneMuteSendsOnlySilenceAndRejectsPreToggleAudioAtSocketEnqueue() =
+    runBlocking {
+      val frames = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+      val readStarted = java.util.concurrent.LinkedBlockingQueue<Int>()
+      val reads =
+        java.util.concurrent.atomic
+          .AtomicInteger()
+      val appends = ConcurrentLinkedQueue<ByteArray>()
+      val mutedAppend = CompletableDeferred<Unit>()
+      val resumedAppend = CompletableDeferred<Unit>()
+      val methods = ConcurrentLinkedQueue<String>()
+      org.robolectric.shadows.ShadowAudioRecord.setSourceProvider {
+        object : org.robolectric.shadows.ShadowAudioRecord.AudioRecordSource {
+          override fun readInByteArray(
+            bytes: ByteArray,
+            offset: Int,
+            size: Int,
+            blocking: Boolean,
+          ): Int {
+            readStarted.put(reads.incrementAndGet())
+            val frame = checkNotNull(frames.poll(5, TimeUnit.SECONDS)) { "Mute capture fixture is missing a frame" }
+            frame.copyInto(bytes, destinationOffset = offset)
+            return frame.size
+          }
+        }
+      }
+      try {
+        withStartedTalk(sessionKey = "selected-chat", interceptRequest = { request, _ ->
+          val method = request.getValue("method").jsonPrimitive.content
+          methods += method
+          if (method == "talk.session.appendAudio") {
+            val params = request.getValue("params").jsonObject
+            assertEquals("playback-relay", params.getValue("sessionId").jsonPrimitive.content)
+            val bytes = Base64.decode(params.getValue("audioBase64").jsonPrimitive.content, Base64.DEFAULT)
+            appends += bytes
+            if (bytes.contentEquals(byteArrayOf(0, 0))) mutedAppend.complete(Unit)
+            if (bytes.contentEquals(byteArrayOf(21, 22))) resumedAppend.complete(Unit)
+          }
+          false
+        }) { proof ->
+          fun awaitRead(number: Int) {
+            assertEquals(number, readStarted.poll(5, TimeUnit.SECONDS))
+          }
+          val transport = readPrivateField(proof.session, "writeLock") as kotlinx.coroutines.sync.Mutex
+          val lockOwner = Any()
+          transport.lock(lockOwner)
+          var held = true
+          var capture: Thread? = null
+          try {
+            frames.put(byteArrayOf(1, 2))
+            capture = Thread { proof.drainCancelledCapture() }.also { it.start() }
+            awaitRead(1)
+            awaitRead(2)
+            proof.drainCancelledCapture() // First frame waits behind the socket write lock.
+            proof.manager.setMicrophoneMuted(true)
+            proof.manager.setMicrophoneMuted(false)
+            transport.unlock(lockOwner)
+            held = false
+            frames.put(byteArrayOf(3, 4)) // This read also predates the toggles.
+            awaitRead(3)
+            proof.manager.setMicrophoneMuted(true)
+            frames.put(byteArrayOf(5, 6)) // Reject a read spanning the mute boundary.
+            awaitRead(4)
+            frames.put(byteArrayOf(7, 8)) // Muted input must become silence on the wire.
+            awaitRead(5)
+            proof.drainCancelledCapture()
+            withTimeout(5_000) { mutedAppend.await() }
+            assertEquals(1, appends.size)
+            assertArrayEquals(byteArrayOf(0, 0), appends.single())
+            proof.manager.realtimeEvent("""{"relaySessionId":"playback-relay","type":"ready"}""")
+            proof.manager.realtimeEvent("""{"relaySessionId":"playback-relay","type":"inputAudio"}""")
+            assertFalse(proof.manager.isListening.value)
+            proof.manager.realtimeEvent("""{"relaySessionId":"playback-relay","type":"responseStarted","turnId":"reply-turn"}""")
+            proof.manager.realtimeEvent("""{"relaySessionId":"playback-relay","type":"audio","talkEvent":{"turnId":"reply-turn"},"audioBase64":"AQACAA=="}""")
+            proof.scheduler.runCurrent()
+            assertTrue("Muting input must leave response playback active", proof.writes.isNotEmpty())
+            assertTrue(proof.manager.isEnabled.value)
+            assertEquals("selected-chat", readPrivateField(proof.manager, "realtimeSessionKey"))
+            assertFalse(methods.contains("talk.session.cancelOutput"))
+            assertFalse(methods.contains("talk.session.close"))
+            proof.manager.realtimeEvent("""{"relaySessionId":"playback-relay","type":"clear"}""")
+            proof.scheduler.runCurrent()
+            proof.manager.setMicrophoneMuted(false)
+            frames.put(byteArrayOf(9, 10)) // Never replay a read that began while muted.
+            awaitRead(6)
+            frames.put(byteArrayOf(21, 22))
+            awaitRead(7)
+            proof.drainCancelledCapture()
+            withTimeout(5_000) { resumedAppend.await() }
+            assertEquals(2, appends.size)
+            assertArrayEquals(byteArrayOf(21, 22), appends.last())
+            assertTrue(proof.manager.isListening.value)
+          } finally {
+            if (held) transport.unlock(lockOwner)
+            proof.manager.stopAllCapture()
+            frames.offer(byteArrayOf())
+            capture?.join(5_000)
+            assertFalse("Mute capture worker must terminate", capture?.isAlive == true)
+            proof.drainCancelledCapture()
+          }
+        }
+      } finally {
+        org.robolectric.shadows.ShadowAudioRecord
+          .clearSource()
+      }
+    }
+
+  @Test
   fun realtimeAudioFramesStreamUntilPlaybackOrCancellationStarts() {
     val manager = createManager()
 
@@ -3395,6 +4591,22 @@ class TalkModeManagerTest {
     assertFalse(shouldAppendRealtimeCapturedFrame(manager, 4_800))
     setPrivateField(manager, "pendingRealtimeOutputClear", null)
     assertTrue(shouldAppendRealtimeCapturedFrame(manager, 4_800))
+  }
+
+  @Test
+  fun realtimeAudioFramesPauseWhileAnotherAppHoldsTransientFocus() {
+    val app = RuntimeEnvironment.getApplication()
+    shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+    val manager = createManager()
+    AndroidAudioInputSession.open(app, 24_000, 4_800, communication = true).use { input ->
+      setPrivateField(manager, "realtimeAudioInput", input)
+      val focus = shadowOf(app.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.listener
+      focus.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+      assertFalse(shouldAppendRealtimeCapturedFrame(manager, 4_800))
+      focus.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+      assertTrue(shouldAppendRealtimeCapturedFrame(manager, 4_800))
+      setPrivateField(manager, "realtimeAudioInput", null)
+    }
   }
 
   @Test

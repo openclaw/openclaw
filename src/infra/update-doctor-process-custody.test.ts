@@ -9,6 +9,7 @@ import * as groups from "../process/child-process-tree.js";
 import type { CommandProcessIdentity } from "../process/command-process-custody.types.js";
 import { spawnCommand, withCommandProcessScope } from "../process/exec-spawn.js";
 import * as birthIdentity from "../shared/pid-alive.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import * as packageRoot from "./openclaw-root.js";
 import {
   createUpdateDoctorProcessCustody,
@@ -21,10 +22,7 @@ import { createManagedHandoffLeaseStore } from "./update-managed-service-handoff
 const directories = useAutoCleanupTempDirTracker(afterEach);
 type NativeCustody = Awaited<ReturnType<typeof nativeCustody.createManagedCommandProcessCustody>>;
 type DoctorCustody = Awaited<ReturnType<typeof retainUpdateDoctorProcesses>>;
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function doctorFixture() {
   const root = fs.realpathSync(directories.make("doctor-custody-"));
@@ -302,7 +300,7 @@ it.each(["unavailable root", "missing bound database", "inaccessible command sto
 );
 
 describe.skipIf(process.platform === "win32")("Unix custody reconciliation", () => {
-  it.each(["reservation-before-ipc", "retired-before-ipc"])(
+  it.each(["reservation-before-ipc", "retired-before-ipc", "retired-before-slot-removal"])(
     "reconciles %s against durable custody, not the IPC namespace",
     async (cut) => {
       const ctx = await nativeFixture("run", ["original", "candidate"]);
@@ -322,7 +320,11 @@ describe.skipIf(process.platform === "win32")("Unix custody reconciliation", () 
             databaseIdentity: ctx.native.databaseIdentity,
           },
           slots:
-            cut === "retired-before-ipc" ? [{ id: 1, identity: { pid: 4242, startedAt: 1 } }] : [],
+            cut === "retired-before-ipc"
+              ? [{ id: 1, identity: { pid: 4242, startedAt: 1 } }]
+              : cut === "retired-before-slot-removal"
+                ? [{ id: 1 }]
+                : [],
         }),
       );
       const doctorNative = await nativeCustody.createManagedCommandProcessCustody({
@@ -426,7 +428,6 @@ describe.skipIf(process.platform === "win32")("Unix custody reconciliation", () 
   });
 });
 
-// name, interrupted, delegated, inputReleased, running, blocked
 it.each([
   ["normal completion", false, false, undefined, false, false],
   ["unknown interruption", true, false, undefined, false, true],

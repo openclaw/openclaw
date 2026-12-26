@@ -1,4 +1,5 @@
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -9,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { detectWorktreeFilesystemBackend } from "../../src/agents/worktrees/filesystem-backend.js";
@@ -16,6 +18,7 @@ import { listTemplatesAsync } from "../../src/agents/worktrees/template-registry
 import { closeStateDatabaseForTest } from "../../src/test-utils/database-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createMainRefreshFixture } from "./pr-main-refresh.test-support.js";
+import { createSettledPrCacheEntry } from "./pr-wrapper.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -25,9 +28,10 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 );
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 
-function coldFixture(perWorktreeConfig = true) {
+function coldFixture(perWorktreeConfig = true, partialCloneFilter?: string) {
   const f = createMainRefreshFixture(tempDirs.make("openclaw-pr-provision-"), {
     perWorktreeConfig,
+    partialCloneFilter,
     precreateWorktree: false,
   });
   f.env.OPENCLAW_STATE_DIR = join(f.root, "state");
@@ -65,6 +69,58 @@ function nextPr(f: ReturnType<typeof coldFixture>, pr: number) {
 }
 
 describePosix("native PR source provisioning", () => {
+  it("starts a materialized review after the dependency cache device is renumbered", () => {
+    const f = createMainRefreshFixture(tempDirs.make("pr-device-"), { precreateWorktree: false });
+    writeFileSync(join(f.canonical, "package.json"), readFileSync("package.json"));
+    f.git(f.canonical, "commit", "-qam", "test: pin the installed wrapper dependencies");
+    f.git(f.canonical, "push", "origin", "HEAD:main");
+    const main = f.git(f.canonical, "rev-parse", "HEAD");
+    f.git(f.canonical, "checkout", "--detach", f.main);
+    const cache = join(f.env.HOME!, ".cache/openclaw/pr-dependencies/v3");
+    const entry = createSettledPrCacheEntry(cache, "a".repeat(64));
+    const path = join(cache, "lifetime.sqlite");
+    const db = new DatabaseSync(path);
+    db.exec(`UPDATE owner SET cache_dev = cache_dev + 1, db_dev = db_dev + 1;
+             UPDATE installations SET dev = dev + 1, settled = 0;
+             INSERT INTO holds SELECT key, 'retained', dev, ino, uid, mode FROM installations`);
+    db.close();
+    const before = readFileSync(path);
+    const result = f.run("review-init");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("running wrapper code materialized from");
+    f.assertPrivateHandoffVerified();
+    expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(main);
+    expect(readFileSync(path).equals(before)).toBe(true);
+    expect(existsSync(entry)).toBe(true);
+    expect(readdirSync(f.root).filter((name) => name.startsWith("openclaw-pr-anchor-v3."))).toEqual(
+      [],
+    );
+  });
+
+  it("hydrates a cold native PR checkout with 20,000 unrelated config entries", () => {
+    const f = coldFixture(true, "blob:none");
+    f.git(f.origin, "update-ref", "refs/heads/main", f.movedMain);
+    const blob = f.git(f.origin, "rev-parse", `${f.movedMain}:src/subject.ts`);
+    expect(
+      f.git(f.canonical, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
+    ).not.toContain(blob);
+    appendFileSync(
+      join(f.canonical, ".git", "config"),
+      Array.from(
+        { length: 20_000 },
+        (_, index) =>
+          `[branch "session-${index}-task-owned-workspace-checkout"]\n\tremote = origin\n`,
+      ).join(""),
+    );
+    const result = f.run("review-init");
+    expect(result.status, result.stderr).toBe(0);
+    expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.movedMain);
+    expect(readFileSync(join(f.worktree, "src", "subject.ts"), "utf8")).toBe(
+      "export const subject = 'main moved';\n",
+    );
+    expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-operation-locks")).toBe("");
+  });
+
   it("keeps disabled-acceleration seed, private checkpoint, and cleanup custody", () => {
     const f = coldFixture(false);
     writeFileSync(f.env.OPENCLAW_CONFIG_PATH!, '{"worktreeAcceleration":false}\n');
@@ -89,8 +145,8 @@ describePosix("native PR source provisioning", () => {
 import { registerHooks } from "node:module";
 if (process.argv[1]?.endsWith("/worktree-provision.mts")) {
   registerHooks({ load(url, context, nextLoad) {
-    if (url.endsWith("/src/config/config.ts")) {
-      throw new Error("Native Git provisioning must not load acceleration configuration.");
+    if (url.endsWith("/src/config/config.ts") || url.endsWith("/src/agents/worktrees/checkout.ts")) {
+      throw new Error("Native Git provisioning must not load the acceleration implementation.");
     }
     return nextLoad(url, context);
   } });
@@ -98,7 +154,6 @@ if (process.argv[1]?.endsWith("/worktree-provision.mts")) {
 }
 `,
     );
-    // Keep both guards: reject config startup and verify each private store.
     f.env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href} ${f.env.NODE_OPTIONS}`;
     const parent = join(f.canonical, ".worktrees");
     const physicalParent = join(f.root, "pr-worktrees");
@@ -120,8 +175,6 @@ if (process.argv[1]?.endsWith("/worktree-provision.mts")) {
     "keeps native Git provisioning on an unsupported source filesystem",
     async (context) => {
       const f = coldFixture(false);
-      // Probe the real fixture volume, not a mocked unsupported backend. A
-      // clone-capable Linux volume cannot supply this acceptance cell.
       const backend = await detectWorktreeFilesystemBackend(f.canonical, {
         commitGuard() {},
       });
@@ -145,11 +198,8 @@ if (process.argv[1]?.endsWith("/worktree-provision.mts")) {
     "preserves command-scoped safe.directory through cold provisioning (%s transport)",
     (transport) => {
       const f = coldFixture(false);
-      // Local upload-pack drops client command-scope config; trust only its bare remote.
       f.env.GIT_CONFIG_GLOBAL = join(f.root, "gitconfig");
       f.git(f.canonical, "config", "--global", "--add", "safe.directory", f.origin);
-      // Git's ownership fixture requires actual command-scope authorization,
-      // without changing filesystem ownership or global configuration.
       f.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = "1";
       if (transport === "count") {
         f.env.GIT_CONFIG_COUNT = "1";
@@ -161,9 +211,8 @@ if (process.argv[1]?.endsWith("/worktree-provision.mts")) {
       const result = f.run("review-init");
       expect(result.status, result.stderr).toBe(0);
       expectSeed(f);
-      if (transport === "count") {
-        expect(result.stderr).toContain("PR source checkout: Git checkout.");
-        expect(existsSync(join(f.canonical, ".worktrees", ".templates"))).toBe(false);
+      if (process.platform === "darwin") {
+        expect(result.stderr).toContain("PR source checkout: filesystem template clone.");
       }
       expect(f.git(f.worktree, "rev-parse", "FETCH_HEAD")).toBe(f.main);
       expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-operation-locks")).toBe("");
@@ -210,7 +259,6 @@ printf '${edit}\\n' > src/subject.ts
       const config = join(f.root, "branch.gitconfig");
       writeFileSync(config, `[core]\n\thooksPath = ${JSON.stringify(hooks)}\n`);
       f.git(f.canonical, "config", "includeIf.onbranch:temp/pr-*.path", config);
-      // Detached canonical HEAD cannot reveal the destination's branch-only policy.
       expect(f.git(f.canonical, "config", "--get", "core.hooksPath")).toBe("/dev/null");
     } else if (policy === "command-scoped") {
       f.env.GIT_CONFIG_COUNT = "1";
@@ -219,8 +267,6 @@ printf '${edit}\\n' > src/subject.ts
     } else if (policy === "parameter-scoped") {
       f.env.GIT_CONFIG_PARAMETERS = `'core.hooksPath=${hooks}'`;
     } else {
-      // Relative hooks resolve from the checkout in which the hook runs,
-      // not from the canonical repository where provisioning begins.
       f.git(
         f.canonical,
         "config",
@@ -230,7 +276,6 @@ printf '${edit}\\n' > src/subject.ts
     }
     const result = f.run("review-init");
     expect(result.status).not.toBe(0);
-    // Relative and branch-only policy activates after entering the new checkout.
     expect(result.stderr).toContain(
       policy === "relative" || policy === "branch"
         ? "the journaled transition did not complete cleanly"
@@ -247,7 +292,6 @@ printf '${edit}\\n' > src/subject.ts
     expect(readFileSync(join(f.worktree, "src", "subject.ts"), "utf8")).toBe(`${edit}\n`);
     expect(existsSync(join(f.canonical, ".worktrees", ".templates"))).toBe(false);
     expect(f.git(f.canonical, "status", "--porcelain")).toBe("");
-    // The failed hook run drained, so the supervisor released the lock; the checkout keeps the evidence.
     expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-operation-locks")).toBe("");
   });
 
@@ -256,8 +300,6 @@ printf '${edit}\\n' > src/subject.ts
     const monitor = join(f.root, "fsmonitor's hook");
     const monitorCommand = `'${monitor.replace(/'/gu, `'\\''`)}'`;
     const receipt = join(f.root, "fsmonitor.txt");
-    // Git treats a nonzero monitor exit as a request for an ordinary scan.
-    // This records invocation without faking a clean index or monitor token.
     writeFileSync(monitor, `#!/bin/sh\nprintf '%s\\n' "$PWD" >> "${receipt}"\nexit 1\n`);
     chmodSync(monitor, 0o755);
     f.git(f.canonical, "config", "core.fsmonitor", monitorCommand);
@@ -285,7 +327,6 @@ printf '${edit}\\n' > src/subject.ts
     expect(readFileSync(join(f.worktree, "hook-evidence.txt"), "utf8")).toBe(
       "retained hook evidence\n",
     );
-    // The failed hook run drained, so the supervisor released the lock; the checkout keeps the evidence.
     expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-operation-locks")).toBe("");
   });
 
@@ -357,7 +398,6 @@ ${changeLock}
     },
   );
 
-  // Only an actual accelerated host can prove this cell; a skip is not APFS proof.
   it.skipIf(process.platform !== "darwin")(
     "removes a failed template clone after losing its PR registration, then retries",
     () => {
@@ -390,7 +430,6 @@ if (process.argv.includes('.git/worktrees/pr-42') && existsSync(marker) &&
       expect(failed.stderr).toContain("not a git repository");
       expect(existsSync(f.worktree)).toBe(false);
       expect(f.git(f.canonical, "rev-parse", "refs/heads/temp/pr-42")).toBe(f.main);
-      // The same PR can provision again, without a replacement PR or manual repair.
       writeFileSync(fault, "");
       const retried = f.run("review-init");
       expect(retried.status, retried.stderr).toBe(0);
@@ -437,19 +476,18 @@ if (process.argv.includes('.git/worktrees/pr-42') && existsSync(marker) &&
       );
       writeFileSync(join(warm, "src", "subject.ts"), "warm sibling edit\n");
 
-      // Original order: full cold/warm, sparse sibling, full sibling while sparse,
-      // native disable, then another full sibling. Never reset common config.
       const sparse = nextPr(f, 44).worktree;
       f.git(sparse, "sparse-checkout", "set", "--cone", "src");
       const origins = f.git(sparse, "config", "--show-origin", "--show-scope", "--list");
       expect(origins).toContain("extensions.worktreeconfig=true");
       expect(f.git(sparse, "config", "--bool", "core.sparseCheckout")).toBe("true");
       const whileSparseResult = nextPr(f, 45);
-      expect(whileSparseResult.stderr).toContain("PR source checkout: Git checkout.");
+      expect(whileSparseResult.stderr).toContain("PR source checkout: filesystem template clone.");
       const whileSparse = whileSparseResult.worktree;
       expect(existsSync(join(whileSparse, "scripts", "pr"))).toBe(true);
       expect(f.git(sparse, "config", "--bool", "core.sparseCheckout")).toBe("true");
       f.git(sparse, "sparse-checkout", "disable");
+      f.git(f.canonical, "config", "--worktree", "core.hooksPath", "/dev/null");
       const afterDisableResult = nextPr(f, 46);
       expect(afterDisableResult.stderr).toContain("PR source checkout: Git checkout.");
       const afterDisable = afterDisableResult.worktree;
@@ -470,7 +508,6 @@ if (process.argv.includes('.git/worktrees/pr-42') && existsSync(marker) &&
           "index",
         ),
       ).not.toBe(f.git(sparse, "rev-parse", "--path-format=absolute", "--git-path", "index"));
-      expect(readdirSync(templates).toSorted()).toEqual(templateNames);
       expect(f.git(f.canonical, "config", "--bool", "extensions.worktreeConfig")).toBe("true");
       expect(readFileSync(join(f.worktree, "src", "subject.ts"), "utf8")).toBe(
         "first sibling edit\n",

@@ -14,6 +14,7 @@ import {
   type BootRecordOwner,
 } from "./boot-record.ts";
 import type { ApplicationGatewayConnection } from "./gateway.ts";
+import { retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { clearWarmBootState } from "./warm-boot-retirement.ts";
 
@@ -41,12 +42,12 @@ export function readCredentialBootRecord(
     : null;
 }
 
-/** Credential admission owns both the read boot record and its successor hello. */
 export function createGatewayCredentials(ownsWarmBoot: boolean) {
   const canOwnWarmBoot = ownsWarmBoot && !isRemoteControlUiIngress();
   let scope: string | undefined;
   let capturedOwner: BootRecordOwner | undefined;
   let liveOwner: BootRecordOwner | undefined;
+  let hasReceivedHello = false;
   return {
     get hasWarmBoot() {
       return capturedOwner !== undefined;
@@ -79,14 +80,25 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
         return;
       }
       const credentials = resolveBootRecordAuth(auth, token);
-      // A hello does not mean persistence replaced the captured record yet. Keep
-      // that exact owner through rejection/credential edits, especially v2 records
-      // whose credential fingerprint predates the server recovery scope.
       liveOwner = auth?.recoveryScope
         ? { recoveryScope: auth.recoveryScope }
         : credentials
           ? bootRecordOwner(credentials)
           : undefined;
+    },
+    connectionAfterHello(connection: ApplicationGatewayConnection, controlUiBuildFresh: boolean) {
+      const preserveInitialConnection =
+        !hasReceivedHello &&
+        controlUiBuildFresh &&
+        !connection.bootstrapToken &&
+        connection.bootstrapProfile === undefined;
+      hasReceivedHello = true;
+      return preserveInitialConnection
+        ? connection
+        : { ...connection, bootstrapToken: "", bootstrapProfile: undefined };
+    },
+    acceptRecoveryScope(gatewayUrl: string, recoveryScope?: string): void {
+      retirePluginRecoveryStorage(gatewayUrl, recoveryScope);
     },
     retire(clearCaches: boolean): void {
       const gatewayScope = scope;
@@ -94,12 +106,12 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       if (liveOwner && !sameBootRecordOwner(capturedOwner, liveOwner)) {
         owners.push(liveOwner);
       }
-      // Retirement observers may synchronously start a replacement connection.
       capturedOwner = undefined;
       liveOwner = undefined;
       if (!gatewayScope) {
         return;
       }
+      retirePluginRecoveryStorage(gatewayScope);
       const clear = clearCaches ? clearWarmBootState : clearBootRecords;
       for (const owner of owners) {
         void clear(gatewayScope, owner);

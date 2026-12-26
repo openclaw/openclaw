@@ -14,6 +14,7 @@ suite.define(() => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page, scenario());
       const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
+      await input.press("Tab");
       const prompt = "Fix the weird timing for automations.\nThen land the PR.";
       await input.fill(prompt);
       const start = palette.getByRole("button", {
@@ -29,7 +30,6 @@ suite.define(() => {
       expect(key).toMatch(/^agent:main:dashboard:[\da-f-]{36}$/u);
       await input.waitFor({ state: "hidden" });
 
-      // The Gateway commits the untitled row before it answers; open it from the sidebar.
       const row = {
         ...createControlUiSessionRow(key, "", Date.now()),
         displayName: undefined,
@@ -62,7 +62,7 @@ suite.define(() => {
         .poll(() => bubble.textContent())
         .toContain("Fix the weird timing for automations.");
       const indicator = preview.locator(".chat-thread-inner .chat-working-indicator");
-      await expect.poll(() => indicator.textContent()).toContain("Starting…");
+      await expect.poll(() => indicator.textContent()).toContain("Starting");
       await expect.poll(() => indicator.textContent()).toMatch(/\d+s/u);
       expect(await preview.locator(".chat-pane__session-title").first().textContent()).toBe(
         "New session",
@@ -81,7 +81,7 @@ suite.define(() => {
       const retry = await gateway.waitForRequest("sessions.create", { after: 1 });
       expect(retry.params).toMatchObject({ key, message: prompt });
       await expect.poll(() => preview.textContent()).not.toContain("Fixture refused this start");
-      await expect.poll(() => indicator.textContent()).toContain("Starting…");
+      await expect.poll(() => indicator.textContent()).toContain("Starting");
 
       await gateway.resolveDeferred("sessions.create", {
         key,
@@ -89,7 +89,6 @@ suite.define(() => {
         runStarted: true,
         runId: "preview-run",
       });
-      // The same route mounts the real conversation with the accepted prompt.
       await expect.poll(() => preview.count()).toBe(0);
       const conversation = page.locator(".chat-thread .chat-group.user");
       await expect

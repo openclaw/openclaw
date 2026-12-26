@@ -1,8 +1,19 @@
+import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { expect, it, vi } from "vitest";
 import * as lookup from "../../gateway/session-utils-store-lookup.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
+import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import * as snapshots from "../../infra/sqlite-snapshot-source.js";
+import { workerTaskPoolEntrypoints } from "../../infra/worker-task-pool-runtime.test-support.js";
+import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import type {
+  PoolFixtureInput,
+  PoolFixtureResult,
+} from "../../infra/worker-task-pool.test-support.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import * as queues from "../../shared/store-writer-queue.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import {
@@ -16,11 +27,67 @@ import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import {
   withSessionEntriesFromStoreInWorker,
   withSessionEntriesFromStoresInWorker,
+  withSessionStoreReaderInWorker,
 } from "./session-entry-read-runtime.js";
 import type { PreparedSessionEntryWorkerRead } from "./session-entry-read-runtime.types.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
 import { readExactSessionEntriesWithLifecycleAsync } from "./session-entry-read.worker.js";
+import * as targetPreparation from "./session-store-target-runtime.js";
 import * as preparation from "./session-transcript-worker-resources.js";
+
+it("keeps admitted source guards in memory after reading through the worker", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    const sessionKey = "agent:main:retained-source";
+    replaceSessionEntrySync(
+      { agentId: "main", env, sessionKey },
+      { sessionId: "retained-source", updatedAt: 1 },
+    );
+    await withSessionStoreReaderInWorker(
+      { agentId: "main", storePath: database.path, env },
+      async ({ reader, assertCurrent }) => {
+        const read = await reader.readExactEntries({ sessionKeys: [sessionKey], env });
+        expect(read.entries[0]?.entry.sessionId).toBe("retained-source");
+        const stat = vi.spyOn(fs, "statSync");
+        syncBuiltinESMExports();
+        try {
+          for (let index = 0; index < 5; index++) {
+            assertCurrent();
+          }
+          expect(stat).not.toHaveBeenCalled();
+        } finally {
+          stat.mockRestore();
+          syncBuiltinESMExports();
+        }
+      },
+      { capturePhysicalSource: true },
+    );
+  }));
+
+it("retires a preparation-only worker under memory pressure and can prepare again", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    const request = { storePath: database.path };
+    await closeOpenClawAgentDatabasesAsync();
+    const lane = preparation.sessionStoreLane;
+    try {
+      const first = await preparation.prepareSessionStoreCandidatesInWorker(request);
+      expect(first.candidates).not.toHaveLength(0);
+      expect(lane.pool.getSnapshot().workers).toBe(1);
+      channel("openclaw.memory.critical").publish(true);
+      await lane.rotation;
+      expect(lane.pool.getSnapshot().workers).toBe(0);
+
+      const reopened = await preparation.prepareSessionStoreCandidatesInWorker(request);
+      expect(reopened).toEqual(first);
+      expect(lane.pool.getSnapshot().workers).toBe(1);
+      channel("openclaw.memory.critical").publish(true);
+      await lane.rotation;
+      expect(lane.pool.getSnapshot().workers).toBe(0);
+    } finally {
+      await preparation.rotateDatabaseWorkers(lane);
+    }
+  }));
 
 it("projects worker discovery config while retaining the host configuration owner", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
@@ -35,10 +102,10 @@ it("projects worker discovery config while retaining the host configuration owne
       session: { store: database.path },
       gateway: { port: 19471 },
     };
-    const run = preparation.targetDiscoveryLane.pool.run.bind(preparation.targetDiscoveryLane.pool);
+    const run = preparation.sessionStoreLane.pool.run.bind(preparation.sessionStoreLane.pool);
     const capturedConfigs: OpenClawConfig[] = [];
     const dispatch = vi
-      .spyOn(preparation.targetDiscoveryLane.pool, "run")
+      .spyOn(preparation.sessionStoreLane.pool, "run")
       .mockImplementation((prepare, options) =>
         run(async () => {
           const input = await (typeof prepare === "function" ? prepare() : prepare);
@@ -83,6 +150,22 @@ it.each(["title", "retirement"] as const)("retains ordinary list source across %
     const sessionKey = "agent:main:list-source";
     const scope = { agentId: "main", env, sessionKey };
     replaceSessionEntrySync(scope, { sessionId: "list-source", updatedAt: 1, label: "before" });
+    const realpath = vi.spyOn(fs.realpathSync, "native");
+    const prepare = targetPreparation.prepareSessionStoreReaderCandidates;
+    const preparationCalls: number[] = [];
+    const capture = vi
+      .spyOn(targetPreparation, "prepareSessionStoreReaderCandidates")
+      .mockImplementation(async (...args) => {
+        const before = realpath.mock.calls.length;
+        try {
+          return await prepare(...args);
+        } finally {
+          preparationCalls.push(
+            realpath.mock.calls.slice(before).filter(([pathname]) => pathname === database.path)
+              .length,
+          );
+        }
+      });
     const source = await withSessionEntriesFromStoreInWorker(
       {
         agentId: "main",
@@ -96,7 +179,11 @@ it.each(["title", "retirement"] as const)("retains ordinary list source across %
         expect(read.result.source).toBeDefined();
         return read.result.source!;
       },
-    );
+    ).finally(() => {
+      capture.mockRestore();
+      realpath.mockRestore();
+    });
+    expect(preparationCalls).toEqual([0]);
     if (change === "title") {
       replaceSessionEntrySync(scope, { sessionId: "list-source", updatedAt: 2, label: "after" });
       expect(() => assertCapturedSessionEntryReadSource(source, database)).not.toThrow();
@@ -161,7 +248,6 @@ it.each([false, true])(
                   expect(inner.result.snapshotSource ?? inner.result.source).toEqual(source);
                 });
                 expect(qualify.mock.calls.length).toBe(count);
-                // The caller owns its live guard; this reader must not repeat its physical checks.
                 if (!inspection) {
                   expect(stat.mock.calls.length + realpath.mock.calls.length - ownerCalls).toBe(0);
                 }
@@ -185,55 +271,56 @@ it.each([false, true])(
     }),
 );
 
-it("rejects a locator retargeted after worker qualification before the original snapshot read", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const { env } = state;
-    const sessionKey = "agent:main:prepared-alias";
-    const original = openOpenClawAgentDatabase({ agentId: "main", env });
-    replaceSessionEntrySync(
-      { agentId: "main", env, sessionKey },
-      { sessionId: "original", updatedAt: 1 },
-    );
-    const replacement = openOpenClawAgentDatabase({ agentId: "other", env });
-    const originalPath = original.path;
-    const replacementPath = replacement.path;
-    await closeOpenClawAgentDatabasesAsync();
-    const alias = state.path("selected.sqlite");
-    fs.symlinkSync(originalPath, alias);
-    const prepare = preparation.prepareSessionStoreCandidatesInWorker;
-    const qualify = vi
-      .spyOn(preparation, "prepareSessionStoreCandidatesInWorker")
-      .mockImplementation(async (request) => {
-        const result = await prepare(request);
-        fs.unlinkSync(alias);
-        fs.symlinkSync(replacementPath, alias);
-        return result;
-      });
-    const consumed = vi.fn(async () => undefined);
-    try {
-      await expect(
-        withArtifactPreservingStateReads(
-          () =>
-            withSessionEntriesFromStoreInWorker(
-              {
-                agentId: "main",
-                storePath: alias,
-                env,
-                sessionKeys: [sessionKey],
-                projection: "full",
-              },
-              consumed,
-            ),
-          { agentDatabases: true },
-        ),
-      ).rejects.toThrow(/changed|captured discovery custody/);
-      expect(consumed).not.toHaveBeenCalled();
-    } finally {
-      qualify.mockRestore();
-    }
-  }));
+it.each([false, true])(
+  "rejects a locator retargeted after qualification (inspection=%s)",
+  (inspection) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { env } = state;
+      const sessionKey = "agent:main:prepared-alias";
+      const original = openOpenClawAgentDatabase({ agentId: "main", env });
+      replaceSessionEntrySync(
+        { agentId: "main", env, sessionKey },
+        { sessionId: "original", updatedAt: 1 },
+      );
+      const replacement = openOpenClawAgentDatabase({ agentId: "other", env });
+      const originalPath = original.path;
+      const replacementPath = replacement.path;
+      await closeOpenClawAgentDatabasesAsync();
+      const alias = state.path("selected.sqlite");
+      fs.symlinkSync(originalPath, alias);
+      const prepare = targetPreparation.prepareSessionStoreReaderCandidates;
+      const qualify = vi
+        .spyOn(targetPreparation, "prepareSessionStoreReaderCandidates")
+        .mockImplementation(async (...args) => {
+          const result = await prepare(...args);
+          fs.unlinkSync(alias);
+          fs.symlinkSync(replacementPath, alias);
+          return result;
+        });
+      const consumed = vi.fn(async () => undefined);
+      try {
+        const read = () =>
+          withSessionEntriesFromStoreInWorker(
+            {
+              agentId: "main",
+              storePath: alias,
+              env,
+              sessionKeys: [sessionKey],
+              projection: "full",
+            },
+            consumed,
+          );
+        await expect(
+          inspection ? withArtifactPreservingStateReads(read, { agentDatabases: true }) : read(),
+        ).rejects.toThrow(/changed|captured discovery custody/);
+        expect(consumed).not.toHaveBeenCalled();
+      } finally {
+        qualify.mockRestore();
+      }
+    }),
+);
 
-it("keeps an inspection alias behind an accepted writer on its canonical physical FIFO", () =>
+it.each([false, true])("keeps an alias behind its physical FIFO (inspection=%s)", (inspection) =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { env } = state;
     const database = openOpenClawAgentDatabase({ agentId: "main", env });
@@ -262,7 +349,10 @@ it("keeps an inspection alias behind an accepted writer on its canonical physica
     const enqueue = queues.runQueuedStoreWrite;
     const queued = vi.spyOn(queues, "runQueuedStoreWrite").mockImplementation((request) => {
       const pending = enqueue(request);
-      if (request.label === "agent database ordered read admission") {
+      const label = inspection
+        ? "agent database ordered read admission"
+        : "agent database write admission";
+      if (request.label === label) {
         expect(request.storePath).toBe(fs.realpathSync(database.path));
         expect(request.queues.get(request.storePath)?.pending).toHaveLength(1);
         enqueued.resolve();
@@ -273,23 +363,23 @@ it("keeps an inspection alias behind an accepted writer on its canonical physica
       (reads: readonly PreparedSessionEntryWorkerRead[]) =>
         reads[0]?.result.entries[0]?.entry.sessionId,
     );
-    const pending = withArtifactPreservingStateReads(
-      () =>
-        withSessionEntriesFromStoresInWorker(
-          [
-            {
-              agentId: "main",
-              storePath: alias,
-              env,
-              sessionKeys: [sessionKey],
-              projection: "full",
-            },
-          ],
-          consume,
-          { ordered: true },
-        ),
-      { agentDatabases: true },
-    );
+    const read = () =>
+      withSessionEntriesFromStoresInWorker(
+        [
+          {
+            agentId: "main",
+            storePath: alias,
+            env,
+            sessionKeys: [sessionKey],
+            projection: "full",
+          },
+        ],
+        consume,
+        { ordered: true },
+      );
+    const pending = inspection
+      ? withArtifactPreservingStateReads(read, { agentDatabases: true })
+      : read();
     try {
       await Promise.race([
         enqueued.promise,
@@ -307,7 +397,176 @@ it("keeps an inspection alias behind an accepted writer on its canonical physica
       await Promise.allSettled([writer, pending]);
       queued.mockRestore();
     }
+  }),
+);
+
+it("waits out a saturated store lane instead of failing a chat session read", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    const key = "agent:main:capacity-wait";
+    replaceSessionEntrySync(
+      { agentId: "main", env, sessionKey: key },
+      { sessionId: "capacity-wait", updatedAt: 1 },
+    );
+    const cfg = {
+      agents: { entries: { main: {} } },
+      session: { store: database.path },
+    } as OpenClawConfig;
+    const lane = preparation.sessionStoreLane;
+    const realRun = lane.pool.run.bind(lane.pool);
+    const capacity = createDeferredCore();
+    const refused = createDeferredCore();
+    let calls = 0;
+    const run = vi.spyOn(lane.pool, "run").mockImplementation(async (prepare, options) => {
+      if (calls++ === 0) {
+        refused.resolve();
+        throw new WorkerTaskError(
+          "worker task capacity reached [task=sessionTranscript.session-target-prepare pool pending tasks: pendingTasks=128 maxPendingTasks=128 inputBytes=1]",
+          "overloaded",
+          { capacityAvailable: capacity.promise },
+        );
+      }
+      return realRun(prepare, options);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const read = lookup.withGatewaySessionStoreTarget(
+        { cfg, key, agentId: "main", env, projection: "full" },
+        (target) => target.store[key]?.sessionId,
+      );
+      const outcome = Promise.allSettled([read]);
+      let settled = false;
+      void outcome.then(() => {
+        settled = true;
+      });
+      await refused.promise;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(settled).toBe(false);
+      expect(run).toHaveBeenCalledTimes(1);
+      capacity.resolve();
+      await expect(read).resolves.toBe("capacity-wait");
+      expect(calls).toBeGreaterThan(1);
+      await outcome;
+    } finally {
+      capacity.resolve();
+      refused.resolve();
+      vi.useRealTimers();
+      run.mockRestore();
+    }
   }));
+
+it("rechecks capacity when competing session reads wake for the same slot", async () => {
+  const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
+    workerUrl: resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker),
+    maxWorkers: 1,
+    maxPendingTasks: 1,
+    idleTimeoutMs: 0,
+  });
+  try {
+    const labels = ["first", "second", "third"];
+    let submissions = 0;
+    const replies = await Promise.all(
+      labels.map((label) =>
+        preparation.runSessionReadWithCapacityWait(() => {
+          submissions++;
+          return pool.run({ label }, { inputBytes: 16 });
+        }),
+      ),
+    );
+    expect(replies.map((reply) => reply.label)).toEqual(labels);
+    expect(submissions).toBe(5);
+  } finally {
+    await pool.close();
+  }
+});
+
+it("bounds the capacity wait and keeps the pool's retry hint", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const capacity = createDeferredCore();
+    const overloaded = new WorkerTaskError("worker task capacity reached", "overloaded", {
+      capacityAvailable: capacity.promise,
+    });
+    const run = vi.fn().mockRejectedValue(overloaded);
+    const pending = preparation.runSessionReadWithCapacityWait(run, 25);
+    const outcome = Promise.allSettled([pending]);
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(24);
+    expect(settled).toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).rejects.toBe(overloaded);
+    expect(run).toHaveBeenCalledTimes(1);
+    await outcome;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the deadline and reports the latest budget when a competing reader takes the slot", async () => {
+  const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
+    workerUrl: resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker),
+    maxWorkers: 1,
+    maxPendingTasks: 2,
+    maxPendingBytes: 32,
+    idleTimeoutMs: 0,
+  });
+  const held = createDeferredCore<PoolFixtureInput>();
+  const work = [
+    pool.run({ label: "first" }, { inputBytes: 1 }),
+    pool.run({ label: "second" }, { inputBytes: 1 }),
+  ];
+  try {
+    const refused = await pool
+      .run({ label: "read" }, { inputBytes: 16 })
+      .catch((error: unknown) => error);
+    assert(refused instanceof WorkerTaskError && refused.capacityAvailable);
+    expect(refused.message).toContain("pool pending tasks");
+    await Promise.all(work);
+    work.push(pool.run(() => held.promise, { inputBytes: 24 }));
+    const first = createDeferredCore();
+    const run = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        await first.promise;
+        throw refused;
+      })
+      .mockResolvedValue("unexpected retry");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const pending = preparation.runSessionReadWithCapacityWait(run, 25);
+    const failure = pending.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(20);
+    first.resolve();
+    await vi.advanceTimersByTimeAsync(5);
+    const error = await failure;
+    assert(error instanceof WorkerTaskError && error.capacityAvailable);
+    expect(error.code).toBe("overloaded");
+    expect(error.message).toContain("pool pending bytes: pendingBytes=24");
+    expect(error.capacityAvailable).not.toBe(refused.capacityAvailable);
+    expect(run).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+    held.resolve({ label: "competing" });
+    await Promise.allSettled(work);
+    await pool.close();
+  }
+});
+
+it("stops waiting for capacity when the caller aborts", async () => {
+  const capacity = createDeferredCore();
+  const overloaded = new WorkerTaskError("worker task capacity reached", "overloaded", {
+    capacityAvailable: capacity.promise,
+  });
+  const controller = new AbortController();
+  const run = vi.fn().mockRejectedValue(overloaded);
+  const pending = preparation.runSessionReadWithCapacityWait(run, 5_000, controller.signal);
+  controller.abort(new Error("session read cancelled"));
+  await expect(pending).rejects.toThrow("session read cancelled");
+  expect(run).toHaveBeenCalledOnce();
+});
 
 it.each([
   [true, false],

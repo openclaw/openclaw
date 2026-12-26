@@ -8,42 +8,28 @@ import {
   resolveProviderIdForAuth,
 } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
-import { intersectSessionPermissionModes } from "../../agents/session-permission-exec-mode.js";
 import { resolveChannelConfigActivationFacts } from "../../config/channel-config-activation.js";
 import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import { serializeConfigResolutionFacts } from "../../config/resolution-facts.js";
 import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
-import { intersectSessionToolOverrides } from "../../config/sessions/session-tool-overrides.js";
+import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import type { CronStoredJob } from "../../cron/types.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 import { parseConcreteConfigPathTokens } from "../../shared/dot-path.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
-import type { SessionEventTarget } from "./session-event-contract.js";
 
 type PolicySelection = Omit<
   Parameters<NonNullable<GetReplyOptions["onModelSelected"]>>[0],
   "thinkLevel"
 >;
 
-/** A delayed producer can retain restrictions, never replace current session authority. */
-export function narrowSessionEventSettings(
-  retained: SessionEventTarget["settings"],
-  current: SessionEventTarget["settings"],
-): NonNullable<SessionEventTarget["settings"]> {
-  return {
-    permissionMode: intersectSessionPermissionModes(
-      retained?.permissionMode,
-      current?.permissionMode,
-    ),
-    toolOverrides: intersectSessionToolOverrides(retained?.toolOverrides, current?.toolOverrides),
-  };
-}
+const MAX_CONFIG_READMISSION_ATTEMPTS = 2;
 
-/** One occurrence keeps its original policy while selected model consumers may change. */
 export function captureSessionEventConfigPolicy(
   config: OpenClawConfig,
   agentId: string,
@@ -54,28 +40,35 @@ export function captureSessionEventConfigPolicy(
   let checkedConfig = config;
   let checkedPublication = publication;
   let changed = false;
-  let matches = job ? captureScheduledSessionEventConfigPolicy(captured, agentId, job) : undefined;
+  let started = false;
+  let matches = captureSessionEventConfigRelevance(captured, agentId, job);
   return {
     get changed() {
       return changed;
     },
+    start() {
+      started = true;
+    },
+    canReadmit(attempt: number) {
+      return attempt < MAX_CONFIG_READMISSION_ATTEMPTS;
+    },
     selectModel(selection: PolicySelection) {
       if (job) {
-        matches = captureScheduledSessionEventConfigPolicy(captured, agentId, job, selection);
-        // A fallback may consume auth that an earlier provider did not need.
+        matches = captureSessionEventConfigRelevance(captured, agentId, job, selection);
         checkedConfig = config;
         checkedPublication = publication;
       }
     },
     assertCurrent(current: OpenClawConfig, routeChannels: Array<string | undefined>) {
       const currentPublication = getRuntimeConfigSnapshotMetadata();
-      if (current === checkedConfig && currentPublication === checkedPublication) {
+      if (started || (current === checkedConfig && currentPublication === checkedPublication)) {
         return;
       }
-      if (!matches?.(current, routeChannels)) {
-        // Only this recorded refusal permits the handoff owner to re-admit unstarted work.
+      if (!matches(current, routeChannels)) {
         changed = true;
-        throw new Error("Session event configuration changed; inspect the run before retrying");
+        throw new SessionWorkStartChangedError(
+          "Session event configuration changed; inspect the run before retrying",
+        );
       }
       checkedConfig = current;
       checkedPublication = currentPublication;
@@ -83,20 +76,20 @@ export function captureSessionEventConfigPolicy(
   };
 }
 
-/** Scheduled message actions re-admit their destination policy at each invocation. The
- * turn still owns its creator's channel ceilings and its automatic delivery route. */
-export function captureScheduledSessionEventConfigPolicy(
+export function captureSessionEventConfigRelevance(
   config: OpenClawConfig,
   agentId: string,
-  job: CronStoredJob,
+  job: CronStoredJob | undefined,
   selection?: PolicySelection,
 ) {
   const captured = captureRuntimeConfig(config);
   const runtimeOwnsMcpServers =
     selection?.agentRuntime === "openclaw" && selection.cliExecution === false;
-  const creatorChannel = resolveScheduledToolCallerContext({
-    scheduledToolPolicy: resolveCronJobToolPolicyContext(job, resolveCronRunToolsAllow(job)),
-  }).channel;
+  const creatorChannel =
+    job &&
+    resolveScheduledToolCallerContext({
+      scheduledToolPolicy: resolveCronJobToolPolicyContext(job, resolveCronRunToolsAllow(job)),
+    }).channel;
   const authProvider =
     selection &&
     resolveProviderIdForAuth(selection.provider, {
@@ -157,13 +150,19 @@ export function captureScheduledSessionEventConfigPolicy(
         mcp,
         channels: channelConfig,
         logging: _logging,
+        diagnostics: _diagnostics,
+        ui: _ui,
+        telemetry: _telemetry,
+        update: _update,
+        session,
         meta: _meta,
+        plugins: _plugins,
         ...global
       }: OpenClawConfig,
       profiles: ReadonlySet<string>,
     ) => ({
       ...global,
-      // OpenClaw's MCP owner revokes exact servers; native runtimes can retain raw config.
+      session: { ...session, maintenance: undefined },
       mcp: runtimeOwnsMcpServers ? { ...mcp, servers: undefined } : mcp,
       models: selection
         ? {
@@ -195,23 +194,29 @@ export function captureScheduledSessionEventConfigPolicy(
         },
         agent: {
           ...resolveAgentEntry({ agents }, agentId),
+          identity: undefined,
           modelPolicy: selection ? undefined : resolveAgentEntry({ agents }, agentId)?.modelPolicy,
         },
       },
-      channels: {
-        defaults: channelConfig?.defaults,
-        selected: channels.map((id) => [
-          id,
-          channelConfig?.[id],
-          channelConfig?.modelByChannel?.[id],
-        ]),
-      },
+      channels: job
+        ? {
+            defaults: channelConfig?.defaults,
+            selected: channels.map((id) => [
+              id,
+              channelConfig?.[id],
+              channelConfig?.modelByChannel?.[id],
+            ]),
+          }
+        : channelConfig,
       activation: resolveChannelConfigActivationFacts({ channels: channelConfig }),
     });
     const relevantPath = (path: string, profiles: ReadonlySet<string>) => {
       const tokens = parseConcreteConfigPathTokens(path);
       if (
-        tokens?.[0] === "logging" ||
+        ["logging", "diagnostics", "ui", "telemetry", "update", "plugins"].some(
+          (key) => tokens?.[0] === key,
+        ) ||
+        (tokens?.[0] === "session" && tokens[1] === "maintenance") ||
         (runtimeOwnsMcpServers && tokens?.[0] === "mcp" && tokens[1] === "servers")
       ) {
         return false;
@@ -228,7 +233,13 @@ export function captureScheduledSessionEventConfigPolicy(
             : tokens[1] !== "order" || relevantAuthProvider(key))
         );
       }
+      if (tokens?.[0] === "agents" && tokens[1] === "entries" && typeof tokens[2] === "string") {
+        return (
+          tokens[3] !== "identity" && normalizeAgentId(tokens[2]) === normalizeAgentId(agentId)
+        );
+      }
       return (
+        !job ||
         tokens?.[0] !== "channels" ||
         typeof tokens[1] !== "string" ||
         tokens[1] === "defaults" ||
@@ -255,8 +266,6 @@ export function captureScheduledSessionEventConfigPolicy(
         sourceFacts: projectFacts(source, profiles),
       };
     };
-    // The config owner supplies immutable publication/source pairs, including in-place
-    // republishes. No fingerprint or second mutable config cache belongs to this turn.
     const candidate = captureRuntimeConfig(current);
     return (
       isDeepStrictEqual(

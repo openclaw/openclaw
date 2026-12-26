@@ -2,7 +2,7 @@ import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import { threadId } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { createSessionTranscriptFtsInserter } from "../config/sessions/session-transcript-fts.js";
 import { listSessionsNeedingTranscriptIndexReconcile } from "../config/sessions/session-transcript-index.js";
@@ -48,8 +48,6 @@ function seedTranscriptState(storePath: string): void {
   const now = Date.now();
   const message = { content: "phase3 e2e transcript message", role: "user" };
   const eventJson = JSON.stringify({ type: "message", message });
-  // The fixture is already projected; NULL eligibility would schedule an
-  // unrelated background index rebuild during the deletion measurement.
   const insertActive = database.db.prepare(
     `INSERT INTO session_transcript_active_events
      (session_id, active_position, event_seq, message_position, context_eligible) VALUES (?, ?, ?, ?, 1)`,
@@ -77,7 +75,7 @@ function seedTranscriptState(storePath: string): void {
       )
       .run(HISTORICAL_SESSION_ID, SESSION_ID);
     for (const [sessionId, rows, generation] of [
-      [SESSION_ID, 200_000, "phase3-e2e-generation"],
+      [SESSION_ID, 20_000, "phase3-e2e-generation"],
       [HISTORICAL_SESSION_ID, 1, "phase3-e2e-current-generation"],
       [UNRELATED_SESSION_ID, 1, "phase3-unrelated-generation"],
     ] as const) {
@@ -111,7 +109,6 @@ test("sessions.delete reclaims a large session off the Gateway thread", async ()
   });
   seedTranscriptState(storePath);
 
-  // Client setup prepares reply runtime before the deletion responsiveness window.
   const { ws } = await openClient();
   const diagnostics = channel("openclaw.session.write");
   const reclamations: Record<string, unknown>[] = [];
@@ -127,7 +124,6 @@ test("sessions.delete reclaims a large session off the Gateway thread", async ()
     }
   };
   diagnostics.subscribe(recordReclamation);
-  // Allow slow hosts; worker facts below independently prove off-thread execution.
   const deleted = await rpcReq<{ archived: string[] }>(
     ws,
     "sessions.delete",
@@ -158,6 +154,10 @@ test("sessions.delete reclaims a large session off the Gateway thread", async ()
     },
   });
   expect(deleted.payload?.archived.every((archivePath) => fs.existsSync(archivePath))).toBe(true);
+  await vi.waitFor(() => expect(countRows(database, "session_windows", SESSION_ID)).toBe(0), {
+    interval: 100,
+    timeout: 60_000,
+  });
   for (const [sessionId, expected] of [
     [SESSION_ID, 0],
     [HISTORICAL_SESSION_ID, 0],

@@ -83,8 +83,10 @@ describe("channel ingress drain", () => {
         return await fail(...args);
       };
       const dispatched: string[] = [];
+      const onDeadLetter = vi.fn();
       const drain = createChannelIngressDrain<Payload>({
         queue,
+        onDeadLetter,
         retryPolicy: { maxAttempts: 1, deadLetterMinAgeMs: 0 },
         dispatchClaimedEvent: async (event, lifecycle) => {
           dispatched.push(event.id);
@@ -99,6 +101,7 @@ describe("channel ingress drain", () => {
       const idle = drain.waitForIdle();
       await vi.advanceTimersByTimeAsync(0);
       expect(failAttempts).toBe(1);
+      expect(onDeadLetter).not.toHaveBeenCalled();
       expect(drain.activeLaneKeys()).toEqual(new Set(["shared"]));
       expect(await drain.drainOnce()).toEqual({ started: 0 });
       expect(dispatched).toEqual(["poison"]);
@@ -106,6 +109,7 @@ describe("channel ingress drain", () => {
       await vi.advanceTimersByTimeAsync(5_000);
       await idle;
       expect(failAttempts).toBe(3);
+      expect(onDeadLetter).toHaveBeenCalledOnce();
       expect(await drain.drainOnce()).toEqual({ started: 1 });
       await drain.waitForIdle();
       expect(dispatched).toEqual(["poison", "follower"]);
@@ -121,17 +125,12 @@ describe("channel ingress drain", () => {
         queue,
         deferredLaneOccupancy: "release",
         dispatchClaimedEvent: async (_event, lifecycle) => {
-          // Ownership must already be registered when a handler defers
-          // synchronously, before its first await, or the release is undone by
-          // the post-dispatch registration and the lane stays blocked.
           lifecycle.onDeferred();
           return { kind: "deferred" };
         },
       });
 
       expect(await drain.drainOnce()).toEqual({ started: 1 });
-      // Settle the dispatch task, then read the lane state through its
-      // completion signal instead of polling.
       await drain.waitForIdle();
       expect(drain.activeLaneKeys()).toEqual(new Set());
 
@@ -296,29 +295,34 @@ describe("channel ingress drain", () => {
       const queue = createTestIngressQueue(stateDir);
       await queue.enqueue("evt-admit", { text: "x" }, { laneKey: "l1" });
 
-      let adoptCount = 0;
+      const events: string[] = [];
       const drain = createChannelIngressDrain<Payload>({
-        queue,
+        queue: {
+          ...queue,
+          complete: async (...args) => {
+            const result = await queue.complete(...args);
+            events.push("committed");
+            return result;
+          },
+        },
         dispatchClaimedEvent: async (_event, lifecycle) => {
-          // Simulate queue enqueue (defer) then reply-lane admission (adopt).
           lifecycle.onDeferred();
+          const first = lifecycle.onAdopted();
           await lifecycle.onAdopted();
-          adoptCount += 1;
-          // Second adopt from lifecycle must be a no-op for the claim.
+          events.push("joined");
+          await first;
           await lifecycle.onAdopted();
-          adoptCount += 1;
           return { kind: "deferred" };
         },
       });
 
       await drain.drainOnce();
       await drain.waitForIdle();
-      expect(adoptCount).toBe(2);
+      expect(events).toEqual(["committed", "joined"]);
       expect(await queue.listClaims()).toEqual([]);
       expect(await queue.listPending()).toEqual([]);
       const status = await queue.enqueue("evt-admit", { text: "x" });
       expect(status.kind).toBe("completed");
-      // No re-dispatch on later drain.
       const second = await drain.drainOnce();
       expect(second.started).toBe(0);
       drain.dispose();
@@ -330,7 +334,6 @@ describe("channel ingress drain", () => {
       const queue = createTestIngressQueue(stateDir);
       await queue.enqueue("old", { text: "old" }, { laneKey: "shared" });
 
-      const lifecycles: ChannelIngressDispatchLifecycle[] = [];
       const { promise: oldHold, resolve: releaseOld } = createDeferred();
       let lateAdoptError: unknown;
 
@@ -339,7 +342,6 @@ describe("channel ingress drain", () => {
         shouldSupersedePending: () => true,
         dispatchClaimedEvent: async (event, lifecycle) => {
           if (event.id === "old") {
-            lifecycles.push(lifecycle);
             await oldHold;
             try {
               await lifecycle.onAdopted();
@@ -395,7 +397,6 @@ describe("channel ingress drain", () => {
       await first.drainOnce();
       expect(firstDispatches).toEqual(["evt-peer"]);
 
-      // Live peer must not steal the in-flight claim.
       const stealAttempt = await second.recoverStaleClaims();
       expect(stealAttempt).toBe(0);
       await second.drainOnce();
@@ -405,8 +406,6 @@ describe("channel ingress drain", () => {
       await expect(first.dispose({ waitForSettlements: true })).rejects.toThrow(
         "already-aborted retained owner",
       );
-      // Aborted owners retire before an uncooperative handler returns, allowing
-      // the replacement drain to recover under the claim-token fence.
       const recovered = await second.recoverStaleClaims();
       expect(recovered).toBeGreaterThanOrEqual(1);
       await second.drainOnce();
@@ -420,8 +419,6 @@ describe("channel ingress drain", () => {
   });
 
   it("tombstone-fail after handler completed keeps ownership and never re-dispatches", async () => {
-    // Failure window: dispatch returns completed (side effects ran) but complete()
-    // write fails while phase was still dispatching — must not release for replay.
     await withTempState(async (stateDir) => {
       const queue = createTestIngressQueue(stateDir);
       await queue.enqueue("evt-completed-tombstone-fail", { text: "ran" }, { laneKey: "l1" });
@@ -435,26 +432,22 @@ describe("channel ingress drain", () => {
         queue,
         dispatchClaimedEvent: async (event) => {
           dispatches.push(event.id);
-          // Implicit complete path: return completed without calling onAdopted.
           return { kind: "completed" };
         },
       });
 
       const idle = drain.waitForIdle();
       await drain.drainOnce();
-      // 8 = module-private INGRESS_TOMBSTONE_RETRY_MAX_ATTEMPTS (drain tombstone retry bound).
       for (let i = 0; i < 8; i += 1) {
         await vi.advanceTimersByTimeAsync(180_000);
       }
       await idle;
 
       expect(dispatches).toEqual(["evt-completed-tombstone-fail"]);
-      // Claim still held — not released for replay of already-executed work.
       const claims = await queue.listClaims();
       expect(claims.map((claim) => claim.id)).toContain("evt-completed-tombstone-fail");
       expect(drain.activeLaneKeys().has("l1")).toBe(true);
 
-      // Later drain must not re-dispatch the same event.
       await drain.drainOnce();
       await drain.waitForIdle();
       expect(dispatches).toEqual(["evt-completed-tombstone-fail"]);
@@ -529,8 +522,6 @@ describe("channel ingress drain", () => {
   });
 
   it("late supersede predicate does not kill an adopted turn", async () => {
-    // Failure window: async shouldSupersedePending resolves after the pending
-    // handler has already adopted — must revalidate and no-op.
     await withTempState(async (stateDir) => {
       const queue = createTestIngressQueue(stateDir);
       await queue.enqueue("old", { text: "old" }, { laneKey: "shared" });
@@ -570,7 +561,6 @@ describe("channel ingress drain", () => {
       const secondDrain = drain.drainOnce();
       await vi.waitFor(() => expect(predicateStarted).toBe(true));
 
-      // Adopt while the supersede predicate is still pending.
       releaseOld();
       await vi.waitFor(() => expect(oldAdopted).toBe(true));
       releasePredicate(true);
@@ -709,7 +699,7 @@ describe("channel ingress drain ownership", () => {
     });
   });
 
-  it.each(["complete", "fail"] as const)(
+  it.each(["complete", "fail", "queue-cap-old", "queue-cap-new"] as const)(
     "recovers only an unadopted peer after failed %s custody",
     async (method) => {
       await withTempState(async (stateDir) => {
@@ -719,11 +709,13 @@ describe("channel ingress drain ownership", () => {
         const writing = createDeferredCore();
         const finish = createDeferredCore();
         const failure = new Error("completion write failed");
-        const write = vi.spyOn(queue, method).mockImplementation(async () => {
-          writing.resolve();
-          await finish.promise;
-          throw failure;
-        });
+        const write = vi
+          .spyOn(queue, method === "complete" ? "complete" : "fail")
+          .mockImplementation(async () => {
+            writing.resolve();
+            await finish.promise;
+            throw failure;
+          });
         const abort = new AbortController();
         const drain = createChannelIngressDrain(
           {
@@ -735,7 +727,9 @@ describe("channel ingress drain ownership", () => {
                 ? { kind: "deferred" }
                 : method === "complete"
                   ? lifecycle.onAdopted()
-                  : lifecycle.onFailed?.(new Error("poison")),
+                  : method === "fail"
+                    ? lifecycle.onFailed?.(new Error("poison"))
+                    : lifecycle.onDropped?.(method),
           },
           true,
         );

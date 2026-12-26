@@ -41,7 +41,9 @@ export function resolveComposerSkills(
       enabled:
         skill.missingDeps || skill.blocked
           ? false
-          : (readOwnEntry(toolOverrides?.skills, skill.key) ?? skill.baseEnabled),
+          : skill.learned
+            ? skill.baseEnabled
+            : (readOwnEntry(toolOverrides?.skills, skill.key) ?? skill.baseEnabled),
     })) ?? null
   );
 }
@@ -103,6 +105,7 @@ export class ComposerSkillCatalog {
                 baseEnabled,
                 ...(missingDeps ? { missingDeps: true } : {}),
                 ...(blocked ? { blocked: true } : {}),
+                ...(skill.source === "openclaw-workshop" ? { learned: true } : {}),
               };
             })
             .toSorted((left, right) => left.name.localeCompare(right.name)) ?? null;
@@ -124,7 +127,6 @@ export class ComposerSkillCatalog {
         }
       });
     this.reads.set(agentId, read);
-    // The menu opens before a renderer observes this admitted read.
     void read.catch(() => undefined);
     this.notify();
   }

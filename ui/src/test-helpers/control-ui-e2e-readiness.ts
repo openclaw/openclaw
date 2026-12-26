@@ -4,7 +4,6 @@ import type { MockGatewayWindow } from "./control-ui-e2e-contract.ts";
 
 const loadedWaitTimeoutMs = 30_000;
 
-// Loaded CI, small hosts, and cold source servers need the larger render budget.
 export let controlUiE2eWaitTimeoutMs =
   process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true" || availableParallelism() <= 4
     ? loadedWaitTimeoutMs
@@ -14,7 +13,6 @@ export function extendControlUiE2eWaitTimeoutForSourceServer(): void {
   controlUiE2eWaitTimeoutMs = loadedWaitTimeoutMs;
 }
 
-/** Selected descriptors and cached rows can render before the authoritative roster. */
 export async function waitForControlUiInitialRoster(
   page: Page,
   timeout = controlUiE2eWaitTimeoutMs,
@@ -23,7 +21,6 @@ export async function waitForControlUiInitialRoster(
     await page
       .waitForFunction(
         () => {
-          // A commit-only navigation can finish before HTML reaches the static app tag.
           if (document.readyState === "loading") {
             return false;
           }
@@ -31,7 +28,6 @@ export async function waitForControlUiInitialRoster(
             return true;
           }
           const readiness = window.openclawControlUi?.snapshot();
-          // Offline mocks cannot handshake; the app still owns boot completion.
           const offline =
             (window as MockGatewayWindow).openclawControlUiE2eGateway?.online === false;
           return readiness?.ready || (offline && readiness?.booted === true);
@@ -49,7 +45,6 @@ export async function waitForControlUiInitialRoster(
 }
 
 export function installControlUiRosterNavigationWait(page: Page): void {
-  // Preserve navigation's Response while waiting beyond the selected descriptor.
   const goto = page.goto.bind(page);
   const reload = page.reload.bind(page);
   const afterRoster = async (navigation: ReturnType<Page["goto"]>) => {
@@ -61,7 +56,6 @@ export function installControlUiRosterNavigationWait(page: Page): void {
   page.reload = async (...args) => afterRoster(reload(...args));
 }
 
-/** A sent connect request is not the delivered Gateway handshake. */
 export async function waitForControlUiGatewayReady(page: Page, timeout?: number): Promise<void> {
   await page.waitForFunction(
     () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
@@ -70,7 +64,6 @@ export async function waitForControlUiGatewayReady(page: Page, timeout?: number)
   );
 }
 
-/** Wait for both the Gateway lifecycle and its dedicated visible reconnect status. */
 export async function waitForControlUiGatewayReconnecting(page: Page): Promise<void> {
   await Promise.all([
     page.waitForFunction(
@@ -79,24 +72,21 @@ export async function waitForControlUiGatewayReconnecting(page: Page): Promise<v
       { timeout: controlUiE2eWaitTimeoutMs },
     ),
     page
-      .getByRole("button", { name: /Reconnecting…/ })
-      .or(page.locator(".gateway-status__label:visible", { hasText: "Reconnecting…" }))
+      .getByRole("button", { name: /Reconnecting/ })
+      .or(page.locator(".gateway-status__label:visible", { hasText: "Reconnecting" }))
       .first()
       .waitFor({ state: "visible", timeout: controlUiE2eWaitTimeoutMs }),
   ]);
 }
 
-/** Wait until the shell can accept the shortcut that activates the lazy terminal. */
 export async function waitForControlUiTerminalReady(page: Page): Promise<void> {
   await page.waitForFunction(
     () => window.openclawControlUi?.snapshot().terminalActivationReady === true,
   );
 }
 
-/** In-app confirms must reach full opacity before accepting clicks. */
 export async function waitForConfirmModal(
   page: Page,
-  // Callers with other open dialogs identify their intended modal before waiting for readiness.
   modal: Locator = page.locator("openclaw-modal-dialog").last(),
 ): Promise<Locator> {
   const dialog = modal.locator("dialog[open]");
@@ -116,7 +106,6 @@ export async function waitForConfirmModal(
   return modal;
 }
 
-/** Answers the confirm named `title`, which can mount after a dialog that stays open behind it. */
 export async function answerConfirmModal(page: Page, title: string | RegExp, button: string) {
   const has = page.getByRole("dialog", { name: title, exact: true });
   const modals = page.locator("openclaw-modal-dialog").filter({ has });

@@ -2,9 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Command } from "commander";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceCallRuntime } from "./runtime-entry.js";
 import { normalizeVoiceCallConfig } from "./src/config.js";
+import { VoiceCallToolSchema } from "./src/tool-schema.js";
 import type { CallRecord } from "./src/types.js";
 
 let runtimeStub: VoiceCallRuntime;
@@ -17,6 +19,14 @@ vi.mock("./runtime-entry.js", () => ({
 vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-runtime")>()),
   callGatewayFromCli: callGatewayFromCliMock,
+}));
+
+const resolveSandboxedSessionCreationMock = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+);
+vi.mock("openclaw/plugin-sdk/realtime-voice", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/realtime-voice")>()),
+  resolveSandboxedSessionCreation: resolveSandboxedSessionCreationMock,
 }));
 
 import {
@@ -392,23 +402,25 @@ it.each([Date.UTC(2026, 4, 2, 9, 18, 23), Number.POSITIVE_INFINITY])(
 );
 
 it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
-  "freezes invocation context for tool-created calls ($action)",
+  "keeps tool-created calls in the invoking agent's session scope ($action)",
   async (params) => {
     const tool = await activeTool({
       agentId: "support",
       sessionKey: "agent:support:discord:channel:general",
     });
-
-    await tool.execute("id", {
+    const args = {
       ...params,
-      to: "+15550001234",
+      to: "explicit-recipient",
       requesterSessionKey: "agent:spoofed:requester",
-      sessionKey: "agent:support:voice:call-1",
-    });
+      sessionKey: "agent:support:main",
+    };
+    expect(Value.Check(VoiceCallToolSchema, args)).toBe(true);
+
+    await tool.execute("id", args);
 
     expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith(
-      "+15550001234",
-      "agent:support:voice:call-1",
+      "explicit-recipient",
+      undefined,
       expect.objectContaining({
         agentId: "support",
         message: "Hello",
@@ -418,8 +430,97 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
   },
 );
 
-it("does not expose requester session identity to the model", () => {
-  expect(JSON.stringify(setup().tool().parameters)).not.toContain("requesterSessionKey");
+it("does not expose call or requester session keys to the model", () => {
+  expect(JSON.stringify(setup().tool().parameters)).not.toMatch(/sessionKey/i);
+});
+
+const guest = { type: "human", source: "profile", id: "guest" } as const;
+const requiredSession = { sessionId: "guest-session", createdActor: guest, sandbox: "required" };
+
+it.each(["voicecall.initiate", "voicecall.start"])(
+  "keeps a sandbox-required caller's requirement on a call placed by %s",
+  async (method) => {
+    resolveSandboxedSessionCreationMock.mockResolvedValueOnce({
+      via: "operator",
+      actor: guest,
+      sandbox: "required",
+    });
+    const { methods, service } = registerVoiceCall({
+      logger: noopLogger,
+      sessionStore: { "agent:main:main": { sessionId: "owner-main" } },
+    });
+    await service.start(createServiceContext());
+    const client = { authenticatedUserProfile: { profileId: "guest" } };
+
+    await invokeGateway(
+      methods,
+      method,
+      { to: "+15550001234", message: "Hi", requesterSessionKey: "agent:main:main" },
+      client as never,
+    );
+
+    expect(resolveSandboxedSessionCreationMock).toHaveBeenCalledWith(client, {});
+    expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith(
+      "+15550001234",
+      undefined,
+      expect.objectContaining({ sessionCreation: { actor: guest, sandbox: "required" } }),
+    );
+  },
+);
+
+it("names the answered call when a call turn places a call", async () => {
+  const { service, toolFactory } = registerVoiceCall({ logger: noopLogger });
+  await service.start(createServiceContext());
+  const place = (toolBindings?: Record<string, unknown>) =>
+    toolFactory({
+      agentId: "main",
+      sessionKey: "agent:main:voice:15550001111",
+      toolBindings,
+    }).execute("id", { action: "initiate_call", to: "+15550001234", message: "Hi" });
+  await place({ voice_call: { kind: "call-turn", callId: "call-answered" } });
+  await place();
+
+  const placed = vi.mocked(runtimeStub.manager["initiateCall"]).mock.calls.map((c) => c[2]);
+  expect(placed.map((opts) => opts?.placingCallId)).toEqual(["call-answered", undefined]);
+});
+
+it("keeps a sandboxed placing session's requirement on calls by tool or named requester", async () => {
+  const { methods, service, toolFactory } = registerVoiceCall({
+    logger: noopLogger,
+    sessionStore: { "agent:main:guest": requiredSession, "agent:main:main": { sessionId: "m" } },
+  });
+  await service.start(createServiceContext());
+  await toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:guest",
+    senderIsOwner: false,
+  }).execute("id", {
+    action: "initiate_call",
+    to: "+15550001234",
+    message: "Hi",
+  });
+  await invokeGateway(methods, "voicecall.initiate", {
+    to: "+15550001234",
+    message: "Hi",
+    requesterSessionKey: "agent:main:guest",
+  });
+  await toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    senderIsOwner: true,
+  }).execute("id", {
+    action: "initiate_call",
+    to: "+15550001234",
+    message: "Hi",
+  });
+
+  const placed = vi.mocked(runtimeStub.manager["initiateCall"]).mock.calls.map((c) => c[2]);
+  expect(placed.map((opts) => opts?.senderIsOwner)).toEqual([false, undefined, undefined]);
+  expect(placed.map((opts) => opts?.sessionCreation)).toEqual([
+    { actor: guest, sandbox: "required" },
+    { actor: guest, sandbox: "required" },
+    undefined,
+  ]);
 });
 
 it("tells the initiating model where to put an ongoing call task", () => {
@@ -449,9 +550,114 @@ it.each([true, false])("tool get_status uses persisted fallback (found=%s)", asy
   );
 });
 
+it.each([
+  { mode: "call" },
+  { to: "explicit-recipient", message: "Hello" },
+  { mode: "call", to: "explicit-recipient" },
+  { mode: "status", sid: "call-1" },
+  { action: "get_status", callId: "call-1" },
+])("advertises supported Voice Call forms %j", (params) => {
+  expect(Value.Check(VoiceCallToolSchema, params)).toBe(true);
+});
+
+it("rejects unknown tool actions without placing a call", async () => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { action: "hang_up", message: "Hello" });
+  expect(result.details.error).toContain("hang_up");
+  for (const action of [
+    "initiate_call",
+    "steer_call",
+    "continue_call",
+    "speak_to_user",
+    "send_dtmf",
+    "end_call",
+    "get_status",
+  ]) {
+    expect(result.details.error).toContain(action);
+  }
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
+it.each([42, null, {}, "", undefined, "toString"])(
+  "rejects invalid tool action %j without placing a call",
+  async (action) => {
+    const tool = await activeTool();
+    const result = await tool.execute("id", { action, message: "Hello" });
+    expect(result.details.error).toContain("action");
+    expect(result.details.error).not.toContain("+15550001234");
+    expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+  },
+);
+
+it("requires a tool action when neither mode nor to is supplied", async () => {
+  const tool = await activeTool();
+  const params = { message: "Hello" };
+  expect(Value.Check(VoiceCallToolSchema, params)).toBe(false);
+  const result = await tool.execute("id", params);
+  expect(result.details.error).toBe(
+    "action required. Valid actions: initiate_call, steer_call, continue_call, speak_to_user, send_dtmf, end_call, get_status",
+  );
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "unknown action with legacy call opt-in",
+    { action: "hangup", mode: "call", to: "+15550001234" },
+  ],
+  ["mistyped status with a recipient", { mode: "stats", sid: "call-1", to: "explicit-recipient" }],
+  ["unsupported mode without a recipient", { mode: "conversation" }],
+  ["whitespace recipient without a mode", { to: "   " }],
+  ["a call ID without an action", { to: "explicit-recipient", callId: "call-1" }],
+  ["a legacy ID without status mode", { to: "explicit-recipient", sid: "call-1" }],
+  ["digits without an action", { to: "explicit-recipient", digits: "1" }],
+])("rejects %s without placing a call", async (_name, params) => {
+  const tool = await activeTool();
+  const args = { ...params, message: "Hello" };
+  expect(Value.Check(VoiceCallToolSchema, args)).toBe(false);
+  const result = await tool.execute("id", args);
+  expect(result.details.error).toContain("action");
+  expect(result.details.error).not.toContain("+15550001234");
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ mode: "call", to: " " }, "to must be a non-empty string"],
+  [{ action: "initiate_call", to: null }, "to must be a non-empty string"],
+  [{ action: "initiate_call", mode: "status" }, "mode must be notify or conversation"],
+])("does not use the configured number for invalid call options %j", async (params, error) => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { ...params, message: "Hello" });
+  expect(result.details.error).toBe(error);
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
+it("legacy tool call mode explicitly opts into the configured number", async () => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { mode: "call" });
+  expect(result.details).toMatchObject({ initiated: true, callId: "call-1" });
+  expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith(
+    "+15550001234",
+    undefined,
+    expect.any(Object),
+  );
+});
+
+it("legacy tool status returns the requested call without placing a call", async () => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { mode: "status", sid: "call-1" });
+  expect(result.details).toMatchObject({ found: true, call: { callId: "call-1" } });
+  expect(runtimeStub.manager["getCallFromMemoryOrStore"]).toHaveBeenCalledWith("call-1");
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
 it("legacy tool status without sid returns error payload", async () => {
   const tool = await activeTool();
-  const result = await tool.execute("id", { mode: "status" });
+  const params = { mode: "status" };
+  expect(Value.Check(VoiceCallToolSchema, params)).toBe(false);
+  expect(Value.Check(VoiceCallToolSchema, { ...params, to: "explicit-recipient" })).toBe(false);
+  expect(Value.Check(VoiceCallToolSchema, { ...params, sid: " " })).toBe(false);
+  const result = await tool.execute("id", params);
   expect(String(result.details.error)).toContain("sid required");
 });
 

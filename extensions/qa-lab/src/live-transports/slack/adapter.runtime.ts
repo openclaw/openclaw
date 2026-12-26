@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as proxyCapture from "openclaw/plugin-sdk/proxy-capture";
 import type { AsyncDebugProxyCaptureReader } from "openclaw/plugin-sdk/proxy-capture";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
-import { createQaPollingErrorState } from "../../qa-transport.js";
+import { createQaPollingErrorState, type QaTransportAdapter } from "../../qa-transport.js";
 import { releaseQaCredentialLease } from "../shared/credential-lease-cleanup.js";
 import {
   acquireQaCredentialLease,
@@ -37,6 +36,10 @@ import {
   listSlackThreadMessages,
   sendSlackChannelMessage,
 } from "./slack-live.observations.js";
+import {
+  slackQaCodexApprovalExecNativeScenario,
+  slackQaCodexApprovalPluginNativeScenario,
+} from "./slack-live.scenario-implementations.js";
 import { loadSlackQaRuntime } from "./slack-plugin.runtime.js";
 
 type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
@@ -120,7 +123,7 @@ async function recordSlackObservedMessage(params: {
 
 export async function createSlackQaTransportAdapter(
   context: FactoryContext,
-): Promise<AdapterDefinition> {
+): Promise<AdapterDefinition & Pick<QaTransportAdapter, "configureScenarioGateway">> {
   const { createDebugProxyCaptureReaderAsync } = proxyCapture;
   const { createSlackWebClient, createSlackWriteClient, resolveSlackWebClientOptions } =
     loadSlackQaRuntime();
@@ -164,8 +167,6 @@ export async function createSlackQaTransportAdapter(
     flowSignal?.throwIfAborted();
   };
   const assertHandoff = options.agentE2e ? assertNativeActive : undefined;
-  // Stop admission on cancellation, but let dispatched writes retain late receipts
-  // until the SDK's HTTP deadline. This also covers uploadV2's external upload body.
   const nativeOptions = options.agentE2e
     ? {
         rejectRateLimitedCalls: true,
@@ -258,6 +259,20 @@ export async function createSlackQaTransportAdapter(
     })().catch(pollingError.capture);
   };
 
+  const scenarioId = options.scenarioIds?.length === 1 ? options.scenarioIds[0] : undefined;
+  const approvalScenario =
+    scenarioId === "slack-codex-approval-exec-native"
+      ? slackQaCodexApprovalExecNativeScenario
+      : scenarioId === "slack-codex-approval-plugin-native"
+        ? slackQaCodexApprovalPluginNativeScenario
+        : undefined;
+  const slackConfig = {
+    channelId: runtimeEnv.channelId,
+    driverBotUserId: driverIdentity.userId,
+    sutAccountId: accountId,
+    sutAppToken: runtimeEnv.sutAppToken,
+    sutBotToken: runtimeEnv.sutBotToken,
+  };
   const scenarioEnvironment = createSlackQaScenarioEnvironment({
     accountId,
     channelId: runtimeEnv.channelId,
@@ -318,8 +333,6 @@ export async function createSlackQaTransportAdapter(
       nativeMessageIds.set(message.id, sent.ts);
       busMessageIds.set(sent.ts, message.id);
       activeThreadRoots.add(nativeThreadTs ?? sent.ts);
-      // Native Slack scenarios observe their own messages. Start the shared bus
-      // observer only when a generic transport flow actually needs it.
       startPolling();
       return message;
     },
@@ -329,23 +342,23 @@ export async function createSlackQaTransportAdapter(
       busMessageIds.clear();
       activeThreadRoots.clear();
     },
-    createGatewayConfig: () =>
-      buildSlackQaConfig({} as OpenClawConfig, {
-        channelId: runtimeEnv.channelId,
-        driverBotUserId: driverIdentity.userId,
-        sutAccountId: accountId,
-        sutAppToken: runtimeEnv.sutAppToken,
-        sutBotToken: runtimeEnv.sutBotToken,
-      }),
+    createGatewayConfig: () => buildSlackQaConfig({}, slackConfig),
+    // A first config write can reload busy plugins even when only approval routing changed.
+    configureScenarioGateway: approvalScenario
+      ? (cfg, primaryModel) =>
+          buildSlackQaConfig(cfg, {
+            ...slackConfig,
+            primaryModel,
+            overrides: approvalScenario.configOverrides,
+          })
+      : undefined,
     createRuntimeEnvPatch: () => ({
       OPENCLAW_DEBUG_PROXY_ENABLED: "1",
       OPENCLAW_DEBUG_PROXY_SESSION_ID: captureSessionId,
     }),
     prepareFlow: async (input) => {
-      // The Gateway exposes its process environment on the runtime handle.
       const gateway = input.gateway as typeof input.gateway & { runtimeEnv: NodeJS.ProcessEnv };
       const captureEnv = gateway.runtimeEnv;
-      // Each read acquires admission for the current Gateway lifetime, including after restart.
       captureReader = {
         getSessionEvents: (sessionId, limit) =>
           createDebugProxyCaptureReaderAsync({ env: captureEnv }).getSessionEvents(
@@ -429,8 +442,6 @@ export async function createSlackQaTransportAdapter(
     ],
     async cleanup() {
       stopped = true;
-      // The observer owns its rejection handler, so cancellation must not hold the
-      // Gateway shutdown boundary open if the Slack SDK never settles its request.
       pollingAbort.abort();
     },
     async captureBeforeGatewayCleanup() {

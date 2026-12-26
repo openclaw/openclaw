@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { SessionEntryCohortReader } from "../config/sessions/session-entry-read-runtime.types.js";
+import type { WebSearchProviderToolExecutionContext } from "../plugins/web-provider-types.js";
 import {
   createOAuthAuthProfileStore,
   createWebSearchTestProvider,
@@ -28,11 +29,10 @@ const { resolveProviders } = vi.hoisted(() => ({
 // mock-isolation: Only fixture providers participate in tool availability, not host credentials.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: resolveProviders,
-  resolveRuntimeWebSearchProviders: resolveProviders,
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const unconfigured = "Web search is supported but not configured.";
+const unconfigured = "`web_search` is unavailable until web search is configured";
 async function expectSearch(
   expected: boolean,
   fact: boolean | undefined,
@@ -72,6 +72,91 @@ afterEach(() => {
 });
 
 it.each([
+  { model: "gpt-5.4", profile: undefined, expected: "openai:configured" },
+  { model: "gpt-5.4", profile: "openai:selected", expected: "openai:selected" },
+  { model: "gpt-5.5", profile: undefined, expected: undefined },
+])(
+  "retains the selected credential owner through search execution ($model, $profile)",
+  async ({ model, profile, expected }) => {
+    const execute = vi.fn(async () => ({ results: [] }));
+    resolveProviders.mockReturnValue([
+      createWebSearchTestProvider({
+        pluginId: "test-search",
+        id: "test-search",
+        requiresCredential: false,
+        credentialPath: "plugins.entries.test-search.config.apiKey",
+        createTool: () => ({ description: "Fixture search", parameters: {}, execute }),
+      }),
+    ]);
+    const tools = await createOpenClawToolsAsync({
+      config: {
+        agents: { defaults: { model: "openai/gpt-5.4@openai:configured" } },
+        tools: { web: { search: { provider: "test-search" } } },
+      },
+      webSearchModelSelection: { provider: "openai", model, authProfileId: profile },
+      disableMessageTool: true,
+      disablePluginTools: true,
+      wrapBeforeToolCallHook: false,
+    });
+    const search = tools.find((tool) => tool.name === "web_search");
+    expect(search).toBeDefined();
+    await search?.execute("selected-search", { query: "synthetic query" });
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "synthetic query" }),
+      expect.objectContaining({
+        modelSelection: { provider: "openai", model, authProfileId: expected },
+      }),
+    );
+  },
+);
+
+it("carries invocation authority through assembled search preparation", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const effect = vi.fn();
+  let allowed = true;
+  const assertInvocationCurrent = () => {
+    if (!allowed) {
+      throw new Error("Search invocation retired");
+    }
+  };
+  resolveProviders.mockReturnValue([
+    createWebSearchTestProvider({
+      pluginId: "test-search",
+      id: "test-search",
+      requiresCredential: false,
+      credentialPath: "plugins.entries.test-search.config.apiKey",
+      createTool: () => ({
+        description: "Fixture search",
+        parameters: {},
+        async execute(_args, context?: WebSearchProviderToolExecutionContext) {
+          entered.resolve();
+          await release.promise;
+          context?.assertCurrent?.();
+          effect();
+          return { results: [] };
+        },
+      }),
+    }),
+  ]);
+  const tools = await createOpenClawToolsAsync({
+    config: { tools: { web: { search: { provider: "test-search" } } } },
+    assertInvocationCurrent,
+    disableMessageTool: true,
+    disablePluginTools: true,
+    wrapBeforeToolCallHook: false,
+  });
+  const search = tools.find((tool) => tool.name === "web_search");
+  expect(search).toBeDefined();
+  const pending = search!.execute("retired-search", { query: "synthetic query" });
+  await entered.promise;
+  allowed = false;
+  release.resolve();
+  await expect(pending).rejects.toThrow("Search invocation retired");
+  expect(effect).not.toHaveBeenCalled();
+});
+
+it.each([
   ["unconfigured", undefined, false, false],
   ["configured", { provider: "brave" }, true, true],
   ["explicit key-free", { provider: "duckduckgo" }, true, true],
@@ -85,12 +170,20 @@ it.each([
   },
 );
 
+it("constructs tools when excluded search providers cannot initialize", async () => {
+  resolveProviders.mockImplementation(() => {
+    throw new Error("Search provider failed to initialize");
+  });
+  await expectSearch(false, undefined, { config: { tools: { allow: ["automations"] } } });
+});
+
 it.each([true, false])(
   "uses the prepared auth owner (available=%s) without standalone admission",
   async (prepared) => {
     const agentDir = tempDirs.make("openclaw-search-source-");
     const reader: SessionEntryCohortReader = {
       database: { agentId: "main", path: agentDir, env: {} },
+      identity: { key: "file:1:1", canonicalPath: agentDir },
       sessionKey: "agent:main:test",
       logicalAgentId: "main",
       storePaths: [agentDir],
@@ -119,12 +212,7 @@ it.each([true, false])(
     using sourceProbe = vi
       .spyOn(authSource, "hasAnyAuthProfileStoreSourceAsync")
       .mockResolvedValue(false);
-    await expectSearch(
-      prepared,
-      prepared,
-      { config: {}, agentDir, authProfileStoreSource: false },
-      { reader },
-    );
+    await expectSearch(prepared, prepared, { config: {}, agentDir }, { reader });
     expect(
       authStore.ensureAuthProfileStoreWithoutExternalProfilesAsync,
     ).toHaveBeenCalledExactlyOnceWith(agentDir, { allowKeychainPrompt: false });
@@ -133,9 +221,14 @@ it.each([true, false])(
 );
 
 it("gives missing-setup context in minimal prompts without a callable", async () => {
-  const render = (webSearchUnconfigured: boolean, capabilityToolNames: string[] = []) =>
+  const render = (
+    webSearchUnconfigured: boolean,
+    capabilityToolNames: string[] = [],
+    publicOrigin?: string,
+    enabled = true,
+  ) =>
     buildConfiguredAgentSystemPrompt({
-      config: {},
+      config: { gateway: { publicOrigin, controlUi: { basePath: "/control/", enabled } } },
       workspaceDir: "/workspace",
       tools: [],
       capabilityToolNames,
@@ -145,7 +238,16 @@ it("gives missing-setup context in minimal prompts without a callable", async ()
   const prompt = await render(true);
   expect(prompt).toContain(unconfigured);
   expect(prompt).toContain("openclaw configure --section web");
-  expect(prompt).toContain("Settings → Ask OpenClaw");
+  const disabled = await render(true, [], "https://gateway.example", false);
+  expect(disabled).toContain("openclaw configure --section web");
+  expect(disabled).not.toContain("Control UI Plugins page");
+  expect(disabled).not.toContain("/plugins?");
+  expect(prompt).toContain("Control UI Plugins page");
+  expect(prompt).not.toContain("/plugins?");
+  expect(await render(true, [], "https://gateway.example")).toContain(
+    "https://gateway.example/control/plugins?category=web&capabilities=web-search",
+  );
+  expect(await render(true, [], "http://127.0.0.1:18789")).not.toContain("127.0.0.1");
   expect(prompt).not.toContain("- web_search:");
   expect(await render(false)).not.toContain(unconfigured);
   expect(await render(true, ["web_search"])).not.toContain(unconfigured);

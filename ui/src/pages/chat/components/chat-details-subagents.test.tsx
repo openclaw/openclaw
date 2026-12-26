@@ -25,6 +25,23 @@ function mountSubagents(initial: readonly Row[], mobile = false) {
   return { view, setRows, setCollapsed, openChild, openCollection };
 }
 
+it.each([false, true])("shimmers only working names as status changes (mobile=%s)", (mobile) => {
+  const { view, setRows } = mountSubagents(
+    [{ key: "child", label: "Review", status: "running" }],
+    mobile,
+  );
+  const name = () => view.container.querySelector(".chat-details-subagents__name")!;
+  expect(name().classList.contains("text-shimmer")).toBe(true);
+  for (const status of ["waiting", "queued", "done", "failed", "stopped", "running"] as const) {
+    setRows([{ key: "child", label: "Review", status }]);
+    flush();
+    expect(name().textContent).toBe("Review");
+    expect(name().classList.contains("text-shimmer")).toBe(
+      status === "running" || status === "waiting",
+    );
+  }
+});
+
 it.each([
   { mobile: false, limit: 5 },
   { mobile: true, limit: 3 },
@@ -35,6 +52,7 @@ it.each([
       key: `child-${index}`,
       label: "Review",
       status: index === 1 ? "running" : "done",
+      session: { startedAt: Date.now() - 3000 },
     }));
     const { view, setRows, openChild, openCollection } = mountSubagents(initial, mobile);
     const buttons = view.getAllByRole("button");
@@ -44,6 +62,7 @@ it.each([
       "sr-only",
     );
     expect(buttons[0]!.querySelector(".chat-details-subagents__spinner")).not.toBeNull();
+    expect(buttons[0]!.querySelector("openclaw-elapsed-time")?.textContent).toBeTruthy();
     buttons[0]!.click();
     expect(openChild).toHaveBeenLastCalledWith("child-1");
     buttons[1]!.click();
@@ -61,20 +80,25 @@ it.each([
     flush();
     expect(view.getAllByRole("button")).toHaveLength(1);
     view.getByRole("button", { name: `All subagents. ${limit + 1} Done` }).click();
-    expect(openCollection).toHaveBeenCalledTimes(2);
-    expect(openChild).toHaveBeenCalledTimes(2);
+    expect([openCollection, openChild].map((fn) => fn.mock.calls.length)).toEqual([2, 2]);
   },
 );
 
-it("omits empty content and removes collapsed activity when the last waiting child settles", () => {
+it("shows the collapsed working count until the last child settles", () => {
   const { view, setRows, setCollapsed } = mountSubagents([]);
   expect(view.container.childElementCount).toBe(0);
   setCollapsed(true);
   setRows([{ key: "waiting-child", label: "Waiting child", status: "waiting" }]);
   flush();
   expect(view.getByRole("img", { name: "1 subagent running" })).toBeTruthy();
-  expect(view.queryByRole("button")).toBeNull();
-  expect(view.container.textContent).toBe("");
+  expect([view.queryByRole("button"), view.container.textContent]).toEqual([null, "1 Working"]);
+  setRows([
+    { key: "waiting-child", label: "Waiting child", status: "waiting" },
+    { key: "running-child", label: "Running child", status: "running" },
+    { key: "failed-child", label: "Failed child", status: "failed" },
+  ]);
+  flush();
+  expect(view.getByRole("img", { name: "2 subagents running" }).textContent).toBe("2 Working");
   setRows([{ key: "waiting-child", label: "Waiting child", status: "done" }]);
   flush();
   expect(view.container.childElementCount).toBe(0);

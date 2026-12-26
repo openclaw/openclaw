@@ -4,7 +4,6 @@ import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 
-/** Read author-owned metadata without silently replacing malformed input bytes. */
 export function readPluginAuthoringJson(filePath: string, json5 = false) {
   const { buffer } = readRegularFileSync({ filePath: fs.realpathSync(filePath) });
   const text = decodeUtf8Input(buffer, `JSON file ${filePath}`);

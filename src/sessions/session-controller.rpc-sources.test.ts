@@ -7,6 +7,10 @@ import {
   retireFollowupRunCancellation,
 } from "../auto-reply/reply/queue/lifecycle.js";
 import { registerChatAbortController as registerSource } from "../gateway/chat-abort.js";
+import {
+  createVisibleActiveSessionRunProjector,
+  resolveVisibleActiveSessionRunState,
+} from "../gateway/server-methods/session-active-runs.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { withPluginRuntimeGatewayContextResolver as withGateway } from "../plugins/runtime/gateway-request-scope.js";
 import { withSessionTurn } from "./session-controller.admission.js";
@@ -15,6 +19,7 @@ import {
   bindSessionControllerSource as bindSource,
   captureSessionControllerSourceSettlement as sourceSettlement,
   reserveSessionControllerSource as reserveSource,
+  retargetSessionControllerSource as retargetSource,
 } from "./session-controller.mailbox.js";
 import {
   getReservedRpcSourceInput as reservedInput,
@@ -28,12 +33,15 @@ import {
   isRpcSourceActive,
   isRpcSourceQueued,
   listRpcSourceEntries,
+  listRpcSourceEntriesForOwners,
+  listRpcSourceEntriesForTarget,
   listRpcSourceEntriesForSession as sessionSources,
   requestRpcSourceCancellation as cancelSource,
   setRpcSourceProjectSessionActive as setProjectedActive,
   type RpcSourceRef,
 } from "./session-controller.rpc-sources.js";
 import { markReplyOperationExecutionStarted } from "./session-controller.state.js";
+import { rpcSourcesByOwner, rpcSourcesByRunId } from "./session-controller.storage.js";
 import { testing as controllerTesting } from "./session-controller.test-support.js";
 import { rpcSourceTesting } from "./session-lifecycle-admission.test-support.js";
 
@@ -142,7 +150,7 @@ it("cancels the exact claimed operation but retains retry custody until its prod
     expect(signal.aborted).toBe(true);
   });
   await started.promise;
-  expect(cancelSource(source.entry)).toBe(true);
+  expect(cancelSource(source.entry, undefined)).toBe(true);
   expect(isRpcSourceActive(source.entry)).toBe(false);
   source.cleanup();
   expect(rpcSourceTesting.get("active-source")).toBe(source.entry);
@@ -168,7 +176,7 @@ it("keeps byte-exact spaced protocol IDs distinct during cancellation and duplic
   const plain = reserve("run");
   const duplicate = registerSource(registration(" run ", spaced.target));
   expect(duplicate.registered).toBe(false);
-  expect(cancelSource(spaced.entry)).toBe(true);
+  expect(cancelSource(spaced.entry, undefined)).toBe(true);
   expect(plain.entry.input.abortSignal.aborted).toBe(false);
   spaced.cleanup();
   expect([...rpcSourceTesting].map(([runId]) => runId)).toEqual(["run"]);
@@ -240,6 +248,24 @@ it("keeps protocol IDs unique while selecting independent physical targets", () 
   second.cleanup();
 });
 
+it("selects a chat's sources from a reader that holds the physical store path", () => {
+  const source = reserve("physical-reader-run");
+  const physicalStore = "/synthetic/rpc-source-contracts/openclaw-agent.sqlite";
+  const physicalPaths = (locator: string) => (locator === storeScope ? [physicalStore] : [locator]);
+  const reader = (store: string, agentId: string) =>
+    captureSessionTarget({ storeScope: store, physicalPaths, sessionKey, agentId });
+
+  expect(gatewaySource("physical-reader-run", undefined, reader(physicalStore, "main"))).toBe(
+    source.entry,
+  );
+  expect(listRpcSourceEntriesForTarget(reader(physicalStore, "main"))).toEqual([
+    ["physical-reader-run", source.entry],
+  ]);
+  expect(listRpcSourceEntriesForTarget(reader(physicalStore, "other"))).toEqual([]);
+  expect(listRpcSourceEntriesForTarget(reader("/synthetic/other.sqlite", "main"))).toEqual([]);
+  source.cleanup();
+});
+
 it("keeps duplicate and reserved registrations inside their captured Gateway scope", () => {
   const resolveOuter: GatewayContextResolver = () => undefined;
   const resolveInner: GatewayContextResolver = () => undefined;
@@ -305,7 +331,7 @@ it("retains collected siblings as retry identities after retiring cancellation u
     return run;
   });
   for (const source of originals) {
-    expect(cancelSource(source.entry)).toBe(false);
+    expect(cancelSource(source.entry, undefined)).toBe(false);
     expect(state(source.entry)).toMatchObject({ aborted: false, queued: false });
     expect(rpcSourceTesting.get(source.entry.input.protocolRunId!)).toBe(source.entry);
   }
@@ -337,4 +363,92 @@ it("lists only the captured logical session and agent", () => {
   for (const [runId] of rpcSourceTesting.entries()) {
     rpcSourceTesting.delete(runId);
   }
+});
+
+it("indexes RPC sources by owner and keeps single-session active-run projection lazy", () => {
+  const activeKey = "agent:main:active-target";
+  const idleKey = "agent:main:idle-target";
+  const activeRun = reserve("run-active", {
+    sessionKey: activeKey,
+    sessionId: "active-session",
+    agentId: "main",
+  });
+  for (let i = 0; i < 40; i++) {
+    reserve(`run-other-${i}`, {
+      sessionKey: `agent:main:other-${i}`,
+      sessionId: `other-session-${i}`,
+      agentId: "main",
+    });
+  }
+  const owner = activeRun.entry.input.mailbox.owner;
+  expect(listRpcSourceEntriesForOwners([owner, owner])).toEqual([["run-active", activeRun.entry]]);
+  expect(listRpcSourceEntriesForTarget(activeRun.target)).toEqual([
+    ["run-active", activeRun.entry],
+  ]);
+
+  const fullScan = vi.spyOn(rpcSourcesByRunId, Symbol.iterator);
+  const projector = createVisibleActiveSessionRunProjector();
+  expect(
+    projector({
+      storePath: storeScope,
+      requestedKey: idleKey,
+      canonicalKey: idleKey,
+      sessionId: "idle-session",
+      agentId: "main",
+    }),
+  ).toEqual({ active: false, runIds: [] });
+  expect(
+    projector({
+      storePath: storeScope,
+      requestedKey: activeKey,
+      canonicalKey: activeKey,
+      sessionId: "active-session",
+      agentId: "main",
+    }),
+  ).toEqual({ active: true, runIds: ["run-active"] });
+  expect(
+    resolveVisibleActiveSessionRunState({
+      storePath: storeScope,
+      requestedKey: activeKey,
+      canonicalKey: activeKey,
+      sessionId: "active-session",
+      agentId: "main",
+    }),
+  ).toEqual({ active: true, runIds: ["run-active"] });
+  expect(fullScan).not.toHaveBeenCalled();
+
+  expect(projector.candidateSessionIdsOrKeys().has(activeKey)).toBe(true);
+  expect(projector.candidateSessionIdsOrKeys().has("agent:main:other-0")).toBe(true);
+  fullScan.mockRestore();
+
+  rpcSourceTesting.delete("run-active");
+  expect(listRpcSourceEntriesForOwners([owner])).toEqual([]);
+});
+
+it("moves owner-indexed RPC sources on mailbox retarget and cleans them on real settlement", async () => {
+  const sourceKey = "agent:main:telegram:slash:reader";
+  const destKey = "agent:main:telegram:direct:reader";
+  const moved = reserve("run-retarget", {
+    sessionKey: sourceKey,
+    sessionId: "retarget-session",
+    agentId: "main",
+  });
+  const oldOwner = moved.entry.input.mailbox.owner;
+  const destTarget = captureSessionTarget({
+    storeScope,
+    sessionKey: destKey,
+    incarnation: "dest-session",
+    agentId: "main",
+  });
+  retargetSource(moved.entry.input, destTarget);
+  const newOwner = moved.entry.input.mailbox.owner;
+  expect(newOwner).not.toBe(oldOwner);
+  expect(rpcSourcesByOwner.has(oldOwner)).toBe(false);
+  expect(listRpcSourceEntriesForTarget(moved.target)).toEqual([]);
+  expect(listRpcSourceEntriesForTarget(destTarget)).toEqual([["run-retarget", moved.entry]]);
+
+  moved.cleanup();
+  await settle(moved);
+  expect(rpcSourcesByOwner.has(newOwner)).toBe(false);
+  expect(listRpcSourceEntriesForTarget(destTarget)).toEqual([]);
 });

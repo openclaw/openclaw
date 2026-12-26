@@ -95,7 +95,6 @@ describe("openclaw-router-outlet", () => {
     );
     const outlet = createOutlet(router, context);
     const childUpdate = createDeferredCore<boolean>();
-    // Background work observes its own failure independently of route presentation.
     void childUpdate.promise.catch(() => undefined);
     try {
       await router.navigate("page", context);
@@ -187,7 +186,7 @@ describe("openclaw-router-outlet", () => {
       expect(skeleton.closest("[aria-hidden='true']")).not.toBeNull();
     }
     expect(loadingState?.getAttribute("aria-busy")).toBeNull();
-    expect(loadingState?.textContent?.trim()).toBe("Loading…");
+    expect(loadingState?.textContent?.trim()).toBe("");
     expect(outlet.textContent).not.toContain("Loading panel");
 
     routeModule.resolve({
@@ -312,7 +311,6 @@ describe("openclaw-router-outlet", () => {
         "page",
         {
           renderSolid: (props) => {
-            // The body read is deliberately untracked: only the boundary can render this page again.
             // oxlint-disable-next-line solid/reactivity
             if (!props.data) {
               throw new TypeError("Render exception");
@@ -394,17 +392,12 @@ describe("openclaw-router-outlet", () => {
     await Promise.resolve();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // The gateway restart is what stranded the chunk, so one failed probe must
-    // not end the retry: the click keeps waiting (and shows it) rather than
-    // silently degrading to a revalidation that cannot fix a replaced chunk.
     await vi.advanceTimersByTimeAsync(3_000);
     vi.runAllTicks();
     await settleOutlet(outlet);
     expect(loadCount).toBe(1);
     expect(button?.disabled).toBe(true);
 
-    // Failed asset imports require document recovery; a timed-out probe leaves
-    // the existing error and manual reload available instead of retrying the module.
     await vi.advanceTimersByTimeAsync(35_000);
     vi.runAllTicks();
     await settleOutlet(outlet);
@@ -412,8 +405,6 @@ describe("openclaw-router-outlet", () => {
     expect(button?.disabled).toBe(false);
     expect(outlet.querySelector('[role="alert"]')).not.toBeNull();
     expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
-    // Manual timeout leaves automatic recovery alive. Settle its shared probe
-    // before fake timers are removed so it cannot leak into the next document.
     window.dispatchEvent(new Event("online"));
     await vi.advanceTimersByTimeAsync(0);
     finishProbe?.(new Response(null, { status: 200 }));
@@ -438,8 +429,6 @@ describe("openclaw-router-outlet", () => {
           if (moduleLoads === 1) {
             return Promise.reject(new Error("Unable to preload CSS for /assets/agents.css"));
           }
-          // Vite remembers a failed CSS dependency as seen, so a repeated
-          // component import can succeed without the required stylesheet.
           return { renderSolid: () => <div data-testid="unstyled-page">Agents</div> };
         },
         (context) => ({ label: context.label }),

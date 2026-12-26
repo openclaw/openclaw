@@ -2,10 +2,6 @@ import { resolveGatewayRestartProbeContext } from "../cli/daemon-cli/restart-hea
 import { verifyPreviousGatewayForUpdate } from "../cli/update-cli/update-command-verification.js";
 import type { TriageUpdateFailure } from "../commands/triage-update.js";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
-import {
-  formatDeferredPluginMigration,
-  readDeferredPluginMigrationsAsync,
-} from "./deferred-plugin-migrations.js";
 import { formatErrorMessage } from "./errors.js";
 import { compareSemverStrings } from "./npm-registry-spec.js";
 import { collectPackageDistContentInventoryErrors } from "./package-dist-inventory.js";
@@ -48,6 +44,7 @@ const failureFamilies = {
     "preflight-worktree-failed",
     "preflight-no-candidates",
     "preflight-no-good-commit",
+    "preflight-local-replay-conflict",
     "preflight-insufficient-space",
     "preflight-node-runtime-incompatible",
   ],
@@ -86,15 +83,11 @@ const nextUpdate = "Next step: run `openclaw update status --json`, then retry `
 const nextRepair = "Next step: run `openclaw update status --json`, then `openclaw update repair`.";
 
 function unresolved(message: string, stop = true, nextStep = nextUpdate): UpdateRepairValidation {
-  // Triage bounds displayed diagnostics; retain the next action before long findings.
   const summary = `${nextStep} ${message}`;
   return { ok: false, score: -1, summary, ...(stop ? { stopReason: summary } : {}) };
 }
 
-async function validateTriagePendingRecovery(
-  installRoot: string,
-  env: NodeJS.ProcessEnv,
-): Promise<UpdateRepairValidation | undefined> {
+function validateTriagePendingRecovery(installRoot: string): UpdateRepairValidation | undefined {
   try {
     assertNoPendingPackageActivation(resolveUpdateInstallRoot(installRoot));
   } catch (error) {
@@ -104,13 +97,9 @@ async function validateTriagePendingRecovery(
       nextRepair,
     );
   }
-  const warnings = (await readDeferredPluginMigrationsAsync({ env })).map((pending) =>
-    formatDeferredPluginMigration(pending, env),
-  );
-  return warnings.length > 0 ? unresolved(warnings.join(" "), true, nextRepair) : undefined;
+  return undefined;
 }
 
-/** Resolve the attributed blocker without rewriting the updater's historical outcome. */
 export async function validateTriageUpdateResolution(params: {
   failure?: TriageUpdateFailure;
   implicit?: boolean;
@@ -121,8 +110,7 @@ export async function validateTriageUpdateResolution(params: {
 }): Promise<UpdateRepairValidation> {
   const { failure, installRoot, env, signal } = params;
   signal.throwIfAborted();
-  const recoveryFailure = await validateTriagePendingRecovery(installRoot, env);
-  signal.throwIfAborted();
+  const recoveryFailure = validateTriagePendingRecovery(installRoot);
   if (recoveryFailure) {
     return recoveryFailure;
   }
@@ -180,8 +168,6 @@ export async function validateTriageUpdateResolution(params: {
     );
   }
 
-  // Do not reinterpret a terminal failed row. A later owner completion is the
-  // evidence for acquisition, schema admission, finalization, and recovery.
   if (
     !completion ||
     completion.finishedAtMs === null ||
@@ -273,10 +259,6 @@ export async function validateTriageUpdateResolution(params: {
     opts: {},
     signal,
     expectedVersion: installedVersion,
-    requirePluginHealth:
-      reason === "plugin-errors" ||
-      reason === "post-update-plugins" ||
-      (failure && "result" in failure && failure.result.postUpdate?.plugins?.status === "error"),
   });
   signal.throwIfAborted();
   if (!serviceVerified) {
@@ -284,7 +266,6 @@ export async function validateTriageUpdateResolution(params: {
       "The managed Gateway's installation, running version, and readiness are not verified.",
     );
   }
-  // This verdict describes the captured update; another update can run after verification.
   return {
     ok: true,
     score: 0,

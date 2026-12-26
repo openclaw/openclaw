@@ -200,9 +200,6 @@ describe("slash-http", () => {
   });
 
   it("rejects a token valid for one command when used against another command", async () => {
-    // Cross-command spray DoS guard: a payload pointing at command B with the
-    // token for command A must fail at the per-command startup gate, before
-    // upstream validation runs and could poison the failure cache for B.
     const response = await runSlashRequest({
       registeredCommands: [
         createRegisteredCommand({ token: "token-status", trigger: "oc_status" }),

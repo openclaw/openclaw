@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import type { JsonTestResults } from "vitest/node";
 import { resolveVitestCliEntry } from "../../scripts/lib/vitest-build-prerequisites.mts";
-import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-process-env.mts";
+import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-node-args.mts";
 import { resolveVitestTestCommand } from "../../scripts/lib/vitest-test-runtime.mts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import { runNodeScript } from "../helpers/run-node-script.js";
@@ -39,7 +39,6 @@ beforeAll(() => fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({
 }) + "\\n"));
 `,
     );
-    // Real extension setup, explicit order, and one worker reproduce cross-file cache reuse.
     fs.writeFileSync(
       config,
       `import { BaseSequencer } from "vitest/node";
@@ -60,7 +59,6 @@ export default extensions;
 `,
     );
     const env = testRunnerFixtureEnv({
-      // Reuse this runtime instead of staging Bun again under the fixture's isolated HOME.
       OPENCLAW_VITEST_RUNTIME: process.versions.bun ? "bun" : "node",
       ...(process.versions.bun ? { OPENCLAW_BUN_PATH: process.execPath } : {}),
       OPENCLAW_VITEST_FS_MODULE_CACHE_PATH: local("module-cache"),

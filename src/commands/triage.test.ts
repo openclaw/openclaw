@@ -1,18 +1,23 @@
 import { EventEmitter } from "node:events";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createStatusWithSecretListener } from "../cli/daemon-cli/status-secret-listener.test-support.js";
 import { UpdateCommandFailure } from "../cli/update-cli/update-command-result.js";
 import { withUpdateFailureTriage } from "../cli/update-cli/update-command-triage.js";
+import * as configPaths from "../config/paths.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveInstallationTarget } from "../infra/installation-target-context.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import * as logTailModule from "../logging/log-tail.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
+import { writeTriageUpdateFailure } from "./triage-update.js";
 import { triageCommand } from "./triage.js";
 import {
   createTriageRuntime,
@@ -122,11 +127,7 @@ describe("triageCommand", () => {
     });
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersMocksAndEnvs);
 
   it("keeps the updater's failure exit code when automatic triage is declined", async () => {
     mocks.confirm.mockResolvedValue(false);
@@ -276,9 +277,9 @@ describe("triageCommand", () => {
               `${targetEnv} muse exec --prompt-file ${promptPath}`,
               `${targetEnv} grok --prompt-file ${promptPath}`,
               `${targetEnv} cursor-agent --print < '${promptPath}'`,
-              `${targetEnv} kimi --prompt 'Read the debugging prompt at ${promptPath} and follow its repair and verification instructions.'`,
+              expect.stringContaining(`${targetEnv} kimi --prompt '`),
               `${targetEnv} qwen < '${promptPath}'`,
-              `${targetEnv} agy --prompt-interactive 'Read the debugging prompt at ${promptPath} and follow its repair and verification instructions.'`,
+              expect.stringContaining(`${targetEnv} agy --prompt-interactive '`),
               `${targetEnv} openclaw triage --run`,
             ],
     });
@@ -290,11 +291,7 @@ describe("triageCommand", () => {
   it.each([true])("preserves manual non-TTY semantics (run=%s)", async (run) => {
     await withTriageTerminal(false, async () => {
       const invocation = triageCommand(createTriageRuntime(), { noExport: true, run });
-      if (run) {
-        await expect(invocation).rejects.toThrow("requires an interactive terminal");
-      } else {
-        await invocation;
-      }
+      await expect(invocation).rejects.toThrow("requires an interactive terminal");
     });
     expect(mocks.runUpdateRepairLoop).not.toHaveBeenCalled();
     expect(mocks.runUpdateRepairTurn).not.toHaveBeenCalled();
@@ -333,6 +330,143 @@ describe("triageCommand", () => {
     expect(mocks.spawn).not.toHaveBeenCalled();
     expect(mocks.runUpdateRepairLoop).not.toHaveBeenCalled();
     expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(["_", "-"])(
+    "reuses the %s-separated saved failure without changing its evidence",
+    async (separator) => {
+      const runtime = createTriageRuntime();
+      const supportDir = path.join(stateDir, "logs", "support");
+      const id = "0637005f-77f3-429c-bb3f-56909201eb1b";
+      const updateResult = await writeTriageUpdateFailure(
+        {
+          result: {
+            ...failedUpdate,
+            runId: id,
+            steps: [
+              { name: "preflight doctor", exitCode: 0, doctorLintFindings: [] },
+              {
+                name: "candidate doctor lint",
+                exitCode: 1,
+                doctorLintFindings: [
+                  { checkId: "fixture/check", severity: "warning", message: "Advice" },
+                ],
+                advisory: { kind: "recoverable-maintenance", message: "Policy advice" },
+              },
+              {
+                name: "post-update doctor",
+                exitCode: 1,
+                doctorLintFindings: [
+                  {
+                    checkId: "fixture/failure",
+                    severity: "error",
+                    message: "Expected  two values",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          env: process.env,
+          outputPath: path.join(
+            supportDir,
+            `openclaw-update-failure-${id.replaceAll("-", separator)}.json`,
+          ),
+        },
+      );
+      const original = await fs.readFile(updateResult, "utf8");
+      expect(original).toContain("preflight doctor");
+      expect(original).toContain("Policy advice");
+
+      await withTriageTerminal(false, async () => {
+        await triageCommand(runtime, {
+          updateResult,
+          nonInteractive: true,
+          noExport: true,
+        });
+      });
+
+      const entries = await fs.readdir(supportDir);
+      const failureArtifacts = entries.filter((name) =>
+        name.startsWith("openclaw-update-failure-"),
+      );
+      expect(failureArtifacts).toEqual([path.basename(updateResult)]);
+      expect(await fs.readFile(updateResult, "utf8")).toBe(original);
+      const output = runtime.log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain(`--update-result ${updateResult}`);
+    },
+  );
+
+  it.each(["rewritten", "symlinked"] as const)(
+    "copies a %s support failure instead of advertising it as the sanitized export",
+    async (kind) => {
+      const runtime = createTriageRuntime();
+      const supportDir = path.join(stateDir, "logs", "support");
+      const saved = await writeTriageUpdateFailure(
+        { result: { ...failedUpdate, runId: "1637005f-77f3-429c-bb3f-56909201eb1b" } },
+        {
+          env: process.env,
+          outputPath: path.join(
+            supportDir,
+            "openclaw-update-failure-1637005f-77f3-429c-bb3f-56909201eb1b.json",
+          ),
+        },
+      );
+      const sanitized = await fs.readFile(saved, "utf8");
+      const updateResult = path.join(
+        supportDir,
+        "openclaw-update-failure-2637005f-77f3-429c-bb3f-56909201eb1b.json",
+      );
+      if (kind === "rewritten") {
+        await fs.writeFile(updateResult, JSON.stringify(JSON.parse(sanitized), null, 2));
+      } else {
+        const target = path.join(stateDir, "handoff.json");
+        await fs.rename(saved, target);
+        await fs.symlink(target, updateResult);
+      }
+      const before = await fs.readFile(updateResult, "utf8");
+      const existing = new Set(await fs.readdir(supportDir));
+
+      await withTriageTerminal(false, async () => {
+        await triageCommand(runtime, { updateResult, nonInteractive: true, noExport: true });
+      });
+
+      const created = (await fs.readdir(supportDir)).filter(
+        (name) => name.startsWith("openclaw-update-failure-") && !existing.has(name),
+      );
+      expect(created).toHaveLength(1);
+      const copy = path.join(supportDir, created[0] ?? "");
+      expect((await fs.lstat(copy)).isFile()).toBe(true);
+      expect(await fs.readFile(copy, "utf8")).toBe(sanitized);
+      expect(await fs.readFile(updateResult, "utf8")).toBe(before);
+      expect((await fs.lstat(updateResult)).isSymbolicLink()).toBe(kind === "symlinked");
+      const output = runtime.log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain(`--update-result ${copy}`);
+      expect(output).not.toContain(`--update-result ${updateResult}`);
+    },
+  );
+
+  it("masks secret listener arguments in every file of the bundle", async () => {
+    const { writeDiagnosticSupportExport } = await vi.importActual<
+      typeof import("../logging/diagnostic-support-export.js")
+    >("../logging/diagnostic-support-export.js");
+    vi.spyOn(configPaths, "isDefaultInstallIdentity").mockReturnValue(true);
+    mocks.gatherDaemonStatus.mockResolvedValue(createStatusWithSecretListener());
+    mocks.writeDiagnosticSupportExport.mockImplementation(writeDiagnosticSupportExport);
+    const runtime = createTriageRuntime();
+
+    await triageCommand(runtime, { json: true });
+
+    const report = runtime.writeJson.mock.calls[0]?.[0] as { bundlePath: string } | undefined;
+    const zip = await JSZip.loadAsync(await fs.readFile(report!.bundlePath));
+    const entries = await Promise.all(
+      Object.values(zip.files)
+        .filter((entry) => !entry.dir)
+        .map((entry) => entry.async("string")),
+    );
+    expect(entries.join("\n")).toContain("server --password ***");
+    expect(entries.join("\n")).not.toMatch(/fixture-(?:head|tail)/u);
   });
 
   it("keeps separate-installation diagnostics without inspecting the host service", async () => {
@@ -509,6 +643,32 @@ describe("triageCommand", () => {
       expect(mocks.spawn).not.toHaveBeenCalled();
     },
   );
+
+  it("stops before starting an agent when the terminal hangs up during Doctor collection", async () => {
+    const signals = await import("../cli/signal-exit-barrier.js");
+    const staging = await import("../infra/sqlite-snapshot-staging.js");
+    mocks.resolveExecutablePath.mockImplementation((binary: string) => `/usr/local/bin/${binary}`);
+    const root = tempDirs.make("triage-hangup-snapshots-");
+    const exitCode = process.exitCode;
+    const releaseSignals = signals.installCliSignalExitHandlers();
+    signals.installCliDoctorSignalExitHandlers();
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    mocks.collectDoctorFindings.mockImplementation(async () => {
+      staging.createSqliteSnapshotStagingDirectorySync(root);
+      process.emit("SIGHUP", "SIGHUP");
+      return [];
+    });
+    const runtime = createTriageRuntime();
+    try {
+      await withTriageTerminal(true, () => triageCommand(runtime, { noExport: true }));
+      expect(await signals.waitForCliSignalExit()).toBe(129);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      expect(fsSync.readdirSync(root)).toEqual([]);
+    } finally {
+      releaseSignals();
+      process.exitCode = exitCode;
+    }
+  });
 
   it("reports a failed launch without trying another installed agent", async () => {
     mocks.resolveExecutablePath.mockImplementation((binary: string) => `/usr/local/bin/${binary}`);

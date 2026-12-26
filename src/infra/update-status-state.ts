@@ -2,6 +2,11 @@ import type {
   UpdateAvailable,
   UpdateScheduleState,
 } from "../../packages/gateway-protocol/src/index.js";
+import { VERSION } from "../version.js";
+import type { InstallOwner } from "./install-owner.js";
+import type { UpdateCampaignController } from "./update-campaign.js";
+import { resolveEffectiveUpdateChannel, type UpdateChannel } from "./update-channels.js";
+import type { UpdateCheckResult } from "./update-check.js";
 
 export type { UpdateAvailable } from "../../packages/gateway-protocol/src/index.js";
 
@@ -16,12 +21,49 @@ export function getUpdateSchedule(): UpdateScheduleState | null {
   return updateScheduleCache;
 }
 
+export function hostUpdateSchedule(configChannel: UpdateChannel | null, owner?: InstallOwner) {
+  return {
+    channel: resolveEffectiveUpdateChannel({
+      configChannel,
+      installKind: "host",
+      currentVersion: VERSION,
+    }).channel,
+    autoEnabled: false,
+    install: { kind: "host", ...(owner ? { owner } : {}) },
+  } satisfies UpdateScheduleState;
+}
+
+export function resolveHostUpdateSchedule(
+  channel: UpdateChannel | null,
+  status?: UpdateCheckResult,
+) {
+  if (status) {
+    return status.installKind === "host"
+      ? hostUpdateSchedule(channel, status.installOwner)
+      : undefined;
+  }
+  const install = updateScheduleCache?.install;
+  return install?.kind === "host" ? hostUpdateSchedule(channel, install.owner) : undefined;
+}
+
+export function seedHostUpdateSchedule(
+  channel: UpdateChannel | null,
+  owner: InstallOwner | null,
+): void {
+  if (owner) {
+    updateAvailableCache = null;
+    updateScheduleCache = hostUpdateSchedule(channel, owner);
+  } else if (updateScheduleCache?.install?.kind === "host") {
+    updateScheduleCache = null;
+  }
+}
+
 export function withoutUpdateCampaign(schedule: UpdateScheduleState): UpdateScheduleState {
   const { campaign: _campaign, ...rest } = schedule;
   return rest;
 }
 
-export function withoutUpdateTarget(schedule: UpdateScheduleState): UpdateScheduleState {
+function withoutUpdateTarget(schedule: UpdateScheduleState): UpdateScheduleState {
   const { target: _target, campaign: _campaign, ...rest } = schedule;
   return rest;
 }
@@ -68,7 +110,24 @@ export function setUpdateAvailableCache(params: {
   params.onUpdateAvailableChange?.(params.next);
 }
 
-export function resetUpdateStatusState(): void {
-  updateAvailableCache = null;
-  updateScheduleCache = null;
+export function retireUpdateTarget(
+  schedule: UpdateScheduleState,
+  campaign: UpdateCampaignController | undefined,
+  callbacks: {
+    onUpdateAvailableChange?: (updateAvailable: UpdateAvailable | null) => void;
+    onUpdateScheduleChange?: (schedule: UpdateScheduleState) => void;
+  },
+): void {
+  try {
+    setUpdateAvailableCache({
+      next: null,
+      onUpdateAvailableChange: callbacks.onUpdateAvailableChange,
+    });
+    setUpdateScheduleCache({
+      next: withoutUpdateTarget(schedule),
+      onUpdateScheduleChange: callbacks.onUpdateScheduleChange,
+    });
+  } finally {
+    campaign?.clear();
+  }
 }

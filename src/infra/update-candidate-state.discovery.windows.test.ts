@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
-import * as sqliteInspection from "./sqlite-readonly-location.js";
+import * as sqliteInspection from "./sqlite-schema-header-inspection.js";
 import { readUpdateStateSchemaVersionsInProcess } from "./update-candidate-state.js";
 
 vi.mock("node:path", async (importOriginal) => {
@@ -21,8 +21,6 @@ it("keeps namespaced update versions stable when supplemental discovery returns 
   const plainAgent = path.join(plainRoot, relative);
   const retainedPlugin = path.join(plainRoot, "matrix", "accounts", "retained", "state.sqlite");
 
-  // Only filesystem/header I/O is synthetic; the updater owns inventory merging
-  // and publishes the exact paths consumed by released rollback baselines.
   vi.spyOn(fs, "readdir").mockResolvedValue([]);
   vi.spyOn(fs, "access").mockImplementation(async (file) => {
     if ([agent, plainAgent, retainedPlugin].includes(String(file))) {
@@ -37,7 +35,6 @@ it("keeps namespaced update versions stable when supplemental discovery returns 
   const versions = await readUpdateStateSchemaVersionsInProcess({
     stateDir,
     config: {},
-    // Backup discovery resolves real paths, removing the extended-length prefix.
     additionalPaths: [plainAgent, retainedPlugin],
   });
   expect(versions.filter(({ userVersion }) => userVersion === 3)).toEqual([

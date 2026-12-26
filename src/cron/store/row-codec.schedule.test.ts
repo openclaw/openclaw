@@ -27,8 +27,14 @@ it.each([
   ["missing target", undefined],
   ["unsupported backend", { ...target, backendId: "ssh" }],
   ["missing session identity", { ...target, sessionId: "" }],
-  ["missing grant observation", { ...target, operator }],
-  ["malformed grant", { ...target, operator: { ...operator, gatewayAccessGrant: {} } }],
+  [
+    "missing grant observation",
+    { ...target, operatorSource: { kind: "gateway", snapshot: operator } },
+  ],
+  [
+    "malformed grant",
+    { ...target, operatorSource: { kind: "gateway", snapshot: { ...operator, grant: {} } } },
+  ],
 ])("rejects a persisted sandbox stream with %s", (_, streamSandbox) => {
   expect(
     decode({ ...makeCronJob({}), schedule: { ...stream, kind: "sandbox-stream" }, streamSandbox }),
@@ -45,7 +51,7 @@ it("requires the persisted sandbox discriminator and preserves the private targe
   const projected = project(job);
   expect(projected.streamSandbox).toEqual(target);
   expect(projected.streamSandbox).not.toBe(target);
-  expect(projected.streamSandbox?.operator?.scopes).not.toBe(target.operator?.scopes);
+  expect(projected.streamSandbox?.operatorSource).not.toBe(target.operatorSource);
 });
 
 it("round-trips a paced stream without aliasing input config or runtime state", () => {
@@ -69,4 +75,12 @@ it("round-trips a paced stream without aliasing input config or runtime state", 
   triggerState.cursor.position = 9;
   triggerState.items.push("second");
   expect(projected.state.triggerState).toStrictEqual(before.state.triggerState);
+});
+
+it("quarantines malformed native process authority rather than dropping its private fence", () => {
+  const native = {
+    ...makeCronJob({ schedule: structuredClone(stream) }),
+    streamOperatorSource: {},
+  };
+  expect(decode(native)).toBeNull();
 });

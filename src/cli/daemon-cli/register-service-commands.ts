@@ -1,10 +1,9 @@
-// Gateway service command registration shared by `gateway` and legacy `daemon` CLIs.
 import { Option, type Command } from "commander";
 import { isGatewayServiceEnv } from "../../daemon/constants.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { resolveGatewayRpcOptionsWithLocalPort } from "../gateway-rpc.js";
-import type { DaemonLifecycleOptions } from "./types.js";
+import type { DaemonInstallOptions, DaemonLifecycleOptions } from "./types.js";
 
 function updateExecutorOption(): Option {
   return new Option("--update-executor <mode>", "Private update executor")
@@ -97,11 +96,13 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .option("--wrapper <path>", "Executable wrapper for generated service ProgramArguments")
     .option("--allow-unconfigured", "Allow the service to start without gateway.mode=local")
     .option("--force", "Reinstall if already installed (may restart a running Gateway)", false)
+    .addOption(
+      new Option("--stage-only", "Refresh installed service files without starting").hideHelp(),
+    )
     .option("--json", "Output JSON", false)
     .addOption(updateExecutorOption())
     .action(async (cmdOpts, command) => {
       await runUpdateCommand(cmdOpts.updateExecutor, "install", async () => {
-        const { runDaemonInstall } = await import("./install.js");
         const parentForce = inheritOptionFromParent<boolean>(command, "force");
         const parentPort = inheritOptionFromParent<string>(command, "port");
         const parentToken = inheritOptionFromParent<string>(command, "token");
@@ -109,14 +110,27 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
           command,
           "allowUnconfigured",
         );
-        await runDaemonInstall({
+        const options: DaemonInstallOptions = {
           ...cmdOpts,
           force: Boolean(cmdOpts.force || parentForce),
           port: cmdOpts.port ?? parentPort,
           token: cmdOpts.token ?? parentToken,
           allowUnconfigured: cmdOpts.allowUnconfigured ?? parentAllowUnconfigured,
           json: resolveJsonOption(cmdOpts, command),
-        });
+        };
+        const { force, json, ...overrides } = options;
+        if (
+          process.platform === "darwin" &&
+          force &&
+          Object.values(overrides).every((value) => value === undefined || value === false)
+        ) {
+          const { repairAppGatewayInstall } = await import("./launchd-recovery.js");
+          if (await repairAppGatewayInstall(json)) {
+            return;
+          }
+        }
+        const { runDaemonInstall } = await import("./install.js");
+        await runDaemonInstall(options);
       });
     });
 
@@ -157,7 +171,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .addOption(updateExecutorOption())
     .description("Restart the Gateway service (launchd/systemd/schtasks)")
     .option("--preserve-definition", "Keep the native service definition", false)
-    .option("--force", "Begin restart now; drain admitted work within the shutdown budget", false)
+    .option("--force", "Begin restart now, even if this interrupts active work", false)
     .option(
       "--safe",
       "Request an OpenClaw-aware restart after active work drains " +
@@ -166,13 +180,13 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     )
     .option(
       "--skip-deferral",
-      "Bypass the safe-restart active-work deferral gate; close-stage reply drain still applies; requires --safe",
+      "Skip the wait for active work (requires --safe). This can interrupt replies.",
       false,
     )
     .option(
       "--wait <duration>",
-      "Wait duration before restart (ms, 10s, 5m; 0 waits indefinitely). " +
-        "For non-safe restarts (plain restart); not compatible with --force or --safe",
+      "Accepted for older scripts (ms, 10s, 5m); does not keep active replies running. " +
+        "Use --safe for that; not compatible with --force or --safe",
     )
     .option("--json", "Output JSON", false)
     .action(async (cmdOpts, command) => {

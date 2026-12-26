@@ -3,6 +3,12 @@ import {
   supportsNativeStreamingUsageCompat,
 } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import { QWEN_38_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-3-8-flash.generated.js";
+import { QWEN_38_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-3-8-max.generated.js";
+import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-3-8-flash.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-3-8-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const QWEN_BASE_URL = manifest.modelCatalog.providers.qwen.baseUrl;
@@ -24,9 +30,46 @@ export const QWEN_36_PLUS_MODEL_ID = "qwen3.6-plus";
 export const QWEN_37_MAX_MODEL_ID = "qwen3.7-max";
 export const QWEN_37_PLUS_MODEL_ID = "qwen3.7-plus";
 const QWEN_38_MODEL_IDS = new Set(["qwen3.8-max", "qwen3.8-flash"]);
+export const QWEN_38_THINKING_LEVEL_IDS = ["off", "low", "medium", "xhigh"] as const;
 
 export function isQwen38ModelId(modelId: string): boolean {
   return QWEN_38_MODEL_IDS.has(modelId.trim().toLowerCase());
+}
+
+export function resolveQwenDefault(provider: string, modelId: string) {
+  const plan = provider === QWEN_TOKEN_PLAN_PROVIDER_ID;
+  if (!plan && provider !== "qwen") {
+    return undefined;
+  }
+  if (isQwen4MaxModelId(modelId)) {
+    return (
+      plan ? QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS : QWEN_4_MAX_DEFAULT_THINKING_LEVELS
+    ).get(modelId);
+  }
+  if (!isQwen38ModelId(modelId)) {
+    return undefined;
+  }
+  // Selection and omitted-effort requests must agree even when a generated
+  // default is outside this generation's supported levels.
+  const level = plan
+    ? (QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS.get(modelId) ??
+      QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS.get(modelId))
+    : (QWEN_38_MAX_DEFAULT_THINKING_LEVELS.get(modelId) ??
+      QWEN_38_FLASH_DEFAULT_THINKING_LEVELS.get(modelId));
+  switch (level) {
+    case "minimal":
+      return "low" as const;
+    case "high":
+      return "medium" as const;
+    case "max":
+      return "xhigh" as const;
+    default:
+      return level;
+  }
+}
+
+export function isQwen4MaxModelId(modelId: string): boolean {
+  return modelId.trim().toLowerCase() === "qwen4-max";
 }
 export const QWEN_DEFAULT_COST = {
   input: 0,
@@ -70,7 +113,6 @@ export function resolveQwenTokenPlanBaseUrl(region: QwenTokenPlanRegion): string
   return QWEN_TOKEN_PLAN_BASE_URLS[region];
 }
 
-// Token Plan is credit-based, so per-token prices do not map to its billing model.
 export const QWEN_TOKEN_PLAN_MODEL_CATALOG: ReadonlyArray<ModelDefinitionConfig> =
   buildManifestModelProviderConfig({
     providerId: QWEN_TOKEN_PLAN_PROVIDER_ID,

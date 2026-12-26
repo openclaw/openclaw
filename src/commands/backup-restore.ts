@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isPathInside } from "@openclaw/fs-safe/path";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { readConfigFileSnapshot, resolveStateDir } from "../config/config.js";
+import { isValidEnvSecretRefId } from "../config/types.secrets.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import { prepareRestoredClientCredentials } from "../infra/client-credential-restore.js";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "../infra/disk-space.js";
@@ -37,7 +39,7 @@ async function assertTargetOutsideLiveState(targetPath: string): Promise<void> {
     canonicalizePathForContainment(resolveStateDir()),
   ]);
   if (isPathInside(canonicalStateDir, canonicalTarget)) {
-    throw new Error(
+    throwExpectedCliError(
       `Backup restore target must be outside the live OpenClaw state directory: ${targetPath}`,
     );
   }
@@ -49,7 +51,7 @@ async function assertTargetOutsideLiveState(targetPath: string): Promise<void> {
   const agentRoots = await resolveBackupAgentRoots(discoverySnapshot.config);
   for (const { sourcePath } of agentRoots) {
     if (isPathInside(sourcePath, canonicalTarget)) {
-      throw new Error(
+      throwExpectedCliError(
         `Backup restore target must be outside the live OpenClaw agent directory: ${targetPath}`,
       );
     }
@@ -60,10 +62,10 @@ async function prepareRestoreTarget(targetPath: string): Promise<{ created: bool
   try {
     const stat = await fs.lstat(targetPath);
     if (!stat.isDirectory()) {
-      throw new Error(`Backup restore target must be a directory: ${targetPath}`);
+      throwExpectedCliError(`Backup restore target must be a directory: ${targetPath}`);
     }
     if ((await fs.readdir(targetPath)).length > 0) {
-      throw new Error(`Backup restore target directory must be empty: ${targetPath}`);
+      throwExpectedCliError(`Backup restore target directory must be empty: ${targetPath}`);
     }
     return { created: false };
   } catch (error) {
@@ -89,7 +91,7 @@ function assertRestoreCapacity(targetPath: string, extractionBytes: number): voi
     path.resolve(targetPath) === path.resolve(diskSpace.checkedPath)
       ? targetPath
       : `${targetPath} (volume checked at ${diskSpace.checkedPath})`;
-  throw new Error(
+  throwExpectedCliError(
     `Backup restore requires ${formatDiskSpaceBytes(requiredBytes)} of free space at ${location} (${formatDiskSpaceBytes(extractionBytes)} archive data plus ${formatDiskSpaceBytes(BACKUP_RESTORE_FREE_SPACE_RESERVE_BYTES)} reserve), but only ${formatDiskSpaceBytes(diskSpace.availableBytes)} is available. Choose a target on a volume with enough free space.`,
   );
 }
@@ -113,16 +115,11 @@ async function extractBackupArchive(
   let extractionError: Error | undefined;
   await tar.x({
     file: archivePath,
-    gzip: true,
     maxDecompressionRatio: BACKUP_MAX_DECOMPRESSION_RATIO,
     cwd: targetPath,
-    // node-tar strict mode rejects on the first warning before queued writes drain.
-    // Verification catches fatal archive errors; rethrow recoverable warnings after close.
     strict: false,
     preserveOwner: false,
-    // Create links only after file writes finish; never extract through a link.
     filter: (entryPath) => !symbolicLinkPaths.has(entryPath),
-    // node-tar calls this before its path checks and filesystem reservations.
     onReadEntry: (entry) => {
       const target = hardlinkTargets.get(entry.path);
       if (target !== undefined) {
@@ -146,6 +143,7 @@ async function restorePostgresExports(
   recoveryConfigContextPath: string | undefined,
   archiveRoot: string,
   publishCompanions?: () => void,
+  postgresConnectionEnv?: string,
 ): Promise<void> {
   if (candidates.length === 0) {
     publishCompanions?.();
@@ -155,7 +153,7 @@ async function restorePostgresExports(
     throw new Error("PostgreSQL archive restore requires its captured configuration.");
   }
   const configPath = path.join(targetPath, recoveryConfigPath);
-  if (!isPathInside(targetPath, await fs.realpath(configPath))) {
+  if (!isPathInside(await fs.realpath(targetPath), await fs.realpath(configPath))) {
     throw new Error("PostgreSQL recovery configuration must be inside the restored archive.");
   }
   const {
@@ -203,7 +201,6 @@ async function restorePostgresExports(
           });
           prepared.push({ sourcePath, targetPath: anchorPath, content });
         }
-        // Every store has passed provider verification before any captured anchor is replaced.
         for (const entry of prepared) {
           assertCurrent();
           await fs.unlink(entry.targetPath);
@@ -224,7 +221,6 @@ async function restorePostgresExports(
             await fs.unlink(path.join(targetPath, directoryPath, name));
           }
         }
-        // The recovered family selection becomes visible only with verified matching anchors.
         assertCurrent();
         await fs.rename(pendingConfig, configPath);
         await fs.rm(staging, { recursive: true, force: true });
@@ -248,6 +244,7 @@ async function restorePostgresExports(
     {
       configPath: path.join(targetPath, recoveryConfigContextPath ?? recoveryConfigPath),
       configSourcePath: configPath,
+      ...(postgresConnectionEnv ? { postgresConnectionEnv } : {}),
       env: {
         ...process.env,
         OPENCLAW_INCLUDE_ROOTS: path.join(targetPath, archiveRoot, "payload"),
@@ -266,6 +263,12 @@ function formatRestoreResult(result: BackupRestoreResult): string {
     terminalText`Verified archive: ${shortenHomePath(result.archivePath)}`,
     terminalText`Archive root: ${result.archiveRoot}`,
     terminalText`Archive entries restored: ${result.entryCount}`,
+    ...(result.postgresConnectionEnv
+      ? [
+          terminalText`PostgreSQL stores imported through: $${result.postgresConnectionEnv}`,
+          "The restored config keeps the archived PostgreSQL connection; point it at the same server before activation.",
+        ]
+      : []),
     "",
     "Rollback warnings:",
     ...result.warnings.map((warning) => terminalText`- ${warning}`),
@@ -274,7 +277,6 @@ function formatRestoreResult(result: BackupRestoreResult): string {
   ].join("\n");
 }
 
-/** Verify first, then extract a whole backup archive into a fresh staging directory. */
 export async function backupRestoreCommand(
   runtime: RuntimeEnv,
   options: {
@@ -283,8 +285,20 @@ export async function backupRestoreCommand(
     json?: boolean;
     sourceEngine?: "sqlite";
     localCompanion?: boolean;
+    postgresConnectionEnv?: string;
   },
 ) {
+  const postgresConnectionEnv = options.postgresConnectionEnv;
+  if (postgresConnectionEnv !== undefined) {
+    if (!isValidEnvSecretRefId(postgresConnectionEnv)) {
+      throwExpectedCliError("--postgres-connection-env requires an environment variable name.");
+    }
+    if (!process.env[postgresConnectionEnv]?.trim()) {
+      throwExpectedCliError(
+        `--postgres-connection-env: ${postgresConnectionEnv} is not set; nothing was restored.`,
+      );
+    }
+  }
   const targetPath = resolveBackupArchivePath(options.target, "--target");
   await assertTargetOutsideLiveState(targetPath);
   const {
@@ -306,8 +320,13 @@ export async function backupRestoreCommand(
     );
   }
   if (options.localCompanion && manifest.profile !== "local-companion") {
-    throw new Error(
+    throwExpectedCliError(
       "--local-companion requires a local-companion checkpoint; no PostgreSQL data was imported.",
+    );
+  }
+  if (postgresConnectionEnv !== undefined && databaseRestoreCandidates.length === 0) {
+    throwExpectedCliError(
+      "--postgres-connection-env requires an archive with PostgreSQL stores; nothing was restored.",
     );
   }
   assertRestoreCapacity(targetPath, regularFileExtractionBytes);
@@ -321,8 +340,6 @@ export async function backupRestoreCommand(
       new Set(symbolicLinks.map(({ entryPath }) => entryPath)),
     );
     const restoreClientCredentials = prepareRestoredClientCredentials({ manifest, targetPath });
-    // Materialize all parents before links: filesystem aliases then collide with
-    // directories instead of letting an earlier link redirect a later write.
     for (const { entryPath } of symbolicLinks) {
       await fs.mkdir(path.dirname(path.join(targetPath, entryPath)), { recursive: true });
     }
@@ -336,12 +353,12 @@ export async function backupRestoreCommand(
       recoveryConfigContextPath,
       verified.archiveRoot,
       restoreClientCredentials,
+      postgresConnectionEnv,
     );
   } catch (extractionError) {
     try {
       await cleanupFailedRestore(targetPath, target.created);
     } catch (cleanupError) {
-      // Both errors are retained; extraction remains the primary cause, not cleanup.
       // oxlint-disable-next-line preserve-caught-error -- AggregateError.errors preserves the cleanup error.
       throw new AggregateError(
         [extractionError, cleanupError],
@@ -358,6 +375,7 @@ export async function backupRestoreCommand(
   const result = {
     ...verified,
     targetPath,
+    ...(postgresConnectionEnv === undefined ? {} : { postgresConnectionEnv }),
     warnings: [
       ...(manifest.profile === "local-companion"
         ? [

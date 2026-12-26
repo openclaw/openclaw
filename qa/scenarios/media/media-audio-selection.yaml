@@ -14,7 +14,7 @@ scenario:
     - A failed provider attempt falls through to an actual temporary executable without mocking process execution.
   docsRefs:
     - docs/nodes/media-understanding.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/media-understanding/apply.ts
     - src/media-understanding/attachments.select.ts

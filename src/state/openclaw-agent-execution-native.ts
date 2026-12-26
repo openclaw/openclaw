@@ -5,16 +5,12 @@ import { isDeepStrictEqual } from "node:util";
 import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
-import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import type { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
-import {
-  assertExistingDatabaseIdentity,
-  readDatabasePathIdentitySync,
-  type DatabasePathIdentity,
-} from "../infra/sqlite-worker-identity.js";
+import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import {
   bindSqliteWorkerExecutionAuthority,
   type SqliteWorkerAdmissionFactory,
@@ -30,11 +26,7 @@ import {
   AgentDatabaseExecutionAdmissionClosedError,
   AgentDatabaseSchemaAdmissionChangedError,
 } from "./agent-database-admission-error.js";
-import {
-  captureAgentDatabasePreparationJournal,
-  recordAgentDatabaseStartupFtsRepair,
-} from "./agent-database-admission.js";
-import { captureAgentDatabaseStartupIntegrity } from "./agent-database-startup-integrity.js";
+import { captureAgentDatabasePreparationJournal } from "./agent-database-admission.js";
 import { captureAgentDeletionCleanupAdmission } from "./agent-deletion-cleanup-admission.js";
 import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
 import {
@@ -64,15 +56,18 @@ import type {
   AgentDatabaseNativeStore as Store,
   AgentDatabaseOperations,
 } from "./openclaw-agent-execution-contract.js";
-import { createSharedAgentDatabasePreparation } from "./openclaw-agent-execution-preparation.js";
-import { publishOpenClawStateDatabaseWorkerAdmission } from "./openclaw-state-db-cache.js";
+import {
+  createSharedAgentDatabasePreparation,
+  receiveAgentDatabaseSharedOwnerReceipt,
+} from "./openclaw-agent-execution-preparation.js";
+import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
-/** A logical execution owner can replace this generation only after its native close settles. */
 export function createAgentDatabaseNativeGeneration(
   agentId: string,
   pathname: string,
   context: OpenClawStateWorkerContext,
+  processOwner: ReturnType<typeof captureGatewayStateOwner>,
   logicalLifetime: Int32Array<SharedArrayBuffer>,
   assertLogicalCurrent: () => void,
   assertCleanupOwned: () => void,
@@ -81,10 +76,12 @@ export function createAgentDatabaseNativeGeneration(
   onTerminal: (reason: Error) => void,
   creatingIdentity?: DatabasePathIdentity,
   creationClaim?: AgentDatabaseFileExecutionOpen["creationClaim"],
-  startupPreparation = false,
+  purpose?: "startup" | "shutdown-checkpoint",
+  initialIdentity?: DatabasePathIdentity,
 ): AgentDatabaseNativeGeneration {
   const inPreparation = AsyncLocalStorage.snapshot();
-  const processOwner = captureGatewayStateOwner(context.admission.databasePath);
+  const startupPreparation = purpose === "startup";
+  const validationSource = { agentId, path: pathname, canonicalPath: pathname };
   const startupSignal = startupPreparation ? resolveSqliteInspectionSignal() : undefined;
   const startupCancellation = startupSignal
     ? new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
@@ -103,6 +100,7 @@ export function createAgentDatabaseNativeGeneration(
     stateDatabasePath: context.admission.databasePath,
     environment: context.environment,
     ...(expectedIdentity ? { expectedIdentity } : {}),
+    ...(purpose === "shutdown-checkpoint" ? { shutdownCheckpoint: true } : {}),
     ...(creatingIdentity ? { creatingIdentity } : {}),
     ...(creationClaim ? { creationClaim } : {}),
   };
@@ -127,7 +125,6 @@ export function createAgentDatabaseNativeGeneration(
   let nativeLossReason: Error | undefined;
   const sharedPreparation = createSharedAgentDatabasePreparation(() => assertCurrent());
 
-  // Terminal readers belong to this generation, not its initiating request.
   const onNativeStopped: NonNullable<
     Parameters<typeof openAgentDatabaseSqliteWorkerStore>[1]["onNativeStopped"]
   > = (stopped, readReceipt, readRefused) => {
@@ -136,15 +133,12 @@ export function createAgentDatabaseNativeGeneration(
     readOpenRefused = readRefused;
   };
 
-  // The actor retains this observer; keep it outside the opening caller's scope.
   const onNativeLost = (reason: Error) => {
     nativeLossReason ??= reason;
     lifetime.retire();
-    // Before the lease handoff this generation has borrowed no validation.
     if (lease) {
-      invalidateOpenClawAgentDatabaseValidation(pathname);
+      invalidateOpenClawAgentDatabaseValidation(validationSource, "execution retirement");
     }
-    // Failed opening admission can be ordinary lock contention; run classifies it after settlement.
     if (preparationPublished) {
       onTerminal(reason);
     }
@@ -169,7 +163,7 @@ export function createAgentDatabaseNativeGeneration(
     ): SqliteWorkerAdmissionFactory =>
     (operation) => {
       let receiveValidation = registration
-        ? captureOpenClawAgentDatabaseAdmissionPublication({ agentId, path: pathname })
+        ? captureOpenClawAgentDatabaseAdmissionPublication(validationSource)
         : undefined;
       if (registration) {
         registration.nativeSettlement = operation.settled;
@@ -186,7 +180,6 @@ export function createAgentDatabaseNativeGeneration(
       const assertSourceCurrent = (identity?: AgentDatabaseFileExecutionIdentity) => {
         source.assertCurrent();
         assertCurrent();
-        // The reference checks its captured constraints; this owner checks the path last.
         assertCallerCurrent?.(identity);
       };
       const cleanup = captureAgentDeletionCleanupAdmission(
@@ -205,7 +198,6 @@ export function createAgentDatabaseNativeGeneration(
           if (!registration || !lease || !isRecord(received)) {
             throw new Error("Agent registration commit differs from its admitted native owner");
           }
-          // Revocation governs future work; it cannot erase a witnessed COMMIT.
           registration.recordCommitted({
             agentId: input.agentId,
             agentPath: pathname,
@@ -223,22 +215,6 @@ export function createAgentDatabaseNativeGeneration(
         }
         assertCurrent();
         cleanup?.assertCurrent();
-        if (request.stage === "prepare" && isRecord(facts) && facts.kind === "agent-startup-fts") {
-          assertSourceCurrent();
-          if (
-            !assertPreparationJournal ||
-            !lease ||
-            (facts.message !== undefined && typeof facts.message !== "string")
-          ) {
-            throw new Error("FTS repair requires live Gateway startup admission");
-          }
-          recordAgentDatabaseStartupFtsRepair(
-            [expectedIdentity?.physicalIdentity ?? pathname, expectedIdentity?.birthtime].join(":"),
-            context.admission.databasePath,
-            facts.message,
-          );
-          return undefined;
-        }
         if (!nativeIdentity || creatingIdentity) {
           assertCallerCurrent?.();
         }
@@ -260,34 +236,16 @@ export function createAgentDatabaseNativeGeneration(
           }
           try {
             assertSourceCurrent();
-            publishOpenClawStateDatabaseWorkerAdmission(context.admission);
-            const received = facts.lease;
-            if (
-              !isRecord(received) ||
-              (received.ownerStartTime !== null && typeof received.ownerStartTime !== "number")
-            ) {
-              throw new Error("Agent worker lease differs from its captured native owner");
-            }
-            lease = {
-              leaseId: input.leaseId,
-              agentId: input.agentId,
-              path: pathname,
-              ownerPid: process.pid,
-              ownerStartTime: received.ownerStartTime,
-              sharedStatePath: context.admission.databasePath,
-              sharedStateIdentity: context.admission.identity.key,
-            };
-            receiveValidation = captureOpenClawAgentDatabaseAdmissionPublication({
-              agentId,
-              path: pathname,
-            });
+            lease = receiveAgentDatabaseSharedOwnerReceipt(
+              facts,
+              context.admission,
+              input.leaseId,
+              validationSource,
+            );
+            receiveValidation = captureOpenClawAgentDatabaseAdmissionPublication(validationSource);
             const preparation = {
-              startupIntegrity: captureAgentDatabaseStartupIntegrity(pathname, agentId),
-              integrityRevoked: hasRevokedOpenClawAgentDatabaseValidation(pathname),
-              validation: getOpenClawAgentDatabaseValidationForTransfer({
-                agentId,
-                path: pathname,
-              }),
+              integrityRevoked: hasRevokedOpenClawAgentDatabaseValidation(validationSource),
+              validation: getOpenClawAgentDatabaseValidationForTransfer(validationSource),
             };
             facts.validationPort.postMessage(preparation, []);
             recordWorkerMessage("admission", "to_worker");
@@ -306,12 +264,7 @@ export function createAgentDatabaseNativeGeneration(
             throw new Error("Agent open notice differs from its captured native lease");
           }
           if (facts.kind === "agent-validation-start") {
-            // Lease cleanup can revoke borrowed proof. Capture before verification,
-            // so a later revocation still rejects the resulting publication.
-            receiveValidation = captureOpenClawAgentDatabaseAdmissionPublication({
-              agentId,
-              path: pathname,
-            });
+            receiveValidation = captureOpenClawAgentDatabaseAdmissionPublication(validationSource);
           }
           return undefined;
         }
@@ -345,13 +298,6 @@ export function createAgentDatabaseNativeGeneration(
           ) {
             throw new Error("Agent database operation differs from its expected physical file");
           }
-          if (!nativeIdentity) {
-            assertExistingDatabaseIdentity(
-              pathname,
-              `file:${receivedIdentity.physicalIdentity}`,
-              receivedIdentity.birthtime,
-            );
-          }
           acceptFileIdentity({
             kind: "file",
             physicalIdentity: receivedIdentity.physicalIdentity,
@@ -369,6 +315,8 @@ export function createAgentDatabaseNativeGeneration(
       const captured = source.createAdmission({
         attachment: {
           kind: "agent-execution",
+          readCustody: source.readCustody,
+          workspaceEvidence: source.workspaceEvidence,
           startupJournal: assertPreparationJournal !== undefined,
           ...(startupCancellation ? { startupCancellation } : {}),
           ...(cleanup ? { deletion: cleanup.guard } : {}),
@@ -381,7 +329,6 @@ export function createAgentDatabaseNativeGeneration(
             isRecord(request.facts) &&
             request.facts.kind === "agent-registration-committed"
           ) {
-            // observeNative records this past COMMIT; subsequent work still requires live authority.
             return;
           }
           const identity = authorizeNative(request);
@@ -390,15 +337,14 @@ export function createAgentDatabaseNativeGeneration(
             const creating =
               !nativeIdentity &&
               !expectedIdentity &&
-              readDatabasePathIdentitySync(pathname).key.startsWith("path:");
+              isRecord(request.facts) &&
+              request.facts.creating === true;
             if (creating) {
-              if (
-                !lease &&
-                getOpenClawAgentDatabaseValidationForTransfer({ agentId, path: pathname })
-              ) {
-                // Absence ends retained proof even if Linux reuses the inode. Later open
-                // checkpoints must preserve the publication captured by the lease handoff.
-                invalidateOpenClawAgentDatabaseValidation(pathname);
+              if (!lease && getOpenClawAgentDatabaseValidationForTransfer(validationSource)) {
+                invalidateOpenClawAgentDatabaseValidation(
+                  validationSource,
+                  "a missing database file",
+                );
               }
               registration.begin();
             }
@@ -438,6 +384,23 @@ export function createAgentDatabaseNativeGeneration(
       openingAdmission = { admission: captured.admission, settled: operation.settled };
       return captured;
     };
+  const captureRegistration = (source: AgentDatabaseRequestExecutionSource) => {
+    const file = nativeIdentity ?? expectedIdentity;
+    return captureOpenClawAgentDatabaseRegistration({
+      agentId,
+      agentPath: pathname,
+      capturedIdentity: file
+        ? {
+            key: `file:${file.physicalIdentity}`,
+            canonicalPath: file.nativeLocation,
+            birthtime: file.birthtime,
+          }
+        : (creatingIdentity ?? initialIdentity),
+      admission: context.admission,
+      assertPublicationCurrent: context.assertPublicationCurrent,
+      onRegistryChange: source.onRegistryChange,
+    });
+  };
   const open = (
     source: AgentDatabaseRequestExecutionSource,
     assertCallerCurrent?: (identity?: AgentDatabaseExecutionFileIdentity) => void,
@@ -452,18 +415,10 @@ export function createAgentDatabaseNativeGeneration(
       const finishNativeOpen = sharedPreparation.beginNativeOpen();
       opening = (async () => {
         retireReplacedAgentValidation(agentId, pathname, expectedIdentity);
-        // Existing physical files share preparation. First-use creation retains its caller's claim.
         const preparingShared = expectedIdentity !== undefined;
         const registration =
           createIfMissing || preparingShared
-            ? captureOpenClawAgentDatabaseRegistration({
-                agentId,
-                agentPath: pathname,
-                admission: context.admission,
-                assertPublicationCurrent: context.assertPublicationCurrent,
-                onRegistryChange: (preparingShared ? sharedPreparation.source : source)
-                  .onRegistryChange,
-              })
+            ? captureRegistration(preparingShared ? sharedPreparation.source : source)
             : undefined;
         const openStore = async () => {
           const assertOpening = () => {
@@ -472,7 +427,6 @@ export function createAgentDatabaseNativeGeneration(
             assertCallerCurrent?.();
             signal?.throwIfAborted();
           };
-          // Keep the native owner reachable if registration publication fails after open.
           openedStore = await openAgentDatabaseSqliteWorkerStore<AgentDatabaseOperations>(
             {
               moduleUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.agentDatabaseExecution),
@@ -518,7 +472,6 @@ export function createAgentDatabaseNativeGeneration(
         }
         try {
           assertCurrent();
-          // An eager opener has already settled registration and its topology publication.
           preparationPublished ||= nativeIdentity !== undefined;
           return store;
         } catch (error) {
@@ -544,8 +497,6 @@ export function createAgentDatabaseNativeGeneration(
           if (openingAdmission) {
             const { admission: captured, settled } = openingAdmission;
             const outcome = await settled;
-            // Only a settled caller refusal can preserve other logical borrowers.
-            // Protocol faults, cleanup aggregates, and uncertain native work retire the whole owner.
             if (
               captured.failure !== undefined &&
               captured.failureSource !== "protocol" &&
@@ -556,6 +507,11 @@ export function createAgentDatabaseNativeGeneration(
             ) {
               openingFailure = "open-refused";
             }
+          }
+          if (lease) {
+            try {
+              await openClawStateDatabaseCache.reconcileFailedWorkerAdmission(context.admission);
+            } catch {}
           }
           throw error;
         })
@@ -596,7 +552,6 @@ export function createAgentDatabaseNativeGeneration(
       : undefined;
     let preparedStore: Store;
     try {
-      // Opening publishes registration before another caller can reuse this generation.
       const store = preparationPublished
         ? openedStore
         : await racePromiseWithAbortSignal(
@@ -613,22 +568,15 @@ export function createAgentDatabaseNativeGeneration(
         return undefined;
       }
       const schema = createIfMissing
-        ? getOpenClawAgentDatabaseValidationForTransfer({ agentId, path: pathname })?.schema
+        ? getOpenClawAgentDatabaseValidationForTransfer(validationSource)?.schema
         : undefined;
-      // Explicitly invalidated proof must be prepared in the worker before host adoption.
       if (
         !nativeIdentity ||
         (createIfMissing &&
           preparationPublished &&
           (!schema || Atomics.load(new Int32Array(schema.valid), 0) !== 1))
       ) {
-        const registration = captureOpenClawAgentDatabaseRegistration({
-          agentId,
-          agentPath: pathname,
-          admission: context.admission,
-          assertPublicationCurrent: context.assertPublicationCurrent,
-          onRegistryChange: source.onRegistryChange,
-        });
+        const registration = captureRegistration(source);
         await settleAgentRegistration(registration, async () => {
           await runSqliteWorkerStoreOperation(
             store,
@@ -679,6 +627,13 @@ export function createAgentDatabaseNativeGeneration(
       return {
         identity: captured.physicalIdentity,
         incarnation: captured.incarnation,
+        authority: {
+          logical: logicalLifetime,
+          native: lifetime.state,
+          physicalIdentity: captured.physicalIdentity,
+          incarnation: captured.incarnation,
+          birthtime: captured.birthtime,
+        },
         assertCurrent() {
           assertBorrowed();
           assertCurrent();
@@ -686,7 +641,7 @@ export function createAgentDatabaseNativeGeneration(
       };
     },
     run,
-    close() {
+    close(onClose) {
       lifetime.retire();
       cancelStartup();
       startupAbort?.[Symbol.dispose]();
@@ -703,10 +658,13 @@ export function createAgentDatabaseNativeGeneration(
           readOpenRefused,
           closed: readAgentDatabaseClosedReceipt(readCloseReceipt?.(), nativeIdentity, lease),
         }),
-      }).catch((error: unknown) => {
-        closing = undefined;
-        throw error;
-      });
+      })
+        .then((incomplete) => onClose?.(incomplete))
+        .catch((error: unknown) => {
+          onClose?.();
+          closing = undefined;
+          throw error;
+        });
       return closing;
     },
   };

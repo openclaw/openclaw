@@ -1,19 +1,3 @@
-// Sidebar fact-sharing owner benchmark (synthetic rows; no Gateway or persisted state).
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-sharing.ts \
-//   --rows 2000 --churn 1 --iterations 400 --mode timing
-// Optional --baseline <module> compares an entrypoint from the baseline revision in
-// the same process, alternating arm order; otherwise run on each revision. Baseline
-// snapshots must import the SAME row identity/serializer dependencies as the candidate;
-// rewrite only the sharing owner module import when materializing historical sources.
-// Run five AB/BA passes on baseline/candidate. Use --churn many for 25% changed rows,
-// --mode allocation for a separate collected-allocation pass, or --mode parity for
-// deterministic response bytes across row modes, reorder/remove/add and conditional reads.
-// A warm row's identity is retained; changed rows are replaced each operation, as at
-// publication. Timing includes row-vector replacement and packing/serialization. Allocation
-// uses Node 26 V8 total_allocated_bytes, including collected objects. CPU uses the main
-// thread; host load is reported. Byte parity is mandatory; judge paired CPU/allocation
-// deltas against matched A/A controls before attributing an adverse result.
-// --warmup 1000 --iterations 5000 extends short, noisy small-page passes.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { loadavg } from "node:os";
@@ -35,6 +19,7 @@ const { values } = parseArgs({
     passes: { type: "string", default: "5" },
     rows: { type: "string", default: "500" },
     churn: { type: "string", default: "1" },
+    request: { type: "string", default: "full" },
     iterations: { type: "string", default: "400" },
     mode: { type: "string", default: "timing" },
   },
@@ -63,9 +48,11 @@ const count = Number(values.rows);
 const iterations = Number(values.iterations);
 assert(Number.isSafeInteger(count) && count > 1);
 assert(Number.isSafeInteger(iterations) && iterations > 0);
-assert(["1", "many"].includes(values.churn));
 assert(["timing", "allocation", "parity"].includes(values.mode));
-const changed = values.churn === "many" ? Math.max(1, Math.floor(count / 4)) : 1;
+assert(["full", "delta", "unchanged", "mixed"].includes(values.request));
+const changed = values.churn === "many" ? Math.max(1, Math.floor(count / 4)) : Number(values.churn);
+assert(Number.isSafeInteger(changed) && changed >= 0 && changed <= count);
+const mixedRequests = ["unknown-base", "unknown-base", "delta", "unchanged"];
 
 function fixture(index: number, rowMode: GatewaySessionRow["rowMode"]): GatewaySessionRow {
   const row: GatewaySessionRow = {
@@ -94,9 +81,12 @@ function fixture(index: number, rowMode: GatewaySessionRow["rowMode"]): GatewayS
 }
 let rows = Array.from({ length: count }, (_, index) => fixture(index, "sidebar"));
 let sequence = 0;
-function churn(shape = false) {
+function churn(shape = false, replacements = changed) {
+  if (replacements === 0) {
+    return;
+  }
   rows = rows.slice();
-  for (let offset = 0; offset < changed; offset++) {
+  for (let offset = 0; offset < replacements; offset++) {
     const index = (sequence + offset) % rows.length;
     const previous = rows[index]!;
     const next = {
@@ -111,13 +101,35 @@ function churn(shape = false) {
   }
   sequence++;
 }
-function run(size: number, share: typeof shareSidebarSessionRows) {
-  let resultRows = 0;
-  for (let index = 0; index < size; index++) {
-    churn();
-    resultRows += share(rows).sessions.length;
+function request(
+  share: typeof shareSidebarSessionRows,
+  kind: string,
+  index: number,
+  replacements = changed,
+  shape = false,
+) {
+  const responseKind = kind === "mixed" ? mixedRequests[index % mixedRequests.length]! : kind;
+  const before = responseKind === "delta" ? captureSessionRowGeneration(rows) : undefined;
+  if (responseKind !== "unchanged") {
+    churn(shape, replacements);
   }
-  assert.equal(resultRows, count * size);
+  const full = share(rows);
+  if (before) {
+    return share(rows, `${SESSION_ROWS_DELTA_PREFIX}${before.revision}`, [before]);
+  }
+  if (responseKind === "unchanged") {
+    return share(rows, full.rowsRevision);
+  }
+  return responseKind === "unknown-base" ? share(rows, "unknown-base") : full;
+}
+function run(size: number, share: typeof shareSidebarSessionRows) {
+  for (let index = 0; index < size; index++) {
+    const response = request(share, values.request, index);
+    assert.equal(
+      response.sessions.length,
+      response.rowsUnchanged ? 0 : response.rowsDelta ? changed : count,
+    );
+  }
 }
 
 let baselineDigest: string | undefined;
@@ -131,7 +143,6 @@ for (let pass = 0; pass < (values.mode === "parity" ? 1 : passes); pass++) {
       let responses = 0;
       let bytes = 0;
       const record = (response: ReturnType<typeof shareSidebarSessionRows>) => {
-        // Revision tokens are intentionally random; their equality/delta behavior is checked below.
         const encoded = JSON.stringify({
           ...response,
           rowsRevision: "revision",
@@ -155,6 +166,7 @@ for (let pass = 0; pass < (values.mode === "parity" ? 1 : passes); pass++) {
           assert.equal(unchanged.sessions.length, 0);
           record(unchanged);
           churn(true);
+          rows = rows.slice();
           const changedIndex = (index * 17) % rows.length;
           const changedRow = rows[changedIndex]!;
           const next = {
@@ -178,8 +190,16 @@ for (let pass = 0; pass < (values.mode === "parity" ? 1 : passes); pass++) {
           if (index % 5 === 0) {
             const duplicated = [rows[0]!, ...rows, rows[0]!];
             record(share(duplicated));
-            // Repacking an alias must not change a previously retained wire response.
             record(full);
+          }
+        }
+      }
+      const originalResponses = responses;
+      for (const mode of [undefined, "compact", "sidebar", "dashboard"] as const) {
+        rows = Array.from({ length: count }, (_, index) => fixture(index, mode));
+        for (const replacements of [0, 1, Math.max(1, Math.floor(count / 4)), count]) {
+          for (let index = 0; index < 4; index++) {
+            record(request(share, "mixed", index, replacements, true));
           }
         }
       }
@@ -195,6 +215,7 @@ for (let pass = 0; pass < (values.mode === "parity" ? 1 : passes); pass++) {
           mode: values.mode,
           count,
           changed,
+          originalResponses,
           responses,
           bytes,
           sha256: digest,
@@ -214,6 +235,7 @@ for (let pass = 0; pass < (values.mode === "parity" ? 1 : passes); pass++) {
       run(iterations, share);
       const wallMs = performance.now() - start;
       const cpu = process.threadCpuUsage(startCpu);
+      const hostLoadEnd = loadavg();
       const allocation =
         allocationStart === undefined
           ? undefined
@@ -225,12 +247,15 @@ for (let pass = 0; pass < (values.mode === "parity" ? 1 : passes); pass++) {
           mode: values.mode,
           count,
           changed,
+          request: values.request,
           iterations,
           warmup,
           wallMs,
           cpuUsPerList: (cpu.user + cpu.system) / iterations,
           allocatedBytesPerList: allocation,
           hostLoad,
+          hostLoadEnd,
+          measurementValid: hostLoad[0]! <= 40 && hostLoadEnd[0]! <= 40,
           memory: process.memoryUsage(),
           node: process.version,
         }),

@@ -6,8 +6,10 @@ import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withFastReplyConfig } from "../../../../src/auto-reply/reply/get-reply-fast-path.test-support.js";
+import * as sessionEventHandoff from "../../../../src/auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { captureCronSchedulerWakeForTest } from "../../../../src/cron/service/scheduler-actor.test-support.js";
+import type { CronServiceDeps } from "../../../../src/cron/service/state.js";
 import type { CronJob } from "../../../../src/cron/types.js";
 import type { GatewayClient } from "../../../../src/gateway/client.js";
 import {
@@ -15,9 +17,11 @@ import {
   disconnectGatewayClient,
   startGatewayWithClient,
 } from "../../../../src/gateway/test-helpers.e2e.js";
-import type { GatewaySchedulerClock } from "../../../../src/infra/gateway-scheduler.js";
+import {
+  registerAgentRunDelegatedAuthorityClosedHandler,
+  type AgentRunDelegatedAuthority,
+} from "../../../../src/infra/agent-run-registry.js";
 import { withEnvAsync } from "../../../../src/test-utils/env.js";
-import { createGatewaySchedulerClock } from "../../../../src/test-utils/gateway-scheduler-clock.js";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
@@ -48,27 +52,21 @@ type ProviderRequest = {
 type CronEvent = { action: string; jobId: string; status?: string };
 type RunsOutcome = { id?: string; ok?: boolean; payload?: unknown; threw?: string };
 
-// Seams observe or pause the production read; scheduling, admission, the
-// scheduler's caller scope, and tool execution stay real. Only model HTTP is synthetic.
 const seams = vi.hoisted(() => ({
-  clock: undefined as GatewaySchedulerClock | undefined,
+  cronNow: vi.fn(Date.now),
   hold: undefined as { held: () => void; release: Promise<void> } | undefined,
   runsOutcomes: [] as RunsOutcome[],
+  readAuthority: undefined as AgentRunDelegatedAuthority | undefined,
   onRunsOutcome: undefined as ((outcome: RunsOutcome) => void) | undefined,
 }));
-vi.mock("../../../../src/infra/gateway-scheduler.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../../../../src/infra/gateway-scheduler.js")>();
+vi.mock("../../../../src/cron/service/state.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../src/cron/service/state.js")>();
   return {
     ...actual,
-    GatewayScheduler: class extends actual.GatewayScheduler {
-      constructor(options: ConstructorParameters<typeof actual.GatewayScheduler>[0] = {}) {
-        super({ ...options, clock: seams.clock ?? options.clock });
-      }
-    },
+    createCronServiceState: (deps: CronServiceDeps) =>
+      actual.createCronServiceState({ ...deps, nowMs: seams.cronNow }),
   };
 });
-// Pause after history hydration, before the handler's disclosure-time recheck.
 vi.mock("../../../../src/cron/store/read-only.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../../src/cron/store/read-only.js")>();
   return {
@@ -87,7 +85,6 @@ vi.mock("../../../../src/cron/store/read-only.js", async (importOriginal) => {
     },
   };
 });
-// Record what the production cron.runs handler actually disclosed.
 vi.mock("../../../../src/gateway/server-methods/cron-runs.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../../../src/gateway/server-methods/cron-runs.js")>();
@@ -96,6 +93,8 @@ vi.mock("../../../../src/gateway/server-methods/cron-runs.js", async (importOrig
     cronRunsHandler: async (options: Parameters<typeof actual.cronRunsHandler>[0]) => {
       const params = options.params as { id?: string; jobId?: string };
       const outcome: RunsOutcome = { id: params.id ?? params.jobId };
+      const authority = options.client?.internal?.agentRuntimeIdentity?.delegatedAuthority;
+      seams.readAuthority = authority?.kind === "local" ? authority : undefined;
       try {
         return await actual.cronRunsHandler({
           ...options,
@@ -119,9 +118,10 @@ vi.mock("../../../../src/gateway/server-methods/cron-runs.js", async (importOrig
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(resetGatewayState);
 afterEach(() => {
-  seams.clock = undefined;
+  seams.cronNow.mockReset();
   seams.hold = undefined;
   seams.runsOutcomes.length = 0;
+  seams.readAuthority = undefined;
   seams.onRunsOutcome = undefined;
   resetGatewayState();
 });
@@ -160,7 +160,6 @@ function writeToolCall(
   ]);
 }
 
-/** A scheduled run's prompt (`[cron:<id> <name>] <message>`), never a tool result. */
 function isScheduledRun(body: ProviderRequest): boolean {
   return body.input.some(
     (item) =>
@@ -178,7 +177,10 @@ it(
     const stateDir = path.join(home, ".openclaw");
     const workspaceDir = path.join(home, "workspace");
     const configPath = path.join(stateDir, "openclaw.json");
-    await Promise.all([stateDir, workspaceDir].map((dir) => fs.mkdir(dir, { recursive: true })));
+    await Promise.all([
+      fs.mkdir(stateDir, { recursive: true, mode: 0o700 }),
+      fs.mkdir(workspaceDir, { recursive: true }),
+    ]);
     const token = randomUUID();
     const controlUi = {
       origin: "http://127.0.0.1",
@@ -188,8 +190,6 @@ it(
     };
     const ownedSession = "agent:main:dashboard:" + randomUUID();
     const foreignSession = "agent:main:dashboard:" + randomUUID();
-    const clock = createGatewaySchedulerClock(Date.now());
-    seams.clock = clock.clock;
     const failure = createDeferred<Error>();
     const observe = <T>(work: Promise<T>) =>
       withinTest(
@@ -210,13 +210,18 @@ it(
       return entry.promise;
     };
     const closingNoticeHeld = createDeferred();
-    const forgedDone = createDeferred();
-    let releaseHold: () => void = () => {};
+    let pendingHoldRelease: (() => void) | undefined;
+    const releaseHold = () => {
+      const release = pendingHoldRelease;
+      pendingHoldRelease = undefined;
+      release?.();
+    };
     let lateNoticeRequest: string | undefined;
     const holdNextHistoryRead = () => {
       const held = createDeferred();
       const release = createDeferred();
-      releaseHold = () => release.resolve();
+      assert(!pendingHoldRelease, "The previous history hold is still owned");
+      pendingHoldRelease = () => release.resolve();
       seams.hold = { held: () => held.resolve(), release: release.promise };
       return held.promise;
     };
@@ -230,8 +235,7 @@ it(
       action: "add",
       job: {
         name,
-        // Default target: the creating chat runs it and receives its notices.
-        schedule: { kind: "at", at: new Date(clock.clock.now() + delayMs).toISOString() },
+        schedule: { kind: "at", at: new Date(seams.cronNow() + delayMs).toISOString() },
         payload: { kind: "agentTurn", message: marker },
         delivery: { mode: "none" },
       },
@@ -254,6 +258,18 @@ it(
       NO_PROXY: "127.0.0.1,localhost",
       no_proxy: "127.0.0.1,localhost",
     };
+    const handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
+    const noticeReceipt = (job: CronJob) => {
+      const captured = handoff.mock.calls.flatMap(([message, options], index) =>
+        options.source === "cron_failure_repair" && message.includes(job.id)
+          ? [handoff.mock.results[index]]
+          : [],
+      );
+      expect(captured).toHaveLength(1);
+      const receipt = captured[0];
+      assert(receipt?.type === "return", "Missing original repair receipt");
+      return receipt.value;
+    };
     const scenario = withEnvAsync(env, async () => {
       try {
         provider = await startOpenAiResponsesModelServer({
@@ -272,8 +288,6 @@ it(
                 reply("Read boundary proof");
                 return;
               }
-              // The scheduled run itself fails, as in production, so the scheduler
-              // auto-disables the one-shot and notifies its owning conversation.
               if (isScheduledRun(body)) {
                 response.writeHead(400, { "content-type": "application/json" });
                 response.end(
@@ -290,24 +304,31 @@ it(
               const call = (name: string, callId: string, args: Record<string, unknown>) =>
                 writeToolCall(response, name, callId, args);
               const owned = () => jobs.owned!.id;
+              if ((step === 0 || step === 3) && lastOutput?.call_id !== "call_plan") {
+                call("automations", "plan", {
+                  action: "plan",
+                  names: step === 0 ? ["Owned proof", "Closing proof"] : ["Foreign proof"],
+                });
+                return;
+              }
               switch (step++) {
-                // A scoped, non-admin requester creates two conversation-owned automations.
                 case 0:
-                  call("automations", "add_owned", proofJob("Owned proof", "RUN-MARKER-A", 60_000));
+                  call("automations", "add_owned", {
+                    ...proofJob("Owned proof", "RUN-MARKER-A", 60_000),
+                    position: 1,
+                  });
                   break;
                 case 1:
                   jobs.owned = JSON.parse(outputs.get("add_owned")!) as CronJob;
-                  call(
-                    "automations",
-                    "add_closing",
-                    proofJob("Closing proof", "RUN-MARKER-C", 120_000),
-                  );
+                  call("automations", "add_closing", {
+                    ...proofJob("Closing proof", "RUN-MARKER-C", 120_000),
+                    position: 2,
+                  });
                   break;
                 case 2:
                   jobs.closing = JSON.parse(outputs.get("add_closing")!) as CronJob;
                   reply("Scheduled.");
                   break;
-                // The same requester creates an automation in another conversation.
                 case 3:
                   call(
                     "automations",
@@ -319,16 +340,16 @@ it(
                   jobs.foreign = JSON.parse(outputs.get("add_foreign")!) as CronJob;
                   reply("Scheduled.");
                   break;
-                // The scheduler's real auto-disable notice turn for the failed owned automation.
                 case 5:
                   expect(JSON.stringify(body.input)).toContain(
-                    'Automation \\"Owned proof\\" was auto-disabled after 1 consecutive run failures.',
+                    `A one-time automation (id ${owned()})`,
                   );
                   call("automations", "get_owned", { action: "get", jobId: owned() });
                   break;
                 case 6:
-                  // Fail fast on the owner gate instead of waiting on later reads.
-                  expect(outputs.get("get_owned")).not.toContain("needs the owner's authority");
+                  expect(outputs.get("get_owned")).not.toContain(
+                    "needs the Gateway owner's authority",
+                  );
                   call("automations", "runs_owned", { action: "runs", jobId: owned() });
                   break;
                 case 7:
@@ -349,7 +370,7 @@ it(
                   break;
                 case 11:
                   expect(outputs.get("update")).toContain(
-                    "Other actions need the owner's authority",
+                    "OpenClaw did not run other automations actions.",
                   );
                   call("automations", "remove", { action: "remove", jobId: owned() });
                   break;
@@ -370,29 +391,24 @@ it(
                   call("automations", "runs_removed", { action: "runs", jobId: owned() });
                   break;
                 case 17:
-                  throw new Error("Removed automation disclosed a result to its retired notice");
-                // The second notice turn's read is closed before disclosure.
+                  throw new Error(
+                    "Removed automation made another provider request from its retired notice",
+                  );
                 case 18: {
                   expect(JSON.stringify(body.input)).toContain(
-                    'Automation \\"Closing proof\\" was auto-disabled',
+                    `A one-time automation (id ${jobs.closing!.id})`,
                   );
                   void holdNextHistoryRead().then(() => closingNoticeHeld.resolve());
                   call("automations", "runs_closed", { action: "runs", jobId: jobs.closing!.id });
                   break;
                 }
-                // A non-owner client's agent turn that asserts scheduler provenance.
                 case 19:
-                  if (lastOutput?.call_id === "call_runs_closed") {
-                    lateNoticeRequest = lastOutput.output;
-                    step--;
-                    reply("Stopped.");
-                    break;
-                  }
-                  call("automations", "forged_get", { action: "get", jobId: jobs.closing!.id });
-                  break;
-                case 20:
-                  reply("Done.");
-                  forgedDone.resolve();
+                  lateNoticeRequest = body.input.find(
+                    (item) =>
+                      item.type === "function_call_output" && item.call_id === "call_runs_closed",
+                  )?.output;
+                  step--;
+                  reply("Stopped.");
                   break;
                 default:
                   throw new Error("Unexpected provider request " + step);
@@ -420,8 +436,6 @@ it(
         cfg.agents!.entries = { main: {} };
         cfg.tools = { allow: ["automations", "gateway"], codeMode: false, toolSearch: false };
         cfg.gateway = { auth: { mode: "token", token } };
-        // No failure-alert route: a failed one-shot's owner gets the in-app auto-disable notice.
-        cfg.cron = { failureAlert: { enabled: false } };
         await fs.writeFile(configPath, JSON.stringify(cfg));
         const cronScheduler = await captureCronSchedulerWakeForTest(async (wakeRegistered) => {
           const started = await startGatewayWithClient({
@@ -431,8 +445,6 @@ it(
             ...controlUi,
             beforeConnect: async (server) => {
               await server.startupSettled;
-              // Client admission waits for post-ready work on this manual clock.
-              void clock.advanceBy(500);
               await observe(wakeRegistered);
             },
             onEvent: (event) => {
@@ -444,16 +456,13 @@ it(
             },
           });
           gateway = started;
-          // Cold startup must not leave new one-shot timestamps in the real past.
-          clock.setTime(Date.now());
+          seams.cronNow.mockReturnValue(Date.now());
           return started;
         });
         const live = cronScheduler.result;
         const runtime = getRuntimeConfigSnapshot();
         assert(runtime);
         withFastReplyConfig(runtime);
-        // Administrator notices intentionally retain owner authority. Exercise the
-        // read-only contract with a real non-admin source, not an admin fixture.
         const scopedClient = await connectGatewayClient({
           url: "ws://127.0.0.1:" + live.port,
           token,
@@ -481,27 +490,44 @@ it(
 
         const runDue = async (job: CronJob) => {
           assert(job.schedule.kind === "at");
-          void clock.advanceTo(Date.parse(job.schedule.at));
+          seams.cronNow.mockReturnValue(Date.parse(job.schedule.at));
           cronScheduler.notify();
           return await observe(finishedFor(job.id));
         };
         expect(await runDue(jobs.owned)).toMatchObject({ status: "error" });
-        // The operator removes the automation while the notice turn's awaited history read is in flight.
         await observe(removalHeld.promise);
         const removed = createDeferred<RunsOutcome>();
         seams.onRunsOutcome = (outcome) => removed.resolve(outcome);
         await live.client.request("cron.remove", { id: jobs.owned.id });
         releaseHold();
         const removedOutcome = await observe(removed.promise);
-        // Removal retires the notice's restored operator source as well as the job.
+        await observe(noticeReceipt(jobs.owned).settled);
+        expect(step).toBe(17);
+        expect(outputs.has("runs_removed")).toBe(false);
         step = 18;
 
         expect(await runDue(jobs.closing)).toMatchObject({ status: "error" });
-        // The notice run closes while its awaited history read is in flight.
         await observe(closingNoticeHeld.promise);
         const closed = createDeferred<RunsOutcome>();
         seams.onRunsOutcome = (outcome) => closed.resolve(outcome);
-        await live.client.request("chat.abort", { sessionKey: ownedSession });
+        const authority = seams.readAuthority;
+        assert(authority, "The held read must belong to the notice runtime");
+        const retired = createDeferred();
+        onTestFinished(
+          registerAgentRunDelegatedAuthorityClosedHandler((closedAuthority) => {
+            if (closedAuthority.claimId === authority.claimId) {
+              retired.resolve();
+            }
+          }),
+        );
+        expect(await live.client.request("chat.abort", { sessionKey: ownedSession })).toMatchObject(
+          {
+            aborted: true,
+            runIds: expect.arrayContaining([authority.operationalRunInstance.runId]),
+          },
+        );
+        await observe(retired.promise);
+        await observe(noticeReceipt(jobs.closing).settled);
         releaseHold();
         const closedOutcome = await observe(closed.promise);
 
@@ -510,23 +536,16 @@ it(
           token,
           scopes: ["operator.write"],
         });
-        const { runId: forgedRunId } = await nonOwner.request<{ runId: string }>("agent", {
-          message: "Automation history check.",
-          agentId: "main",
-          sessionKey: ownedSession,
-          inputProvenance: { kind: "internal_system", sourceTool: "cron" },
-          idempotencyKey: randomUUID(),
-        });
-        await observe(forgedDone.promise);
-        await observe(
-          nonOwner.request(
-            "agent.wait",
-            { runId: forgedRunId, timeoutMs: 30_000 },
-            { timeoutMs: 35_000 },
-          ),
-        );
+        await expect(
+          nonOwner.request("agent", {
+            message: "Automation history check.",
+            agentId: "main",
+            sessionKey: ownedSession,
+            inputProvenance: { kind: "internal_system", sourceTool: "cron" },
+            idempotencyKey: randomUUID(),
+          }),
+        ).rejects.toThrow("system provenance fields require admin scope");
 
-        // Owned reads disclose the owned automation and its failed run.
         expect(JSON.parse(outputs.get("get_owned")!)).toMatchObject({
           id: jobs.owned.id,
           name: "Owned proof",
@@ -538,7 +557,6 @@ it(
         expect(ownedRuns.entries).toEqual([
           expect.objectContaining({ jobId: jobs.owned.id, status: "error" }),
         ]);
-        // Another chat's automation is indistinguishable from a missing one.
         for (const id of ["get_foreign", "runs_foreign"]) {
           expect(outputs.get(id)).toContain(`not found: ${jobs.foreign.id}`);
           expect(outputs.get(id)).not.toContain("Foreign proof");
@@ -552,25 +570,24 @@ it(
         expect(inventory.jobs.map((job) => job.id).toSorted()).toEqual(
           [jobs.owned.id, jobs.closing.id].toSorted(),
         );
-        // Every write and every other owner-only tool keeps the owner gate.
         for (const id of ["update", "remove", "add", "run", "status"]) {
-          expect(outputs.get(id)).toContain("Other actions need the owner's authority");
+          expect(outputs.get(id)).toContain("OpenClaw did not run other automations actions.");
         }
-        expect(outputs.get("gateway")).toContain("gateway needs the owner's authority");
-        // Removal retires the source during the read: no history reaches the model.
-        expect(removedOutcome).toEqual({
+        expect(outputs.get("gateway")).toContain("OpenClaw did not run gateway.");
+        expect(removedOutcome).toMatchObject({
           id: jobs.owned.id,
-          threw: expect.stringContaining("authority is no longer active"),
+          ok: false,
+          payload: {
+            code: "INVALID_REQUEST",
+            details: { code: "CRON_JOB_NOT_FOUND", jobId: jobs.owned.id },
+          },
         });
-        expect(outputs.has("runs_removed")).toBe(false);
-        // Closed during the awaited read: the handler responds with nothing at all.
-        expect(closedOutcome).toEqual({
+        expect(closedOutcome).toMatchObject({
           id: jobs.closing.id,
-          threw: expect.stringContaining("agent runtime authority is no longer active"),
+          ok: true,
+          payload: { entries: [{ jobId: jobs.closing.id, status: "error" }] },
         });
         expect(lateNoticeRequest ?? "").not.toContain('"entries"');
-        // Asserted scheduler provenance on a non-owner client turn unlocks nothing.
-        expect(outputs.get("forged_get")).toContain("automations needs the owner's authority");
         const stillListed = await live.client.request<{ jobs: CronJob[] }>("cron.list", {
           includeDisabled: true,
         });
@@ -579,6 +596,7 @@ it(
           "Foreign proof",
         ]);
       } finally {
+        releaseHold();
         try {
           if (requester) {
             await disconnectGatewayClient(requester);
@@ -594,7 +612,11 @@ it(
             }
           }
         } finally {
-          await provider?.close();
+          try {
+            await provider?.close();
+          } finally {
+            handoff.mockRestore();
+          }
         }
       }
     });

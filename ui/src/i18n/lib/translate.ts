@@ -44,15 +44,10 @@ class I18nManager {
   private locale: Locale = DEFAULT_LOCALE;
   private translations: Partial<Record<Locale, TranslationMap>> = { [DEFAULT_LOCALE]: en };
   private subscribers: Set<Subscriber> = new Set();
-  // Locale chunks are served by the gateway, so a selection made while disconnected can fail.
-  // Preserve the target for the next connected transition; otherwise the chrome silently stays
-  // in the old language forever.
   private pendingLocale: Locale | null = null;
   private pendingLocaleShouldPersist = true;
-  // Only the latest selection may update retry state or become active after an async chunk load.
   private localeRequestGeneration = 0;
-  // One chunk import per locale may be active. Settlement removes it so a
-  // disconnected/failed load remains retryable on the next connected transition.
+  private localeChange: Promise<void> | undefined;
   private inFlightLocaleLoads = new Map<Locale, Promise<TranslationMap | null>>();
   private localeLoadRecovery: LocaleLoadRecovery | undefined;
   private observedNamespaceLoads = new WeakSet<Promise<void>>();
@@ -80,9 +75,7 @@ class I18nManager {
       } else {
         storage.setItem("openclaw.i18n.locale", locale);
       }
-    } catch {
-      // Ignore storage write failures in private/blocked contexts.
-    }
+    } catch {}
   }
 
   private loadLocale() {
@@ -97,7 +90,7 @@ class I18nManager {
       }
       return;
     }
-    void this.applyLocale(locale, false, shouldPersist);
+    void (this.localeChange = this.applyLocale(locale, false, shouldPersist));
   }
 
   public getLocale(): Locale {
@@ -109,11 +102,12 @@ class I18nManager {
   }
 
   public async prepareLocale(): Promise<void> {
-    let locale;
+    const preparation = this.prepareCatalog(this.locale);
+    let change;
     do {
-      locale = this.locale;
-      await this.prepareCatalog(locale);
-    } while (locale !== this.locale);
+      change = this.localeChange;
+      await Promise.all([preparation, change]);
+    } while (change !== this.localeChange);
   }
 
   private prepareCatalog(locale: Locale): Promise<void> | undefined {
@@ -128,20 +122,18 @@ class I18nManager {
     return resolveNavigatorLocale(language ?? "");
   }
 
-  public async setLocale(locale: Locale) {
-    return this.applyLocale(locale, false, true);
+  public setLocale(locale: Locale) {
+    return (this.localeChange = this.applyLocale(locale, false, true));
   }
 
-  public async useSystemLocale() {
-    return this.applyLocale(this.getSystemLocale(), false, false);
+  public useSystemLocale() {
+    return (this.localeChange = this.applyLocale(this.getSystemLocale(), false, false));
   }
 
   private async applyLocale(locale: Locale, retrying: boolean, shouldPersist: boolean) {
     const requestGeneration = ++this.localeRequestGeneration;
     const needsTranslationLoad = locale !== DEFAULT_LOCALE && !this.translations[locale];
     if (!shouldPersist) {
-      // System mode is an unset preference. Clear it before any async chunk
-      // load so a failed load cannot resurrect the previous explicit locale.
       this.persistLocale(null);
     }
     if (this.locale === locale && !needsTranslationLoad) {
@@ -201,12 +193,10 @@ class I18nManager {
     const target = this.pendingLocale;
     const shouldPersist = this.pendingLocaleShouldPersist;
     this.pendingLocale = null;
-    void this.applyLocale(target, true, shouldPersist);
+    void (this.localeChange = this.applyLocale(target, true, shouldPersist));
   }
 
   public setLocaleLoadRecovery(recovery: LocaleLoadRecovery | undefined): void {
-    // Keep this leaf independent of app-level stale-chunk policy; the app injects both the
-    // error classifier and guarded recovery action.
     this.localeLoadRecovery = recovery;
   }
 
@@ -262,8 +252,6 @@ class I18nManager {
     }
 
     if (params) {
-      // ?? not ||: an empty-string param is a provided value (render empty),
-      // while a missing param keeps the visible {placeholder} for debugging.
       return value.replace(/\{(\w+)\}/g, (_, k) => params[k] ?? `{${k}}`);
     }
 
@@ -275,7 +263,7 @@ export const i18n = new I18nManager();
 export const t = (key: string, params?: Record<string, string>) => i18n.t(key, params);
 export const translateActive = (key: string) => i18n.translateActive(key);
 
-if (typeof process !== "undefined" && (process.env?.VITEST || process.env?.NODE_ENV === "test")) {
+if (import.meta.env?.MODE === "test") {
   (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.i18nManagerTestApi")] = {
     createI18nManager() {
       return new I18nManager();

@@ -2,15 +2,16 @@ import { Buffer } from "node:buffer";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeyResolution,
@@ -20,15 +21,7 @@ import { createReadTool, createReadToolDefinition, type ReadToolOptions } from "
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "./truncate.js";
 import { createWriteTool } from "./write.js";
 
-const decodeWindowsTextFileBufferMock = vi.hoisted(() =>
-  vi.fn(({ buffer }: { buffer: Buffer }) => buffer.toString("utf8")),
-);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-vi.mock("../../../infra/windows-encoding.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../infra/windows-encoding.js")>()),
-  decodeWindowsTextFileBuffer: decodeWindowsTextFileBufferMock,
-}));
 
 const ONE_PIXEL_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
@@ -79,17 +72,13 @@ async function expectReadText(
 }
 
 async function queuedRead(tempDir: string, writePath: string, readPath: string, content: string) {
-  const blockerStarted = createDeferred();
-  const releaseBlocker = createDeferred();
+  const blockerGate = createEnteredGate();
   const readAccess = vi.fn(async (absolutePath: string) => await fs.access(absolutePath));
   const blocker = withFileMutationQueueKeyResolution(
     resolveFileMutationQueueKey(writePath),
-    async () => {
-      blockerStarted.resolve();
-      await releaseBlocker.promise;
-    },
+    blockerGate.wait,
   );
-  await blockerStarted.promise;
+  await blockerGate.entered;
   const writeResult = createWriteTool(tempDir).execute(
     "write",
     { path: writePath, content },
@@ -102,7 +91,7 @@ async function queuedRead(tempDir: string, writePath: string, readPath: string, 
   void readResult.catch(() => {});
   await nextTurn();
   expect(readAccess).not.toHaveBeenCalled();
-  releaseBlocker.resolve();
+  blockerGate.release();
   await blocker;
   const [, result] = await Promise.all([writeResult, readResult]);
   return { result, readAccess };
@@ -168,9 +157,110 @@ console.log("headless-read-ok");`,
     expect(result.stdout).toContain("headless-read-ok");
   });
 
-  beforeEach(() => {
-    decodeWindowsTextFileBufferMock.mockReset();
-    decodeWindowsTextFileBufferMock.mockImplementation(({ buffer }) => buffer.toString("utf8"));
+  const wav = Buffer.from(
+    "524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000",
+    "hex",
+  );
+  const frame = Buffer.alloc(417);
+  frame.writeUInt32BE(0xfffb9000);
+  const tag = Buffer.alloc(10 + 1024 * 1024);
+  tag.set([73, 68, 51, 4, 0, 0, 0, 64, 0, 0]);
+  it.each([
+    ["audio/wav", wav],
+    ["audio/mpeg", Buffer.concat([tag, frame, frame])],
+  ] as const)("hands a complete %s clip only to an enabled reader", async (mimeType, data) => {
+    const block = { type: "text", text: "Audio attached" } as const;
+    const onReadAudio = vi.fn<NonNullable<ReadToolOptions["onReadAudio"]>>(() => block);
+    const { tempDir, tool } = await fileFixture("clip.bin", data, { onReadAudio });
+    const args = { path: "clip.bin" };
+    expect(textContent(await executeRead(createReadToolDefinition(tempDir), args))).toContain(
+      "Audio omitted",
+    );
+    const result = await executeRead(tool, args);
+    expect(result.content).toEqual([block]);
+    expect(result.details).toEqual({ kind: "text", content: block.text });
+    expect(onReadAudio).toHaveBeenCalledTimes(1);
+    const [clip] = onReadAudio.mock.calls[0] ?? [];
+    expect(clip?.mimeType).toBe(mimeType);
+    expect(clip?.data.equals(data)).toBe(true);
+    expect(clip?.data.buffer.byteLength).toBeLessThanOrEqual(data.length + 1);
+  });
+
+  it("reports the resolved audio filename without replacing the recording marker", async () => {
+    const block = { type: "text", text: "Audio attached" } as const;
+    const { tool } = await fileFixture("d\u2019accord.wav", wav, { onReadAudio: () => block });
+    const result = await executeRead(tool, { path: "d'accord.wav" });
+    expect(result.content[0]).toEqual({
+      type: "text",
+      text: "[Resolved filename: d'accord.wav -> d\u2019accord.wav.]",
+    });
+    expect(result.content[1]).toBe(block);
+  });
+
+  it("omits oversized, unsupported and incomplete audio without decoding it", async () => {
+    const onReadAudio = vi.fn(() => ({ type: "text", text: "unexpected" }) as const);
+    const { filePath, tool } = await fileFixture("clip", wav, { onReadAudio });
+    await fs.truncate(filePath, 16 * 1024 * 1024 + 1);
+    expect(textContent(await executeRead(tool, { path: "clip" }))).toContain("16 MiB");
+    const streaming = Buffer.from(wav);
+    streaming.writeUInt32LE(0xffffffff, 4);
+    streaming.writeUInt32LE(0xffffffff, 40);
+    for (const bytes of [
+      Buffer.from(
+        "524946463000000057415645666d74201000000001000100401f0000803e0000020010006661637404000000010000006461746100000000",
+        "hex",
+      ),
+      Buffer.from(
+        "524946463200000057415645666d74201000000001000100401f0000803e00000200100066616374040000000100000064617461010000000000",
+        "hex",
+      ),
+      Buffer.from(
+        "524946462600000057415645666d74201000000001000200401f0000007d00000100100064617461020000000000",
+        "hex",
+      ),
+      Buffer.from(
+        "524946462a00000057415645666d74201000000001000200401f0000007d0000040010006461746106000000000000000000",
+        "hex",
+      ),
+      Buffer.from("Creative Voice File\x1a\x1a\x00"),
+      Buffer.from("Extended Module: track\x00"),
+      streaming,
+      Buffer.from("524946460e0000005741564564617461020000000000", "hex"),
+      Buffer.from("caff\x00\x01\x00\x00desc"),
+      Buffer.from("49443304000000", "hex"),
+      wav.subarray(0, 44),
+      frame.subarray(0, 4),
+      frame.subarray(0, -1),
+    ]) {
+      await fs.writeFile(filePath, bytes);
+      expect(textContent(await executeRead(tool, { path: "clip" }))).toMatch(/^Audio omitted/);
+    }
+    expect(onReadAudio).not.toHaveBeenCalled();
+  });
+
+  it("streams text when the attachment prefix ends inside a UTF-8 character", async () => {
+    const { tool } = await fileFixture(
+      "split.txt",
+      Buffer.from("ID3 tags\n".padEnd(1024 * 1024 - 1, "x") + "é"),
+    );
+    expect(textContent(await executeRead(tool, { path: "split.txt", limit: 1 }))).toContain(
+      "ID3 tags",
+    );
+  });
+
+  it.each([
+    "ID3 tags",
+    "ID3 tags\fnext page",
+    "caffeine",
+    "caffeine \x1b[31mred\x1b[0m",
+    "fLaC files",
+    "FORM data",
+    "FORM data\fnext page",
+    "\ufeffFORM data",
+    "MAC address",
+    "RIFF abcWAVE is a file format.",
+  ])("reads %s prose as text", async (text) => {
+    await expectReadText(memoryRead(text), { path: "clip.mp3" }, text.replace(/^\uFEFF/u, ""));
   });
 
   it("reads managed inbound media refs as image files", async () => {
@@ -321,27 +411,32 @@ console.log("headless-read-ok");`,
     await expectReadText(tool, { path: "bom.txt" }, "File contains no readable text (3 bytes).");
   });
 
-  it.each(["PDF", "OOXML"])("does not decode %s bytes from a renamed .bin file", async (kind) => {
-    const zip = kind === "OOXML" ? new JSZip() : undefined;
-    if (zip) {
-      zip.file("padding.bin", Buffer.alloc(100 * 1024));
-      zip.file(
-        "[Content_Types].xml",
-        '<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+  it.each(["PDF", "PDF with BOM", "OOXML"])(
+    "does not decode %s bytes from a renamed .bin file",
+    async (kind) => {
+      const zip = kind === "OOXML" ? new JSZip() : undefined;
+      if (zip) {
+        zip.file("padding.bin", Buffer.alloc(100 * 1024));
+        zip.file(
+          "[Content_Types].xml",
+          '<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        );
+        zip.file("word/document.xml", "<xml/>");
+      }
+      const bytes = zip
+        ? await zip.generateAsync({ type: "nodebuffer", compression: "STORE" })
+        : Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF", "ascii");
+      const { tool } = await fileFixture(
+        "document.bin",
+        kind === "PDF with BOM" ? Buffer.concat([Buffer.from("\uFEFF"), bytes]) : bytes,
       );
-      zip.file("word/document.xml", "<xml/>");
-    }
-    const bytes = zip
-      ? await zip.generateAsync({ type: "nodebuffer", compression: "STORE" })
-      : Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF", "ascii");
-    const { tool } = await fileFixture("document.bin", bytes);
-    const result = await executeRead(tool, { path: "document.bin" });
-    expect(textContent(result)).toMatch(
-      /^Read did not return file contents because it detected a binary document \[.+\]\. Use an available document parser or converter, or convert the file to text, Markdown, or CSV, then read the converted file\.$/,
-    );
-    expect(result.details.kind).toBe("text");
-    expect(decodeWindowsTextFileBufferMock).not.toHaveBeenCalled();
-  });
+      const result = await executeRead(tool, { path: "document.bin" });
+      expect(textContent(result)).toMatch(
+        /^Read did not return file contents because it detected a binary document \[.+\]\. Use an available document parser or converter, or convert the file to text, Markdown, or CSV, then read the converted file\.$/,
+      );
+      expect(result.details.kind).toBe("text");
+    },
+  );
 
   it("counts filename-resolution notes inside the complete 50 KiB read ceiling", async () => {
     const { tool } = await fileFixture(
@@ -372,12 +467,117 @@ console.log("headless-read-ok");`,
     );
     const scoring = vi.spyOn(String.prototype, "charCodeAt");
     try {
-      await expect(executeRead(tool, { path: "AGENT.md" })).rejects.toThrow(
-        /Did you mean: AGENT\.mdx, AGENTS\.md, AGENTs\.mdx\?/,
-      );
+      await expect(executeRead(tool, { path: "AGENT.md" })).rejects.toMatchObject({
+        message: `File not found: ${path.join(tempDir, "AGENT.md")}. Did you mean: AGENT.mdx, AGENTS.md, AGENTs.mdx?`,
+        code: "ENOENT",
+      });
       expect(scoring.mock.contexts).not.toContain(distant);
     } finally {
       scoring.mockRestore();
+    }
+  });
+
+  it("stops scoring beyond the third-best filename while retaining equal-distance ties", async () => {
+    const prefix = "a".repeat(100);
+    const { tempDir, tool } = await fileFixture(`${prefix}.td`, "");
+    const names = ["tc", "tb", "ta"].map((extension) => `${prefix}.${extension}`);
+    const distant = `${"z".repeat(100)}.ts`;
+    await Promise.all(
+      [...names, distant].map((name) => fs.writeFile(path.join(tempDir, name), "")),
+    );
+    const compareDistantLast = (left: string | Buffer, right: string | Buffer) =>
+      Number(left.toString() === distant) - Number(right.toString() === distant);
+    const readdir = fs.readdir.bind(fs);
+    const list = vi
+      .spyOn(fs, "readdir")
+      .mockImplementation(async (...args) =>
+        (await readdir(...args)).toSorted((left, right) =>
+          compareDistantLast(
+            typeof left === "string" ? left : left.name,
+            typeof right === "string" ? right : right.name,
+          ),
+        ),
+      );
+    const opendir = fs.opendir.bind(fs);
+    const directory = vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
+      const handle = await opendir(...args);
+      const iterate = handle[Symbol.asyncIterator].bind(handle);
+      vi.spyOn(handle, Symbol.asyncIterator).mockImplementation(async function* () {
+        const entries = [];
+        for await (const entry of { [Symbol.asyncIterator]: iterate }) {
+          entries.push(entry);
+        }
+        yield* entries.toSorted((left, right) => compareDistantLast(left.name, right.name));
+        return undefined;
+      });
+      return handle;
+    });
+    syncBuiltinESMExports();
+    const scoring = vi.spyOn(String.prototype, "charCodeAt");
+    try {
+      await expect(executeRead(tool, { path: `${prefix}.ts` })).rejects.toThrow(
+        `Did you mean: ${names.toSorted().join(", ")}?`,
+      );
+      expect(scoring.mock.contexts.filter((value) => value === distant).length).toBeLessThanOrEqual(
+        distant.length * 2,
+      );
+    } finally {
+      scoring.mockRestore();
+      directory.mockRestore();
+      list.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("keeps the original order of Unicode filenames with equal distance and collation", async () => {
+    const { tempDir, tool } = await fileFixture("age\u200dnts.md", "");
+    for (const name of ["ag\u200dents.md", "agen\u200dts.md", "agen\u00adts.md"]) {
+      await fs.writeFile(path.join(tempDir, name), "");
+    }
+    const names = await fs.readdir(tempDir);
+    expect(names).toHaveLength(4);
+    await expect(executeRead(tool, { path: "agents.md" })).rejects.toMatchObject({
+      message: `File not found: ${path.join(tempDir, "agents.md")}. Did you mean: ${names.slice(0, 3).join(", ")}?`,
+      code: "ENOENT",
+    });
+  });
+
+  it("skips suggestions after observing the first entry beyond the directory budget", async () => {
+    const { tempDir, tool } = await fileFixture("README.md", "");
+    for (let start = 0; start < 1025; start += 32) {
+      await Promise.all(
+        Array.from({ length: Math.min(32, 1025 - start) }, (_, offset) =>
+          fs.writeFile(path.join(tempDir, `session-${start + offset}.jsonl`), ""),
+        ),
+      );
+    }
+    const opendir = fs.opendir.bind(fs);
+    let entriesRead = 0;
+    const open = vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
+      const handle = await opendir(...args);
+      const entries = handle[Symbol.asyncIterator]();
+      vi.spyOn(handle, Symbol.asyncIterator).mockImplementation(async function* () {
+        for await (const entry of entries) {
+          entriesRead++;
+          yield entry;
+        }
+        return undefined;
+      });
+      return handle;
+    });
+    syncBuiltinESMExports();
+    const scoring = vi.spyOn(String.prototype, "charCodeAt");
+    try {
+      await expect(executeRead(tool, { path: "READMZ.md" })).rejects.toMatchObject({
+        message: `File not found: ${path.join(tempDir, "READMZ.md")}. Path suggestions skipped because the directory is too large.`,
+        code: "ENOENT",
+      });
+      expect(entriesRead).toBe(process.versions.bun ? 0 : 1025);
+      expect(scoring.mock.contexts).not.toContain("readme.md");
+    } finally {
+      scoring.mockRestore();
+      open.mockRestore();
+      syncBuiltinESMExports();
     }
   });
 
@@ -544,11 +744,9 @@ console.log("headless-read-ok");`,
   });
 
   it("uses the shared Windows decoder for local filesystem reads", async () => {
-    const legacyBytes = Buffer.from([0xc4, 0xe3, 0xba, 0xc3]);
-    decodeWindowsTextFileBufferMock.mockReturnValueOnce("decoded legacy text");
+    const legacyBytes = Buffer.from("\uFEFFdecoded legacy text", "utf16le");
     const { tool } = await fileFixture("legacy.txt", legacyBytes);
     const result = await executeRead(tool, { path: "legacy.txt" });
-    expect(decodeWindowsTextFileBufferMock).toHaveBeenCalledWith({ buffer: legacyBytes });
     expect(textContent(result)).toBe("decoded legacy text");
   });
 

@@ -5,7 +5,11 @@ import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-sup
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
-import { openChatDetails, openChatPublication } from "./chat-details.test-support.ts";
+import {
+  closeChatDetails,
+  openChatDetails,
+  openChatPublication,
+} from "./chat-details.test-support.ts";
 import { exactButton as publicationAction } from "./chat-flow.test-support.ts";
 import {
   publicationMethods,
@@ -97,7 +101,7 @@ export function defineGitHubPublicationAccountTests({
         width === 390 ? ".github-publication-mobile__accounts-panel" : ".chat-pr-branch-menu",
       );
       const shared = menu.getByRole("menuitemradio", {
-        name: width === 390 ? "@system-bot · System GitHub" : "@system-bot",
+        name: width === 390 ? "@system-bot · Shared agent account" : "@system-bot",
         exact: true,
       });
       const personal = menu.getByRole("menuitemradio", {
@@ -234,11 +238,13 @@ export function defineGitHubPublicationAccountTests({
       await publish.waitFor();
       await expect.poll(() => publish.isEnabled(), { message: `${name} workspace` }).toBe(ready);
       if (conflict) {
+        await closeChatDetails(page);
         const notice = page.locator(".chat-workspace-conflict-notice");
         await notice.getByRole("button", { name: "Dismiss workspace conflict notice" }).click();
         await notice.waitFor({ state: "hidden" });
         await openChatPublication(page);
-        await page.getByRole("menuitemradio", { name: "@alice-tools", exact: true }).waitFor();
+        await page.getByRole("menuitemradio", { name: "@alice-tools", exact: true }).click();
+        await expect.poll(() => publish.isEnabled()).toBe(false);
       }
       await page.keyboard.press("Escape");
       await page

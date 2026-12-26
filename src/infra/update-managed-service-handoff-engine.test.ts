@@ -24,7 +24,6 @@ import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 import { readRestartSentinelSnapshot, writeRestartSentinel } from "./restart-sentinel.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { readManagedHandoffArtifacts } from "./update-managed-service-handoff-artifacts.test-support.js";
-// Register the real-process fixture before importing its consumers.
 import { useManagedServiceHandoffLifecycleFixture } from "./update-managed-service-handoff-fixture.test-support.js";
 import { resolveManagedHandoffStateEngine } from "./update-managed-service-handoff-sentinel.js";
 import { readRestartSentinelPayload } from "./update-managed-service-handoff-state.test-support.js";
@@ -124,12 +123,17 @@ itUnix.for(["transfer", "cancel"] as const)(
     const identity = { kind: "managed-update-handoff", ...result };
     if (mode === "cancel") assert.equal(await handoff.cancelManagedServiceUpdateHandoff(identity), "restored-in-process");
     else assert(await handoff.transferManagedServiceUpdateHandoff(identity));
-    fs.writeFileSync(${JSON.stringify(transferred)}, JSON.stringify(result));
+    fs.writeFileSync(${JSON.stringify(transferred + ".tmp")}, JSON.stringify(result));
+    fs.renameSync(${JSON.stringify(transferred + ".tmp")}, ${JSON.stringify(transferred)});
   `,
     );
     const { spawn } =
       await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    const parent = spawn(resolveTestNodeExecPath(), [parentScript], {
+    const parentRuntime =
+      process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1"
+        ? (process.env.BUN_BIN ?? "bun")
+        : resolveTestNodeExecPath();
+    const parent = spawn(parentRuntime, [parentScript], {
       env: {
         ...process.env,
         OPENCLAW_STATE_DIR: root,
@@ -156,7 +160,6 @@ itUnix.for(["transfer", "cancel"] as const)(
         expect(await withinTest(closed, signal), stderr).toEqual([0, null]);
       }
     } finally {
-      // Release the real updater even when a referenced IPC channel prevents parent exit.
       await fs.writeFile(release, "finish");
       parent.stdin?.end();
       await closed;
@@ -168,7 +171,6 @@ itUnix.for(["transfer", "cancel"] as const)(
 );
 
 itUnix("restores a SQLite runtime that has no engine-aware sentinel method", async () => {
-  // The installed recovery fixture intentionally has no new operation export.
   const result = await runManagedServiceManagerBoundary("systemd", {
     ledger: true,
     controlDisconnect: "transferred",
@@ -266,7 +268,6 @@ describe.skipIf(!connection || process.platform === "win32")(
             async prepareState({ env, recoveryModulePath }) {
               fixtureEnv = env;
               const root = env.OPENCLAW_STATE_DIR!;
-              // The installed child resolves exactly the same canonical local lease store.
               env.TMPDIR = root;
               const leaseDirectory = path.join(root, `openclaw-${process.getuid?.()}`);
               await fs.mkdir(leaseDirectory, { mode: 0o700 });
@@ -314,8 +315,6 @@ describe.skipIf(!connection || process.platform === "win32")(
                 `\nexport { runManagedHandoffSentinelChild } from ${JSON.stringify(resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.daemon).href)};\n`,
               );
               if (outcome === "consumed") {
-                // Model the restored Gateway consuming the first failure notice while
-                // readiness is checked, before the helper annotates restoration.
                 const recovery = await fs.readFile(recoveryModulePath, "utf8");
                 await fs.writeFile(
                   recoveryModulePath,
@@ -380,7 +379,6 @@ export async function waitForGatewayUpdateRecovery(...args) {
               expect(result.sentinel).toMatchObject({ payload: { status: "error" } });
             }
           }
-          // The boundary fixture asserts the local handoff lease is gone before returning.
           for (const entry of await fs.readdir(fixtureEnv!.OPENCLAW_STATE_DIR!)) {
             if (entry.endsWith(".json")) {
               expectNoConnection(

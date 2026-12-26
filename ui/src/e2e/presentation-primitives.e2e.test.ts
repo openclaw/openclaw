@@ -28,8 +28,6 @@ async function captureGroup(page: Page, name: string) {
     return;
   }
   const surface = page.locator(".presentation-fixture");
-  // Keep the responsive width while fitting the complete, bounded gallery group.
-  // The loading primitives cap their viewport-dependent minimum at 360px.
   const height = await surface.evaluate(
     (element) => Math.ceil(element.getBoundingClientRect().height) + 32,
   );
@@ -281,6 +279,11 @@ suite.define(() => {
                 expect(styles.background).not.toBe("rgba(0, 0, 0, 0)");
                 expect(styles.overflow).toBe("hidden");
                 expect(styles.radius).toBeGreaterThan(0);
+                await assertShadowParentStyles(
+                  page,
+                  "openclaw-panel-loading-skeleton",
+                  ".skeleton.line",
+                );
               }
             }
           },

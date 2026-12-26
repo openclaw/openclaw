@@ -5,7 +5,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { peekModelCatalog } from "../../lib/model-catalog-store.ts";
 import { requestProviderUsage } from "../../lib/provider-usage-request.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { loadModelProvidersData } from "./load.ts";
+import { startModelProvidersData } from "./load.ts";
 
 const emptyAuth = { ts: 1, providers: [] };
 const model = { id: "configured", name: "Configured", provider: "test-provider" };
@@ -29,8 +29,11 @@ function harness(
     : createTestGatewayClient(request);
   return {
     request,
-    load: (refresh = false, signal?: AbortSignal) =>
-      loadModelProvidersData(client, { agentId: "main", refresh, signal }),
+    load: async (refresh = false, signal?: AbortSignal) => {
+      const read = startModelProvidersData(client, { agentId: "main", refresh, signal });
+      const [authData, catalogData] = await Promise.all([read.auth, read.catalog]);
+      return { ...authData, ...catalogData };
+    },
     cached: (allowStale = false) => peekModelCatalog(client, { agentId: "main" }, { allowStale }),
   };
 }
@@ -83,7 +86,7 @@ it("keeps failed provider outcomes from a fulfilled explicit refresh", async () 
   }));
   expect(await h.load(true)).toMatchObject({
     providerOutcomes: [{ provider: "ollama", status: "unavailable" }],
-    catalogError: "Couldn’t load models from ollama. Try again.",
+    catalogError: "Couldn’t load models from Ollama. Try again.",
     error: null,
   });
   expect(h.cached(true)?.models).toEqual([retained]);
@@ -150,8 +153,6 @@ it("retries a missing auth-status response without discarding other provider dat
   expect(result).toMatchObject({
     providerOutcomes: [],
     catalogError: null,
-    providerUsage: null,
-    providerUsageFailed: false,
     error: null,
   });
   expect(h.cached()?.models).toEqual([]);
@@ -174,7 +175,6 @@ it("retires the provider usage request when aborted while pending", async () => 
   const controller = new AbortController();
   const loading = Promise.allSettled([requestProviderUsage(client, { signal: controller.signal })]);
   try {
-    // Local session usage belongs to the Usage page; Models reads only provider usage.
     expect(sent.map(({ method }) => method)).toEqual(["usage.status"]);
     expect(sent[0]?.params).toBeUndefined();
     expect(pending.hasPending).toBe(true);
@@ -182,7 +182,6 @@ it("retires the provider usage request when aborted while pending", async () => 
     expect(pending.hasPending).toBe(false);
     expect(await loading).toMatchObject([{ status: "rejected" }]);
   } finally {
-    // Release a leaked wait even if cancellation regresses.
     pending.flush(new Error("test cleanup"));
     await loading;
   }
