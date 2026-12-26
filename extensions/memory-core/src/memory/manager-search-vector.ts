@@ -70,7 +70,7 @@ export async function searchChunksByEmbedding(
   const providerModels = resolveProviderModels(params.providerModel, params.providerModelAliases);
   const modelFilter = buildMemoryModelFilter("model", providerModels);
   const candidateFilter = params.candidateIds
-    ? ` AND id IN (${params.candidateIds.map(() => "?").join(", ")})`
+    ? ` AND rowid IN (SELECT rowid FROM memory_index_chunks WHERE id IN (${params.candidateIds.map(() => "?").join(", ")}))`
     : "";
   const projection = `SELECT rowid AS rowid, embedding
   FROM memory_index_chunks
