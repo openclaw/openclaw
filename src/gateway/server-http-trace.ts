@@ -6,10 +6,11 @@ import {
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { startDiagnosticGatewayHttpSpan } from "../infra/diagnostic-trace-propagation.js";
+import { getWebSocketUpgradeStatus } from "../shared/websocket-upgrade-reject.js";
 
 export async function runWithGatewayHttpTrace(
   req: IncomingMessage,
-  res: ServerResponse | undefined,
+  res: ServerResponse | "upgrade",
   run: () => Promise<void>,
 ): Promise<void> {
   const header = req.headers.traceparent;
@@ -23,8 +24,15 @@ export async function runWithGatewayHttpTrace(
   let failed = true;
   try {
     await runWithDiagnosticTraceContext(trace, run);
-    failed = res !== undefined && !res.writableFinished;
+    failed = res !== "upgrade" && !res.writableFinished;
   } finally {
-    finish?.(res?.headersSent ? res.statusCode : undefined, failed);
+    finish?.(
+      res === "upgrade"
+        ? getWebSocketUpgradeStatus(req.socket)
+        : res.headersSent
+          ? res.statusCode
+          : undefined,
+      failed,
+    );
   }
 }

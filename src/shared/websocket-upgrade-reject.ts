@@ -8,6 +8,16 @@ export type WebSocketUpgradeRejection = {
   headers?: Record<string, string>;
 };
 
+const upgradeStatus = new WeakMap<Pick<Duplex, "end" | "destroy">, number>();
+
+export function markWebSocketUpgradeAccepted(socket: Duplex) {
+  upgradeStatus.set(socket, 101);
+}
+
+export function getWebSocketUpgradeStatus(socket: Duplex): number | undefined {
+  return upgradeStatus.get(socket);
+}
+
 export function rejectWebSocketUpgrade(
   socket: Pick<Duplex, "end" | "destroy">,
   params: WebSocketUpgradeRejection,
@@ -27,6 +37,7 @@ export function rejectWebSocketUpgrade(
   ].join("\r\n");
   try {
     socket.end(response, () => socket.destroy());
+    upgradeStatus.set(socket, params.status);
   } catch (error) {
     socket.destroy();
     throw error;

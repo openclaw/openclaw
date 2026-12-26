@@ -14,7 +14,10 @@ import {
   NODE_DESKTOP_ATTACH_PATH,
   NODE_PORTAL_ATTACH_PATH,
 } from "../shared/node-desktop-stream.js";
-import { rejectWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
+import {
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../shared/websocket-upgrade-reject.js";
 import { AUTH_RATE_LIMIT_SCOPE_WORKER_ADMISSION, type AuthRateLimiter } from "./auth-rate-limit.js";
 import type { GatewayAuthResult, ResolvedGatewayAuth } from "./auth.js";
 import type { NodeDesktopStreamBroker } from "./desktop/node-stream-broker.js";
@@ -138,6 +141,7 @@ function handleBudgetedGatewayWebSocketUpgrade(params: {
       delete req.headers["sec-websocket-extensions"];
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      markWebSocketUpgradeAccepted(socket);
       const ingressSocket = ws as GatewayIngressWebSocket;
       ingressSocket["__openclawPreauthBudgetKey"] = preauthBudgetKey;
       params.prepareSocket?.(ingressSocket);
@@ -441,11 +445,7 @@ export function attachGatewayUpgradeHandler(opts: {
         throw new Error("gateway websocket upgrade failed");
       }
     };
-    await runHttpConnectionRequest(
-      req,
-      () => runWithGatewayHttpTrace(req, undefined, handleUpgrade),
-      "upgrade",
-    ).catch((err: unknown) => {
+    const rejectFailedUpgrade = (err: unknown) => {
       const remoteAddress = (socket as { remoteAddress?: string }).remoteAddress ?? "unknown";
       const errorMessage = err instanceof Error ? err.message : String(err);
       log?.warn(`ws upgrade error from ${remoteAddress}: ${errorMessage}`);
@@ -453,7 +453,10 @@ export function attachGatewayUpgradeHandler(opts: {
         status: 503,
         headers: { "Cache-Control": "no-store", "Retry-After": "1" },
       });
-    });
+    };
+    await runWithGatewayHttpTrace(req, "upgrade", () =>
+      runHttpConnectionRequest(req, handleUpgrade, "upgrade").catch(rejectFailedUpgrade),
+    );
   };
   opts.httpServer.on("upgrade", (req, socket, head) => {
     void handle(req, socket, head);
