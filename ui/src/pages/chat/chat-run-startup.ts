@@ -35,6 +35,7 @@ export type ChatRunStartupState =
       fallbackModel?: string;
       fallbackCause?: { route: string; reason: string };
       retryAt?: number;
+      offline?: true;
       seq: number;
     }
   | { state: "activity"; runId: string; seq?: number };
@@ -166,7 +167,7 @@ export function chatStartupStatusLabel(
       return undefined;
     }
     if (run.phase === "retrying") {
-      return t("chat.recovery.retrying");
+      return t(run.offline ? "chat.recovery.offline" : "chat.recovery.retrying");
     }
     if (run.phase === "fallback") {
       return t("chat.recovery.tryingFallback");

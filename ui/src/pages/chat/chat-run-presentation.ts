@@ -57,7 +57,7 @@ function sameStartupPresentation(
     (left.phase === "retrying" || left.phase === "fallback") &&
     (right.phase === "retrying" || right.phase === "fallback")
   ) {
-    return left.retryAt === right.retryAt;
+    return left.retryAt === right.retryAt && left.offline === right.offline;
   }
   return true;
 }

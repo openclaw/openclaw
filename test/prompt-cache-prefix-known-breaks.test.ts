@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { WireRequest } from "./helpers/fake-model-transports.js";
+import { hasAppendOnlyUserTail, type WireRequest } from "./helpers/fake-model-transports.js";
 import {
   automationsGuidanceChange,
   hasAutomationsGuidance,
@@ -19,6 +19,75 @@ const request = (messages: string[], tools: string[] = ["read"]): WireRequest =>
     text.startsWith("{") ? text : JSON.stringify({ role: "user", content: text }),
   ),
   text: "",
+});
+
+describe("append-only final user messages", () => {
+  const message = (role: string, ...texts: string[]) =>
+    JSON.stringify({ role, content: texts.map((text) => ({ text })) });
+  const previous = request([
+    message("user", "earlier"),
+    message("assistant", "answer"),
+    message("user", "one", "two"),
+  ]);
+  const current = request([
+    ...previous.messages.slice(0, -1),
+    message("user", "one", "two", "new runtime context"),
+  ]);
+
+  it("accepts new blocks after the complete final user content, followed by new messages", () => {
+    expect(hasAppendOnlyUserTail(previous, current)).toBe(true);
+    expect(
+      hasAppendOnlyUserTail(previous, {
+        ...current,
+        messages: [...current.messages, message("assistant", "new answer")],
+      }),
+    ).toBe(true);
+  });
+
+  it.each([
+    ["edited", ["changed", "two", "new"]],
+    ["removed", ["one", "new"]],
+    ["reordered", ["two", "one", "new"]],
+    ["duplicated", ["one", "one", "two", "new"]],
+    ["unchanged", ["one", "two"]],
+  ] as const)("rejects %s old content", (_label, texts) => {
+    expect(
+      hasAppendOnlyUserTail(previous, {
+        ...current,
+        messages: [...current.messages.slice(0, -1), message("user", ...texts)],
+      }),
+    ).toBe(false);
+  });
+
+  it("rejects changes outside the final user's content", () => {
+    const final: Record<string, unknown> = JSON.parse(current.messages.at(-1)!);
+    for (const changed of [
+      { ...current, system: "changed rules" },
+      { ...current, tools: "[]" },
+      { ...current, messages: [message("user", "rewritten"), ...current.messages.slice(1)] },
+      {
+        ...current,
+        messages: [...current.messages.slice(0, -1), message("assistant", "one", "two", "new")],
+      },
+      {
+        ...current,
+        messages: [
+          ...current.messages.slice(0, -1),
+          JSON.stringify({ ...final, metadata: "changed" }),
+        ],
+      },
+      { ...current, messages: current.messages.slice(0, -1) },
+    ]) {
+      expect(hasAppendOnlyUserTail(previous, changed)).toBe(false);
+    }
+    expect(hasAppendOnlyUserTail(request([]), current)).toBe(false);
+    expect(
+      hasAppendOnlyUserTail(
+        request([message("user", "one"), message("assistant", "answer")]),
+        request([message("user", "one", "new"), message("assistant", "answer")]),
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("prefix changes", () => {
