@@ -466,6 +466,7 @@ describe("stale OAuth profile shadow doctor repair", () => {
             blockedReason: "subscription_limit",
             blockedModel: "gpt-5.4",
             blockedScope: "model",
+            lastUsed: now - 10_000,
           },
         },
       },
@@ -1129,6 +1130,58 @@ describe("stale OAuth profile shadow doctor repair", () => {
             cooldownModel: "gemini-2.5-pro",
             lastUsed: now - 60_000,
           },
+        },
+      },
+      childAgentDir,
+    );
+
+    const scan = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+    expect(scan.hits).toEqual([]);
+  });
+
+  it("preserves a local profile when a competing profile's model-scoped cooldown hides a cross-model order flip", async () => {
+    const sharedWork = oauthCredential({
+      provider: "google",
+      accountId: "acct-google-work",
+      email: "work@example.com",
+      access: "google-work-access",
+      refresh: "google-work-refresh",
+      expires: now + 3_600_000,
+    });
+    const sharedPersonal = oauthCredential({
+      provider: "google",
+      accountId: "acct-google-personal",
+      email: "personal@example.com",
+      access: "google-personal-access",
+      refresh: "google-personal-refresh",
+      expires: now + 3_600_000,
+    });
+
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    writePersistedAuthProfileStoreRaw({
+      version: 1,
+      profiles: {
+        "google:work": sharedWork,
+        "google:personal": sharedPersonal,
+      },
+      usageStats: {
+        "google:personal": {
+          cooldownUntil: now + 600_000,
+          cooldownReason: "rate_limit",
+          cooldownModel: "gemini-2.5-pro",
+          lastUsed: now - 30_000,
+        },
+        "google:work": { lastUsed: now - 10_000 },
+      },
+    });
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          "google:work": sharedWork,
+        },
+        usageStats: {
+          "google:work": { lastUsed: now - 60_000 },
         },
       },
       childAgentDir,

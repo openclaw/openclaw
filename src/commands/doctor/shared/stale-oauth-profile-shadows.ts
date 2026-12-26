@@ -303,25 +303,25 @@ function cloneAuthProfileStoreForRetirement(localStore: AuthProfileStore): AuthP
 
 const OTHER_MODEL_ORDER_SENTINEL = "__openclaw_other_model_order_check__";
 
-function collectScopedUsageModels(
-  statsList: ReadonlyArray<ProfileUsageStats | undefined>,
-): string[] {
+function collectScopedUsageModels(stores: readonly AuthProfileStore[]): string[] {
   const models = new Set<string>();
-  for (const stats of statsList) {
-    if (!stats) {
+  for (const store of stores) {
+    if (!store.usageStats) {
       continue;
     }
-    const blockedModel = normalizeOptionalString(stats.blockedModel);
-    if (blockedModel) {
-      models.add(blockedModel);
-    }
-    const cooldownModel = normalizeOptionalString(stats.cooldownModel);
-    if (cooldownModel) {
-      models.add(cooldownModel);
-    }
-    const resetModel = normalizeOptionalString(stats.rateLimitReset?.model);
-    if (resetModel) {
-      models.add(resetModel);
+    for (const stats of Object.values(store.usageStats)) {
+      const blockedModel = normalizeOptionalString(stats.blockedModel);
+      if (blockedModel) {
+        models.add(blockedModel);
+      }
+      const cooldownModel = normalizeOptionalString(stats.cooldownModel);
+      if (cooldownModel) {
+        models.add(cooldownModel);
+      }
+      const resetModel = normalizeOptionalString(stats.rateLimitReset?.model);
+      if (resetModel) {
+        models.add(resetModel);
+      }
     }
   }
   if (models.size > 0) {
@@ -344,10 +344,7 @@ function wouldChangeEffectiveAccountOrder(params: {
   const afterMerged = mergeAuthProfileStores(mainStore, afterLocal);
   const modelsToCheck: Array<string | undefined> = [
     undefined,
-    ...collectScopedUsageModels([
-      localStore.usageStats?.[profileId],
-      mainStore.usageStats?.[profileId],
-    ]),
+    ...collectScopedUsageModels([localStore, mainStore]),
   ];
   for (const forModel of modelsToCheck) {
     const beforeOrder = resolveAuthProfileOrder({
