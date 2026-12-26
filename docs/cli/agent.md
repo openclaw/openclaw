@@ -236,6 +236,30 @@ Without `--json`, stdout has only the final text. With `--json`:
 
 `openclaw agent --json` returns a different shape. It reports the same statistics in `result.meta.agentMeta` (`meta.agentMeta` with `--local`), with `toolSummary` beside it. `agentMeta.sessionFile` is not a file path; to export a session, use [`openclaw sessions export-trajectory`](/cli/sessions#export-a-trajectory-bundle).
 
+### Reuse a local Docker sandbox
+
+With a writable agent or shared sandbox, temporary runs can reuse a local Docker container without retaining sessions. The container mounts a skills directory read-only. OpenClaw refreshes its contents for the run and clears them on normal exit. If another run is using the directory, retry when it finishes.
+
+This requires a known local daemon and no sandbox browser. If your workspace or a writable bind exposes the generated directory under the operator's state root, the run uses its own temporary copy. For repeated runs in that layout, choose a separate `--state-dir` outside the writable mounts. This also retains session state.
+
+If an upgrade reports `Sandbox mounts changed`, an older container may still point at a deleted temporary directory. Its temporary registry may also be gone, so `openclaw sandbox recreate` can miss it.
+
+1. On the same Docker daemon, set `container_name` to the name in the error and inspect that container.
+
+   ```bash
+   docker inspect --type container --format '{{.Id}} {{index .Config.Labels "openclaw.sandbox"}} {{json .Mounts}}' "$container_name"
+   ```
+
+2. Confirm the sandbox label is `1`, the workspace source is yours, and the read-only mount at `<workdir>/.openclaw/sandbox-skills/skills` points to a missing temporary source on the Docker host. The default workdir is `/workspace`. If any check fails, leave the container in place.
+3. Confirm no job uses it and save any files you need from the container. Removal discards its writable layer. Set `verified_id` to the full ID from the inspection.
+
+   ```bash
+   docker stop "$verified_id"
+   docker rm "$verified_id"
+   ```
+
+4. Run the original `openclaw agent exec` command again.
+
 ## JSON follow-up payloads
 
 When the agent yields to subagents, `openclaw agent --json` adds a top-level `followUpPayloads` field with the follow-up turn's replies, in the same shape as `result.payloads`. The other fields describe the first turn, which has `result.meta.yielded: true` (`meta.yielded` with `--local`).

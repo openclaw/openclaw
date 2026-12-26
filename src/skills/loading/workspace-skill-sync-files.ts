@@ -197,6 +197,23 @@ async function ensureSyncedSkillsDirectory(
   await fsp.mkdir(targetSkillsDir, { recursive: true });
 }
 
+export async function prepareTemporarySkillsMount(directory: string) {
+  const identity = await readDirectoryIdentity(directory);
+  const assertCurrent = () => assertDirectoryIdentitySync(directory, identity);
+  const target = await root(directory, {
+    mutationSymlinks: "reject",
+    assertBeforeMutation: assertCurrent,
+  });
+  const clear = async () => {
+    assertCurrent();
+    for (const name of await fsp.readdir(directory)) {
+      await removeSyncedSkillPath(target, name, assertCurrent);
+    }
+  };
+  await clear();
+  return clear;
+}
+
 function isBusyRemovalError(error: unknown): boolean {
   const code = removalErrnoCode(error);
   return code === "EBUSY" || code === "ENOTEMPTY";
