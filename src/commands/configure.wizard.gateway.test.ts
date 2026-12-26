@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
-import { resolveGatewayPort } from "../config/paths.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import type { WizardSection } from "./configure.shared.js";
 import {
+  EMPTY_CONFIG_SNAPSHOT,
   queueWizardTestPrompts as queueWizardPrompts,
   runConfigureWizard,
   setupWizardTestDefaults,
@@ -23,11 +23,6 @@ function queue(...select: string[]) {
 
 function configure(sections?: WizardSection[]) {
   return runConfigureWizard({ sections });
-}
-
-async function refuseUnsavedPort(params: { port: number; unsavedPort?: { onKept: () => void } }) {
-  params.unsavedPort?.onKept();
-  return "skipped" as const;
 }
 
 type Gateway = NonNullable<OpenClawConfig["gateway"]>;
@@ -127,84 +122,59 @@ it.each([
   },
 );
 
-it("uses the initial port for health and the summary after a refusal", async () => {
-  const initialPort = 19001;
-  vi.stubEnv("OPENCLAW_GATEWAY_PORT", String(initialPort));
-  vi.stubEnv("OPENCLAW_PROFILE", undefined);
-  setupBaseWizardState({ gateway: { mode: "local", port: 19000 } });
-  mocks.resolveGatewayPort.mockImplementation(resolveGatewayPort);
-  queueWizardPrompts({ select: ["local"], confirm: [], text: "19500" });
-  maybeInstallDaemon.mockImplementationOnce(refuseUnsavedPort);
-  const links = ({ port }: { port: number }) => ({
-    httpUrl: `http://127.0.0.1:${port}/`,
-    wsUrl: `ws://127.0.0.1:${port}`,
+it("keeps a Daemon port saved by the install until the Gateway section changes it", async () => {
+  setupBaseWizardState({ gateway: { mode: "local", port: 18789 } });
+  mocks.resolveGatewayPort.mockImplementation(
+    (cfg?: OpenClawConfig) => cfg?.gateway?.port ?? 18789,
+  );
+  queueWizardPrompts({
+    select: ["local", "daemon", "daemon", "gateway", "__continue"],
+    confirm: [],
+    text: "19500",
   });
-  mocks.resolveLocalControlUiProbeLinks.mockImplementation(links);
-  mocks.resolveAdvertisedControlUiLinks.mockImplementation(async (params: { port: number }) =>
-    links(params),
-  );
-  mocks.waitForGatewayReachable.mockResolvedValue({ ok: true });
-  mocks.probeGatewayReachable.mockResolvedValue({ ok: true });
+  maybeInstallDaemon.mockImplementationOnce(async ({ onPortSaved }) => {
+    mocks.readConfigFileSnapshot.mockResolvedValue({
+      ...EMPTY_CONFIG_SNAPSHOT,
+      config: { gateway: { mode: "local", port: 19500 } },
+    });
+    onPortSaved?.(19500);
+    return "succeeded";
+  });
+  maybeInstallDaemon.mockResolvedValueOnce("succeeded");
+  mocks.promptGatewayConfig.mockImplementationOnce(async (config: OpenClawConfig) => ({
+    config: { ...config, gateway: { ...config.gateway, port: 18789 } },
+    port: 18789,
+  }));
 
-  await configure(["daemon", "health"]);
+  await configure();
 
-  const { httpUrl, wsUrl } = links({ port: initialPort });
-  expectRequest(mocks.healthCommand, { localPortOverride: initialPort }, expect.anything());
-  expectRequest(mocks.waitForGatewayReachable, { url: wsUrl, deadlineMs: 15_000 });
-  expect(mocks.probeGatewayReachable).toHaveBeenLastCalledWith(
-    expect.objectContaining({ url: wsUrl }),
-  );
-  expect(noted("Control UI")).toContain(`Web UI: ${httpUrl}`);
-  expect(noted("Control UI")).toContain(`Gateway WS: ${wsUrl}`);
-  expect(noted("Control UI")).toContain("Gateway: reachable");
-  expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+  expect(maybeInstallDaemon.mock.calls).toEqual([
+    [{ port: 19500, onPortSaved: expect.any(Function) }],
+    [{ port: 19500 }],
+  ]);
+  expect(mocks.promptGatewayConfig.mock.calls[0]?.[0].gateway?.port).toBe(19500);
+  expect(written().gateway?.port).toBe(18789);
 });
 
-it.each([undefined, 18900])(
-  "scopes the daemon port guard (configured port: %s)",
-  async (configuredPort) => {
-    vi.stubEnv("OPENCLAW_GATEWAY_PORT", "19001");
-    vi.stubEnv("OPENCLAW_PROFILE", undefined);
-    setupBaseWizardState({
-      gateway: { mode: "local", ...(configuredPort === undefined ? {} : { port: configuredPort }) },
-    });
-    mocks.resolveGatewayPort.mockImplementation(resolveGatewayPort);
-    const savedPort = configuredPort ?? 18789;
-    const gatewayPort = 20000;
-    queue("local", "daemon", "daemon", "daemon", "gateway", "daemon", "__continue");
-    mocks.clackText
-      .mockResolvedValueOnce(String(savedPort))
-      .mockResolvedValueOnce("19500")
-      .mockResolvedValueOnce("19001");
-    mocks.promptGatewayConfig.mockImplementationOnce(async (cfg: OpenClawConfig) => ({
-      config: { ...cfg, gateway: { ...cfg.gateway, port: gatewayPort } },
-      port: gatewayPort,
-    }));
-    maybeInstallDaemon
-      .mockResolvedValue("succeeded")
-      .mockResolvedValueOnce("succeeded")
-      .mockImplementationOnce(refuseUnsavedPort);
+it.each([
+  { restored: true, completion: "Configuration unchanged, but daemon setup failed." },
+  { restored: false, completion: "Configuration updated, but daemon setup failed." },
+])("reports a failed install on a new port (port restored: $restored)", async (testCase) => {
+  localGateway();
+  queueWizardPrompts({ select: ["local"], confirm: [], text: "19500" });
+  maybeInstallDaemon.mockImplementationOnce(async ({ onPortSaved }) => {
+    expect(onPortSaved).toBeTypeOf("function");
+    onPortSaved?.(19500);
+    if (testCase.restored) {
+      onPortSaved?.(undefined);
+    }
+    return "failed";
+  });
 
-    await configure();
+  await configure(["daemon"]);
 
-    expect(maybeInstallDaemon.mock.calls.flat()).toStrictEqual([
-      { port: savedPort },
-      {
-        port: 19500,
-        unsavedPort: { initialPort: 19001, onKept: expect.any(Function) },
-      },
-      { port: 19001 },
-      { port: gatewayPort },
-    ]);
-    expect(mocks.clackText.mock.calls.map(([options]) => options.initialValue)).toEqual([
-      "19001",
-      String(savedPort),
-      "19001",
-    ]);
-    expect(mocks.writeConfigFile).toHaveBeenCalledOnce();
-    expect(written().gateway?.port).toBe(gatewayPort);
-  },
-);
+  expect(mocks.clackOutro).toHaveBeenCalledWith(testCase.completion);
+});
 
 it("observes fresh startup after an interactive health check followed by daemon setup", async () => {
   localGateway();

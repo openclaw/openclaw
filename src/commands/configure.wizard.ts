@@ -398,7 +398,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       return resolveOnboardingAgentTarget(nextConfig, setupAgentId);
     };
     let gatewayPort = resolveGatewayPort(baseConfig);
-    const initialPort = gatewayPort;
     let didPersistConfig = false;
     let daemonSetupOutcome: DaemonSetupOutcome | undefined;
     let healthCheckOutcome: GatewayHealthCheckOutcome | undefined;
@@ -552,23 +551,23 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
             validate: validateGatewayPortInput,
           });
           gatewayPort = parseTcpPort(portInput) ?? gatewayPort;
-          const savedPort = resolveGatewayPort(nextConfig, {
-            OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
-          });
-          if (gatewayPort !== initialPort && gatewayPort !== savedPort) {
-            daemonSetupOutcome = await maybeInstallDaemon({
-              port: gatewayPort,
-              unsavedPort: {
-                initialPort,
-                onKept: () => {
-                  gatewayPort = initialPort;
-                },
-              },
-            });
-            return;
-          }
         }
-        daemonSetupOutcome = await maybeInstallDaemon({ port: gatewayPort });
+        const savedPort = nextConfig.gateway?.port;
+        const isNewPort = !didConfigureGateway && gatewayPort !== resolveGatewayPort(nextConfig);
+        daemonSetupOutcome = await maybeInstallDaemon({
+          port: gatewayPort,
+          ...(isNewPort && {
+            onPortSaved: (port: number | undefined) => {
+              const withPort = (config: OpenClawConfig): OpenClawConfig => ({
+                ...config,
+                gateway: { ...config.gateway, port },
+              });
+              mergeBaseConfig = withPort(mergeBaseConfig);
+              nextConfig = withPort(nextConfig);
+            },
+          }),
+        });
+        didPersistConfig ||= nextConfig.gateway?.port !== savedPort;
       },
       health: async () => {
         healthCheckOutcome = await runGatewayHealthCheck({

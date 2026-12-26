@@ -291,6 +291,19 @@ describe("installSkillFromSource", () => {
     expect(runnableSkill(slug)).toMatchObject({ skillName: slug, description: "SDK" });
   });
 
+  it("keeps the --as name when the reinstalled SKILL.md has a new name", async () => {
+    await writeSkill(sourceDir, { name: "weekly-report", description: "Old" });
+    await install();
+    await writeSkill(sourceDir, { name: "team-report", description: "New" });
+
+    await install({ slug: "weekly-report", force: true });
+
+    expect(runnableSkill("weekly-report")).toMatchObject({
+      skillName: "weekly-report",
+      description: "New",
+    });
+  });
+
   it.each([
     { sibling: false, name: "release-notes" },
     { sibling: true, name: "sdk-notes" },

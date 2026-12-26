@@ -10,6 +10,7 @@ import {
 import type { GatewayLifecycleRuntime } from "../../../gateway/server-instance-runtime.types.js";
 import { createMockGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-runtime.test-support.js";
 import type { AgentEventPayload } from "../../../infra/agent-events.js";
+import type { resolveProjectedAgentRunProgressState } from "../../../infra/agent-run-registry.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { resetGatewayWorkAdmission } from "../../../process/gateway-work-admission.js";
@@ -85,13 +86,24 @@ vi.mock("../../../infra/agent-events.js", () => ({
   onAgentEvent: mocks.onAgentEvent,
   registerAgentEventLifecycleRotationHandler: vi.fn(),
 }));
-// mock-isolation: Registry fixtures control run ownership without the process-global registry.
-vi.mock("../../../infra/agent-run-registry.js", () => ({
-  getAgentRunContext: mocks.getAgentRunContext,
-  listAgentRunsForSession: () => [],
-  hasLiveAgentRunContext: mocks.hasLiveAgentRunContext,
-  getAgentRunLifecycleGeneration: () => "test-lifecycle",
-}));
+// mock-isolation: Registry fixtures have no projected runs and control ownership outside global state.
+vi.mock("../../../infra/agent-run-registry.js", async () => {
+  const { buildAgentRunProjectionIndex, resolveAgentRunProjectionProgressState } =
+    await import("../../../infra/agent-run-projection.js");
+  const buildProjectedAgentRunIndex = () =>
+    buildAgentRunProjectionIndex({ contexts: [], lifecycleGeneration: "test-lifecycle" });
+  return {
+    getAgentRunContext: mocks.getAgentRunContext,
+    listAgentRunsForSession: () => [],
+    hasLiveAgentRunContext: mocks.hasLiveAgentRunContext,
+    getAgentRunLifecycleGeneration: () => "test-lifecycle",
+    buildProjectedAgentRunIndex,
+    resolveProjectedAgentRunProgressState: (
+      params: Parameters<typeof resolveProjectedAgentRunProgressState>[0],
+    ) =>
+      resolveAgentRunProjectionProgressState(params, params.index ?? buildProjectedAgentRunIndex()),
+  };
+});
 
 vi.mock("../../../config/config.js", () => {
   return {

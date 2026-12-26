@@ -557,10 +557,14 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           context.MediaUnderstanding?.some((output) => output.kind === "audio.transcription") &&
           baseBodyFinal === context.agentText,
       );
+    const authoredText = (context: typeof ctx) => {
+      const text = normalizeOptionalString(context.commandText);
+      return text && (normalizeOptionalString(readChannelCommandSource(context)?.text) ?? text);
+    };
     return (
       (hasCompletedAudioBody ? baseBodyFinal : undefined) ??
-      normalizeOptionalString(ctx.commandText) ??
-      normalizeOptionalString(sessionCtx.commandText) ??
+      authoredText(ctx) ??
+      authoredText(sessionCtx) ??
       (hasUserBody ? baseBodyFinal.trim() : undefined) ??
       MEDIA_ONLY_USER_TEXT
     );

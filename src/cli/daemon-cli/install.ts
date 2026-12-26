@@ -9,6 +9,7 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { resolveGatewayInstallToken } from "../../commands/gateway-install-token.js";
+import { installWithSavedPort } from "../../commands/gateway-service-port.js";
 import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
 import { resolveFutureConfigActionBlock } from "../../config/future-version-guard.js";
 import { readConfigFileSnapshotForWrite } from "../../config/io.js";
@@ -602,22 +603,16 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         ) {
           return "Gateway service trusts the outdated macOS CA bundle; refreshing the install.";
         }
-        const expectedNodeExtraCaCerts = resolveNodeStartupTlsEnvironment({
-          env: {
-            ...autoRefreshEnv,
-            ...currentEnvironment,
-            NODE_EXTRA_CA_CERTS: undefined,
-          },
-          execPath: currentExecPath,
-          includeDarwinDefaults: false,
-        }).NODE_EXTRA_CA_CERTS;
-        if (!expectedNodeExtraCaCerts) {
+        if (omitProcessLocalServiceEnv(currentEnvironment).NODE_EXTRA_CA_CERTS?.trim()) {
           return undefined;
         }
-        if (currentNodeExtraCaCerts !== expectedNodeExtraCaCerts) {
-          return "Gateway service is missing the nvm TLS CA bundle; refreshing the install.";
-        }
-        return undefined;
+        return resolveNodeStartupTlsEnvironment({
+          env: { ...autoRefreshEnv, ...currentEnvironment, NODE_EXTRA_CA_CERTS: undefined },
+          execPath: currentExecPath,
+          includeDarwinDefaults: false,
+        }).NODE_EXTRA_CA_CERTS
+          ? "Gateway service is missing the nvm TLS CA bundle; refreshing the install."
+          : undefined;
       } catch {
         return undefined;
       }
@@ -787,8 +782,16 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
               install: install(beforeMutation, beforeRecovery),
               warn,
             });
-          } else {
+          } else if (opts.stageOnly || portOverride === null) {
             await install(beforeMutation, beforeRecovery)();
+          } else {
+            await installWithSavedPort({
+              port: portOverride,
+              existingCommand: existingServiceCommand,
+              readConfig: readInstallConfig,
+              install: install(beforeMutation, beforeRecovery),
+              warn,
+            });
           }
         },
       }),

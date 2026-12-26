@@ -1126,7 +1126,7 @@ describe("prepared Docker publication", () => {
     expect(approval.concurrency).toBeUndefined();
     expect(approval.permissions).toEqual({});
     expect(JSON.stringify(approval)).not.toContain("secrets.");
-    expect(writer.environment).toBeUndefined();
+    expect(writer.environment).toBe("docker-publish");
     expect(writer.needs).toEqual(["validate_release_identity", "prepare", "approve"]);
     for (const [identity, prepared, approved, cancelled, canApprove, canPublish] of [
       ["success", "success", "success", false, true, true],

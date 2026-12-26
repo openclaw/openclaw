@@ -170,6 +170,7 @@ it.each([
     expect(result.owned).toBe(true);
     const messages = await transcriptMessages(target);
     expect(messages).toMatchObject([{ role: "assistant", content: [{ type: "text", text }] }]);
+    expect(Reflect.get(messages[0]!, "excludeFromContext")).toBe(privateCompletion);
     expect(Reflect.get(messages[0]!, "display") === false).toBe(hidden);
     expect(updates).toHaveLength(1);
     expect(Reflect.get(updates[0]!.message!, "display") === false).toBe(hidden);

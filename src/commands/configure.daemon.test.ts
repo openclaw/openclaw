@@ -1,6 +1,9 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { select as clackSelect } from "@clack/prompts";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runtimeFixture } from "../cli/update-cli/update-command-fixtures.test-support.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import type { GatewayService } from "../daemon/service-types.js";
@@ -31,7 +34,7 @@ const note = vi.hoisted(() => vi.fn());
 const service = vi.hoisted(() => ({
   isLoaded: vi.fn(async () => false),
   hasInstalledDefinition: vi.fn(async () => false),
-  readCommand: vi.fn<GatewayService["readCommand"]>(),
+  readCommand: vi.fn(),
   install: vi.fn<GatewayService["install"]>(async () => {}),
   uninstall: vi.fn(async () => {}),
   restart: vi.fn<() => Promise<{ outcome: "completed" | "scheduled" }>>(),
@@ -94,7 +97,6 @@ function expectUncalled(...mocks: unknown[]) {
 }
 
 afterEach(() => vi.restoreAllMocks());
-afterEach(() => vi.unstubAllEnvs());
 beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(runtime, "exit").mockImplementation(() => {});
@@ -232,161 +234,6 @@ it.each([true, false])("offers the service menu only with a definition: %s", asy
   }
 });
 
-it.each([
-  { source: "a new service", initialPort: 19001, command: null, envPort: "19001" },
-  {
-    source: "a service defined on the initial port",
-    initialPort: 18789,
-    command: { programArguments: ["openclaw", "gateway", "--port=18789"] },
-  },
-  {
-    source: "a service with a launcher command override",
-    initialPort: 18789,
-    command: {
-      programArguments: ["openclaw", "gateway", "--port=18789"],
-      managedOverrides: { launcher: "command" as const },
-    },
-  },
-  {
-    source: "a service with only a working-directory override",
-    initialPort: 18789,
-    command: {
-      programArguments: ["openclaw", "gateway", "--port=18789"],
-      managedOverrides: { launcher: "working-directory" as const },
-    },
-  },
-])("refuses an unsaved port for $source", async ({ initialPort, command, envPort }) => {
-  vi.stubEnv("OPENCLAW_GATEWAY_PORT", envPort);
-  vi.stubEnv("OPENCLAW_PROFILE", "default");
-  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
-  service.readCommand.mockResolvedValue(command);
-  if (command) {
-    service.hasInstalledDefinition.mockResolvedValue(true);
-    select.mockResolvedValueOnce("reinstall");
-  }
-
-  const onKept = vi.fn<() => void>();
-  const params = { port: 20000, unsavedPort: { initialPort, onKept } };
-  expect(await maybeInstallDaemon(params)).toBe("skipped");
-  expect(onKept).toHaveBeenCalledOnce();
-  expect(onKept).toHaveBeenCalledWith();
-  expect(service.readCommand).toHaveBeenCalledOnce();
-  expect(select).toHaveBeenCalledTimes(command ? 1 : 0);
-  expectUncalled(readPin, buildGatewayInstallPlan, service.install, service.uninstall);
-
-  expect(note).toHaveBeenCalledOnce();
-  const [message, heading] = note.mock.calls[0]!;
-  expect(heading).toBe("Gateway");
-  const guidance = [
-    "Port 20000 is not saved in the config, so the Gateway service was not installed or changed.",
-    "To use it, exit configure and make sure port 20000 is free. Run these steps in the same environment, including any OPENCLAW_* variables you set for configure.",
-  ];
-  if (command?.managedOverrides?.launcher === "command") {
-    guidance.push(
-      "A launcher override may set the service command, and reinstalling does not replace it. " +
-        "Run openclaw --profile default gateway status --deep first, " +
-        "then set port 20000 in the override. On systemd, inspect it with systemctl cat " +
-        "(--user for user services) and reload the manager after editing.",
-    );
-  } else {
-    expect(message).not.toContain("launcher override");
-  }
-  guidance.push(
-    "Install the service on that port:",
-    "openclaw --profile default gateway install --force --port 20000",
-    'When openclaw --profile default gateway status shows port=20000 and "Connectivity check: ok", run the next command.',
-    "openclaw --profile default config set gateway.port 20000",
-  );
-  if (envPort !== undefined) {
-    guidance.push(
-      "OPENCLAW_GATEWAY_PORT currently selects port 19001; after saving the port, set it to 20000 for the CLI " +
-        "and Gateway, inside any target container.",
-    );
-  }
-  expect(message).toBe(guidance.join("\n"));
-});
-
-it("preserves Restart, Skip and eligible reinstalls before refusing an unsaved port", async () => {
-  vi.stubEnv("OPENCLAW_GATEWAY_PORT", "19001");
-  vi.stubEnv("OPENCLAW_PROFILE", undefined);
-  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
-  loadConfig.mockReturnValue({ gateway: { port: 19000 } });
-  service.hasInstalledDefinition.mockResolvedValue(true);
-  service.readCommand.mockResolvedValue({
-    programArguments: ["openclaw", "gateway", "--port", "19001"],
-  });
-  const onKept = vi.fn<() => void>();
-  const unsavedPort = { initialPort: 19001, onKept };
-  const params = { port: 19500, unsavedPort };
-
-  select.mockResolvedValueOnce("restart").mockResolvedValueOnce("skip");
-  expect(await maybeInstallDaemon(params)).toBe("succeeded");
-  expect(service.restart).toHaveBeenCalledOnce();
-  expect(progressSetLabel).toHaveBeenLastCalledWith("Gateway service restarted.");
-  service.restart.mockClear();
-  progressSetLabel.mockClear();
-  expect(await maybeInstallDaemon(params)).toBe("skipped");
-  expectUncalled(
-    service.restart,
-    progressSetLabel,
-    service.install,
-    service.readCommand,
-    note,
-    onKept,
-  );
-  const menu = {
-    message: "Gateway service already installed",
-    options: [
-      { value: "restart", label: "Restart" },
-      { value: "reinstall", label: "Reinstall" },
-      { value: "skip", label: "Skip" },
-    ],
-  };
-  expect(select.mock.calls).toStrictEqual([[menu], [menu]]);
-
-  const reinstalls = [
-    { port: 19500, command: null },
-    {
-      port: 19200,
-      command: { programArguments: ["openclaw", "gateway", "--port", "19200"] },
-    },
-    {
-      port: 19500,
-      command: { programArguments: ["openclaw", "gateway", "--port", "19200"] },
-    },
-    {
-      port: 19500,
-      command: {
-        programArguments: ["openclaw", "gateway"],
-        environment: { OPENCLAW_GATEWAY_PORT: "127.0.0.1:19001" },
-      },
-    },
-    {
-      port: 19500,
-      command: { programArguments: ["openclaw", "gateway", "--port", "${PORT}"] },
-    },
-    {
-      port: 19500,
-      command: { programArguments: ["openclaw", "gateway", "--port", "19000"] },
-    },
-  ];
-  for (const { port, command } of reinstalls) {
-    service.readCommand.mockResolvedValueOnce(command);
-    select.mockResolvedValueOnce("reinstall");
-    expect(await maybeInstallDaemon({ ...params, port })).toBe("succeeded");
-    expect(buildGatewayInstallPlan).toHaveBeenLastCalledWith(expect.objectContaining({ port }));
-  }
-  expect(service.install).toHaveBeenCalledTimes(reinstalls.length);
-  expectUncalled(note, onKept);
-
-  select.mockResolvedValueOnce("reinstall");
-  expect(await maybeInstallDaemon(params)).toBe("skipped");
-  expect(onKept).toHaveBeenCalledOnce();
-  expect(note).toHaveBeenCalledOnce();
-  expect(service.install).toHaveBeenCalledTimes(reinstalls.length);
-  expect(service.readCommand).toHaveBeenCalledTimes(reinstalls.length + 1);
-});
-
 it("shows restart scheduled when a loaded service defers restart handoff", async () => {
   service.isLoaded.mockResolvedValue(true);
   select.mockResolvedValueOnce("restart");
@@ -426,4 +273,102 @@ it("carries installed pin intent through setup", async () => {
     pin,
   });
   expect(select).toHaveBeenCalledTimes(1);
+});
+
+describe("new Daemon port", () => {
+  const port = 29890;
+  const onPortSaved = vi.fn();
+  const gateway = { mode: "local", port: 18790 };
+  let root: string;
+  let configPath: string;
+  let portAtInstall: number | undefined;
+
+  const writeConfig = (config: unknown) => fs.writeFile(configPath, JSON.stringify(config));
+  const savedPort = async (): Promise<number | undefined> =>
+    JSON.parse(await fs.readFile(configPath, "utf8")).gateway.port;
+  const commandOnPort = (value: number) => ({
+    programArguments: ["openclaw", "gateway", "run", "--port", String(value)],
+  });
+
+  beforeEach(async () => {
+    root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "oc-daemon-port-")));
+    configPath = path.join(root, "openclaw.json");
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", "");
+    service.install.mockImplementation(async () => {
+      portAtInstall = await savedPort();
+    });
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it.each([18790, undefined])("is saved before the install (saved port: %s)", async (previous) => {
+    await writeConfig({ gateway: { ...gateway, port: previous } });
+
+    expect(await maybeInstallDaemon({ port, onPortSaved })).toBe("succeeded");
+    expect(portAtInstall).toBe(port);
+    expect(await savedPort()).toBe(port);
+    expect(onPortSaved).toHaveBeenCalledOnce();
+  });
+
+  it.each([18790, undefined])(
+    "is undone when the install fails (saved port: %s)",
+    async (previous) => {
+      await writeConfig({ gateway: { ...gateway, port: previous } });
+      service.install.mockImplementationOnce(async () => {
+        portAtInstall = await savedPort();
+        throw new Error("start failed");
+      });
+
+      expect(await maybeInstallDaemon({ port, onPortSaved })).toBe("failed");
+      expect(portAtInstall).toBe(port);
+      expect(await savedPort()).toBe(previous);
+      expect(onPortSaved.mock.calls).toEqual([[port], [previous]]);
+    },
+  );
+
+  it("is saved only when a Reinstall moves the service", async () => {
+    await writeConfig({ gateway });
+    service.isLoaded.mockResolvedValue(true);
+    service.readCommand.mockResolvedValue(commandOnPort(18790));
+    for (const action of ["restart", "skip"]) {
+      select.mockResolvedValueOnce(action);
+      await maybeInstallDaemon({ port, onPortSaved });
+    }
+    for (const command of [
+      commandOnPort(port),
+      {
+        ...commandOnPort(18790),
+        managedDefinition: commandOnPort(18790),
+        managedOverrides: { launcher: "command" },
+      },
+    ]) {
+      reinstall();
+      service.readCommand.mockResolvedValue(command);
+      expect(await maybeInstallDaemon({ port, onPortSaved })).toBe("succeeded");
+    }
+    expect(await savedPort()).toBe(18790);
+    expectUncalled(onPortSaved);
+
+    reinstall();
+    service.readCommand.mockResolvedValue(commandOnPort(18790));
+    expect(await maybeInstallDaemon({ port, onPortSaved })).toBe("succeeded");
+    expect(await savedPort()).toBe(port);
+  });
+
+  it("is still installed when the config cannot be saved", async () => {
+    await fs.writeFile(configPath, "{");
+    service.install.mockResolvedValueOnce(undefined);
+
+    expect(await maybeInstallDaemon({ port, onPortSaved })).toBe("succeeded");
+    expect(service.install).toHaveBeenCalledOnce();
+    expect(note).toHaveBeenCalledWith(
+      expect.stringContaining(`Could not save port ${port} in the config`),
+      "Gateway",
+    );
+    expectUncalled(onPortSaved);
+  });
 });

@@ -36,6 +36,7 @@ type DefaultModelAuthStatus = Awaited<
 >;
 
 const runExec = vi.hoisted(() => vi.fn());
+const hasOrphanedGatewayLauncher = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("node:fs", async (importOriginal) =>
   (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
     await importOriginal<typeof import("node:fs")>(),
@@ -88,6 +89,14 @@ const {
 });
 
 const healthCommand = vi.hoisted(() => vi.fn(async () => {}));
+const installGatewayTerminalCli = vi.hoisted(() =>
+  vi.fn<typeof import("../daemon/terminal-cli.js").installGatewayTerminalCli>(),
+);
+// mock-isolation: Wizard fixtures do not publish host launchers or edit host PATH.
+vi.mock("../daemon/terminal-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/terminal-cli.js")>()),
+  installGatewayTerminalCli,
+}));
 const resolveDefaultModelAuthStatus = vi.hoisted(() =>
   vi.fn<
     (
@@ -183,6 +192,12 @@ vi.mock("../daemon/service.js", async (importOriginal) => ({
   })),
 }));
 
+// mock-isolation: Leftover detection reads Windows Task Scheduler.
+vi.mock("../daemon/schtasks-layout.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/schtasks-layout.js")>()),
+  hasOrphanedGatewayLauncher,
+}));
+
 vi.mock("../daemon/systemd.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/systemd.js")>()),
   isSystemdUserServiceAvailable,
@@ -261,6 +276,7 @@ describe("finalizeSetupWizard", () => {
     runExec.mockReset().mockResolvedValue(createRuntimeProbeResult());
     resetFinalizeMocks();
     healthCommand.mockReset().mockResolvedValue(undefined);
+    installGatewayTerminalCli.mockReset().mockResolvedValue(undefined);
     buildGatewayInstallPlan.mockClear();
     inspectWindowsGatewayFirewall.mockReset().mockResolvedValue({
       applies: false,
@@ -757,6 +773,9 @@ describe("finalizeSetupWizard", () => {
 
   it("waits for gateway install warnings before installing the service", async () => {
     const warningAcknowledged = createDeferred();
+    installGatewayTerminalCli.mockImplementationOnce(async ({ warn }) => {
+      warn("Terminal command warning");
+    });
     const prompter = buildWizardPrompter({
       select: vi.fn(async () => "later") as never,
       confirm: vi.fn(async () => false),
@@ -789,6 +808,7 @@ describe("finalizeSetupWizard", () => {
     await finalizePromise;
 
     expect(gatewayServiceInstall).toHaveBeenCalledTimes(1);
+    expect(prompter.note).toHaveBeenCalledWith("Terminal command warning", "Terminal command");
   });
 
   it("shows gateway install warnings when planning fails", async () => {
@@ -1100,6 +1120,37 @@ describe("finalizeSetupWizard", () => {
     expect(buildGatewayInstallPlan).toHaveBeenCalledOnce();
     expect(gatewayServiceInstall).toHaveBeenCalledOnce();
     expect(gatewayServiceRestart).not.toHaveBeenCalled();
+  });
+
+  it.each(["resume", "restart"] as const)(
+    "reinstalls a leftover Windows service instead of starting it (%s)",
+    async (loadedAction) => {
+      hasOrphanedGatewayLauncher.mockResolvedValueOnce(true);
+      gatewayServiceIsLoaded.mockResolvedValue(true);
+
+      const result = await withMockedPlatform("win32", () =>
+        ensureGatewayServiceForOnboarding(createServiceSetupArgs({ loadedAction })),
+      );
+
+      expect(result.gateway).toEqual({ status: "ready", action: "installed" });
+      expect(gatewayServiceInstall).toHaveBeenCalledOnce();
+      expectNoCalls(startGatewayService, gatewayServiceRestart);
+    },
+  );
+
+  it("resumes the Windows service normally when the leftover check fails", async () => {
+    hasOrphanedGatewayLauncher.mockRejectedValueOnce(new Error("Startup entry unreadable"));
+    startGatewayService.mockResolvedValueOnce({
+      outcome: "started",
+      state: { installed: true, loaded: true, running: true, env: process.env, command: null },
+    });
+
+    const result = await withMockedPlatform("win32", () =>
+      ensureGatewayServiceForOnboarding(createServiceSetupArgs({ loadedAction: "resume" })),
+    );
+
+    expect(result.gateway).toEqual({ status: "ready", action: "started" });
+    expectNoCalls(gatewayServiceRestart, gatewayServiceInstall);
   });
 
   it("reuses a running gateway while resuming without restarting it", async () => {

@@ -6,7 +6,7 @@ import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { Check } from "typebox/value";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadCodexDynamicToolBuildTestFixture } from "../extensions/codex/test-api.js";
-import { createToolResultsFixture } from "../extensions/knowledge/test-api.js";
+import { afterTest, createToolResultsFixture } from "../extensions/knowledge/test-api.js";
 import {
   captureAgent,
   makeCall,
@@ -90,6 +90,7 @@ import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.j
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
 import { acquireStandalonePluginToolRegistry } from "../src/plugins/tools.js";
+import { cleanupSessionStateForTest } from "../src/test-utils/session-state-cleanup.js";
 
 vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
   const actual =
@@ -103,12 +104,17 @@ vi.mock("../src/agents/participation-access-request.js", async (importOriginal) 
 const register = createToolResultsFixture();
 const progress = "knowledge_memory_import_progress";
 
-it("prioritizes correction alongside new saves and their supporting reads", async () => {
-  const { f } = await register();
-  vi.stubEnv("OPENCLAW_STATE_DIR", f.stateDir);
+function useHostState(stateDir: string) {
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  afterTest(() => cleanupSessionStateForTest({ stateDir }));
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });
+}
+
+it("prioritizes correction alongside new saves and their supporting reads", async () => {
+  const { f } = await register();
+  useHostState(f.stateDir);
   const restore = await shareVitestModuleGraphWithBundledPlugin("knowledge");
   onTestFinished(restore);
   const registry = await acquireStandalonePluginToolRegistry({
@@ -135,10 +141,7 @@ it("prioritizes correction alongside new saves and their supporting reads", asyn
 async function openImport(text: string) {
   const f = await register();
   const workspace = f.f.root;
-  vi.stubEnv("OPENCLAW_STATE_DIR", f.f.stateDir);
-  onTestFinished(() => {
-    vi.unstubAllEnvs();
-  });
+  useHostState(f.f.stateDir);
   const stores = createPluginStateRuntimeStores("knowledge", () => {});
   Object.assign(f.f.api.runtime.state, stores);
   const sources = ["memory-md"] as const;
@@ -1320,10 +1323,7 @@ it.each([false, true])(
   "imports a daily note through its native sandbox grant (bound=%s)",
   async (bound) => {
     const f = await register();
-    vi.stubEnv("OPENCLAW_STATE_DIR", f.f.stateDir);
-    onTestFinished(() => {
-      vi.unstubAllEnvs();
-    });
+    useHostState(f.f.stateDir);
     const workspace = path.join(f.f.stateDir, "workspace");
     const sessionId = randomUUID();
     const sessionKey = "agent:main:main";
