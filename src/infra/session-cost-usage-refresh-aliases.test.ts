@@ -153,6 +153,11 @@ it("skips statistics recounts when write-through advances, carries a rewrite, or
         const row = db
           .prepare(
             `SELECT json_extract(s.rollup_facts, '$.checkpoint.size') AS stored,
+                  json_extract(s.rollup_facts, '$.checkpoint.maxSeq') AS maxSeq,
+                  json_extract(s.rollup_facts, '$.checkpoint.eventCount') AS eventCount,
+                  json_extract(s.rollup_facts, '$.checkpoint.generation') AS generation,
+                  (SELECT generation FROM transcript_rewrite_watermarks WHERE session_id = s.session_id) AS liveGeneration,
+                  (SELECT sum(total_tokens) FROM session_usage_quarters WHERE source_id = s.source_id) AS tokens,
                   (SELECT sum(coalesce(event_utf8_bytes, octet_length(event_json))) + count(*) - 1
                      FROM transcript_events WHERE session_id = s.session_id) AS actual
              FROM session_usage_sources s WHERE session_id = ?`,
@@ -160,6 +165,8 @@ it("skips statistics recounts when write-through advances, carries a rewrite, or
           .get(sessionId);
         expect(row?.actual).toBeGreaterThan(0);
         expect(row?.stored).toBe(row?.actual);
+        expect(row?.generation).toBe(row?.liveGeneration);
+        return row;
       };
       await refresh(2);
       write((owner) =>
@@ -178,7 +185,7 @@ it("skips statistics recounts when write-through advances, carries a rewrite, or
         expect(generation).toBeDefined();
         appendTranscriptEventsInTransaction(owner, scope, [reply("third", "second", 11)], options);
       });
-      await refresh(0);
+      expect(await refresh(0)).toMatchObject({ tokens: 19, maxSeq: 130, eventCount: 131 });
       const first = question(0);
       write((owner) => {
         const generation = rewriteSqliteTranscriptEventRowsInTransaction(owner, scope, [
