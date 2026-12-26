@@ -181,9 +181,7 @@ openclaw automations create "*/15 * * * *" \
 
 On `automations edit`, `--command-env` replaces all stored overrides; repeat every variable to keep.
 
-Delivery sends stdout, stderr, or a labeled block when both have visible output. Exit code `0` records `ok`. A non-zero exit, signal, or timeout records `error` and can trigger failure alerts.
-
-Complete stdout containing only `NO_REPLY` suppresses the chat announcement even when stderr has text. Stderr remains available in run diagnostics. A successful run's completion webhook can include stderr in its output summary. A failed run's completion webhook carries failure status and error information and omits the output summary and diagnostics. Configured failure alerts can still send when the chat announcement is silent. When truncation leaves only a `NO_REPLY` tail in stdout, chat can still show stderr and preserved action-required lines. Action URLs are redacted in chat.
+Delivery sends stdout, or stderr if stdout is empty, or a labeled block if both are present. Stdout of only `NO_REPLY` posts nothing to chat, even if the command fails or writes to stderr. Failure alerts can still be sent, stderr stays in the run history, and a completion webhook still receives it after a successful run. Exit code `0` records `ok`; a non-zero exit, signal, or timeout records `error` and can trigger failure alerts.
 
 On Linux, child processes left behind by the command are stopped after it exits (a service started with `setsid` keeps running). If the Gateway crashes mid-command, the command is not run again. Scheduled backups on Linux require the full Gateway install; see [Install the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative).
 
