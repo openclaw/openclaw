@@ -122,6 +122,14 @@ The ElevenLabs plugin fills missing speech fields for `talk.provider`, the sole 
 
 ## Repairs with extra rules
 
+### Inbound webhook base paths
+
+Enabled inbound hooks must use a dedicated subpath. Doctor backs up the config
+and removes an invalid `hooks.path`, restoring the default `/hooks` without
+changing the token or other hook settings. Update external senders to use
+`/hooks`, or set a different dedicated path. Valid paths and disabled hooks are
+left unchanged.
+
 ### Plugin prompt-modification permission
 
 Doctor copies explicit `true` and `false` values to `allowPromptModification`. Conflicting or invalid values stop the repair; fix the reported keys and rerun Doctor.

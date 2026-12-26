@@ -35,6 +35,12 @@ with the intended configured agent:
 }
 ```
 
+When hooks are enabled, use a dedicated URL path such as `/hooks` or `/api/hooks`.
+The Gateway removes trailing slashes but rejects root paths, leading double slashes,
+backslashes, and dot segments (`.` or `..`, including percent-encoded forms).
+It also rejects paths that otherwise change during URL parsing. Encoded slashes
+(`%2F` or `%2f`) stay literal; they do not separate path segments.
+
 Use a token dedicated to hooks, not the Gateway auth token or password. On the
 Gateway host, validate the config, restart the Gateway (or restart a foreground
 process), and watch the logs:

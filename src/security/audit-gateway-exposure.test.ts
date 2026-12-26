@@ -525,6 +525,19 @@ function auditSecretReuse(
 }
 
 describe("security audit hooks ingress findings", () => {
+  it.each(["/", "//", "///", "  //  ", "/hooks/.."])("flags an invalid hooks path %j", (path) => {
+    const findings = collectHooksHardeningFindings({ hooks: { ...baseHooks, path } }, {});
+    expect(getFinding(findings, "hooks.path_root")).toMatchObject({ severity: "critical" });
+  });
+
+  it("does not flag a dedicated hooks path with a trailing slash", () => {
+    const findings = collectHooksHardeningFindings(
+      { hooks: { ...baseHooks, path: "/hooks/" } },
+      {},
+    );
+    expect(getFinding(findings, "hooks.path_root")).toBeUndefined();
+  });
+
   it.each([undefined, "hook:ingress"])(
     "accepts isolated hooks with defaultSessionKey=%s",
     (defaultSessionKey) => {

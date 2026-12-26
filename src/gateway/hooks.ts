@@ -9,6 +9,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds, tryResolveAgentOperationAgentId } from "../agents/agent-scope-config.js";
 import { listChannelPlugins } from "../channels/plugins/index.js";
+import { INVALID_HOOKS_PATH_MESSAGE, normalizeHooksBasePath } from "../config/hooks-base-path.js";
 import {
   getAuthoredConfigSecretRef,
   getResolvedConfigEnvSecretRef,
@@ -38,7 +39,6 @@ import {
 import { resolveAllowedAgentIds } from "./hooks-policy.js";
 import type { HookMessageChannel } from "./hooks.types.js";
 
-const DEFAULT_HOOKS_PATH = "/hooks";
 const DEFAULT_HOOKS_MAX_BODY_BYTES = DEFAULT_WEBHOOK_MAX_BODY_BYTES;
 const MAX_HOOK_IDEMPOTENCY_KEY_LENGTH = 256;
 
@@ -98,11 +98,9 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
   ) {
     throw new UnresolvedHooksTokenError();
   }
-  const rawPath = normalizeOptionalString(cfg.hooks?.path) || DEFAULT_HOOKS_PATH;
-  const withSlash = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
-  const trimmed = withSlash.length > 1 ? withSlash.replace(/\/+$/, "") : withSlash;
-  if (trimmed === "/") {
-    throw new Error("hooks.path may not be '/'");
+  const basePath = normalizeHooksBasePath(cfg.hooks?.path);
+  if (basePath === null) {
+    throw new Error(INVALID_HOOKS_PATH_MESSAGE);
   }
   const mappings = resolveHookMappings(cfg.hooks);
   const defaultAgentId = tryResolveAgentOperationAgentId(cfg);
@@ -142,7 +140,7 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
   }
   const tokenEnvKey = getResolvedConfigEnvSecretRef(cfg, "hooks.token")?.id;
   return {
-    basePath: trimmed,
+    basePath,
     token,
     ...(tokenEnvKey ? { tokenEnvKey } : {}),
     maxBodyBytes: DEFAULT_HOOKS_MAX_BODY_BYTES,
