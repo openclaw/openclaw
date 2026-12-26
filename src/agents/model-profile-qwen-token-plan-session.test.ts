@@ -114,21 +114,33 @@ async function promptSession(
 function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
   const requests: Request[] = [];
   const host = captureHost(requests, model.id);
-  async function send(stream: StreamFn): Promise<unknown> {
+  async function send(
+    stream: StreamFn,
+    onPayload?: NonNullable<Parameters<StreamFn>[2]>["onPayload"],
+  ): Promise<unknown> {
     const response = await runWithAiTransportHost(host, () =>
       stream(
         model,
         { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-        { apiKey: "fixture", reasoning },
+        { apiKey: "fixture", reasoning, onPayload },
       ),
     );
     expect((await response.result()).stopReason).toBe("stop");
     expect(requests).toHaveLength(1);
-    const [request] = requests;
+    const request = requests.shift();
     assert(request);
     return request.json();
   }
-  return { host, send };
+  async function checkCopiedClear(stream: StreamFn, original: unknown) {
+    assert(original && typeof original === "object");
+    expect(await send(stream, (body) => structuredClone(body))).toEqual(original);
+    const annotated = await send(stream, async (body) => {
+      assert(body && typeof body === "object");
+      return { ...body, note: "added" };
+    });
+    expect(annotated).toEqual({ ...original, note: "added" });
+  }
+  return { host, send, checkCopiedClear };
 }
 
 it.each([
@@ -542,6 +554,9 @@ it.each([
     } else {
       expect(body).toHaveProperty("reasoning_effort", effort);
     }
+    if (effort === null) {
+      await completion.checkCopiedClear(stream, body);
+    }
   },
 );
 
@@ -653,8 +668,12 @@ it.each([
     });
     assert(wrapped);
     const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
-    const payload = await captureCompletion(model, reasoning).send(stream);
+    const completion = captureCompletion(model, reasoning);
+    const payload = await completion.send(stream);
     expect(payload).toMatchObject(expected);
+    if (expected.reasoning_effort === null) {
+      await completion.checkCopiedClear(stream, payload);
+    }
     if (!("reasoning_effort" in expected)) {
       expect(payload).not.toHaveProperty("reasoning_effort");
     }

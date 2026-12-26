@@ -21,6 +21,12 @@ export function wrapProviderPayloadHook(
   return inputObserver ? markModelPayloadObserver(hook, onPayload) : hook;
 }
 
+export const settlePayloadReplacement = Symbol.for("openclaw.settlePayloadReplacement");
+
+type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
+  [settlePayloadReplacement]?: (replacement: Record<string, unknown>) => void;
+};
+
 export function streamWithPayloadPatch(
   underlying: StreamFn,
   model: Parameters<StreamFn>[0],
@@ -40,6 +46,9 @@ export function streamWithPayloadPatch(
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
             patchPayload(replacement);
+            if (reconcileEdit) {
+              (options as PatchOptions | undefined)?.[settlePayloadReplacement]?.(replacement);
+            }
           } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider
             // may need to repair just one without resetting an accepted effort.

@@ -1,6 +1,9 @@
 import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
+import {
+  settlePayloadReplacement,
+  streamWithPayloadPatch,
+} from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
 import {
@@ -74,7 +77,21 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
-    return streamWithPayloadPatch(streamFn, model, context, options, (payload) => {
+    const copiedClears =
+      extraBody?.reasoning_effort === null && options?.onPayload
+        ? new WeakSet<object>()
+        : undefined;
+    const policyOptions = copiedClears
+      ? {
+          ...options,
+          [settlePayloadReplacement](replacement: Record<string, unknown>) {
+            if (copiedClears.has(replacement)) {
+              replacement.reasoning_effort = null;
+            }
+          },
+        }
+      : options;
+    return streamWithPayloadPatch(streamFn, model, context, policyOptions, (payload) => {
       if (configuredChatTemplateKwargs) {
         const existing = payload.chat_template_kwargs;
         payload.chat_template_kwargs =
@@ -90,6 +107,13 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
           log.warn(
             `extra_body overrides framework-managed request keys: ${clobberedManagedKeys.join(", ")}`,
           );
+        }
+        if (copiedClears) {
+          if (payload.reasoning_effort === null && Object.hasOwn(payload, "reasoning_effort")) {
+            copiedClears.add(payload);
+          } else {
+            copiedClears.delete(payload);
+          }
         }
         Object.assign(payload, extraBody);
         if (
