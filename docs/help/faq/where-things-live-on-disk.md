@@ -34,7 +34,7 @@ read_when:
 
     Older installs can also have `auth-profiles.json`, `auth.json`, `credentials/oauth.json`, or `agents/<agentId>/sessions/`. Run `openclaw doctor --fix` to import them.
 
-    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. Run `openclaw agents list` to see which folder each agent uses.
+    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. Run `openclaw agents list` in the Gateway's profile to see each agent's configured folder. For example, use `openclaw --profile work agents list` for the `work` profile.
 
   </Accordion>
 
@@ -43,12 +43,14 @@ read_when:
 
     The default workspace is `~/.openclaw/workspace`. Onboarding can save a separate path for `main`. That path takes precedence over `agents.defaults.workspace`, even if you have only one agent.
 
-    To point `main` at a different folder, copy any files you want to keep there, then run these commands on the Gateway host.
+    To point `main` at a different folder, copy any files you want to keep there. On the Gateway host, use the Gateway's profile for both commands. Replace `work` with your profile name or omit `--profile work` for the default profile.
 
     ```bash
-    openclaw config set agents.entries.main.workspace ~/my-workspace
-    openclaw agents list
+    openclaw --profile work config set agents.entries.main.workspace ~/my-workspace
+    openclaw --profile work agents list
     ```
+
+    The listing shows the saved path. If `config set` asks you to restart the Gateway, restart it before using the new workspace. With automatic reload disabled, the running Gateway keeps the old path until restart.
 
     If the bot "forgets" after a restart, check that the Gateway uses the same workspace each time. In remote mode, that is the workspace on the **Gateway host**.
 
@@ -86,10 +88,12 @@ read_when:
   </Accordion>
 
   <Accordion title="Can agents work outside the workspace?">
-    Yes. The workspace is only the **default folder**. Without a sandbox, an agent can use absolute paths anywhere on the host. To prevent that, use [sandboxing](/gateway/sandboxing). To use a repo as the workspace for `main`, run:
+    Yes. The workspace is only the **default folder**. Without a sandbox, an agent can use absolute paths anywhere on the host. To prevent that, use [sandboxing](/gateway/sandboxing).
+
+    To use a repo as the workspace for `main`, run this command on the Gateway host. Replace `work` with the Gateway's profile name or omit `--profile work` for the default profile. Follow any restart instructions from `config set`.
 
     ```bash
-    openclaw config set agents.entries.main.workspace ~/path/to/my-repo
+    openclaw --profile work config set agents.entries.main.workspace ~/path/to/my-repo
     ```
 
   </Accordion>

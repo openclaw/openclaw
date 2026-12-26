@@ -41,7 +41,7 @@ Override in `~/.openclaw/openclaw.json`:
 }
 ```
 
-An agent's own `agents.entries.<agentId>.workspace` takes precedence over `agents.defaults.workspace`, even for a single agent. Onboarding can set this path for `main`. Run `openclaw agents list` to check the effective paths.
+An agent's own `agents.entries.<agentId>.workspace` takes precedence over `agents.defaults.workspace`, even for a single agent. Onboarding can set this path for `main`. Run `openclaw agents list` in the Gateway's profile to check the configured paths. If `config set` requests a Gateway restart, restart it to apply the change.
 
 When you add a second agent, set `agents.entries.main.workspace` to keep `main` in its current folder. See [Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration).
 
@@ -232,10 +232,10 @@ Suggested `.gitignore` starter:
     Clone the repo to the desired path (default `~/.openclaw/workspace`).
   </Step>
   <Step title="Update config">
-    In `~/.openclaw/openclaw.json`, set `agents.entries.<agentId>.workspace` to the cloned path.
+    In the Gateway profile's config file, set `agents.entries.<agentId>.workspace` to the cloned path. The default profile uses `~/.openclaw/openclaw.json`.
   </Step>
   <Step title="Verify the workspace">
-    Before you start the Gateway, run `openclaw agents list` and check the path. You do not need to run onboarding again.
+    Before you start the Gateway, check the configured path with `openclaw agents list` in the same profile. For example, run `openclaw --profile work agents list` for the `work` profile. You do not need to run onboarding again.
   </Step>
   <Step title="Copy sessions (optional)">
     Copy `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` from the old
