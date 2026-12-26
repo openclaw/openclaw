@@ -13,6 +13,7 @@ import { buildTelegramOpaqueCallbackData } from "./native-command-callback-data.
 const {
   dispatchReplyWithBufferedBlockDispatcher,
   editMessageReplyMarkupSpy,
+  getChatSpy,
   getLoadConfigMock,
   getOnHandler,
   replySpy,
@@ -165,4 +166,67 @@ it("stamps a /stop submitted by a plugin button like a tapped one", async () => 
     MessageSid: "callback:cbq-agent-choice",
     Timestamp: 1_799_999_999_000,
   });
+});
+
+const dispatchedStops = () =>
+  dispatchReplyWithBufferedBlockDispatcher.mock.calls.map(([{ ctx }]) => ({
+    text: ctx.CommandBody,
+    authorized: ctx.CommandAuthorized,
+    cancelled: ctx.CommandCancelledQueuedCount,
+  }));
+const STOPPED = { text: "/stop", authorized: true, cancelled: undefined };
+
+it("answers a message received while a typed /stop waits for its permission check", async () => {
+  getLoadConfigMock().mockReturnValue(
+    makeTelegramConfig(
+      {
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["9"],
+        groups: { "*": { requireMention: false } },
+      },
+      { messages: { inbound: { debounceMs: 40_000 } } },
+    ),
+  );
+  const chat = { id: -100778, type: "supergroup", title: "Ops" };
+  const send = async (id: number, text: string, isForum?: boolean) => {
+    const message = {
+      chat: { ...chat, ...(isForum === undefined ? {} : { is_forum: isForum }) },
+      from: { id: 9, first_name: "Ada" },
+      date: 1_736_380_800 + id,
+      message_id: id,
+      text,
+    };
+    await getOnHandler("message")({
+      update: { update_id: id, message },
+      message,
+      me: telegramBotInfoForTest,
+      getFile: async () => ({}),
+    });
+  };
+  await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  try {
+    getChatSpy.mockImplementationOnce(async () => {
+      await send(101, "sent before", false);
+      await send(103, "sent after", false);
+      return { ...chat, is_forum: false };
+    });
+    await send(102, "/stop");
+    expect(getChatSpy).toHaveBeenCalledOnce();
+
+    const flush = timers.mock.calls.findLast(
+      ([, delay]) => Number(delay) > 39_000 && Number(delay) <= 40_000,
+    )?.[0];
+    (flush as () => void)();
+    await vi.waitFor(() =>
+      expect(dispatchedStops().map(({ text }) => text)).toEqual(["/stop", "sent after"]),
+    );
+    expect(dispatchedStops()[0]).toEqual({ ...STOPPED, cancelled: 1 });
+  } finally {
+    timers.mockRestore();
+  }
 });
