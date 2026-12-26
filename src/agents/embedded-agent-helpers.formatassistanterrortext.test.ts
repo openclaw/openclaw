@@ -46,6 +46,19 @@ describe("formatAssistantErrorText", () => {
     );
   });
 
+  it("keeps managed llama-server stderr in the displayed rejection", () => {
+    const message =
+      'reasoning_effort "medium" is not supported by the chat template, supported levels: low, high; stderr: model loaded';
+    const projection = projectProviderError(
+      Object.assign(new Error(`400 ${message}`), {
+        status: 400,
+        error: { code: 400, message, type: "invalid_request_error" },
+      }),
+    );
+    const failed = makeAssistantMessageFixture({ ...projection, content: [] });
+    expect(formatAssistantErrorText(failed)).toContain("model loaded");
+  });
+
   const BILLING_ERROR_USER_MESSAGE =
     "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.";
   const makeAssistantError = (errorMessage: string): AssistantMessage =>

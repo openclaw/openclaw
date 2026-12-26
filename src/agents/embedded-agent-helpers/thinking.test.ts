@@ -3,6 +3,7 @@ import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { prepareThinkingPolicy } from "../../auto-reply/thinking.js";
 import { captureApiRejection } from "../../shared/assistant-error-format.js";
+import { withLocalServiceResponseDiagnostics } from "../provider-local-service-response.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { pickFallbackThinkingLevel, resolveThinkingRetry } from "./thinking.js";
 
@@ -1219,6 +1220,136 @@ describe("pickFallbackThinkingLevel", () => {
       });
     expect(pick(new Set(["off"]))).toBe("medium");
     expect(pick(new Set(["off", "low", "medium"]))).toBeUndefined();
+  });
+
+  it("picks a listed level from a llama-server chat template rejection", () => {
+    const message =
+      '400 reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh; recent stderr: srv load: spawning server instance';
+    expect(pickFallbackThinkingLevel({ message, attempted: new Set(["medium"]) })).toBe("low");
+    expect(
+      pickFallbackThinkingLevel({ message, attempted: new Set(["medium", "low", "high"]) }),
+    ).toBe("xhigh");
+  });
+
+  it.each(["none, low, high", "low, none, high"])(
+    "keeps reasoning on when a llama-server rejection lists %s",
+    (levels) => {
+      const message = `400 reasoning_effort "medium" is not supported by the chat template, supported levels: ${levels}; recent stderr: srv load: spawning server instance`;
+      const pick = (...attempted: ("low" | "medium" | "high")[]) =>
+        pickFallbackThinkingLevel({ message, attempted: new Set(attempted) });
+      expect(pick("medium")).toBe("low");
+      expect(pick("medium", "low")).toBe("high");
+      expect(pick("medium", "low", "high")).toBe("off");
+    },
+  );
+
+  it.each(["", "[truncated]\n".padEnd(2400, "x")])(
+    "retries at a listed level when managed llama-server stderr repeats the error",
+    async (earlier) => {
+      const payload = {
+        error: {
+          code: 400,
+          message:
+            'reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh',
+          type: "invalid_request_error",
+        },
+      };
+      const response = await withLocalServiceResponseDiagnostics(
+        new Response(JSON.stringify(payload), { status: 400 }),
+        `; stderr: ${earlier}\nsrv operator(): got exception: ${JSON.stringify(payload)}`,
+      );
+      const { error } = (await response.json()) as typeof payload;
+      const projection = projectProviderError(
+        Object.assign(new Error(`400 ${error.message}`), { status: 400, error }),
+      );
+      expect(projection.errorMessage).toContain("got exception");
+      const captured = captureApiRejection(projection.errorMessage, projection);
+      expect(pickFallbackThinkingLevel({ ...captured, attempted: new Set(["medium"]) })).toBe(
+        "low",
+      );
+    },
+  );
+
+  it.each([
+    ['; {"attempts":[{"status":503,"details":"Unavailable"}]}', undefined],
+    ['; {"error":{"code":503,"message":"Unavailable"}}', undefined],
+    ["; see the model card", "low"],
+  ])("lets the final failure after a llama-server offer decide the retry: %s", (suffix, level) => {
+    expect(
+      pickFallbackThinkingLevel({
+        message: `400 reasoning_effort "medium" is not supported by the chat template, supported levels: low, high${suffix}`,
+        attempted: new Set(["medium"]),
+      }),
+    ).toBe(level);
+  });
+
+  it("reads a llama-server offer when the status is separate from the error", () => {
+    const projection = projectProviderError(
+      Object.assign(
+        new Error(
+          'reasoning_effort "medium" is not supported by the chat template, supported levels: low, high',
+        ),
+        { status: 400 },
+      ),
+    );
+    expect(projection.errorMessage).toMatch(/^400: /);
+    const captured = captureApiRejection(projection.errorMessage, projection);
+    expect(pickFallbackThinkingLevel({ ...captured, attempted: new Set(["medium"]) })).toBe("low");
+  });
+
+  it("does not read a llama-server rejection inside a quoted provider effort", () => {
+    const effort = "vendor not supported by the chat template, supported levels: low";
+    expect(
+      pickFallbackThinkingLevel({
+        message: `400 Unsupported reasoning_effort. Supported values are: "${effort}".`,
+        model: { ...example, thinkingLevelMap: { high: effort } },
+        attempted: new Set(["medium"]),
+      }),
+    ).toBe("high");
+  });
+
+  it("uses off when the model allows none of the levels a llama-server lists", () => {
+    const pick = (...attempted: ("off" | "medium")[]) =>
+      pickFallbackThinkingLevel({
+        message:
+          '400 reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh',
+        attempted: new Set(attempted),
+        canRetry: (level) => level === "off" || level === "medium",
+      });
+    expect(pick("medium")).toBe("off");
+    expect(pick("medium", "off")).toBeUndefined();
+  });
+
+  it("does not use off after a llama-server rejection when the model disallows it", () => {
+    expect(
+      pickFallbackThinkingLevel({
+        message:
+          '400 reasoning_effort "medium" is not supported by the chat template, supported levels: low, high',
+        attempted: new Set(["medium"]),
+        canRetry: (level) => level === "medium",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps the offered order for other providers that list none first", () => {
+    const pick = (...attempted: ("off" | "high")[]) =>
+      pickFallbackThinkingLevel({
+        message: "400 Unsupported reasoning_effort. Supported values are: none, low.",
+        model: { ...example, thinkingLevelMap: { off: "none" } },
+        attempted: new Set(attempted),
+      });
+    expect(pick("high")).toBe("off");
+    expect(pick("high", "off")).toBe("low");
+  });
+
+  it("keeps a semicolon within a quoted provider effort", () => {
+    expect(
+      pickFallbackThinkingLevel({
+        message: '400 Unsupported reasoning_effort. Supported values are: "provider; low".',
+        model: { ...example, thinkingLevelMap: { low: "provider; low" } },
+        attempted: new Set(["high"]),
+      }),
+    ).toBe("low");
   });
 
   it('falls back to "off" when error says "not supported" without listing values', () => {

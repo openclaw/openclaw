@@ -66,6 +66,26 @@ function explicitlyRejectsEffort(text: string) {
   );
 }
 
+// llama-server lists the efforts its chat template accepts. A quoted value or
+// a later diagnostic with the same words is not an offer.
+const CHAT_TEMPLATE_REJECTION =
+  /^reasoning_effort "[^"\r\n]*" is not supported by the chat template, supported levels: ([\w.-]+(?:, [\w.-]+)*)(?=;|$)/;
+
+function matchChatTemplateRejection(message: string) {
+  const text = extractErrorHttpStatus(message, "rejection")?.rest ?? message;
+  const match = CHAT_TEMPLATE_REJECTION.exec(text);
+  return match && { text, offer: match[0], levels: match[1]?.split(", ") };
+}
+
+// A managed server's log repeats its rejection as JSON. That copy is not a
+// second failure. Any other trailing diagnostic can still veto the retry.
+function withoutServerLog(message: string): string {
+  const match = matchChatTemplateRejection(message);
+  return match && /^; (?:recent )?stderr: /.test(match.text.slice(match.offer.length))
+    ? message.slice(0, message.indexOf(match.offer) + match.offer.length)
+    : message;
+}
+
 export function readSupportedThinkingValues(raw: string) {
   // Stop at explanatory notes, preserving periods inside provider values.
   const fragment =
@@ -85,7 +105,7 @@ export function readSupportedThinkingValues(raw: string) {
 type ThinkingRejection =
   | { kind: "summary" }
   | { kind: "unsupported-effort"; raw: string }
-  | { kind: "effort"; raw: string; requiresReasoning: boolean };
+  | { kind: "effort"; raw: string; requiresReasoning: boolean; templateLevels?: string[] };
 
 type RejectionDetail = Partial<NonNullable<ApiRejection["rejection"]>>;
 
@@ -274,9 +294,17 @@ type ProviderRejection =
 // Select the field before retry and display read the prose. Only display may
 // use a separate body for a generic validation headline.
 export function selectProviderRejection(
-  failure: Partial<ApiRejection>,
+  source: Partial<ApiRejection>,
   body = "",
 ): ProviderRejection {
+  const failure = {
+    ...source,
+    message: source.message && withoutServerLog(source.message),
+    rejection: source.rejection && {
+      ...source.rejection,
+      message: withoutServerLog(source.rejection.message),
+    },
+  };
   const raw = stripRetryTiming(failure.message?.trim() ?? "");
   let detachedProse = false;
   function classifySelected(
@@ -291,18 +319,18 @@ export function selectProviderRejection(
     // An untyped body can explain a reply limit. Its wording alone cannot
     // justify changing the user's reasoning settings behind a generic headline.
     if (detachedProse && thinking) {
-      return { kind: "selected", message: failure.message ?? "" };
+      return { kind: "selected", message: source.message ?? "" };
     }
     return {
       kind: "selected",
       // Both Responses error formats add a code to the public explanation.
       // Use the exact match from capture instead of parsing a flat body as public text.
-      message: failure.rejection?.codePrefixed
-        ? failure.rejection.message
-        : (failure.message ?? ""),
+      message: source.rejection?.codePrefixed ? source.rejection.message : (source.message ?? ""),
       param: rejection?.param,
       type: rejection?.type,
-      explanation: rejection && message,
+      // The server log was only left out of the retry decision.
+      explanation:
+        rejection && (message === failure.rejection?.message ? source.rejection?.message : message),
       thinking,
     };
   }
@@ -464,7 +492,8 @@ function classifyThinkingRejection(
     ) {
       return { kind: "unsupported-effort", raw: message };
     }
-    return { kind: "effort", raw: message, requiresReasoning };
+    const templateLevels = matchChatTemplateRejection(message)?.levels;
+    return { kind: "effort", raw: message, requiresReasoning, templateLevels };
   }
   const canEnable =
     parent ||
