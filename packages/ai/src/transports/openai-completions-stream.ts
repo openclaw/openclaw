@@ -218,6 +218,15 @@ export async function processCompletionsStream(
   let sawNativeToolCallDelta = false;
   let chunkPushedEvent = false;
   let bufferedOutput = false;
+  const replayBufferedOutput = (emit: () => void) => {
+    const previous = bufferedOutput;
+    bufferedOutput = true;
+    try {
+      emit();
+    } finally {
+      bufferedOutput = previous;
+    }
+  };
   const pushStreamEvent = (event: AssistantMessageEvent) => {
     chunkPushedEvent = true;
     if (bufferedOutput && "delta" in event) {
@@ -314,12 +323,7 @@ export async function processCompletionsStream(
       return;
     }
     currentBlock = null;
-    const wasBuffered = bufferedOutput;
-    bufferedOutput = true;
-    for (const delta of pendingPostToolCallDeltas) {
-      appendContentDelta(delta);
-    }
-    bufferedOutput = wasBuffered;
+    replayBufferedOutput(() => pendingPostToolCallDeltas.forEach(appendContentDelta));
     pendingPostToolCallDeltas.length = 0;
     pendingPostToolCallBytes = 0;
     pendingHighSurrogate = false;
@@ -407,7 +411,7 @@ export async function processCompletionsStream(
     if (currentBlock?.type !== "text" && !reasoningTagTextPartitioner.hasPending()) {
       return;
     }
-    flushReasoningTagTextPartitioner();
+    replayBufferedOutput(flushReasoningTagTextPartitioner);
     if (currentBlock?.type !== "text") {
       return;
     }
@@ -580,12 +584,14 @@ export async function processCompletionsStream(
       }
       const toolCallDeltas = normalizedDelta.toolCalls;
       if (toolCallDeltas.length > 0) {
-        flushGemmaToolCallRecoverer(false);
-        sawNativeToolCallDelta = true;
-        flushReasoningTagTextPartitioner(false);
-        for (const part of deepSeekTextFilter?.settle() ?? []) {
-          appendVisibleTextDelta(part);
-        }
+        replayBufferedOutput(() => {
+          flushGemmaToolCallRecoverer(false);
+          sawNativeToolCallDelta = true;
+          flushReasoningTagTextPartitioner(false);
+          for (const part of deepSeekTextFilter?.settle() ?? []) {
+            appendVisibleTextDelta(part);
+          }
+        });
         for (const toolCall of toolCallDeltas) {
           const streamIndex = typeof toolCall.index === "number" ? toolCall.index : undefined;
           let block =
@@ -659,14 +665,15 @@ export async function processCompletionsStream(
   // Managed streams can end on a clean [DONE] without a finish_reason; settle
   // there too so a call that only ever carried `null` keeps its typed error.
   normalizeToolCallDeltas.settle();
-  bufferedOutput = true;
-  flushGemmaToolCallRecoverer();
-  flushReasoningTagTextPartitioner();
-  appendRecoveredParts(deepSeekToolCallRecoverer?.flush() ?? []);
-  for (const part of deepSeekTextFilter?.flush() ?? []) {
-    appendVisibleTextDelta(part);
-  }
-  finishToolCallContent();
+  replayBufferedOutput(() => {
+    flushGemmaToolCallRecoverer();
+    flushReasoningTagTextPartitioner();
+    appendRecoveredParts(deepSeekToolCallRecoverer?.flush() ?? []);
+    for (const part of deepSeekTextFilter?.flush() ?? []) {
+      appendVisibleTextDelta(part);
+    }
+    finishToolCallContent();
+  });
   if (sawNativeToolCallDelta && recoveredToolCallBlocks.size > 0) {
     output.content = output.content.filter(
       (block) => block.type !== "toolCall" || !recoveredToolCallBlocks.has(block),

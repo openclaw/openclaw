@@ -78,6 +78,24 @@ it("distinguishes live text from arguments held until legacy tool confirmation",
   });
 });
 
+it.each([
+  ["toolcall_delta", makeCompletionsToolDelta("call_b", "lookup", "{}"), "tool_calls"],
+  ["thinking_delta", { reasoning_content: "live" }, "stop"],
+] as const)(
+  "marks held text, but not the incoming %s, at a stream transition",
+  async (type, next, reason) => {
+    const { run, events } = streamFixture(makeCompletionsModel({ reasoning: true }));
+    await run([
+      makeCompletionsChunk({ content: "<thi" }),
+      makeCompletionsChunk(next),
+      makeCompletionsChunk({}, reason),
+    ]);
+    const deltas = events.filter((event) => "delta" in event);
+    expect(deltas).toMatchObject([{ type: "text_delta", delta: "<thi", buffered: true }, { type }]);
+    expect(deltas[1]).not.toHaveProperty("buffered");
+  },
+);
+
 it("marks text released only by the final parser flush as buffered", async () => {
   const { text, events } = streamFixture();
   await text(["<thi"]);
