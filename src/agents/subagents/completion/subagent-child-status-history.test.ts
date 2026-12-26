@@ -601,6 +601,12 @@ it("makes Stop wait for a paused subagent notice that is still being saved", () 
     try {
       await Promise.race([reported.promise, stopping]);
       expect(onSaveWait).toHaveBeenCalledOnce();
+      await Promise.race([
+        stopping,
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 1_000);
+        }),
+      ]);
       expect(stopped).toBe(false);
     } finally {
       releaseSave.resolve();
