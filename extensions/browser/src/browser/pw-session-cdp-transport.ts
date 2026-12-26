@@ -120,6 +120,17 @@ async function openCdpTransportSocket(
   return wire;
 }
 
+// A Windows Gateway path means nothing to a browser on another system: it gets this root instead.
+const posixDownloads = new WeakSet<Browser>();
+const posixDownloadPath = (dir: string) => path.posix.join("/tmp/openclaw", path.basename(dir));
+
+/** The browser's own name for a download that Playwright reports under a local path. */
+export function browserSidePath(browser: Browser | null, file: string): string {
+  return browser && posixDownloads.has(browser)
+    ? path.posix.join(posixDownloadPath(path.dirname(file)), path.basename(file))
+    : file;
+}
+
 export async function connectOverCdpTransport(
   connectionUrl: string,
   opts: CdpTransportOptions,
@@ -135,6 +146,8 @@ export async function connectOverCdpTransport(
     artifactsDir && fs.promises.rm(artifactsDir, { recursive: true, force: true }).catch(() => {});
   let versionCommandId: number | undefined;
   let windowsBrowser = false;
+  let posixDownloadDir = false;
+  const windowsHost = process.platform === "win32";
   const pageTargetIdsBySession = new Map<string, string>();
   const pendingTargetCommands = new Map<number, string>();
   let trackInitializationCommands = true;
@@ -228,10 +241,23 @@ export async function connectOverCdpTransport(
           pendingTargetCommands.set(id, sessionId);
         }
         const method = readStringField(command, "method");
-        if (translateLocalDownloads && method === "Browser.getVersion" && typeof id === "number") {
+        if (
+          (translateLocalDownloads || windowsHost) &&
+          method === "Browser.getVersion" &&
+          typeof id === "number"
+        ) {
           versionCommandId = id;
         }
-        if (windowsBrowser && method === "Browser.setDownloadBehavior") {
+        let outgoing = message;
+        if (posixDownloadDir && method === "Browser.setDownloadBehavior") {
+          const params = asOptionalRecord(command?.params);
+          const downloadPath = readStringField(params, "downloadPath");
+          if (downloadPath) {
+            const next = { ...params, downloadPath: posixDownloadPath(downloadPath) };
+            outgoing = { ...command, params: next };
+          }
+        }
+        if (translateLocalDownloads && windowsBrowser && method === "Browser.setDownloadBehavior") {
           const params = asOptionalRecord(command?.params);
           const downloadPath = readStringField(params, "downloadPath");
           if (downloadPath) {
@@ -253,7 +279,7 @@ export async function connectOverCdpTransport(
           }
         }
         try {
-          wire.send(normalizer?.send(message) ?? message);
+          wire.send(normalizer?.send(outgoing) ?? outgoing);
         } catch (error) {
           if (typeof id === "number") {
             pendingTargetCommands.delete(id);
@@ -315,6 +341,7 @@ export async function connectOverCdpTransport(
               versionCommandId = undefined;
               const userAgent = readStringField(asOptionalRecord(parsed.result), "userAgent");
               windowsBrowser = userAgent?.includes("Windows NT") ?? false;
+              posixDownloadDir = windowsHost && Boolean(userAgent) && !windowsBrowser;
             }
             if (typeof id === "number") {
               pendingTargetCommands.delete(id);
@@ -367,6 +394,9 @@ export async function connectOverCdpTransport(
       noDefaults: opts.noDefaults,
     });
     cdpNetworkLogs.set(browser, networkLog);
+    if (posixDownloadDir) {
+      posixDownloads.add(browser);
+    }
     trackInitializationCommands = false;
     pageTargetIdsBySession.clear();
     pendingTargetCommands.clear();

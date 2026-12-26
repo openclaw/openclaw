@@ -5,7 +5,7 @@ import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { chromium, type ConnectOverCDPTransport } from "playwright-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { openCdpWebSocket } from "./cdp.helpers.js";
 import { connectOverCdpTransport } from "./pw-session-cdp-transport.js";
 
@@ -108,15 +108,30 @@ describe("Playwright CDP initialization diagnostics", () => {
   });
 });
 
-it("gives Windows Chrome a Windows download path from WSL2", async () => {
+it.each([
+  {
+    case: "a Windows path for Windows Chrome from WSL2",
+    host: "linux",
+    agent: "(Windows NT 10.0)",
+    expected: String.raw`\\wsl.localhost\Ubuntu\tmp\playwright-artifacts-test`,
+  },
+  {
+    case: "a POSIX path for a Linux browser from Windows",
+    host: "win32",
+    agent: "(X11; Linux x86_64)",
+    expected: "/tmp/openclaw/playwright-artifacts-test",
+  },
+])("gives the browser $case", async ({ host, agent, expected: windowsPath }) => {
   const localPath = "/tmp/playwright-artifacts-test";
-  const windowsPath = String.raw`\\wsl.localhost\Ubuntu\tmp\playwright-artifacts-test`;
-  vi.mocked(isWSL2Sync).mockReturnValue(true);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  onTestFinished(() => void Object.defineProperty(process, "platform", platform));
+  Object.defineProperty(process, "platform", { value: host });
+  vi.mocked(isWSL2Sync).mockReturnValue(host === "linux");
   vi.mocked(runExec).mockResolvedValue({ stdout: `${windowsPath}\n`, stderr: "" });
   const socket = new EventEmitter();
   const send = vi.fn((raw: string) => {
     const { id, method } = JSON.parse(raw);
-    const result = method === "Browser.getVersion" ? { userAgent: "(Windows NT 10.0)" } : {};
+    const result = method === "Browser.getVersion" ? { userAgent: agent } : {};
     socket.emit("message", JSON.stringify({ id, result }));
   });
   vi.mocked(openCdpWebSocket).mockImplementationOnce(() => {

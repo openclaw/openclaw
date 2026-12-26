@@ -5,13 +5,15 @@ import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { fileExists, sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal, withTimeout } from "openclaw/plugin-sdk/time-runtime";
-import type { CDPSession, Download } from "playwright-core";
+import type { CDPSession, Download, Page } from "playwright-core";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import { writeExternalFileWithinOutputRoot } from "./output-files.js";
 import { DEFAULT_DOWNLOAD_DIR } from "./paths.js";
+import { browserSidePath } from "./pw-session-cdp-transport.js";
 import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
 
 export class DownloadGoneError extends Error {}
+class DownloadOpenError extends Error {}
 
 type BrowserDownloadCaptureState = {
   downloadWaiterDepth: number;
@@ -66,21 +68,56 @@ async function openBrowserFile(send: CDPSession["send"], browserPath: string): P
   return `blob:${uuid}`;
 }
 
-async function* readBrowserFile(send: CDPSession["send"], browserPath: string) {
-  const open = () => openBrowserFile(send, browserPath);
+async function* readBrowserFile(send: CDPSession["send"], file: string, signal?: AbortSignal) {
+  const open = () => openBrowserFile(send, file);
   const handle = await withTimeout(open().catch(open), 5_000).catch((cause: unknown) => {
-    throw new Error("Could not open the download. Close any dialog, then try again.", { cause });
+    throw new DownloadOpenError("Could not open the download. Close any dialog, then try again.", {
+      cause,
+    });
   });
   try {
     for (let eof = false; !eof;) {
-      const chunk = await send("IO.read", { handle, size: 1024 * 1024 }).catch((cause: unknown) => {
-        throw new DownloadGoneError("The browser lost the file. Download it again.", { cause });
+      // A stalled browser must not hold the output file open: stop waiting on cancel or time.
+      const read = withTimeout(send("IO.read", { handle, size: 1024 * 1024 }), 30_000);
+      const chunk = await racePromiseWithAbortSignal(read, signal).catch((cause: unknown) => {
+        if (cause instanceof Error && cause.message.includes("Protocol error")) {
+          throw new DownloadGoneError("The browser lost the file. Download it again.", { cause });
+        }
+        throw cause;
       });
       yield Buffer.from(chunk.data, chunk.base64Encoded ? "base64" : "utf8");
       eof = chunk.eof;
     }
   } finally {
-    await send("IO.close", { handle }).catch(() => {});
+    void send("IO.close", { handle }).catch(() => {});
+  }
+}
+
+/** Reads a finished file from the browser. Any page of that browser can do it, not only its own. */
+async function copyFromBrowser(page: Page, file: string, target: string, signal?: AbortSignal) {
+  const context = page.context();
+  const source = browserSidePath(context.browser(), file);
+  const copy = async (reader: Page) =>
+    await withPageScopedCdpClient({
+      page: reader,
+      fn: async (send) =>
+        await fs.writeFile(target, readBrowserFile(send, source, signal), { signal }),
+    });
+  const open = [page, ...context.pages().filter((other) => other !== page)];
+  for (const reader of open.filter((candidate) => !candidate.isClosed()).slice(0, 2)) {
+    try {
+      return await copy(reader);
+    } catch (error) {
+      if (!(error instanceof DownloadOpenError)) {
+        throw error;
+      }
+    }
+  }
+  const spare = await context.newPage();
+  try {
+    await copy(spare);
+  } finally {
+    void spare.close().catch(() => {});
   }
 }
 
@@ -128,16 +165,18 @@ export async function saveBrowserDownload(
       await download.saveAs(tempPath).catch(async (error: unknown) => {
         const signal = opts.readSignal ?? opts.signal;
         signal?.throwIfAborted();
-        const browserPath =
-          extractErrorCode(error) === "ENOENT" ? await readBrowserPath() : undefined;
-        if (!browserPath || fileExists(browserPath)) {
+        if (extractErrorCode(error) !== "ENOENT") {
           throw error;
         }
-        const reading = withPageScopedCdpClient({
-          page: download.page(),
-          fn: async (send) =>
-            await fs.writeFile(tempPath, readBrowserFile(send, browserPath), { signal }),
-        });
+        const managed = await opts.pendingDownload?.saved.catch(() => undefined);
+        if (managed && fileExists(managed.path)) {
+          return await fs.copyFile(managed.path, tempPath);
+        }
+        const file = await readBrowserPath();
+        if (!file || fileExists(file)) {
+          throw error;
+        }
+        const reading = copyFromBrowser(download.page(), file, tempPath, signal);
         await racePromiseWithAbortSignal(reading, signal, (aborted) => aborted.reason);
       });
       opts.signal?.throwIfAborted();
