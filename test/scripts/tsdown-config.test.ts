@@ -35,7 +35,7 @@ import {
   WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH,
 } from "../../src/shared/worker-bundle-hash.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
-import buildConfigs from "../../tsdown.config.ts";
+import buildConfigs, { E2E_TYPED_RUNTIME_DECLARATION_SOURCES } from "../../tsdown.config.ts";
 import { copyFsSafePackageFixture } from "./fs-safe-package.test-support.js";
 import { materializeNativeCompiler } from "./native-boundary-fixture.js";
 import { createScriptTestHarness } from "./test-helpers.js";
@@ -1969,10 +1969,16 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
       ]),
     );
     expect(
-      declarationSources.filter(
-        (source) => source.startsWith("src/") && !source.startsWith("src/plugin-sdk/"),
-      ),
-    ).toEqual(["src/index.ts", "src/runtime-artifacts.ts"]);
+      declarationSources
+        .filter((source) => source.startsWith("src/") && !source.startsWith("src/plugin-sdk/"))
+        .toSorted(),
+    ).toEqual(
+      [
+        "src/index.ts",
+        "src/runtime-artifacts.ts",
+        ...E2E_TYPED_RUNTIME_DECLARATION_SOURCES,
+      ].toSorted(),
+    );
     expect(
       declarationSources.filter((source) => source.startsWith("extensions/anthropic/")).toSorted(),
     ).toEqual(["extensions/anthropic/api.ts", "extensions/anthropic/contract-api.ts"]);
