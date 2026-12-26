@@ -786,11 +786,18 @@ export async function recoverWindowsNpmLauncherRuntime(env) {
   }
   const prefix = path.dirname(process.execPath);
   const root = path.join(prefix, "node_modules", "openclaw");
-  const marker = readSmallFile(path.join(root, ".openclaw-launcher"), {
-    trustedRoot: root,
-  })?.trim();
-  const forwarded = marker && path.isAbsolute(marker) && realNodePath(marker);
-  if (!forwarded || forwarded !== realNodePath(launcher)) {
+  let markers;
+  try {
+    markers = readdirSync(root).filter((name) => /^\.openclaw-launcher(?:\.|$)/.test(name));
+  } catch {
+    return false;
+  }
+  const resident = realNodePath(launcher);
+  const forwarded = markers.some((name) => {
+    const marker = readSmallFile(path.join(root, name), { trustedRoot: root })?.trim();
+    return marker && path.isAbsolute(marker) && realNodePath(marker) === resident;
+  });
+  if (!resident || !forwarded) {
     return false;
   }
   const hasPrefix = Object.keys(env).some((key) => key.toUpperCase() === "NPM_CONFIG_PREFIX");

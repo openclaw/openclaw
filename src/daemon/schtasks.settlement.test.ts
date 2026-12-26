@@ -267,14 +267,15 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
     expect(taskAction("/End", "/Run")).toBe(false);
   });
 
-  test.for(["direct", "forwarded"])(
+  test.for(["direct", "forwarded", "shared"])(
     "cancels the captured %s supervisor before a forced child stop can restart it",
     async (layout, { env, stdout }) => {
+      const forwarded = layout !== "direct";
       vi.spyOn(process, "platform", "get").mockReturnValue("win32");
       let command = INSTALLED_GATEWAY_COMMAND_LINE;
       let unrelated = '"node.exe" "unrelated.js"';
       let serving = `${command} ${formatWindowsTaskSupervisorChildArgument(305419896)}`;
-      if (layout === "forwarded") {
+      if (forwarded) {
         const home = expectDefined(env.USERPROFILE, "fixture home");
         const root = path.join(home, "original");
         const prefix = path.join(home, "git-install");
@@ -294,6 +295,11 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
           await fs.writeFile(path.join(install, "openclaw-launcher.mjs"), "");
           await fs.writeFile(path.join(install, "openclaw", "dist", "index.js"), "");
         }
+        if (layout === "shared") {
+          const marker = path.join(root, ".openclaw-launcher");
+          await fs.rename(marker, `${marker}.ops`);
+          await fs.writeFile(path.join(root, "release-launcher-profile.generated.mjs"), "");
+        }
         const native = (entry: string) =>
           `"C:\\Program Files\\nodejs\\node.exe" "${entry}" gateway --port 18789`;
         command = native(path.join(root, "dist", "index.js"));
@@ -307,11 +313,12 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
           script,
           (await fs.readFile(script, "utf8")).replace(
             INSTALLED_GATEWAY_COMMAND_LINE,
-            native(path.join(prefix, "openclaw-launcher.mjs")),
+            (layout === "shared" ? 'set "OPENCLAW_PROFILE=ops"\r\n' : "") +
+              native(path.join(prefix, "openclaw-launcher.mjs")),
           ),
         );
       }
-      const alive = new Set([4242, 5151, 6262, ...(layout === "forwarded" ? [5353, 5454] : [])]);
+      const alive = new Set([4242, 5151, 6262, ...(forwarded ? [5353, 5454] : [])]);
       let restarted = false;
       readGatewayOwnerLease.mockImplementation(() => (alive.has(4242) ? GATEWAY_OWNER : undefined));
       spawnSync.mockImplementation((exe, args) => {
@@ -339,7 +346,7 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
           const pid = Number(args?.[1]?.split(" ").at(-1));
           return spawnSyncResult(alive.has(pid) ? processList(pid) : "No tasks");
         }
-        const parentPid = layout === "forwarded" ? 5353 : 5151;
+        const parentPid = forwarded ? 5353 : 5151;
         return jsonResult([
           {
             ProcessId: 4242,
@@ -350,7 +357,7 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
             ProcessId: 5151,
             CommandLine: `${command} --task-supervisor`,
           },
-          ...(layout === "forwarded"
+          ...(forwarded
             ? [
                 {
                   ProcessId: 5353,

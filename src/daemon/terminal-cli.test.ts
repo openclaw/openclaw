@@ -12,7 +12,11 @@ import {
   resolveGitReleasePrefix,
 } from "../infra/git-release-paths.js";
 import { writeLauncher } from "../update/launcher.js";
-import { installDesktopTerminalPath, installGatewayTerminalCli } from "./terminal-cli.js";
+import {
+  installDesktopTerminalPath,
+  installGatewayTerminalCli,
+  resolveWindowsGatewayTerminalCliInstallationPaths,
+} from "./terminal-cli.js";
 
 vi.mock("@openclaw/fs-safe/atomic", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@openclaw/fs-safe/atomic")>();
@@ -516,6 +520,7 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
           env: f.env,
           command: {
             programArguments: [process.execPath, runtimeFlag, entry, "gateway", "--port", "19999"],
+            environment: f.env,
           },
           warn: (message) => f.warnings.push(message),
         });
@@ -550,22 +555,43 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
         );
         await writeFixtureFile(entry, await fs.readFile(f.entrypoint));
         await refresh(entry);
-        await writeFixtureFile(path.join(npmRoot, ".openclaw-launcher"), launcher + "\n");
+        const otherPrefix = path.join(f.home, ".openclaw/git-install");
+        const otherLauncher = await writeLauncher(otherPrefix);
+        await fs.cp(path.join(prefix, "releases"), path.join(otherPrefix, "releases"), {
+          recursive: true,
+        });
+        await fs.symlink("releases/first-release/openclaw", gitReleaseSlot(otherPrefix));
+        await writeFixtureFile(path.join(npmRoot, ".openclaw-launcher"), otherLauncher + "\n");
+        await writeFixtureFile(path.join(npmRoot, ".openclaw-launcher.work"), launcher + "\n");
         await writeFixtureFile(path.join(npmRoot, "release-launcher-forward.mjs"), "");
+        await writeFixtureFile(path.join(npmRoot, "release-launcher-profile.generated.mjs"), "");
         await writeFixtureFile(entry, gitReleaseForwardingEntry(launcher));
         expect(f.run(["--version"])).toEqual(selectedRelease);
-      }
-      if (kind === "forwarded") {
         await fs.unlink(f.launcher);
         await fs.unlink(path.join(stateDir, "bin/openclaw"));
-        await refresh(path.join(stateDir, "npm/lib/node_modules/openclaw/openclaw.mjs"));
+        await refresh(entry);
         expect(f.run(["--version"])).toEqual(selectedRelease);
+        await writeFixtureFile(
+          path.join(stateDir, "bin/openclaw"),
+          `#!/bin/sh\n# OpenClaw managed terminal CLI\n"${entry}" %*\n`,
+        );
+        const kept = await resolveWindowsGatewayTerminalCliInstallationPaths({
+          ...f.env,
+          OPENCLAW_STATE_DIR: stateDir,
+        });
+        expect(kept).toContain(launcher);
         await fs.rename(f.home, f.home + " real");
         await fs.symlink(f.home + " real", f.home);
         await fs.unlink(f.launcher);
         await fs.unlink(path.join(stateDir, "bin/openclaw"));
-        await refresh(path.join(stateDir, "npm/lib/node_modules/openclaw/openclaw.mjs"));
+        await refresh(entry);
         expect(f.run(["--version"])).toEqual(selectedRelease);
+        await fs.unlink(f.launcher);
+        await f.install("default", entry);
+        expect(f.run(["--version"])).toMatchObject({
+          release: "first-release",
+          profile: "default",
+        });
       }
       expect(await fs.readFile(otherShim, "utf8")).toBe(previousOther);
     },

@@ -29,10 +29,12 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
+import { applyInstalledPackage } from "../infra/update-installed-archive.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
@@ -215,12 +217,14 @@ async function delegateInstalledPackageUpdate(
       `The managed Gateway is newer than this installed package. It was not downgraded. To try switching to ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
     );
   }
-  if (sameBuild || order === -1) {
-    await markForwarding(opts.runningRoot, launcher).catch((error: unknown) =>
+  const attach = () =>
+    markForwarding(opts.runningRoot, launcher).catch((error: unknown) =>
       notice(
         `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
       ),
     );
+  if (sameBuild || order === -1) {
+    await attach();
   }
   if (action && !installedTarget) {
     if (!sameBuild && order !== -1) {
@@ -243,31 +247,35 @@ async function delegateInstalledPackageUpdate(
         : `Applying the installed OpenClaw ${frontend.version}. The selected Gateway release is ${frontend.selectedVersion} while checks run.`,
     );
   }
-  const tag = installedTarget ?? opts.tag;
-  const argv = [
-    process.execPath,
-    launcher,
-    "update",
-    ...(tag ? ["--tag", tag] : []),
-    ...(opts.channel ? ["--channel", opts.channel] : []),
-    ...(opts.sha ? ["--sha", opts.sha] : []),
-    ...(opts.json ? ["--json"] : []),
-    ...(!opts.restart ? ["--no-restart"] : []),
-    ...(opts.yes ? ["--yes"] : []),
-    ...(opts.acceptCapabilities ? ["--accept-capabilities"] : []),
-    ...(opts.timeoutMs ? ["--timeout", String(Math.ceil(opts.timeoutMs / 1000))] : []),
-  ];
   const preparationJson = Boolean(action && opts.json);
   await releaseOpenClawStateDatabaseCustody();
-  const result = await runCommandWithTimeout(argv, {
-    timeoutMs: opts.timeoutMs ?? RUN_DEADLINE_MS,
-    stdinFileDescriptor: process.stdin.fd,
-    outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
-    onOutputChunk: (chunk, stream) => {
-      process[preparationJson ? "stderr" : stream].write(chunk);
+  const result = await applyInstalledPackage(
+    opts.runningRoot,
+    { tag: installedTarget ?? opts.tag, timeoutMs: opts.timeoutMs },
+    ({ tag, timeoutMs }) => {
+      const argv = [
+        process.execPath,
+        launcher,
+        "update",
+        ...(tag ? ["--tag", tag] : []),
+        ...(opts.channel ? ["--channel", opts.channel] : []),
+        ...(opts.sha ? ["--sha", opts.sha] : []),
+        ...(opts.json ? ["--json"] : []),
+        ...(!opts.restart ? ["--no-restart"] : []),
+        ...(opts.yes ? ["--yes"] : []),
+        ...(opts.acceptCapabilities ? ["--accept-capabilities"] : []),
+        ...(timeoutMs ? ["--timeout", String(Math.ceil(timeoutMs / 1000))] : []),
+      ];
+      return runCommandWithTimeout(argv, {
+        timeoutMs: timeoutMs ?? RUN_DEADLINE_MS,
+        stdinFileDescriptor: process.stdin.fd,
+        outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
+        onOutputChunk: (chunk, to) => void process[preparationJson ? "stderr" : to].write(chunk),
+        killProcessTree: true,
+      });
     },
-    killProcessTree: true,
-  });
+    attach,
+  );
   process.exitCode = result.code ?? 1;
   if (preparationJson && process.exitCode !== 0) {
     process.stdout.write(result.stdout);
@@ -337,10 +345,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         tag: opts.tag,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       });
-      if ((compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
+      const active = readPackageReleaseSlotSync(path.join(resolvePrefix(), "openclaw"));
+      const currentVersion =
+        (active && (await readServingBuildVersion(active.releaseRoot))) ?? VERSION;
+      if ((compareSemverStrings(currentVersion, selected.version) ?? 0) > 0) {
         const decision = await requestUpdateDowngradeConfirmation({
           json: opts.json,
-          currentVersion: VERSION,
+          currentVersion,
           targetVersion: selected.version,
           tag: opts.tag ?? selected.version,
         });

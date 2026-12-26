@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { type LauncherProfile, releaseLauncherMarkers } from "../../release-launcher-forward.mjs";
 import { resolveStateDir } from "../config/paths.js";
 import { isMissingPathError } from "./errno.js";
 import {
@@ -144,6 +145,7 @@ export function resolveGitReleaseEntrypointForLauncher(
 
 export function resolveGitReleaseEntrypointForForwardingTree(
   entrypoint: string,
+  profile: LauncherProfile | null,
   checkDeadline?: () => void,
 ): string | null {
   const resolved = path.resolve(entrypoint);
@@ -166,10 +168,7 @@ export function resolveGitReleaseEntrypointForForwardingTree(
   if (!fs.existsSync(path.join(root, "release-launcher-forward.mjs"))) {
     return null;
   }
-  for (const marker of [
-    path.join(root, ".openclaw-launcher"),
-    path.join(root, ".git", "openclaw-launcher"),
-  ]) {
+  for (const marker of releaseLauncherMarkers(root, profile)) {
     checkDeadline?.();
     let launcher: string;
     try {

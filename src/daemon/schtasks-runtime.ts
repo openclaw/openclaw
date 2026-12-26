@@ -431,9 +431,7 @@ export async function resolveFallbackRuntime(
           snapshot,
           port,
           command.programArguments,
-          mode === "terminate"
-            ? command.programArguments
-            : resolveServiceRuntimeArguments(command.programArguments),
+          mode === "terminate" ? command.programArguments : resolveServiceRuntimeArguments(command),
         )
       : null);
   if (processPid) {

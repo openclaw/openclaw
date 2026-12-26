@@ -46,19 +46,13 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
 import { usesProfileLauncher } from "./attach-launcher.js";
+import { readGitCommonDir, shellQuote } from "./git-wrapper.js";
 import { acquireUpdateLock, readTrial, removeTrial, resolvePrefix, type Trial } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
 async function resolveUpdateGitCommonDir(root: string) {
-  if ((await resolveUpdateInstallKind(root)) !== "git") {
-    return undefined;
-  }
-  const git = await runCommandWithTimeout(
-    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
-  ).catch(ignoreMissingPath);
-  return git?.code === 0 ? git.stdout.trim() : undefined;
+  return (await resolveUpdateInstallKind(root)) === "git" && (await readGitCommonDir(root, 10_000));
 }
 
 export async function detectUpdateInstall(
@@ -91,11 +85,10 @@ export async function resolveUpdateInstallationIdentity(
   }
   const canonicalRoot = await fs.realpath(root);
   const prefix = await realpathOrResolve(resolvePrefix(env));
-  const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
     (release.length === 2 && release[0] !== ".." && release[1] === "openclaw") ||
-    launcher === path.join(prefix, "openclaw-launcher.mjs");
+    (await readPackageForwardingLauncher(root, env)) === path.join(prefix, "openclaw-launcher.mjs");
   return { packageRoot: managed ? path.join(prefix, "openclaw") : canonicalRoot };
 }
 
@@ -112,10 +105,8 @@ export async function updateInstallationMismatch(
   const entry = installedRoot.startsWith(releases + path.sep)
     ? path.join(resolvePrefix(env), "openclaw-launcher.mjs")
     : path.join(installedRoot, "openclaw.mjs");
-  const command = [process.execPath, entry]
-    .map((value) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&"))
-    .join(" ");
-  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
+  const command = [process.execPath, entry].map(shellQuote).join(" ");
+  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. If openclaw starts another profile's version here, first reinstall the shared package (for npm: npm install -g openclaw@latest) and restart this Gateway. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
 }
 
 export async function isNodeOnlyUpdateInstallation(

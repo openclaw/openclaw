@@ -614,15 +614,13 @@ export async function prepareUpdate(params: {
         }
       }
       if (frontend) {
-        try {
-          await markForwarding(frontend.root, launcher, env);
-        } catch (error) {
-          await recordStep({
+        await markForwarding(frontend.root, launcher, env).catch((error: unknown) =>
+          recordStep({
             step: "forwarding",
             status: "failed",
             detail: `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
-          });
-        }
+          }),
+        );
       }
       params.signal?.throwIfAborted();
       const record = await recordPhase("activating", {

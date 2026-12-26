@@ -82,6 +82,49 @@ describe("summarizeGatewayServiceLayout", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "resolves an installation that profiles share by the service's own profile",
+    async () => {
+      const root = await fs.realpath(dirs.make("service-shared-"));
+      const tree = path.join(root, "node_modules", "openclaw");
+      const entry = path.join(tree, "openclaw.mjs");
+      const releaseOf = (name: string) =>
+        path.join(root, name, "git-install", "releases", "current", "openclaw");
+      await fs.mkdir(tree, { recursive: true });
+      await fs.writeFile(entry, "");
+      await fs.writeFile(path.join(tree, "package.json"), '{"name":"openclaw"}');
+      await fs.writeFile(path.join(tree, "release-launcher-forward.mjs"), "");
+      for (const [name, marker] of [
+        ["main", ".openclaw-launcher"],
+        ["ops", ".openclaw-launcher.ops"],
+      ] as const) {
+        const prefix = path.join(root, name, "git-install");
+        await fs.mkdir(path.join(releaseOf(name), "dist"), { recursive: true });
+        await fs.writeFile(path.join(releaseOf(name), "dist", "index.js"), "");
+        await fs.writeFile(path.join(releaseOf(name), "package.json"), '{"name":"openclaw"}');
+        await fs.symlink("releases/current/openclaw", path.join(prefix, "openclaw"));
+        await fs.writeFile(path.join(prefix, "openclaw-launcher.mjs"), "");
+        await fs.writeFile(path.join(tree, marker), path.join(prefix, "openclaw-launcher.mjs"));
+      }
+      const rootOf = async (args: string[], environment?: Record<string, string>) =>
+        (
+          await resolveGatewayServicePackage({
+            programArguments: [process.execPath, entry, ...args, "gateway"],
+            environment,
+          })
+        ).packageRootReal;
+
+      expect(await rootOf(["--profile", "ops"])).toBe(releaseOf("main"));
+      await fs.writeFile(path.join(tree, "release-launcher-profile.generated.mjs"), "");
+      expect(await rootOf([])).toBe(releaseOf("main"));
+      expect(await rootOf(["--profile", "ops"])).toBe(releaseOf("ops"));
+      expect(await rootOf([], { OPENCLAW_PROFILE: "ops" })).toBe(releaseOf("ops"));
+      expect(await rootOf([], { OPENCLAW_PROFILE: "work" })).toBe(tree);
+      const main = { OPENCLAW_PROFILE: "work", OPENCLAW_STATE_DIR: path.join(root, "main") };
+      expect(await rootOf([], main)).toBe(releaseOf("main"));
+    },
+  );
+
   it("identifies the standalone executable as the entrypoint even when it is named bun", async () => {
     const root = dirs.make("standalone-service-layout-");
     const executable = path.join(root, "bun");

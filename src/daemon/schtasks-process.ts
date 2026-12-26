@@ -54,7 +54,7 @@ import {
   type ScheduledTaskSettlement,
 } from "./schtasks-state-probe.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
-import { resolveServiceRuntimeArguments } from "./service-layout.js";
+import { resolveServiceProfile, resolveServiceRuntimeArguments } from "./service-layout.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
@@ -261,10 +261,10 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
   probeHosts?: readonly string[],
   captured?: { pid: number; startedAt: number | null; starts: Map<number, number | null> },
 ): Promise<number[]> {
-  const installedArguments = command?.programArguments;
-  if (!installedArguments?.length) {
+  if (!command?.programArguments.length) {
     return [];
   }
+  const installedArguments = command.programArguments;
   const snapshot = readWindowsProcessSnapshot(undefined, captured ? "ancestors" : "inspect");
   if (process.platform === "win32" && snapshot) {
     const supervisorPid = findInstalledProcessPid(
@@ -284,7 +284,12 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
       return [supervisorPid];
     }
     if (captured) {
-      const ancestors = findForwardedGatewayAncestors(snapshot, installedArguments, captured);
+      const ancestors = findForwardedGatewayAncestors(
+        snapshot,
+        installedArguments,
+        captured,
+        resolveServiceProfile(command),
+      );
       for (const [pid, startedAt] of ancestors) {
         captured.starts.set(pid, startedAt);
       }
@@ -363,7 +368,7 @@ export async function readBoundedScheduledTaskProcess(
   }
   const gateway = shouldManageGatewayListenerPort(env);
   const runtimeArguments = gateway
-    ? resolveServiceRuntimeArguments(command.programArguments)
+    ? resolveServiceRuntimeArguments(command)
     : command.programArguments;
   let pid = gateway
     ? findInstalledGatewayChildPid(snapshot, port, command.programArguments, runtimeArguments)

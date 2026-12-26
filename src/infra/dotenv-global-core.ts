@@ -5,9 +5,9 @@ import { readRegularFile, readRegularFileSync } from "@openclaw/fs-safe/advanced
 import { parse as parseDotEnv } from "dotenv";
 import { resolveConfigDir } from "./config-dir.js";
 import { resolveGatewayDotEnvPath } from "./dotenv-global-paths.js";
+import { normalizeEnvVarKey } from "./env-var-key.js";
 import { clearFsSafeEnvFallback, normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
-import { normalizeEnvVarKey } from "./host-env-security.js";
 
 const MAX_DOTENV_FILE_BYTES = 1024 * 1024;
 

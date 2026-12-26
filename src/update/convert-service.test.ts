@@ -151,6 +151,15 @@ it.each(["npm", "pnpm"] as const)(
       selectedVersion: version,
       installedTarget: undefined,
     });
+
+    await fs.writeFile(path.join(root, "release-launcher-profile.generated.mjs"), "");
+    await attachLauncher({ runningRoot: root, prefix, env: process.env, convertService: false });
+    expect(await fs.readFile(path.join(root, ".openclaw-launcher.x"), "utf8")).toBe(
+      `${launcher}\n`,
+    );
+    await expect(fs.stat(path.join(root, ".openclaw-launcher"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   },
 );
 

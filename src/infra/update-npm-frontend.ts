@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { releaseLauncherMarkers } from "../../release-launcher-forward.mjs";
+import { normalizeProfileName } from "../cli/profile-utils.js";
 import { resolveBunGlobalInstallOwner } from "./detect-package-manager.js";
 import { ignoreMissingPath } from "./errno.js";
 import {
@@ -14,9 +16,41 @@ import type { GlobalInstallManager } from "./update-global-env.js";
 import { listActivePnpmIsolatedGlobalPackages, resolveGlobalRoot } from "./update-global.js";
 import { probeNpmGlobalPrefix } from "./update-npm-prefix.js";
 
-export function readPackageForwardingLauncher(root: string) {
+/** The package and Git marker of the profile in this environment; with its launcher, those it follows. */
+export function resolveForwardingMarkers(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  launcher?: () => string,
+) {
+  const name = normalizeProfileName(env.OPENCLAW_PROFILE);
+  return releaseLauncherMarkers(root, name ? { name, launcher } : null);
+}
+
+/** Whether a file with the name of a marker names an OpenClaw launcher, and no other profile's. */
+export async function isForwardingMarker(file: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const launcher = ((await fs.readFile(file, "utf8").catch(ignoreMissingPath)) ?? "").trim();
+  if (!path.isAbsolute(launcher) || path.basename(launcher) !== GIT_RELEASE_LAUNCHER) {
+    return false;
+  }
+  const source = await fs.readFile(launcher, "utf8").catch(ignoreMissingPath);
+  if (source !== undefined && !/^\/\/ OpenClaw (?:release )?launcher/m.test(source)) {
+    return false;
+  }
+  const prefix = path.dirname(launcher);
+  const stateDir = /^\.openclaw(?:-([\w-]+))?$/.exec(path.basename(path.dirname(prefix)));
+  const own = prefix === resolveGitReleasePrefix(env);
+  if (own || stateDir) {
+    const owner = own ? normalizeProfileName(env.OPENCLAW_PROFILE) : stateDir?.[1];
+    const name = /launcher\.([\w-]+)$/.exec(file)?.[1];
+    return !name || name === owner;
+  }
+  return source !== undefined;
+}
+
+export function readPackageForwardingLauncher(root: string, env = process.env) {
+  const launcher = () => path.join(resolveGitReleasePrefix(env), GIT_RELEASE_LAUNCHER);
   return fs
-    .readFile(path.join(root, ".openclaw-launcher"), "utf8")
+    .readFile(resolveForwardingMarkers(root, env, launcher)[0], "utf8")
     .then((marker) => fs.realpath(path.resolve(marker.trim())))
     .catch(ignoreMissingPath);
 }

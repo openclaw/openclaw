@@ -541,11 +541,44 @@ checkout_git_openclaw_ref() {
     return 1
 }
 
+# A profile's marker names an OpenClaw launcher, and no other profile's.
+is_profile_launcher_marker() {
+    local launcher="" name="${1##*openclaw-launcher.}" state_dir=""
+    launcher="$(cat "$1" 2>/dev/null)" || return 1
+    [[ "$launcher" == /*/git-install/openclaw-launcher.mjs ]] || return 1
+    [[ ! -e "$launcher" ]] || grep -Eq '^// OpenClaw (release )?launcher' "$launcher" 2>/dev/null || return 1
+    state_dir="${launcher%/git-install/*}"
+    if [[ -n "${OPENCLAW_PROFILE:-}" && "$state_dir" == "${OPENCLAW_STATE_DIR:-}" ]]; then
+        [[ "$name" == "$OPENCLAW_PROFILE" ]]
+    elif [[ "$state_dir" == */.openclaw || "${state_dir##*/}" == .openclaw-* ]]; then
+        [[ "${state_dir##*/}" == ".openclaw-$name" ]]
+    else
+        [[ -e "$launcher" ]]
+    fi
+}
+
 git_install_checkout_status() {
-    local repo_dir="$1" status
+    local repo_dir="$1" status line
     shift
     status="$(git -C "$repo_dir" status --porcelain "$@")" || return $?
-    printf '%s\n' "$status" | sed '/^?? \.openclaw-launcher$/d'
+    while IFS= read -r line; do
+        [[ "$line" != '?? .openclaw-launcher' ]] || continue
+        if [[ "$line" =~ ^\?\?\ \.openclaw-launcher\.[[:alnum:]_-]+$ ]] && is_profile_launcher_marker "$repo_dir/${line#?? }"; then continue; fi
+        printf '%s\n' "$line"
+    done <<< "$status"
+}
+
+# The launcher markers that the installing profile follows. An older checkout has one for all profiles.
+list_selected_launcher_markers() {
+    "$1" --input-type=module - "$2" 2>/dev/null <<'NODE' || printf '%s\n' "$2/.openclaw-launcher" "$2/.git/openclaw-launcher"
+import { pathToFileURL } from "node:url";
+const root = process.argv[2];
+const load = (name) => import(pathToFileURL(`${root}/${name}`).href);
+const { releaseLauncherMarkers } = await load("release-launcher-forward.mjs");
+const { LAUNCHER_PROFILE_URL } = await load("release-launcher-profile.generated.mjs");
+const { run } = await import(LAUNCHER_PROFILE_URL);
+console.log(releaseLauncherMarkers(root, run(["node", "openclaw"])).join("\n"));
+NODE
 }
 
 classify_git_install_checkout() {
@@ -569,7 +602,7 @@ classify_git_install_checkout() {
 }
 
 activate_git_checkout_cli() {
-    local node_bin="$1" repo_dir="$2" before_activation="${3:-}" wrapper="${4:-}"
+    local node_bin="$1" repo_dir="$2" before_activation="${3:-}" wrapper="${4:-}" marker
     if [[ -d "$wrapper" ]]; then
         installer_error "Cannot install the OpenClaw command at $wrapper because it is a directory."
         return 1
@@ -581,10 +614,10 @@ activate_git_checkout_cli() {
     if [[ -n "$before_activation" ]]; then "$before_activation" "$node_bin" "$repo_dir" || return $?; fi
     if [[ -n "$wrapper" ]]; then publish_executable_wrapper "$wrapper" "$node_bin" "$repo_dir/dist/entry.js" || return 1; fi
     [[ "${5:-}" != forwarding ]] || return 0
-    rm -f "$repo_dir/.openclaw-launcher" || return $?
-    if [[ -d "$repo_dir/.git" ]]; then
-        rm -f "$repo_dir/.git/openclaw-launcher" || return $?
-    fi
+    while IFS= read -r marker; do
+        [[ -f "$marker" ]] || continue
+        if [[ "$marker" == "$repo_dir/.openclaw-launcher" || "$marker" == "$repo_dir/.git/openclaw-launcher" ]] || is_profile_launcher_marker "$marker"; then rm -f "$marker" || return $?; fi
+    done < <(list_selected_launcher_markers "$node_bin" "$repo_dir")
 }
 
 git_install_lockfile_flag() {

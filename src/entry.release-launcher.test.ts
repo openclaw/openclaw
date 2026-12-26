@@ -22,10 +22,10 @@ it("runs CLI commands before activation and follows the selected release afterwa
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
   fs.symlinkSync(runtime, slot, "junction");
-  const run = () =>
+  const run = (...args: string[]) =>
     runCliProcessChild({
       nodeExecutable: resolveTestNodeExecPath(),
-      nodeArgs: [path.join(runtime, "dist", "entry.js"), "--version"],
+      nodeArgs: [path.join(runtime, "dist", "entry.js"), ...args, "--version"],
       nodeArgsPolicy: "caller",
       cwd: runtime,
       env: {
@@ -57,6 +57,8 @@ it("runs CLI commands before activation and follows the selected release afterwa
   const after = await run();
   expect(after.stdout.trim(), after.stderr).toBe("selected release --version");
   expect(after.code).toBe(17);
+  const otherProfile = await run("--profile", "ops");
+  expect(otherProfile.stdout, otherProfile.stderr).toContain(`OpenClaw ${version}`);
 });
 
 it("holds the release lease while a process started from a prepared release runs the CLI", async () => {

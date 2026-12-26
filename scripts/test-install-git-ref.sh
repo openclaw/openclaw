@@ -225,7 +225,7 @@ if [[ "$scenario" == full ]]; then
   PREFIX="$work/prefix"
   mkdir -p "$PREFIX/tools/node/bin"
   ln -s "$node_bin" "$PREFIX/tools/node/bin/node"
-  printf 'dist/\npackage.json\nrelease-launcher-forward.mjs\n' >> "$repo/.git/info/exclude"
+  printf 'dist/\npackage.json\nrelease-launcher-*.mjs\n' >> "$repo/.git/info/exclude"
   git -C "$repo" worktree add -q --detach "$work/linked" "$expected"
   printf 'console.log("previous-release");\n' > "$work/launcher.mjs"
   ensure_node() { :; }
@@ -240,9 +240,12 @@ if [[ "$scenario" == full ]]; then
     [[ "$build_mode" != invalid ]] || payload='process.exit(42);'
     printf 'import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";\nif (!(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) %s\n' "$payload" > "$repo/dist/entry.js"
   }
+  ops_launcher="$HOME/.openclaw-ops/git-install/openclaw-launcher.mjs"
+  mkdir -p "${ops_launcher%/*}"
+  printf '// OpenClaw launcher format: 4\nconsole.log("ops-release");\n' > "$ops_launcher"
   for repo in "$repo" "$work/linked"; do
     printf '{"type":"module"}\n' > "$repo/package.json"
-    cp "$(dirname "$0")/../release-launcher-forward.mjs" "$repo/release-launcher-forward.mjs"
+    cp "$(dirname "$0")"/../release-launcher-{forward,profile.generated}.mjs "$repo/"
     marker="$repo/.openclaw-launcher"
     [[ ! -d "$repo/.git" ]] || marker="$repo/.git/openclaw-launcher"
     printf '%s\n' "$work/launcher.mjs" > "$marker"
@@ -251,6 +254,7 @@ if [[ "$scenario" == full ]]; then
     [[ "$("$node_bin" "$repo/dist/entry.js" --version)" == previous-release ]] || exit 1
     for build_mode in valid failed invalid; do
       printf '%s\n' "$work/launcher.mjs" > "$marker"
+      printf '%s\n' "$ops_launcher" > "$marker.ops"
       set +e
       (set -e; OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/reinstall.log" 2>&1
       result=$?
@@ -258,14 +262,23 @@ if [[ "$scenario" == full ]]; then
       if [[ "$build_mode" != valid ]]; then
         [[ "$result" != 0 && "$(cat "$marker")" == "$work/launcher.mjs" ]] || { cat "$work/reinstall.log"; exit 1; }
         [[ "$("$node_bin" "$repo/dist/entry.js" --version)" == previous-release ]] || exit 1
+        [[ "$("$node_bin" "$repo/dist/entry.js" --profile ops --version)" == ops-release ]] || exit 1
       else
         [[ "$result" == 0 ]] || { cat "$work/reinstall.log"; exit 1; }
         wrapper="$PREFIX/bin/openclaw"
         [[ -x "$wrapper" ]] || wrapper="$HOME/.local/bin/openclaw"
         [[ "$("$wrapper" --version)" == requested-checkout ]] || { cat "$work/reinstall.log"; exit 1; }
+        [[ "$("$wrapper" --profile ops --version)" == ops-release ]] || { cat "$work/reinstall.log"; exit 1; }
         [[ "$("$node_bin" "$work/launcher.mjs" --version)" == previous-release ]] || exit 1
       fi
     done
+    echo 'my notes' > "$marker.notes"
+    printf '%s\n' "$ops_launcher" > "$marker.rescue"
+    [[ -d "$repo/.git" || "$(git_install_checkout_status "$repo" --untracked-files=normal)" == $'?? .openclaw-launcher.notes\n?? .openclaw-launcher.rescue' ]] || exit 1
+    build_mode=valid
+    run_pnpm -C "$repo" build
+    for profile in notes rescue ops; do OPENCLAW_PROFILE=$profile activate_git_checkout_cli "$node_bin" "$repo" || exit 1; done
+    [[ "$(cat "$marker.notes")" == 'my notes' && "$(cat "$marker.rescue")" == "$ops_launcher" && ! -e "$marker.ops" ]] || exit 1
   done
 fi
 printf 'PASS: %s %s\n' "$(basename "$installer")" "$scenario"

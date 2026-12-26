@@ -65,6 +65,7 @@ export function resolveChangedDockerSeedLanes(changedPaths: string[]) {
       [
         "openclaw.mjs",
         "release-launcher-forward.mjs",
+        "release-launcher-profile.generated.mjs",
         "Dockerfile",
         "src/gateway/server-start.ts",
         "scripts/e2e/upgrade-survivor-docker.sh",

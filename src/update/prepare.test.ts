@@ -1416,10 +1416,12 @@ describe("package release conversion", () => {
         await fs.writeFile(path.join(npmBin, process.platform === "win32" ? "npm.cmd" : "npm"), "");
         await switchLink(runningRoot);
       }
-      await fs.copyFile(
-        new URL("../../release-launcher-forward.mjs", import.meta.url),
-        path.join(frontend, "release-launcher-forward.mjs"),
-      );
+      for (const file of [
+        "release-launcher-forward.mjs",
+        "release-launcher-profile.generated.mjs",
+      ]) {
+        await fs.copyFile(new URL(`../../${file}`, import.meta.url), path.join(frontend, file));
+      }
       for (const entry of ["openclaw.mjs", "dist/index.js"]) {
         const relative = entry === "openclaw.mjs" ? "./" : "../";
         await fs.writeFile(

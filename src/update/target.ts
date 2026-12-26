@@ -49,13 +49,7 @@ export function localGitCommit(opts: { sha?: string }) {
   return opts.sha && isFullGitObjectId(opts.sha) ? opts.sha : undefined;
 }
 
-export function resolveGitReleaseTag({
-  tag,
-  sha,
-}: {
-  tag?: string;
-  sha?: string;
-}): string | undefined {
+export function resolveGitReleaseTag({ tag, sha }: { tag?: string; sha?: string }) {
   if (tag === undefined) {
     return undefined;
   }

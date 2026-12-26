@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { GIT_RELEASE_LAUNCHER } from "./git-release-paths.js";
-import { resolveServingPackageFrontend } from "./update-npm-frontend.js";
+import { isForwardingMarker, resolveServingPackageFrontend } from "./update-npm-frontend.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "./update-npm-prefix.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -12,7 +12,7 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 // A managed release serving from <state>/git-install, with frontends that forward to its launcher.
 async function resolveWithForwardingFrontends(
   managers: Array<"npm" | "bun" | "pnpm">,
-  options: { pnpmLayout?: "isolated" | "direct"; pnpmForwards?: boolean } = {},
+  options: { pnpmLayout?: "isolated" | "direct"; pnpmForwards?: boolean; profile?: string } = {},
 ) {
   const base = dirs.make("openclaw-package-frontend-");
   const stateDir = path.join(base, "state");
@@ -58,9 +58,19 @@ async function resolveWithForwardingFrontends(
   for (const manager of managers) {
     const target = manager === "pnpm" && options.pnpmForwards === false ? otherLauncher : launcher;
     await fs.writeFile(path.join(roots[manager], ".openclaw-launcher"), `${target}\n`);
+    if (options.profile) {
+      const own = path.join(roots[manager], `.openclaw-launcher.${options.profile}`);
+      await fs.writeFile(own, `${launcher}\n`);
+      await fs.writeFile(path.join(roots[manager], "release-launcher-profile.generated.mjs"), "");
+    }
   }
   const result = await withEnvAsync(
-    { OPENCLAW_STATE_DIR: stateDir, BUN_INSTALL: bunInstall, BUN_INSTALL_GLOBAL_DIR: undefined },
+    {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_PROFILE: options.profile,
+      BUN_INSTALL: bunInstall,
+      BUN_INSTALL_GLOBAL_DIR: undefined,
+    },
     () =>
       resolveServingPackageFrontend(releaseRoot, 1000, async (argv) => ({
         code: 0,
@@ -98,4 +108,40 @@ describe("resolveServingPackageFrontend", () => {
     const { result } = await resolveWithForwardingFrontends(["pnpm"], { pnpmForwards: false });
     expect(result).toBeUndefined();
   });
+
+  it("finds a shared global package through the profile's own marker", async () => {
+    const { result, roots } = await resolveWithForwardingFrontends(["pnpm"], {
+      pnpmForwards: false,
+      profile: "ops",
+    });
+    expect(result).toEqual({ manager: "pnpm", frontend: roots.pnpm });
+  });
+});
+
+it("takes a file for a profile's marker only when it names no other profile's launcher", async () => {
+  const base = dirs.make("openclaw-marker-owner-");
+  const accepts = async (
+    marker: string,
+    stateDir: string,
+    profile?: string,
+    source = "// OpenClaw launcher format: 4\n",
+  ) => {
+    const file = path.join(base, marker);
+    const launcher = path.join(base, stateDir, "git-install", GIT_RELEASE_LAUNCHER);
+    await fs.mkdir(path.dirname(launcher), { recursive: true });
+    await fs.writeFile(launcher, source);
+    await fs.writeFile(file, `${launcher}\n`);
+    const env = { OPENCLAW_STATE_DIR: path.join(base, "current"), OPENCLAW_PROFILE: profile };
+    return await isForwardingMarker(file, env);
+  };
+  expect(await accepts(".openclaw-launcher", ".openclaw-ops")).toBe(true);
+  expect(await accepts(".openclaw-launcher.ops", ".openclaw-ops")).toBe(true);
+  expect(await accepts(".openclaw-launcher.ops", "custom")).toBe(true);
+  expect(await accepts(".openclaw-launcher.ops", "current", "ops")).toBe(true);
+  expect(await accepts(".openclaw-launcher.ops", "current")).toBe(false);
+  expect(await accepts(".openclaw-launcher.ops", ".openclaw")).toBe(false);
+  expect(await accepts(".openclaw-launcher.ops", ".openclaw-rescue")).toBe(false);
+  expect(await accepts(".openclaw-launcher.ops", ".openclaw-ops", "ops", "export {};\n")).toBe(
+    false,
+  );
 });

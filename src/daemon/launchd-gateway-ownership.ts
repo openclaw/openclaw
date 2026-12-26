@@ -225,11 +225,14 @@ export async function readLaunchAgentGatewayForRemoval(env: GatewayServiceEnv) {
       args.slice(0, entry).some((arg) => /^--env-file(?:-if-exists)?(?:=|$)/u.test(arg)) ||
       (!standalone &&
         !configuredWrapper &&
-        classifyOpenClawArgv(resolveServiceRuntimeArguments(args), {
-          command: "gateway",
-          cwd: workingDirectory,
-          requirePackageIdentity: true,
-        }).kind !== "openclaw")
+        classifyOpenClawArgv(
+          resolveServiceRuntimeArguments({ ...command, programArguments: args }),
+          {
+            command: "gateway",
+            cwd: workingDirectory,
+            requirePackageIdentity: true,
+          },
+        ).kind !== "openclaw")
     ) {
       throw new Error(failure);
     }

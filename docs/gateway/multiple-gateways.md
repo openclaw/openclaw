@@ -45,6 +45,69 @@ openclaw --profile rescue gateway start
 
 `--force` is needed without an interactive terminal, for example in a script over SSH. Doctor may start the rescue Gateway itself, so check the status first. See [How updates run](/cli/update/how-updates-run).
 
+### Updating profiles that share an install
+
+If several profiles share one npm, pnpm, or Bun package, `openclaw update` updates only the
+profile you name. Repeat it for each profile, one at a time:
+
+```bash
+openclaw update
+openclaw --profile rescue update
+```
+
+After an update, the profile starts its own release. A profile you have not updated yet
+starts the installed package. Reinstalling the package puts every profile back on the
+package until you next run `openclaw update` for it in a terminal. An update from the
+Control UI is not enough: it moves the Gateway, but `openclaw` stays on the package.
+`openclaw --profile rescue --version` shows which version a profile starts.
+
+If `openclaw --profile rescue` starts the version of another profile, the installed package
+is too old to tell profiles apart, and `openclaw update` does not replace it. Reinstall the
+package once with the package manager you installed it with, then restart and update that
+profile. With Bun, name the exact version instead of `latest`.
+
+```bash
+npm install -g openclaw@latest
+openclaw --profile rescue gateway restart
+openclaw --profile rescue update
+```
+
+If the restart is refused because of offline maintenance, run it again. On a slow computer,
+`openclaw gateway restart` for the default profile can end with
+`npm pack failed: termination timeout`. Run `openclaw update --yes` instead.
+
+With pnpm, `openclaw update` can refuse to update a profile after you reinstall the package.
+That profile then stays on the package. Update the package with pnpm instead, which moves every
+profile.
+
+Only profiles are kept apart this way. If your Gateways differ only in `OPENCLAW_STATE_DIR`,
+`openclaw` can still start the release of another one.
+
+#### Git installs
+
+With a [Git install](/install/installer), each Gateway also keeps its own release, but
+`openclaw` starts the release of the first profile you update after running the installer. For
+the other profiles, run the command from the checkout, as in the last step below.
+
+`openclaw update` does not change the checkout. If a Gateway restarts into the version of
+another profile, the checkout is too old to tell profiles apart. Stop the Gateway of each named
+profile, rerun the installer once, start them again, then update each profile:
+
+```bash
+openclaw --profile rescue gateway stop
+curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --install-method git
+openclaw --profile rescue gateway start
+openclaw update
+node ~/openclaw/openclaw.mjs --profile rescue update
+```
+
+- If your checkout follows `main`, add `--version main` to the installer command. Without it, the
+  installer switches the checkout to the latest release.
+- If the installer refuses to rebuild because a Gateway still uses the checkout, stop the
+  Gateway it names, rerun the installer, then start that Gateway again.
+- If it ends with `Doctor failed; skipping plugin updates` because it left the service
+  unchanged, `openclaw` is already replaced. Continue with the next step.
+
 ## General multi-gateway setup
 
 Give each extra Gateway its own profile and port:

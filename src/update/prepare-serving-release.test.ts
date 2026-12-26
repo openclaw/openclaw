@@ -32,6 +32,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { runReleaseUpdateCli } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
+import { writeLauncher } from "./launcher.js";
 import * as prepareGitModule from "./prepare-git.js";
 import { executable, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
@@ -1137,7 +1138,7 @@ describe("preparing the selected Git release", () => {
     expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
   });
 
-  it.each(["owned-marker", "foreign-marker", "missing-slot", "first-pending"] as const)(
+  it.each(["owned-marker", "foreign-marker", "not-ours", "missing-slot", "first-pending"] as const)(
     "handles a source rollback with %s without adopting the updater",
     async (state) => {
       const fixture = await selectedRelease();
@@ -1151,6 +1152,17 @@ describe("preparing the selected Git release", () => {
       await fs.writeFile(
         path.join(restored, ".openclaw-launcher"),
         `${path.join(fixture.prefix, state === "foreign-marker" ? "other-launcher.mjs" : "openclaw-launcher.mjs")}\n`,
+      );
+      const sibling = path.join(root, "ops-state", "git-install");
+      await fs.mkdir(sibling, { recursive: true });
+      if (state === "not-ours") {
+        await fs.writeFile(path.join(sibling, "openclaw-launcher.mjs"), "export {};\n");
+      } else {
+        await writeLauncher(sibling);
+      }
+      await fs.writeFile(
+        path.join(restored, ".openclaw-launcher.ops"),
+        `${path.join(sibling, "openclaw-launcher.mjs")}\n`,
       );
       await switchLink(path.relative(fixture.prefix, restored));
       await writeTrial({
@@ -1206,7 +1218,7 @@ describe("preparing the selected Git release", () => {
       } else {
         expect(result).toMatchObject({
           status: "failed",
-          reason: state === "foreign-marker" ? "dirty" : "update-failed",
+          reason: state === "foreign-marker" || state === "not-ours" ? "dirty" : "update-failed",
         });
         expect(await readTrial()).toEqual(previousTrial);
       }

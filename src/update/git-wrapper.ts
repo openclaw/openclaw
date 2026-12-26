@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
-import { isMissingPathError } from "../infra/errno.js";
+import { ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
 import { readRegularFile } from "../infra/fs-safe.js";
 import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
@@ -142,17 +142,21 @@ export async function retireStandaloneGitWrapper(params: {
 
 const WINDOWS_WRAPPER_EXIT = "@exit /b %errorlevel%";
 
-const shellQuote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
+export const shellQuote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
+
+export async function readGitCommonDir(root: string, timeoutMs: number) {
+  const git = await runCommandWithTimeout(
+    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { timeoutMs },
+  ).catch(ignoreMissingPath);
+  return git?.code === 0 ? git.stdout.trim() : "";
+}
 
 export async function resolveGitReleaseCheckout(
   release: string,
   fallback: string,
   timeoutMs: number,
 ) {
-  const res = await runCommandWithTimeout(
-    ["git", "-C", release, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs },
-  ).catch(() => null);
-  const commonDir = res?.code === 0 ? res.stdout.trim() : "";
+  const commonDir = await readGitCommonDir(release, timeoutMs).catch(() => "");
   return path.basename(commonDir) === ".git" ? path.dirname(commonDir) : fallback;
 }

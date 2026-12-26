@@ -17,9 +17,9 @@ import {
 } from "../../daemon/service-inspection-error.js";
 import {
   gatewayServiceCommandMatchesRoot,
+  isForwardedServiceEntrypoint,
   resolveGatewayServiceInstallationRefreshRoot,
   resolveManagedServiceNodeRunner,
-  resolveServiceEntrypointIndex,
   summarizeGatewayServiceLayout,
 } from "../../daemon/service-layout.js";
 import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
@@ -48,10 +48,7 @@ import {
   resolveGatewayServiceInspectionIdentity,
   SystemdProfileConflictError,
 } from "../../infra/gateway-supervision.js";
-import {
-  GIT_RELEASE_LAUNCHER,
-  resolveGitReleaseEntrypointForForwardingTree,
-} from "../../infra/git-release-paths.js";
+import { GIT_RELEASE_LAUNCHER } from "../../infra/git-release-paths.js";
 import { formatInstallOwnerMessage, readInstallOwner } from "../../infra/install-owner.js";
 import { probePortUsage } from "../../infra/ports-probe.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
@@ -592,16 +589,6 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
     }
   }
   return plan;
-}
-
-function isForwardedServiceEntrypoint(command: GatewayServiceCommandConfig): boolean {
-  const index = resolveServiceEntrypointIndex(command.programArguments);
-  const entrypoint = index === undefined ? undefined : command.programArguments[index];
-  return (
-    entrypoint !== undefined &&
-    path.isAbsolute(entrypoint) &&
-    resolveGitReleaseEntrypointForForwardingTree(entrypoint) !== null
-  );
 }
 
 export async function gatewayServiceCommandUsesRoot(params: {

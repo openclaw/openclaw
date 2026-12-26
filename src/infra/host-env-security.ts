@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveNodeServiceIdentityEnvironment } from "../daemon/constants.js";
+import { normalizeEnvVarKey } from "./env-var-key.js";
 import { HOST_ENV_SECURITY_POLICY } from "./host-env-security-policy.js";
 import { markOpenClawExecEnv, SUBAGENT_EXEC_ENV_VAR } from "./openclaw-exec-env.js";
 
-const PORTABLE_ENV_VAR_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export { normalizeEnvVarKey };
+
 const WINDOWS_COMPAT_OVERRIDE_ENV_VAR_KEY = /^[A-Za-z_][A-Za-z0-9_()]*$/;
 
 const HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_KEYS = new Set([
@@ -112,20 +114,6 @@ type HostExecEnvOverrideDiagnostics = {
   rejectedOverrideBlockedKeys: string[];
   rejectedOverrideInvalidKeys: string[];
 };
-
-export function normalizeEnvVarKey(
-  rawKey: string,
-  options?: { portable?: boolean },
-): string | null {
-  const key = rawKey.trim();
-  if (!key) {
-    return null;
-  }
-  if (options?.portable && !PORTABLE_ENV_VAR_KEY.test(key)) {
-    return null;
-  }
-  return key;
-}
 
 export function normalizeHostOverrideEnvVarKey(rawKey: string): string | null {
   const key = normalizeEnvVarKey(rawKey);

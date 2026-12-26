@@ -3241,7 +3241,7 @@ protect_git_gateway_rollback() {
                 printf '%s\0' "${launcher%/git-install/*}/git-install/openclaw-launcher.mjs"
             fi
         fi
-        for marker in "$checkout/.git/openclaw-launcher" "$checkout/.openclaw-launcher"; do
+        for marker in "$checkout"/.git/openclaw-launcher{,.*} "$checkout"/.openclaw-launcher{,.*}; do
             if [[ -f "$marker" ]]; then
                 launcher=""; IFS= read -r launcher < "$marker" || true
                 printf '%s\0' "$launcher"
@@ -3420,13 +3420,17 @@ async function ownsCheckout(owner, checkout, env, prefix, entry) {
             if (!line.startsWith("worktree ")) continue;
             const tree = line.slice(9);
             const linked = fs.statSync(path.join(tree, ".git"), {throwIfNoEntry:false})?.isFile();
-            const marker = path.join(tree, linked ? ".openclaw-launcher" : ".git/openclaw-launcher");
-            if (!fs.lstatSync(marker, {throwIfNoEntry:false})?.isFile()) continue;
-            const target = fs.readFileSync(marker, "utf8").trim();
-            if (!path.isAbsolute(target) || !fs.existsSync(target) || fs.realpathSync(target) !== fs.realpathSync(entry)) continue;
+            const [dir, base] = linked ? [tree, ".openclaw-launcher"] : [path.join(tree, ".git"), "openclaw-launcher"];
+            const names = fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => name === base || name.startsWith(base + ".")) : [];
+            const marker = names.find(name => {
+                if (!fs.lstatSync(path.join(dir, name)).isFile()) return false;
+                const target = fs.readFileSync(path.join(dir, name), "utf8").trim();
+                return path.isAbsolute(target) && fs.existsSync(target) && fs.realpathSync(target) === fs.realpathSync(entry);
+            });
+            if (!marker) continue;
             if (found) throw new Error("More than one checkout points to this Gateway. The installer left both links in place.");
             if (tree === checkout && linked) {
-                const tracked = git("ls-files", "--", ".openclaw-launcher");
+                const tracked = git("ls-files", "--", marker);
                 if (tracked.status !== 0 || tracked.stdout) throw new Error("Could not verify the checkout link to this Gateway.");
             }
             found = tree;
@@ -3979,7 +3983,7 @@ if (!matches) {
     const hasResidentLauncher = target && serving && service?.loaded && service.targetRole !== "diagnostic-only" &&
       typeof runtime === "string" && path.isAbsolute(runtime) && ["node", "bun"].includes(path.basename(runtime)) &&
       typeof launcher === "string" && path.isAbsolute(launcher) && path.basename(launcher) === "openclaw-launcher.mjs";
-    const cli = hasResidentLauncher ? quote(runtime) + " " + quote(launcher) : process.argv[2];
+    const cli = hasResidentLauncher && !process.argv[4] ? quote(runtime) + " " + quote(launcher) : process.argv[2];
     const update = "Run " + cli + process.argv[4] + " update";
     const next = hasResidentLauncher
       ? update + " --tag " + quote("file:" + target) + " to try switching."
