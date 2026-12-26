@@ -33,13 +33,7 @@ const pairingDeliveryMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
-  createAcceptedChannelDeliveryResult: (
-    await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>()
-  ).createAcceptedChannelDeliveryResult,
-  implicitMentionKindWhen: (await import("openclaw/plugin-sdk/channel-mention-gating"))
-    .implicitMentionKindWhen,
-  logInboundDrop: (await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>())
-    .logInboundDrop,
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>()),
   buildMentionRegexes: () => [],
   isChannelPartialDeliveryError: (error: unknown) =>
     Boolean(
@@ -53,7 +47,8 @@ const { buildChannelInboundEventContext, createChannelPartialDeliveryError } =
   await vi.importActual<typeof import("openclaw/plugin-sdk/channel-inbound")>(
     "openclaw/plugin-sdk/channel-inbound",
   );
-vi.mock("openclaw/plugin-sdk/channel-pairing", () => ({
+vi.mock("openclaw/plugin-sdk/channel-pairing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-pairing")>()),
   createChannelPairingChallengeIssuer:
     ({ upsertPairingRequest }: { upsertPairingRequest: (args: unknown) => Promise<unknown> }) =>
     async ({
@@ -127,7 +122,8 @@ vi.mock("./download.js", async (importActual) => ({
   downloadLineMedia: downloadLineMediaMock,
 }));
 
-vi.mock("./send.js", () => ({
+vi.mock("./send.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./send.js")>()),
   getLineGroupName: vi.fn(),
   getUserDisplayName: getUserDisplayNameMock,
   pushMessagesLine: pairingDeliveryMocks.pushMessagesLine,
