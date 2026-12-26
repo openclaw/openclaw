@@ -8,6 +8,7 @@ import { toSafeImportPath } from "../shared/import-specifier.js";
 import { VERSION } from "../version.js";
 import { runPluginRegistration } from "./api-lifecycle.js";
 import { createDeferredObjectProxy } from "./deferred-object-proxy.js";
+import type { PluginLoadOptions } from "./loader-types.js";
 import { tryNativeRequireModule } from "./native-module-require.js";
 import { getPluginCache, withPluginCache } from "./plugin-cache.js";
 import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
@@ -195,6 +196,7 @@ export function createPluginModuleLoader(options: {
   installNativeSdkResolver?: boolean;
   expectedSourceDigests?: Readonly<Record<string, string>>;
   bundledCodeReloadPluginIds?: readonly string[];
+  stagedArtifacts?: PluginLoadOptions["stagedArtifacts"];
 }) {
   const cache = getPluginCache();
   const captured = {
@@ -306,28 +308,40 @@ export function createPluginModuleLoader(options: {
               standalone: owner.standalone,
               bundledReload: bundledCodeReload,
             };
-        const preparedBundledIdentity = sharedBundled
-          ? capture
-            ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
-            : await captureBundledEntryIdentityAsync(owner.rootDir, modulePath)
-          : undefined;
-        const preparedArtifact = capture
-          ? await (
+        const staged = captured.stagedArtifacts;
+        const preparedBundledIdentity =
+          sharedBundled && !staged?.capturing
+            ? capture
+              ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
+              : await captureBundledEntryIdentityAsync(owner.rootDir, modulePath)
+            : undefined;
+        const input = capture && {
+          ...capture,
+          hostRoot:
+            preparePluginLoaderAliases({
+              modulePath,
+              moduleUrl: import.meta.url,
+              devSourceRoot: captured.devSourceRoot,
+              pluginSdkResolution: captured.pluginSdkResolution,
+            }).packageRoot ?? undefined,
+        };
+        const stageKey = JSON.stringify([owner.record.id, input]);
+        const preparedArtifact = input
+          ? (staged?.entries.get(stageKey) ??
+            (await (
               await import("./plugin-generation-worker.js")
-            ).preparePluginGenerationArtifact({
-              ...capture,
-              hostRoot:
-                preparePluginLoaderAliases({
-                  modulePath,
-                  moduleUrl: import.meta.url,
-                  devSourceRoot: captured.devSourceRoot,
-                  pluginSdkResolution: captured.pluginSdkResolution,
-                }).packageRoot ?? undefined,
-            })
+            ).preparePluginGenerationArtifact(input)))
           : undefined;
+        staged?.entries.delete(stageKey);
         try {
           if (cache.retirement || isPluginRegistryRetired(owner.registry)) {
             throw new PluginInventoryRetiredError();
+          }
+          if (staged?.capturing) {
+            if (preparedArtifact) {
+              staged.entries.set(stageKey, preparedArtifact);
+            }
+            return;
           }
           if (!owner.preparationClosed && !getPluginInstance(owner.record) && !retained()) {
             const instance = new PluginInstance(owner.record.id, owner);

@@ -6,6 +6,7 @@ import type { PluginCapabilityCatalogHostContext } from "./capability-catalog-co
 import type { PluginCapabilityCatalog } from "./capability-catalog.types.js";
 import type { PluginDiscoveryResult } from "./discovery.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
+import type { PreparedPluginGenerationArtifact } from "./plugin-generation-worker.js";
 import type { PluginModuleLoaderRecovery } from "./plugin-instance.types.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import type { PluginRuntimeArtifact } from "./plugin-runtime-artifact-selection.js";
@@ -67,6 +68,10 @@ export type PluginLoadOptions = {
   prepareRegistrationFailureCleanup?: (registry: PluginRegistry, record: PluginRecord) => void;
   expectedSourceDigests?: Readonly<Record<string, string>>;
   loadModules?: boolean;
+  stagedArtifacts?: {
+    capturing: boolean;
+    entries: Map<string, PreparedPluginGenerationArtifact>;
+  };
   throwOnLoadError?: boolean;
   metadataSnapshot?: PluginMetadataSnapshot;
   manifestRegistry?: PluginManifestRegistry;
