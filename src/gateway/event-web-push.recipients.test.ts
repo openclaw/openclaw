@@ -1,10 +1,12 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { makeSubscription, pairedOperator } from "./event-web-push.recipients.test-support.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
+import { captureNotificationRunFacts } from "./notification-run-facts.js";
 import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -296,6 +298,48 @@ it("sends only failed cron terminal events", async () => {
     title: "Nightly\\u{2028}run",
     body: "An automation run failed. Check Automations in OpenClaw.",
   });
+});
+
+it("notifies once for a task that the agent shares with a child agent", async () => {
+  setBrowsers(browser("laptop", "identified"));
+  const delivery = createNotificationDelivery([
+    createWebPushNotificationDestination(() => ({}) as OpenClawConfig),
+  ]);
+  const runs = [
+    { runId: "run-ask", sessionKey: "agent:research:main", taskContinues: true as const },
+    { runId: "run-child", sessionKey: "agent:research:subagent:1", taskContinues: true as const },
+    { runId: "run-result", sessionKey: "agent:research:main" },
+  ];
+  try {
+    for (const { runId, ...context } of runs) {
+      registerAgentRunContext(runId, context);
+      delivery.handleEvent(
+        "chat",
+        {
+          state: "final",
+          runId,
+          sessionKey: context.sessionKey,
+          message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+        },
+        {
+          agentId: "research",
+          sessionKeys: [context.sessionKey],
+          notificationRun: captureNotificationRunFacts(runId),
+        },
+      );
+    }
+    await vi.waitFor(() => expect(mocks.publicationFinished).toHaveBeenCalled());
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(mocks.send.mock.calls.map(([call]) => call.payload.tag)).toEqual([
+      "openclaw-agent-finished-run-result",
+    ]);
+  } finally {
+    for (const { runId } of runs) {
+      clearAgentRunContext(runId);
+    }
+  }
 });
 
 it("waits for final completion after a parent yields to its children", async () => {

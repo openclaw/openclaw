@@ -57,6 +57,8 @@ export type AgentRunContext = {
   projectSessionMessages?: boolean;
   projectNodePermissionNotices?: boolean;
   replyOwnedByPeerSession?: boolean;
+  /** This run's reply is not the end of the task: a child agent's result is still due, or this run is that child. */
+  taskContinues?: true;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;
   mainSessionRestartRecovery?: true;

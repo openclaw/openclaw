@@ -342,6 +342,10 @@ export async function prepareAgentRunDispatch(
           ? { projectSessionMessages: false, projectSessionActive: false }
           : {}),
         replyOwnedByPeerSession,
+        // A child agent answers its parent, unless it delivers into its own bound thread.
+        ...(params.request.lane?.trim() === AGENT_LANE_SUBAGENT && params.request.deliver !== true
+          ? { taskContinues: true as const }
+          : {}),
         lifecycleGeneration: params.lifecycleGeneration,
       });
       admittedRunContext = getAgentRunContext(params.runId);

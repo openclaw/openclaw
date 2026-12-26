@@ -155,6 +155,7 @@ export function registerAgentRunContext(
       : undefined;
   }
   existing.preserveSessionActivity ??= context.preserveSessionActivity;
+  existing.taskContinues ??= context.taskContinues;
   for (const key of [
     "isControlUiVisible",
     "webchatCompactionNotices",
