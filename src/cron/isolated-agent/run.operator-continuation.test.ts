@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
@@ -32,6 +33,7 @@ import { createWorkerSessionPlacementStore } from "../../gateway/worker-environm
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { toolGrantNames } from "../../shared/tool-grant.js";
@@ -190,6 +192,15 @@ it.each([
   }
   const targetKey = foreignTarget ? foreignKey : SESSION;
   const clock = createGatewaySchedulerClock(Date.now());
+  const projectRoot = path.join(stateDir, "registered-project");
+  if (scopedOperator) {
+    execFileSync("git", ["init", "--quiet", projectRoot]);
+    execFileSync("git", [
+      ...["-C", projectRoot, "-c", "user.name=Test", "-c", "user.email=test@example.test"],
+      ...["commit", "--quiet", "--allow-empty", "--message", "Initial"],
+    ]);
+  }
+  const project = scopedOperator ? await registerProjectRegistry({ path: projectRoot }) : undefined;
   const toolDefaults = {
     config,
     agentId: "main",
@@ -479,6 +490,29 @@ it.each([
         }
         if (scopedOperator) {
           expect(access?.scopes).toEqual(client.connect.scopes);
+          const projectTools = await createOpenClawCodingToolsAsync({
+            ...toolDefaults,
+            toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+            config: { ...config, tools: { allow: ["session_project"] } },
+            sessionKey: targetKey,
+            sessionId: params.sessionId,
+            runId: params.runId,
+            operationalRunInstance: admitted.operationalRunInstance,
+            senderIsOwner: false,
+            sessionProjectMoveEligible: true,
+            trigger: params.trigger,
+            jobId: params.jobId,
+          });
+          const listed = await expectDefined(
+            projectTools.find((tool) => tool.name === "session_project"),
+            "limited run's project tool",
+          ).execute("projects", { action: "list" });
+          expect(listed.details).toEqual({
+            projects:
+              scenario === "write-scoped operator"
+                ? [expect.objectContaining({ id: expectDefined(project, "project").id })]
+                : [],
+          });
         }
         if (selfRemoving) {
           const automations = expectDefined(
