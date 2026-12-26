@@ -209,11 +209,12 @@ describe("registered maintenance commands", () => {
   it.each(["--client-credentials", "--client-credentials macos-identity"])(
     "refuses incomplete npx credential repair before dispatch (%s)",
     async (source) => {
-      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(
-        expectedCliError("incomplete npx install"),
-      );
+      const hint = "npm cache npx rm 3f9c1a2b4d5e6789\nThen rerun your original npx command.";
+      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(expectedCliError(hint));
       await runCli(`doctor ${source} --fix --non-interactive --json`);
-      expectFailure("incomplete npx install", true);
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(jsonFailure(hint));
+      expectNoCalls(runtime.error);
+      expect(runtime.exit).toHaveBeenCalledWith(2);
       expectNoCalls(
         mocks.prepareStartupClientCredentials,
         mocks.prepareLegacyMacIdentityCredentials,

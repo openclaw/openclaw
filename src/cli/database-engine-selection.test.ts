@@ -10,7 +10,6 @@ import {
   withOpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { prepareCliDatabaseEngine } from "./database-engine-selection.js";
-import { expectedCliError } from "./expected-cli-error.js";
 import * as installation from "./install-completeness.js";
 
 beforeEach(() => {
@@ -285,9 +284,12 @@ describe("one-shot CLI engine selection", () => {
     await withState(async (state) => {
       const raw = 'synthetic warning\n{"plugins":{"enabled":false}}\n';
       await fs.writeFile(state.configPath, raw);
-      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(
-        expectedCliError("incomplete npx install"),
-      );
+      const hint = [
+        "Reuse the original --cache setting.",
+        "  npm cache npx rm 3f9c1a2b4d5e6789",
+        "Then rerun your original npx command.",
+      ].join("\n");
+      vi.spyOn(installation, "npxSetupHint").mockResolvedValue(hint);
       const output: string[] = [];
       vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
         output.push(String(chunk));
@@ -300,7 +302,11 @@ describe("one-shot CLI engine selection", () => {
       } finally {
         process.exitCode = previous;
       }
-      expect(output.join("").replace(/\s+/gu, " ")).toContain("incomplete npx install");
+      const message = output.join("").replaceAll(/[│◇├└┌╮╯─\s]+/gu, " ");
+      expect(message).toContain(
+        `Doctor left the config file unchanged. ${hint.replaceAll(/\s+/gu, " ")}`,
+      );
+      expect(message).not.toContain("doctor --fix");
       expect(await fs.readFile(state.configPath, "utf8")).toBe(raw);
       await expectUnselected(state);
     });
