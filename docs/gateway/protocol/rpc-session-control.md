@@ -181,13 +181,12 @@ If the call returns `UNAVAILABLE`, you are not subscribed; retry.
 | `fork: true` with `parentSessionKey`       | Copies the selected history into an independent child.                                                                                                                                                    |
 | `surface`                                  | `"side-chat"` for a fork used as background history, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                                                   |
 | `emitCommandHooks: true`, `succeedsParent` | With `parentSessionKey`: `succeedsParent: true` ends the parent with `session_end`; `false` keeps it and emits only `session_start`. Omitted keeps the legacy rollover. A fork cannot succeed its parent. |
-| `sidebarRoot: true`                        | Places a new session at the sidebar top level; `parentSessionKey` still supplies inherited settings and hooks. Refused for a hidden subagent run; ignored when adopting an existing session.              |
-| `idempotencyKey`                           | Replays the same creation for five minutes. See below.                                                                                                                                                    |
+| `sidebarRoot: true`                        | Lists new sessions at the top level of the sidebar. `parentSessionKey` still supplies settings and hooks. Ignored when adopting existing sessions; rejected for hidden subagent runs.                     |
+| `idempotencyKey`                           | Replays creation for five minutes. Reuse only with identical parameters.                                                                                                                                  |
 
-- If the session is created but its first message is refused, the result has `runStarted: false` and `runError`. Keep the prompt and send it to the returned key.
-- If you use the key of a running session, the message is queued.
-- `creationReplayed: true` means the session already existed and this call started nothing. The first call may have started the work, so check before you send it again.
-- An `idempotencyKey` cannot be reused with other parameters.
+- `runStarted: false` with `runError`: creation succeeded but the first message was refused. Resend it to the returned key.
+- Running sessions queue the message.
+- `creationReplayed: true`: the session already existed. This call started nothing; check the original request before resending.
 
 `sessions.title.prepare`
 (`{ agentId, message, model?, catalogId?, incognito? }`, `operator.write`)
