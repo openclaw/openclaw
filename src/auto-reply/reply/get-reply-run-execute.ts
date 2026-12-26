@@ -728,6 +728,7 @@ export async function executePreparedReplyRun(
       sourceReplyDeliveryMode,
       bootstrapContextMode: opts?.bootstrapContextMode,
       taskSuggestionDeliveryMode: opts?.taskSuggestionDeliveryMode,
+      ...(sessionCtx.TypedInChatWindow ? { typedInChatWindow: true as const } : {}),
       silentReplyPromptMode,
       extraSystemPromptStatic,
       cliSessionBindingFacts,
