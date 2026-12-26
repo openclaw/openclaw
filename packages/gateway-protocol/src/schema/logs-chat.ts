@@ -231,11 +231,7 @@ export const ChatHistoryCursorResultSchema = Type.Union([
 export const ChatMetadataParamsSchema = Object.assign(
   closedObject({
     agentId: Type.Optional(NonEmptyString),
-    mode: Type.Optional(
-      Type.Literal("composer", {
-        description: "Return only the session's current model readiness and recording decision.",
-      }),
-    ),
+    mode: Type.Optional(Type.Literal("composer")),
     includeModels: Type.Optional(
       Type.Boolean({
         description:

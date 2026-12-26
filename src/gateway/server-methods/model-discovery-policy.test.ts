@@ -213,6 +213,9 @@ describe("operator model discovery at registered reads", () => {
           voice.input = ["text", "audio"];
         }
         f.context.readPreparedModelsList = async ({ readScope }) => {
+          if (native) {
+            expect(readScope?.turnModel).toEqual({ provider: "example", model: "custom" });
+          }
           if (source === "auto") {
             expect(readScope?.turnModel).toMatchObject({
               model: "restricted-model",

@@ -28,7 +28,7 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 export async function prepareSessionModelsList({
   context,
   client,
-  request,
+  request: input,
   authority,
   recovery,
   audioInput,
@@ -42,7 +42,20 @@ export async function prepareSessionModelsList({
   publicationScope: ChatMetadataReadParams;
   assertCurrent: () => void;
 }) {
-  const { agentId, params, readScope: scope } = request;
+  const { agentId, params, readScope } = input;
+  const runtimeOwnership =
+    readScope && params.view !== "provider-config"
+      ? await readSessionRuntimeOwnershipAsync({
+          ...readScope,
+          config: context.getRuntimeConfig(),
+          assertCurrent,
+        })
+      : undefined;
+  const scope: ChatMetadataReadParams | undefined =
+    readScope && runtimeOwnership?.modelRef
+      ? { ...readScope, turnModel: runtimeOwnership.modelRef }
+      : readScope;
+  const request = scope === readScope ? input : { ...input, readScope: scope };
   const retained =
     recovery && !params.refresh
       ? await context.readPreparedModelsList?.(request, { retainedOnly: true })
@@ -70,14 +83,6 @@ export async function prepareSessionModelsList({
         !row.input?.includes("audio"),
     )
       ? await context.loadGatewayModelCatalogSnapshot?.({ agentId, readOnly: true })
-      : undefined;
-  const runtimeOwnership =
-    scope && params.view !== "provider-config"
-      ? await readSessionRuntimeOwnershipAsync({
-          ...scope,
-          config: context.getRuntimeConfig(),
-          assertCurrent,
-        })
       : undefined;
   return (currentConfig: OpenClawConfig) => {
     const projected =
@@ -123,10 +128,9 @@ export async function prepareSessionModelsList({
         request.includeManualSelection ||
         currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
-      const turn: ChatMetadataReadParams["turnModel"] =
-        runtimeOwnership?.modelRef ?? scope?.turnModel;
+      const turn = scope?.turnModel;
       const operatorModelPolicy = presentation?.modelPolicy;
-      const turnTarget =
+      const turnTarget: ChatMetadataReadParams["turnModel"] =
         turn?.probeFallback && operatorModelPolicy && !operatorModelPolicy.allows(turn)
           ? turn.probeFallback
           : turn;
@@ -190,13 +194,11 @@ export async function prepareChatComposerMetadata(
       target && operatorModelPolicy?.allows(target) !== false
         ? findSelectedCatalogEntry({ catalog: models, ...target })
         : fallback && models.find((model) => modelKey(model.provider, model.id) === fallback);
-    let row = scope.turnModel?.unsupportedChat ? null : entry;
+    let row = current?.unsupportedChat ? null : entry;
     if (row) {
       const runtime = resolveSessionCatalogRuntime(
         scope.sessionEntry,
-        scope.turnModel?.replacedOverride ||
-          target?.provider !== row.provider ||
-          target.model !== row.id
+        current?.replacedOverride || target?.provider !== row.provider || target.model !== row.id
           ? { cfg, provider: row.provider }
           : undefined,
       );

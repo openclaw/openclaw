@@ -1347,11 +1347,8 @@ function installControlUiMockGateway(
         return responseFixtures.select(method, params).value;
       }
       const { sessionKey, agentId } = params;
-      const response = responseFixtures.select(
-        "models.list",
-        { sessionKey, agentId, view: "configured" },
-        false,
-      ).value;
+      const query = { sessionKey, agentId, view: "configured" };
+      const response = responseFixtures.select("models.list", query, false).value;
       const catalog = isRecord(response) ? response : {};
       const choices: unknown[] = Array.isArray(catalog.models) ? catalog.models : scenario.models;
       const models = choices.filter(isRecord);

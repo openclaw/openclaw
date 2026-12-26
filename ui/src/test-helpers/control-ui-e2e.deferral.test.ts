@@ -13,41 +13,6 @@ function expectReply(frames: readonly unknown[], id: string, payload?: unknown) 
   expect(frames.at(-1)).toMatchObject(payload === undefined ? result : { ...result, payload });
 }
 
-it("reads the current model while choices are held", async ({ gatewayPage }) => {
-  const sessionKey = "agent:main:composer";
-  const currentModel = { id: "chosen", provider: "example", name: "Chosen", available: false };
-  const recording = { supported: false, revision: "disabled" };
-  const catalog = {
-    models: [{ ...currentModel, id: "first" }, currentModel],
-    recording,
-    accountSelection: { kind: "automatic", label: "Automatic" },
-  };
-  const commands = { commands: [{ name: "help" }] };
-  gatewayPage.execute(
-    createControlUiMockGatewayInitScript({
-      sessionKey,
-      sessions: [{ key: sessionKey, modelProvider: "example", model: "chosen" }],
-      heldMethods: ["models.list"],
-      methodResponses: { "models.list": catalog, "chat.metadata": commands },
-    }),
-  );
-  const { request, send } = gatewayPage.connect();
-  send("full", "models.list", { sessionKey, view: "configured" });
-  expect(await request("composer", "chat.metadata", { sessionKey, mode: "composer" })).toEqual({
-    currentModel,
-    recording,
-    hasChoices: true,
-    pending: false,
-  });
-  const query = { sessionKey, includeModels: false };
-  expect(await request("commands", "chat.metadata", query)).toEqual(commands);
-  expect(ids(gatewayPage.responses)).toEqual(["composer", "commands"]);
-  const gateway = (gatewayPage.window as MockGatewayWindow).openclawControlUiE2eGateway!;
-  gateway.resolveDeferred("models.list");
-  await flush();
-  expectReply(gatewayPage.responses, "full", catalog);
-});
-
 it.for(["models.list", "sessions.messages.subscribe"])(
   "delays the %s wire request once while unrelated RPCs complete",
   async (method, { gatewayPage }) => {
@@ -100,10 +65,20 @@ it.for(["resolve", "reject"] as const)(
   async (outcome, { gatewayPage }) => {
     const { window, execute, responses: frames } = gatewayPage;
     const catalog = { environments: [], profiles: [{ id: "aws" }] };
+    const currentModel = { provider: "example", id: "chosen", name: "Chosen", available: false };
+    const recording = { supported: false, revision: "disabled" };
+    const models = [{ ...currentModel, id: "first" }, currentModel];
+    const list = { models, recording, accountSelection: { kind: "automatic", label: "Automatic" } };
+    const commands = { commands: [{ name: "help" }] };
     const scenario = {
+      agentModel: "example/chosen",
       heldMethods: ["environments.list"],
       deferredMethods: ["models.list"],
-      methodResponses: { "environments.list": catalog },
+      methodResponses: {
+        "environments.list": catalog,
+        "models.list": list,
+        "chat.metadata": commands,
+      },
     };
     execute(createControlUiMockGatewayInitScript(scenario));
     const sockets = [
@@ -139,8 +114,14 @@ it.for(["resolve", "reject"] as const)(
     sockets[1].send("catalog-after-release", "environments.list");
     await flush();
     expectReply(frames, "catalog-after-release", catalog);
+    const { request } = sockets[0];
+    const params = { sessionKey: "agent:main:main", mode: "composer" };
+    const compact = { currentModel, recording, hasChoices: true, pending: false };
+    expect(await request("compact", "chat.metadata", params)).toEqual(compact);
+    expect(await request("commands", "chat.metadata", { includeModels: false })).toEqual(commands);
+    expect(frames.some((frame) => frame.id === "model-held")).toBe(false);
     gateway.resolveDeferred("models.list");
-    expectReply(frames, "model-held");
+    expectReply(frames, "model-held", list);
 
     gateway.deferNext("environments.list");
     sockets[0].send("catalog-one-shot", "environments.list");
