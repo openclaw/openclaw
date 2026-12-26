@@ -1235,6 +1235,67 @@ describe("Telegram durable ingress coalescing", () => {
     await telegramTransport.close();
   });
 
+  function forwardedVoiceUpdate(messageId: number, duration: number) {
+    const ids = { updateId: 300 + messageId, messageId };
+    const { update_id, message } = voiceUpdate(ids);
+    const { forward_origin } = forwardedPhotoUpdate(ids).message;
+    return {
+      update_id,
+      message: { ...message, forward_origin, voice: { ...message.voice, duration } },
+    };
+  }
+
+  it.each([
+    {
+      burst: "text then voice",
+      first: forwardedTextUpdate({ updateId: 301, messageId: 1, text: "First note" }),
+      second: forwardedVoiceUpdate(2, 9),
+      media: [{ path: "/tmp/voice-2.ogg", kind: "audio", durationMs: 9000 }],
+    },
+    {
+      burst: "two voices",
+      first: forwardedVoiceUpdate(1, 9),
+      second: forwardedVoiceUpdate(2, 4),
+      media: [
+        { path: "/tmp/voice-1.ogg", kind: "audio", durationMs: 9000 },
+        { path: "/tmp/voice-2.ogg", kind: "audio", durationMs: 4000 },
+      ],
+    },
+  ])("keeps each voice duration when forwarding $burst", async ({ first, second, media }) => {
+    const fileIds = [first, second].flatMap(({ message }) =>
+      "voice" in message ? [message.voice.file_id] : [],
+    );
+    for (const id of fileIds) {
+      saveRemoteMedia.mockResolvedValueOnce({
+        id,
+        path: `/tmp/${id}.ogg`,
+        size: 4,
+        contentType: "audio/ogg",
+      });
+    }
+    await spool(first, second);
+    const { monitor, bot } = await createMonitor();
+    const requestedFiles: unknown[] = [];
+    bot.api.config.use(async (previous, method, payload, signal) => {
+      if (method === "getFile") {
+        requestedFiles.push(payload);
+      }
+      return await previous(method, payload, signal);
+    });
+    const forwardWindow = holdForwardWindow();
+    try {
+      monitor.start();
+      await monitor.waitForIdle();
+      forwardWindow.flush();
+      await monitor.waitForDeferredClaims();
+      const turn = await awaitSingleDownstreamTurn();
+      expect(requestedFiles).toMatchObject(fileIds.map((file_id) => ({ file_id })));
+      expect(turn.media).toMatchObject(media);
+    } finally {
+      forwardWindow.restore();
+    }
+  });
+
   it("delivers a forwarded burst without its attachment when the deferred download fails", async () => {
     saveRemoteMedia.mockRejectedValueOnce(
       new MediaFetchError("http_error", "Telegram file download HTTP 502", { status: 502 }),

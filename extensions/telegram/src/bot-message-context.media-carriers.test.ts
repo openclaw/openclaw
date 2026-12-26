@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { toTelegramInboundMediaRef } from "./bot-handlers.inbound-media.js";
 import { buildTelegramMessageContextForTest } from "./bot-message-context.test-harness.js";
 
 // mock-isolation: keep model-catalog loading out of deterministic media-carrier fixtures.
@@ -6,7 +7,7 @@ vi.mock("./sticker-vision.runtime.js", () => ({
   resolveStickerVisionSupportRuntime: vi.fn(async () => false),
 }));
 
-const directChat = { id: 42, type: "private", first_name: "Ada" };
+const directChat = { id: 42, type: "private", first_name: "Ada" } as const;
 const groupChat = { id: -1001, type: "supergroup", title: "Ops" };
 const sender = { id: 1, is_bot: false, first_name: "Ada" };
 const file = { file_id: "media-1", file_unique_id: "media-u1" };
@@ -128,6 +129,34 @@ it.each([
   },
 );
 
+it("attaches duration only to the download of the same voice note", () => {
+  const msg = { chat: directChat, message_id: 1, date: 1, voice: { ...file, duration: 9 } };
+  const download = {
+    id: "note",
+    kind: "audio" as const,
+    size: 4,
+    path: "/tmp/note.ogg",
+    savedAt: 1,
+  };
+  expect(
+    toTelegramInboundMediaRef(msg, { ...download, fileUniqueId: file.file_unique_id }).durationMs,
+  ).toBe(9000);
+  expect(toTelegramInboundMediaRef(msg, { ...download, fileUniqueId: "other" })).not.toHaveProperty(
+    "durationMs",
+  );
+});
+
+it("keeps each downloaded voice duration when the batch starts with text", async () => {
+  const ctx = await build({
+    message: { chat: directChat, text: "Two notes" },
+    allMedia: [
+      { kind: "audio", durationMs: 9000 },
+      { kind: "audio", durationMs: 4000 },
+    ],
+  });
+  expect(ctx?.media?.map((media) => media.durationMs)).toEqual([9000, 4000]);
+});
+
 it("keeps mixed aggregate media out of command text and preserves voice modality", async () => {
   const ctx = await build({
     message: {
@@ -135,7 +164,7 @@ it("keeps mixed aggregate media out of command text and preserves voice modality
       text: undefined,
       voice: { ...file, duration: 1 },
     },
-    allMedia: [{ kind: "audio" }, { kind: "image" }, { kind: "document" }],
+    allMedia: [{ kind: "audio", fileUniqueId: "other" }, { kind: "image" }, { kind: "document" }],
     historyLimit: 5,
   });
   expect(ctx).toMatchObject({
@@ -145,6 +174,7 @@ it("keeps mixed aggregate media out of command text and preserves voice modality
     SourceModality: "voice",
   });
   expect(ctx?.CommandSource).toBeUndefined();
+  expect(ctx?.media?.[0]).not.toHaveProperty("durationMs");
   expect(ctx?.media?.map((fact) => fact.kind)).toEqual(["audio", "image", "document"]);
 });
 

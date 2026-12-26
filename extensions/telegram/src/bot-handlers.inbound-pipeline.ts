@@ -18,7 +18,10 @@ import {
   type TelegramDebounceEntry,
   type TelegramInboundMediaHydration,
 } from "./bot-handlers.inbound-buffer.js";
-import { createTelegramInboundMedia } from "./bot-handlers.inbound-media.js";
+import {
+  createTelegramInboundMedia,
+  toTelegramInboundMediaRef,
+} from "./bot-handlers.inbound-media.js";
 import { isMediaSizeLimitError, TelegramBotApiFileTooLargeError } from "./bot-handlers.media.js";
 import {
   buildSyntheticContext,
@@ -362,14 +365,7 @@ export function createTelegramInboundPipeline({
         const allMedia: TelegramMediaRef[] = nativeMedia
           ? [
               media
-                ? {
-                    path: media.path,
-                    contentType: media.contentType,
-                    ...(media.fileName ? { fileName: media.fileName } : {}),
-                    kind: media.kind,
-                    fileUniqueId: media.fileUniqueId,
-                    stickerMetadata: media.stickerMetadata,
-                  }
+                ? toTelegramInboundMediaRef(normalizedMsg, media)
                 : { kind: nativeMedia.kind, unavailable },
             ]
           : [];

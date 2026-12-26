@@ -447,6 +447,7 @@ export async function buildTelegramInboundContextPayload(
     contentType: media.contentType,
     ...(media.fileName ? { fileName: media.fileName } : {}),
     kind: media.kind,
+    durationMs: index !== undefined ? media.durationMs : undefined,
     transcribed: index !== undefined && audioTranscribedMediaIndex === index,
   });
   const currentMediaFacts = allMedia.map(toInboundMedia);
