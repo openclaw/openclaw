@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+} from "../../../agents/auth-profiles/oauth-refresh-marker.js";
 import { SHARED_AUTH_STORE_STATE_KEY } from "../../../agents/auth-profiles/path-resolve.js";
 import {
   coercePersistedAuthProfileStore,
@@ -982,5 +986,97 @@ describe("stale OAuth profile shadow doctor repair", () => {
     } else {
       expect(warnings).toEqual([]);
     }
+  });
+
+  it("preserves unpinned expired local access when retiring would flip account selection, and retires terminal failed refresh markers", async () => {
+    const workJwt = openaiJwt({
+      sub: "user-work",
+      "https://api.openai.com/auth": { chatgpt_account_id: "acct-work" },
+    });
+    const personalJwt = openaiJwt({
+      sub: "user-personal",
+      "https://api.openai.com/auth": { chatgpt_account_id: "acct-personal" },
+    });
+
+    // Two unpinned OpenAI accounts: local work has expired access + usable refresh grant,
+    // shared work has a current login, and healthy personal has a more recent lastUsed.
+    // Pre-repair runtime selects personal first; retiring local work would flip selection to work.
+    const failedGoogleBase = oauthCredential({
+      provider: "google",
+      accountId: "acct-google",
+      access: "google-old-access",
+      refresh: "google-old-refresh",
+      expires: now - 60_000,
+      refreshExpiresAt: now + 24 * 3_600_000,
+      email: "user@example.com",
+    });
+    const failedGoogleLocal = createFailedOAuthRefreshFence(
+      createOAuthRefreshFence({
+        profileId: "google:default",
+        credential: failedGoogleBase,
+      }),
+    );
+
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    writePersistedAuthProfileStoreRaw({
+      version: 1,
+      profiles: {
+        "openai:work": oauthCredential({
+          provider: "openai",
+          access: workJwt,
+          refresh: "refresh-work-shared",
+          expires: now + 7_200_000,
+          accountId: "acct-work",
+        }),
+        "openai:personal": oauthCredential({
+          provider: "openai",
+          access: personalJwt,
+          refresh: "refresh-personal-shared",
+          expires: now + 7_200_000,
+          accountId: "acct-personal",
+        }),
+        "google:default": oauthCredential({
+          provider: "google",
+          accountId: "acct-google",
+          access: "google-new-access",
+          refresh: "google-new-refresh",
+          expires: now + 3_600_000,
+          refreshExpiresAt: now + 20 * 60_000,
+          email: "user@example.com",
+        }),
+      },
+      usageStats: {
+        "openai:personal": { lastUsed: now - 10_000 },
+        "openai:work": { lastUsed: now - 60_000 },
+      },
+    });
+
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          "openai:work": oauthCredential({
+            provider: "openai",
+            access: workJwt,
+            refresh: "refresh-work-local",
+            expires: now - 60_000,
+            accountId: "acct-work",
+          }),
+          "google:default": failedGoogleLocal,
+        },
+      },
+      childAgentDir,
+    );
+
+    const scan = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+    expect(scan.hits.map((hit) => hit.profileId)).toEqual(["google:default"]);
+
+    const repair = await repairStaleOAuthProfileShadows({ cfg: {} });
+    expect(repair.warnings).toEqual([]);
+    expect(repair.changes).toHaveLength(1);
+    expect(repair.changes[0]).toContain("google:default");
+    expect(Object.keys(loadPersistedAuthProfileStore(childAgentDir)?.profiles ?? {})).toEqual([
+      "openai:work",
+    ]);
   });
 });

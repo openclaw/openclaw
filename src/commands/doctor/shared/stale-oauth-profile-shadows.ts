@@ -16,6 +16,11 @@ import {
 } from "../../../agents/auth-profiles/legacy-oauth-ref.js";
 import { hasOidcRegistration } from "../../../agents/auth-profiles/oauth-identity.js";
 import {
+  isFailedOAuthRefreshFence,
+  isOAuthRefreshFence,
+  isPendingOAuthRefreshFence,
+} from "../../../agents/auth-profiles/oauth-refresh-marker.js";
+import {
   areOAuthCredentialsEquivalent,
   hasMatchingOAuthIdentity,
   isSafeToAdoptMainStoreOAuthIdentity,
@@ -243,15 +248,19 @@ function canSharedOAuthGrantReplaceLocal(local: OAuthCredential, main: OAuthCred
   return true;
 }
 
+function hasUsableLocalRefreshGrant(credential: OAuthCredential, now: number): boolean {
+  return !isFailedOAuthRefreshFence(credential) && hasRefreshableOAuthGrant(credential, now);
+}
+
 function coversRefreshGrantLifetime(
   local: OAuthCredential,
   main: OAuthCredential,
   now: number,
 ): boolean {
-  if (!hasRefreshableOAuthGrant(local, now)) {
+  if (!hasUsableLocalRefreshGrant(local, now)) {
     return true;
   }
-  if (!hasRefreshableOAuthGrant(main, now)) {
+  if (isOAuthRefreshFence(main) || !hasRefreshableOAuthGrant(main, now)) {
     return false;
   }
   if (main.refreshExpiresAt === undefined) {
@@ -263,68 +272,48 @@ function coversRefreshGrantLifetime(
   return main.refreshExpiresAt >= local.refreshExpiresAt;
 }
 
-function removeProfileFromStoreClone(
-  localStore: AuthProfileStore,
-  profileId: string,
-): AuthProfileStore {
-  const profiles = { ...localStore.profiles };
-  delete profiles[profileId];
-  let usageStats = localStore.usageStats;
-  if (usageStats && profileId in usageStats) {
-    usageStats = { ...usageStats };
-    delete usageStats[profileId];
-    if (Object.keys(usageStats).length === 0) {
-      usageStats = undefined;
+function retireProfileFromStore(store: AuthProfileStore, profileId: string): void {
+  delete store.profiles[profileId];
+  if (store.usageStats && profileId in store.usageStats) {
+    delete store.usageStats[profileId];
+    if (Object.keys(store.usageStats).length === 0) {
+      store.usageStats = undefined;
     }
   }
-  let lastGood = localStore.lastGood;
-  if (lastGood) {
-    const nextLastGood = { ...lastGood };
-    let changed = false;
-    for (const [provider, lastGoodProfileId] of Object.entries(nextLastGood)) {
+  if (store.lastGood) {
+    for (const [provider, lastGoodProfileId] of Object.entries(store.lastGood)) {
       if (lastGoodProfileId === profileId) {
-        delete nextLastGood[provider];
-        changed = true;
+        delete store.lastGood[provider];
       }
     }
-    if (changed) {
-      lastGood = Object.keys(nextLastGood).length > 0 ? nextLastGood : undefined;
+    if (Object.keys(store.lastGood).length === 0) {
+      store.lastGood = undefined;
     }
   }
+}
+
+function cloneAuthProfileStoreForRetirement(localStore: AuthProfileStore): AuthProfileStore {
   return {
     ...localStore,
-    profiles,
-    usageStats,
-    lastGood,
+    profiles: { ...localStore.profiles },
+    usageStats: localStore.usageStats ? { ...localStore.usageStats } : undefined,
+    lastGood: localStore.lastGood ? { ...localStore.lastGood } : undefined,
   };
 }
 
 function wouldChangeEffectiveAccountOrder(params: {
   cfg: OpenClawConfig;
-  local: StoredOAuthCredential;
   localStore: AuthProfileStore;
   mainStore: AuthProfileStore;
   profileId: string;
   main: StoredOAuthCredential;
-  now: number;
 }): boolean {
-  const { cfg, local, localStore, mainStore, profileId, main, now } = params;
-  const afterLocal = removeProfileFromStoreClone(localStore, profileId);
-  const beforeLocal: AuthProfileStore = hasUsableOAuthCredential(local, {
-    now,
-    refreshMarginMs: 0,
-  })
-    ? localStore
-    : {
-        ...localStore,
-        profiles: {
-          ...localStore.profiles,
-          [profileId]: main,
-        },
-      };
+  const { cfg, localStore, mainStore, profileId, main } = params;
+  const afterLocal = cloneAuthProfileStoreForRetirement(localStore);
+  retireProfileFromStore(afterLocal, profileId);
   const beforeOrder = resolveAuthProfileOrder({
     cfg,
-    store: mergeAuthProfileStores(mainStore, beforeLocal),
+    store: mergeAuthProfileStores(mainStore, localStore),
     provider: main.provider,
     readinessMode: "read-only",
   });
@@ -334,6 +323,9 @@ function wouldChangeEffectiveAccountOrder(params: {
     provider: main.provider,
     readinessMode: "read-only",
   });
+  if (beforeOrder.length === 0) {
+    return false;
+  }
   return JSON.stringify(beforeOrder) !== JSON.stringify(afterOrder);
 }
 
@@ -353,6 +345,7 @@ function shouldRemoveLocalOAuthShadow(params: {
   if (
     !main ||
     isLegacyOAuthRef(local.oauthRef) ||
+    isPendingOAuthRefreshFence(local) ||
     local.provider !== main.provider ||
     local.setup !== undefined ||
     main.setup !== undefined ||
@@ -361,12 +354,10 @@ function shouldRemoveLocalOAuthShadow(params: {
     !coversRefreshGrantLifetime(local, main, now) ||
     wouldChangeEffectiveAccountOrder({
       cfg,
-      local,
       localStore,
       mainStore,
       profileId,
       main,
-      now,
     })
   ) {
     return false;
@@ -376,7 +367,7 @@ function shouldRemoveLocalOAuthShadow(params: {
   }
   if (
     (hasUsableOAuthCredential(local, { now, refreshMarginMs: 0 }) ||
-      hasRefreshableOAuthGrant(local, now)) &&
+      hasUsableLocalRefreshGrant(local, now)) &&
     isProfileUsageUnusable(mainUsageStats, now)
   ) {
     return false;
@@ -464,7 +455,7 @@ function removeStaleProfilesFromStore(params: {
   now: number;
 }): string[] {
   const removedProfileIds: string[] = [];
-  const { profiles, usageStats, lastGood } = params.store;
+  const { profiles } = params.store;
   for (const profileId of params.profileIds) {
     const local = profiles[profileId];
     const main = params.mainStore.profiles[profileId];
@@ -482,21 +473,8 @@ function removeStaleProfilesFromStore(params: {
     ) {
       continue;
     }
-    delete profiles[profileId];
-    delete usageStats?.[profileId];
-    if (lastGood) {
-      for (const [provider, lastGoodProfileId] of Object.entries(lastGood)) {
-        if (lastGoodProfileId === profileId) {
-          delete lastGood[provider];
-        }
-      }
-    }
+    retireProfileFromStore(params.store, profileId);
     removedProfileIds.push(profileId);
-  }
-  if (removedProfileIds.length > 0) {
-    params.store.usageStats =
-      usageStats && Object.keys(usageStats).length > 0 ? usageStats : undefined;
-    params.store.lastGood = lastGood && Object.keys(lastGood).length > 0 ? lastGood : undefined;
   }
   return removedProfileIds;
 }
