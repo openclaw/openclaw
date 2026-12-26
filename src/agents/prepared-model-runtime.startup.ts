@@ -13,6 +13,7 @@ export class PreparedModelRuntimeStartup {
   constructor(
     private readonly host: {
       replacement: PreparedModelRuntimeReplacement;
+      background: boolean;
       owners: () => Iterable<PreparedModelRuntimeOwner>;
       isCurrent: () => boolean;
       timeoutMs: number;
@@ -78,6 +79,9 @@ export class PreparedModelRuntimeStartup {
         this.host.warn(`background model runtime publication failed: ${String(error)}`);
       }
     });
-    return Promise.race([publication, this.release]).finally(() => clearTimeout(timer));
+    const completion = this.host.background
+      ? publication
+      : Promise.race([publication, this.release]);
+    return completion.finally(() => clearTimeout(timer));
   }
 }

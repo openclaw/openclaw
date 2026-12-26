@@ -100,7 +100,11 @@ async function startOwnedGatewayChild(
       );
     }
   };
-  const launchReady = async (initial: boolean, attempt = 1) => {
+  const launchReady = async (
+    initial: boolean,
+    attempt = 1,
+    onListening = initial ? params.onListening : undefined,
+  ) => {
     lifetime.assertOpen();
     const gatewayArgs = setup.buildGatewayArgs();
     const prepared = lifetime.controller
@@ -153,10 +157,10 @@ async function startOwnedGatewayChild(
     }
     lifetime.assertOpen();
     const health = { baseUrl: launch.baseUrl, logs, child, getChildFailure, timeoutMs: 120_000 };
-    if (initial) {
+    if (initial || onListening) {
       await waitForGatewayListening(health);
       lifetime.assertOpen();
-      await params.onListening?.({
+      await onListening?.({
         attempt,
         baseUrl: launch.baseUrl,
         wsUrl: launch.wsUrl,
@@ -290,6 +294,7 @@ async function startOwnedGatewayChild(
     },
     restartAfterStateMutation(
       mutateState: (context: QaGatewayChildStateMutationContext) => Promise<void>,
+      onListening?: typeof params.onListening,
     ) {
       return lifetime.run(async () => {
         await stopAttempt();
@@ -297,7 +302,7 @@ async function startOwnedGatewayChild(
         await closeQaRuntimeStores(tempRoot);
         const replacementLogMark = output.mark();
         try {
-          await launchReady(false);
+          await launchReady(false, 1, onListening);
         } catch (error) {
           if (
             !needsQaGatewayMigrationRestart(
@@ -312,7 +317,7 @@ async function startOwnedGatewayChild(
           );
           output.push("internal", retryBuffer);
           stdoutLog.write(retryBuffer);
-          await launchReady(false);
+          await launchReady(false, 2, onListening);
         }
       });
     },

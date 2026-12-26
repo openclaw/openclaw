@@ -100,6 +100,7 @@ export type { PreparedModelCatalogRefreshOptions } from "./prepared-model-runtim
 
 const log = createSubsystemLogger("agents/prepared-model-runtime");
 const DEFAULT_MODEL_RUNTIME_BUILD_TIMEOUT_MS = 120_000;
+const BACKGROUND_STARTUP_BUILD_TIMEOUT_MULTIPLIER = 5;
 let modelRuntimeBuildTimeoutMs = DEFAULT_MODEL_RUNTIME_BUILD_TIMEOUT_MS;
 
 const owners = new Map<string, PreparedModelRuntimeOwner>();
@@ -511,9 +512,10 @@ export function refreshPreparedModelRuntimeSnapshots(
   const isPublicationCurrent = () =>
     requestEpoch === refreshRequestEpoch && options.isPublicationCurrent?.() !== false;
   const startup =
-    options.startup === true && options.catalogMode === "static" && replacement
+    options.startup && options.catalogMode === "static" && replacement
       ? new PreparedModelRuntimeStartup({
           replacement,
+          background: options.startup === "background",
           owners: () => owners.values(),
           isCurrent: () => pendingModelRuntimeReplacement === replacement && isPublicationCurrent(),
           timeoutMs: modelRuntimeBuildTimeoutMs,
@@ -591,7 +593,11 @@ export function refreshPreparedModelRuntimeSnapshots(
           agentBuildCompletions,
           gatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive(),
           isPublicationCurrent,
-          buildTimeoutMs: modelRuntimeBuildTimeoutMs,
+          buildTimeoutMs: !startup
+            ? modelRuntimeBuildTimeoutMs
+            : options.startup === "background"
+              ? modelRuntimeBuildTimeoutMs * BACKGROUND_STARTUP_BUILD_TIMEOUT_MULTIPLIER
+              : undefined,
           progress: startup?.progress,
           acquisitionSignal,
           onPluginGenerationRetired: modelRuntimeRecovery.recoverPlugin,
