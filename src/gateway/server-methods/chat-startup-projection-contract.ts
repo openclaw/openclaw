@@ -5,7 +5,7 @@ export type ChatStartupProjectionReadParams = {
   agentId: string;
   sessionKey?: string;
   sessionEntry?: ChatMetadataSessionEntry;
-  readPolicy?: "current" | "ready";
+  readPolicy?: "current" | "ready" | "on-demand";
 };
 
 export type ChatStartupProjectionResult = {

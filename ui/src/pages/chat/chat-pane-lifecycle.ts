@@ -67,7 +67,7 @@ import {
   applySelectedChatAgent,
   refreshChatModelAuthStatus,
   refreshChatMetadata,
-  retireChatMetadataRequests,
+  disposeChatMetadataBinding,
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { publishChatWorkContext } from "./chat-work-context.ts";
@@ -740,7 +740,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       cancelChatModelRecovery(this.state);
       retireInitialChatSnapshot(this.state);
       chatAvatars.invalidateChatAvatarCache(this.state);
-      retireChatMetadataRequests(this.state);
+      disposeChatMetadataBinding(this.state);
       if (this.suppressStagedAttachmentHandoffOnDisconnect) {
         discardStateStagedAttachments(this.state);
       } else {

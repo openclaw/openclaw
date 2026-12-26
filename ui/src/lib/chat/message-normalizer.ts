@@ -209,17 +209,21 @@ export function resolveMessageRole(message: unknown): string {
     : (readStringField(m, "role") ?? "unknown");
 }
 
-export function isRealUserInput(value: unknown): boolean {
+export function isRealUserInput(value: unknown, mode?: "transcript"): boolean {
   const message = asOptionalRecord(value);
   const role = message?.role;
-  if (message?.display === false || typeof role !== "string" || role.toLowerCase() !== "user") {
+  if (
+    message?.display === false ||
+    typeof role !== "string" ||
+    (mode === "transcript" ? role : role.toLowerCase()) !== "user"
+  ) {
     return false;
   }
   const kind = asOptionalRecord(message?.provenance)?.kind;
   return (
-    kind !== "inter_session" &&
+    (mode === "transcript" || kind !== "inter_session") &&
     kind !== "internal_system" &&
-    normalizeRoleForGrouping(resolveMessageRole(message)) === "user"
+    resolveMessageRole(message) === role
   );
 }
 

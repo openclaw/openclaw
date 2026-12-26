@@ -6,7 +6,7 @@ import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import "./chat-audio-player.tsx";
 import "./chat-svg-attachment.tsx";
 import "./chat-video-player.tsx";
-import { CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
+import { CompactAttachmentCard } from "./chat-attachment-card-header.tsx";
 import {
   isCrossOriginHttpSource,
   safeAttachmentHref,

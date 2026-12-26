@@ -3,6 +3,7 @@
 import { gatewayCredentialScope, PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { takeEarlyGatewaySubscription } from "../api/gateway-boot.ts";
+import { challengeConnect } from "../api/gateway-handshake.test-support.ts";
 import {
   getLatestWebSocket,
   MockWebSocket,
@@ -194,17 +195,24 @@ it.each(["/dashboard/main", "/dashboard/main/abcdef12"])(
   },
 );
 
+async function challengeEarlyGateway(nonce: string) {
+  if (!early) {
+    throw new Error("Expected an early Gateway");
+  }
+  const { ws: socket, connectFrame: connect } = await challengeConnect(
+    early.transport.client,
+    nonce,
+  );
+  expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual(["connect"]);
+  return { socket, connect };
+}
+
 it("requests a small first dashboard page with expandable tool output", async () => {
   window.history.replaceState({}, "", "/dashboard/main/dashboard/proof");
   early = startEarlyApplicationGateway(prepareApplicationStartup());
   expect(early).toBeDefined();
   expect(wsInstances).toHaveLength(1);
-  const socket = getLatestWebSocket();
-  socket.emitOpen();
-  socket.emitConnectChallenge({ nonce: "dashboard-early", ts: 1_800_000_000_000 });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual(["connect"]);
-  const connect = JSON.parse(socket.sent[0]!);
+  const { socket, connect } = await challengeEarlyGateway("dashboard-early");
   socket.emitMessage(
     gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
   );
@@ -271,11 +279,7 @@ function prepareWarmSnapshot(pathname = "/chat/main/warm", savedKey = "agent:mai
 }
 
 async function connectWarmGateway() {
-  const socket = getLatestWebSocket();
-  socket.emitOpen();
-  socket.emitConnectChallenge({ nonce: "warm-early", ts: 1_800_000_000_000 });
-  await vi.advanceTimersByTimeAsync(0);
-  const connect = JSON.parse(socket.sent[0]!);
+  const { socket, connect } = await challengeEarlyGateway("warm-early");
   socket.emitMessage(
     gatewaySuccessFrame(connect.id, {
       type: "hello-ok",

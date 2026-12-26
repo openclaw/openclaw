@@ -343,27 +343,47 @@ export function revalidateChatMetadata(
   return beginChatMetadataRequest(client, metadataEntryFor(client, scope), true);
 }
 
+export function publishChatWorkerProfile(
+  client: GatewayBrowserClient,
+  scope: ChatMetadataParams,
+  profileId: string | undefined,
+): void {
+  notifyChatMetadataListeners(metadataEntryFor(client, scope), {
+    type: "worker-profile",
+    profileId,
+  });
+}
+
 export function beginChatMetadataPublication(
   client: GatewayBrowserClient,
   scope: ChatMetadataParams,
 ) {
   const entry = metadataEntryFor(client, scope);
   const { isCurrent, publish } = preparePublication(entry);
+  const revision = ++entry.refreshRevision;
+  let pending = true;
   notifyChatMetadataListeners(entry, { type: "loading", startup: true });
+  const finishWorkerProfile = (update: ChatMetadataUpdate) => {
+    if (pending && entry.refreshRevision === revision) {
+      pending = false;
+      notifyChatMetadataListeners(entry, update);
+    }
+  };
   return {
     isCurrent,
     publish,
-    publishWorkerProfile(profileId: string) {
-      if (isCurrent()) {
-        notifyChatMetadataListeners(entry, { type: "worker-profile", profileId });
-      }
+    publishWorkerProfile(profileId: string | undefined) {
+      finishWorkerProfile({ type: "worker-profile", profileId });
+    },
+    failWorkerProfile() {
+      finishWorkerProfile({ type: "worker-profile-failed" });
     },
   };
 }
 
 export function retireChatMetadataRefresh(client: GatewayBrowserClient, scope: ChatMetadataParams) {
   const entry = metadataEntryFor(client, scope);
-  entry.refreshRevision += 1;
+  entry.catalogRevision += 1;
   entry.refreshAfter = undefined;
   const previous = entry.refresh;
   entry.refresh = undefined;
@@ -381,12 +401,13 @@ export function loadChatMetadataRefresh(
   }
   peekModelCatalog(client, scope);
   const previous = entry.refresh;
+  const sameRefresh =
+    previous?.revision === entry.refreshRevision && !previous.controller.signal.aborted;
   const startupOwnsMetadata =
-    options?.kind === undefined &&
-    previous?.revision === entry.refreshRevision &&
-    !previous.controller.signal.aborted &&
-    !previous.metadataRequired;
-  const metadataRequired = options?.kind !== "startup" && !startupOwnsMetadata;
+    options?.kind === undefined && sameRefresh && !previous.metadataRequired;
+  const metadataRequired =
+    (options?.kind !== "startup" && !startupOwnsMetadata) ||
+    (sameRefresh && previous.phase === "inactive" && previous.metadataRequired);
   if (previous?.phase === "waiting" && !previous.controller.signal.aborted) {
     previous.metadataRequired ||= metadataRequired;
     previous.revalidateMetadata = options?.revalidateMetadata ?? previous.revalidateMetadata;
@@ -396,10 +417,8 @@ export function loadChatMetadataRefresh(
     return previous;
   }
   if (
-    previous &&
-    !previous.controller.signal.aborted &&
+    sameRefresh &&
     previous.phase !== "inactive" &&
-    previous.revision === entry.refreshRevision &&
     previous.catalogRevision === entry.catalogRevision &&
     !options?.revalidateMetadata &&
     (!metadataRequired || previous.metadataRequired || options?.kind === undefined)
@@ -409,19 +428,24 @@ export function loadChatMetadataRefresh(
   const requestedRevision = entry.refreshRevision;
   const requestedCatalogRevision = entry.catalogRevision;
   const startupCatalog =
-    previous?.revision === requestedRevision &&
-    !previous.controller.signal.aborted &&
+    sameRefresh &&
     previous.catalogRevision === requestedCatalogRevision &&
     previous.phase !== "inactive" &&
     options?.kind === "metadata"
       ? previous.catalog
       : undefined;
   const catalog = createDeferredCore<ModelCatalogResult | undefined>();
+  const commands = createDeferredCore();
+  const settleCommands = () => commands.resolve();
   const completed = createDeferredCore();
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   const record: ChatMetadataRefreshRecord = {
     controller: entry.catalogController,
     catalog: catalog.promise,
+    commandsSettled: commands.promise,
+    get commandsRetired() {
+      return !entry.writer;
+    },
     completed: completed.promise,
     revision: requestedRevision,
     catalogRevision: requestedCatalogRevision,
@@ -459,6 +483,7 @@ export function loadChatMetadataRefresh(
       if (!active) {
         record.phase = "inactive";
         catalog.resolve(undefined);
+        commands.resolve();
         completed.resolve();
         entry.release();
         return;
@@ -475,6 +500,7 @@ export function loadChatMetadataRefresh(
           : loadChatMetadata(client, scope)
         : Promise.resolve();
       void catalogRead.then(catalog.resolve, catalog.reject);
+      void metadataRead.then(settleCommands, settleCommands);
       void Promise.allSettled([metadataRead, catalog.promise]).then(() => {
         completed.resolve();
         entry.release();

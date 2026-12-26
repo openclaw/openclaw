@@ -360,30 +360,6 @@ export function normalizeChatFastModeInput(raw: string): FastMode | undefined {
   return undefined;
 }
 
-export function resolveChatFastModeStatus(session: GatewaySessionRow | undefined): string {
-  const mode = session?.effectiveFastMode ?? session?.fastMode;
-  const value =
-    mode === "auto"
-      ? t("chat.commandResults.fast.autoValue", {
-          seconds: String(session?.fastAutoOnSeconds ?? 60),
-        })
-      : mode === "ultrafast"
-        ? t("chat.modelControls.ultrafast")
-        : t(mode === true ? "chat.commandResults.fast.on" : "chat.commandResults.fast.off");
-  const source = session?.effectiveFastModeSource;
-  const sourceSuffix =
-    source === "session"
-      ? t("chat.commandResults.fast.sourceSession")
-      : source === "agent"
-        ? t("chat.commandResults.fast.sourceAgent")
-        : source === "config"
-          ? t("chat.commandResults.fast.sourceModel")
-          : source === "default"
-            ? t("chat.commandResults.fast.sourceDefault")
-            : "";
-  return `${t("chat.commandResults.fast.current", { value })}${sourceSuffix}.`;
-}
-
 function resolveFastModeProvider(
   value: string,
   catalog: ModelCatalogEntry[],

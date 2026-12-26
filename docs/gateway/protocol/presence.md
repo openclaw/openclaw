@@ -53,7 +53,8 @@ or a delta:
 - **Mismatch:** request `system-presence` with `{ "snapshot": true }` to receive a reset. Without that parameter, the method returns a plain array.
 
 The roster in the hello is not a base for deltas. The first event after each connect is a
-reset. Slow clients can miss events, so expect a reset at any time.
+reset. When the Control UI opens a chat, the first roster can arrive after the initial
+history response. Slow clients can miss events, so expect a reset at any time.
 
 **Start events on demand.** Advertise `hello-presence-self`, `presence-deltas`, and
 `presence-on-demand` as a Control UI operator, and check that the Gateway lists

@@ -101,6 +101,19 @@ function remoteCommand(name: string, description: string) {
 }
 
 describe("refreshSlashCommands", () => {
+  it("does not reuse commands from a previous connection when the first demand fails", async () => {
+    const { client, request, refresh } = catalogFixture();
+    request
+      .mockResolvedValueOnce(commandResult("previous_viewer"))
+      .mockRejectedValueOnce(new Error("unavailable"));
+    await refresh("agent:main:shared");
+    expect(commandByName("previous_viewer")).toBeDefined();
+    vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
+    await refresh("agent:main:shared");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(commandByName("previous_viewer")).toBeUndefined();
+    expect(commandByName("new")).toBeDefined();
+  });
   it("keeps managed command catalogs scoped to the session when the same viewer switches chats", async () => {
     const { request, refresh } = catalogFixture();
     request.mockResolvedValueOnce(commandResult("notes_alex"));
@@ -221,6 +234,54 @@ describe("refreshSlashCommands", () => {
     await refresh();
     expect(request).toHaveBeenCalledTimes(2);
     expect(commandByName("help")).toMatchObject({ key: "help", executeLocal: true });
+  });
+
+  it.each(["failed", "denied"])(
+    "does not publish a %s fallback as a session catalog",
+    async (mode) => {
+      const { client, request } = catalogFixture();
+      if (mode === "denied") {
+        vi.spyOn(client, "hello", "get").mockReturnValue(
+          gatewayHelloForMethods(["commands.list"], []),
+        );
+      } else {
+        request.mockRejectedValue(new Error("offline"));
+      }
+      const onResolved = vi.fn();
+      await refreshSlashCommands({
+        client,
+        agentId: "main",
+        sessionKey: "agent:main:shared",
+        onResolved,
+      });
+      expect(commandByName("help")).toMatchObject({ key: "help", executeLocal: true });
+      expect(onResolved).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(mode === "denied" ? 0 : 1);
+    },
+  );
+
+  it("retains a cached session catalog when a later refresh fails", async () => {
+    vi.useFakeTimers();
+    const { client, request } = catalogFixture();
+    request.mockResolvedValueOnce(commandResult("saved_skill"));
+    request.mockRejectedValueOnce(new Error("offline"));
+    const onResolved = vi.fn();
+    const refresh = () =>
+      refreshSlashCommands({
+        client,
+        agentId: "main",
+        sessionKey: "agent:main:shared",
+        onResolved,
+      });
+    await refresh();
+    vi.advanceTimersByTime(60_001);
+    await refresh();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(onResolved).toHaveBeenCalledTimes(2);
+    expect(onResolved).toHaveBeenLastCalledWith(
+      expect.arrayContaining([expect.objectContaining({ name: "saved_skill" })]),
+    );
+    expect(commandByName("saved_skill")).toBeDefined();
   });
 
   it("coalesces duplicate refreshes for the same agent", async () => {

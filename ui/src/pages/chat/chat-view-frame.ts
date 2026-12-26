@@ -26,7 +26,7 @@ import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   buildPendingInputQueueItems,
   getChatPendingInputs,
-  isPendingInputDismissHidden,
+  displayChatPendingInputs,
   mutateChatPendingInput,
 } from "./chat-pending-inputs.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
@@ -189,14 +189,7 @@ export function createChatViewFrame(
       )
     : undefined;
   const pendingInputs = props.historyState ? getChatPendingInputs(props.historyState) : undefined;
-  const displayedPendingInputs = pendingInputs
-    ? [
-        ...pendingInputs.page.items.filter(
-          (input) => !input.queued && !isPendingInputDismissHidden(pendingInputs, input.id),
-        ),
-        ...pendingInputs.queuedInputs,
-      ]
-    : undefined;
+  const displayedPendingInputs = displayChatPendingInputs(pendingInputs);
   const commentSourceBubbles = () => props.transcript.messageElements?.elements.values();
   const openSelectionComment = async (
     selection: ChatSelectionSource,

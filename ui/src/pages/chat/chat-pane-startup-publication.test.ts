@@ -5,6 +5,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 
 const session = (key: string): GatewaySessionRow => ({
@@ -14,6 +15,49 @@ const session = (key: string): GatewaySessionRow => ({
   kind: "direct",
   updatedAt: 1,
 });
+
+it.each([
+  { status: "failed", lastRunId: "saved", early: true },
+  { status: "timeout", lastRunId: "saved", early: true },
+  { status: "failed", lastRunId: undefined, early: false },
+  { status: "done", lastRunId: "saved", early: false },
+] as const)(
+  "requests provider status once on reopen ($status, run=$lastRunId)",
+  async ({ status, lastRunId, early }) => {
+    const row = { ...session("reopened"), status, lastRunId };
+    const other = { ...session("other"), status: "failed" as const, lastRunId: "unrelated" };
+    const history = createDeferred<unknown>();
+    const readHistory = vi.fn(() => history.promise);
+    const auth = vi.fn(() => ({ ts: 42, providers: [] }));
+    const { sessions, mount } = createMountedPanes([row, other], "main", undefined, {
+      "chat.startup": readHistory,
+      "chat.history": readHistory,
+      "models.authStatus": auth,
+    });
+    await sessions.refresh({ agentId: "main", force: true });
+    const pane = mount(row.key);
+    await pane.updateComplete;
+    pane.disconnectedCallback();
+    pane.connectedCallback();
+    try {
+      await waitForSolid(() => expect(readHistory).toHaveBeenCalledOnce());
+      await pane.updateComplete;
+      expect(getChatHistoryLoadState(pane.state).phase).toBe("in-flight");
+      expect(auth).toHaveBeenCalledTimes(early ? 1 : 0);
+      if (early) {
+        await waitForSolid(() => expect(pane.state.modelAuthStatusResult?.ts).toBe(42));
+      }
+    } finally {
+      history.resolve({ messages: [], sessionInfo: row, sessionId: row.sessionId });
+    }
+    await waitForSolid(() => {
+      expect(getChatHistoryLoadState(pane.state).phase).toBe("committed");
+      expect(pane.state.modelAuthStatusResult?.ts).toBe(42);
+    });
+    expect(auth).toHaveBeenCalledOnce();
+    expect(auth).toHaveBeenCalledWith("models.authStatus", { agentId: "main" }, undefined);
+  },
+);
 
 it("publishes placement status without admitting another transcript message", async () => {
   const row = session("placement-publication");

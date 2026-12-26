@@ -5,6 +5,8 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../../test-utils/gateway-scheduler-clock.js";
+import { createBroadcastPeer } from "../server-broadcast.test-support.js";
+import { GatewayClientRegistry } from "./client-registry.js";
 import { createPresencePublisher } from "./presence-events.js";
 
 function setup(prepare: () => Promise<void> | undefined = () => undefined) {
@@ -107,3 +109,132 @@ it.each([false, true])("coalesces pending preparation and joins shutdown=%s", as
     preparation.resolve();
   }
 });
+
+const retryDelays = [200, 400, 800, 1_600, 3_200, 5_000];
+
+it("retires failed roster preparation until a fresh publication", async () => {
+  const prepare = vi
+    .fn<() => Promise<void> | undefined>()
+    .mockRejectedValue(new Error("unavailable"));
+  const { publisher, advance, clock, broadcast } = setup(prepare);
+  publisher.publish();
+  await advance(200, 0);
+  for (const delay of retryDelays) {
+    await advance(delay, 0);
+  }
+  expect(prepare).toHaveBeenCalledTimes(7);
+  expect(clock.armedAtMs).toBeNull();
+  prepare.mockReturnValue(undefined);
+  await advance(60_000, 0);
+  publisher.publish();
+  publisher.publish();
+  await advance(200, 1);
+  expect(broadcast.mock.lastCall?.[2].stateVersion.presence).toBe(3);
+});
+
+it("starts a fresh retry series for changes during the final preparation", async () => {
+  const held = createDeferred();
+  const prepare = vi
+    .fn<() => Promise<void> | undefined>()
+    .mockRejectedValue(new Error("unavailable"));
+  const { publisher, advance, clock, broadcast } = setup(prepare);
+  publisher.publish();
+  await advance(200, 0);
+  for (const delay of retryDelays.slice(0, -1)) {
+    await advance(delay, 0);
+  }
+  prepare.mockReturnValueOnce(held.promise);
+  const last = clock.advanceBy(5_000);
+  publisher.publish();
+  held.reject(new Error("unavailable"));
+  await last;
+  await advance(200, 0);
+  expect(prepare).toHaveBeenCalledTimes(8);
+  prepare.mockReturnValue(undefined);
+  await advance(200, 1);
+  expect(broadcast.mock.lastCall?.[2].stateVersion.presence).toBe(2);
+  expect(clock.armedAtMs).toBeNull();
+});
+
+it("coalesces a new publication without inheriting a queued backoff", async () => {
+  const prepare = vi
+    .fn<() => Promise<void> | undefined>()
+    .mockRejectedValue(new Error("unavailable"));
+  const { publisher, advance, broadcast } = setup(prepare);
+  publisher.publish();
+  await advance(200, 0);
+  await advance(200, 0);
+  prepare.mockReturnValue(undefined);
+  publisher.publish();
+  await advance(199, 0);
+  publisher.publish();
+  await advance(1, 1);
+  expect(broadcast.mock.lastCall?.[2].stateVersion.presence).toBe(3);
+  await advance(5_000, 1);
+});
+
+it.each(["exhausted", "recovered", "disconnected", "superseded", "stopped"] as const)(
+  "bounds delayed roster preparation for the current connection (%s)",
+  async (outcome) => {
+    const clock = createGatewaySchedulerClock();
+    const scheduler = createTestGatewayScheduler(clock.clock);
+    const controller = new AbortController();
+    const { client } = createBroadcastPeer("joining", false, {
+      caps: ["chat-startup-commands-on-demand"],
+    });
+    client.connectionSignal = controller.signal;
+    client.presenceDeferred = false;
+    client.webSocket = { ping: vi.fn(), once: vi.fn(), off: vi.fn() };
+    const clients = new GatewayClientRegistry([client]);
+    const targeted = vi.fn();
+    const broadcast = vi.fn();
+    const prepare = vi
+      .fn<() => Promise<void> | undefined>()
+      .mockReturnValueOnce(undefined)
+      .mockRejectedValue(new Error("unavailable"));
+    let version = 0;
+    const publisher = createPresencePublisher({
+      scheduler,
+      broadcast,
+      prepare,
+      recipients: { clients, broadcastToConnIds: targeted },
+      incrementPresenceVersion: () => ++version,
+      getHealthVersion: () => 1,
+    });
+    onTestFinished(async () => {
+      controller.abort();
+      publisher.stop();
+      await scheduler.stop();
+    });
+    clients.initialPresence.hold(client);
+    publisher.publish();
+    await clock.advanceBy(200);
+    expect(broadcast.mock.lastCall?.[2].excludeConnIds).toEqual(new Set([client.connId]));
+    clients.initialPresence.prepareSubscription(client, { initialHistory: {} })?.settle();
+    await clock.advanceBy(0);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    if (outcome === "exhausted") {
+      for (const delay of retryDelays) {
+        await clock.advanceBy(delay);
+      }
+      expect(prepare).toHaveBeenCalledTimes(8);
+    } else {
+      prepare.mockReturnValue(undefined);
+      if (outcome === "disconnected") {
+        controller.abort();
+      } else if (outcome === "superseded") {
+        publisher.publish();
+      } else if (outcome === "stopped") {
+        publisher.stop();
+      }
+      await clock.advanceBy(200);
+    }
+    expect(clock.armedAtMs).toBeNull();
+    expect(targeted).toHaveBeenCalledTimes(outcome === "recovered" ? 1 : 0);
+    expect(broadcast).toHaveBeenCalledTimes(outcome === "superseded" ? 2 : 1);
+    if (outcome === "recovered") {
+      expect(targeted.mock.lastCall?.[2]).toEqual(new Set([client.connId]));
+      expect(targeted.mock.lastCall?.[3].stateVersion.presence).toBe(1);
+    }
+  },
+);

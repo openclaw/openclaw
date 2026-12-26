@@ -30,7 +30,8 @@ export type ChatMetadataUpdate =
       retireCatalog?: boolean;
     }
   | { type: "loading"; startup?: true }
-  | { type: "worker-profile"; profileId: string }
+  | { type: "worker-profile"; profileId: string | undefined }
+  | { type: "worker-profile-failed" }
   | { type: "result"; result: ChatMetadataResult }
   | { type: "error"; error: unknown };
 export type ChatMetadataPublication = {
@@ -47,6 +48,8 @@ export type ChatMetadataRequest = {
 };
 export type ChatMetadataRefresh = {
   catalog: Promise<ModelCatalogResult | undefined>;
+  commandsSettled: Promise<void>;
+  readonly commandsRetired: boolean;
   completed: Promise<void>;
   isCurrent: () => boolean;
 };

@@ -655,6 +655,7 @@ export async function attachAuthenticatedGatewayConnect(
     });
     return;
   }
+  const startPresenceGrace = context.handler.clients.initialPresence.hold(nextClient);
   profileLifecycle.bind(nextClient);
   if (!bindGatewayConnectOperatorAccess(context, nextClient)) {
     return;
@@ -764,7 +765,20 @@ export async function attachAuthenticatedGatewayConnect(
     );
   }
 
-  await sendGatewayHello(context, state, pluginSurfaceUrls, authenticatedUserProfile?.profileId);
+  await sendGatewayHello(
+    startPresenceGrace
+      ? {
+          ...context,
+          onHelloDelivered: () => {
+            startPresenceGrace();
+            context.onHelloDelivered();
+          },
+        }
+      : context,
+    state,
+    pluginSurfaceUrls,
+    authenticatedUserProfile?.profileId,
+  );
 
   scheduleGatewayConnectProfileSync({
     context,

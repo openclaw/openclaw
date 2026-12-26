@@ -50,6 +50,12 @@ test("publishes cold pinned startup commands without retaining worker policy acr
   });
   try {
     await harness.refresh();
+    const lean = await harness.runtime.readStartup({ ...scope, readPolicy: "on-demand" });
+    expect(lean?.metadata).toEqual({
+      swarmEnabled: true,
+      requiredWorkerInferenceProfileId: "dedicated",
+    });
+    expect(lean?.commandsRevision).toBeUndefined();
     const startup = await client.request<ChatMetadataResponse>("chat.startup", scope);
     const published = beginChatMetadataPublication(client, scope).publish(startup);
     expect(published.requiredWorkerInferenceProfileId).toBe("dedicated");

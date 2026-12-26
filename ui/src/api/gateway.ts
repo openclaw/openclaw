@@ -57,6 +57,7 @@ import {
   type GatewayHelloOk,
 } from "./gateway-connect-plan.ts";
 import { resolveMaxInboundSilenceMs } from "./gateway-heartbeat-policy.ts";
+import { restoreHelloCatalog } from "./gateway-hello-cache.ts";
 import type { GatewayHelloFeatureCatalog } from "./gateway-hello-feature-catalog.ts";
 import { traceGatewayRequest } from "./gateway-request-trace.ts";
 import { requestTalkCatalog } from "./gateway-talk-catalog.ts";
@@ -176,7 +177,6 @@ export class GatewayBrowserClient {
   readonly #chatEvents = new GatewayChatEvents((reason) => this.forceReconnect(reason));
   #scopeUpgradeRuntime: Promise<GatewayScopeUpgrade> | null = null;
   #helloFeatureCatalog?: GatewayHelloFeatureCatalog | false;
-  #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
   #lastInboundActivityAt = watchTime();
   #silenceCheckedAt = watchTime();
@@ -252,20 +252,28 @@ export class GatewayBrowserClient {
           remoteIngress: this.#remoteIngress,
           pendingDeviceTokenRetry: this.#deviceTokenRetry === "pending",
         });
+        if (
+          this.#helloFeatureCatalog === undefined &&
+          !this.#remoteIngress &&
+          this.#opts.offlineRecoveryScope
+        ) {
+          const deadline = Promise.withResolvers<undefined>();
+          const timer = setTimeout(deadline.resolve, 100);
+          const catalog = await Promise.race([
+            restoreHelloCatalog(this.#opts, plan.params),
+            deadline.promise,
+          ]);
+          clearTimeout(timer);
+          context.assertCurrent();
+          this.#helloFeatureCatalog = catalog;
+        }
         if (this.#helloFeatureCatalog) {
-          plan.params.caps = this.#helloFeatureCatalog.offer(plan.params.caps);
+          plan.params.caps = this.#helloFeatureCatalog.offer(
+            plan.params.caps,
+            plan.params.modelCatalog,
+          );
         } else if (this.#helloFeatureCatalog !== false) {
           (plan.params.caps ??= []).push("hello-feature-catalog-v1");
-          void import("./gateway-hello-feature-catalog.ts").then(
-            ({ GatewayHelloFeatureCatalog }) => {
-              this.#helloFeatureCatalog ??= new GatewayHelloFeatureCatalog(this.#pendingFeatures);
-              this.#pendingFeatures = undefined;
-            },
-            () => {
-              this.#helloFeatureCatalog = false;
-              this.#pendingFeatures = undefined;
-            },
-          );
         }
         if (this.#deviceTokenRetry === "pending" && plan.selectedAuth.authDeviceToken) {
           this.#deviceTokenRetry = "spent";
@@ -553,8 +561,9 @@ export class GatewayBrowserClient {
   #handleConnectHello(hello: GatewayHelloOk, plan: ConnectPlan) {
     const catalog = this.#helloFeatureCatalog;
     const features = hello.features;
+    const options = this.#remoteIngress || this.#opts.bootstrapToken ? undefined : this.#opts;
     if (catalog && !catalog.disabled) {
-      catalog.accept(hello, plan.params.caps);
+      catalog.accept(hello, plan.params, options);
     } else if (features?.catalogUnchanged) {
       if (plan.params.caps?.includes("hello-feature-catalog-v1")) {
         this.#helloFeatureCatalog = false;
@@ -565,8 +574,16 @@ export class GatewayBrowserClient {
         message: "Unsolicited compact hello",
       });
       throw this.#localConnectError;
-    } else if (catalog === undefined) {
-      this.#pendingFeatures = features?.catalogRevision ? structuredClone(features) : undefined;
+    } else if (catalog === undefined && features?.catalogRevision) {
+      void import("./gateway-hello-feature-catalog.ts").then(
+        ({ GatewayHelloFeatureCatalog }) => {
+          if (this.#connectionHello === hello) {
+            this.#helloFeatureCatalog = new GatewayHelloFeatureCatalog();
+            this.#helloFeatureCatalog.accept(hello, plan.params, options);
+          }
+        },
+        () => undefined,
+      );
     }
     this.#connectionHello = hello;
     this.#recovery.value = hello.auth?.recoveryScope ?? "";

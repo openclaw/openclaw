@@ -6,6 +6,7 @@ import {
   normalizeGatewayClientName,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
+import { InitialPresence } from "./initial-presence.js";
 import type { GatewayWsClient } from "./ws-types.js";
 
 type IndexedClient = {
@@ -23,6 +24,7 @@ const SESSION_SUBSCRIPTION_EVENTS = new Set([
 ]);
 
 export class GatewayClientRegistry extends Set<GatewayWsClient> {
+  readonly initialPresence = new InitialPresence();
   readonly #byConnectionId = new Map<string, IndexedClient>();
   readonly #unscopedSessionEventConnIds = new Set<string>();
   readonly #unscopedStreamConnIds = new Set<string>();

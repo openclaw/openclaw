@@ -46,6 +46,7 @@ import {
   resolveChatHistorySelectorError,
 } from "../chat-history-page-cursor.js";
 import { resolveClaudeCliHistoryBinding } from "../cli-session-history.claude.js";
+import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { readPreparedGatewayModelMetadata } from "../server-model-catalog-view.js";
@@ -119,6 +120,15 @@ export async function handleChatHistoryRequest({
   } = params;
   const pageCursor = decodeChatHistoryPageCursor(cursor);
   const controlUi = isControlUiClient(client?.connect.client);
+  const mayDeferCommands =
+    controlUi &&
+    knownState !== undefined &&
+    knownState.commands === undefined &&
+    authorizeOperatorScopesForMethod("commands.list", client?.connect.scopes ?? []).allowed;
+  const commandsOnDemand =
+    mayDeferCommands &&
+    method === "chat.startup" &&
+    hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_STARTUP_COMMANDS_ON_DEMAND);
   const messageId = pageCursor?.messageId ?? wireMessageId;
   const deltaCursor = pageCursor ? undefined : cursor;
   const retainedSessionId = retainedTranscript?.sessionId;
@@ -162,7 +172,8 @@ export async function handleChatHistoryRequest({
               agentId: sessionAgentId,
               sessionKey: canonicalKey,
               sessionEntry: entry,
-              readPolicy: method === "chat.history" ? "ready" : "current",
+              readPolicy:
+                method === "chat.history" ? "ready" : commandsOnDemand ? "on-demand" : "current",
             });
           } catch (error) {
             context.logGateway.debug(
@@ -292,19 +303,24 @@ export async function handleChatHistoryRequest({
         pendingInputs: typeof pendingInputs;
       },
     ) => {
-      const projected = projectOperatorModelRead(modelReadScope, payload);
+      const projected = projectOperatorModelRead(
+        modelReadScope,
+        commandsOnDemand && startupProjection?.metadata
+          ? { ...payload, metadata: startupProjection.metadata }
+          : payload,
+      );
       if (knownState === undefined) {
         return projected;
       }
       const deferCommands =
-        controlUi &&
-        projected.kind === "delta" &&
         projected.metadata !== undefined &&
-        knownState.commands === undefined &&
-        hasGatewayClientCap(
-          client?.connect.caps,
-          GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
-        );
+        (commandsOnDemand ||
+          (mayDeferCommands &&
+            projected.kind === "delta" &&
+            hasGatewayClientCap(
+              client?.connect.caps,
+              GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
+            )));
       const stateRevision = {
         commands:
           startupMetadata && !deferCommands ? startupProjection?.commandsRevision : undefined,

@@ -8,7 +8,7 @@ import { areUiSessionKeysEquivalent } from "../sessions/session-key.ts";
 
 registerModelControlsEnglish();
 
-type ThinkingSessionDefaults = SessionsListResult["defaults"] | undefined;
+export type ThinkingSessionDefaults = SessionsListResult["defaults"] | undefined;
 
 export type ChatThinkingTarget = Pick<
   GatewaySessionRow,
@@ -112,72 +112,6 @@ export function resolveThinkingCommandArgOptionsForSession(
   return options.length > 0
     ? ["default", ...new Set(options.filter((option) => option && option !== "default"))]
     : [];
-}
-
-export function formatThinkingCommandOptionsForSession(
-  session: ChatThinkingTarget | undefined,
-  defaults?: SessionsListResult["defaults"],
-  catalog: readonly ModelCatalogEntry[] = [],
-): string {
-  const levels = resolveThinkingProfileForSession(session, defaults, catalog)?.thinkingLevels;
-  if (levels === undefined) {
-    return t("common.unknown");
-  }
-  const options = levels.map((level) => level.label);
-  return options.length === 0
-    ? t("common.none")
-    : (options.includes("default") ? options : ["default", ...options]).join(", ");
-}
-
-export function resolveThinkingLevelInput(
-  rawLevel: string,
-  session: ChatThinkingTarget | undefined,
-  defaults: ThinkingSessionDefaults,
-  catalog: readonly ModelCatalogEntry[] = [],
-): string | undefined {
-  const normalized = normalizeThinkLevel(rawLevel);
-  if (normalized) {
-    return normalized;
-  }
-  const rawKey = normalizeLowercaseStringOrEmpty(rawLevel);
-  return (resolveThinkingProfileForSession(session, defaults, catalog)?.thinkingLevels ?? [])
-    .map((option) => ({
-      id: normalizeThinkingOptionValue(option.id),
-      label: normalizeLowercaseStringOrEmpty(option.label),
-    }))
-    .find((option) => option.id === rawKey || option.label === rawKey)?.id;
-}
-
-export function isThinkingLevelOptionForSession(
-  session: ChatThinkingTarget | undefined,
-  defaults: ThinkingSessionDefaults,
-  level: string,
-  catalog: readonly ModelCatalogEntry[] = [],
-): boolean | undefined {
-  return resolveThinkingProfileForSession(session, defaults, catalog)?.thinkingLevels?.some(
-    (option) => {
-      const id = normalizeThinkingOptionValue(option.id);
-      return id === level || normalizeThinkLevel(option.label) === level;
-    },
-  );
-}
-
-export function resolveCurrentThinkingLevel(
-  session: ChatThinkingTarget | undefined,
-  defaults: ThinkingSessionDefaults,
-  models: ModelCatalogEntry[],
-): string {
-  const persisted = session?.thinkingLevel?.trim();
-  const profile = resolveThinkingProfileForSession(session, defaults, models);
-  if (persisted) {
-    return (
-      profile?.thinkingLevels?.find(
-        (level) =>
-          normalizeThinkingOptionValue(level.id) === normalizeThinkingOptionValue(persisted),
-      )?.label ?? persisted
-    );
-  }
-  return profile?.thinkingDefault ?? t("common.unknown");
 }
 
 export function resolveChatThinkingSelectState(params: {

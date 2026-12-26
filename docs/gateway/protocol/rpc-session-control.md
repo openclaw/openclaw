@@ -391,11 +391,12 @@ publication may still have succeeded: check the branch and pull request before y
 
 ## Chat history
 
-`chat.history` returns messages that are ready to display. Control tokens, text tool calls, and
-answers that are only `NO_REPLY` are removed. User text is never hidden.
+`chat.history` returns displayable messages without control tokens, text tool calls, or
+`NO_REPLY` answers. User text is never hidden. `chat.inject` (`operator.admin`) appends a message.
 
-`chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation. If
-it has no model details, load `models.list` separately.
+`chat.startup` opens a conversation. Fetch missing model details with `models.list`.
+Control UI clients advertising `chat-startup-commands-on-demand` with `knownState: {}`
+use `commands.list` for missing completions.
 
 Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. Send one of these as
 `cursor`, instead of `offset` or `messageId`:

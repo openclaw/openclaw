@@ -320,6 +320,7 @@ export async function buildBrowserGatewayConnectPlan({
           ...(inlineVideo ? ["session-editor-inline-video"] : []),
           "personal-session-pins",
           "presence-deltas",
+          ...(webClient ? ["chat-startup-commands-on-demand"] : []),
           ...(webClient && opts.foregroundReconnect
             ? ["presence-on-demand", "chat-cursor-commands-on-demand", "chat-history-silent-reply"]
             : []),

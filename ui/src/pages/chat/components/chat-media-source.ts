@@ -2,8 +2,8 @@ import { createChangeListeners } from "../../../../../src/shared/listeners.js";
 import {
   appendChatMediaPlaybackParam,
   waitForChatMediaPlayback,
-  type ChatMediaPlaybackMode,
-} from "./chat-media-playback.ts";
+} from "./chat-media-playback-readiness.ts";
+import type { ChatMediaPlaybackMode } from "./chat-media-playback.ts";
 
 type PlaybackRestore = {
   currentTime: number;

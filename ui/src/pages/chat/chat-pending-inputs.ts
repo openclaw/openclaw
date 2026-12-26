@@ -48,8 +48,12 @@ export function currentPendingInputRevision(): number {
   return pendingInputRevision;
 }
 
-export function isPendingInputDismissHidden(view: ChatPendingInputView, id: string): boolean {
-  return Boolean(view.dismissing?.has(id) || view.dismissed?.has(id));
+export function displayChatPendingInputs(view?: ChatPendingInputView) {
+  return view?.page.items
+    .filter(
+      (input) => !input.queued && !view.dismissing?.has(input.id) && !view.dismissed?.has(input.id),
+    )
+    .concat(view.queuedInputs);
 }
 
 export function reconcileQueuedInputs(
