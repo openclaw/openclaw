@@ -24,7 +24,7 @@ import {
 } from "./session-reset-boundary-event.js";
 import { resolveResetBoundaryHeaderCwd } from "./transcript-header.js";
 import {
-  DEFAULT_REPLAY_MAX_MESSAGES,
+  DEFAULT_RESET_TAIL_MESSAGES,
   replayableTranscriptRole,
   selectRecentUserAssistantReplayRecords,
 } from "./transcript-replay.js";
@@ -36,6 +36,7 @@ const RESET_TAIL_ENTRIES = 64;
 function planOrdinaryResetTail(
   newestFirst: readonly unknown[],
   reason: SessionResetBoundaryWrite["reason"],
+  tailMessages: number,
 ): { firstKeptEntryId?: string } | undefined {
   const tail: unknown[] = [];
   let messages = 0;
@@ -60,8 +61,8 @@ function planOrdinaryResetTail(
       tail.unshift(entry);
       messages += replayableTranscriptRole(entry) ? 1 : 0;
     }
-    if (endsSession || messages === DEFAULT_REPLAY_MAX_MESSAGES) {
-      const [firstKept] = selectRecentUserAssistantReplayRecords(tail);
+    if (endsSession || messages >= tailMessages) {
+      const [firstKept] = selectRecentUserAssistantReplayRecords(tail, tailMessages);
       return { firstKeptEntryId: readNonBlankString(asOptionalRecord(firstKept)?.id) };
     }
   }
@@ -99,6 +100,7 @@ function createIndexedBoundaryEvent(
               projection: "reset-tail",
             }).toReversed(),
             boundary.reason,
+            boundary.tailMessages ?? DEFAULT_RESET_TAIL_MESSAGES,
           );
     if (!kept) {
       return undefined;

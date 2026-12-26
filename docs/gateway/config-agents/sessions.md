@@ -53,6 +53,7 @@ and restrict sessions with tool and session policy instead.
       mode: "daily", // daily | idle
       atHour: 4,
       idleMinutes: 60,
+      tailMessages: 6, // recent messages kept by an automatic reset
     },
     resetByType: {
       thread: { mode: "daily", atHour: 4 },
@@ -123,15 +124,17 @@ Gateway and run `openclaw doctor --fix`. It backs up and merges the sessions.
 
 ### Reset policy
 
-| Key              | Default              | Description                                                                                                                                                  |
-| ---------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `reset.mode`     | `none`               | `none` never resets automatically. `daily` resets at `atHour` local time. `idle` resets after `idleMinutes`. With both limits set, the first to expire wins. |
-| `resetByType`    | unset                | Overrides for `direct`, `group`, and `thread`.                                                                                                               |
-| `resetByChannel` | unset                | Overrides by channel id. A match wins over `resetByType` and `reset`.                                                                                        |
-| `resetTriggers`  | `["/new", "/reset"]` | Messages that reset the session. Matching ignores case. Text after the trigger is kept.                                                                      |
+| Key                  | Default              | Description                                                                                                                                                    |
+| -------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reset.mode`         | `none`               | `none` never resets automatically. `daily` resets at `atHour` local time. `idle` resets after `idleMinutes`. With both limits set, the first to expire wins.   |
+| `reset.tailMessages` | `6`                  | Recent user/assistant messages an automatic reset carries into the new session. `0` starts empty. Also accepted in `resetByType` and `resetByChannel` entries. |
+| `resetByType`        | unset                | Overrides for `direct`, `group`, and `thread`.                                                                                                                 |
+| `resetByChannel`     | unset                | Overrides by channel id. A match wins over `resetByType` and `reset`.                                                                                          |
+| `resetTriggers`      | `["/new", "/reset"]` | Messages that reset the session. Matching ignores case. Text after the trigger is kept.                                                                        |
 
 `/new` and `/reset` work in every mode and clear earlier conversation history.
-Automatic resets can carry over recent messages. Heartbeats, automations, and
+Automatic resets carry over up to `tailMessages` recent messages; messages
+carried from an earlier session are not carried again. Heartbeats, automations, and
 other background events do not count as activity.
 
 ### Maintenance
