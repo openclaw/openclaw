@@ -60,10 +60,13 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -79,6 +82,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeWithVelocity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -135,6 +139,7 @@ import java.util.UUID
 @Config(minSdk = 34, maxSdk = 34, qualifiers = "w1000dp-h1000dp-mdpi")
 class RootScreenFoldTest {
   @get:Rule val composeRule = createComposeRule()
+  private val restoration = StateRestorationTester(composeRule)
 
   private val layouts = MutableSharedFlow<WindowLayoutInfo>(replay = 1)
   private val activeCollections = mutableMapOf<Activity, Int>()
@@ -240,6 +245,74 @@ class RootScreenFoldTest {
       keyboard(0)
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.onNodeWithTag("chat-composer-surface").assertDoesNotExist()
+    }
+  }
+
+  @Test
+  fun openingTheDrawerClosesTheKeyboardAndKeepsTheDraft() {
+    withRoot(completed = true, destination = HomeDestination.Chat) {
+      val imm = shadowOf(view.context.getSystemService(InputMethodManager::class.java))
+      val editor = composeRule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("chat-composer-surface")))
+      val mainRoot = composeRule.onNode(isRoot() and hasAnyDescendant(hasTestTag("chat-composer-surface")))
+      val openings =
+        listOf<() -> Unit>(
+          { composeRule.onNodeWithContentDescription("Show Sidebar").performClick() },
+          { mainRoot.performTouchInput { swipeRight(startX = 5f, endX = 400f) } },
+        )
+      editor.performClick().performTextReplacement("Keep this draft")
+      mainRoot.performTouchInput { down(Offset(5f, 300f)) }
+      for (x in listOf(150f, 340f, 150f, 20f)) mainRoot.performTouchInput { moveTo(Offset(x, 300f), delayMillis = 100) }
+      mainRoot.performTouchInput { up() }
+      composeRule.onNodeWithTag("sidebar-close").assertIsNotDisplayed()
+      editor.assertIsFocused().assertTextEquals("Keep this draft")
+      assertTrue("A swipe dragged past halfway and back must keep the keyboard", imm.isSoftInputVisible)
+      for (open in openings) {
+        editor.performClick().performTextReplacement("Keep this draft")
+        assertTrue("The composer must have opened the keyboard", imm.isSoftInputVisible)
+        open()
+        composeRule.onNodeWithTag("sidebar-close").assertIsDisplayed()
+        editor.assertIsNotFocused()
+        assertFalse("The drawer must not open behind the keyboard", imm.isSoftInputVisible)
+        composeRule.onNodeWithTag("sidebar-close").performClick()
+        editor.assertIsDisplayed().assertTextEquals("Keep this draft")
+      }
+    }
+  }
+
+  @Test
+  fun openingADrawerSearchResultEndsTheSearch() {
+    withRoot(completed = true, destination = HomeDestination.Chat) {
+      val imm = shadowOf(view.context.getSystemService(InputMethodManager::class.java))
+      composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
+      composeRule.onNodeWithTag("sidebar-search-toggle").performClick()
+      val search = composeRule.onNodeWithTag("sidebar-search")
+      search.assertIsFocused()
+      assertTrue("The magnifier must open the keyboard", imm.isSoftInputVisible)
+      search.performTextReplacement("Android")
+      openSearchResult("Android QA", "sidebar-drawer")
+      composeRule.onNodeWithTag("sidebar-close").assertIsNotDisplayed()
+      search.assertDoesNotExist()
+      assertFalse("The keyboard must not stay open for a hidden field", imm.isSoftInputVisible)
+      composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
+      composeRule.onNodeWithTag("sidebar-search-toggle").performClick()
+      search.assertTextEquals("Search sessions", "")
+      search.performTextReplacement("Android")
+      composeRule.onNodeWithTag("sidebar-close").performClick()
+      search.assertTextContains("Android").assertIsNotFocused()
+      assertFalse(imm.isSoftInputVisible)
+    }
+  }
+
+  @Test
+  fun permanentSidebarKeepsTheSearchWithoutTakingFocusOnRestore() {
+    withRoot(completed = true, destination = HomeDestination.Chat, width = 1000.dp) {
+      composeRule.onNodeWithTag("sidebar-search-toggle").performClick()
+      val search = composeRule.onNodeWithTag("sidebar-search")
+      search.assertIsFocused().performTextReplacement("Android")
+      openSearchResult("Android QA", "sidebar-permanent")
+      search.assertIsDisplayed().assertTextContains("Android")
+      restoration.emulateSavedInstanceStateRestore()
+      search.assertIsDisplayed().assertTextContains("Android").assertIsNotFocused()
     }
   }
 
@@ -1144,6 +1217,15 @@ class RootScreenFoldTest {
     }
   }
 
+  private fun openSearchResult(
+    title: String,
+    sidebarTag: String,
+  ) {
+    val result = hasText(title) and hasAnyAncestor(hasTestTag(sidebarTag))
+    composeRule.waitUntil { composeRule.onAllNodes(result).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNode(result).performClick()
+  }
+
   private fun emit(features: List<DisplayFeature>) {
     composeRule.runOnIdle { assertTrue(layouts.tryEmit(WindowLayoutInfo(features))) }
     if (!composeRule.mainClock.autoAdvance) composeRule.mainClock.advanceTimeBy(32)
@@ -1170,7 +1252,7 @@ class RootScreenFoldTest {
       ReflectionHelpers.getField<MutableStateFlow<NodeRuntime?>>(model, "runtimeRef").value = runtime
       if (completed) model.requestHomeDestination(destination)
       viewportWidth = width
-      composeRule.setContent {
+      restoration.setContent {
         val activity = requireNotNull(LocalActivity.current)
         view = LocalView.current
         focusManager = LocalFocusManager.current
