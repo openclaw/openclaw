@@ -260,12 +260,12 @@ class RootScreenFoldTest {
           { mainRoot.performTouchInput { swipeRight(startX = 5f, endX = 400f) } },
         )
       editor.performClick().performTextReplacement("Keep this draft")
-      mainRoot.performTouchInput {
-        swipeWithVelocity(start = Offset(5f, 300f), end = Offset(90f, 300f), endVelocity = 0f, durationMillis = 400)
-      }
+      mainRoot.performTouchInput { down(Offset(5f, 300f)) }
+      for (x in listOf(150f, 340f, 150f, 20f)) mainRoot.performTouchInput { moveTo(Offset(x, 300f), delayMillis = 100) }
+      mainRoot.performTouchInput { up() }
       composeRule.onNodeWithTag("sidebar-close").assertIsNotDisplayed()
       editor.assertIsFocused().assertTextEquals("Keep this draft")
-      assertTrue("An abandoned swipe must keep the keyboard", imm.isSoftInputVisible)
+      assertTrue("A swipe dragged past halfway and back must keep the keyboard", imm.isSoftInputVisible)
       for (open in openings) {
         editor.performClick().performTextReplacement("Keep this draft")
         assertTrue("The composer must have opened the keyboard", imm.isSoftInputVisible)

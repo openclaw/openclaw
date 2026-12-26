@@ -160,7 +160,9 @@ fun ShellScreen(
       }
       val focusManager = LocalFocusManager.current
       LaunchedEffect(sidebarDrawerState) {
-        snapshotFlow { sidebarDrawerState.targetValue }.drop(1).collect { focusManager.clearFocus() }
+        snapshotFlow { with(sidebarDrawerState) { if (isAnimationRunning) targetValue else currentValue } }
+          .drop(1)
+          .collect { focusManager.clearFocus() }
       }
       val openChat: () -> Unit = {
         nav.selectTab(Tab.Chat)
