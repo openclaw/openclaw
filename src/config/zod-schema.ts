@@ -1,19 +1,11 @@
 import { z } from "zod";
 import { listAgentEntries } from "../agents/agent-roster.js";
-import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import {
-  DEFAULT_AGENT_ID,
-  normalizeAgentId,
-  normalizeAgentIdSelectorStrict,
-  normalizeMainKey,
-  parseAgentSessionKey,
-} from "../routing/session-key.js";
+import { DEFAULT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import { OpenClawSchemaShape } from "./zod-schema.root-shape.js";
 
 export const OpenClawSchema = z.strictObject(OpenClawSchemaShape).superRefine((cfg, ctx) => {
-  const config = cfg as OpenClawConfig;
-  const agents = listAgentEntries(config);
+  const agents = listAgentEntries(cfg as OpenClawConfig);
   const agentIds = new Set(agents.map((agent) => agent.id));
   const effectiveAgentIds = new Set(agents.map((agent) => normalizeAgentId(agent.id)));
   if (agents.length === 0) {
@@ -36,37 +28,6 @@ export const OpenClawSchema = z.strictObject(OpenClawSchemaShape).superRefine((c
         code: z.ZodIssueCode.custom,
         path: [...target.path],
         message: `Unknown agent id "${target.agentId}" (not in agents.entries).`,
-      });
-    }
-  }
-
-  const notificationSessionKey = cfg.gateway?.nodes?.notifications?.sessionKey;
-  if (typeof notificationSessionKey === "string") {
-    const issuePath = ["gateway", "nodes", "notifications", "sessionKey"];
-    const parsed = parseAgentSessionKey(notificationSessionKey);
-    const agent = normalizeAgentIdSelectorStrict(parsed?.agentId);
-    if (!parsed) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: issuePath,
-        message: `"${notificationSessionKey}" is not an agent session key (agent:<id>:<session>).`,
-      });
-    } else if (!agent.ok || !effectiveAgentIds.has(agent.value)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: issuePath,
-        message: `Unknown agent id "${parsed.agentId}" (not in agents.entries).`,
-      });
-    } else if (
-      cfg.session?.scope === "global" &&
-      ["main", normalizeMainKey(cfg.session.mainKey)].includes(parsed.rest) &&
-      agent.value !== tryResolveAmbientOwnerAgentId(config)
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: issuePath,
-        message:
-          'With session.scope "global" every agent\'s main session is the one global session, owned by the system agent. Name the system agent, or a session other than main.',
       });
     }
   }

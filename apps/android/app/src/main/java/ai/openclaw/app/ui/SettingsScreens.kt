@@ -1203,7 +1203,7 @@ private fun NotificationDestinationPanel(
   val selectedTitle = selectedKey?.let { key -> sessions.firstOrNull { it.key == key }?.let(threadTitle) ?: key }
   ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
     Text(text = nativeString("Send Alerts To"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-    Text(text = selectedTitle ?: nativeString("Gateway default"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
+    Text(text = selectedTitle ?: mainThread, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Box(modifier = Modifier.weight(1f)) {
         ClawSecondaryButton(
@@ -1225,7 +1225,7 @@ private fun NotificationDestinationPanel(
         )
       }
       if (selectedKey != null) {
-        ClawSecondaryButton(text = nativeString("Use Gateway Default"), onClick = { onSelectedKeyChange(null) }, modifier = Modifier.weight(1f))
+        ClawSecondaryButton(text = nativeString("Use Main Thread"), onClick = { onSelectedKeyChange(null) }, modifier = Modifier.weight(1f))
       }
     }
   }

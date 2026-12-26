@@ -265,7 +265,7 @@ Forwarded notifications require a [harness](/concepts/agent-runtimes) that can e
 | Package Filter              | **Allowlist** (only listed package IDs forwarded) or **Blocklist** (default: all packages except listed IDs). OpenClaw's own package is always excluded in Blocklist mode to prevent forwarding loops. |
 | Quiet Hours                 | Local HH:mm start/end window that suppresses forwarding. Disabled by default; defaults to `22:00`-`07:00` once enabled.                                                                                |
 | Max Events / Minute         | Per-device rate limit on forwarded notifications. Default 20.                                                                                                                                          |
-| Send Alerts To              | Optional. Choose the thread that receives forwarded notifications. **Use Gateway Default** sends them to the Gateway's default thread again. Saved per Gateway.                                        |
+| Send Alerts To              | Optional. Choose the thread that receives forwarded notifications. **Use Main Thread** clears the choice, so they go to the default above again. Saved per Gateway.                                    |
 
 WhatsApp, WhatsApp Business, Telegram, Telegram X, Discord, and Signal notifications are always excluded, because native OpenClaw channels handle them.
 

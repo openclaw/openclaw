@@ -341,7 +341,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "gateway.nodes.notifications":
     "Routing for notifications forwarded by paired devices (`notifications.changed` node events).",
   "gateway.nodes.notifications.sessionKey":
-    "Session that receives forwarded device notifications that carry no session key of their own: the Gateway equivalent of the Android app's Send Alerts To. An agent session key such as `agent:main:notifications`; the agent must be in `agents.entries`. Unset, they go to the system agent's main session. A session key sent by the device still wins. With `session.scope` set to `global`, a main session key must name the system agent, because the one global session has one owner.",
+    "Session that receives forwarded device notifications that carry no session key of their own: the Gateway equivalent of the Android app's Send Alerts To. An agent session key such as `agent:main:notifications`; the agent must be in `agents.entries`. Unset, they go to the system agent's main session. A session key sent by the device still wins. With `session.scope` set to `global` and one fixed `session.store`, a main session key must name the agent that owns that store.",
   ...NODE_CAPABILITY_FIELD_HELP,
   "gateway.nodes.commands.allow":
     "Extra node.invoke commands to allow beyond the gateway defaults (array of command strings). Enabling dangerous commands here is a security-sensitive override and is flagged by `openclaw security audit`.",

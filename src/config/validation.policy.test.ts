@@ -158,3 +158,54 @@ it("does not warn for the default string list", () => {
   expect(defaults.length).toBeGreaterThan(0);
   expect(redactWarnings(defaults)).toEqual([]);
 });
+
+const notificationKeyPath = "gateway.nodes.notifications.sessionKey";
+const notificationConfig = (sessionKey: string, overrides: Record<string, unknown> = {}) => ({
+  agents: { ownership: "explicit", entries: { main: {}, ops: {}, k: {} } },
+  gateway: { nodes: { notifications: { sessionKey } } },
+  ...overrides,
+});
+
+it.each([
+  ["a key that names no agent", "notifications", "is not an agent session key"],
+  ["an unknown agent", "agent:missing:notifications", 'Unknown agent id "missing"'],
+  ["an id that only normalizes to an agent", "agent:!:notifications", 'Unknown agent id "!"'],
+  [
+    "an id that lowercases to another agent",
+    "agent:\u212a:notifications",
+    'Unknown agent id "\u212a"',
+  ],
+])("rejects a notification session key with %s", (_name, sessionKey, message) => {
+  expect(issueMessage(invalid(notificationConfig(sessionKey)), notificationKeyPath)).toContain(
+    message,
+  );
+});
+
+it.each(["agent:ops:notifications", "agent:K:notifications"])(
+  "accepts the notification session key %s",
+  (sessionKey) => {
+    expect(validateConfigObjectRaw(notificationConfig(sessionKey)).ok).toBe(true);
+  },
+);
+
+it("checks a global notification session key against the owner of a fixed store", () => {
+  const validate = (sessionKey: string) =>
+    validateConfigObjectRaw(
+      notificationConfig(sessionKey, {
+        agents: {
+          ownership: "explicit",
+          entries: { main: {}, ops: {} },
+          defaults: { systemAgent: { agentId: "ops" }, sessionStore: { agentId: "main" } },
+        },
+        session: { scope: "global", mainKey: "home", store: "/synthetic/shared.sqlite" },
+      }),
+    );
+  for (const sessionKey of ["agent:ops:main", "agent:ops:home"]) {
+    expect(issueMessage(requireIssues(validate(sessionKey)), notificationKeyPath)).toContain(
+      'belongs to "main", not "ops"',
+    );
+  }
+  for (const sessionKey of ["agent:main:main", "agent:main:home", "agent:ops:notifications"]) {
+    expect(validate(sessionKey).ok).toBe(true);
+  }
+});

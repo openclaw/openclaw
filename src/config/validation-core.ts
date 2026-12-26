@@ -1,10 +1,12 @@
 import path from "node:path";
 import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net-policy/ip";
+import { parseAgentSessionKeyParts } from "@openclaw/session-url-contract";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { withAgentRosterFactsBatch } from "../agents/agent-roster.js";
 import {
   listAgentEntries,
   listAgentEntriesWithSource,
+  listAgentIds,
   resolveAgentWorkspaceDir,
   resolveConfiguredAgentId,
   resolveAmbientOwnerAgentId,
@@ -21,11 +23,14 @@ import {
   TOOL_POLICY_ROOTS,
 } from "../commands/doctor/shared/legacy-tool-policy-scopes.js";
 import { collectLegacyToolsBySenderIssues } from "../commands/doctor/shared/legacy-tools-by-sender.js";
+import { resolveSessionStoreIdentity } from "../gateway/session-store-key.js";
 import { getContainerEnvFileEntryIssue } from "../infra/container-env-file.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { LINEAR_MATCHER_SOURCES } from "../logging/redact-linear-matchers.js";
 import { parseRedactPatternSource } from "../logging/redact-pattern-runtime.js";
 import { PEM_REDACT_PATTERN_SOURCE } from "../logging/redact-pem.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { compileConfigRegex } from "../security/config-regex.js";
 import {
   isAvatarDataUrl,
@@ -306,6 +311,28 @@ function validateGatewayTailscaleAuth(config: OpenClawConfig): ConfigValidationI
   ];
 }
 
+function validateNotificationSessionKey(config: OpenClawConfig): ConfigValidationIssue[] {
+  const sessionKey = config.gateway?.nodes?.notifications?.sessionKey;
+  if (sessionKey === undefined) {
+    return [];
+  }
+  const issue = (message: string) => [{ path: "gateway.nodes.notifications.sessionKey", message }];
+  const parsed = parseAgentSessionKeyParts(sessionKey);
+  if (!parsed) {
+    return issue(`"${sessionKey}" is not an agent session key (agent:<id>:<session>).`);
+  }
+  const agent = normalizeAgentIdSelectorStrict(parsed.agentId);
+  if (!agent.ok || !listAgentIds(config).includes(agent.value)) {
+    return issue(`Unknown agent id "${parsed.agentId}" (not in agents.entries).`);
+  }
+  try {
+    resolveSessionStoreIdentity({ cfg: config, sessionKey });
+    return [];
+  } catch (error) {
+    return issue(`The Gateway cannot route to "${sessionKey}": ${formatErrorMessage(error)}`);
+  }
+}
+
 function collectModelPolicyAllowIssues(config: OpenClawConfig): ConfigValidationIssue[] {
   const issues: ConfigValidationIssue[] = [];
   const defaultModels = config.agents?.defaults?.models;
@@ -518,6 +545,7 @@ export function validateConfigObjectRaw(
     () => validateIdentityAvatar(validatedConfig, opts?.env),
     () => validateGatewayTailscaleBind(validatedConfig),
     () => validateGatewayTailscaleAuth(validatedConfig),
+    () => validateNotificationSessionKey(validatedConfig),
     () => collectModelPolicyAllowIssues(validatedConfig),
   ]) {
     const issues = validate();
