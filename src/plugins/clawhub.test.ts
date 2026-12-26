@@ -1024,7 +1024,9 @@ it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
     for (const [key, value] of Object.entries(env ?? {})) {
       vi.stubEnv(key, value);
     }
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     if (platform) {
       vi.spyOn(process, "platform", "get").mockReturnValue(platform);
     }
