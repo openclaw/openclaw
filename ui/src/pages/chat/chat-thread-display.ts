@@ -8,11 +8,8 @@ import { projectSubagentCompletions } from "./chat-subagent-completions.ts";
 import { resolveTalkRowAnchor } from "./chat-talk-anchors.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
-import {
-  chatItemTimestamp,
-  persistedMessageEntryId,
-  timestampAfterVisibleItems,
-} from "./chat-thread-items.ts";
+import { talkPlacementId } from "./chat-thread-item-identity.ts";
+import { chatItemTimestamp, timestampAfterVisibleItems } from "./chat-thread-items.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
 import type { TranscriptSearchQuery } from "./chat-transcript-query.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
@@ -86,7 +83,7 @@ export function groupChatDisplayItems(
     for (const item of projected) {
       const id =
         item.kind === "message"
-          ? persistedMessageEntryId(item.message)
+          ? talkPlacementId(item.message)
           : "entryId" in item
             ? item.entryId
             : undefined;

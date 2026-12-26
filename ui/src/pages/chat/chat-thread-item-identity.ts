@@ -21,6 +21,23 @@ export function persistedMessageEntryId(message: unknown): string | null {
     : (id ?? null);
 }
 
+// A Talk caption can start after a local send and finish after its receipt.
+// Keep the temporary key separate from IDs used for saved-message actions.
+export function talkInputKey(message: unknown) {
+  const input = readChatThreadMessageIdentity(message);
+  const id =
+    input?.sendId ??
+    (input?.role === "user" &&
+    (isPendingSendMessage(message) || input.id?.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX))
+      ? input.id
+      : null);
+  return id ? CHAT_PENDING_INPUT_MESSAGE_PREFIX + id : null;
+}
+
+export function talkPlacementId(message: unknown) {
+  return persistedMessageEntryId(message) ?? talkInputKey(message);
+}
+
 export function transcriptMessageSourceKey(message: unknown): string | null {
   const identity = readChatThreadMessageIdentity(message);
   if (identity?.sendId) {

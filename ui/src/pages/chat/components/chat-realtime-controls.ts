@@ -1,12 +1,12 @@
 import { createMemo } from "solid-js";
-import { readChatThreadMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
+import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import { isTalkSpeech, talkAnswerRunId, talkProgressRunId } from "../chat-assistant-reply.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { resolveTalkRowAnchor, savedMessageIndex } from "../chat-talk-anchors.ts";
 import { displayChatHistory } from "../chat-thread-facts.ts";
-import { isPendingSendMessage, persistedMessageEntryId } from "../chat-thread-item-identity.ts";
+import { talkPlacementId } from "../chat-thread-item-identity.ts";
 import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
 import {
   endedTalkPlacements,
@@ -21,7 +21,7 @@ const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
 const orderedTalkHistory = createTranscriptMemo<{
   messages: unknown[];
-  displayedTails?: ReadonlyMap<string, string | null>;
+  displayedTails?: ReadonlyMap<string, string>;
 }>();
 
 // Keep a caption ahead of later messages and notices, including when its
@@ -33,6 +33,7 @@ function savedCaptionPosition(
   anchors: ReadonlyMap<string, string | null>,
   positions: ReadonlyMap<string, number>,
   id: string,
+  evicted: boolean,
 ) {
   const capturedAt = positions.get(id)!;
   const capturedLater = (previous: string | null | undefined) =>
@@ -40,7 +41,7 @@ function savedCaptionPosition(
   let to = from;
   while (to > 0) {
     const row = result[to - 1];
-    const previous = persistedMessageEntryId(row);
+    const previous = talkPlacementId(row);
     if (previous && (previous === anchor || anchors.get(previous) === anchor)) {
       return to;
     }
@@ -53,7 +54,7 @@ function savedCaptionPosition(
       // As for live speech, follow adjacent earlier captions even when the
       // reply started before the question saved and has a different anchor.
       for (let index = to - 2; index >= 0; index--) {
-        const before = persistedMessageEntryId(result[index]);
+        const before = talkPlacementId(result[index]);
         if (before === anchor) {
           return to;
         }
@@ -65,14 +66,6 @@ function savedCaptionPosition(
     }
     if (previous?.startsWith("voice:")) {
       return from;
-    }
-    if (!previous) {
-      // The typed bubble can still be waiting for its own history receipt.
-      const input = readChatThreadMessageIdentity(row);
-      if (input?.role === "user" && (input.id || isPendingSendMessage(row))) {
-        to--;
-        continue;
-      }
     }
     if (isTalkConsultRun(transcriptRunId(row))) {
       const answerRun = previous ? talkAnswerRunId(row) : undefined;
@@ -86,7 +79,7 @@ function savedCaptionPosition(
       const progressEnd = to;
       while (
         to > 0 &&
-        persistedMessageEntryId(result[to - 1]) !== anchor &&
+        talkPlacementId(result[to - 1]) !== anchor &&
         talkProgressRunId(result[to - 1]) === runId
       ) {
         to--;
@@ -97,8 +90,8 @@ function savedCaptionPosition(
       }
       // Keep the group intact. A later question can already have its own
       // tools and written reply by the time an earlier call finishes saving.
-      const before = to ? persistedMessageEntryId(result[to - 1]) : null;
-      if (!answerRun || capturedLater(before)) {
+      const before = to ? talkPlacementId(result[to - 1]) : null;
+      if (!answerRun || capturedLater(before) || evicted) {
         continue;
       }
       // Only a spoken introduction can precede its own fast answer.
@@ -120,7 +113,7 @@ function savedCaptionPosition(
 function visibleTalkAnchor(
   { messages, messagesWithContext }: Pick<ChatThreadProps, "messages" | "messagesWithContext">,
   anchor: string,
-  displayedTails?: ReadonlyMap<string, string | null>,
+  displayedTails?: ReadonlyMap<string, string>,
 ) {
   const { anchors: visible, firstSeq } = savedMessageIndex(messages);
   const start = visible.get(anchor);
@@ -128,16 +121,12 @@ function visibleTalkAnchor(
   // evicted from the front of the window precedes the remaining messages.
   if (
     start === undefined &&
-    ((firstSeq !== null && firstSeq > 1) ||
+    ((firstSeq !== null && firstSeq > 1 && !anchor.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) ||
       (messagesWithContext && savedMessageIndex(messagesWithContext).anchors.has(anchor)))
   ) {
     return null;
   }
-  const tail = start ? displayedTails?.get(start) : undefined;
-  // A provisional input has no saved ID yet. Keep new speech at the end.
-  if (tail === null) {
-    return undefined;
-  }
+  const tail = start && displayedTails?.get(start);
   return tail ? visible.get(tail) : start === undefined ? anchor : start;
 }
 
@@ -221,7 +210,7 @@ export function placeTalkCaptions(
     // Gateway activity placement needs the original sequence. Moving a saved
     // caption first can make an entire source look out of order.
     const result = displayChatHistory({ messages });
-    const displayedTails = new Map<string, string | null>();
+    const displayedTails = new Map<string, string>();
     // Before the first transcript ID arrives, grouping and live captions
     // already need the same displayed predecessors that a save will use.
     if (!anchors.size) {
@@ -233,24 +222,25 @@ export function placeTalkCaptions(
       }
     }
     for (let from = 1; from < result.length; from++) {
-      const id = persistedMessageEntryId(result[from]);
+      const id = talkPlacementId(result[from]);
       if (!id) {
         continue;
       }
       let anchor = anchors.get(id);
       if (anchor && displayedTails.has(anchor)) {
-        anchor = displayedTails.get(anchor) ?? undefined;
-        if (anchor) {
-          anchors.set(id, anchor);
-        }
+        anchor = displayedTails.get(anchor)!;
+        anchors.set(id, anchor);
       }
       if (anchor === undefined) {
         continue;
       }
-      let to = savedCaptionPosition(result, from, anchor, anchors, positions, id);
+      // A live caption whose predecessor left the window was already above
+      // every remaining row, including any new written answer.
+      const evicted = anchor === null && savedAnchors?.get(id) != null;
+      let to = savedCaptionPosition(result, from, anchor, anchors, positions, id, evicted);
       // Never cross a different anchor, a divider or a written reply.
       while (to > 0) {
-        const sibling = persistedMessageEntryId(result[to - 1]);
+        const sibling = talkPlacementId(result[to - 1]);
         if (
           !sibling ||
           anchors.get(sibling) !== anchor ||
@@ -263,7 +253,10 @@ export function placeTalkCaptions(
       if (to !== from) {
         // New captions reference the raw history tail. If this row moved up,
         // later speech follows the row that was already visible below it.
-        displayedTails.set(id, persistedMessageEntryId(result[from - 1]));
+        const tail = talkPlacementId(result[from - 1]);
+        if (tail) {
+          displayedTails.set(id, tail);
+        }
         result.splice(to, 0, ...result.splice(from, 1));
       }
     }

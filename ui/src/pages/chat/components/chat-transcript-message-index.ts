@@ -20,7 +20,7 @@ import {
 import { isHandoffBoundaryItem } from "../chat-sessions-yield.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { coalesceSystemEvents } from "../chat-system-event-grouping.ts";
-import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { persistedMessageEntryId, talkInputKey } from "../chat-thread-item-identity.ts";
 import {
   type buildCachedChatItems,
   findLiveStreamIndex,
@@ -570,6 +570,10 @@ export function projectTranscriptIndex(
               });
             } else if (group.role === "user") {
               unpersistedUsers.push(source);
+              const pending = talkInputKey(source.message);
+              if (pending) {
+                messageRowKeysById.set(pending, sourceRowKey);
+              }
             }
           }
         }
