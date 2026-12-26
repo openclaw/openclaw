@@ -97,7 +97,11 @@ export class PaletteSessionDraft {
     },
   ) {
     this.preferences = new PaletteSessionPreferences(
-      () => ({ draft: this.draft, context: this.read().context }),
+      () => ({
+        draft: this.draft,
+        context: this.read().context,
+        hasPrompt: this.hasPrompt || this.attachmentMode,
+      }),
       (preference) => this.restoreSettings(preference),
       callbacks.changed,
     );

@@ -7,6 +7,7 @@ const PLACE_TOPOLOGY_EVENTS = new Set([
   "node.runnerInventory.changed",
   "device.pair.requested",
   "device.pair.resolved",
+  "device.pair.changed",
 ]);
 
 export function isPlaceTopologyEvent(event: string): boolean {

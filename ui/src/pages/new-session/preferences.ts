@@ -7,7 +7,7 @@ import { getSafeLocalStorage } from "../../local-storage.ts";
 import type { DraftRemoteProject } from "./project-chip.ts";
 
 const STORAGE_KEY_PREFIX = "openclaw.new-session.preferences.v1:";
-const IDENTITY_KEY_PREFIX = "new-session.v1:";
+export const IDENTITY_KEY_PREFIX = "new-session.v1:";
 export const PREFS_MIGRATION_KEY = "new-session.migration.v1";
 export const PALETTE_PREFERENCE_KEY = "new-session.palette.v1";
 
@@ -40,7 +40,7 @@ export function decodePalettePreference(value: unknown): PaletteSessionPreferenc
 }
 
 export type NewSessionWhere =
-  | { kind: "local" }
+  | { kind: "local"; keepLocal?: true }
   | { kind: "auto-device" }
   | { kind: "device"; id: string }
   | { kind: "cloud"; id: string };
@@ -201,6 +201,9 @@ function normalizeBrowserPreference(value: unknown): NewSessionPreference | null
 function normalizeWhere(value: unknown): NewSessionWhere | undefined {
   if (!isRecord(value) || typeof value.kind !== "string") {
     return undefined;
+  }
+  if (value.kind === "local" && value.keepLocal === true) {
+    return { kind: "local", keepLocal: true };
   }
   if (value.kind === "local" || value.kind === "auto-device") {
     return { kind: value.kind };

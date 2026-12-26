@@ -62,4 +62,5 @@ export type DevicePairingCommitReceipt = {
     nextPairingGeneration: string;
     surface: NodeApprovalSurface;
   };
+  preferenceChanges?: Array<{ profileId: string; keys: string[] }>;
 };
