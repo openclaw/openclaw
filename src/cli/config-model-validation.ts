@@ -35,6 +35,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import { formatCliCommand } from "./command-format.js";
+import { createModelValidationScope } from "./config-model-validation-scope.js";
 
 type TouchedModelRef = {
   path: string;
@@ -626,13 +627,14 @@ export async function checkTouchedTextModelRefs(params: {
     const resolved = resolveCanonicalModelRef(validationConfig, ref);
     return {
       ref,
+      provider: resolved?.provider,
       error: resolved ? undefined : "Invalid model reference or configured model alias target",
     };
   });
   const syntaxFailures = validatedRefs.filter(
     (entry): entry is { ref: TouchedModelRef; error: string } => Boolean(entry.error),
   );
-  const refsToResolve = validatedRefs.filter((entry) => !entry.error).map((entry) => entry.ref);
+  const refsToResolve = validatedRefs.filter((entry) => !entry.error);
   const errors = syntaxFailures.map(({ ref, error }) => formatError(ref, error));
   if (refsToResolve.length === 0) {
     return { refsChecked: syntaxFailures.length, refsTotal: refs.length, errors };
@@ -658,10 +660,15 @@ export async function checkTouchedTextModelRefs(params: {
     }
   }
   let refsChecked = syntaxFailures.length;
-  for (const ref of refsToResolve) {
+  const validate = createModelValidationScope(
+    validationConfig,
+    validationRosterConfig,
+    materializeValidationRoster,
+  );
+  for (const { ref, provider } of refsToResolve) {
     let error: string | undefined;
     try {
-      error = await resolveModelRef({ config: validationConfig, ref });
+      error = await validate(provider, (candidate) => resolveModelRef({ config: candidate, ref }));
       refsChecked += 1;
     } catch (cause) {
       const detail = coerceErrorMessage(cause);
