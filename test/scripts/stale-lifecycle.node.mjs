@@ -551,6 +551,8 @@ describe("Barnacle maintainer handoffs", () => {
     pr.runs = [
       { head_sha: HEAD, status: "completed", conclusion: "failure", completed_at: WARNING },
     ];
+    assert.equal(evaluateItem(pr, NOW).reason, "unknown-maintainer-handoff");
+    pr.runs[0].completed_at = "2026-09-08T10:00:00Z";
     assert.equal(evaluateItem(pr, NOW).action, "warn");
     const issue = handOff(issueSnapshot(), WAITING);
     issue.pr.labels.push("clawsweeper:needs-info");

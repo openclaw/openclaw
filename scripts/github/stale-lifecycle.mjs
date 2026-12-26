@@ -264,8 +264,9 @@ function labelHandoff(snapshot, witnesses, commitStatuses = []) {
         .filter((entry) => entry.state === "failure" || entry.state === "error")
         .map((entry) => time(entry.updated_at)),
     ];
-    return failures.length && failures.every(Boolean)
-      ? { released: Math.max(released, since, marker.at, ...failures) }
+    const failedAt = Math.max(0, ...failures);
+    return failures.every(Boolean) && failedAt > Math.max(since, marker.at)
+      ? { released: Math.max(released, failedAt) }
       : unknown;
   }
   return { since, task: marker.decision ? "proof decision" : "review" };
