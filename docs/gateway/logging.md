@@ -133,6 +133,12 @@ Each line is one JSON object. It can have these fields:
 
 Logs for Talk and realtime voice contain only events, sizes, and timing, never transcripts or audio.
 
+When a realtime provider fails a Gateway relay Talk session, the Gateway logs
+one warning with the provider ID, the phase (`connect` or `stream`), the failure
+category, and the provider's own error `type` and `code` when it supplies them.
+The provider's message text is never logged; the client still receives the
+bounded `realtime_unavailable` error.
+
 ### Console output
 
 | `logging.consoleStyle` | Output                                         |
