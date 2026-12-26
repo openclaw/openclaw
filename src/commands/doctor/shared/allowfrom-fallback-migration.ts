@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { normalizeAnyChannelId } from "../../../channels/registry.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../../../config/bundled-channel-config-metadata.generated.js";
@@ -90,7 +91,7 @@ function migrateRecord(params: {
   if (
     !params.canWriteGroupAllowFrom ||
     Array.isArray(params.account.groupAllowFrom) ||
-    typeof (params.account.groupAllowFrom ?? params.parent?.groupAllowFrom) === "string" ||
+    normalizeOptionalString(params.account.groupAllowFrom ?? params.parent?.groupAllowFrom) ||
     params.parentHadGroupAllowFrom ||
     (params.account.groupPolicy ?? params.parent?.groupPolicy ?? params.defaultGroupPolicy) ===
       "disabled"
