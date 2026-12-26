@@ -271,7 +271,7 @@ it.each([
 it("rechecks understated RSS even when every command changes during sustained pressure", async () => {
   const reads = procfs.readFile.mockImplementation(async (file) => {
     if (file.endsWith("/status")) {
-      return "VmRSS: 64 kB\n";
+      return file === "/proc/200/status" ? "VmRSS: 63 kB\n" : "VmRSS: 64 kB\n";
     }
     return file === "/proc/300/smaps_rollup" ? "rollup\nPss: 65 kB\n" : "rollup\nPss: 64 kB\n";
   });

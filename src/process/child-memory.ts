@@ -382,7 +382,6 @@ function assess() {
     owner.rankDue = undefined;
     const { total } = owner;
     if (!nearBudget(total, budget)) {
-      owner.recheckDue = undefined;
       if (rankDue !== undefined) {
         schedule();
       }
@@ -557,7 +556,12 @@ function sample() {
   }
   const now = performance.now();
   const due = Array.from(owner.watches).filter((watch) => watch.due <= now + 999);
-  const recheck = owner.recheckDue !== undefined && owner.recheckDue <= now && due.length > 0;
+  const recheck =
+    owner.recheckDue !== undefined &&
+    owner.recheckDue <= now &&
+    due.length > 0 &&
+    owner.budget &&
+    nearBudget(owner.total, owner.budget);
   if (recheck) {
     owner.recheckDue = undefined;
   }
@@ -639,7 +643,7 @@ export function watchHostExecMemory(
   return () => {
     if (owner.watches.delete(watch)) {
       replaceSnapshot(watch, emptySnapshot);
-      if (!owner.budget || !nearBudget(owner.total, owner.budget)) {
+      if (!owner.watches.size) {
         owner.recheckDue = undefined;
       }
       if (owner.rankDue !== undefined) {
