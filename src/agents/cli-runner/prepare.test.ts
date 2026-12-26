@@ -4061,10 +4061,13 @@ describe("prepareCliRunContext", () => {
     await withAuthenticatedHistory("google-gemini-cli", async (prepare) => {
       const { dir, sessionTarget } = fixture.session;
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
-        makeUserMessage("earlier limited context in @notes.txt and @\u202fsecret.txt", 1),
+        makeUserMessage("old note ".repeat(2_000), 1),
       );
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
-        makeUserMessage("long note ".repeat(2_000), 2),
+        makeUserMessage("earlier limited context in @notes.txt and @\u202fsecret.txt", 2),
+      );
+      await SessionManager.open(sessionTarget, dir).appendMessageAsync(
+        makeUserMessage("long note ".repeat(2_000), 3),
       );
       setCliBackendForPrepareTest({
         id: "google-gemini-cli",
@@ -4093,6 +4096,7 @@ describe("prepareCliRunContext", () => {
         "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
       );
       expect(context.openClawHistoryPrompt).toContain("limited follow-up on @current.txt");
+      expect(context.openClawHistoryPrompt?.length).toBeLessThan(33_000);
     });
   });
 
