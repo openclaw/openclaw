@@ -251,11 +251,25 @@ class ChatReadMarkTest {
 
   @Test
   fun notificationOfAnUnavailableGatewayLeavesThePreviousAnswerUnread() {
-    openNotificationWhileItsChatWaits("manual|gone.example|443")
+    openNotificationWhileItsChatWaits(GONE_GATEWAY)
     composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.onAllNodesWithText("Gateways").fetchSemanticsNodes().isNotEmpty() }
     assertNothingMarkedRead()
     open(HomeDestination.Chat)
     awaitMarkedRead(CHAT)
+  }
+
+  @Test
+  fun answerStaysUnreadWhenAnUnavailableGatewayLeadsToSettings() {
+    select(CHAT)
+    leaveApp()
+    publishUnread(CHAT)
+    composeRule.mainClock.autoAdvance = false
+    model.openConversationNotification(ConversationNotificationTarget(GONE_GATEWAY, "main", OTHER_CHAT, "run"))
+    composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.requestedHomeDestination.value == HomeDestination.Settings } }
+    returnToApp()
+    composeRule.mainClock.autoAdvance = true
+    composeRule.waitForIdle()
+    assertNothingMarkedRead()
   }
 
   @Test
@@ -316,6 +330,21 @@ class ChatReadMarkTest {
     awaitSelected(CHAT)
     publishUnread(CHAT)
     awaitMarkedRead(CHAT)
+  }
+
+  @Test
+  fun agentsMainChatStaysUnreadWhenAnOlderOpeningEndsFirst() {
+    val agentOpens = CompletableDeferred<Unit>().also { chatOpens = it }
+    model.selectChatAgent("beta")
+    composeRule.waitUntil(timeoutMillis = 5_000) { gateway.requests.any { it.method == "sessions.list" && it.params["agentId"] == JsonPrimitive("beta") } }
+    chatOpens = CompletableDeferred()
+    model.startNewChat()
+    composeRule.waitUntil(timeoutMillis = 5_000) { gateway.requests.any { it.method == "sessions.create" && it.params["agentId"] == JsonPrimitive("beta") } }
+    agentOpens.complete(Unit)
+    publishUnread(runtime.chat.sessionKey.value)
+    assertNothingMarkedRead()
+    chatOpens.completeExceptionally(GatewayRequestRejected(ErrorShape("UNAVAILABLE", "create failed")))
+    awaitMarkedRead(runtime.chat.sessionKey.value)
   }
 
   @Test
@@ -456,6 +485,7 @@ class ChatReadMarkTest {
   }
 
   private companion object {
+    const val GONE_GATEWAY = "manual|gone.example|443"
     const val CHAT = "agent:main:work"
     const val OTHER_CHAT = "agent:main:other"
     const val NEW_CHAT = "agent:main:dashboard:new"
