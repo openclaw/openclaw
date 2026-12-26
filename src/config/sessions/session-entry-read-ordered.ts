@@ -377,6 +377,7 @@ export async function withOrderedSessionEntriesInWorker<T>(
       },
       signal,
       selected[0]?.input.sessionKeys,
+      "history",
     );
   };
   return enter(0);

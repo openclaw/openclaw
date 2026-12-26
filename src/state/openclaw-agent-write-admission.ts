@@ -388,7 +388,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   worker = false,
   preparedIdentity?: DatabasePathIdentity,
   keys?: string[],
-  readWriter?: number,
+  readWriter?: number | "history",
 ): Promise<T> {
   const queueKeys = keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
   const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
@@ -481,11 +481,13 @@ async function runAgentDatabasePathWriteAdmission<T>(
                 assertCurrent();
               }
               return (worker && getDatabaseEngineInput("agent")) ||
-                (observed.operation === "ordered-read" && (keys || readWriter !== undefined))
+                (observed.operation === "ordered-read" &&
+                  readWriter !== "history" &&
+                  (keys || readWriter !== undefined))
                 ? await withAvailableWriter(
                     () => run(currentIdentity, assertCurrent),
                     signal,
-                    readWriter,
+                    typeof readWriter === "number" ? readWriter : undefined,
                   )
                 : await run(currentIdentity, assertCurrent);
             } finally {
@@ -655,7 +657,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
   run: () => Promise<T> | T,
   signal?: AbortSignal,
   chatKeys?: readonly string[],
-  readWriter?: number,
+  readWriter?: number | "history",
 ): Promise<T> {
   signal?.throwIfAborted();
   const keys = options.length === 1 && chatKeys ? admissionKeys({ chatKeys }) : undefined;
@@ -775,7 +777,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                   keys,
                   reentrant: true,
                   fn:
-                    keys || readWriter !== undefined
+                    typeof readWriter === "number"
                       ? () => withAvailableWriter(next, signal, readWriter)
                       : next,
                   timing,

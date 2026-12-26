@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
-import { sqlPublicationAnchor } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import {
   assertTransactionUsable,
@@ -669,6 +669,9 @@ function openAgentDatabaseBackend(
         assertTransactionUsable(database.db);
         if (!identity || !database.db.isOpen || database.db.isTransaction) {
           throw new Error("Agent database command left an unsettled native connection");
+        }
+        if (isPostgresSqlConnection(database.db)) {
+          database.db.releaseIdleTransport();
         }
       }
     },

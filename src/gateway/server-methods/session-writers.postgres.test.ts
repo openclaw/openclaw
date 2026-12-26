@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "pg";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getRuntimeConfig } from "../../config/config.js";
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
+import { withSessionEntriesFromStoresInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import {
   createConformanceWorker,
@@ -18,6 +20,7 @@ import { usePostgresTestHarness } from "../../infra/postgres-sync/postgres.test-
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { captureSqliteDatabaseAdmissions } from "../../infra/sqlite-database-admission.js";
+import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { prepareOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-execution.js";
@@ -169,6 +172,77 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     tasks.push(done);
     return { entered: entered.promise, release: release.resolve, done };
   }
+
+  it("opens only the selected writer for a cold agent", async () => {
+    const { scope } = chat(undefined, "cold");
+    await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+    using opens = vi.spyOn(SqliteWorkerBroker.prototype, "open");
+    const { databaseClaim } = await loadSessionEntryForAdmission(scope);
+    await databaseClaim.release();
+    const indices = opens.mock.calls.flatMap((call) => call[3]?.postgresWriter ?? []);
+    expect(indices).toHaveLength(1);
+  });
+
+  it("hands off twice after releasing the original borrower", async () => {
+    const { entry, databaseClaim: first } = await loadSessionEntryForAdmission(chat().scope);
+    const current = { sessionId: randomUUID() };
+    const initial = { previous: entry, current };
+    if (!("afterTransition" in first)) {
+      throw new Error("Missing claim");
+    }
+    const next = await first.afterTransition!(initial, () => {});
+    await first.release();
+    const handoff = { previous: current, current: { sessionId: randomUUID() } };
+    const last = await next.afterTransition!(handoff, () => {});
+    await next.release();
+    last.assertCurrent();
+    await last.release();
+  });
+
+  it("orders a deferred append behind the destination chat", async () => {
+    const a = chat();
+    await send(a, "seed");
+    const { storePath: path, sessionId: expectedSessionId } = a.scope;
+    const held = reserve(a);
+    try {
+      await held.entered;
+      const sessionKey = "agent:main:old";
+      const target = { expectedSessionId, sessionFile: sessionKey };
+      const messages = [{ message: { role: "assistant", content: "moved" } }];
+      const append = appendSessionTurnInWorker(
+        { ...a.scope, path, sessionKey },
+        { ...target, resolveRuntimeTarget: true, keyFormat: "agent-qualified", messages },
+        {},
+        async () => expect.fail("Unexpected native append"),
+      );
+      tasks.push(append);
+      const queue = agentDatabaseWriteAdmissionState.queues.get(path)!;
+      await expect.poll(() => queue.pending.length, deadline).toBe(1);
+      expect(await ids(a)).toHaveLength(1);
+      held.release();
+      expect((await append).runtimeTarget?.sessionKey).toBe(a.scope.sessionKey);
+      expect(await ids(a)).toHaveLength(2);
+    } finally {
+      held.release();
+    }
+  });
+
+  it("reads exact entries on the history transport with all writers occupied", async () => {
+    const { scope } = chat();
+    const held = [reserve(chat()), reserve(chat()), reserve(chat())];
+    try {
+      await Promise.all(held.map((h) => h.entered));
+      const read = withSessionEntriesFromStoresInWorker(
+        [{ ...scope, sessionKeys: [scope.sessionKey] }],
+        ([r]) => r!.result.entries[0]?.entry?.sessionId,
+        { ordered: true },
+      );
+      tasks.push(read);
+      expect(await Promise.race([read, delay(deadline.timeout, "blocked")])).toBe(scope.sessionId);
+    } finally {
+      held.forEach((h) => h.release());
+    }
+  });
 
   it("opens a cold agent on a free writer while another agent is blocked", async () => {
     const a = chat();

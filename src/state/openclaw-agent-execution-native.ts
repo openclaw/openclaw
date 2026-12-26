@@ -61,10 +61,7 @@ import {
   createSharedAgentDatabasePreparation,
   receiveAgentDatabaseSharedOwnerReceipt,
 } from "./openclaw-agent-execution-preparation.js";
-import {
-  agentDatabaseWriteAdmissionState,
-  postgresWriterIndices,
-} from "./openclaw-agent-write-admission-state.js";
+import { agentDatabaseWriteAdmissionState } from "./openclaw-agent-write-admission-state.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
@@ -105,43 +102,6 @@ export function createAgentDatabaseNativeGeneration(
     }
     return writer;
   }
-  async function openWriters(
-    source: AgentDatabaseRequestExecutionSource,
-    check?: (identity?: AgentDatabaseExecutionFileIdentity) => void,
-    create?: boolean,
-    signal?: AbortSignal,
-  ) {
-    const admit = async () => true;
-    if (!expectedIdentity && !acceptedIdentity?.()) {
-      creator ??= current();
-      if (!(await creator.run(source, admit, check, create, signal))) {
-        return false;
-      }
-    }
-    const results = await Promise.allSettled(
-      postgresWriterIndices.map((index) => {
-        if (
-          index !== currentWriterIndex() &&
-          !agentDatabaseWriteAdmissionState.available.includes(index)
-        ) {
-          return Promise.resolve(true);
-        }
-        const writer = current(index);
-        return writer.isPrepared()
-          ? Promise.resolve(true)
-          : writer.run(source, admit, check, false, signal);
-      }),
-    );
-    for (const result of results) {
-      if (result.status === "rejected") {
-        throw result.reason;
-      }
-      if (!result.value) {
-        throw new Error("PostgreSQL writer lost the admitted database during preparation");
-      }
-    }
-    return true;
-  }
   return {
     failure() {
       for (const writer of writers.values()) {
@@ -172,12 +132,11 @@ export function createAgentDatabaseNativeGeneration(
       return claim;
     },
     async run(source, operation, check, create, signal) {
-      if (
-        purpose !== "shutdown-checkpoint" &&
-        !writers.get(currentWriterIndex())?.isPrepared() &&
-        !(await openWriters(source, check, create, signal))
-      ) {
-        return undefined;
+      if (purpose !== "shutdown-checkpoint" && !expectedIdentity && !acceptedIdentity?.()) {
+        creator ??= current();
+        if (!(await creator.run(source, async () => true, check, create, signal))) {
+          return undefined;
+        }
       }
       return current().run(source, operation, check, create, signal);
     },

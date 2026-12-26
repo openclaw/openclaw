@@ -384,7 +384,9 @@ export function applySessionTurn<T>(
           ),
         { messages: input.options.messages.length },
         false,
-        input.custody || input.options.initialSessionEntry ? undefined : input.sessionKey,
+        input.custody || input.options.initialSessionEntry || input.options.resolveRuntimeTarget
+          ? undefined
+          : input.sessionKey,
       ),
     () => selectedPostimage,
   );
