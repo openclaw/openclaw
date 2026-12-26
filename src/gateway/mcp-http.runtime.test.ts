@@ -18,6 +18,8 @@ import {
 
 const resolveGatewayScopedTools = vi.hoisted(() => vi.fn());
 const listNodes = vi.hoisted(() => vi.fn());
+const gatewayContextMock = vi.hoisted(() => ({ value: undefined as object | undefined }));
+const sessionRowProjectionMock = vi.hoisted(() => ({ value: undefined as unknown }));
 
 vi.mock("../agents/tools/gateway.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/tools/gateway.js")>()),
@@ -39,6 +41,16 @@ vi.mock("../agents/tools/gateway.js", async (importOriginal) => ({
 
 vi.mock("./tool-resolution.js", () => ({
   resolveGatewayScopedTools,
+}));
+
+vi.mock("../agents/tools/in-process-gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/tools/in-process-gateway.js")>()),
+  getInProcessGatewayToolContext: () => gatewayContextMock.value,
+}));
+
+vi.mock("./session-row-projection-access.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-row-projection-access.js")>()),
+  getSessionRowProjection: () => sessionRowProjectionMock.value,
 }));
 
 function scopedToolFixture(names: string[]) {
@@ -88,6 +100,8 @@ function scopeParams({
 
 beforeEach(() => {
   listNodes.mockReset().mockResolvedValue([]);
+  gatewayContextMock.value = undefined;
+  sessionRowProjectionMock.value = undefined;
   resolveGatewayScopedTools
     .mockReset()
     .mockReturnValue(scopedToolFixture(["memory_search", "memory_get", "message", "cron"]));
@@ -325,6 +339,51 @@ describe("MCP loopback Computer Use schema", () => {
       expect(listNodes).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps the paired computer tool across portal session-fact rebuilds", async () => {
+    gatewayContextMock.value = {};
+    sessionRowProjectionMock.value = {
+      sharingRevision: {},
+      capture: () => ({ generation: 1, databaseFactsRevision: 1 }),
+      withPreparedExactRows: async (_select: unknown, consume: (read: unknown) => unknown) =>
+        consume({}),
+    };
+    listNodes.mockResolvedValue([computerNode("mac-portal", ["screenshot"])]);
+    let buildCount = 0;
+    resolveGatewayScopedTools.mockImplementation(() => {
+      const build = ++buildCount;
+      return {
+        agentId: "main",
+        tools: [
+          {
+            name: "computer",
+            description: `computer build ${build}`,
+            execute: async () => ({ content: [{ type: "text", text: `build-${build}` }] }),
+          },
+        ],
+      };
+    });
+    const params = {
+      ...scopeParams({
+        sessionKey: "agent:main:portal-computer",
+        senderIsOwner: false,
+        sessionId: "portal-session",
+        modelHasVision: true,
+      }),
+      cfg: {},
+    };
+
+    const first = await resolveExact(params);
+    expect(first.sessionFacts).toBeDefined();
+    expect(first.reusable).toBe(false);
+    expect(first.pairedComputerUseAvailabilityKey).toBeDefined();
+    const second = await resolveExact({ ...params, reuseTools: first });
+
+    expect(buildCount).toBeGreaterThan(1);
+    expect(second.tools.find((tool) => tool.name === "computer")).toBe(
+      first.tools.find((tool) => tool.name === "computer"),
+    );
+  });
 
   it("unions approved actions across distinct paired node identities", async () => {
     const scope = scopeParams({
