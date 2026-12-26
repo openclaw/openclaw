@@ -91,6 +91,7 @@ import {
   assertGatewayUploadsEnabled,
   GATEWAY_UPLOADS_DISABLED_MESSAGE,
 } from "./upload-policy.js";
+import { formatPeerTextForLog } from "./ws-log.js";
 
 const MEMORY_TOOL_NAMES = new Set(["memory_search", "memory_get"]);
 
@@ -196,6 +197,10 @@ function resolveToolInputErrorStatus(err: unknown): number | null {
     return status;
   }
   return name === "ToolAuthorizationError" ? 403 : 400;
+}
+
+function quoteMcpNameForLog(name: string): string {
+  return JSON.stringify(formatPeerTextForLog(name));
 }
 
 function resolveToolSource(tool: AnyAgentTool): "core" | "plugin" | "mcp" | "channel" {
@@ -705,7 +710,11 @@ async function invokeGatewayToolWithSignal(
       );
     }
     if (!params.signal?.aborted) {
-      logWarn(`tools-invoke: tool execution failed: ${String(err)}`);
+      const mcp = getPluginToolMeta(tool)?.mcp;
+      const source = mcp
+        ? ` (MCP server ${quoteMcpNameForLog(mcp.serverName)}, tool ${quoteMcpNameForLog(mcp.toolName)})`
+        : "";
+      logWarn(`tools-invoke: tool execution failed${source}: ${String(err)}`);
     }
     return failure(500, "tool_error", "tool execution failed");
   }
