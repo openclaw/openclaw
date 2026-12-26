@@ -584,7 +584,7 @@ export function resolveVisibleHistoryRange(
   return { boundedEnd, boundedStart, boundaries, messageEnd, messageStart };
 }
 
-function resolveLogicalMessagePosition(
+export function resolveLogicalMessagePosition(
   visible: ReturnType<typeof resolveVisibleMessagePositions>,
   messagePosition: number,
 ): number | undefined {

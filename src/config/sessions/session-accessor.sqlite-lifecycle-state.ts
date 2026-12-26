@@ -49,6 +49,10 @@ import {
 import { getSessionKysely, withSqliteSessionDatabase } from "./session-accessor.sqlite-scope.js";
 import { retainSessionColdFilesForReset } from "./session-cold-storage-reset-files.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import {
+  detachDeletedSessionStateInTransaction,
+  exceedsInlineSessionStateDeletion,
+} from "./session-deleted-state.kernel.js";
 import { shouldRemoveSessionEntry } from "./session-entry-lifecycle-removal.js";
 import { deleteSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
@@ -69,6 +73,7 @@ export function deleteMaterializedSessionStatePlans(
       ownerKey: string | null;
     }[],
   ) => void,
+  detachLargeState = false,
 ): SessionLifecycleArchivedTranscript[] {
   if (plans.length === 0) {
     return [];
@@ -121,7 +126,11 @@ export function deleteMaterializedSessionStatePlans(
     if (cold?.storage === "file" && !detachCold) {
       retainSessionColdFilesForReset(database, cold);
     }
-    deleteSqliteSessionStateRows(database, plan.sessionId);
+    deleteSqliteSessionStateRows(
+      database,
+      plan.sessionId,
+      detachLargeState && exceedsInlineSessionStateDeletion(plan.snapshot),
+    );
     if (plan.snapshot.lastSeq !== null && plan.archivedTranscript) {
       archivedTranscripts.push(plan.archivedTranscript);
     }
@@ -422,16 +431,19 @@ export async function buildProjectedLifecycleUpserts(
 export function deleteSqliteSessionStateRows(
   database: OpenClawAgentDatabase,
   sessionId: string,
+  detach = false,
 ): void {
-  const db = getSessionKysely(database.db);
   releaseTranscriptRows(database.db, sessionId);
-  deleteSessionTranscriptIndexInTransaction(database.db, sessionId);
-  withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () =>
-    executeSqliteQuerySync(
-      database.db,
-      db.deleteFrom("session_windows").where("session_id", "=", sessionId),
-    ),
-  );
+  if (!detach || !detachDeletedSessionStateInTransaction(database, sessionId)) {
+    const db = getSessionKysely(database.db);
+    deleteSessionTranscriptIndexInTransaction(database.db, sessionId);
+    withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () =>
+      executeSqliteQuerySync(
+        database.db,
+        db.deleteFrom("session_windows").where("session_id", "=", sessionId),
+      ),
+    );
+  }
   retireSqliteDatabaseWriteScopes(database.db, [sqliteSessionIdWriteScope(sessionId)]);
   deferTrajectoryLogRemoval(database, sessionId);
   conversationPublication.stageRows(database, { removedWindows: [sessionId] });

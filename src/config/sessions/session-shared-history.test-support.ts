@@ -18,6 +18,7 @@ import {
   rewriteSqliteTranscriptEventRowsInTransaction,
 } from "./session-accessor.sqlite-transcript-store.js";
 import { replaceSqliteTranscriptSuffixInTransaction } from "./session-accessor.sqlite-transcript-suffix.js";
+import { deleteDetachedSessionStateUnitInTransaction } from "./session-deleted-state.kernel.js";
 import { backfillTranscriptActiveFactsBatchInTransaction } from "./session-transcript-active-facts-backfill.worker.js";
 import {
   transcriptScope,
@@ -250,8 +251,11 @@ const steps = {
       },
     );
   },
-  remove(side: Side, id: string) {
-    deleteSqliteSessionStateRows(side.database, id);
+  remove(side: Side, id: string, detach: boolean) {
+    deleteSqliteSessionStateRows(side.database, id, detach);
+  },
+  sweep(side: Side) {
+    return deleteDetachedSessionStateUnitInTransaction(side.database, { maxRows: 3 }).hasMore;
   },
 };
 
@@ -504,7 +508,8 @@ async function compareHistories(
         const all = [events[0]!.event, ...turn(null)];
         run("replace " + id, (side) => steps.replace(side, id, all));
       } else if (roll < 0.94 && sessions.length > 1) {
-        run("delete " + id, (side) => steps.remove(side, id));
+        const detach = next() < 0.5;
+        run((detach ? "detach " : "delete ") + id, (side) => steps.remove(side, id, detach));
         sessions.splice(sessions.indexOf(id), 1);
       } else {
         log.push("rebuild " + id);
@@ -537,11 +542,27 @@ async function compareHistories(
           });
         }
       }
+      for (const side of sides) {
+        transact(side, () => steps.sweep(side));
+      }
       check();
       if (!isPostgresSqlConnection(database.db)) {
         expect(database.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       }
     }
+    for (const side of sides) {
+      for (let more = true; more;) {
+        transact(side, () => {
+          more = steps.sweep(side);
+        });
+      }
+      const kept = side.database.db
+        .prepare("SELECT DISTINCT session_id FROM transcript_events ORDER BY session_id")
+        .all()
+        .map((row) => row.session_id);
+      expect(kept).toEqual(sessions.toSorted());
+    }
+    check();
   });
 }
 

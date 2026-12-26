@@ -64,6 +64,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { withSqliteMutationWorkerLifetime } from "./session-accessor.sqlite-worker-request.js";
+import { finishDeletedSessionState } from "./session-deleted-state.js";
 import {
   pruneAllSessionTranscriptArchivesToHighWater,
   reclaimSqliteFreePages,
@@ -456,6 +457,20 @@ async function enforceSessionHistoryMaintenanceSerialized(
   if (saved || deferred) {
     usage = await measureSessionPhysicalDiskUsage(params.storePath);
   }
+  for (const target of targets) {
+    if (usage.totalBytes - deferred <= maxDiskBytes) {
+      break;
+    }
+    capturedIdentity(target.path);
+    const databaseOptions = { agentId: target.agentId, path: target.path, env: params.env };
+    await finishDeletedSessionState(databaseOptions);
+    if (target.path !== resolved.path) {
+      await reclaimSqliteFreePages(databaseOptions, undefined, {
+        checkpointRetry: { remainingMs: 1_000 },
+      });
+    }
+    usage = await measureSessionPhysicalDiskUsage(params.storePath);
+  }
   if (usage.totalBytes - deferred <= maxDiskBytes) {
     return createPhysicalBudgetResult({
       totalBytesBefore: initialUsage.totalBytes,
@@ -722,6 +737,10 @@ async function enforceSessionHistoryMaintenanceForDatabase(
         }
         removedEntries += 1;
         deletedSessionEntries += 1;
+        if (deletion.historyPending) {
+          usage = await measureSessionPhysicalDiskUsage(params.storePath);
+          return finish();
+        }
         const pageDiagnostics: SqliteSessionArchivePruningDiagnostics = {
           trigger: "after-eviction",
         };
