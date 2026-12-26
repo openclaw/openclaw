@@ -30,10 +30,9 @@ import {
 } from "./state.js";
 
 const MAX_WAITING_LATER_ENTRIES = 4;
-const MAX_ATTEMPTS = 5;
-const RETRY_MS = 1_000;
 const FAILURE_TEXT = `${RUN_FAILURE_FALLBACK_SUMMARY} Please try again.`;
 const TIMEOUT_TEXT = "Your request timed out. Try again with a smaller request.";
+const UNHEARD_TEXT = "The reply could not be spoken. It is in the chat.";
 const MORE_IN_CHAT_TEXT = "There are more messages in the chat.";
 
 type SubmitToolResult = (params: {
@@ -58,9 +57,7 @@ export class SteeredReplyFollower implements SteeredReplies {
   private lastReply: string | undefined;
   private waitingTexts: string[] | undefined;
   private readonly waitingAnswers = new Set<{ recipient?: string; callIds: string[] }>();
-  private readonly unheardAnswers = new Map<string, string>();
-  /** Replaced when waiting replies are discarded, so that one refused late isn't repeated. */
-  private batch = {};
+  private readonly unheardCallIds = new Set<string>();
   private waitingLaterEntries = 0;
   private preambleOpen = false;
   private ended = false;
@@ -278,62 +275,33 @@ export class SteeredReplyFollower implements SteeredReplies {
     }
     const text = laterTexts.join("\n\n");
     return text
-      ? [this.say(() => this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text)))]
+      ? [
+          this.session.speech.speak(() =>
+            this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text)),
+          ),
+        ]
       : [];
   }
 
-  private answer(callId: string, text: string): Promise<void> {
-    this.unheardAnswers.set(callId, text);
-    return this.say(() => this.settle(callId, { result: text }), {
-      callId,
-      isTriedAgainAtEnd: true,
-    });
-  }
-
-  /** Repeats a refused submission while everything later waits, and fails once the reply is lost. */
-  private async say(
-    submit: () => void | Promise<void>,
-    options: { callId?: string; isTriedAgainAtEnd?: boolean } = {},
-    attempt = 1,
-  ): Promise<void> {
-    const { batch } = this;
+  /** A refused answer isn't repeated; the caller hears at the end of the run that it is in the chat. */
+  private async answer(callId: string, text: string): Promise<void> {
     try {
-      const { speech } = this.session;
-      await speech.handleRefusal(() => speech.speak(submit));
+      await this.session.speech.speak(() => this.settle(callId, { result: text }));
     } catch (error) {
-      this.logRefusal(`a spoken reply (attempt ${attempt} of ${MAX_ATTEMPTS})`);
-      if (!this.isCurrent || this.batch !== batch) {
-        return;
-      }
-      if (attempt < MAX_ATTEMPTS) {
-        const { callId } = options;
-        const run = () =>
-          callId === undefined || this.stillOpen([callId]).length > 0
-            ? [this.say(submit, options, attempt + 1)]
-            : [];
-        this.session.speech.enqueueFirst([{ owner: this, run }], RETRY_MS);
-      } else if (!options.isTriedAgainAtEnd) {
-        throw error;
-      }
+      this.unheardCallIds.add(callId);
+      throw error;
     }
   }
 
-  /** The caller misses nothing when this is refused, so it doesn't count as a Talk error. */
+  /** The caller misses nothing when this is refused, so it is only logged. */
   private async settleSilently(callId: string, result: unknown): Promise<void> {
     try {
-      await this.session.speech.handleRefusal(() => this.settle(callId, result, true));
+      await this.settle(callId, result, true);
     } catch {
-      this.logRefusal("closing a consult without speech");
+      this.session.context.logGateway.warn(
+        "realtime relay provider refused closing a consult without speech",
+      );
     }
-  }
-
-  private logRefusal(what: string): void {
-    this.session.context.logGateway.warn(`realtime relay provider refused ${what}`);
-  }
-
-  private discardWaiting(): void {
-    this.batch = {};
-    this.session.speech.drop(this);
   }
 
   private finish(job: Awaited<ReturnType<typeof waitForAgentJob>>): void {
@@ -358,7 +326,7 @@ export class SteeredReplyFollower implements SteeredReplies {
         ? buildAlreadyDeliveredToolResult()
         : { result: "OpenClaw finished with no text." };
     } else {
-      this.discardWaiting();
+      this.session.speech.drop(this);
       if (outcome === "cancellation") {
         result = buildRealtimeVoiceAgentCancelProviderResult();
         silent = true;
@@ -369,22 +337,18 @@ export class SteeredReplyFollower implements SteeredReplies {
       run: () => {
         this.stop();
         const open = this.stillOpen(this.callIds);
-        const answers = outcome === "success" ? this.unheardAnswers : new Map<string, string>();
-        const isSpoken = (callId: string) =>
-          answers.has(callId) || (!silent && callId === open.at(-1));
-        this.session.speech.enqueueFirst(
-          open.filter(isSpoken).map((callId) => {
-            const spoken = answers.has(callId) ? { result: answers.get(callId) } : result;
-            const say = () => this.say(() => this.settle(callId, spoken), { callId });
-            return {
-              owner: this,
-              run: () => (this.stillOpen([callId]).length > 0 ? [say()] : []),
-            };
-          }),
+        const unheard =
+          outcome === "success"
+            ? open.findLast((callId) => this.unheardCallIds.has(callId))
+            : undefined;
+        const spoken = unheard ?? (silent ? undefined : open.at(-1));
+        return open.map((callId) =>
+          callId === spoken
+            ? this.session.speech.speak(() =>
+                this.settle(callId, unheard ? { error: UNHEARD_TEXT } : result),
+              )
+            : this.settleSilently(callId, result),
         );
-        return open
-          .filter((callId) => !isSpoken(callId))
-          .map((callId) => this.settleSilently(callId, result));
       },
     });
   }

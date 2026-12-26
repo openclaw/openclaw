@@ -144,18 +144,6 @@ export function createTalkRealtimeRelaySession(
         emitError(realtimeRelayIssue(`${message} You can read the reply in the chat.`, "stream"));
       }
     },
-    onProviderError: (error) => {
-      const active = getActiveRelay();
-      if (!active) {
-        if (!relayRef.current) {
-          constructionTerminal.current ??= { kind: "error", error };
-        }
-        return;
-      }
-      const issue = realtimeRelayIssue(publicError(error).message, ready ? "stream" : "connect");
-      failureEmitted = true;
-      emitError(issue);
-    },
   });
   const clearPlayback = (reason?: RelayClearReason) => {
     speech.noteOutputCleared();
@@ -584,9 +572,19 @@ export function createTalkRealtimeRelaySession(
       continuityResetActive = false;
       emit({ type: "ready" }, { type: "session.ready", payload: null });
     },
-    onError: (error) => speech.reportProviderError(error),
+    onError: (error) => {
+      const active = getActiveRelay();
+      if (!active) {
+        if (!relayRef.current) {
+          constructionTerminal.current ??= { kind: "error", error };
+        }
+        return;
+      }
+      const issue = realtimeRelayIssue(publicError(error).message, ready ? "stream" : "connect");
+      failureEmitted = true;
+      emitError(issue);
+    },
     onClose: (reason) => {
-      speech.flushProviderErrors();
       void runControl.close();
       const active = getActiveRelay() ?? relayRef.current;
       if (!active) {

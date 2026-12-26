@@ -17,7 +17,6 @@ export type RelaySpeechHost = {
   isConnected: () => boolean;
   isContinuous: () => boolean;
   onFailure: (error: unknown) => void;
-  onProviderError: (error: Error) => void;
 };
 
 /** Submits spoken results one after another, each once the previous one has been heard. */
@@ -26,11 +25,9 @@ export class RelaySpeechQueue {
   private acceptedUntil = 0;
   private respondingUntil = 0;
   private playbackEndsAt = 0;
-  private entries: Array<SpeechEntry & { epoch: number | undefined; notBefore?: number }> = [];
+  private entries: Array<SpeechEntry & { epoch: number | undefined }> = [];
   private timer?: ReturnType<typeof setTimeout>;
   private isSpeaking = false;
-  private handledSubmissions = 0;
-  private readonly heldErrors = new Map<unknown, () => void>();
 
   constructor(private readonly host: RelaySpeechHost) {}
 
@@ -84,49 +81,6 @@ export class RelaySpeechQueue {
     }
   }
 
-  /** Runs a submission whose refusal the caller handles, so it isn't an error of the session. */
-  async handleRefusal(submit: () => Promise<void>): Promise<void> {
-    this.handledSubmissions += 1;
-    try {
-      await submit();
-    } catch (error) {
-      this.heldErrors.delete(error);
-      throw error;
-    } finally {
-      this.handledSubmissions -= 1;
-    }
-  }
-
-  /** Providers may report a refusal right before they throw it, so wait briefly for that. */
-  reportProviderError(error: Error): void {
-    if (this.handledSubmissions === 0) {
-      this.host.onProviderError(error);
-      return;
-    }
-    const report = () => {
-      if (this.heldErrors.get(error) === report) {
-        this.heldErrors.delete(error);
-        this.host.onProviderError(error);
-      }
-    };
-    this.heldErrors.set(error, report);
-    setTimeout(report, 0);
-  }
-
-  flushProviderErrors(): void {
-    for (const report of this.heldErrors.values()) {
-      report();
-    }
-  }
-
-  /** Puts entries in front, so that nothing already waiting overtakes them. */
-  enqueueFirst(entries: SpeechEntry[], delayMs = 0): void {
-    const epoch = this.host.epoch();
-    const notBefore = Date.now() + delayMs;
-    this.entries.unshift(...entries.map((entry) => ({ ...entry, epoch, notBefore })));
-    this.pump();
-  }
-
   drop(owner: object): void {
     this.entries = this.entries.filter((entry) => entry.owner !== owner);
   }
@@ -135,7 +89,7 @@ export class RelaySpeechQueue {
     const now = Date.now();
     return (
       this.host.isConnected() &&
-      now >= Math.max(this.submittingUntil, this.entries[0]?.notBefore ?? 0) &&
+      now >= this.submittingUntil &&
       (this.host.isContinuous() ||
         now >= Math.max(this.acceptedUntil, this.respondingUntil, this.playbackEndsAt))
     );
