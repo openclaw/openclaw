@@ -604,8 +604,11 @@ export async function runBridgeRequest(params: {
       bridgeDispatchStarted: true,
       bridgeRequestId: params.request.id,
       bridgeMethod: params.request.method,
-      ...(calledName && (code === "input_contract" || code === "invalid_input")
-        ? { callableName: calledName.slice(0, 80), ...contract?.input }
+      ...(calledName
+        ? {
+            callableName: calledName.slice(0, 80),
+            ...(code === "input_contract" || code === "invalid_input" ? contract?.input : {}),
+          }
         : {}),
     });
     params.reply.settle(false, {

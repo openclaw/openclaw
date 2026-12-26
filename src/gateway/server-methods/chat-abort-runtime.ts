@@ -313,6 +313,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
               }
             : undefined,
         assertCurrent: params.assertCurrent,
+        stopParentAfterCapture: params.stopSource === "client-session" && !params.keepQueued,
         beforeKill: async () => {
           plan.abort();
           return plan.canCascade;

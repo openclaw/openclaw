@@ -12,7 +12,6 @@ import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
 import type { SessionControllerSourceInjection } from "../../../sessions/session-controller.contracts.js";
 import {
-  notifySessionControllerInputSteering,
   publishSessionControllerTurn,
   settleSessionControllerSourceInjectionOrder,
 } from "../../../sessions/session-controller.mailbox-source.js";
@@ -176,10 +175,7 @@ export function enqueueFollowupRun(
     run.queueAbortSignal = queue.abortController.signal;
     const queuedInput = run.controllerInput!;
     queuedInput.payload = "ready";
-    publishSessionControllerTurn(queuedInput);
-    if (!options.steerCandidate && queuedInput.steer?.timing === "after-tool") {
-      notifySessionControllerInputSteering(queuedInput);
-    }
+    publishSessionControllerTurn(queuedInput, "agent.input.queued");
     if (front) {
       queue.priority = queuedInput;
     }
@@ -465,6 +461,7 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
 
 type MailboxSteerReservation = {
   admit: () => Promise<"steer" | "fallback" | "cancelled">;
+  submitted: SessionControllerSourceInjection["submitted"];
   accepted: SessionControllerSourceInjection["accepted"];
   fallback: () => void;
   consume: (disposition?: "consumed") => void;
@@ -550,6 +547,7 @@ export function reserveSteerCandidate(
         throw error;
       }
     },
+    submitted: () => injection.submitted(),
     accepted: (accepted, steerNow) => injection.accepted(accepted, steerNow),
     fallback: () => finish(false),
     consume: (disposition) => finish(true, disposition),

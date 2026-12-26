@@ -40,9 +40,9 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "This worker request needs the chat owner’s authorization.",
+    why: "This request is not from the owner's trusted agent to one of its independent workers.",
     nextStep:
-      "Ask the owner to send the request directly in their top-level chat with the trusted agent. Omit the user field.",
+      "Send to a worker this agent started, with mode followup or steer. Omit the user field.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
@@ -115,6 +115,10 @@ const refusalCauses = {
   "automation-script-source-unsupported": {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
+  },
+  "automation-gateway-secret-changed": {
+    why: "OpenClaw's sign-in token or password changed, which stops automations approved before then.",
+    nextStep: "Its owner needs to sign in with the new one, then turn this automation on again.",
   },
   "automation-channel-settings": {
     why: "An agent created this automation in a conversation, so it cannot change channel settings.",
@@ -275,6 +279,9 @@ export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
 
+export const AUTOMATION_ROLE_LOWERED_TEXT =
+  "Stopped because the role of the person this automation runs as was lowered. A repeating automation runs again on its schedule. Start a one-time automation again yourself.";
+
 export class OperatorRefusalError extends Error {
   constructor(
     readonly refusal: OperatorRefusalCause,
@@ -282,6 +289,12 @@ export class OperatorRefusalError extends Error {
   ) {
     super(operatorRefusalText(refusal, options?.action), options);
     this.name = "OperatorRefusalError";
+  }
+}
+
+export class GatewaySecretChangedRefusal extends OperatorRefusalError {
+  constructor() {
+    super("sign-in-ended");
   }
 }
 

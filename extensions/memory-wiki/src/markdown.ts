@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import {
   asFiniteNumber,
   asNullableRecord,
@@ -157,16 +158,22 @@ export function renderWikiMarkdown(params: {
   original?: string;
 }): string {
   const frontmatter = renderWikiFrontmatter(params.frontmatter, params.original);
-  return `---\n${frontmatter}\n---\n\n${params.body.trimStart()}`;
+  const body = params.body.replace(/^\s+$|^(?:[ \t]*\r?\n)+/, "");
+  return `---\n${frontmatter}\n---\n\n${body}`;
 }
 
 function extractTitleFromMarkdown(body: string): string | undefined {
-  for (const heading of maskMarkdownCode(body).matchAll(/^#[ \t].*$/gm)) {
-    const title = normalizeOptionalString(
-      body.slice(heading.index + 1, heading.index + heading[0].length),
-    );
-    if (title) {
-      return title;
+  for (const node of fromMarkdown(body).children) {
+    if (node.type !== "heading" || node.depth !== 1) {
+      continue;
+    }
+    const start = node.children[0]?.position?.start.offset;
+    const end = node.children.at(-1)?.position?.end.offset;
+    if (start !== undefined && end !== undefined) {
+      const title = normalizeOptionalString(body.slice(start, end).replace(/\r\n?|\n/g, " "));
+      if (title) {
+        return title;
+      }
     }
   }
   return undefined;

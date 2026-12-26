@@ -16,6 +16,7 @@ import {
   stubAnimationFrames,
 } from "../chat-view.test-helpers.ts";
 import { projectChatTranscriptMetadata } from "../session-message-cache.ts";
+import { loadNoticeContent } from "../system-notice-kinds.ts";
 import {
   render,
   renderChatThread,
@@ -37,6 +38,8 @@ import {
   requireElement,
   threadProps,
 } from "./chat-transcript.test-support.ts";
+
+await loadNoticeContent.preload();
 
 const transcripts: ReturnType<typeof createTranscript>[] = [];
 function createTestTranscript(...args: Parameters<typeof createTranscript>) {

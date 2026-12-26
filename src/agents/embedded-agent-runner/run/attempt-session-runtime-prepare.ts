@@ -181,14 +181,12 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       (tool.name === "sessions_send" || tool.name === "sessions_create") &&
       "properties" in tool.parameters &&
       isRecord(tool.parameters.properties) &&
-      (tool.name === "sessions_send"
-        ? Object.hasOwn(tool.parameters.properties, "revisionOf")
-        : !Object.hasOwn(tool.parameters.properties, "user")),
+      !Object.hasOwn(tool.parameters.properties, "user"),
   );
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
-    wireModel: attempt.model.id,
+    wireModel: attempt.model.wireModelId ?? attempt.model.id,
     api: attempt.model.api,
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
@@ -583,7 +581,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     getPromptCache: () => state.promptCache,
     onCurrentTurnImageFailure: recordCurrentTurnImageFailure,
     getPromptCacheRetention: () => transport.effectivePromptCacheRetention,
-    getServerToolClearingEnabled: () => transport.serverToolClearingEnabled,
+    getSkipsClientPruning: () => transport.skipsClientPruning,
     getSupportsNativeAudio: () => transport.supportsNativeAudio,
     toolResultPromptProjectionState,
     getSystemPrompt: () => state.systemPromptText,

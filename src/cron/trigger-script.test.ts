@@ -778,6 +778,8 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
 
 it.each([
   [{ checks: [{ id: "reader", verified: true, requestRepair: "Broken" }] }, "checks require"],
+  ["Time to stretch", "must return an object"],
+  [undefined, "must return an object"],
   [{ notify: 42 }, "notify must be a string"],
   [{ result: { outcome: "needs_attention" } }, "valid automation result"],
   [{ wake: "later" }, 'wake must be "now" or "next-heartbeat"'],

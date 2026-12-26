@@ -408,6 +408,10 @@ if [[ ! "${publish_retry_delay}" =~ ^[1-9][0-9]*$ || "${publish_retry_delay}" -g
 fi
 
 publish_log="${pack_dir}/publish.log"
+publish_receipt="${OPENCLAW_CLAWHUB_PUBLISH_RECEIPT:-}"
+if [[ -n "${publish_receipt}" ]]; then
+  publish_cmd+=(--json)
+fi
 publish_sleep_total=0
 verify_release_tag_target() {
   if [[ "${release_binding_count}" == "0" ]]; then
@@ -430,7 +434,7 @@ for attempt in $(seq 1 "${publish_attempts}"); do
   fi
   set +e
   CLAWHUB_WORKDIR="${clawhub_workdir}" \
-    "${clawhub_timeout[@]}" "${publish_cmd[@]}" 2>&1 | tee "${publish_log}"
+    "${clawhub_timeout[@]}" "${publish_cmd[@]}" 2>&1 >"${publish_receipt:-/dev/stdout}" | tee "${publish_log}"
   pipeline_status=("${PIPESTATUS[@]}")
   set -e
   publish_status="${pipeline_status[0]}"
@@ -440,6 +444,9 @@ for attempt in $(seq 1 "${publish_attempts}"); do
     exit "${tee_status}"
   fi
   if [[ "${publish_status}" == "0" ]]; then
+    if [[ -n "${publish_receipt}" ]]; then
+      cat "${publish_receipt}"
+    fi
     exit 0
   fi
 

@@ -52,6 +52,7 @@ export type ToolSearchCatalogToolExecutor = (params: {
 }) => Promise<AgentToolResult<unknown>>;
 
 export type ToolSearchToolContext = {
+  subagentResultSource?: "gateway" | { sessionKey: string };
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   modelContextWindowTokens?: number;
   config?: OpenClawConfig;

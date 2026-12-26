@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { listReadOnlyCoreToolIds } from "../../agents/core-tool-facts.js";
+import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
   runSessionSideFork,
@@ -193,7 +194,9 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
       return rejectQuestion(
         error instanceof SideQuestionUnavailableError
           ? error.message
-          : "⚠️ Couldn't answer that side question. Try again, or ask it in the chat without /btw.",
+          : isAgentHarnessPreflightError(error) && error.userMessage
+            ? error.userMessage
+            : "⚠️ Couldn't answer that side question. Try again, or ask it in the chat without /btw.",
       );
     }
   },

@@ -172,6 +172,7 @@ export async function prepareLocalWorkspaceCheckout(
         env: cleanEnv,
         input,
         signal,
+        killProcessTree: true,
         beforeRun: current,
         stateOwnerPath: params.workerAuthority?.stateOwnerPath,
       });
@@ -326,6 +327,8 @@ export async function prepareLocalWorkspaceCheckout(
       mode: 0o600,
     });
     await git([
+      "-c",
+      "checkout.workers=0",
       "checkout",
       "--quiet",
       params.retainedCommit ? "-B" : "-b",
