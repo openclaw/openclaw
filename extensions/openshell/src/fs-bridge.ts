@@ -92,13 +92,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     for await (const { name, isDirectory } of root.entries(relativeToRoot(target, hostPath), {
       order: "sorted",
     })) {
-      let hide = false;
-      try {
-        hide = await isMirrorHostOnlyPath(target.mountHostRoot, [...baseParts, name]);
-      } catch {
-        hide = true;
-      }
-      if (hide) {
+      if (
+        await isMirrorHostOnlyPath(target.mountHostRoot, [...baseParts, name]).catch(() => true)
+      ) {
         continue;
       }
       entries.push({ name, isDirectory });
