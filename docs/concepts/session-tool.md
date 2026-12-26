@@ -67,8 +67,8 @@ limits. The `subagents` limits on agents, depth, and children apply. To give a d
 agent its own tools, use a
 [native target grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent).
 
-With `tree` [visibility](#visibility) or a sandbox, the requester cannot reach it later:
-put everything in `message`.
+A sandboxed requester, or a non-main one with `tree` [visibility](#visibility), cannot
+reach it later: put everything in `message`.
 
 Related tools:
 
