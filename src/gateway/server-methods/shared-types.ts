@@ -386,6 +386,7 @@ type GatewayResidentBridgeContext = {
   }) => Promise<HealthSummary>;
   workerEnvironmentService?: WorkerEnvironmentServiceContract;
   hostDesktopService?: import("../desktop/host-source.js").HostDesktopService;
+  desktopSessionRegistry?: import("../desktop/session-registry.js").DesktopSessionRegistry;
   openclawIdService?: import("../openclaw-id/service.js").OpenClawIdService;
   gatewayComputerService?: import("../desktop/computer-service.js").GatewayComputerService;
   workerSessionPlacementService?: WorkerSessionPlacementReader &

@@ -26,6 +26,7 @@ export type ControlUiFocusBuildTarget =
       control?: boolean;
       source?: string | null;
       session?: string | null;
+      agentId?: string | null;
     };
 
 export type ControlUiFocusTarget =
@@ -38,7 +39,10 @@ export type ControlUiFocusTarget =
   | {
       kind: "desktop";
       control: boolean;
-      selector: { kind: "source" | "session"; value: string } | null;
+      selector:
+        | { kind: "source"; value: string }
+        | { kind: "session"; value: string; agentId?: string }
+        | null;
     };
 
 export type ControlUiFocusLocation =
@@ -151,7 +155,9 @@ export function buildControlUiFocusPath(
       : session
         ? `/session/${encodeURIComponent(session)}`
         : "";
-    return `${root}/desktop${control}${selector}`;
+    const agentId = !source && session ? readNonBlankString(target.agentId) : undefined;
+    const query = agentId ? `?${new URLSearchParams({ agentId })}` : "";
+    return `${root}/desktop${control}${selector}${query}`;
   }
   const path = target.path;
   const delimiter = path.search(/[?#]/u);
@@ -229,8 +235,11 @@ export function parseControlUiFocusLocation(
     } catch {
       return { status: "unsupported", basePath: resolvedBasePath };
     }
-    if (value) {
-      selector = { kind: selectorKind, value };
+    if (value && selectorKind === "session") {
+      const agentId = readNonBlankString(new URLSearchParams(search).get("agentId"));
+      selector = { kind: selectorKind, value, ...(agentId ? { agentId } : {}) };
+    } else if (value) {
+      selector = { kind: "source", value };
     }
   }
   return {

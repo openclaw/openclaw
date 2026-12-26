@@ -5,6 +5,7 @@ import { Icon } from "../solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
 import { StrokeIcon } from "../solid/stroke-icon.tsx";
 import type { DesktopMobileKeyboard } from "./desktop-mobile-keyboard.ts";
+import { DesktopSandboxToggle, type DesktopSandboxChoice } from "./desktop-panel-rail.tsx";
 import {
   DesktopPanelContent,
   DesktopSizing,
@@ -18,6 +19,7 @@ type DesktopDocumentViewOptions = Omit<Parameters<typeof DesktopPanelContent>[0]
   surfaceRef: (element: HTMLElement | undefined) => void;
   controlling: boolean;
   sizing: DesktopSizingOptions;
+  sandboxChoice: DesktopSandboxChoice | null;
   keyboard: DesktopMobileKeyboard;
   pictureInPictureControl: JSX.Element;
   clipboardControl?: JSX.Element;
@@ -38,6 +40,7 @@ export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
                 <button class="desktop-button" type="button" onClick={() => props.onClose()}>
                   {t("desktop.back")}
                 </button>
+                <DesktopSandboxToggle choice={props.sandboxChoice} class="desktop-button" />
               </div>
             )}
             {props.notice()}
@@ -68,6 +71,7 @@ export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
             <nav class="desktop-touch-toolbar" aria-label={t("desktop.touchControls")}>
               {props.clipboardControl}
               <div class="desktop-touch-actions">
+                <DesktopSandboxToggle choice={props.sandboxChoice} class="desktop-touch-action" />
                 {props.audioControl}
                 {props.pictureInPictureControl}
                 <button

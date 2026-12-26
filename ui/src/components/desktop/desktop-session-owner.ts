@@ -11,6 +11,11 @@ import type { SessionCapability } from "../../lib/sessions/session-capability.ts
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
   loadDesktopEnvironments,
+  requestDesktopEnvironments,
+  sandboxDesktopSource,
+  type DesktopTargetResolution,
+} from "./desktop-inventory.ts";
+import {
   resolveChatPaneDesktopTarget,
   sameDesktopTarget,
   type DesktopTarget,
@@ -25,6 +30,7 @@ type DesktopSessionContext = {
   embedded: boolean;
   requestedSource: DesktopTarget;
   sessionKey: string | null;
+  sessionAgentId?: string;
   suppliedEnvironments: readonly EnvironmentSummary[] | null;
 };
 
@@ -43,6 +49,39 @@ type DesktopStartup = {
   busy: boolean;
 };
 
+type SessionStatus = {
+  sandboxBrowser?: { sessionId: string; environment: EnvironmentSummary };
+} & (
+  | { attachment: null }
+  | { attachment: { sessionId: string }; closed: boolean; environment: EnvironmentSummary }
+);
+
+function readSessionStatus(
+  client: GatewayBrowserClient,
+  { sessionKey, agentId }: { sessionKey: string; agentId?: string },
+  options: { includeSandboxBrowser?: true } = {},
+) {
+  return client.request<SessionStatus>("environments.session.status", {
+    sessionKey,
+    agentId,
+    ...options,
+  });
+}
+
+function attachedEnvironment(status: SessionStatus): EnvironmentSummary | undefined {
+  return status.attachment !== null && !status.closed ? status.environment : undefined;
+}
+
+async function findSandboxBrowser(
+  client: GatewayBrowserClient,
+  session: Extract<DesktopTarget, object>,
+): Promise<EnvironmentSummary | undefined> {
+  const { sandboxBrowser } = await readSessionStatus(client, session, {
+    includeSandboxBrowser: true,
+  });
+  return sandboxBrowser?.sessionId === session.sessionId ? sandboxBrowser.environment : undefined;
+}
+
 export class DesktopSessionOwner {
   private refreshId = 0;
   private desktopSource: NodeAvailability | null = null;
@@ -55,7 +94,7 @@ export class DesktopSessionOwner {
     private readonly context: DesktopSessionContext,
     private readonly notify: () => void,
     private readonly currentTarget: () => string | null,
-    private readonly onTargetChange: (target: string | null) => void,
+    private readonly onTargetChange: (target: string | null | undefined) => void,
     private readonly onInventoryChange: () => void,
     private readonly requestedAvailabilityTarget: () => string | null,
     private readonly onTargetError: (error: unknown) => void,
@@ -98,14 +137,16 @@ export class DesktopSessionOwner {
         if (resolution) {
           void resolution
             .read()
-            .then((source) => {
+            .then(({ target: source, findOtherSource }) => {
               const target = source && typeof source === "object" ? source.id : source;
+              const current = this.currentTarget();
               if (
                 resolution.isCurrent() &&
                 target !== undefined &&
-                (target === null || target !== this.currentTarget())
+                (target === null || target !== current) &&
+                !(target === "gateway" && current && sandboxDesktopSource(current))
               ) {
-                this.onTargetChange(target);
+                this.onTargetChange(findOtherSource ? undefined : target);
               }
             })
             .catch((error: unknown) => {
@@ -198,7 +239,7 @@ export class DesktopSessionOwner {
     const client = this.context.client;
     const resolution = options.automatic
       ? this.resolveTarget(options.target, options.refresh)
-      : { read: () => Promise.resolve(options.target), isCurrent: () => true };
+      : { read: async () => this.describeSource(client, options.target), isCurrent: () => true };
     const isCurrent = () =>
       this.context.isConnected &&
       this.context.available &&
@@ -212,7 +253,7 @@ export class DesktopSessionOwner {
           ? this.waitForStartup(
               () =>
                 loadDesktopEnvironments(client, {
-                  target: resolution.read(),
+                  resolution: resolution.read(),
                   isCurrent,
                   recoverToPicker: this.context.documentMode && !this.context.embedded,
                 }),
@@ -289,8 +330,29 @@ export class DesktopSessionOwner {
     }
   }
 
+  private describeSource(
+    client: GatewayBrowserClient | null,
+    target: string | null | undefined,
+  ): DesktopTargetResolution {
+    const { requestedSource } = this.context;
+    const sandbox = target ? sandboxDesktopSource(target) : undefined;
+    if (client && sandbox) {
+      const findOtherSource = async () => {
+        const attached = attachedEnvironment(await readSessionStatus(client, sandbox));
+        const primary = attached ?? (await requestDesktopEnvironments(client, "gateway"))[0];
+        return primary?.desktop && primary.status === "available" ? primary : undefined;
+      };
+      return { target, findOtherSource };
+    }
+    if (client && target === "gateway" && requestedSource && typeof requestedSource === "object") {
+      return { target, findOtherSource: () => findSandboxBrowser(client, requestedSource) };
+    }
+    return { target };
+  }
+
   resolveTarget(resolvedSessionTarget?: string | null, refresh = false) {
-    const { client, sessions, sessionKey, requestedSource, documentMode } = this.context;
+    const { client, sessions, sessionKey, sessionAgentId, requestedSource, documentMode } =
+      this.context;
     if (!client) {
       return undefined;
     }
@@ -301,6 +363,7 @@ export class DesktopSessionOwner {
       client === this.context.client &&
       sessions === this.context.sessions &&
       sessionKey === this.context.sessionKey &&
+      sessionAgentId === this.context.sessionAgentId &&
       documentMode === this.context.documentMode &&
       this.context.available &&
       sameDesktopTarget(requestedSource, this.context.requestedSource);
@@ -311,32 +374,34 @@ export class DesktopSessionOwner {
     const selection =
       target === undefined && documentMode && sessionKey !== null && sessions
         ? sessions
-            .describe({ key: sessionKey }, { client, refresh })
-            .then(({ session }) => resolveChatPaneDesktopTarget(session ?? undefined))
+            .describe({ key: sessionKey, agentId: sessionAgentId }, { client, refresh })
+            .then(({ session }) =>
+              resolveChatPaneDesktopTarget(session ?? undefined, sessionAgentId),
+            )
         : (target ?? (sessionKey !== null ? null : undefined));
     return {
-      read: async () => {
+      read: async (): Promise<DesktopTargetResolution> => {
         const selected = await selection;
         if (!selected || typeof selected === "string") {
-          return selected;
+          return this.describeSource(client, selected);
         }
         if (!isCurrent()) {
-          return null;
+          return { target: null };
         }
-        const status = await client.request<
-          | { attachment: null }
-          | { attachment: { sessionId: string }; closed: boolean; environment: EnvironmentSummary }
-        >("environments.session.status", {
-          sessionKey: selected.sessionKey,
-          agentId: selected.agentId,
-        });
-        if (status.attachment === null) {
-          return "gateway";
+        const status = await readSessionStatus(client, selected);
+        if (status.attachment !== null && status.attachment.sessionId !== selected.sessionId) {
+          return { target: null };
         }
-        if (status.attachment.sessionId !== selected.sessionId) {
-          return null;
+        const attached = attachedEnvironment(status);
+        if (attached) {
+          return { target: attached };
         }
-        return status.closed ? "gateway" : status.environment;
+        const [primary] = await requestDesktopEnvironments(client, "gateway");
+        const findOtherSource = () => findSandboxBrowser(client, selected);
+        if (primary?.desktop) {
+          return { target: primary, findOtherSource };
+        }
+        return { target: (await findOtherSource()) ?? primary ?? "gateway" };
       },
       isCurrent,
     };

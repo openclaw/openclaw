@@ -1,9 +1,9 @@
 import type { EnvironmentSummary, WorkerDesktopAppId } from "@openclaw/gateway-protocol";
 import type { DockLayout } from "../dock-layout.ts";
+import { desktopSourceForEnvironment, sandboxDesktopSource } from "./desktop-inventory.ts";
 import type { DesktopPanelControls, DesktopPanelInputs } from "./desktop-panel-inputs.ts";
 import type { DesktopPanelState, DesktopSizingMode } from "./desktop-panel-state.ts";
 import type { DesktopSessionOwner } from "./desktop-session-owner.ts";
-import { desktopSourceForEnvironment } from "./desktop-source.ts";
 import type { DesktopHostSetup } from "./host-desktop-setup.ts";
 
 type DesktopViewFacts = {
@@ -35,6 +35,7 @@ type DesktopViewFacts = {
 type DesktopViewActions = {
   onRefresh: () => void;
   onConnect: (environmentId: string) => void;
+  onSandboxToggle: (environmentId: string) => void;
   onCredentialsSubmit: (event: SubmitEvent) => void;
   onBack: (() => void) | undefined;
   onRetry: () => void;
@@ -82,7 +83,26 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
   const automaticPicker = automaticSource && host.embedded && host.sessionKey !== null;
   const unresolvedSource = automaticPicker && !currentId && !hostSetup;
   const checkingSource = unresolvedSource && (phase === "picker" || phase === "inventory-error");
+  const sandboxShown = currentId !== null && sandboxDesktopSource(currentId) !== undefined;
+  const otherSource =
+    currentId === null
+      ? undefined
+      : environments.find(
+          (entry) => (sandboxDesktopSource(entry.id) !== undefined) !== sandboxShown,
+        );
+  const sessionScoped =
+    host.sessionKey !== null ||
+    (typeof host.requestedSource === "string"
+      ? sandboxDesktopSource(host.requestedSource) !== undefined
+      : host.requestedSource !== null);
   return {
+    sandboxChoice: sessionScoped
+      ? {
+          available: otherSource !== undefined,
+          shown: sandboxShown,
+          onToggle: () => otherSource && actions.onSandboxToggle(otherSource.id),
+        }
+      : null,
     clipboardText: facts.clipboardText,
     documentMode: host.documentMode,
     embedded: host.embedded,

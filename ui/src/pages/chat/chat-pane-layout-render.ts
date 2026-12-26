@@ -313,6 +313,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         : resolveChatPaneDesktopTarget(selectedSession, desktopAgentId));
     const desktopFocusKey = JSON.stringify([
       state.sessionKey,
+      desktopAgentId,
       this.connectionGeneration,
       desktopAvailable,
       desktopPresented.isPresented(),
@@ -323,7 +324,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         key: desktopFocusKey,
         client: state.client,
         href: buildControlUiFocusPath(
-          { kind: "desktop", session: state.sessionKey },
+          { kind: "desktop", session: state.sessionKey, agentId: desktopAgentId },
           state.basePath,
         ),
       };
@@ -412,6 +413,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       desktopRefreshOnPresentation: !this.pendingPanelToggles.requests.has("desktop"),
       desktopAvailable,
       desktopSource,
+      desktopAgentId,
       desktopRuntimeConfig: this.context.runtimeConfig,
       portalPresented: slotPresentation("portal"),
       desktopFocusHref: desktopFocus.href,

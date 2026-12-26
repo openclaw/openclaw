@@ -55,13 +55,18 @@ type DesktopObserverTokenEntry = {
   attachment: DesktopRfbAttachment;
   preauth?: RfbPreauthDescriptor;
   requester?: DesktopObserveRequester;
+  isAdmitted?: () => Promise<boolean>;
   onAbandon?: () => Promise<void>;
+  release?: () => void;
   audio?: ReturnType<typeof mintDesktopAudioObserver>;
 };
 
 const observerTokens = createOneTimeTicketStore<DesktopObserverTokenEntry>({
   ttlMs: TOKEN_TTL_MS,
-  onExpire: (entry) => entry.audio?.close(),
+  onExpire: (entry) => {
+    entry.audio?.close();
+    entry.release?.();
+  },
 });
 const desktopObserverWss = new NpmWebSocketServer({
   noServer: true,
@@ -75,7 +80,9 @@ export function mintDesktopObserverToken(params: {
   attachment: DesktopRfbAttachment;
   preauth?: RfbPreauthDescriptor;
   requester?: DesktopObserveRequester;
+  isAdmitted?: () => Promise<boolean>;
   onAbandon?: () => Promise<void>;
+  release?: () => void;
   nowMs?: number;
   audio?: DesktopAudioSource;
 }) {
@@ -119,6 +126,7 @@ export async function releaseDesktopObserverToken(
     return false;
   }
   entry.audio?.close();
+  entry.release?.();
   await entry.onAbandon?.();
   return true;
 }
@@ -170,13 +178,15 @@ class WebSocketPreauthPeer extends RfbPreauthBuffer implements RfbPreauthPeer {
   }
 }
 
+type DesktopObserveDeps = {
+  registry: Pick<DesktopSessionRegistry, "attachObserver" | "claimStream">;
+};
+
 export function handleDesktopObserveUpgrade(
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer,
-  deps: {
-    registry: Pick<DesktopSessionRegistry, "attachObserver" | "claimStream">;
-  },
+  deps: DesktopObserveDeps,
 ): boolean {
   const resource = new URL(req.url ?? "/", "http://127.0.0.1");
   if (resource.pathname !== DESKTOP_OBSERVE_PATH) {
@@ -186,18 +196,53 @@ export function handleDesktopObserveUpgrade(
   const ingress = getRemoteControlUiIngressContext(req);
   const entry = observerTokens.consume(token);
   const isCurrent = () => hasCurrentDesktopObserveRequester(entry?.requester, req);
-  if (!entry || !isCurrent()) {
+  const reject = () => {
     entry?.audio?.close();
+    entry?.release?.();
     rejectWebSocketUpgrade(socket, { status: 401 });
+  };
+  if (!entry || !isCurrent()) {
+    reject();
     return true;
   }
+  if (entry.release) {
+    socket.once("close", entry.release);
+  }
+  const accept = () => acceptDesktopObserver(req, socket, head, deps, entry);
+  if (entry.isAdmitted) {
+    void entry
+      .isAdmitted()
+      .then(
+        (admitted) => (admitted && isCurrent() && !ingress?.signal.aborted ? accept() : reject()),
+        reject,
+      );
+  } else {
+    accept();
+  }
+  return true;
+}
+
+function acceptDesktopObserver(
+  req: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  deps: DesktopObserveDeps,
+  entry: DesktopObserverTokenEntry,
+): void {
+  const ingress = getRemoteControlUiIngressContext(req);
+  const isCurrent = () => hasCurrentDesktopObserveRequester(entry.requester, req);
+  const release = entry.release;
   desktopObserverWss.handleUpgrade(req, socket, head, (ws) => {
+    if (release) {
+      socket.off("close", release);
+    }
     const claimedStream =
       entry.attachment.kind === "stream"
         ? deps.registry.claimStream(entry.sourceKey, entry.attachment)
         : undefined;
     if (entry.attachment.kind === "stream" && !claimedStream) {
       entry.audio?.close();
+      release?.();
       ws.close(1013, "desktop stream unavailable");
       return;
     }
@@ -209,6 +254,7 @@ export function handleDesktopObserveUpgrade(
     });
     if (!observer) {
       entry.audio?.close();
+      release?.();
       claimedStream?.destroy();
       ws.close(1013, "desktop observer limit");
       return;
@@ -217,6 +263,7 @@ export function handleDesktopObserveUpgrade(
       entry.attachment.kind === "stream" ? claimedStream : connectRfbAttachment(entry.attachment);
     if (!desktopSocket) {
       entry.audio?.close();
+      release?.();
       observer.release();
       ws.close(1013, "desktop stream unavailable");
       return;
@@ -234,6 +281,7 @@ export function handleDesktopObserveUpgrade(
       closeCause = { trigger, code };
       entry.audio?.close();
       entry.requester?.signal?.removeEventListener("abort", onRequesterGone);
+      release?.();
       ingress?.signal.removeEventListener("abort", onRequesterGone);
       stopKeepalive();
       clearInterval(resumeTimer);
@@ -321,6 +369,7 @@ export function handleDesktopObserveUpgrade(
     });
     ws.once("error", () => closeBoth(1011, "desktop observer failed", "browser-error"));
     desktopSocket.once("close", () => closeBoth(1000, "desktop stream closed", "stream-close"));
+    desktopSocket.once("end", () => closeBoth(1000, "desktop stream closed", "stream-close"));
     desktopSocket.once("error", () =>
       closeBoth(
         1011,
@@ -378,5 +427,4 @@ export function handleDesktopObserveUpgrade(
       }
     })();
   });
-  return true;
 }

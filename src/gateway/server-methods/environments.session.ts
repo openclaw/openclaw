@@ -9,7 +9,10 @@ import {
   getGatewayToolCallerIdentity,
   resolveGatewayPersonalToolParticipant,
 } from "../../agents/tools/gateway-caller-context.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
+import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import {
@@ -17,12 +20,32 @@ import {
   prepareSessionSharingProfiles,
 } from "../session-sharing-read.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
+import { loadGatewaySessionEntryReadOnlyAsync } from "../session-utils-store.js";
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
 import type { WorkerEnvironmentSessionIdentity } from "../worker-environments/session-attachment.js";
+import { formatForLog } from "../ws-log.js";
 import { captureSessionEnvironmentToolPolicy } from "./environments.session-tool-policy.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { dispatchUiCommandToRequester } from "./ui-command.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
+
+export function canObserveSandboxBrowser(client: GatewayRequestHandlerOptions["client"]): boolean {
+  return (
+    client !== null &&
+    !client.internal?.syntheticClient &&
+    !client.internal?.agentToolCaller &&
+    !client.internal?.agentRuntimeIdentity &&
+    hasGatewayAdminScope(client)
+  );
+}
+
+export function warnSandboxBrowserLookupFailed(
+  context: Pick<GatewayRequestHandlerOptions["context"], "logGateway">,
+  error: unknown,
+) {
+  const cause = error instanceof Error ? (error.cause ?? error) : error;
+  context.logGateway.warn(`sandbox browser lookup failed: ${formatForLog(cause)}`);
+}
 
 export function readSessionEnvironmentToolCaller(client: GatewayRequestHandlerOptions["client"]) {
   const ambient = client?.internal?.syntheticClient ? getGatewayToolCallerIdentity() : undefined;
@@ -38,6 +61,9 @@ export async function resolveSessionEnvironmentCaller(
   requested: { sessionKey?: string; agentId?: string } = {},
 ): Promise<{
   identity: WorkerEnvironmentSessionIdentity;
+  chat: ChatRef;
+  databaseIdentity: string;
+  loadEntry: () => Promise<InternalSessionEntry>;
   assertCurrent: () => void;
   signal?: AbortSignal;
   release: () => void;
@@ -92,9 +118,15 @@ export async function resolveSessionEnvironmentCaller(
   });
   try {
     const target = read.readCurrent(context.getRuntimeConfig()).target;
-    if (!target || target.entry.incognito === true) {
+    if (!target?.readSource || target.entry.incognito === true) {
       throw new Error("A persistent conversation is required for an attached environment");
     }
+    const readSource = target.readSource;
+    const chat = chatRef({
+      agentId: selected.agentId,
+      storePath: readSource.path,
+      sessionKey: target.storeKey,
+    });
     const identity = {
       sessionId: target.entry.sessionId,
       sessionKey: target.canonicalKey,
@@ -114,7 +146,7 @@ export async function resolveSessionEnvironmentCaller(
       options.sessionMutationCommitGuard?.();
       options.sessionMutationAuthorization?.assertCurrent();
       if (client.invalidated || options.hasCurrentClientAuthority?.() === false) {
-        throw new Error("Conversation environment requester is no longer active");
+        throw new Error("Conversation environment access expired. Reconnect and retry.");
       }
       tool?.assertCurrent?.();
       if (
@@ -146,7 +178,35 @@ export async function resolveSessionEnvironmentCaller(
       }
     };
     assertCurrent();
-    return { identity, assertCurrent, signal, release: read.release };
+    return {
+      identity,
+      chat,
+      databaseIdentity: readSource.databaseIdentity,
+      async loadEntry() {
+        const { entry, canonicalKey, legacyKey, capturedReadSource } =
+          await loadGatewaySessionEntryReadOnlyAsync(
+            sessionKey,
+            { agentId: chat.agentId },
+            context.getRuntimeConfig(),
+          );
+        assertCurrent();
+        if (
+          !entry ||
+          (legacyKey ?? canonicalKey) !== chat.sessionKey ||
+          capturedReadSource?.databaseIdentity !== readSource.databaseIdentity ||
+          capturedReadSource.databaseBirthtime !== readSource.databaseBirthtime ||
+          capturedReadSource.path !== chat.storePath
+        ) {
+          throw new Error(
+            "Cannot read the sandbox browser's conversation. Reopen Desktop to retry.",
+          );
+        }
+        return entry;
+      },
+      assertCurrent,
+      signal,
+      release: read.release,
+    };
   } catch (error) {
     read.release();
     throw error;
@@ -237,17 +297,59 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
         if (params.environmentId && result?.attachment.environmentId !== params.environmentId) {
           throw new Error("Conversation environment target changed");
         }
+        const environment = result && summarizeWorkerEnvironment(result.environment);
+        let sandboxBrowser;
+        if (
+          params.includeSandboxBrowser &&
+          canObserveSandboxBrowser(options.client) &&
+          result?.attachment.closedAtMs !== null
+        ) {
+          try {
+            const {
+              SandboxBrowserLookupError,
+              resolveSandboxDesktopTarget,
+              sandboxDesktopEnvironment,
+            } = await import("../desktop/sandbox-source.js");
+            const entry = await caller.loadEntry();
+            const offered = await resolveSandboxDesktopTarget({
+              config: context.getRuntimeConfig(),
+              ...caller.identity,
+              entry,
+              placementService: context.workerSessionPlacementService,
+              assertCurrent: caller.assertCurrent,
+            }).then(
+              (target) => !("refusal" in target),
+              (error: unknown) => {
+                if (error instanceof SandboxBrowserLookupError) {
+                  if (error.cause) {
+                    warnSandboxBrowserLookupFailed(context, error);
+                  }
+                  return true;
+                }
+                throw error;
+              },
+            );
+            if (offered) {
+              sandboxBrowser = {
+                sessionId: caller.identity.sessionId,
+                environment: sandboxDesktopEnvironment(caller.identity),
+              };
+            }
+          } catch (error) {
+            warnSandboxBrowserLookupFailed(context, error);
+          }
+        }
         caller.assertCurrent();
-        respond(
-          true,
-          result
+        respond(true, {
+          ...(result
             ? {
                 attachment: result.attachment,
                 closed: result.attachment.closedAtMs !== null,
-                environment: summarizeWorkerEnvironment(result.environment),
+                environment,
               }
-            : { attachment: null },
-        );
+            : { attachment: null }),
+          ...(sandboxBrowser ? { sandboxBrowser } : {}),
+        });
       } finally {
         caller.release();
       }

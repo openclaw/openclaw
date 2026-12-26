@@ -472,6 +472,12 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                     ? panelProps.target.selector.value
                     : null
                 }
+                sessionAgentId={
+                  panelProps.target.kind === "desktop" &&
+                  panelProps.target.selector?.kind === "session"
+                    ? panelProps.target.selector.agentId
+                    : undefined
+                }
                 documentControl={
                   panelProps.target.kind === "desktop" ? panelProps.target.control : undefined
                 }

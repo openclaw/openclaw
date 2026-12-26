@@ -67,7 +67,12 @@ describe("Control UI focus locations", () => {
       desktopTarget(false, { kind: "session", value: "a: b" }),
     ],
     [
-      { kind: "desktop", control: true, source: "n:a", session: "a:b" },
+      { kind: "desktop", control: true, session: "global", agentId: "research" },
+      "/focus/desktop/control/session/global?agentId=research",
+      desktopTarget(true, { kind: "session", value: "global", agentId: "research" }),
+    ],
+    [
+      { kind: "desktop", control: true, source: "n:a", session: "a:b", agentId: "research" },
       "/focus/desktop/control/source/n%3Aa",
       desktopTarget(true, { kind: "source", value: "n:a" }),
     ],

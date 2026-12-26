@@ -19,6 +19,7 @@ import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
 } from "./server-context.constants.js";
+import { createBrowserRouteContext } from "./server-context.js";
 import {
   createTestBrowserRouteContext,
   makeManagedTabsWithNew,
@@ -685,6 +686,39 @@ describe("browser tab selection and ownership", () => {
       close.fetchMock.mock.calls.some(([url]) => String(url).endsWith("/json/close/ABCDEF123456")),
     ).toBe(true);
   });
+
+  it.each([
+    { showOpenedTabs: true, failActivation: false, activated: true },
+    { showOpenedTabs: true, failActivation: true, activated: true },
+    { showOpenedTabs: undefined, failActivation: false, activated: false },
+  ])(
+    "shows an opened tab only when the browser asks for it: $showOpenedTabs, activation fails: $failActivation",
+    async ({ showOpenedTabs, failActivation, activated }) => {
+      mockCreatedTarget("CREATED", "http://127.0.0.1:3009");
+      const state = makeState("openclaw");
+      state.showOpenedTabs = showOpenedTabs;
+      const { fetchMock } = setup(async (url) => {
+        if (url.includes("/json/list")) {
+          return Response.json([page("FIRST"), page("CREATED", "http://127.0.0.1:3009")]);
+        }
+        if (url.includes("/json/version")) {
+          return Response.json({
+            webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/browser/SHOWN",
+          });
+        }
+        if (url.includes("/json/activate/")) {
+          return new Response(null, { status: failActivation ? 500 : 200 });
+        }
+        throw new Error("unexpected fetch: " + url);
+      }, state);
+      const openclaw = createBrowserRouteContext({ getState: () => state }).forProfile("openclaw");
+      const tab = await openclaw.openTab("http://127.0.0.1:3009");
+      expect(tab.targetId).toBe("CREATED");
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).endsWith("/json/activate/CREATED")),
+      ).toBe(activated);
+    },
+  );
 
   it("rejects ambiguous raw prefixes at every operation boundary", async () => {
     const label = await labeled();

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeSortedUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import {
   type EnvironmentSummary,
@@ -55,7 +56,12 @@ import {
   requireActiveCloudProfile,
 } from "./environments.profiles.js";
 import { environmentsSessionExecHandlers } from "./environments.session-exec.js";
-import { environmentsSessionHandlers } from "./environments.session.js";
+import {
+  canObserveSandboxBrowser,
+  environmentsSessionHandlers,
+  resolveSessionEnvironmentCaller,
+  warnSandboxBrowserLookupFailed,
+} from "./environments.session.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type {
@@ -154,8 +160,14 @@ function respondDesktopObserveFailure(respond: RespondFn, error: unknown, fallba
   respondError(respond, ErrorCodes.UNAVAILABLE, error instanceof Error ? error.message : fallback);
 }
 
+function isSandboxDesktopRequest(
+  request: DesktopObserveParams,
+): request is Extract<DesktopObserveParams, { source: { kind: "sandbox" } }> {
+  return request.source.kind === "sandbox";
+}
+
 async function respondDesktopObserve(params: {
-  request: DesktopObserveParams;
+  request: Exclude<DesktopObserveParams, { source: { kind: "sandbox" } }>;
   respond: RespondFn;
   context: GatewayRequestContext;
   requester?: DesktopObserveRequester;
@@ -680,13 +692,93 @@ export const environmentsHandlers: GatewayRequestHandlers = {
   "desktop.observe": defineValidatedGatewayHandler(
     "desktop.observe",
     validateDesktopObserveParams,
-    ({ params, respond, context, client, hasCurrentClientAuthority }) =>
-      respondDesktopObserve({
-        request: params,
-        respond,
-        context,
-        requester: resolveDesktopObserveRequester({ client, hasCurrentClientAuthority }),
-      }),
+    async (options) => {
+      const { params, respond, context, client, hasCurrentClientAuthority } = options;
+      const requester = resolveDesktopObserveRequester({ client, hasCurrentClientAuthority });
+      if (!isSandboxDesktopRequest(params)) {
+        return respondDesktopObserve({ request: params, respond, context, requester });
+      }
+      const connection = resolveDesktopObserveRequester({ client });
+      if (!requester || !connection || !canObserveSandboxBrowser(client)) {
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "Sandbox browser observation requires an authenticated operator connection",
+        );
+        return;
+      }
+      await respondUnavailableOnThrow(respond, async () => {
+        const { SandboxBrowserLookupError, resolveSandboxDesktopTarget, observeSandboxDesktop } =
+          await import("../desktop/sandbox-source.js");
+        const resolveTarget = async (
+          session: Awaited<ReturnType<typeof resolveSessionEnvironmentCaller>>,
+        ) => {
+          const entry = await session.loadEntry();
+          const target = await resolveSandboxDesktopTarget({
+            config: context.getRuntimeConfig(),
+            ...session.identity,
+            entry,
+            placementService: context.workerSessionPlacementService,
+            assertCurrent: session.assertCurrent,
+          });
+          session.assertCurrent();
+          return target;
+        };
+        const caller = await resolveSessionEnvironmentCaller(options, params.source);
+        try {
+          const target = await resolveTarget(caller);
+          if ("refusal" in target) {
+            respondError(respond, ErrorCodes.UNAVAILABLE, target.refusal);
+            return;
+          }
+          if (!context.desktopSessionRegistry) {
+            throw new Error("Desktop is unavailable on this Gateway.");
+          }
+          const observed = await observeSandboxDesktop({
+            target,
+            registry: context.desktopSessionRegistry,
+            control: params.control ?? false,
+            requester: connection,
+            isAdmitted: async () => {
+              let opener: Awaited<ReturnType<typeof resolveSessionEnvironmentCaller>> | undefined;
+              try {
+                opener = await resolveSessionEnvironmentCaller(
+                  {
+                    ...options,
+                    signal: undefined,
+                    sessionMutationCommitGuard: undefined,
+                    sessionMutationAuthorization: undefined,
+                  },
+                  params.source,
+                );
+                const current = await resolveTarget(opener);
+                return (
+                  requester.isCurrent() &&
+                  opener.identity.sessionId === caller.identity.sessionId &&
+                  isDeepStrictEqual(current, target)
+                );
+              } catch (error) {
+                warnSandboxBrowserLookupFailed(context, error);
+                return false;
+              } finally {
+                opener?.release();
+              }
+            },
+            session: caller,
+          });
+          caller.assertCurrent();
+          respond(true, observed);
+        } catch (error) {
+          if (!(error instanceof SandboxBrowserLookupError)) {
+            throw error;
+          }
+          warnSandboxBrowserLookupFailed(context, error);
+          respondError(respond, ErrorCodes.UNAVAILABLE, error.message);
+        } finally {
+          caller.release();
+        }
+      });
+    },
   ),
   "desktop.launch": defineValidatedGatewayHandler(
     "desktop.launch",

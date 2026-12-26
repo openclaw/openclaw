@@ -1,6 +1,10 @@
 /* @vitest-environment jsdom */
 
 import type { DesktopObserveResult, EnvironmentSummary } from "@openclaw/gateway-protocol";
+import {
+  buildControlUiFocusPath,
+  parseControlUiFocusLocation,
+} from "@openclaw/session-url-contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -38,7 +42,12 @@ function waitForStatus(request: unknown) {
     }),
   );
 }
-type Params = { control?: boolean; environmentId?: string };
+type Params = {
+  agentId?: string;
+  control?: boolean;
+  environmentId?: string;
+  includeSandboxBrowser?: boolean;
+};
 type Reply = (params?: Params) => unknown;
 function requests(handlers: Record<string, Reply>, fallback: Reply = () => observation) {
   return vi.fn(async (method: string, params?: Params) => (handlers[method] ?? fallback)(params));
@@ -63,7 +72,13 @@ describe("session desktop connection", () => {
     options: Partial<
       Pick<
         ReturnType<typeof createPanel>,
-        "embedded" | "documentMode" | "sessionKey" | "requestedSource" | "onFocusTargetChange"
+        | "embedded"
+        | "documentMode"
+        | "documentControl"
+        | "sessionKey"
+        | "sessionAgentId"
+        | "requestedSource"
+        | "onFocusTargetChange"
       >
     > = {},
     authenticate = true,
@@ -90,6 +105,420 @@ describe("session desktop connection", () => {
     await mountPanel(panel);
     return { panel, gateway, connect, disconnect };
   }
+
+  it.each(["session", "pop-out"] as const)(
+    "opens the sandbox browser %s view-only and requests explicit takeover",
+    async (surface) => {
+      const sessionKey = "global";
+      const agentId = "research";
+      const source = { kind: "sandbox", sessionKey, agentId };
+      const environment = {
+        id: `sandbox:${agentId}/${sessionKey}`,
+        type: "local",
+        label: "Sandbox browser",
+        status: "available",
+        desktop: true,
+      } satisfies EnvironmentSummary;
+      const request = requests({
+        "environments.session.status": () => ({
+          attachment: null,
+          sandboxBrowser: { sessionId: "sandbox-session", environment },
+        }),
+        "desktop.observe": (params) => ({ ...observation, control: params?.control === true }),
+      });
+      const onFocusTargetChange = vi.fn();
+      const { panel, connect } = await mount(request, {
+        sessionKey,
+        onFocusTargetChange,
+        ...(surface === "session"
+          ? { requestedSource: { sessionKey, agentId, sessionId: "sandbox-session" } }
+          : { requestedSource: environment.id, documentMode: true, documentControl: true }),
+      });
+      await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+      const statusCalls = rpcCalls(request, "environments.session.status");
+      expect(statusCalls).toEqual(
+        surface === "session"
+          ? [
+              ["environments.session.status", { sessionKey, agentId }],
+              ["environments.session.status", { sessionKey, agentId, includeSandboxBrowser: true }],
+            ]
+          : [["environments.session.status", { sessionKey, agentId }]],
+      );
+      expect(request).toHaveBeenCalledWith("desktop.observe", { source, control: false });
+      clickPanelButton(panel, 'button[aria-label="Take control"]');
+      await waitForSolid(() =>
+        expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+          source,
+          control: true,
+        }),
+      );
+      expect(onFocusTargetChange).toHaveBeenLastCalledWith({
+        kind: "desktop",
+        source: environment.id,
+        control: false,
+      });
+      await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(2));
+      connect.mock.lastCall![0].onDisconnect?.({ code: 1006, reason: "", clean: false });
+      const reconnect = () =>
+        [...panel.querySelectorAll("button")].find(
+          (button) => button.textContent?.trim() === "Reconnect",
+        );
+      await waitForSolid(() => expect(reconnect()).toBeDefined());
+      reconnect()?.click();
+      await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(3));
+      expect(request).toHaveBeenLastCalledWith("desktop.observe", { source, control: false });
+    },
+  );
+
+  it.each([
+    { status: "starting", shown: "Starting your device" },
+    { status: "error", shown: "Worker failed to start" },
+    { status: "available", shown: "This desktop is unavailable" },
+  ] as const)(
+    "keeps an open $status worker without a desktop as the source",
+    async ({ status, shown }) => {
+      const worker = {
+        ...desktopEnvironment,
+        status,
+        desktop: false,
+        ...(status === "error"
+          ? {
+              worker: {
+                providerId: "test-worker",
+                state: "failed",
+                ageMs: 0,
+                attachedSessionIds: ["current-session"],
+                tunnelStatus: "stopped",
+                error: shown,
+              },
+            }
+          : {}),
+      } satisfies EnvironmentSummary;
+      const request = requests({
+        "environments.session.status": () => ({
+          attachment: { sessionId: "current-session" },
+          closed: false,
+          environment: worker,
+        }),
+      });
+      const { panel, connect } = await mount(request, {
+        requestedSource: { sessionKey: "agent:main:preview", sessionId: "current-session" },
+      });
+      await waitForSolid(() => expect(panel.textContent).toContain(shown));
+      expect(rpcCalls(request, "environments.session.status")).toHaveLength(1);
+      expect(rpcCalls(request, "environments.status")).toHaveLength(0);
+      expect(connect).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["session", "pop-out"] as const)(
+    "shows why a sandbox browser %s cannot open and reconnects to the same browser",
+    async (surface) => {
+      const sessionKey = "agent:main:preview";
+      const id = `sandbox:${sessionKey}`;
+      let reachable = false;
+      const request = requests({
+        "environments.session.status": () => ({
+          attachment: null,
+          sandboxBrowser: {
+            sessionId: "current-session",
+            environment: { id, type: "local", status: "available", desktop: true },
+          },
+        }),
+        "desktop.observe": () => {
+          if (!reachable) {
+            throw new Error("Viewer unreachable");
+          }
+          return observation;
+        },
+      });
+      const { panel, connect } = await mount(request, {
+        sessionKey,
+        ...(surface === "session"
+          ? { requestedSource: { sessionKey, sessionId: "current-session" } }
+          : { requestedSource: id, documentMode: true }),
+      });
+      await waitForSolid(() => expect(panel.textContent).toContain("Viewer unreachable"));
+      expect(rpcCalls(request, "environments.list")).toHaveLength(0);
+      expect(connect).not.toHaveBeenCalled();
+      reachable = true;
+      const reconnect = [...panel.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Reconnect",
+      );
+      expect(reconnect).toBeDefined();
+      reconnect?.click();
+      await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+      expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+        source: { kind: "sandbox", sessionKey },
+        control: false,
+      });
+    },
+  );
+
+  it("opens Host Desktop first and offers the running sandbox browser", async () => {
+    const sessionKey = "agent:main:preview";
+    const id = `sandbox:${sessionKey}`;
+    const lookup = createDeferred<object>();
+    const request = requests({
+      "environments.session.status": (params) =>
+        params?.includeSandboxBrowser ? lookup.promise : { attachment: null },
+      "environments.status": () => ({
+        id: "gateway",
+        type: "local",
+        status: "available",
+        desktop: true,
+      }),
+    });
+    const onFocusTargetChange = vi.fn();
+    const { panel, connect } = await mount(request, {
+      requestedSource: { sessionKey, sessionId: "current-session" },
+      onFocusTargetChange,
+    });
+    const sandboxToggle = () =>
+      panel.querySelector<HTMLButtonElement>('button[aria-label="Sandbox browser"]');
+    await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+    expect(rpcCalls(request, "desktop.observe")).toEqual([
+      ["desktop.observe", { source: { kind: "host" }, control: false }],
+    ]);
+    const reserved = sandboxToggle();
+    expect(reserved?.disabled).toBe(true);
+    lookup.resolve({
+      attachment: null,
+      sandboxBrowser: {
+        sessionId: "current-session",
+        environment: { id, type: "local", status: "available", desktop: true },
+      },
+    });
+    await waitForSolid(() => expect(sandboxToggle()?.disabled).toBe(false));
+    expect(sandboxToggle()).toBe(reserved);
+    expect(sandboxToggle()?.getAttribute("aria-pressed")).toBe("false");
+    sandboxToggle()?.click();
+    await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+      source: { kind: "sandbox", sessionKey },
+      control: false,
+    });
+    expect(onFocusTargetChange).toHaveBeenLastCalledWith({
+      kind: "desktop",
+      source: id,
+      control: false,
+    });
+    connect.mock.lastCall![0].onDisconnect?.({
+      code: 4006,
+      reason: "authority_revoked",
+      clean: true,
+    });
+    await waitForSolid(() => expect(panel.textContent).toContain("The conversation was reset"));
+    expect(panel.textContent).not.toContain("authority_revoked");
+    expect(sandboxToggle()?.getAttribute("aria-pressed")).toBe("true");
+    sandboxToggle()?.click();
+    await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(3));
+    expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+      source: { kind: "host" },
+      control: false,
+    });
+    expect(onFocusTargetChange).toHaveBeenLastCalledWith({
+      kind: "desktop",
+      session: sessionKey,
+      control: false,
+    });
+  });
+
+  it.each([
+    ["Host Desktop", { attachment: null }, { kind: "host" }],
+    [
+      "the attached machine",
+      { attachment: { sessionId: "s" }, closed: false, environment: desktopEnvironment },
+      { kind: "environment", environmentId: desktopEnvironment.id },
+    ],
+  ])("offers %s in a window opened on the sandbox browser", async (_name, status, other) => {
+    const sessionKey = "agent:main:preview";
+    const sandbox = { source: { kind: "sandbox", sessionKey }, control: false };
+    const request = requests({
+      "environments.session.status": () => status,
+      "environments.status": () => ({
+        id: "gateway",
+        type: "local",
+        status: "available",
+        desktop: true,
+      }),
+    });
+    const { panel, connect } = await mount(request, {
+      embedded: false,
+      documentMode: true,
+      sessionKey: null,
+      requestedSource: `sandbox:${sessionKey}`,
+    });
+    const sandboxToggle = () =>
+      panel.querySelector<HTMLButtonElement>('button[aria-label="Sandbox browser"]');
+    await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+    expect(request).toHaveBeenCalledWith("desktop.observe", sandbox);
+    await waitForSolid(() => expect(sandboxToggle()?.disabled).toBe(false));
+    expect(sandboxToggle()?.getAttribute("aria-pressed")).toBe("true");
+    sandboxToggle()?.click();
+    await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(request).toHaveBeenLastCalledWith("desktop.observe", { source: other, control: false });
+    sandboxToggle()?.click();
+    await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(3));
+    expect(request).toHaveBeenLastCalledWith("desktop.observe", sandbox);
+  });
+
+  it("keeps the agent of a global session from the pane to a window on Host Desktop", async () => {
+    const sessionKey = "global";
+    const environment = (agentId?: string) => ({
+      id: `sandbox:${agentId}/${sessionKey}`,
+      type: "local",
+      status: "available",
+      desktop: true,
+    });
+    const request = requests({
+      "sessions.describe": (params) => {
+        if (!params?.agentId) {
+          throw new Error('session key "global" has no explicit owner');
+        }
+        return { session: { key: sessionKey, sessionId: `${params.agentId}-session` } };
+      },
+      "environments.session.status": (params) => ({
+        attachment: null,
+        sandboxBrowser: {
+          sessionId: `${params?.agentId}-session`,
+          environment: environment(params?.agentId),
+        },
+      }),
+      "environments.status": () => ({
+        id: "gateway",
+        type: "local",
+        status: "available",
+        desktop: true,
+      }),
+    });
+    const onFocusTargetChange = vi.fn();
+    const paneInputs = (agentId: string) => ({
+      sessionAgentId: agentId,
+      requestedSource: { sessionKey, agentId, sessionId: `${agentId}-session` },
+    });
+    const pane = await mount(request, {
+      sessionKey,
+      onFocusTargetChange,
+      ...paneInputs("ops"),
+    });
+    await waitForSolid(() => expect(pane.connect).toHaveBeenCalledOnce());
+    updatePanel(pane.panel, paneInputs("research"));
+    await waitForSolid(() => expect(pane.connect).toHaveBeenCalledTimes(2));
+    const href = buildControlUiFocusPath(onFocusTargetChange.mock.lastCall![0]);
+    expect(href).toBe("/focus/desktop/session/global?agentId=research");
+    const location = parseControlUiFocusLocation(new URL(href, "https://gateway.example.test"));
+    if (location?.status !== "valid" || location.target.kind !== "desktop") {
+      throw new Error("expected a Desktop window");
+    }
+    const { selector } = location.target;
+    if (selector?.kind !== "session") {
+      throw new Error("expected the session's Desktop");
+    }
+
+    request.mockClear();
+    const { panel, connect } = await mount(request, {
+      embedded: false,
+      documentMode: true,
+      sessionKey: selector.value,
+      sessionAgentId: selector.agentId,
+      requestedSource: null,
+    });
+    await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+    expect(rpcCalls(request, "desktop.observe")).toEqual([
+      ["desktop.observe", { source: { kind: "host" }, control: false }],
+    ]);
+    const sandboxToggle = () =>
+      panel.querySelector<HTMLButtonElement>('button[aria-label="Sandbox browser"]');
+    await waitForSolid(() => expect(sandboxToggle()?.disabled).toBe(false));
+    sandboxToggle()?.click();
+    await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+      source: { kind: "sandbox", sessionKey, agentId: "research" },
+      control: false,
+    });
+  });
+
+  it("follows the session's sandbox browser through later session changes", async () => {
+    const sessionKey = "agent:main:preview";
+    const id = `sandbox:${sessionKey}`;
+    const sandboxBrowser = {
+      sessionId: "current-session",
+      environment: { id, type: "local", status: "available", desktop: true },
+    };
+    let status: object = {
+      attachment: { sessionId: "current-session" },
+      closed: false,
+      environment: desktopEnvironment,
+    };
+    let hostDesktop = true;
+    const request = requests({
+      "sessions.describe": () => ({ session: { key: sessionKey, sessionId: "current-session" } }),
+      "environments.session.status": () => status,
+      "environments.status": () => ({
+        id: "gateway",
+        type: "local",
+        status: "available",
+        ...(hostDesktop ? { desktop: true } : {}),
+      }),
+    });
+    const { panel, gateway, connect, disconnect } = await mount(request, {
+      embedded: false,
+      documentMode: true,
+      sessionKey,
+      requestedSource: null,
+    });
+    await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+    expectObserve(request, desktopEnvironment.id);
+
+    status = { attachment: null, sandboxBrowser };
+    gateway.emit("sessions.changed", { sessionKey, reason: "placement" });
+    await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+      source: { kind: "host" },
+      control: false,
+    });
+    await waitForSolid(() =>
+      expect(
+        panel.querySelector<HTMLButtonElement>('button[aria-label="Sandbox browser"]')?.disabled,
+      ).toBe(false),
+    );
+
+    hostDesktop = false;
+    gateway.emit("sessions.changed", { sessionKey, reason: "placement" });
+    await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(3));
+    expect(request).toHaveBeenCalledWith("desktop.observe", {
+      source: { kind: "sandbox", sessionKey },
+      control: false,
+    });
+
+    disconnect.mockClear();
+    status = { attachment: null };
+    const calls = rpcCalls(request, "environments.session.status").length;
+    gateway.emit("sessions.changed", { sessionKey, reason: "placement" });
+    await waitForSolid(() =>
+      expect(rpcCalls(request, "environments.session.status")).toHaveLength(calls + 2),
+    );
+    await panel.updateComplete;
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(connect).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps a stale closed attachment from opening Host Desktop", async () => {
+    const request = requests({
+      "environments.session.status": () => ({
+        attachment: { sessionId: "previous-session" },
+        closed: true,
+        environment: desktopEnvironment,
+      }),
+    });
+    const { panel, connect } = await mount(request, {
+      requestedSource: { sessionKey: "agent:main:preview", sessionId: "current-session" },
+    });
+    await waitForSolid(() => expect(panel.textContent).toContain("This desktop is unavailable"));
+    expect(rpcCalls(request, "environments.status")).toHaveLength(0);
+    expect(connect).not.toHaveBeenCalled();
+  });
 
   it("keeps a live source when a property burst restores the same connection inputs", async () => {
     const request = requests({ "environments.status": () => desktopEnvironment });
