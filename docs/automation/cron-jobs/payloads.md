@@ -185,7 +185,7 @@ openclaw automations create "*/15 * * * *" \
 
 On `automations edit`, `--command-env` replaces all stored overrides; repeat every variable to keep.
 
-Delivery sends stdout, or stderr if stdout is empty, or a labeled block if both are present. Output of only `NO_REPLY` posts nothing. Exit code `0` records `ok`; a non-zero exit, signal, or timeout records `error` and can trigger failure alerts.
+Delivery sends stdout, stderr if stdout is empty, or a labeled block for both. Stdout of only `NO_REPLY` posts nothing to chat, even on failure or with stderr. History keeps stderr, as do completion webhooks for successful runs. Exit code `0` records `ok`; a non-zero exit, signal, or timeout records `error` and can trigger failure alerts.
 
 On Linux, children left in the command's process group are stopped after it exits (a service started with `setsid` keeps running). If the Gateway crashes mid-command, the run is recorded as interrupted and not replayed. Scheduled backups on Linux require the full Gateway install; see [Install the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative).
 
