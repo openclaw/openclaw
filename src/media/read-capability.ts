@@ -3,7 +3,10 @@ import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
 import { resolvePathFromInput } from "../agents/path-policy.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
-import { resolveRequesterConversationToolPolicy } from "../agents/requester-tool-policy.js";
+import {
+  isInternalOwnerRequester,
+  resolveRequesterConversationToolPolicy,
+} from "../agents/requester-tool-policy.js";
 import { resolveManagedMediaRoot } from "../agents/sandbox-paths.js";
 import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { resolveEffectiveToolFsRootExpansionAllowed } from "../agents/tool-fs-policy.js";
@@ -13,6 +16,8 @@ import { resolveWorkspaceRoot } from "../agents/workspace-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OpenResult } from "../infra/fs-safe.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { parseSessionDeliveryRoute } from "../routing/session-key.js";
+import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { resolveConfigDir } from "../utils.js";
 import { createBoundedOutboundMediaReadFile, readOutboundMediaFile } from "./bounded-read-file.js";
 import {
@@ -30,6 +35,11 @@ export type HostOutboundMediaAccess = OutboundMediaAccess & {
   openFile?: (filePath: string, options: { maxBytes: number }) => Promise<OpenResult | undefined>;
 };
 
+function sessionKeyChannel(sessionKey: string | undefined): string | undefined {
+  const rest = parseAgentSessionKey(sessionKey)?.rest;
+  return rest?.split(":")[0]?.trim().toLowerCase() || undefined;
+}
+
 type OutboundHostMediaPolicyContext = {
   sessionKey?: string;
   messageProvider?: string;
@@ -41,6 +51,8 @@ type OutboundHostMediaPolicyContext = {
   requesterSenderName?: string | null;
   requesterSenderUsername?: string | null;
   requesterSenderE164?: string | null;
+  senderIsOwner?: boolean;
+  requesterSurface?: string;
 };
 
 function getManagedMediaLocalRoots(mediaSources?: readonly string[]): readonly string[] {
@@ -143,7 +155,6 @@ function resolveAgentScopedMediaAccess(
     senderE164: params.requesterSenderE164,
   };
   const requester = params.requesterOrigin ?? requesterPolicyParams;
-  const groupPolicy = resolveRequesterConversationToolPolicy(requesterPolicyParams);
   const senderPolicy = resolveSenderToolPolicy({
     config: params.cfg,
     agentId: params.agentId,
@@ -160,11 +171,25 @@ function resolveAgentScopedMediaAccess(
     agentId: params.agentId,
     sessionKey: params.sessionKey,
   });
+  const requesterProvider =
+    params.requesterSurface ??
+    parseSessionDeliveryRoute(requester.sessionKey)?.channel ??
+    requester.messageProvider ??
+    sessionKeyChannel(requester.sessionKey);
+  const senderOverlayApplies = !isInternalOwnerRequester({
+    requesterOrigin: params.requesterOrigin,
+    messageProvider: requesterProvider,
+    senderIsOwner: params.senderIsOwner,
+  });
+  const groupPolicy = resolveRequesterConversationToolPolicy({
+    ...requesterPolicyParams,
+    senderPolicyMode: senderOverlayApplies ? "always" : "never",
+  });
   const mediaReadAllowed = isToolAllowedByPolicies("read", [
     globalPolicy,
     agentPolicy,
     groupPolicy,
-    senderPolicy,
+    ...(senderOverlayApplies ? [senderPolicy] : []),
   ]);
   const registeredMedia = resolvedWorkspaceDir
     ? captureAgentWorkspaceOutboundMedia(resolvedWorkspaceDir)

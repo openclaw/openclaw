@@ -2,6 +2,7 @@ import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-sourc
 import { isAudioFileName } from "@openclaw/media-core/mime";
 import { isCloudWorkerPlacementState } from "../../../packages/gateway-protocol/src/schema/session-placement-state.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionPermissionCoreToolPolicy } from "../../agents/session-permission-exec-mode.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../../agents/tool-fs-policy.js";
 import {
@@ -31,6 +32,8 @@ import {
   captureChannelReadAuthority,
   withChannelReadAuthority,
 } from "../../shared/channel-read-authority.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { readInternalTurnAdmission } from "../operator-admission.js";
 import { findCanonicalStoreMatch } from "../session-utils-store-selection.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { loadIncognitoGatewaySessionEntryReadOnly } from "../session-utils.js";
@@ -60,7 +63,12 @@ export type WebchatReplyMediaRequesterContext = Pick<
   | "GroupSpace"
   | "Provider"
   | "Surface"
-> & { workerPermissions?: Pick<SessionEntry, "permissionMode"> };
+  | "GatewayClientScopes"
+  | "TurnGrant"
+> & {
+  requesterOrigin?: RequesterOrigin;
+  workerPermissions?: Pick<SessionEntry, "permissionMode">;
+};
 
 type WebchatReplyMediaScope = {
   workerPermissions?: Pick<SessionEntry, "permissionMode">;
@@ -75,6 +83,8 @@ type WebchatReplyMediaScope = {
 };
 
 function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterContext) {
+  const messageProvider = requester?.Surface ?? requester?.Provider;
+  const admission = readInternalTurnAdmission(requester);
   return {
     requesterSenderId: requester?.SenderId,
     requesterSenderName: requester?.SenderName,
@@ -82,7 +92,10 @@ function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterCon
     requesterSenderE164: requester?.SenderE164,
     groupChannel: requester?.GroupChannel,
     groupSpace: requester?.GroupSpace,
-    messageProvider: requester?.Surface ?? requester?.Provider,
+    messageProvider,
+    requesterSurface: messageProvider,
+    requesterOrigin: requester?.requesterOrigin,
+    senderIsOwner: isInternalMessageChannel(messageProvider) && admission.grant.owner,
   };
 }
 
