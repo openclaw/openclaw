@@ -563,15 +563,17 @@ export function upsertCronJobRow(
 export function rebindRunReceipts(db: EngineConnection, row: CronJobReadRow, job: CronStoredJob) {
   const saved = readJobWithSavedLogin(row);
   if (saved && tableExists(db, "cron_run_receipts")) {
-    executeSqliteQuerySync(
-      db,
-      getCronStoreKysely(db)
-        .updateTable("cron_run_receipts")
-        .set({ config_revision: hashCronJobConfig(projectCronJobThroughStorageCodec(job)) })
-        .where("job_id", "=", job.id)
-        .where("status", "=", "running")
-        .where("config_revision", "=", hashCronJobConfig(saved)),
-    );
+    for (const enabled of [true, false]) {
+      const current = projectCronJobThroughStorageCodec({ ...job, enabled });
+      executeSqliteQuerySync(
+        db,
+        getCronStoreKysely(db)
+          .updateTable("cron_run_receipts")
+          .set({ config_revision: hashCronJobConfig(current) })
+          .where("job_id", "=", job.id)
+          .where("config_revision", "=", hashCronJobConfig({ ...saved, enabled })),
+      );
+    }
   }
 }
 

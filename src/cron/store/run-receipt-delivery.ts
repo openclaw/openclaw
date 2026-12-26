@@ -12,12 +12,20 @@ import {
 } from "../../state/json-predicate-fields.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import type { CronFailureNotificationDelivery, CronJob } from "../types.js";
-import { rowToCronJob } from "./row-codec.js";
+import { rebindRunReceipts, rowToCronJob } from "./row-codec.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
 import type { CronRunDeliveryReceipt, CronRunReceiptHandle } from "./run-receipt.types.js";
 import { getCronStoreKysely } from "./schema.js";
 
-function matchesCronDeliveryRevision(job: CronJob, receipt: CronRunDeliveryReceipt): boolean {
+function matchesDeliveryRevision(db: EngineConnection, job: CronJob, sent: CronRunDeliveryReceipt) {
+  const run = executeSqliteQueryTakeFirstSync(
+    db,
+    getNodeSqliteKysely<CronRunReceiptDatabase>(db)
+      .selectFrom("cron_run_receipts")
+      .select("config_revision as configRevision")
+      .where("receipt_id", "=", sent.receiptId),
+  );
+  const receipt = { ...sent, ...run };
   const matches = (candidate: CronJob) =>
     resolveCronJobConfigRevision(candidate) === receipt.configRevision ||
     ((candidate.schedule.kind === "at" || candidate.trigger?.once === true) &&
@@ -52,7 +60,7 @@ export function resolveCompletedCronDeliveryInDatabase(
   if (!proof?.configRevision || (proof.directDelivery && capturedDelivered)) {
     return undefined;
   }
-  const delivered = matchesCronDeliveryRevision(job, proof);
+  const delivered = matchesDeliveryRevision(database, job, proof);
   return { delivered, status: delivered ? "delivered" : "unknown" };
 }
 
@@ -67,7 +75,7 @@ export function settleCronDeliveryInDatabase(
     database,
     getCronStoreKysely(database)
       .selectFrom("cron_jobs")
-      .select(["job_id", "job_json", "state_json", "runtime_updated_at_ms", "updated_at"])
+      .selectAll()
       .where("store_key", "=", receipt.storeKey)
       .where("job_id", "=", receipt.jobId),
   );
@@ -91,7 +99,10 @@ export function settleCronDeliveryInDatabase(
   }
   const definition = safeParseJsonRecord(row.job_json);
   const job = definition && rowToCronJob(row, definition);
-  if (!job || !matchesCronDeliveryRevision(job, receipt)) {
+  if (job) {
+    rebindRunReceipts(database, row, job);
+  }
+  if (!job || !matchesDeliveryRevision(database, job, receipt)) {
     return undefined;
   }
   job.state.lastDelivered = true;
