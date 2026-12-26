@@ -1,5 +1,3 @@
-// Only external plugin work, disposable service discovery/policy and network health are fixtures. Keep
-// the migrated worker, finishUpdate, ledger, native client/receiver and effects real.
 import fs from "node:fs";
 import { registerUpdateFixtureModuleOverrides } from "./update-module-overrides.test-support.js";
 
@@ -9,7 +7,6 @@ const source = (relative: string) =>
     import.meta.url.endsWith(".js") ? relative.replace(/\.ts$/u, ".js") : relative,
     import.meta.url,
   ).href;
-// Consume fixture metadata before the real worker interprets its own arguments.
 const runtimeEntry = process.argv.splice(2, 1)[0];
 if (!runtimeEntry) {
   throw new Error("Legacy finalizer fixture requires its read-only worker declaration.");
@@ -99,7 +96,6 @@ if (process.env.OPENCLAW_TEST_COMPLETED_TERMINAL === "1") {
      }`,
   );
 }
-// These modules export only the function already replaced by this fixture.
 const completeOverrides = new Set([
   source("./update-command-convergence.ts"),
   source("./update-command-restart-context.ts"),

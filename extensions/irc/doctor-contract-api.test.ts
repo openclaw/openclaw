@@ -31,7 +31,6 @@ describe("irc doctor compatibility contract", () => {
       }),
     });
 
-    // Account merge replaces streaming wholesale; migration must carry root block settings.
     expect(result.config.channels?.irc).toEqual({
       streaming: { block: { enabled: true } },
       accounts: { libera: { streaming: { chunkMode: "newline", block: { enabled: true } } } },

@@ -3,20 +3,29 @@ import { Worker } from "node:worker_threads";
 import { observeHostDataSql } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { generateIdentity, type Verdict } from "../protocol/index.js";
+import {
+  bodyHash,
+  computeApprovalDigest,
+  generateIdentity,
+  REEF_ENVELOPE_MAX_AGE_SECONDS,
+  type Verdict,
+} from "../protocol/index.js";
 import { MemoryReplayStore } from "../protocol/memory-stores.test-support.js";
 import { openReefAuditStore } from "./audit-state.js";
 import { isPermanentReefOutboundRejection, prepareReefMessageId, ReefMessageFlow } from "./flow.js";
 import {
   allow,
   config,
+  envelope,
   flowStores,
   guard,
+  inbox,
   peerTrust,
   reefKeys,
   resetFlowStoresForTests,
 } from "./flow.test-helpers.js";
 import { getReefReviewOperationState } from "./state.js";
+import { beforeNextStateOperation } from "./state.test-support.js";
 import { ReefTransportClient } from "./transport.js";
 import { openReefTrustStore } from "./trust-store.js";
 
@@ -47,7 +56,7 @@ describe("Reef worker outbound composition", () => {
     });
 
   beforeAll(async () => {
-    stores = flowStores(undefined, 1);
+    stores = flowStores(undefined, 2);
     trusted = openReefTrustStore(stores.runtime, cfg);
     audit = openReefAuditStore(stores.runtime, new Uint8Array(32).fill(1));
     await trusted.set("alice", peerTrust(peer));
@@ -64,6 +73,12 @@ describe("Reef worker outbound composition", () => {
   afterAll(resetFlowStoresForTests);
 
   const send = (id: string) => flow.send("alice", "private coordination", { messageId: id });
+  const resend = (target = flow) => target.send("alice", "private coordination");
+  const reviewRecords = () => getReefReviewOperationState(stores.reviews)!.store;
+  async function legacyRecord(digest: string) {
+    const current = await reviewRecords().lookup(digest);
+    return { review: current!.review };
+  }
   async function requestReview() {
     const id = prepareReefMessageId();
     classify.classify.mockResolvedValueOnce({ ...allow, decision: "review" });
@@ -88,7 +103,6 @@ describe("Reef worker outbound composition", () => {
       transferList,
     ) {
       const commands: unknown[] = [];
-      // Decode before the native transfer detaches the sender's command buffer.
       if (isRecord(message) && message.type === "execute" && message.input instanceof Uint8Array) {
         const command: unknown = deserialize(message.input);
         commands.push(isRecord(command) ? command.type : "invalid command");
@@ -160,7 +174,6 @@ describe("Reef worker outbound composition", () => {
     ["wrong model", allow.model, { ...allow, model: "other-2026-07-12" }, "guard_failure"],
     ["floating model", "mock-latest", { ...allow, model: "mock-latest" }, "guard_failure"],
     ["wrong policy", allow.model, { ...allow, policyVersion: "v2" }, "guard_failure"],
-    // The external guard boundary must reject a structurally invalid adapter result.
     ["unknown decision", allow.model, { ...allow, decision: "maybe" }, "guard_failure"],
   ] as const)(
     "refuses %s before recording delivery or dispatching",
@@ -258,17 +271,202 @@ describe("Reef worker outbound composition", () => {
     ]);
   });
 
-  it("refuses removal and reapproval with identical keys while classification is pending", async () => {
-    classify.classify.mockImplementationOnce(async () => {
-      await trusted.remove("alice");
-      await trusted.set("alice", peerTrust(peer));
-      return allow;
-    });
-    await expect(flow.send("alice", "private coordination")).rejects.toThrow(
-      "changed trust before dispatch",
+  it("finds a held message behind later events without returning the whole audit", async () => {
+    const { id, digest } = await requestReview();
+    const ts = Math.floor(Date.now() / 1000);
+    await audit.appendEvents(
+      Array.from({ length: 130 }, () => ({ type: "read", payload: {}, ts })),
     );
+    const readAll = vi.spyOn(audit, "entries");
+    await expect(flow.reviewMessage(digest)).resolves.toBe("private coordination");
+    await expect(resend()).rejects.toMatchObject({ approvalDigest: digest });
+    await expect(flow.decideReview(digest, true)).resolves.toMatchObject({ id });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(readAll).not.toHaveBeenCalled();
+  });
+
+  it("does not confirm a denial that lost to a committed send", async () => {
+    const { digest } = await requestReview();
+    beforeNextStateOperation(stores.runtime, async () => {
+      await makeFlow().decideReview(digest, true);
+    });
+    await expect(flow.decideReview(digest, false)).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect((await stores.reviews.observeDecision(digest)).value).toEqual({ approved: true });
+  });
+
+  it("expires a held proposal even when the audit still contains the message", async () => {
+    const { digest } = await requestReview();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + REEF_ENVELOPE_MAX_AGE_SECONDS * 1000);
+    await expect(flow.reviewMessage(digest)).resolves.toBeUndefined();
+    await expect(flow.decideReview(digest, true)).rejects.toThrow("new review");
     expect(fetcher).not.toHaveBeenCalled();
   });
+
+  it("requires a new review after a policy change even if the new guard would allow", async () => {
+    const { digest } = await requestReview();
+    const changed = makeFlow();
+    changed.options.config = { ...cfg, guard: { ...cfg.guard!, policyVersion: "v2" } };
+    classify.classify.mockResolvedValue({ ...allow, policyVersion: "v2" });
+    await expect(changed.decideReview(digest, true)).rejects.toThrow("new review");
+    expect(await stores.reviews.list()).toEqual([]);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("keeps the one-rephrase limit after an upgrade and a safety check outage", async () => {
+    const id = prepareReefMessageId();
+    const body = { text: "meeting at noon", replyTo: prepareReefMessageId() };
+    const from = "bob#1";
+    const to = "alice#1";
+    const digest = computeApprovalDigest(id, from, to, "outbound", bodyHash(body), "v1");
+    const proposal = { id, from, to, bodyHash: bodyHash(body), approvalDigest: digest };
+    await audit.appendEvent("proposal", { ...proposal, body });
+    await reviewRecords().register(digest, {
+      review: { ...proposal, direction: "outbound", verdict: { ...allow, decision: "review" } },
+      recipient: {
+        key: `${trusted.operationState.identityScope}:alice`,
+        revision: (await trusted.snapshot("alice")).revision,
+      },
+    });
+    classify.classify.mockResolvedValueOnce({
+      ...allow,
+      decision: "deny",
+      category: "guard_failure",
+    });
+    await expect(flow.decideReview(digest, true)).rejects.toThrow("Approve again");
+    expect(fetcher).not.toHaveBeenCalled();
+    await makeFlow().decideReview(digest, true);
+    expect((await trusted.readOutboundDelivery("alice", id))?.delivery.resendDisabled).toBe(true);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("does not leave a usable approval after the final safety check blocks a send", async () => {
+    const { digest } = await requestReview();
+    classify.classify.mockResolvedValueOnce({
+      ...allow,
+      decision: "deny",
+      category: "confidential",
+    });
+    await expect(flow.decideReview(digest, true)).rejects.toThrow("safety check");
+    classify.classify.mockResolvedValueOnce({ ...allow, decision: "review" });
+    await expect(resend()).rejects.toMatchObject({ reviewOutcome: "pending" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("does not use an approval decided after the friend was removed and re-paired with the same keys", async () => {
+    const { id, digest } = await requestReview();
+    await trusted.remove("alice");
+    await trusted.set("alice", peerTrust(peer));
+    await expect(flow.decideReview(digest, true)).rejects.toThrow("new review");
+    await stores.reviews.decide(digest, true);
+    await expect(send(id)).rejects.toSatisfy(isPermanentReefOutboundRejection);
+    classify.classify.mockResolvedValueOnce({ ...allow, decision: "review" });
+    await expect(resend()).rejects.toMatchObject({ reviewOutcome: "pending" });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await trusted.readOutboundDelivery("alice", id)).toBeUndefined();
+  });
+
+  it("asks again for a legacy-format approval and delivers the new approval once after recreating the flow", async () => {
+    const { id, digest } = await requestReview();
+    await reviewRecords().register(digest, await legacyRecord(digest));
+    await stores.reviews.decide(digest, true);
+    classify.classify.mockResolvedValue({ ...allow, decision: "review" });
+    await expect(resend(makeFlow())).rejects.toMatchObject({ reviewOutcome: "pending" });
+    const [fresh] = await stores.reviews.list();
+    expect(fresh?.id).not.toBe(id);
+    await stores.reviews.decide(fresh!.approvalDigest, true);
+    expect(await resend(makeFlow())).toBe(fresh!.id);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(
+      (await trusted.readOutboundDelivery("alice", fresh!.id))?.delivery.recipient,
+    ).toMatchObject({
+      ed25519PublicKey: peer.signing.publicKey,
+    });
+    expect(await trusted.readOutboundDelivery("alice", id)).toBeUndefined();
+  });
+
+  it("keeps a lost send response distinct from a refusal without approving twice", async () => {
+    const { digest } = await requestReview();
+    fetcher.mockRejectedValueOnce(new Error("Connection lost"));
+    await expect(flow.decideReview(digest, true)).rejects.toThrow("confirm the send");
+    expect((await stores.reviews.observeDecision(digest)).value).toEqual({
+      approved: true,
+      sendFailure: "unconfirmed",
+    });
+    expect(await makeFlow().decideReview(digest, true)).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("stops retrying a reviewed turn when the relay refuses the message", async () => {
+    const { id, digest } = await requestReview();
+    const relay = Promise.withResolvers<Response>();
+    const dispatched = Promise.withResolvers<void>();
+    fetcher.mockImplementationOnce(() => {
+      dispatched.resolve();
+      return relay.promise;
+    });
+    const sendResult = expect(flow.decideReview(digest, true)).rejects.toThrow("Reef rejected");
+    await dispatched.promise;
+    const savedChat = flow.reviewDecision(digest);
+    relay.resolve(Response.json({ error: "not_friends" }, { status: 403 }));
+    await sendResult;
+    expect((await savedChat).value).toEqual({
+      approved: true,
+      sendFailure: "rejected",
+    });
+    await expect(send(id)).rejects.toSatisfy(isPermanentReefOutboundRejection);
+    const changed = makeFlow();
+    changed.options.config = { ...cfg, guard: { ...cfg.guard!, policyVersion: "v2" } };
+    classify.classify.mockResolvedValue({ ...allow, policyVersion: "v2" });
+    await expect(changed.send("alice", "private coordination", { messageId: id })).rejects.toThrow(
+      "new review",
+    );
+    classify.classify.mockResolvedValueOnce({ ...allow, decision: "review" });
+    await expect(resend()).rejects.toMatchObject({ reviewOutcome: "pending" });
+    const [fresh] = await stores.reviews.list();
+    expect(fresh?.id).not.toBe(id);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("delivers one approval once when a normal resend races its saved-ID retry", async () => {
+    const { id, digest } = await requestReview();
+    await stores.reviews.decide(digest, true);
+    const classifying = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let started = 0;
+    classify.classify.mockImplementation(async () => {
+      if (++started === 2) {
+        classifying.resolve();
+      }
+      await release.promise;
+      return allow;
+    });
+    const runs = [resend(), send(id)];
+    await Promise.race([classifying.promise, ...runs.map((run) => run.catch(() => {}))]);
+    release.resolve();
+    const results = await Promise.allSettled(runs);
+    expect(results.filter((result) => result.status === "fulfilled")).toEqual([
+      { status: "fulfilled", value: id },
+    ]);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(await trusted.readOutboundDelivery("alice", id)).toBeDefined();
+  });
+
+  it.each<Verdict>([allow, { ...allow, decision: "review" }])(
+    "refuses removal and reapproval with identical keys while a $decision verdict is pending",
+    async (verdict) => {
+      classify.classify.mockImplementationOnce(async () => {
+        await trusted.remove("alice");
+        await trusted.set("alice", peerTrust(peer));
+        return verdict;
+      });
+      await expect(flow.send("alice", "private coordination")).rejects.toThrow(
+        "changed trust before dispatch",
+      );
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(await stores.reviews.list()).toEqual([]);
+    },
+  );
 
   it("refuses a committed binding's effect when a sanctioned mutation invalidates its receipt", async () => {
     const result = await flow
@@ -284,26 +482,25 @@ describe("Reef worker outbound composition", () => {
   });
 
   it("keeps the guard audit on a review-capacity refusal without recording delivery", async () => {
-    const reviews = stores.reviews;
-    await reviews.request({
-      id: "occupied",
-      from: "bob#1",
-      to: "alice#1",
-      direction: "outbound",
-      bodyHash: "a".repeat(64),
-      approvalDigest: "b".repeat(64),
-      verdict: { ...allow, decision: "review" },
-    });
+    const denied = await requestReview();
+    await stores.reviews.decide(denied.digest, false);
+    await requestReview();
     const id = prepareReefMessageId();
     classify.classify.mockResolvedValue({ ...allow, decision: "review" });
     const commands = recordDispatches();
-    await expect(
-      makeFlow(reviews).send("alice", "private coordination", { messageId: id }),
-    ).rejects.toThrow("pending review capacity");
+    const refused = send(id);
+    await expect(refused).rejects.toThrow("review list is full");
+    await expect(refused).rejects.toSatisfy(isPermanentReefOutboundRejection);
     expect(commands()).toHaveLength(2);
     expect(fetcher).not.toHaveBeenCalled();
     expect(await events(id)).toEqual(["proposal", "guard_verdict"]);
     expect(await trusted.readOutboundDelivery("alice", id)).toBeUndefined();
+    await expect(send(denied.id)).rejects.toMatchObject({ reviewOutcome: "denied" });
+
+    const ack = vi.spyOn(flow.options.transport, "acknowledge");
+    const incoming = await envelope(peer, keys, prepareReefMessageId(), "review me");
+    await flow.processEntries([inbox(incoming)]);
+    expect(ack.mock.calls[0]?.[2].status).toBe("rejected");
   });
 
   it("reserves an in-flight message id without another worker request", async () => {

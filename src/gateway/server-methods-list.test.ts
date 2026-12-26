@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import {
   createCoreGatewayMethodDescriptors,
@@ -6,13 +6,23 @@ import {
 } from "./methods/core-method-policy.js";
 import { listGatewayMethods } from "./server-methods-list.js";
 import { LEGACY_ADVERTISED_GATEWAY_METHODS } from "./server-methods-list.test-fixtures.js";
+import { sendAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { coreGatewayHandlers } from "./server-methods.js";
 
 const descriptors = createCoreGatewayMethodDescriptors(coreGatewayHandlers);
 const descriptor = (name: string) => descriptors.find((entry) => entry.name === name);
 
 it.each([
-  ["skills.categories", "operator.read", { since: "2026.11" }],
+  [
+    "chat.toolTitles",
+    "operator.write",
+    {
+      since: "<=2026.7",
+      description: expect.stringContaining("empty titles map with disabled=true"),
+    },
+  ],
+  ["health.ping", "operator.read", { since: "2026.12" }],
+  ["skills.categories mcp.authStatus", "operator.read", { since: "2026.11" }],
   ["projects.rename", "operator.admin", { since: "2026.11" }],
   ["session.members.setAccess", "operator.write", { since: "2026.11" }],
   ["toolUsage.status", "operator.admin", { since: "2026.11" }],
@@ -34,7 +44,15 @@ it.each([
   ["node.runnerInventory.update", "node", { advertise: false }],
   ["mcp.events.list", "operator.read", { since: "2026.10" }],
   ["sessions.groups.create", "operator.write", { since: "2026.10" }],
-  ["gateway.restart.preflight", "operator.read", { since: "<=2026.7" }],
+  [
+    "gateway.restart.preflight",
+    "operator.read",
+    {
+      since: "<=2026.7",
+      description: expect.stringMatching(/read-only preview.*gateway\.restart\.request/),
+    },
+  ],
+  ["gateway.restart.request", "operator.admin", { since: "<=2026.7", controlPlaneWrite: true }],
   [
     "environments.create environments.destroy environments.prepare",
     "operator.admin",
@@ -59,6 +77,20 @@ it.each([
       expect(methods).toContain(name);
     }
   }
+});
+
+it("acknowledges authorized pings without reading or refreshing health", async () => {
+  const context = { getHealthCache: vi.fn(), refreshHealthSnapshot: vi.fn() };
+  const ping = (scopes: string[]) =>
+    sendAuthorizationRequest("health.ping", {}, { scopes, context });
+  expect(await ping(["operator.read"])).toHaveBeenCalledExactlyOnceWith(true);
+  expect(await ping([])).toHaveBeenCalledExactlyOnceWith(
+    false,
+    undefined,
+    expect.objectContaining({ code: "FORBIDDEN", message: "missing scope: operator.read" }),
+  );
+  expect(context.getHealthCache).not.toHaveBeenCalled();
+  expect(context.refreshHealthSnapshot).not.toHaveBeenCalled();
 });
 
 it("keeps read-only methods outside the control-plane write budget", () => {

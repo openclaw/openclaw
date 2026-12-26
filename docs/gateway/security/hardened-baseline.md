@@ -33,15 +33,31 @@ title: "Hardened baselines"
 }
 ```
 
-Keeps the Gateway local-only, isolates DMs, limits session tools to the agent's own sessions, turns off ordinary cross-agent access, and disables control-plane/runtime tools by default. Re-enable tools selectively per trusted agent from there.
+This keeps the Gateway local, isolates DMs, stops agents from reaching each other's sessions, and turns off shell, file, and automation tools. Turn tools back on per trusted agent.
 
-Built-in baseline for chat-driven agent turns: non-owner senders cannot use the `cron` or `gateway` tools regardless of config.
+Senders who are not the owner can never use the `automations` (alias `cron`), `gateway`, or `plugins` tools.
 
 ### Requester-scoped controls and prompt context
 
-`tools.toolsBySender`, sender ownership, and owner-only tool inventories are evaluated against the current turn's originating requester. They do not authenticate or sanitize other content in that model prompt, including quoted text, prior shared-room history, forwarded content, fetched content, attachments, tool results, or other prompt inputs. Content from another person can therefore influence an owner-triggered turn when it is included in that turn's context.
+`tools.toolsBySender` and owner-only tools look at who sent the current message. They do not check the rest of the prompt. Quoted text, room history, attachments, or web content from someone else can still influence a turn that you started.
 
-Treat these controls as defense in depth that reduces direct capability for a requester, not as hostile multi-user isolation. Use `contextVisibility` to filter supported channel-supplied context, restrict tools and sandbox the agent, and use separate gateways and ideally separate OS users or hosts when participants are mutually adversarial.
+To reduce this risk, filter context with [`contextVisibility`](/gateway/security/access-control#context-visibility-vs-trigger-authorization), restrict tools, and sandbox the agent. For people who do not trust each other, run separate Gateways.
+
+## Business cases with separate IT administration
+
+The [business-agent example](https://github.com/openclaw/openclaw/blob/main/examples/business-agent/openclaw.json5) separates two lanes on an identity-backed Gateway:
+
+- **Case work:** caseworkers and IT assign work to the `cases` agent. It writes output in a private sandbox for each session and cannot change its instructions. Sub-agents have their own sandboxes, so they must return results to the parent.
+- **Administration:** people with the `it` role manage config and secrets in the Control UI or the CLI. No agent has IT access.
+
+To use it:
+
+1. Merge the example with your [named roles and authentication](/gateway/operator-scopes#named-operator-roles) and model provider. Keep an owner connection while you do this, and never give caseworkers a shared owner credential.
+2. Set up the sandbox backend and image.
+3. Keep the instruction, output, and Gateway state directories separate. Limit host access to IT.
+4. Export files before you prune a sandbox.
+
+Do not add extra mounts, host tools, credentials, or privileged plugins to the `cases` agent. For operators who do not trust each other, use [separate Gateways](/gateway/security/trust-model).
 
 ## Secure baseline (copy/paste)
 
@@ -62,8 +78,8 @@ Treat these controls as defense in depth that reduces direct capability for a re
 }
 ```
 
-Keeps the Gateway private, requires DM pairing, and gates group replies behind a mention. Groups are fully supported - sender identity is threaded through to the agent, and per-group settings let one room run different defaults than another - so the goal here is scoping the agent's attention, not avoiding groups. For safer tool execution too, add a sandbox + deny dangerous tools for any non-owner agent (see "Per-agent access profiles" above).
+This lighter config keeps the Gateway private, requires DM pairing, and answers in groups only when mentioned. It does not restrict tools. To do that, add a sandbox and tool rules; see [Per-agent access profiles](/gateway/security/tool-permissions#per-agent-access-profiles-multi-agent).
 
 ### Separate numbers (WhatsApp, Signal, Telegram)
 
-For phone-number-based channels, consider running the assistant on a separate number from your personal one, so personal conversations stay private and the bot number handles automation with its own boundaries.
+On channels tied to a phone number, give the assistant its own number so your personal conversations stay private.

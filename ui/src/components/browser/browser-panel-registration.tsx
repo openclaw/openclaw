@@ -58,6 +58,7 @@ export const BrowserPanelHost = defineSolidBridge<BrowserPanelInputs, BrowserPan
       fetchFavicon: { default: undefined, attribute: false },
       presented: { default: false, type: Boolean },
       refreshOnPresentation: { default: true, type: Boolean },
+      agentId: { default: null, attribute: false },
       sessionKey: { default: "", attribute: false },
       sessionTabs: { default: [], attribute: false },
       preferredTab: { default: undefined, attribute: false },
@@ -86,7 +87,6 @@ function browserPanelContent(owner: BrowserPanelPresentation) {
         detach = owner.attach();
       }
     };
-    // Direct Solid hosts settle before their parent inserts them.
     if (owner.inputs.isConnected) {
       connect();
     } else {
@@ -115,6 +115,7 @@ function browserPanelContent(owner: BrowserPanelPresentation) {
               label={t("browser.resize")}
             />
           }
+          agentId={panel().inputs.agentId}
           embedded={panel().inputs.embedded}
           tabsInHeader={panel().inputs.tabsInHeader}
           mobilePresentation={panel().inputs.mobilePresentation}

@@ -58,8 +58,13 @@ suite.define(() => {
         await page.locator('a[href="/settings/updates"]').click();
         await waitForControlUiRoute(page, { pathname: "/settings/updates", routeId: "updates" });
         await gateway.waitForRequest("update.status", { after, match: { refreshCheckout: true } });
-        const staleStatus = page.locator(".settings-status", { hasText: "12 commits behind" });
-        const checking = page.locator(".settings-status", { hasText: "Checking for updates…" });
+        const title = page
+          .locator(".updates-timeline > .updates-event .updates-event__title")
+          .first();
+        const staleStatus = page.locator(".updates-event__title", { hasText: "12 new commits" });
+        const checking = page.locator(".updates-event__title", {
+          hasText: "Checking for updates…",
+        });
         await checking.waitFor();
         const checkingBounds = await checking.boundingBox();
         expect(checkingBounds).not.toBeNull();
@@ -76,9 +81,8 @@ suite.define(() => {
         const currentBounds = await current.boundingBox();
         expect(currentBounds).not.toBeNull();
         expect(currentBounds!.x).toBeCloseTo(checkingBounds!.x, 1);
-        await page
-          .locator(".settings-status", { hasText: "Checking for updates…" })
-          .waitFor({ state: "hidden" });
+        await checking.waitFor({ state: "hidden" });
+        expect(await title.textContent()).toBe("Up to date");
         expect(await staleStatus.count()).toBe(0);
       },
     );

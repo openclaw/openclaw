@@ -15,8 +15,6 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import { supportsOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
-import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
-import { resolveStateDir } from "../paths.js";
 import type { SqliteLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-equality.js";
 import { toDatabaseOptions, type ResolvedSqliteScope } from "./session-accessor.sqlite-scope.js";
 import type {
@@ -34,21 +32,13 @@ import type { CapturedSessionEntryReadSource } from "./session-entry-read-source
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SqliteSessionEntryPatchOptions = SessionEntryPatchOptions & {
-  /** Cancel waiting admission; a started writer still owns its complete settlement. */
   signal?: AbortSignal;
-  /** Closed operations can acknowledge completion without returning the entry. */
   result?: "none";
-  /** Exact captured writer under its caller's foreground reservation; never a new owner. */
   retainedExecution?: OpenClawAgentDatabaseExecution;
-  /** Audited internal updaters: no nested writer admission; guards retain only host authority. */
   workerGuard?: SessionEntryPatchGuard;
-  /** A negative current-row selection ends this internal operation before callback preparation. */
   prepareIf?: { kind: "live-model-switch-pending" };
-  /** Recheck owner cancellation after async preparation, immediately before committing. */
   shouldCommit?: () => boolean;
-  /** Synchronous owner bookkeeping after COMMIT, before identity observers can cancel the caller. */
   onCommitted?: SessionEntryPatchCommitObserver;
-  /** Exact source acknowledged by the writer; never discover it after the operation yields. */
   onCommittedSource?: (source: CapturedSessionEntryReadSource, entry: SessionEntry) => void;
 };
 
@@ -58,6 +48,7 @@ export type SessionEntryUpdater = (
 ) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
 
 export type SqliteSessionEntrySnapshotPatchParams = {
+  caller: Error;
   capturedSource?: CapturedSessionEntryReadSource;
   operationLabel: "session-entry.patch" | "session-entry-target.patch";
   validateCanonicalKeys: boolean;
@@ -71,20 +62,13 @@ export type SqliteSessionEntrySnapshotPatchParams = {
   sessionKey: string;
   sharedWriteReserved?: boolean;
   storePath: string;
-  // Callback preparation precedes BEGIN; fixed operations evaluate the transaction's current rows.
   update: SessionEntryUpdater | SessionEntryPatchOperation;
 };
 
-/** Bind entry preparation and commit checks to the original physical store before yielding. */
 export function captureSessionEntryPatchSource(params: SqliteSessionEntrySnapshotPatchParams) {
   const { resolved: scope, capturedSource: captured, options } = params;
   const { retainedExecution } = options;
-  // Queueing and either cold open must retain the same registration and lease owner.
-  const resolved = {
-    ...scope,
-    env: cloneEnvWithPlatformSemantics(scope.env ?? process.env),
-  };
-  resolved.env.OPENCLAW_STATE_DIR = resolveStateDir(resolved.env);
+  const resolved = { ...scope };
   const databaseOptions = toDatabaseOptions(resolved);
   assertAgentSessionWriteAdmission(databaseOptions, resolved.agentId);
   const databasePath = resolveOpenClawAgentSqlitePath(databaseOptions);

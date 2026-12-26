@@ -1,12 +1,11 @@
-// Imported by agent.test.ts to share its handler mocks and runtime fixture.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as modelRuntime from "../../agents/prepared-model-runtime.js";
 import type { InternalSessionEntry } from "../../config/sessions.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import {
   describe0AfterEach0,
   getAgentTestMocks,
@@ -89,13 +88,11 @@ describe("gateway agent worktree preparation", () => {
       }));
       mocks.updateSessionStore.mockImplementation(async (_path, updater) => updater(store));
       mocks.agentCommand.mockResolvedValue({ payloads: [{ text: "ok" }] });
-      const preparing = createDeferredCore();
-      const prepared = createDeferredCore();
+      const preparingGate = createEnteredGate();
       using prepare = vi
         .spyOn(sessionCreateProject, "prepareSessionWorkspaceForRun")
         .mockImplementation(async () => {
-          preparing.resolve();
-          await prepared.promise;
+          await preparingGate.hold();
           if (outcome === "error") {
             throw new Error("worktree preparation failed");
           }
@@ -116,7 +113,7 @@ describe("gateway agent worktree preparation", () => {
         expect(mockCallArg(respond)).toBe(true);
         expect(mockCallArg(respond, 0, 1)).toMatchObject({ runId, sessionKey, status: "accepted" });
         await vi.advanceTimersByTimeAsync(10);
-        await withinTest(preparing.promise, signal);
+        await withinTest(preparingGate.entered, signal);
         expect(rpcSourceTesting.has(runId)).toBe(true);
         expect(context.dedupe.get(`agent:${runId}`)?.payload).toMatchObject({
           runId,
@@ -130,7 +127,7 @@ describe("gateway agent worktree preparation", () => {
         expect(mockCallArg(pendingRetry, 0, 1)).toMatchObject({ runId, status: "in_flight" });
         expect(prepare).toHaveBeenCalledOnce();
       } finally {
-        prepared.resolve();
+        preparingGate.release();
         await vi.advanceTimersByTimeAsync(10);
         await withinTest(execution.drain(), signal);
       }

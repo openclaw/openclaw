@@ -12,6 +12,9 @@ final class ExecApprovalsGatewayPrompter {
     private let gateway: GatewayConnection
     private var task: Task<Void, Never>?
     private var promptTasks: [PromptKey: PromptTask] = [:]
+    /// Advances on every approval event and gap, so a list read that raced one is read again.
+    private var approvalEventGeneration: UInt64 = 0
+    private var reconcileTask: Task<Void, Never>?
 
     private struct PromptKey: Hashable {
         let id: String
@@ -39,6 +42,8 @@ final class ExecApprovalsGatewayPrompter {
         var request: ExecApprovalPromptRequest
         var createdAtMs: Int
         var expiresAtMs: Int
+        /// Present in list reads; false marks a request this client can see but not decide.
+        var canDecide: Bool?
     }
 
     func start() {
@@ -52,12 +57,18 @@ final class ExecApprovalsGatewayPrompter {
 
     func stop() {
         SimpleTaskSupport.stop(task: &self.task)
+        self.reconcileTask?.cancel()
+        self.reconcileTask = nil
         self.cancelAllPrompts()
     }
 
     private func handle(delivery: GatewayConnection.PushDelivery) {
         guard let push = delivery.push else {
             self.cancelPrompts(serverLease: delivery.serverLease)
+            return
+        }
+        if case .seqGap = push, delivery.isCurrent {
+            self.reconcilePrompts(serverLease: delivery.serverLease)
             return
         }
         guard delivery.isCurrent, case let .event(evt) = push, let payload = evt.payload else { return }
@@ -70,6 +81,7 @@ final class ExecApprovalsGatewayPrompter {
         default:
             return
         }
+        self.approvalEventGeneration &+= 1
 
         if evt.event.hasSuffix(".resolved") {
             guard let resolved = try? GatewayPayloadDecoding.decode(payload, as: ResolvedApproval.self) else {
@@ -85,31 +97,39 @@ final class ExecApprovalsGatewayPrompter {
 
         do {
             let request = try GatewayPayloadDecoding.decode(payload, as: GatewayApprovalRequest.self)
-            // The Gateway emitted this event because its own policy requires a
-            // decision. If this Mac cannot present UI, leave the request
-            // unresolved so the Gateway applies its current timeout fallback.
-            guard self.shouldPresent(request: request) else { return }
-            let nowMs = Int(Date().timeIntervalSince1970 * 1000)
-            let (remainingMs, overflow) = request.expiresAtMs.subtractingReportingOverflow(nowMs)
-            guard !overflow, remainingMs > 0 else { return }
-            let key = PromptKey(id: request.id, kind: kind, serverLease: delivery.serverLease)
-            guard self.promptTasks[key] == nil else { return }
-            let token = UUID()
-            let gateway = self.gateway
-            let task = Task { [weak self, gateway] in
-                guard let self else { return }
-                defer { self.finishPrompt(key: key, token: token) }
-                await self.present(
-                    request: request,
-                    kind: kind,
-                    key: key,
-                    token: token,
-                    gateway: gateway)
-            }
-            self.promptTasks[key] = PromptTask(token: token, task: task, phase: .presenting)
+            self.startPrompt(request: request, kind: kind, serverLease: delivery.serverLease)
         } catch {
             self.logger.error("exec approval handling failed \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func startPrompt(
+        request: GatewayApprovalRequest,
+        kind: ExecApprovalQueueItem.ApprovalKind,
+        serverLease: GatewayConnection.ServerLease)
+    {
+        // The Gateway emitted this request because its own policy requires a
+        // decision. If this Mac cannot present UI, leave the request
+        // unresolved so the Gateway applies its current timeout fallback.
+        guard self.shouldPresent(request: request) else { return }
+        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        let (remainingMs, overflow) = request.expiresAtMs.subtractingReportingOverflow(nowMs)
+        guard !overflow, remainingMs > 0 else { return }
+        let key = PromptKey(id: request.id, kind: kind, serverLease: serverLease)
+        guard self.promptTasks[key] == nil else { return }
+        let token = UUID()
+        let gateway = self.gateway
+        let task = Task { [weak self, gateway] in
+            guard let self else { return }
+            defer { self.finishPrompt(key: key, token: token) }
+            await self.present(
+                request: request,
+                kind: kind,
+                key: key,
+                token: token,
+                gateway: gateway)
+        }
+        self.promptTasks[key] = PromptTask(token: token, task: task, phase: .presenting)
     }
 
     private func present(
@@ -153,6 +173,46 @@ final class ExecApprovalsGatewayPrompter {
             }
         } catch {
             self.logger.error("exec approval handling failed \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Lost events may include requests or resolutions. Reread the pending lists: open panels
+    /// at the gap that are no longer pending close, and pending requests without a panel open
+    /// through the normal path. A failed read changes nothing; decisions in flight stay.
+    private func reconcilePrompts(serverLease: GatewayConnection.ServerLease) {
+        // One reconcile at a time: a newer gap replaces an older read that may predate its losses.
+        self.approvalEventGeneration &+= 1
+        self.reconcileTask?.cancel()
+        let open = self.promptTasks.filter { $0.key.serverLease == serverLease }.mapValues(\.token)
+        let gateway = self.gateway
+        self.reconcileTask = Task { [weak self, gateway] in
+            for kind in [ExecApprovalQueueItem.ApprovalKind.exec, .systemAgent] {
+                let method = kind.listMethod
+                if kind != .exec,
+                   await gateway.supportsServerMethod(method, ifCurrentServerLease: serverLease) != true
+                {
+                    continue
+                }
+                var pending: [GatewayApprovalRequest]?
+                while pending == nil, let generation = self?.approvalEventGeneration {
+                    guard let data = try? await gateway.request(
+                        method: method, params: nil, timeoutMs: 10000, ifCurrentServerLease: serverLease),
+                        let listed = try? JSONDecoder().decode([GatewayApprovalRequest].self, from: data)
+                    else { break }
+                    // An approval event during the read may already have changed this list.
+                    if generation == self?.approvalEventGeneration { pending = listed }
+                }
+                guard !Task.isCancelled else { return }
+                guard let pending, let self, gateway.serverLeaseMatchesCurrentState(serverLease) else { continue }
+                let pendingIDs = Set(pending.map(\.id))
+                for (key, token) in open where key.kind == kind && !pendingIDs.contains(key.id) {
+                    guard self.promptTasks[key]?.token == token else { continue }
+                    self.cancelPrompt(key, ifPresentingOnly: true)
+                }
+                for request in pending where request.canDecide != false {
+                    self.startPrompt(request: request, kind: kind, serverLease: serverLease)
+                }
+            }
         }
     }
 

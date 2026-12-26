@@ -1,4 +1,3 @@
-// Registered at their original suite positions to retain hook and shared-state ordering.
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -8,6 +7,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { createSessionGoalFixture } from "../session-goal.test-support.js";
 import type { GatewaySessionRow } from "../session-utils.types.js";
+import { sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   buildExistingMainStoreEntry,
   expectRecordFields,
@@ -70,21 +70,14 @@ export function registerAgentSendEventTests(): void {
 
     const respond = vi.fn();
     const broadcastToConnIds = vi.fn();
-    await invokeAgent(
-      {
-        message: "follow-up",
-        sessionKey: childSessionKey,
-        idempotencyKey: "run-new",
+    await invokeAgent(sessionParams("follow-up", childSessionKey, "run-new"), {
+      respond,
+      context: {
+        ...makeContext({ agentId: "main", row: sessionRow }),
+        broadcastToConnIds,
+        getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
       },
-      {
-        respond,
-        context: {
-          ...makeContext({ agentId: "main", row: sessionRow }),
-          broadcastToConnIds,
-          getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
-        },
-      },
-    );
+    });
 
     expect(mockCallArg(respond)).toBe(true);
     expectRecordFields(mockCallArg(respond, 0, 1), {
@@ -155,20 +148,13 @@ export function registerAgentSendEventTests(): void {
     });
 
     const broadcastToConnIds = vi.fn();
-    await invokeAgent(
-      {
-        message: "test",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-live-settings",
+    await invokeAgent(sessionParams("test", "agent:main:main", "test-live-settings"), {
+      context: {
+        ...makeContext({ agentId: "main", row: sessionRow }),
+        broadcastToConnIds,
+        getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
       },
-      {
-        context: {
-          ...makeContext({ agentId: "main", row: sessionRow }),
-          broadcastToConnIds,
-          getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
-        },
-      },
-    );
+    });
 
     expect(mockCallArg(broadcastToConnIds)).toBe("sessions.changed");
     expectRecordFields(mockCallArg(broadcastToConnIds, 0, 1), {

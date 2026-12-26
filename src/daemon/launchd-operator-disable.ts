@@ -4,9 +4,9 @@ import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
+import { resolveDaemonRuntimePinStorePath } from "./runtime-pin-paths.js";
 import {
   applyLaunchAgentOperatorDisable,
-  resolveDaemonRuntimePinStorePath,
   type LaunchAgentOperatorDisableCommand,
 } from "./runtime-pin-store.js";
 
@@ -19,7 +19,6 @@ async function runOperatorDisable(
     serviceTarget: `${resolveLaunchAgentGuiDomain()}/${resolveLaunchAgentLabel(env)}`,
     action,
   };
-  // A captured Doctor migration owns its preimage and commit attribution in this isolate.
   if (hasUpdateDoctorMigrationCapture()) {
     return applyLaunchAgentOperatorDisable(command);
   }

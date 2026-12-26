@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import path from "node:path";
@@ -56,7 +55,6 @@ function outcomesOf(snapshot: {
 
 const storedAccount = (key: string) => ({ fixture: { type: "api_key" as const, key } });
 
-// Publishes the agent's main catalog with the fixture account's facts, as a Gateway does at start.
 async function publishMainCatalog(main: OpenClawConfig) {
   mocks.configuredAgentIds = ["pro"];
   mocks.runPreparedModelCatalogWorker.mockImplementation(async () => ({
@@ -72,12 +70,10 @@ async function publishMainCatalog(main: OpenClawConfig) {
   const configured = getPreparedModelRuntimeSnapshot(agentInput(main))!;
   await configured.loadFullModelCatalog!({ refresh: true });
   expect(outcomesOf(configured)).toEqual([expect.objectContaining(ready)]);
-  // A report turn reuses its dispatch's plugin generation, as admission does for worktree parents.
   const dispatch = await acquireAgentRunPreparedModelRuntime(
     { ...agentInput(main), allowGatewaySubagentBinding: true },
     { catalogMode: "static" },
   );
-  // Static turns never rediscover; only the agent's inventory can supply the facts.
   mocks.runPreparedModelCatalogWorker.mockReset().mockRejectedValue(new Error("no discovery"));
   return { configured, dispatch };
 }
@@ -97,8 +93,6 @@ function acquireWorktree(
   );
 }
 
-// The access check reads providerOutcomes; a turn that runs in a managed worktree must see what
-// the same account sees in the main workspace, and never another account's or credential's facts.
 it.each([
   ["the same direct key", { runConfig: "key-a" }, [ready]],
   ["a different direct key", { runConfig: "key-b" }, []],
@@ -143,18 +137,15 @@ it("drops the account facts on the next worktree turn after the credential rotat
     expect(outcomesOf(first.snapshot)).toEqual([expect.objectContaining(ready)]);
   }
 
-  // The auth store reports a sign-in change; prepared owners holding the old account go stale.
   mocks.authStorage.getAll.mockReturnValue(storedAccount("acct-b"));
   mocks.credentialsRevision += 1;
   mocks.mutationListener?.({
     agentDir: fixture.state.agentDir("pro"),
     affectsInheritedStores: false,
   });
-  // A turn still pinned to the old generation is refused, not served the old account's facts.
   await expect(acquireWorktree(main, dispatch.pluginGeneration, "rotation")).rejects.toThrow(
     "superseded",
   );
-  // The next turn admits a fresh dispatch, as Gateway admission does.
   await using nextDispatch = await acquireAgentRunPreparedModelRuntime(
     { ...agentInput(main), allowGatewaySubagentBinding: true },
     { catalogMode: "static" },

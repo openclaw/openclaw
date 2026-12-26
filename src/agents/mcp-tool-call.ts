@@ -7,7 +7,7 @@ import {
   type StandardSchemaV1,
 } from "@modelcontextprotocol/client";
 import { McpSessionInputRefusalError } from "./mcp-error.js";
-import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
+import { mcpToolCallOutcomeSchema } from "./mcp-sdk-compatibility.js";
 
 export { Client };
 
@@ -27,10 +27,7 @@ function hasExplicitSchema(
   return args[1] !== undefined && "~standard" in args[1];
 }
 
-/** Keep the published session result contract when SDK callTool adds transport headers. */
 export class SessionMcpClient extends Client {
-  // Legacy wire requests use the SDK's normal dispatch. This hook is how its
-  // multi-round driver looks up embedded input handlers, including after a deferral.
   protected override _getRequestHandler(method: string): never {
     throw new McpSessionInputRefusalError(method);
   }
@@ -47,7 +44,10 @@ export class SessionMcpClient extends Client {
     }
     const [request, options] = args;
     if (request.method === "tools/call") {
-      return super.request(request, mcpCallToolResultSchema, options);
+      if (this.getProtocolEra() === "modern") {
+        this.acceptResultType("tools/call", "task");
+      }
+      return super.request(request, mcpToolCallOutcomeSchema, options);
     }
     return super.request(request, options);
   }

@@ -6,14 +6,15 @@ type CallbackQueryAnswer = {
   pending: boolean;
   retainUntilDispatch: boolean;
 };
-// Consuming an answer must not stop coalescing in-flight requests. Only new rows
-// retain settled answers: duplicate admissions may be tombstones that never dispatch.
 const telegramCallbackQueryAnswers = new WeakMap<object, Map<string, CallbackQueryAnswer>>();
 
 export function startTelegramCallbackQueryAnswer(
-  bot: { api: { answerCallbackQuery: (id: string) => Promise<unknown> } },
+  bot: {
+    api: { answerCallbackQuery: (id: string, other?: { text: string }) => Promise<unknown> };
+  },
   callbackQueryId: string,
   retainUntilDispatch: boolean,
+  text?: string,
 ): Promise<unknown> {
   let answers = telegramCallbackQueryAnswers.get(bot);
   if (!answers) {
@@ -25,7 +26,9 @@ export function startTelegramCallbackQueryAnswer(
     return existing.promise;
   }
   const answer = {
-    promise: bot.api.answerCallbackQuery(callbackQueryId),
+    promise: text
+      ? bot.api.answerCallbackQuery(callbackQueryId, { text })
+      : bot.api.answerCallbackQuery(callbackQueryId),
     pending: true,
     retainUntilDispatch,
   };

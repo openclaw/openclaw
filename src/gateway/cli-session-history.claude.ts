@@ -1,10 +1,9 @@
-// Converts Claude project JSONL into OpenClaw transcript-compatible messages.
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import {
-  asFiniteNumber,
+  asNonNegativeFiniteNumber,
   parseDateStringTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -24,36 +23,14 @@ import {
   getCliSessionBinding,
   normalizeCliSessionReseedReceipt,
 } from "../config/sessions/cli-session-binding.js";
+import { bufferClaudeStopHookDraft } from "./cli-session-history.claude-stop-hook.js";
+import type {
+  ClaudeCliProjectEntry,
+  ClaudeHistoryEntryVisitor,
+} from "./cli-session-history.claude.types.js";
 import { attachOpenClawTranscriptMeta } from "./session-transcript-entry-message.js";
 
 const CLAUDE_CLI_PROVIDER = "claude-cli";
-
-export type ClaudeCliProjectEntry = {
-  type?: unknown;
-  subtype?: unknown;
-  content?: unknown;
-  summary?: unknown;
-  timestamp?: unknown;
-  uuid?: unknown;
-  parentUuid?: unknown;
-  isSidechain?: unknown;
-  isMeta?: unknown;
-  isCompactSummary?: unknown;
-  isVisibleInTranscriptOnly?: unknown;
-  origin?: unknown;
-  message?: {
-    role?: unknown;
-    content?: unknown;
-    model?: unknown;
-    stop_reason?: unknown;
-    usage?: {
-      input_tokens?: unknown;
-      output_tokens?: unknown;
-      cache_read_input_tokens?: unknown;
-      cache_creation_input_tokens?: unknown;
-    };
-  };
-};
 
 type ClaudeCliMessage = NonNullable<ClaudeCliProjectEntry["message"]>;
 type ClaudeCliUsage = ClaudeCliMessage["usage"];
@@ -128,10 +105,10 @@ function resolveClaudeCliUsage(raw: ClaudeCliUsage) {
   if (!raw || typeof raw !== "object") {
     return undefined;
   }
-  const input = asFiniteNumber(raw.input_tokens);
-  const output = asFiniteNumber(raw.output_tokens);
-  const cacheRead = asFiniteNumber(raw.cache_read_input_tokens);
-  const cacheWrite = asFiniteNumber(raw.cache_creation_input_tokens);
+  const input = asNonNegativeFiniteNumber(raw.input_tokens);
+  const output = asNonNegativeFiniteNumber(raw.output_tokens);
+  const cacheRead = asNonNegativeFiniteNumber(raw.cache_read_input_tokens);
+  const cacheWrite = asNonNegativeFiniteNumber(raw.cache_creation_input_tokens);
   if (
     input === undefined &&
     output === undefined &&
@@ -143,7 +120,11 @@ function resolveClaudeCliUsage(raw: ClaudeCliUsage) {
   return {
     ...(input !== undefined ? { input } : {}),
     ...(output !== undefined ? { output } : {}),
-    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    // Imported sessions bypass the live CLI recorder. Keep missing telemetry
+    // distinct from a measured miss when history is projected again.
+    ...(cacheRead !== undefined
+      ? { cacheRead }
+      : { cacheTelemetry: { state: "unavailable" as const } }),
     ...(cacheWrite !== undefined ? { cacheWrite } : {}),
   };
 }
@@ -165,12 +146,9 @@ function normalizeClaudeCliContent(
     if (!isRecord(item)) {
       return item;
     }
-    // Import owns decoded payloads; only normalization's top-level edits need a copy.
     const block = { ...item };
     const type = typeof block.type === "string" ? block.type : "";
     if (type === "tool_use") {
-      // Claude stores tool calls as `tool_use` with `input`; OpenClaw history
-      // expects `toolcall` plus `arguments` so replay remains provider-neutral.
       const id = normalizeOptionalString(block.id) ?? "";
       const name = normalizeOptionalString(block.name) ?? "";
       if (id && name) {
@@ -182,7 +160,6 @@ function normalizeClaudeCliContent(
       block.type = "toolcall";
       delete block.input;
     } else if (type === "tool_result") {
-      // Claude omits is_error on successful tool results; history must agree with live activity.
       block.is_error ??= false;
       const toolUseId = resolveToolUseId(block);
       if (!block.name && toolUseId) {
@@ -229,15 +206,11 @@ export function appendCoalescedClaudeCliToolMessage(
   messages.push(message);
 }
 
-// Claude keeps compact summaries and transcript-only rows as visible harness
-// context. isMeta rows are private injections and never reach this projection.
 function isClaudeCliVisibleHarnessContext(entry: ClaudeCliProjectEntry): boolean {
   return entry.isCompactSummary === true || entry.isVisibleInTranscriptOnly === true;
 }
 
 function isClaudeCliInterrupt(entry: ClaudeCliProjectEntry, content: string | unknown[]): boolean {
-  // Native interrupts have one text block and no prompt-origin fields. Human
-  // strings or attributed prompts with the same words must remain user turns.
   if (
     !Array.isArray(content) ||
     content.length !== 1 ||
@@ -261,7 +234,6 @@ function isClaudeCliTaskNotification(
   entry: ClaudeCliProjectEntry,
   content: string | unknown[],
 ): boolean {
-  // Native origin establishes authorship; operator-pasted XML must stay a user turn.
   return (
     isRecord(entry.origin) &&
     entry.origin.kind === "task-notification" &&
@@ -302,8 +274,6 @@ export function resolveClaudeCliPromptTextCandidates(
 }
 
 function resolveClaudeCliInternalSourceTool(text: string): string | undefined {
-  // OpenClaw sends its own turns as synthetic input, which Claude stores as meta rows.
-  // What remains are Claude's own command frames and a resume note sent without a prompt.
   if (stripCliSessionDriftNote(`${text}\n\n`) === "") {
     return "cli_session_resume";
   }
@@ -341,9 +311,6 @@ export function parseClaudeCliHistoryEntry(
   if ((type !== "user" && type !== "assistant") || role !== type) {
     return null;
   }
-  // Claude Code writes assistant-shaped lifecycle rows (aborted turns, harness
-  // errors) with a synthetic model marker. They are not replies: importing them
-  // renders them as assistant answers and feeds them back into resumed sessions.
   if (type === "assistant" && entry.message.model === "<synthetic>") {
     return null;
   }
@@ -366,11 +333,10 @@ export function parseClaudeCliHistoryEntry(
   }
 
   if (type === "user") {
-    // Omit before reseed inspection and indexing: a harness marker must neither
-    // consume a canonical human duplicate nor occupy a visible-history page.
     if (isClaudeCliInterrupt(entry, content)) {
       return null;
     }
+    let recoveredImageTurnKey: string | undefined;
     const reseedState = options.reseedState;
     const promptTextCandidates = resolveClaudeCliPromptTextCandidates(entry, content);
     if (
@@ -381,15 +347,12 @@ export function parseClaudeCliHistoryEntry(
     ) {
       reseedState.inspectedFirstUser = true;
       if (reseedState.receipt) {
-        // The binding is trusted state for this native session. Do not scan
-        // later rows or a repeated user message could be suppressed.
         const candidate = promptTextCandidates.length === 1 ? promptTextCandidates[0] : undefined;
         if (candidate && hashCliReseedPrompt(candidate.text) === reseedState.receipt.promptHash) {
           if (candidate.blockIndex === undefined || !Array.isArray(content)) {
             return null;
           }
-          // The receipt proves only the matching text block is synthetic.
-          // Preserve sibling images or other native content that has no local duplicate proof.
+          recoveredImageTurnKey = readCliImageTurnContext(candidate.text);
           const nextContent = removeContentBlock(content, candidate.blockIndex);
           if (!nextContent) {
             return null;
@@ -425,21 +388,26 @@ export function parseClaudeCliHistoryEntry(
       }
     }
     const candidates = resolveClaudeCliPromptTextCandidates(entry, content);
-    const internalSourceTool =
-      candidates.length === 1 ? resolveClaudeCliInternalSourceTool(candidates[0]!.text) : undefined;
+    const prompt = candidates.length === 1 ? candidates[0] : undefined;
+    const internalSourceTool = prompt ? resolveClaudeCliInternalSourceTool(prompt.text) : undefined;
     const cliImageTurnKey =
-      typeof content === "string" ? readCliImageTurnContext(content) : undefined;
-    if (cliImageTurnKey && typeof content === "string") {
-      content = stripCliImageTurnContext(content, cliImageTurnKey);
+      recoveredImageTurnKey ?? (prompt ? readCliImageTurnContext(prompt.text) : undefined);
+    if (prompt && cliImageTurnKey) {
+      const text = stripCliImageTurnContext(prompt.text, cliImageTurnKey);
+      if (typeof content === "string") {
+        content = text;
+      } else if (prompt.blockIndex !== undefined) {
+        const block = content[prompt.blockIndex];
+        if (isRecord(block)) {
+          block.text = text;
+        }
+      }
     }
-    // Record provenance here, where the native row shape is known, so downstream
-    // display never has to infer operator authorship from message text.
     const sourceTool = isClaudeCliTaskNotification(entry, content)
       ? "claude_cli_task_notification"
       : isClaudeCliVisibleHarnessContext(entry)
         ? "cli_harness_context"
         : internalSourceTool;
-    // Forwarded and host inputs are synthetic meta rows, which never reach this branch.
     const provenance = sourceTool ? { kind: "internal_system", sourceTool } : undefined;
     return attachOpenClawTranscriptMeta(
       {
@@ -461,8 +429,6 @@ export function parseClaudeCliHistoryEntry(
       api: "anthropic-messages",
       provider: CLAUDE_CLI_PROVIDER,
       ...(normalizeOptionalString(entry.message.model) ? { model: entry.message.model } : {}),
-      // Claude records `tool_use`; OpenClaw history uses the provider-neutral
-      // `toolUse`, which the Control UI reads to show narration as commentary.
       ...(normalizeOptionalString(entry.message.stop_reason)
         ? {
             stopReason:
@@ -478,7 +444,6 @@ export function parseClaudeCliHistoryEntry(
 
 export async function resolveClaudeCliSessionFilePathAsync(params: {
   cliSessionId: string;
-  /** Resolved by the caller when this process lacks the Gateway environment (history workers). */
   projectsDir?: string;
 }): Promise<string | undefined> {
   const sessionId = normalizeClaudeCliSessionId(params.cliSessionId);
@@ -493,7 +458,6 @@ export async function resolveClaudeCliSessionFilePathAsync(params: {
     return undefined;
   }
 
-  // Bound filesystem work while preserving the first match in directory order.
   const batchSize = 16;
   for (let offset = 0; offset < projectEntries.length; offset += batchSize) {
     const candidates = await Promise.all(
@@ -524,27 +488,65 @@ export async function resolveClaudeCliSessionFilePathAsync(params: {
   return undefined;
 }
 
-/** Accumulated rows are usable only if the requested fork point was found. */
 export async function visitClaudeCliProjectEntries(
   filePath: string,
   throughCheckpointId: string | undefined,
-  visit: (entry: ClaudeCliProjectEntry, lineNumber: number, lineChars: number) => void,
+  visit: ClaudeHistoryEntryVisitor,
   byteLength?: number,
 ): Promise<boolean> {
   if (byteLength === 0) {
     return throughCheckpointId === undefined;
   }
-  const input = fs.createReadStream(filePath, {
-    encoding: "utf8",
-    ...(byteLength === undefined ? {} : { end: byteLength - 1 }),
-  });
-  const lines = readline.createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
+  const file = await fs.promises.open(filePath, "r");
+  const openCursor = () => {
+    const input = file.createReadStream({
+      start: 0,
+      autoClose: false,
+      encoding: "utf8",
+      ...(byteLength === undefined ? {} : { end: byteLength - 1 }),
+    });
+    const lines = readline.createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
+    return {
+      lines,
+      close() {
+        lines.close();
+        input.destroy();
+      },
+    };
+  };
+  const primary = openCursor();
+  let replayCursor: ReturnType<typeof openCursor> | undefined;
+  let rewind: AsyncIterator<string> | undefined;
+  let rewindLine = 0;
   let lineNumber = 0;
   let bytesSinceYield = 0;
+  const draft = bufferClaudeStopHookDraft(visit, async (from, through) => {
+    replayCursor ??= openCursor();
+    rewind ??= replayCursor.lines[Symbol.asyncIterator]();
+    while (rewindLine < through) {
+      const next = await rewind.next();
+      if (next.done) {
+        throw new Error("Claude history ended before its buffered reply");
+      }
+      if (++rewindLine < from) {
+        continue;
+      }
+      let entry: ClaudeCliProjectEntry;
+      try {
+        entry = decodeClaudeCliProjectEntry(next.value);
+      } catch {
+        continue;
+      }
+      if (entry.isSidechain !== true) {
+        visit(entry, rewindLine, next.value.length);
+      }
+    }
+  });
   try {
-    for await (const line of lines) {
+    for await (const line of primary.lines) {
       lineNumber++;
-      bytesSinceYield += Buffer.byteLength(line, "utf8") + 1;
+      const lineBytes = Buffer.byteLength(line, "utf8");
+      bytesSinceYield += lineBytes + 1;
       if (bytesSinceYield >= 256 * 1024) {
         bytesSinceYield = 0;
         await yieldToEventLoop();
@@ -558,15 +560,18 @@ export async function visitClaudeCliProjectEntries(
       } catch {
         continue;
       }
-      visit(entry, lineNumber, line.length);
+      await draft.accept(entry, lineNumber, line.length, lineBytes);
       if (throughCheckpointId !== undefined && entry.uuid === throughCheckpointId) {
+        await draft.flush();
         return true;
       }
     }
+    await draft.finish();
     return throughCheckpointId === undefined;
   } finally {
-    lines.close();
-    input.destroy();
+    replayCursor?.close();
+    primary.close();
+    await file.close();
   }
 }
 
@@ -604,8 +609,6 @@ export async function readClaudeCliFallbackSeed(params: {
         }
 
         if (parsed.type === "system" && parsed.subtype === "compact_boundary") {
-          // Compact boundaries split Claude history into context windows. Keep the
-          // latest summary plus only post-boundary turns for fallback seeding.
           lastSummary = pendingSummary;
           pendingSummary = undefined;
           lastBoundaryFallback = normalizeOptionalString(parsed.content) ?? lastBoundaryFallback;

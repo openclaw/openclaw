@@ -1,4 +1,12 @@
-export { hasExplicitReplyTarget } from "../auto-reply/reply-payload.js";
+export {
+  bindReplyInputLane,
+  readReplyInputLane,
+} from "../auto-reply/reply/reply-source-binding.types.js";
+export {
+  hasExplicitReplyTarget,
+  isReplyPayloadStatusNotice,
+  stripImplicitReplyToId,
+} from "../auto-reply/reply-payload.js";
 export {
   createReplyReferencePlanner,
   isSingleUseReplyToMode,

@@ -17,7 +17,6 @@ type Registry = {
   captured: Map<string, { callback: string; at: number }>;
   delivered: Map<string, number>;
 };
-// Provider activation and Gateway hooks may load separate module instances.
 const KEY = Symbol.for("openclaw.google.planChatPaste");
 function registry(): Registry {
   return resolveGlobalSingleton<Registry>(KEY, () => ({
@@ -148,7 +147,6 @@ export function registerGooglePlanChatPaste(api: OpenClawPluginApi) {
         captured.set(state, { callback, at: Date.now() });
       }
     }
-    // Only this module's sign-in addresses are secrets; unrelated examples remain ordinary chat.
     const content =
       typeof message.content === "string"
         ? message.content.replace(CALLBACK_RE, placeholder)

@@ -1,4 +1,3 @@
-// Persists queue state around the irreversible platform-send boundary.
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import {
@@ -7,9 +6,11 @@ import {
   resolveDeliveryNotSentRetryability,
 } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { OutboundHandoffRejectedError } from "./deliver-handoff.js";
 import {
   OutboundDeliveryError,
+  OutboundDeliveryQueueStartError,
   type OutboundDeliveryQueuePolicy,
   type OutboundPayloadDeliveryOutcome,
   type PlatformMessageNotDispatchedError,
@@ -24,6 +25,7 @@ import {
   failDeliveryAfterPlatformSend,
   failDeliveryBeforePlatformSend,
   finalizeDeliveryFailureSettlement,
+  findDeliveryIntentOwner,
   loadPendingDelivery,
   markDeliveryPlatformOutcomeUnknown,
   markDeliveryPlatformSendAttemptStarted,
@@ -46,7 +48,6 @@ type QueuedDeliveryFailureRecorder = (
   expectedPlatformSendAttemptId?: string | null,
 ) => Promise<void>;
 
-/** Keeps live and recovered queue transitions on the same producer claim. */
 export function createQueuedDeliveryOwner(
   params: {
     queueId: string;
@@ -61,8 +62,6 @@ export function createQueuedDeliveryOwner(
     queueId: params.queueId,
     stateDir: context?.stateDir ?? params.stateDir,
     claimId: params.expectedPlatformSendAttemptId,
-    // Lease cancellation fences unsent work; a concrete receipt retires this
-    // local gate while canonical settlement continues to check the exact claim.
     signal: params.signal,
     get custody() {
       return custody;
@@ -94,8 +93,18 @@ export function createQueuedDeliveryOwner(
         },
         context,
         terminalOutcome,
-      );
-      // Cleanup is returned only after the exact unsent claim has been retired.
+      ).catch(async (error: unknown) => {
+        if (
+          terminalOutcome ||
+          !hasSqliteWorkerOutcomeUnknown(error) ||
+          (await findDeliveryIntentOwner(owner.queueId, owner.stateDir, context))
+        ) {
+          throw error;
+        }
+        owner.signal?.throwIfAborted();
+        custody = "released";
+        return undefined;
+      });
       if (release) {
         custody = "released";
       }
@@ -114,7 +123,6 @@ export function createQueuedDeliveryOwner(
       );
       custody = "released";
     },
-    // Staged failure has left send custody; exact row equality now fences compaction.
     async finalizeFailure(entry: QueuedDelivery): Promise<boolean> {
       if (
         entry.id !== owner.queueId ||
@@ -131,7 +139,6 @@ export function createQueuedDeliveryOwner(
       ambiguousTransportError?: true,
     ): Promise<void> {
       owner.signal?.throwIfAborted();
-      // Internal transitions retain captured state; caller-supplied recorders keep their public arguments.
       const recordInState = [
         failDelivery,
         failDeliveryAfterPlatformSend,
@@ -169,8 +176,6 @@ export function findTerminalBatchRejection(errors: readonly unknown[]) {
   if (errors.length === 0 || !errors.every(isProvenDeliveryNotSentError)) {
     return undefined;
   }
-  // A shared handoff rejection ends every unsent payload. Payload-specific
-  // rejections must leave another payload's valid retry with recovery.
   return (
     errors.find((error) => error instanceof OutboundHandoffRejectedError) ??
     (errors.every((error) => resolveDeliveryNotSentRetryability(error) === false)
@@ -182,12 +187,13 @@ export function findTerminalBatchRejection(errors: readonly unknown[]) {
 export function isProvenBatchNotSent(
   error: unknown,
   outcomes: readonly OutboundPayloadDeliveryOutcome[],
+  provesNoSend = isProvenDeliveryNotSentError,
 ): boolean {
   return (
-    isProvenDeliveryNotSentError(error) &&
+    provesNoSend(error) &&
     outcomes.every((outcome) =>
       outcome.status === "failed"
-        ? !outcome.sentBeforeError && isProvenDeliveryNotSentError(outcome.error)
+        ? !outcome.sentBeforeError && provesNoSend(outcome.error)
         : outcome.status === "suppressed" && outcome.reason !== "adapter_returned_no_identity",
     )
   );
@@ -227,8 +233,6 @@ export async function rejectQueuedDelivery(
         params.deliveryQueueStateContext,
       );
     } catch (error) {
-      // A staging failure may leave only the unsent claim. Its owner can retain
-      // a failed receipt without bypassing send evidence or completion recovery.
       const release = await owner.retireUnsent("failed");
       if (!release) {
         throw error;
@@ -239,8 +243,6 @@ export async function rejectQueuedDelivery(
     if (!entry) {
       return false;
     }
-    // The exact claim is now durably unsendable. Recovery resumes only this
-    // idempotent completion projection if projection or terminal cleanup fails.
     if (entry.deliveryCompletion) {
       await settleDurableDelivery(
         entry.deliveryCompletion,
@@ -288,13 +290,11 @@ export async function persistQueuedPreSendState(
     return "marked";
   } catch (markErr: unknown) {
     if (params.queuePolicy === "required") {
-      throw markErr;
+      throw new OutboundDeliveryQueueStartError(formatErrorMessage(markErr), { cause: markErr });
     }
     log.warn(
       `failed to mark queued delivery ${owner.queueId} as platform-send-attempt-started; removing replay intent before best-effort send: ${formatErrorMessage(markErr)}`,
     );
-    // Remove only the exact owner before crossing the platform boundary. A lost
-    // claim or failed ack aborts the send instead of erasing a replacement owner.
     await owner.ack(params.retainSpoolArtifacts ? { retainSpoolArtifacts: true } : undefined);
     return "acked";
   }
@@ -316,28 +316,22 @@ export async function persistQueuedPostSendState(
     await markDeliveryPlatformOutcomeUnknown(owner.queueId, owner.stateDir, owner.claimId, context);
     return "marked";
   } catch (markErr: unknown) {
+    params.onPostSendMarkerError?.(markErr);
     if (params.preserveBatch) {
-      // A bounded batch may still contain identityless later payloads. Its
-      // intermediate state must never become a premature success receipt.
       await owner.fail(
         failDeliveryAfterPlatformSend,
         `post-send state persistence failed: ${formatErrorMessage(markErr)}`,
       );
       return "failed";
     }
-    params.onPostSendMarkerError?.(markErr);
     log.warn(
       `failed to mark queued delivery ${owner.queueId} as platform-outcome-unknown; falling back to direct ack (${params.queuePolicy}): ${formatErrorMessage(markErr)}`,
     );
     try {
-      // The platform already returned a result. If state marking is unavailable,
-      // deleting the intent is safer than leaving it replayable.
       await owner.ack(params.retainSpoolArtifacts ? { retainSpoolArtifacts: true } : undefined);
       return "acked";
     } catch (ackErr: unknown) {
       const error = `post-send state persistence failed: marker=${formatErrorMessage(markErr)}; ack=${formatErrorMessage(ackErr)}`;
-      // Keep the evidence in the same canonical row if both primary state
-      // transitions fail; a generic failure update would make it replayable.
       await owner.fail(failDeliveryAfterPlatformSend, error);
       return "failed";
     }

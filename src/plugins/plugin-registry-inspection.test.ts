@@ -179,7 +179,6 @@ describe("plugin registry inspection", () => {
         await closeOpenClawStateDatabaseAsync();
         clearPluginMetadataLifecycleCaches();
         const inspection = await inspectPluginRegistry({ stateDir, config, env });
-        // Inspection changes the returned view, not the persisted refresh ledger.
         expect(inspection.persisted?.diagnostics).toContainEqual(expect.objectContaining(warning));
         expect.soft(hasWarning(inspection.current.diagnostics)).toBe(!removed);
       }
@@ -264,7 +263,6 @@ describe("plugin registry inspection", () => {
       ],
     };
 
-    // Both source paths point at the same file; only the facets tell an operator what moved.
     expectDifference(
       diffPluginRegistryRecords(persisted, derived, true, new Map()),
       candidate.source,

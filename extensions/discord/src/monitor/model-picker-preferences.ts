@@ -129,7 +129,6 @@ export async function readDiscordModelPickerRecentModels(params: {
         : recent.filter((modelRef) => params.allowedModelRefs?.has(modelRef));
     return [...new Set(visible)].slice(0, RECENT_LIMIT);
   } catch {
-    // Preferences are optional; unavailable history must not fail the model picker.
     return [];
   }
 }
@@ -159,7 +158,5 @@ export async function recordDiscordModelPickerRecentModel(params: {
       .toSorted(comparePreferenceEntries)
       .slice(RECENT_LIMIT - 1);
     await Promise.all(expired.map((entry) => store.delete(entry.key)));
-  } catch {
-    // Preferences are optional; a failed save must not fail the model command.
-  }
+  } catch {}
 }

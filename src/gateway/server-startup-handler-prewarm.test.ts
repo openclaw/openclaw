@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as resourceProfile from "../infra/gateway-resource-profile.js";
 import * as hostIo from "../infra/host-io-pressure.js";
 import * as hostMemory from "../infra/host-memory.js";
 import {
@@ -99,7 +100,6 @@ function schedule(options: Partial<PrewarmOptions> = {}) {
 }
 
 async function drainPrewarm() {
-  // Dynamic imports can enqueue another idle timer after the current timer drain.
   do {
     await vi.runAllTimersAsync();
     await vi.dynamicImportSettled();
@@ -238,24 +238,64 @@ function scheduleDependencyPreparation(options: Partial<PrewarmOptions> = {}) {
   return sidecar;
 }
 
-it.skipIf(Boolean(process.versions.bun))(
-  "leaves host memory to requests until a later prewarm starts with enough headroom",
-  async () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    const free = vi.mocked(os.freemem).mockReturnValue(128 * 1024 ** 2);
-    expect(scheduleGatewayPrewarm(prewarmOptions())).toEqual([]);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
-    expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+it("leaves optional services cold in lean mode while preserving template preparation", async () => {
+  vi.spyOn(resourceProfile, "getResourceProfile").mockReturnValue("lean");
+  mocks.getMemoryCapabilityRegistration.mockReturnValue({ pluginId: "memory-core" });
 
-    free.mockReturnValue(1024 ** 3);
-    sidecars.push(...scheduleGatewayPrewarm(prewarmOptions()));
-    await vi.waitFor(() => {
-      expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
-      expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledOnce();
-    });
-  },
-);
+  const handles = scheduleGatewayPrewarm(prewarmOptions());
+  sidecars.push(...handles);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.dynamicImportSettled();
+
+  expect(handles).toHaveLength(1);
+  expect(mocks.events).toEqual([]);
+  expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+  expect(mocks.prewarmMemorySearchWorker).not.toHaveBeenCalled();
+  expect(mocks.prewarmContextWindowCacheAfterReady).not.toHaveBeenCalled();
+  expect(mocks.listManagedPlugins).not.toHaveBeenCalled();
+  expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
+});
+
+it("retries dependency preparation after startup pressure and a failed idle pass", async () => {
+  const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
+  mocks.prewarmLocalWorkspaceTemplates.mockRejectedValueOnce(new Error("fixture failure"));
+  const options = prewarmOptions();
+  sidecars.push(...scheduleGatewayPrewarm(options));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
+
+  lowMemory.mockReturnValue(false);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await vi.dynamicImportSettled();
+  expect(options.log.warn).toHaveBeenCalledWith(expect.stringContaining("fixture failure"));
+
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledTimes(2);
+  expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+});
+
+it("retries dependency preparation promptly after the idle pass hits I/O pressure", async () => {
+  vi.spyOn(resourceProfile, "getResourceProfile").mockReturnValue("lean");
+  const hasIoPressure = vi.fn(async () => true);
+  vi.spyOn(hostIo, "createHostIoPressureProbe").mockReturnValue(hasIoPressure);
+  const observed: boolean[] = [];
+  mocks.prewarmLocalWorkspaceTemplates.mockImplementation(async ({ shouldDefer }) => {
+    observed.push((await shouldDefer?.()) ?? false);
+  });
+  scheduleDependencyPreparation();
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.dynamicImportSettled();
+  expect(observed).toEqual([true]);
+
+  hasIoPressure.mockResolvedValue(false);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(observed).toEqual([true, false]);
+
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(observed).toEqual([true, false]);
+  await vi.advanceTimersByTimeAsync(58_000);
+  expect(observed).toEqual([true, false, false]);
+});
 
 it.each(["close", "restart"] as const)(
   "cancels dependency preparation on %s and joins installer cleanup",
@@ -305,7 +345,7 @@ it("skips handler warmups when readiness arrives under pressure and retries temp
   expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
 
   lowMemory.mockReturnValue(false);
-  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.advanceTimersByTimeAsync(2_000);
   await vi.dynamicImportSettled();
   expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
   expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
@@ -332,7 +372,6 @@ it("checks memory between dependency template preparations", async () => {
   });
   const handles = scheduleGatewayPrewarm(prewarmOptions());
   sidecars.push(...handles);
-  // A concurrent handler warmup also defers templates, masking the pressure transition.
   await expectDefined(
     handles.find((handle) => handle.name === "handler-prewarm"),
     "handler warmup",

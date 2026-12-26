@@ -1,6 +1,7 @@
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech";
+import * as speechProvider from "openclaw/plugin-sdk/speech-provider";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStreamingResponse } from "../test-support/streaming-error-response.js";
@@ -62,6 +63,7 @@ describe("gradium speech provider", () => {
   it.each([
     ["audio-file", "wav", false],
     ["voice-note", "opus", true],
+    ["telephony", "wav", false],
   ] as const)(
     "synthesizes %s as %s via the Gradium TTS endpoint",
     async (target, format, voiceCompatible) => {
@@ -75,6 +77,53 @@ describe("gradium speech provider", () => {
       expect(result.audioBuffer).toEqual(audioData);
     },
   );
+
+  it("reports profiled Opus audio files as voice compatible", async () => {
+    vi.spyOn(speechProvider, "resolveGradiumSpeechPlaybackFormat").mockReturnValueOnce("opus");
+    const result = await provider.synthesize(request);
+    expectRequest({ output_format: "opus" });
+    expect(result).toMatchObject({
+      outputFormat: "opus",
+      fileExtension: ".opus",
+      voiceCompatible: true,
+    });
+  });
+
+  it.each([
+    [undefined, undefined, "YTpq7expH9539ERJ"],
+    ["   ", " ", "YTpq7expH9539ERJ"],
+    [" configured ", " ", "configured"],
+    [" configured ", " override ", "override"],
+  ] as const)(
+    "resolves voiceId=%s and override=%s before synthesis",
+    async (configured, override, expected) => {
+      const gradium = {
+        ...request.providerConfig,
+        ...(configured !== undefined && { voiceId: configured }),
+      };
+      const providerConfig = provider.resolveConfig?.({
+        cfg: request.cfg,
+        rawConfig: { providers: { gradium } },
+        timeoutMs: request.timeoutMs,
+      });
+      assert(providerConfig);
+      await provider.synthesize({
+        ...request,
+        providerConfig,
+        ...(override !== undefined && { providerOverrides: { voiceId: override } }),
+      });
+      expectRequest({ voice_id: expected, output_format: "wav" });
+    },
+  );
+
+  it("uses Emma for telephony when no voice is configured", async () => {
+    await synthesizeTelephony(request);
+    expectRequest({ output_format: "ulaw_8000" });
+    expect(await provider.listVoices?.({})).toContainEqual({
+      id: "YTpq7expH9539ERJ",
+      name: "Emma",
+    });
+  });
 
   it("applies the configured media byte cap to synthesized audio", async () => {
     const streamed = createStreamingResponse({ chunkCount: 20, chunkSize: 1024, byte: 121 });

@@ -8,6 +8,7 @@ import { z } from "zod";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as pidAlive from "../shared/pid-alive.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform, withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
 import { nativeBoundaryTestEntrypoints } from "./native-boundary-runtime.test-support.js";
@@ -66,8 +67,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
 
 beforeEach(() => {
   readProcessAncestry.mockReset().mockReturnValue(null);
-  // Simulated platforms exercise diagnostic fallback, never the host kernel
-  // identity of a coincidentally live fixture PID. Real children remain native.
   readProcessIdentity.mockReset().mockImplementation(() => {
     throw new ProcSafeError("helper-unavailable", "synthetic diagnostic fallback");
   });
@@ -75,10 +74,7 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("managed handoff boot identities", () => {
   const bootBytes = Buffer.from("00ff018002fe037f04fd057e06fc077d", "hex");
@@ -217,7 +213,6 @@ describe("managed handoff Windows process identities", () => {
   });
 
   it("makes published strict readers refuse fallback leases without changing numeric identities", () => {
-    // v2026.9.4's nested strict contract must reject an identity it could mistake for PID reuse.
     const publishedIdentity = z.strictObject({
       pid: z.number().int().positive(),
       startIdentity: z.string().min(1).max(128),
@@ -237,7 +232,6 @@ describe("managed handoff Windows process identities", () => {
   });
 
   it("does not reclaim a live fallback lease when launcher attribution disagrees", async () => {
-    // SQLite remains on the host VFS while Windows process facts are simulated.
     vi.spyOn(pidAlive, "getFileLockProcessStartTime").mockReturnValue(null);
     const dead = vi.spyOn(pidAlive, "isPidDefinitelyDead").mockReturnValue(false);
     spawnSyncMock.mockReturnValue({ status: 0, stdout: "C:\\node.exe C:\\different\\entry.js" });
@@ -341,7 +335,6 @@ describe("managed handoff Windows process identities", () => {
   });
 });
 
-// These Darwin facts run through the real Unix lease store; Windows keeps its own VFS tests above.
 describe.skipIf(process.platform === "win32")("managed handoff Darwin legacy validation", () => {
   function fixture(transitiveEdges = 1, helperIsInit = false) {
     const root = dirs.make("handoff-darwin-ancestry-");

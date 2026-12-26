@@ -19,6 +19,14 @@ struct OpenClawIDSignInRenderTests {
                 .init(id: "team", name: "team.example.test", relationship: "Operator", online: true),
             ])),
             ("switch-no-claws", .problem(.notInvited(account: "sam@example.test"))),
+            ("upgrade-sheet-request", .requestV2(
+                claw: "studio.example.test", member: false, reconnecting: .chatAndTools)),
+            ("upgrade-sheet-request-member", .requestV2(
+                claw: "team.example.test", member: true, reconnecting: .chat)),
+            ("upgrade-sheet-new-invite", .problem(.notListed(
+                claw: "team.example.test", account: "sam@example.test", member: true))),
+            ("upgrade-sheet-wrong-account", .problem(.notListed(
+                claw: "studio.example.test", account: "sam@example.test", member: false))),
         ]
         for (name, step) in cases {
             for dark in [false, true] {
@@ -47,7 +55,10 @@ struct OpenClawIDSignInRenderTests {
         let view = OnboardingView(state: state, gatewaySelectionPersister: { true }, dashboardHandoffOpener: { _ in })
         let height = OnboardingView.contentHeight(for: OnboardingView.windowHeight)
         try OnboardingRenderTests.capturePage(
-            view.pageView(for: 1, contentHeight: height), name: "mac-a02-where", label: Self.label, output: output)
+            view.pageView(for: view.welcomePageIndex, contentHeight: height),
+            name: "mac-a02-where",
+            label: Self.label,
+            output: output)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OPENCLAW_ONBOARDING_RENDER_DIR"] != nil))
@@ -105,6 +116,39 @@ struct OpenClawIDSignInRenderTests {
                 width: 574, dark: false)
             model.cancel()
         }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["OPENCLAW_ONBOARDING_RENDER_DIR"] != nil))
+    func `tools review renders`() throws {
+        let output = try OnboardingRenderTests.outputDirectory()
+        for (name, expanded) in [("upgrade-tools-review", false), ("upgrade-tools-review-commands", true)] {
+            for dark in [false, true] {
+                try OnboardingRenderTests.capture(
+                    VStack(spacing: 18) {
+                        Text("Allow this Mac’s capabilities?").font(.system(size: 23, weight: .semibold))
+                        OpenClawIDToolsReview(
+                            claw: "studio.example.test",
+                            device: Self.mac,
+                            access: OpenClawIDToolsAccess(commands: OpenClawIDUpgradeTests.studioCommands),
+                            showsCommands: expanded,
+                            onApprove: {},
+                            onCancel: {})
+                    }.padding(28),
+                    name: name, label: Self.label, output: output, width: 574, dark: dark)
+            }
+        }
+        try OnboardingRenderTests.capture(
+            Form {
+                Section("OpenClaw ID") {
+                    OpenClawIDToolsReview(
+                        claw: "studio.example.test",
+                        device: Self.mac,
+                        access: OpenClawIDToolsAccess(commands: OpenClawIDUpgradeTests.studioCommands),
+                        onApprove: {},
+                        onCancel: {})
+                }
+            }.formStyle(.grouped).frame(height: 560),
+            name: "upgrade-settings-tools-review", label: Self.label, output: output, width: 680, dark: false)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OPENCLAW_ONBOARDING_RENDER_DIR"] != nil))

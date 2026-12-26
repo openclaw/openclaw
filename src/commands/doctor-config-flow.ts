@@ -1,12 +1,9 @@
-import { homedir } from "node:os";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentEntries, tryResolveSoleAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { configIncludeOwnsAgentRoster } from "../config/agent-roster-provenance.js";
-import { readRecentConfigAuditRecords } from "../config/io.audit.js";
-import { hashConfigRaw } from "../config/io.read-helpers.js";
 import {
   retainLegacyDefaultAgentId,
   tryGetLegacyDefaultAgentId,
@@ -20,8 +17,7 @@ import { withDoctorProgress } from "../flows/doctor-health-startup.js";
 import { formatDoctorProgressPhase } from "../infra/doctor-progress.js";
 import type { PreparedAgentDatabaseMigrationDiscovery } from "../infra/state-migrations.media-persistence-targets.js";
 import type { LegacyStateMigrationStepReceipt } from "../infra/state-migrations.types.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
-import { resolvePluginDoctorProviderRenames } from "../plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
 import type { AutomaticHeartbeatRepairAdmission } from "./doctor-automatic-heartbeat-repair.js";
@@ -68,11 +64,13 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   reportFindings?: notes.DoctorFindingReporter;
 }) {
   await using preparingResources = new AsyncDisposableStack();
-  const { shouldRepair, nonInteractive } = resolveDoctorRepairMode(params.options);
+  const mode = resolveDoctorRepairMode(params.options);
+  const { shouldRepair, nonInteractive } = mode;
+  const interactive = mode.canPrompt && !mode.updateInProgress;
   const preflight = await runDoctorConfigPreflight({
     retiredStateAdmitted: params.retiredStateAdmitted,
     stateSchemaPreparation: params.stateSchemaPreparation,
-    integrityCheck: params.options.fullIntegrityCheck ? "full" : "quick",
+    integrityCheck: params.options.integrityCheck,
     observe: false,
     invocationPurpose: "doctor",
     repairPrefixedConfig: shouldRepair,
@@ -102,6 +100,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     );
   }
   preparingResources.use(preflight.pluginCache);
+  await import("../templates/tool-policy-runtime.js");
   if (!snapshot.exists || snapshot.valid) {
     await setAppliedRuntimeConfigSnapshot(snapshot.runtimeConfig, snapshot.sourceConfig);
   }
@@ -164,14 +163,12 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     });
   };
   const finalizeMigrationResult = prepareDoctorConfigMigrationResult(preflight, snapshot);
-  await runWithCurrentPluginMetadata(state.candidate, () =>
-    preparePluginDoctorContractModules({ config: state.candidate, surfaces: ["configRepair"] }),
+  const contracts = await runWithCurrentPluginMetadata(state.candidate, () =>
+    readPluginDoctorContracts({ config: state.candidate, surface: "configRepair" }),
   );
-  const plannedProviderRenames = runWithCurrentPluginMetadata(state.candidate, () =>
-    planProviderRenames(
-      snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-      resolvePluginDoctorProviderRenames({ config: state.candidate }),
-    ),
+  const plannedProviderRenames = planProviderRenames(
+    snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+    contracts.providerRenames,
   );
 
   const sourceRosterConfig = snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
@@ -181,6 +178,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     (baseCfg.agents?.ownership === undefined && listAgentEntries(baseCfg).length > 1);
   const legacyStep = runWithCurrentPluginMetadata(state.candidate, () =>
     applyLegacyCompatibilityStep({
+      contracts,
       snapshot,
       state,
       shouldRepair,
@@ -280,17 +278,10 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   }
   changesPanelSink.emit(legacyStep.changeLines);
 
-  const { repairGeneratedModelMetadataCorruption } =
+  const { repairSnapshotModelMetadata } =
     await import("./doctor/shared/model-metadata-corruption-repair.js");
   const modelMetadataRepair = runWithCurrentPluginMetadata(state.candidate, () =>
-    repairGeneratedModelMetadataCorruption({
-      config: state.candidate,
-      authoredRoot: snapshot.parsed,
-      configPath: snapshot.path,
-      currentHash: hashConfigRaw(snapshot.raw),
-      loadAuditRecords: () =>
-        readRecentConfigAuditRecords({ env: process.env, homedir, limit: 2048 }),
-    }),
+    repairSnapshotModelMetadata(state.candidate, snapshot),
   );
   applyConfigMutation(
     modelMetadataRepair,
@@ -299,8 +290,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
 
   noteDoctorHookConfigWarnings(state.cfg, snapshot.path);
 
-  // Parsed config supplies invalid-key evidence only; migrations still mutate the
-  // include/env-resolved candidate so doctor never writes unresolved source values.
   const normalized = await runWithCurrentPluginMetadata(state.candidate, () =>
     normalizeCompatibilityConfigValues(state.candidate, {
       blockedModelIdentities: blockedCodexModelIdentities,
@@ -371,8 +360,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   if (referenceSource) {
     referenceSource.installedPluginIdRecovery = installedPluginRecovery.recovery;
   }
-  // Preserve authored legacy disable policy before auto-enable can generate a
-  // canonical entry that would otherwise win the migration's shallow merge.
   const pluginActivationSourceConfig = state.candidate;
   const { collectCodexPluginActivationWarnings } =
     await import("./doctor/shared/codex-plugin-activation-warning.js");
@@ -477,8 +464,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
 
   const { repairSystemAgentWorkspacePin } =
     await import("./doctor/shared/system-agent-workspace-repair.js");
-  // authoredConfig keeps include-resolved authored values (env refs intact); parsed only has the
-  // root file, so an agents.defaults $include would otherwise freeze the resolved absolute path.
   const parsedAgents = isRecord(snapshot.parsed) ? snapshot.parsed.agents : undefined;
   const parsedDefaults = isRecord(parsedAgents) ? parsedAgents.defaults : undefined;
   const authoredDefaultWorkspace =
@@ -509,6 +494,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
           state,
           installedPluginIdRecovery: installedPluginRecovery.recovery,
           doctorFixCommand,
+          requestText: interactive ? prompter?.requestRepairText : undefined,
           modelReplacements: params.options.modelReplacements,
           reportFindings: params.reportFindings,
           env: process.env,
@@ -549,8 +535,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
         await import("./doctor/auth-profile-repair.js");
       await refreshGatewayAuthStateAfterAuthProfileRepair();
     }
-    // Committed side-effect repairs (SQLite/filesystem) already happened; report now.
-    // Candidate-config mutations stay queued until the atomic write commits.
     notes.emitDoctorRepairSequenceNotes({
       note,
       repairSequence,
@@ -588,7 +572,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     note(notes.sanitizeDoctorNote(mutableAllowlistWarnings.join("\n")), "Doctor warnings");
   }
 
-  // Retain normalized source facts before retirement removes heartbeat settings.
   const preRetiredConfigState = state;
   state = await applyRetiredConfigStep({
     state,
@@ -608,7 +591,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   });
   const shouldWriteConfig =
     finalized.shouldWriteConfig && !legacyStep.blocksWrite && !deferHeartbeat;
-  // An accepted preview copies the system agent's files before its workspace pin joins the write.
   const confirmedWorkspace =
     !shouldRepair && shouldWriteConfig && systemAgentWorkspace.restorePending
       ? await repairSystemAgentWorkspacePin(finalized.cfg, process.env, {
@@ -633,9 +615,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       referenceSource?.installedPluginIdRecovery,
     );
 
-  await runWithCurrentPluginMetadata(cfg, () =>
-    preparePluginDoctorContractModules({ config: cfg, surfaces: ["configRepair"] }),
-  );
   await noteConfigAdvisories(cfg, runWithCurrentPluginMetadata);
 
   const migrationResult = await finalizeMigrationResult({
@@ -647,20 +626,14 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     runWithCurrentPluginMetadata,
   });
   const invalidatePluginMetadataSnapshot = () => {
-    // Filesystem/install repairs replace the authoritative plugin generation.
     delete configResult.preflightLegacyStateConfig;
     pluginMetadataSnapshotState.current = undefined;
     pluginMetadataSnapshotScope.invalidate();
   };
 
-  // Queued repair panels describe candidate mutations; the write runner prints
-  // them as "Doctor changes" only after the atomic write commits. A blocked
-  // write drops them — its blocking note already states nothing was changed.
-  // The accepted preview already printed; its applied lines print once the write commits.
   const pendingChangePanels = changesPanelSink.drain(confirmedWorkspace?.changes);
   const providerRenames = legacyStep.blocksWrite ? [] : plannedProviderRenames;
   await setAppliedRuntimeConfigSnapshot(cfg, cfg);
-  // Later Doctor contributions and service finalization consume these callbacks.
   const resources = preparingResources.move();
 
   const retirementOnlyBlockers = [

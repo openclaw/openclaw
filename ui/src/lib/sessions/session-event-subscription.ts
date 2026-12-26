@@ -7,9 +7,9 @@ import { formatUiError } from "../format-error.ts";
 import { isAgentDatabaseInspectionPendingError } from "../gateway-availability.ts";
 import type { SessionConnectionScope } from "./session-types.ts";
 
-/** Keeps one acknowledged broad session observer alive for its connection generation. */
 export function createSessionEventSubscriptionOwner(params: {
   isCurrent: (scope: SessionConnectionScope) => boolean;
+  schedule: (scope: SessionConnectionScope, task: () => Promise<void>) => Promise<void>;
   onError: (scope: SessionConnectionScope, error: string | null) => void;
   retryDelayMs: (error: unknown) => number | null;
 }) {
@@ -53,8 +53,6 @@ export function createSessionEventSubscriptionOwner(params: {
         if (!params.isCurrent(scope)) {
           return;
         }
-        // A connected transport can outlive an application acknowledgement.
-        // Only this idempotent observer turns its typed deadline into a retry.
         const failure =
           error instanceof GatewayProtocolRequestTimeoutError
             ? new GatewayRequestError({
@@ -71,11 +69,10 @@ export function createSessionEventSubscriptionOwner(params: {
         if (delayMs === null || !params.isCurrent(scope)) {
           return;
         }
-        // A retired connection must never revive an observer on its replacement.
         retryTimer = globalThis.setTimeout(() => {
           retryTimer = null;
           if (params.isCurrent(scope)) {
-            void ensure(scope);
+            void params.schedule(scope, () => ensure(scope));
           }
         }, delayMs);
       }
@@ -89,7 +86,6 @@ export function createSessionEventSubscriptionOwner(params: {
   };
 
   const reset = () => {
-    // The connection owner retires its scope before reset or disposal.
     confirmed = null;
     pending = null;
     clearRetry();

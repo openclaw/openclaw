@@ -6,6 +6,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createAgentIdentityCapability } from "../../lib/agents/identity.ts";
 import { setAvatarGatewayOrigin } from "../../lib/identity-avatar-context.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { ChatAvatar, ForwardedAvatar, type ChatAvatarProps } from "./chat-avatar-view.tsx";
 import {
   invalidateChatAvatarCache,
@@ -60,6 +61,23 @@ function avatarHost(sessionKey = "agent:main:first", withStatus = true) {
     },
   });
 }
+
+it("only requests the current chat avatar after a reconnect reply", async () => {
+  const host = makeChatHost({
+    sessionKey: "agent:old:main",
+    requestHandlers: { "agent.identity.get": () => ({ agentId: "current", avatar: "" }) },
+  });
+  const release = holdReconnectReply(host.client!);
+  const stale = refreshChatAvatar(host);
+  host.sessionKey = "agent:current:main";
+  const current = refreshChatAvatar(host);
+  expect(host.request).not.toHaveBeenCalled();
+  release();
+  await Promise.all([stale, current]);
+  expect(host.request).toHaveBeenCalledExactlyOnceWith("agent.identity.get", {
+    agentId: "current",
+  });
+});
 
 function waitForImage(container: Element, src: string, selector = "img") {
   return vi.waitFor(() => {
@@ -116,18 +134,29 @@ function identityCapability(host: ReturnType<typeof makeChatHost>) {
   });
 }
 
-function renderAvatar(
-  params: [
-    role: string,
-    assistant?: ChatAvatarProps["assistant"],
-    user?: ChatAvatarProps["user"],
-    sender?: ChatAvatarProps["sender"],
-    channelAvatar?: ChatAvatarProps["channelAvatar"],
-  ],
+const imageKinds = ["assistant", "local", "profile"] as const;
+
+function mountChatImage(
+  kind: (typeof imageKinds)[number],
+  name: string,
+  avatar: string,
+  agent: { agentId: string; textAvatar?: string },
 ) {
-  const [role, assistant, user, sender, channelAvatar] = params;
-  const props = { role, assistant, user, sender, channelAvatar };
-  const view = mountSolid(() => <ChatAvatar {...props} />);
+  if (kind === "assistant") {
+    return mountSolid(() => <ChatAvatar role="assistant" assistant={{ ...agent, name, avatar }} />);
+  }
+  if (kind === "local") {
+    return mountSolid(() => <ChatAvatar role="user" user={{ name, avatar }} />);
+  }
+  const sender = { id: name.toLowerCase(), name, profileAvatarUrl: avatar };
+  return mountSolid(() => <ChatAvatar role="user" sender={sender} />);
+}
+
+function renderNativeAvatar(sender: ReturnType<typeof nativeSender>) {
+  const viewer = { name: "Viewer", avatar: "/api/users/gateway-owner/avatar" };
+  const view = mountSolid(() => (
+    <ChatAvatar role="user" user={viewer} sender={sender} channelAvatar={channelPortrait()} />
+  ));
   return view.container.querySelector<HTMLElement>(".chat-avatar");
 }
 
@@ -166,25 +195,14 @@ it("resolves a mounted agent-author portrait against the replacement Gateway", a
   expectBearerFetch(fetchAvatar, "https://replacement.example.test/avatar/ada", "new-avatar-token");
 });
 
-it.each(["assistant", "local", "profile"] as const)(
+it.each(imageKinds)(
   "refreshes a mounted %s chat image when Gateway credentials change",
   async (kind) => {
     setAvatarGatewayOrigin("https://gateway.example.test", ["old-avatar-token"]);
     const fetchAvatar = mockAvatarFetch();
     mockBlobUrls("blob:old-chat-image", "blob:new-chat-image");
     const url = kind === "profile" ? "/api/users/ada/avatar" : "/avatar/ada";
-    const view = mountSolid(() => (
-      <ChatAvatar
-        role={kind === "assistant" ? "assistant" : "user"}
-        assistant={
-          kind === "assistant"
-            ? { agentId: "ada", name: "Ada", avatar: url, textAvatar: "A" }
-            : undefined
-        }
-        user={kind === "local" ? { name: "Ada", avatar: url } : undefined}
-        sender={kind === "profile" ? { id: "ada", name: "Ada", profileAvatarUrl: url } : undefined}
-      />
-    ));
+    const view = mountChatImage(kind, "Ada", url, { agentId: "ada", textAvatar: "A" });
     const image = await waitForImage(view.container, "blob:old-chat-image");
     setAvatarGatewayOrigin("https://gateway.example.test", ["new-avatar-token"]);
     expect(await waitForImage(view.container, "blob:new-chat-image")).toBe(image);
@@ -212,13 +230,7 @@ it("binds footer portraits to the account and sender under a base path", () => {
 it("renders a source-bound native portrait without borrowing the viewer's profile", () => {
   const sender = nativeSender();
   const identity = { ...sender.identity };
-  const avatar = renderAvatar([
-    "user",
-    undefined,
-    { name: "Viewer", avatar: "/api/users/gateway-owner/avatar" },
-    sender,
-    channelPortrait(),
-  ]);
+  const avatar = renderNativeAvatar(sender);
   const image = avatar?.querySelector<HTMLElement & { routeUrl: string }>(
     "openclaw-channel-avatar",
   );
@@ -227,14 +239,18 @@ it("renders a source-bound native portrait without borrowing the viewer's profil
   expect(sender.identity).toEqual(identity);
 });
 
+it("uses the Reef friend’s initial while keeping the agent label", () => {
+  const name = "@mira's agent";
+  const avatar = renderNativeAvatar({
+    name,
+    identity: { ...nativeSender().identity, pluginId: "reef", id: "mira" },
+  });
+  expect(avatar?.textContent?.trim()).toBe("M");
+  expect(avatar?.getAttribute("aria-label")).toBe(name);
+});
+
 it("keeps sender initials when a channel portrait belongs to another account", () => {
-  const avatar = renderAvatar([
-    "user",
-    undefined,
-    { name: "Viewer", avatar: "/api/users/gateway-owner/avatar" },
-    nativeSender("another-bot"),
-    channelPortrait(),
-  ]);
+  const avatar = renderNativeAvatar(nativeSender("another-bot"));
   expect(avatar?.querySelector("openclaw-channel-avatar")).toBeNull();
   expect(avatar?.querySelector("img")).toBeNull();
   expect(avatar?.textContent?.trim()).toBe("RA");
@@ -350,37 +366,20 @@ it("paints known assistant and forwarded avatars before reconnect without readin
 });
 
 describe("ChatAvatar", () => {
-  it.each(["local", "profile", "assistant"] as const)(
-    "exposes one accessible %s avatar before and after image failure",
-    (kind) => {
-      const portrait = "/avatar/accessibility";
-      const view = mountSolid(() => (
-        <ChatAvatar
-          role={kind === "assistant" ? "assistant" : "user"}
-          assistant={
-            kind === "assistant"
-              ? { agentId: "accessibility", name: "Riley", avatar: portrait }
-              : undefined
-          }
-          user={kind === "local" ? { name: "Riley", avatar: portrait } : undefined}
-          sender={
-            kind === "profile"
-              ? { id: "riley", name: "Riley", profileAvatarUrl: portrait }
-              : undefined
-          }
-        />
-      ));
-      const image = view.container.querySelector("img")!;
-      const frame = view.getByRole("img", { name: "Riley" });
-      expect(view.getAllByRole("img", { name: "Riley" })).toHaveLength(1);
-      image.dispatchEvent(new Event("load"));
-      flush();
-      expect(view.getAllByRole("img", { name: "Riley" })).toEqual([frame]);
-      image.dispatchEvent(new Event("error"));
-      flush();
-      expect(view.getAllByRole("img", { name: "Riley" })).toEqual([frame]);
-    },
-  );
+  it.each(imageKinds)("exposes one accessible %s avatar before and after image failure", (kind) => {
+    const view = mountChatImage(kind, "Riley", "/avatar/accessibility", {
+      agentId: "accessibility",
+    });
+    const image = view.container.querySelector("img")!;
+    const frame = view.getByRole("img", { name: "Riley" });
+    expect(view.getAllByRole("img", { name: "Riley" })).toHaveLength(1);
+    image.dispatchEvent(new Event("load"));
+    flush();
+    expect(view.getAllByRole("img", { name: "Riley" })).toEqual([frame]);
+    image.dispatchEvent(new Event("error"));
+    flush();
+    expect(view.getAllByRole("img", { name: "Riley" })).toEqual([frame]);
+  });
   it("shares one agent face across welcome, transcript, forwarded messages, and typed author markers", async () => {
     const sender = {
       id: "display-id",
@@ -425,10 +424,14 @@ describe("ChatAvatar", () => {
   });
 
   it.each(["openclaw"])("keeps the product mark for system agent %s", (agentId) => {
-    const image = renderAvatar([
-      "assistant",
-      { agentId, name: "System", avatar: "blob:configured-image", textAvatar: "🦉" },
-    ]);
+    const assistant = {
+      agentId,
+      name: "System",
+      avatar: "blob:configured-image",
+      textAvatar: "🦉",
+    };
+    const { container } = mountSolid(() => <ChatAvatar role="assistant" assistant={assistant} />);
+    const image = container.querySelector(".chat-avatar");
     expect(image?.matches("img.chat-avatar.assistant")).toBe(true);
     expect(image?.getAttribute("src")).toBe("/favicon.svg");
     expect(image?.getAttribute("alt")).toBe("System");

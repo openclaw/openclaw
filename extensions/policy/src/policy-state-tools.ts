@@ -144,10 +144,17 @@ function markdownSectionLines(raw: string) {
 }
 
 function slugify(text: string): string {
+  return (
+    replaceSlugChars(text, /[^a-z0-9-]+/g) ||
+    replaceSlugChars(text.normalize("NFC"), /[^\p{L}\p{M}\p{N}-]+/gu)
+  );
+}
+
+function replaceSlugChars(text: string, unsafe: RegExp): string {
   return text
     .toLowerCase()
     .replace(/_/g, "-")
-    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(unsafe, "-")
     .replace(/-+/g, "-")
     .replace(/^-+|-+$/g, "");
 }

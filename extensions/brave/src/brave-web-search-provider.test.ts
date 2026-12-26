@@ -95,6 +95,31 @@ function createBraveTool(
   return tool;
 }
 
+it("keeps separator-bearing endpoint and query pairs in separate cache entries", async () => {
+  mockFetch.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    return Response.json({
+      web: {
+        results: [
+          {
+            title: `${url.pathname}|${url.searchParams.get("q")}`,
+            url: "https://example.test/result",
+          },
+        ],
+      },
+    });
+  });
+  const first = createBraveTool({ baseUrl: "https://search.example.test/a:b" });
+  const second = createBraveTool({ baseUrl: "https://search.example.test/a" });
+  await first.execute({ query: "c" });
+  const result = await second.execute({ query: "b:c" });
+  expect(result.results).toEqual([
+    expect.objectContaining({ title: expect.stringContaining("/a/res/v1/web/search|b:c") }),
+  ]);
+  expect(mockFetch).toHaveBeenCalledTimes(2);
+  await expectCached(() => second.execute({ query: "b:c" }), result, 2);
+});
+
 it.each([
   [{ apiKey: "" }, {}, "missing_brave_api_key"],
   [{}, { date_after: "2026-03-20", date_before: "2026-03-01" }, "invalid_date_range"],
@@ -326,7 +351,6 @@ describe("Brave preflight lifetime", () => {
       init?.signal?.throwIfAborted();
       return Response.json({ web: { results: [] }, ...contextPayload });
     });
-    // Keep real DNS/pinning and dispatcher lifecycle; replace only final network I/O.
     vi.stubGlobal("fetch", (...args: Parameters<typeof fetch>) => mockFetch(...args));
     vi.stubGlobal("__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__", { ...undici, fetch: mockFetch });
     for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
@@ -354,7 +378,6 @@ describe("Brave preflight lifetime", () => {
     }
     const { dns, caller, reason, ...operation } = await holdRequest(run);
     if (stop === "handoff") {
-      // Abort between DNS settlement and the validator continuation, before a cache hit.
       void dns.promise.then(() => caller.abort(reason));
       dns.resolve(privateAddress);
       await operation.settled;

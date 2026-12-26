@@ -31,6 +31,7 @@ function probe(value: unknown) {
           "fetch-failed",
           "invalid-json",
           "body-failed",
+          "foreign-responder",
           "aborted",
         ]);
   const status = value.status === undefined ? undefined : integer(value.status, 599);
@@ -69,7 +70,6 @@ function probe(value: unknown) {
 
 function logTail(value: unknown) {
   assert(typeof value === "string" && value.length <= 256 * 1024, "Invalid desktop readiness log");
-  // Redact whole multi-line credentials before taking a tail that could split them.
   return redactTextForSupport(value)
     .split(/\r?\n/u)
     .filter((line) => line.trim())
@@ -81,7 +81,6 @@ function logTail(value: unknown) {
     );
 }
 
-/** Project only probe facts and support-redacted log tails; never copy arbitrary task metadata. */
 export function desktopGatewayReadiness(value: unknown) {
   assert(Array.isArray(value) && value.length <= 2, "Invalid desktop readiness attempts");
   return value.map((entry) => {

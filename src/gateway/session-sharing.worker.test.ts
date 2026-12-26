@@ -3,8 +3,9 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../auto-reply/reply/session.js";
 import { prepareQualifiedSessionEntryTarget } from "../config/sessions/session-accessor.entry.js";
@@ -34,6 +35,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
+import { isUserProfileCatalogReady } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -157,7 +159,6 @@ it.each([
       });
       if (phase === "before") {
         retarget();
-        // Join any unexpectedly accepted reader so the negative control cannot leak custody.
         await expect(
           prepareSessionSharingSource(target, () => {}).then((prepared) => prepared.release()),
         ).rejects.toThrow("Session sharing source changed");
@@ -269,7 +270,6 @@ it.each([
     }),
 );
 
-// Warm entry receipts answer repeat reads in memory; these cases need the worker read.
 function invalidateSessionReadFacts(scope: { agentId: string; sessionKey: string }) {
   sessionChanges.invalidate({
     ...scope,
@@ -423,7 +423,7 @@ it.each([
             target,
             kind: "reset",
             policy: "preempt",
-            preempt: { activeRun: "abort", waitingInputs: "cancel" },
+            preempt: { cause: "reset", activeRun: "abort", waitingInputs: "cancel" },
             run: async () => {
               replaceSessionEntrySync(scope, { ...reset.sessionEntry, sessionId: "replacement" });
             },
@@ -484,15 +484,11 @@ it.for([false, true])(
       if (revoked) {
         await removeSessionMember(scope, identityId);
       }
-      const entered = createDeferred();
-      const release = createDeferred();
-      const writer = runOpenClawAgentWriteAdmission(scope, async () => {
-        entered.resolve();
-        await release.promise;
-      });
+      const gate = createEnteredGate();
+      const writer = runOpenClawAgentWriteAdmission(scope, gate.wait);
       const effect = vi.fn(() => "accepted");
       try {
-        await withinTest(entered.promise, signal);
+        await withinTest(gate.entered, signal);
         const checked = authorization.withCurrent!(effect);
         if (revoked) {
           await expect(withinTest(checked, signal)).rejects.toThrow(
@@ -504,12 +500,31 @@ it.for([false, true])(
           expect(effect).toHaveBeenCalledOnce();
         }
       } finally {
-        release.resolve();
+        gate.release();
         await writer;
         authorization.release?.();
       }
     }),
 );
+
+it("recognizes an offline writer's invitation without a resident Gateway catalog", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const owner = roleClient("view", "reminder-owner");
+    const ownerId = owner.authenticatedUserProfile!.profileId;
+    const invited = ensureProfileForEmail("offline-writer@example.test");
+    replaceSessionEntrySync(session, {
+      sessionId: "reminder",
+      updatedAt: 1,
+      visibility: "read-only",
+      createdActor: createdActor(ownerId),
+    });
+    await addSessionMember(session, { identityId: invited.id, addedBy: ownerId });
+    expect(isUserProfileCatalogReady()).toBe(false);
+    const authorization = await authorize(owner, session, () => cfg);
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    expect(authorization.hasInvitedSessionWriter).toBe(true);
+  }));
 
 it("keeps committing lifecycle facts authoritative over older published sharing", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

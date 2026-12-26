@@ -1,6 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { prerelease as parseSemverPrerelease, satisfies as satisfiesSemver } from "semver";
+import {
+  prerelease as parseSemverPrerelease,
+  satisfies as satisfiesSemver,
+  validRange,
+} from "semver";
 import { PLUGIN_INSTALL_ERROR_CODE, type PluginInstallFailureResult } from "./install-types.js";
 import { checkMinHostVersion } from "./min-host-version.js";
 
@@ -24,48 +28,43 @@ function normalizePluginApiVersionForComparator(version: string, target: string)
     : (OPENCLAW_RELEASE_SUFFIX_PATTERN.exec(version.trim())?.[1] ?? version);
 }
 
-function satisfiesComparator(version: string, token: string): boolean {
-  const trimmed = token.trim();
-  if (!trimmed) {
-    return true;
-  }
-  const match = /^(>=|<=|>|<|=|\^|~)?\s*(.+)$/.exec(trimmed);
-  if (!match) {
-    return false;
-  }
-  const operator = match[1] ?? "";
-  const target = match[2]?.trim();
+function parseComparator(token: string): { target: string; comparator: string } | null {
+  const match = /^(>=|<=|>|<|=|\^|~)?\s*(.+)$/.exec(token);
+  const operator = match?.[1] ?? "";
+  const target = match?.[2]?.trim();
   if (!target || /^[<>=^~]/.test(target)) {
-    return false;
+    return null;
   }
-  const comparableVersion = normalizePluginApiVersionForComparator(version, target);
   const normalizedTarget = normalizePartialComparableVersion(target);
   const comparator =
     normalizedTarget.isPartial && !operator
       ? `>=${normalizedTarget.version}`
       : `${operator}${normalizedTarget.version}`;
-  return satisfiesSemver(comparableVersion, comparator, { includePrerelease: true });
+  return validRange(comparator, { includePrerelease: true }) === null
+    ? null
+    : { target, comparator };
 }
 
-function satisfiesSemverRange(version: string, range: string): boolean {
+function parsePluginApiRange(range: string) {
   if (range.includes("||")) {
-    return false;
+    return null;
   }
-  const tokens = normalizeStringEntries(range.trim().split(/\s+/));
-  if (tokens.length === 0) {
-    return false;
-  }
-  return tokens.every((token) => satisfiesComparator(version, token));
+  const comparators = normalizeStringEntries(range.trim().split(/\s+/)).map(parseComparator);
+  return comparators.length > 0 && comparators.every((entry) => entry !== null)
+    ? comparators
+    : null;
+}
+
+export function isValidPluginApiRange(range: string): boolean {
+  return parsePluginApiRange(range) !== null;
 }
 
 const OPENCLAW_RELEASE_SUFFIX_PATTERN =
   /^[vV]?(\d{4}\.[1-9]\d?\.[1-9]\d*)(?:-\d+|-(?:alpha|beta|rc)\.\d+)$/i;
 const OPENCLAW_NUMERIC_CORRECTION_PATTERN = /^[vV]?(\d{4}\.[1-9]\d?\.[1-9]\d*)-\d+$/;
 
-/** Result of reading package.json openclaw.compat.pluginApi metadata. */
 type PackagePluginApiRangeResult = { ok: true; range?: string } | { ok: false; error: string };
 
-/** Resolves the plugin API compatibility range declared by package metadata. */
 export function resolvePackagePluginApiRange(
   packageMetadata: unknown,
 ): PackagePluginApiRangeResult {
@@ -93,7 +92,6 @@ export function resolvePackagePluginApiRange(
   return { ok: true, range };
 }
 
-/** Checks whether a host plugin API version satisfies a package plugin API range. */
 export function satisfiesPluginApiRange(
   pluginApiVersion: string,
   pluginApiRange?: string | null,
@@ -101,7 +99,15 @@ export function satisfiesPluginApiRange(
   if (!pluginApiRange) {
     return true;
   }
-  return satisfiesSemverRange(pluginApiVersion, pluginApiRange);
+  return (
+    parsePluginApiRange(pluginApiRange)?.every(({ target, comparator }) =>
+      satisfiesSemver(
+        normalizePluginApiVersionForComparator(pluginApiVersion, target),
+        comparator,
+        { includePrerelease: true },
+      ),
+    ) ?? false
+  );
 }
 
 type PackageCompatibilityParams = {
@@ -124,7 +130,6 @@ export function checkOpenClawPackageCompatibility(params: PackageCompatibilityPa
     return minHostVersionCheck;
   }
 
-  // Host requirements take precedence in both install errors and registry diagnostics.
   const pluginApiRangeCheck = resolvePackagePluginApiRange(params.packageMetadata);
   if (!pluginApiRangeCheck.ok) {
     return { ...pluginApiRangeCheck, kind: "invalid_plugin_api" as const };

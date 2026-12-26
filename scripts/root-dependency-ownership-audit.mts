@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-// Audits root package runtime dependencies against source imports and bundled
-// plugin ownership so extension-owned deps can move out of root.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -24,6 +22,10 @@ const DYNAMIC_CONSTANT_IMPORT_PATTERNS = [
   /\b(?:require|[_$A-Za-z][\w$]*require[\w$]*)\.resolve\s*\(\s*([_$A-Za-z][\w$]*)\s*\)/gi,
 ];
 const ROOT_OWNED_EXTENSION_RUNTIME_DEPENDENCIES = new Map([
+  [
+    "@opentelemetry/api",
+    "keep at root; one version must satisfy both @anthropic-ai/sdk and @modelcontextprotocol/client and server, or npm installs an extra copy inside each MCP package",
+  ],
   [
     "@opentelemetry/semantic-conventions",
     "keep at root; the bundled Mistral runtime in @openclaw/ai imports these constants even though only the diagnostics plugin imports them directly in repository source",
@@ -105,9 +107,6 @@ function sectionFor(relativePath: string) {
   return section;
 }
 
-/**
- * Collects static and simple constant-backed package specifiers from source text.
- */
 export function collectModuleSpecifiers(source: string): Set<string> {
   const specifiers = new Set<string>();
   for (const pattern of IMPORT_PATTERNS) {

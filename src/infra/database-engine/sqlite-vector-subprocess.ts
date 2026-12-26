@@ -55,28 +55,31 @@ const databaseAdmissions = new Map<
   string,
   { admission: ReturnType<typeof createPermitPool>; users: number }
 >();
-const children = new Map<
-  string,
-  {
-    child: ChildProcess;
-    stdin: Writable;
-    stdout: Readable;
-    stderr: Readable;
-    broker: ReturnType<typeof getSpawnBroker>;
-    idleTimer?: ReturnType<typeof setTimeout>;
-    started?: boolean;
-    retire: () => void;
-  }
->();
+type VectorKnnWorker = {
+  child: ChildProcess;
+  stdin: Writable;
+  stdout: Readable;
+  stderr: Readable;
+  broker: ReturnType<typeof getSpawnBroker>;
+  referenced: boolean;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  started?: boolean;
+  retire: () => void;
+};
+const children = new Map<string, VectorKnnWorker>();
 
-function setChildReferenced(child: ChildProcess, referenced: boolean) {
+function setWorkerReferenced(worker: VectorKnnWorker, referenced: boolean) {
+  if (worker.referenced === referenced) {
+    return;
+  }
+  worker.referenced = referenced;
+  const { child } = worker;
   const method = referenced ? "ref" : "unref";
   child[method]();
   for (const pipe of [child.stdin, child.stdout, child.stderr]) {
     if (!pipe) {
       continue;
     }
-    // Node and Bun expose different pipe classes and optional ref methods.
     if (referenced && "ref" in pipe && typeof pipe.ref === "function") {
       pipe.ref();
     }
@@ -137,7 +140,6 @@ type VectorKnnSubprocessParams<Row> = {
   signal?: AbortSignal;
 };
 
-/** Run one file-backed KNN query in a bounded, OS-killable child process. */
 export async function runVectorKnnInSubprocess<Row>(
   params: VectorKnnSubprocessParams<Row>,
 ): Promise<VectorKnnResponse<Row>> {
@@ -248,12 +250,12 @@ async function runAdmittedVectorKnn<Row>(
       stdout,
       stderr,
       broker,
+      referenced: true,
       retire: () => {
         if (children.get(params.databasePath) !== ownedWorker) {
           return;
         }
-        // A waiter can arrive after any retirement, including the idle timer.
-        setChildReferenced(child, true);
+        setWorkerReferenced(ownedWorker, true);
         children.delete(params.databasePath);
         clearTimeout(ownedWorker.idleTimer);
         stdin.destroy();
@@ -277,7 +279,7 @@ async function runAdmittedVectorKnn<Row>(
   clearTimeout(worker.idleTimer);
   worker.idleTimer = undefined;
   stdout.removeAllListeners("data");
-  setChildReferenced(child, true);
+  setWorkerReferenced(worker, true);
   return await new Promise<VectorKnnResponse<Row>>((resolve, reject) => {
     const stderrChunks: Buffer[] = [];
     let closed = false;
@@ -304,14 +306,9 @@ async function runAdmittedVectorKnn<Row>(
         return;
       }
       terminationReason = reason;
-      // This read-only Node child creates no descendants. Kill the owned handle:
-      // native SQLite cannot service graceful shutdown while its query is busy.
       ownedWorker.retire();
       killExitTimer = setTimeout(() => {
         if (!closed) {
-          // The caller may return, but this child keeps its admission slot until
-          // close. Destroying pipes and unref'ing prevents one unkillable OS task
-          // from pinning the Gateway while the slot bounds future accumulation.
           stdin.destroy();
           stdout.destroy();
           stderr.destroy();
@@ -385,7 +382,7 @@ async function runAdmittedVectorKnn<Row>(
           if (vectorKnnAdmission.pendingCount > 0) {
             ownedWorker.retire();
           } else {
-            setChildReferenced(child, false);
+            setWorkerReferenced(ownedWorker, false);
           }
         } catch (error) {
           requestTermination(error instanceof Error ? error : new Error(String(error)));
@@ -405,8 +402,6 @@ async function runAdmittedVectorKnn<Row>(
     child.once("error", onError);
     const finishClose = async (code: number | null, signal: NodeJS.Signals | null) => {
       closed = true;
-      // close is the authoritative process/stdio completion; a recycled numeric
-      // PID must not turn a successful query into a false cleanup failure.
       if (killExitTimer) {
         clearTimeout(killExitTimer);
         killExitTimer = undefined;

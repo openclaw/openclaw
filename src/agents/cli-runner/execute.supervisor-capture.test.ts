@@ -1,9 +1,14 @@
-// Covers CLI execution paths where the process supervisor keeps stdout capture
-// disabled and the runner must parse streamed chunks without relying on tails.
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
+import { resolveAssistantTextInput } from "../../gateway/agent-event-assistant-text.js";
+import { boundInFlightRunSnapshotForChatHistory } from "../../gateway/chat-history-budget.js";
+import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import {
   markMcpLoopbackRequestFinished,
   markMcpLoopbackRequestStarted,
@@ -12,7 +17,12 @@ import {
   recordMcpLoopbackToolCallResult as recordMcpLoopbackToolCallResultForHandle,
   resolveMcpLoopbackYieldContext,
 } from "../../gateway/mcp-http.loopback-runtime.js";
-import { onAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
+import { createChatRunState } from "../../gateway/server-chat-state.js";
+import {
+  onAgentEvent,
+  onAgentRuntimeEvent,
+  resetAgentEventsForTest,
+} from "../../infra/agent-events.js";
 import {
   areDiagnosticsEnabledForProcess,
   onTrustedToolExecutionEvent,
@@ -39,11 +49,16 @@ import { createChildAdapter } from "../../process/supervisor/adapters/child.js";
 import type { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
 import { createStubChildAdapter } from "../../process/supervisor/supervisor.test-support.js";
+import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
-import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
+import {
+  observeCandidateGoalUsage,
+  type RunEntryGoalUsage,
+} from "../embedded-agent-runner/run-entry-goal-usage.js";
 import { findCliTerminalStopError } from "../failover-error.js";
+import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { buildCliDeliveredFailure, buildCliRunResult } from "./cli-run-settlement.js";
 import { getCliMessagingDeliveryEvidence } from "./delivery-evidence.js";
@@ -160,8 +175,12 @@ function mockOutput(
   chunks: readonly string[],
   exit: Partial<ReturnType<typeof createSuccessfulProcessExit>> = {},
   captured = false,
+  submitted = false,
 ) {
   supervisorSpawnMock.mockImplementationOnce(async (input) => {
+    if (submitted && input.mode === "child") {
+      input.onInputSubmitted?.();
+    }
     for (const chunk of chunks) {
       input.onStdout?.(chunk);
     }
@@ -271,8 +290,7 @@ beforeEach(() => {
   vi.unstubAllEnvs();
   resetAgentEventsForTest();
   resetDiagnosticEventsForTest();
-  supervisorSpawnMock.mockReset(); // These contexts bypass preparation, which normally loads the provider owner.
-  // Unknown CLI errors must not materialize bundled plugins inside this fixture.
+  supervisorSpawnMock.mockReset();
   const registry = createEmptyPluginRegistry();
   registry.providers.push({
     pluginId: "fixture-cli-provider",
@@ -321,7 +339,6 @@ function createDiagnosticFixture() {
     },
   };
 }
-// Restore process-global state before the next isolate=false test file observes it.
 async function withDiagnosticsEnabled<T>(
   run: (fixture: ReturnType<typeof createDiagnosticFixture>) => Promise<T>,
 ): Promise<T> {
@@ -623,8 +640,7 @@ it("rejects fragmented text one byte over the parse limit", async () => {
 it("parses oversized resume JSONL output from the effective resume output mode", async () => {
   const largeToolEvent = streamDelta({ type: "tool_delta", text: "x".repeat(2 * 1024 * 1024) });
   const resultEvent = terminal("resumed answer", "resume-jsonl-session");
-  const context = buildPreparedCliRunContext({ output: "text", provider: "resume-jsonl-cli" }); // Resume can switch the backend from text to JSONL, so the executor must
-  // derive parser mode from the effective resume config instead of the base.
+  const context = buildPreparedCliRunContext({ output: "text", provider: "resume-jsonl-cli" });
   Object.assign(context.preparedBackend.backend, {
     jsonlDialect: "claude-stream-json" as const,
     resumeArgs: ["resume", "{sessionId}"],
@@ -637,8 +653,6 @@ it("parses oversized resume JSONL output from the effective resume output mode",
 });
 
 it("classifies failed stderr from the retained prefix (clipped UTF-8: true)", async () => {
-  // The error classifier needs the retained parse buffer; the human-facing
-  // diagnostic tail may contain only noise once stdout grows large.
   const errorPrefix = "429 rate limit exceeded: ";
   const noisyTail = "x".repeat(1024 * 1024 - Buffer.byteLength(errorPrefix) - 1);
   const expectedMessage = `${errorPrefix}${noisyTail}\uFFFD`;
@@ -647,7 +661,7 @@ it("classifies failed stderr from the retained prefix (clipped UTF-8: true)", as
     emit?.(errorPrefix);
     for (let offset = 0; offset < noisyTail.length; offset += 4093) {
       emit?.(noisyTail.slice(offset, offset + 4093));
-    } // Only the first byte of this code point fits in the retained prefix.
+    }
     emit?.("🙂");
     emit?.("discarded after the prefix");
     input.onStdout?.("Credit balance is too low");
@@ -723,6 +737,35 @@ it.each([0, 1])(
   },
 );
 
+it.each([0, 1])("retains only trustworthy Claude reset timing on CLI exit %i", async (exitCode) => {
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(Date.parse("2026-12-23T19:09Z"));
+  for (const [clockText, expected] of [
+    ["12pm (America/Los_Angeles)", Date.parse("2026-12-23T20:00Z")],
+    ["12pm (America[path]", undefined],
+    ["12pm (/fixture/private-zone)", undefined],
+    ["10:30am (America/Los_Angeles)", undefined],
+  ] as const) {
+    const message = "You've hit your 5-hour limit · resets " + clockText;
+    mockOutput([jsonl({ type: "result", subtype: "success", is_error: true, result: message })], {
+      exitCode,
+    });
+    const error = await executePreparedCliRun(claudeJsonlContext()).catch(
+      (caught: unknown) => caught,
+    );
+    assert(error instanceof Error);
+    expect(error).toMatchObject({
+      reason: "rate_limit",
+      code: "claude_five_hour_limit",
+      rateLimitResetAt: expected,
+    });
+    const reply = buildExternalRunFailureReply({ message: error.message, error });
+    const notice = appendFailoverErrorDetail(reply.text, error);
+    expect(notice).not.toContain("Error details:");
+    expect(notice).not.toContain("resets " + clockText);
+  }
+});
+
 it("surfaces a local Claude synthetic empty terminal through the output error path", async () => {
   const stdout =
     jsonl({
@@ -781,6 +824,121 @@ it("surfaces a Claude hook-stopped terminal result from JSON output", async () =
   });
 });
 
+function forkContext(persistenceError: Error) {
+  const context = claudeJsonlContext();
+  context.preparedBackend.backend.resumeArgs = ["--resume", "{sessionId}"];
+  context.preparedBackend.backend.forkArg = "--fork-session";
+  context.params.forkCliSessionOnResume = true;
+  context.params.claimCliSessionFork = vi.fn().mockResolvedValue(true);
+  context.params.persistCliSessionForkSuccessor = vi.fn().mockRejectedValue(persistenceError);
+  return context;
+}
+
+it.each([0, 1])("keeps delivery when saving a fork fails after CLI exit %i", async (exitCode) => {
+  const persistenceError = new Error("fork successor persistence failed");
+  const context = forkContext(persistenceError);
+  context.mcpDeliveryCapture = true;
+  mockCaptureSpawn(
+    (input, captureKey) => {
+      recordToolOutcome(
+        captureKey,
+        "message",
+        { action: "send", channel: TEST_MESSAGE_CHANNEL, target: "chat123", message: "sent once" },
+        "completed",
+        { status: "sent" },
+      );
+      input.onStdout?.(terminal("done", "fork-successor"));
+    },
+    { exitCode, stderr: exitCode === 0 ? "" : "CLI failed after delivery" },
+  );
+  const failure = await executePreparedCliRun(context, "fork-source").catch(
+    (error: unknown) => error,
+  );
+  expect(context.params.persistCliSessionForkSuccessor).toHaveBeenCalledExactlyOnceWith(
+    "fork-successor",
+  );
+  if (exitCode === 0) {
+    expect(failure).toBe(persistenceError);
+  } else {
+    assert(failure instanceof AggregateError);
+    expect(failure.errors).toEqual([
+      expect.objectContaining({ name: "FailoverError" }),
+      persistenceError,
+    ]);
+  }
+  expect(getCliMessagingDeliveryEvidence(failure)).toMatchObject({
+    didSendViaMessagingTool: true,
+    messagingToolSentTexts: ["sent once"],
+  });
+});
+
+it.each([45, 0])(
+  "meters %i terminal tokens without accepting a failed CLI reply",
+  async (tokens) => {
+    const context = buildPreparedCliRunContext({ output: "jsonl", provider: "google-gemini-cli" });
+    context.preparedBackend.backend.jsonlDialect = "gemini-stream-json";
+    mockOutput(
+      [jsonl({ type: "result", status: "success", stats: { total_tokens: tokens } })],
+      { exitCode: 17, stderr: "failed after terminal usage" },
+      true,
+      true,
+    );
+    const error = await executePreparedCliRun(context).catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ name: "FailoverError", message: "failed after terminal usage" });
+    expect(getCliMessagingDeliveryEvidence(error)).toBeUndefined();
+    const usage: RunEntryGoalUsage = {};
+    observeCandidateGoalUsage(usage, {
+      runtime: "fixture",
+      cli: true,
+      meteredWorkStarted: true,
+      error,
+    });
+    expect(usage).toEqual({ goalTokens: tokens });
+  },
+);
+
+it.each([
+  { child: "child receipt", provider: "claude-cli" },
+  { child: "foreground Agent", provider: "claude-cli" },
+  { child: "child receipt", provider: "custom-claude-backend" },
+  { child: "foreground Agent", provider: "custom-claude-backend" },
+])(
+  "does not settle parent-only terminal tokens for an unmeasured $child on $provider failure",
+  async ({ child, provider }) => {
+    mockOutput(
+      [
+        ...(child === "foreground Agent"
+          ? [assistant({ type: "tool_use", name: "Agent", id: "child-1", input: {} })]
+          : []),
+        jsonl({
+          type: "result",
+          subtype: "success",
+          result: "Done.",
+          usage: { total_tokens: 45 },
+          ...(child === "child receipt"
+            ? { openclaw_child_runs: { runs: [["session", "agent"]] } }
+            : {}),
+        }),
+      ],
+      { exitCode: 17, stderr: "failed after child work" },
+      true,
+      true,
+    );
+    const context = buildPreparedCliRunContext({ output: "jsonl", provider });
+    context.preparedBackend.backend.jsonlDialect = "claude-stream-json";
+    const error = await executePreparedCliRun(context).catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ name: "FailoverError", message: "failed after child work" });
+    const usage: RunEntryGoalUsage = {};
+    observeCandidateGoalUsage(usage, {
+      runtime: "fixture",
+      cli: true,
+      meteredWorkStarted: true,
+      error,
+    });
+    expect(usage).toEqual({ goalUsageUnavailable: true });
+  },
+);
+
 it("preserves the terminal failure through fork persistence errors", async () => {
   const stdout = jsonl({
     type: "result",
@@ -792,20 +950,7 @@ it("preserves the terminal failure through fork persistence errors", async () =>
   mockOutput([stdout], { exitCode: 1 }, true);
   const persistenceError = new Error("fork successor persistence failed");
   persistenceError.name = "TimeoutError";
-  const persistCliSessionForkSuccessor = vi.fn().mockRejectedValue(persistenceError);
-  const context = buildPreparedCliRunContext({
-    output: "jsonl",
-    provider: "claude-cli",
-    runId: "run-fork-primary-failure",
-  });
-  context.preparedBackend.backend.resumeArgs = ["--resume", "{sessionId}"];
-  context.preparedBackend.backend.forkArg = "--fork-session";
-  context.params.forkCliSessionOnResume = true;
-  const admission = prepareSystemAgentRunAdmission({}, context.params.runId, "main", "fork-test");
-  onTestFinished(admission.close);
-  context.params.admittedRunContext = await admission.admit("embedded");
-  context.params.claimCliSessionFork = vi.fn().mockResolvedValue(true);
-  context.params.persistCliSessionForkSuccessor = persistCliSessionForkSuccessor;
+  const context = forkContext(persistenceError);
   const failure = await executePreparedCliRun(context, "fork-source").catch(
     (error: unknown) => error,
   );
@@ -820,7 +965,7 @@ it("preserves the terminal failure through fork persistence errors", async () =>
   expect((failure as AggregateError).message).toContain(
     "CLI turn failed and its fork successor could not be persisted",
   );
-  expect(persistCliSessionForkSuccessor).toHaveBeenCalledWith("fork-successor");
+  expect(context.params.persistCliSessionForkSuccessor).toHaveBeenCalledWith("fork-successor");
 });
 
 it("composes plugin-owned JSONL parsing into the production executor", async () => {
@@ -839,7 +984,6 @@ it("composes plugin-owned JSONL parsing into the production executor", async () 
       usage: { input: 4, output: 2, total: 6 },
     },
   ];
-  // Only the plugin parser understands these opaque JSONL records.
   const events = new Map(parsed.map((event, index) => [JSON.stringify({ index }), event]));
   const parseJsonlEvent: CliBackendParseJsonlEvent = (line) => events.get(line);
   mockOutput([...events.keys()].map((line) => `${line}\n`));
@@ -848,7 +992,33 @@ it("composes plugin-owned JSONL parsing into the production executor", async () 
     provider: "acme-cli",
     parseJsonlEvent,
   });
+  context.params.timeoutMs = 20 * 60_000;
+  const watchdog = createSessionControllerWatchdog({
+    startedAtMs: Date.now(),
+    isCurrent: () => true,
+    readPhase: () => "active",
+    requestStop: () => "settled",
+    expireCleanup: () => "settled",
+  });
+  onTestFinished(() => watchdog.close());
+  context.params.diagnosticOwner = createDiagnosticEmbeddedRunOwner({
+    ...context.params,
+    watchdogAttempt: watchdog.attachAttempt({ assertCurrent() {} }),
+  });
+  const afterSevenQuietMinutes: string[] = [];
+  onTestFinished(
+    onAgentEvent(({ runId, stream, data }) => {
+      if (
+        runId === context.params.runId &&
+        stream === "tool" &&
+        (data.phase === "start" || data.phase === "result")
+      ) {
+        afterSevenQuietMinutes.push(watchdog.decide(Date.now() + 7 * 60_000).action);
+      }
+    }),
+  );
   const result = await executePreparedCliRun(context);
+  expect(afterSevenQuietMinutes).toEqual(["observe", "stop"]);
   expect(result).toMatchObject({
     text: "Hello world",
     sessionId: "custom-successor",
@@ -867,49 +1037,112 @@ it("composes plugin-owned JSONL parsing into the production executor", async () 
   expect(trustedEvents).toEqual([]);
 });
 
-it("streams native thinking snapshots and text with supervisor capture disabled", async () => {
-  // Streaming events are emitted from live chunks, not from the final captured
-  // stdout string, so users still see deltas when captureOutput is false.
-  const agentEvents = captureAgentEvents(["assistant", "thinking"]);
-  const chunks = [
-    jsonl({ type: "init", session_id: "session-jsonl" }),
-    ...[
-      { index: 0, thinking: "Checking " },
-      { index: 1, thinking: "facts." },
-      { index: 0, thinking: "the " },
-      { index: 1, thinking: " Done." },
-    ].map(({ index, thinking }) => streamDelta({ type: "thinking_delta", thinking }, index)),
-    streamDelta({ type: "text_delta", text: "Hello" }),
-    `not-json ${"x".repeat(80 * 1024)}\n`,
-    streamDelta({ type: "text_delta", text: " world" }),
-    terminal("Hello world"),
-  ];
-  mockOutput(chunks, {}, true);
+it("references the streamed Claude row in history without consuming an equal later reply", async () => {
   const context = claudeJsonlContext();
-  context.params.onExecutionPhase = vi.fn();
-  const result = await executePreparedCliRun(context);
-  const spawnInput = requireSupervisorSpawnInput();
-  expect(spawnInput.captureOutput).toBe(false);
-  expect(result.text).toBe("Hello world");
-  expect(result.toolSummary).toEqual({ calls: 0, tools: [], failures: 0 });
-  expect(agentEvents).toEqual([
-    ...[
-      ["Checking ", "Checking "],
-      ["Checking facts.", "facts."],
-      ["Checking the facts.", "the "],
-      ["Checking the facts. Done.", " Done."],
-    ].map(([text, delta]) => ({ stream: "thinking", text, delta, isReasoningSnapshot: true })),
-    { stream: "assistant", text: "Hello", delta: "Hello" },
-    { stream: "assistant", text: "Hello world", delta: " world" },
-  ]);
-  expect(context.params.onExecutionPhase).toHaveBeenCalledTimes(2);
-  expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(2, {
-    phase: "assistant_output_started",
+  const { runId } = context.params;
+  const chatRunState = createChatRunState();
+  onTestFinished(
+    onAgentRuntimeEvent((event) => {
+      if (event.runId === runId && event.stream === "assistant") {
+        const input = resolveAssistantTextInput(event.data);
+        if (input) {
+          chatRunState.updateBuffer(runId, input, event.assistantSource);
+        }
+      }
+    }),
+  );
+  const text = "Same answer.";
+  const row = (externalId: string, cliSessionId = "native") => ({
+    role: "assistant",
     provider: "claude-cli",
-    model: "model",
-    backend: "claude-cli",
+    content: [{ type: "text", text }],
+    __openclaw: { importedFrom: "claude-cli", externalId, cliSessionId },
   });
+  const steer = { role: "user", __openclaw: { steerTargetRunId: runId } };
+  const event = (data: unknown) => jsonl({ type: "stream_event", event: data });
+  mockOutput([
+    jsonl({ type: "system", subtype: "init", session_id: "native" }),
+    event({ type: "message_start", message: { id: "first" } }),
+    streamDelta({ type: "text_delta", text }),
+    jsonl({
+      type: "assistant",
+      uuid: "reply",
+      session_id: "native",
+      message: { id: "first", role: "assistant", stop_reason: null, content: row("reply").content },
+    }),
+    event({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
+    event({ type: "message_stop" }),
+    event({ type: "message_start", message: { id: "second" } }),
+    streamDelta({ type: "text_delta", text }),
+    terminal(text, "native"),
+  ]);
+  await executePreparedCliRun(context);
+  const snapshot = projectInFlightRunSnapshot({ chatRunState, runId });
+  const page = (messages: unknown[], maxBytes = 4096) =>
+    boundInFlightRunSnapshotForChatHistory({ snapshot, messages, maxBytes });
+  const earlier = row("earlier");
+  expect(page([earlier, row("reply", "other"), steer])?.text).toBe(text + "\n\n" + text);
+  expect(page([earlier, row("reply"), steer])).toMatchObject({
+    textFromMessage: 1,
+    text: "\n\n" + text,
+  });
+  // For a short saved reply, the reference costs more than the literal text.
+  const messages = [row("reply"), steer];
+  const exactBytes =
+    Buffer.byteLength(JSON.stringify(messages)) + Buffer.byteLength(JSON.stringify(snapshot));
+  expect(page(messages, exactBytes)?.text).toBe(text + "\n\n" + text);
 });
+
+it.for([false, true])(
+  "streams native thinking snapshots and text with supervisor capture disabled (submitted=%s)",
+  async (submitted) => {
+    const agentEvents = captureAgentEvents(["assistant", "thinking"]);
+    const chunks = [
+      jsonl({ type: "init", session_id: "session-jsonl" }),
+      ...[
+        { index: 0, thinking: "Checking " },
+        { index: 1, thinking: "facts." },
+        { index: 0, thinking: "the " },
+        { index: 1, thinking: " Done." },
+      ].map(({ index, thinking }) => streamDelta({ type: "thinking_delta", thinking }, index)),
+      streamDelta({ type: "text_delta", text: "Hello" }),
+      `not-json ${"x".repeat(80 * 1024)}\n`,
+      streamDelta({ type: "text_delta", text: " world" }),
+      terminal("Hello world"),
+    ];
+    mockOutput(chunks, {}, true, submitted);
+    const context = claudeJsonlContext();
+    context.params.onExecutionPhase = vi.fn();
+    const result = await executePreparedCliRun(context);
+    const spawnInput = requireSupervisorSpawnInput();
+    expect(spawnInput.captureOutput).toBe(false);
+    expect(result.text).toBe("Hello world");
+    expect(result.toolSummary).toEqual({ calls: 0, tools: [], failures: 0 });
+    expect(agentEvents).toEqual([
+      ...[
+        ["Checking ", "Checking "],
+        ["Checking facts.", "facts."],
+        ["Checking the facts.", "the "],
+        ["Checking the facts. Done.", " Done."],
+      ].map(([text, delta]) => ({ stream: "thinking", text, delta, isReasoningSnapshot: true })),
+      { stream: "assistant", text: "Hello", delta: "Hello" },
+      { stream: "assistant", text: "Hello world", delta: " world" },
+    ]);
+    expect(context.params.onExecutionPhase).toHaveBeenCalledTimes(3);
+    expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(2, {
+      phase: "model_call_started",
+      provider: "claude-cli",
+      model: "model",
+      backend: "claude-cli",
+    });
+    expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(3, {
+      phase: "assistant_output_started",
+      provider: "claude-cli",
+      model: "model",
+      backend: "claude-cli",
+    });
+  },
+);
 
 it("emits metadata-only lifecycle records for parsed CLI tools", async () => {
   const secret = "secret tool input and result";
@@ -1274,7 +1507,8 @@ async function captureMessage(
   Object.assign(context.params, options.params);
   mockCaptureSpawn((input, captureKey) => {
     for (let i = 0; i < (options.count ?? 1); i++) {
-      recordToolOutcome(captureKey, "message", args, options.outcome ?? "completed", response);
+      const current = typeof response === "function" ? response(i) : response;
+      recordToolOutcome(captureKey, "message", args, options.outcome ?? "completed", current);
     }
     input.onStdout?.("done");
   });
@@ -1302,6 +1536,7 @@ it("retains partial delivery from unknown MCP outcome", async () => {
         to: "chat123",
         text: message,
         mediaUrls: ["https://example.com/photo.png"],
+        partialDelivery: true,
       }),
     ],
   });
@@ -1319,6 +1554,56 @@ it("retains confirmed implicit reply current-target evidence", async () => {
     ],
   });
 });
+it.each([
+  { change: "rewritten", sent: ["first"], final: "third", arrives: true },
+  { change: "unchanged", sent: ["first"], final: "first", arrives: false },
+  { change: "rewritten and resent", sent: ["first", "third"], final: "third", arrives: false },
+])(
+  "delivers a repeated $change file from the final answer: $arrives",
+  async ({ sent, final, arrives }) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cli-sent-media-"));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "report.txt");
+    await fs.writeFile(file, final);
+    const result = await captureMessage(
+      {
+        action: "send",
+        channel: TEST_MESSAGE_CHANNEL,
+        target: "chat123",
+        message: "Here is the report.",
+        media: file,
+      },
+      (call: number) => ({
+        ok: true,
+        details: {
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: false,
+            createdThreadIds: [],
+            [Symbol.for("openclaw.messageDelivery.sentMediaDigests")]: new Map([
+              [file, `5:${createHash("sha256").update(sent[call]!).digest("hex")}`],
+            ]),
+          },
+        },
+      }),
+      { count: sent.length },
+    );
+    const { replyPayloads } = await buildReplyPayloads({
+      payloads: [{ text: "Here is the report.", mediaUrls: [file] }],
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+      messageProvider: TEST_MESSAGE_CHANNEL,
+      originatingTo: "chat123",
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+    });
+    expect(replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+      arrives ? [file] : [],
+    );
+  },
+);
 it("retains text and media evidence for repeated implicit sends", async () => {
   const mediaReply = { text: "implicit reply", mediaUrl: "https://example.com/implicit.png" };
   const result = await captureMessage(
@@ -1643,7 +1928,7 @@ it("revokes MCP capture at the supervisor deadline before native exit", async ()
   supervisorSpawnMock.mockImplementationOnce(async (input) => {
     if (input.mode !== "child") {
       throw new Error("Expected the CLI child transport");
-    } // The shared execution fixture already expands the deferred arguments.
+    }
     const { resolveArgs: _resolveArgs, ...spawnInput } = input;
     const managed = await supervisor.spawn(spawnInput);
     spawned.resolve(managed);
@@ -1664,7 +1949,7 @@ it("revokes MCP capture at the supervisor deadline before native exit", async ()
     adapter.killMock.mockImplementation(() => {
       expect(assertCaptureCurrent).toThrow("The CLI process was stopped");
     });
-    await vi.advanceTimersByTimeAsync(context.params.timeoutMs); // Deadline decisions wait one timer turn for pending child exit notifications.
+    await vi.advanceTimersByTimeAsync(context.params.timeoutMs);
     await vi.advanceTimersToNextTimerAsync();
     expect(adapter.killMock).toHaveBeenCalledOnce();
     expect(managed.activity.resultSettled).toBe(false);
@@ -1682,4 +1967,3 @@ it("revokes MCP capture at the supervisor deadline before native exit", async ()
     vi.useRealTimers();
   }
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -7,7 +7,7 @@ import {
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { loadSessionEntry, replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
 import { forkSessionEntryFromParentTargetWithPatch } from "./session-accessor.sqlite-parent-session.js";
-import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-read.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-parent-fork-worker-");
@@ -26,10 +26,21 @@ it("forks 512 MiB historical bodies within the production worker heap and confir
   function* events() {
     yield { type: "session", version: 3, id: "large-parent", timestamp: "2026-09-15T00:00:00Z" };
     for (let index = 0; index < count; index++) {
+      const last = index === count - 1;
+      if (last) {
+        yield {
+          type: "compaction",
+          id: "cut",
+          parentId: "event-" + (index - 1),
+          firstKeptEntryId: "event-0",
+          summary: "Earlier",
+          tokensBefore: 100,
+        };
+      }
       yield {
         type: "message",
         id: "event-" + index,
-        parentId: index === 0 ? null : "event-" + (index - 1),
+        parentId: index === 0 ? null : last ? "cut" : "event-" + (index - 1),
         message: { role: "assistant", content, usage: { input: 10, output: 10 } },
       };
     }
@@ -47,6 +58,7 @@ it("forks 512 MiB historical bodies within the production worker heap and confir
   const parent = loadSessionEntry(parentScope);
   const result = await forkSessionEntryFromParentTargetWithPatch({
     agentId: "main",
+    contextOnly: true,
     storePath,
     parentTarget: { canonicalKey: parentKey, storeKeys: [parentKey] },
     sessionTarget: { canonicalKey: childKey, storeKeys: [childKey] },
@@ -61,18 +73,21 @@ it("forks 512 MiB historical bodies within the production worker heap and confir
     database.db
       .prepare("SELECT COUNT(*) AS count FROM transcript_events WHERE session_id = ?")
       .get(result.fork.sessionId)?.count,
-  ).toBe(count + 1);
+  ).toBe(count + 2);
   expect(
     readTranscriptEventAtSeqInTransaction(database, result.fork.sessionId, 0)?.event,
   ).toMatchObject({
     inheritedThrough: ["event-" + (count - 1)],
   });
   expect(result.decision).toMatchObject({ status: "fork", parentTokens: 20 });
-  for (const seq of [1, count]) {
+  for (const [seq, index] of [
+    [1, 0],
+    [count + 1, count - 1],
+  ] as const) {
     expect(
       readTranscriptEventAtSeqInTransaction(database, result.fork.sessionId, seq)?.event,
     ).toMatchObject({
-      id: "event-" + (seq - 1),
+      id: "event-" + index,
       message: { role: "assistant", content, usage: { input: 10, output: 10 } },
     });
   }

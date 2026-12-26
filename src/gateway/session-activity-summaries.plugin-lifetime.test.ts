@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { configFor } from "../agents/model-auth.fixtures.test-support.js";
 import { scopePreparedModelRuntimeLease } from "../agents/prepared-model-runtime-generation-scope.js";
 import {
@@ -67,8 +68,7 @@ it("finishes an archive recap after the calling plugin scope closes", async ({ s
   );
   const plugin = createOwnedTestInstance("archive-caller");
   const caller = new PluginInvocationScope(plugin.owner!.registry!, [plugin]);
-  const started = createDeferred();
-  const resume = createDeferred();
+  const gate = createEnteredGate();
   vi.spyOn(utilityCompletion, "hasAvailableUtilityCompletionAuth").mockResolvedValue(true);
   const prepare = vi
     .spyOn(observerModel, "defaultPrepareModel")
@@ -82,8 +82,7 @@ it("finishes an archive recap after the calling plugin scope closes", async ({ s
     await connectionWork.runWhenIdle(() => {});
     await messages(2, 2);
     prepare.mockImplementationOnce(async () => {
-      started.resolve();
-      await withinTest(resume.promise, signal);
+      await withinTest(gate.hold(), signal);
       return plugin.wrap(() => preparedActivityRecapModel)();
     });
     const response = await caller.run(() =>
@@ -95,9 +94,9 @@ it("finishes an archive recap after the calling plugin scope closes", async ({ s
     );
     expect(response).toMatchObject({ ok: true });
     expect(loadSessionEntryReadOnly(scope)?.archivedAt).toBeDefined();
-    await withinTest(started.promise, signal);
+    await withinTest(gate.entered, signal);
     caller.release();
-    resume.resolve();
+    gate.release();
     await connectionWork.runWhenIdle(() => {});
     const entry = loadSessionEntryReadOnly(scope);
     expect(entry?.activitySummary).toMatchObject({
@@ -114,7 +113,7 @@ it("finishes an archive recap after the calling plugin scope closes", async ({ s
     ).toBe("current");
   } finally {
     caller.release();
-    resume.resolve();
+    gate.release();
     await AsyncWorkScope.runWhenAllIdle(
       () => [connectionWork],
       () => connectionWork.drain(),
@@ -198,11 +197,9 @@ it("recaps a run that ended inside a plugin inventory a reload retired", async (
         }),
       );
       await messages(2, 2);
-      // A plugin reload replaces the inventory while the run is in flight.
       current = { ...cfg, messages: { responsePrefix: "replacement" } };
       await publish(current);
       const retirement = pluginCaches.retirePluginCache(previousCache);
-      // The run-end event arrives inside the run's lease and plugin generation, before retirement.
       await connectionWork.track(() =>
         turn.run(() => withPluginRuntimeGenerationScope(turn.snapshot, () => terminal(service))),
       );

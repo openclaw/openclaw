@@ -1,12 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { finalizeEvent, getPublicKey, type Event } from "nostr-tools";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
+import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import { sendBuzzTextOneShot, startBuzzBus, type BuzzBus } from "./buzz-bus.js";
 import { createBuzzRelayInfoFetchMock, relayMocks } from "./buzz-bus.test-helpers.js";
 import { handleBuzzInbound } from "./inbound.js";
@@ -120,6 +119,7 @@ function inboundFixture(config: ResolvedBuzzAccount["config"], name?: string) {
   ) => {
     try {
       await handleBuzzInbound({
+        buildContext: buildChannelInboundEventContext,
         account,
         cfg: {},
         bus,
@@ -179,9 +179,9 @@ const buzzTestData = {
 };
 
 export function useBuzzBusLifecycleFixture() {
+  const stateDirs = useSessionStoreTempDirs(afterAll, "openclaw-buzz-dedupe-");
   beforeEach(() => {
-    // openclaw-temp-dir: allow extension tests cannot import root test helpers.
-    stateDir = mkdtempSync(path.join(tmpdir(), "openclaw-buzz-dedupe-"));
+    stateDir = stateDirs.make();
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     vi.clearAllMocks();
     buses.length = 0;
@@ -220,7 +220,6 @@ export function useBuzzBusLifecycleFixture() {
     } finally {
       vi.useRealTimers();
       vi.unstubAllEnvs();
-      rmSync(stateDir, { recursive: true, force: true });
     }
   });
   return {

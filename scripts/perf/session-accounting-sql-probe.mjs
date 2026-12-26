@@ -1,8 +1,3 @@
-// Separate synthetic-fixture SQL pass only; never include this preload in timings.
-// --import 'file:///absolute/path/to/this.mjs?directory=/absolute/output'
-// Capture actual expanded native SELECTs in every worker, then replay readonly
-// with sqlite3 .stats and EXPLAIN. Output includes startup/warmup; identify the
-// accounting request's statement groups before reporting per-operation bytes.
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";

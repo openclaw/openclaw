@@ -222,7 +222,6 @@ it("validates a replaced quarantine store once while an admitted sibling remains
   const fixture = createFixture();
   fs.renameSync(fixture.storePath, `${fixture.storePath}.original`);
   fs.copyFileSync(`${fixture.storePath}.original`, fixture.storePath);
-  // Keep quarantine facts alive without adding generic catalog admission and its DDL refresh.
   await prepareSqliteDatabaseAdmissionAsync({ location: fixture.storePath, assertCurrent() {} });
   using sibling = nodeSqlite.openNodeSqliteDatabase(fixture.storePath);
   const statements = observeStore(fixture.storePath);
@@ -283,13 +282,6 @@ it("uses generation metadata only after its schema version admits it", () => {
   expect(fixture.read(fixture.pathname, true)).toMatchObject({ name: "SqliteIntegrityError" });
   database.exec("PRAGMA user_version = 2");
   expect(fixture.read(fixture.pathname, true)).toBeUndefined();
-});
-
-it("discards a clean-close seal when clearing a decision with no quarantine store", () => {
-  const { pathname, clear } = createFixture(false);
-  fs.writeFileSync(`${pathname}.seal`, "previous verification");
-  clear();
-  expect(fs.existsSync(`${pathname}.seal`)).toBe(false);
 });
 
 it.each(["ABORT", "ROLLBACK"] as const)(

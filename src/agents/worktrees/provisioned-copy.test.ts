@@ -12,10 +12,10 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import type { ProvisionCopyDetails } from "../../infra/fs-safe-copy-worker-contract.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { copyProvisionedPaths } from "./provisioned-copy.js";
 
 const { copiedOptions } = vi.hoisted(() => ({ copiedOptions: vi.fn() }));
-// Observe policy at the safe-copy boundary without replacing filesystem behavior.
 vi.mock("../../infra/fs-safe.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../infra/fs-safe.js")>();
   return {
@@ -32,10 +32,7 @@ vi.mock("../../infra/fs-safe.js", async (importOriginal) => {
   };
 });
 beforeEach(() => copiedOptions.mockReset());
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const directories = useAutoCleanupTempDirTracker(afterEach);
 
 function fixture(destinationParent?: string) {
@@ -308,7 +305,6 @@ it.skipIf(process.platform !== "linux").for(["authority", "abort", "helper-exit"
     const releaseFd = fsSync.openSync(releasePath, fsConstants.O_RDWR | fsConstants.O_NONBLOCK);
     vi.stubEnv("PROVISION_COPY_REAL_CP", nativeCp);
     vi.stubEnv("PROVISION_COPY_RELEASE", releasePath);
-    // The real native copy completes into staging, then the accepted cp wrapper retains custody.
     installCopyExecutable(`#!/bin/sh
 if [ "$1" = --version ]; then exec "$PROVISION_COPY_REAL_CP" "$@"; fi
 "$PROVISION_COPY_REAL_CP" "$@" || exit

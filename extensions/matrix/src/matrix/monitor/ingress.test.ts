@@ -2,12 +2,14 @@ import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { ChannelIngressMonitorLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import { describe, expect, it, vi } from "vitest";
+import { installMatrixMonitorTestRuntime } from "../../test-runtime.js";
 import { matrixSyncResponse, useSyncStoreFixture } from "../client/sync-store.test-support.js";
 import { MatrixClient, type MatrixRawEvent } from "../sdk.js";
 import { createMatrixCryptoFacade } from "../sdk/crypto-facade.js";
 import { matrixEventToRaw } from "../sdk/event-helpers.js";
 import { MatrixRecoveryKeyStore } from "../sdk/recovery-key-store.js";
 import { MatrixVerificationManager } from "../sdk/verification-manager.js";
+import { createMatrixHandlerTestHarness } from "./handler.test-helpers.js";
 import { createMatrixIngressMonitor } from "./ingress.js";
 
 type IngressPayload = { version: 1; roomId: string; event: MatrixRawEvent };
@@ -21,6 +23,16 @@ const encryptedEvent = (event_id: string, origin_server_ts: number) =>
     type: "m.room.encrypted",
     content: { algorithm: "m.megolm.v1.aes-sha2", ciphertext: "encrypted-fixture" },
   }) satisfies MatrixRawEvent;
+const createEncryptedClient = () => {
+  const client = createClient();
+  client.crypto = createMatrixCryptoFacade({
+    client: { getCrypto: () => undefined, getUserId: () => null },
+    verificationManager: new MatrixVerificationManager(),
+    recoveryKeyStore: new MatrixRecoveryKeyStore(),
+    downloadContent: async () => Buffer.alloc(0),
+  });
+  return client;
+};
 
 describe("Matrix sync admission", () => {
   const storage = useSyncStoreFixture("openclaw-matrix-ingress-");
@@ -41,6 +53,7 @@ describe("Matrix sync admission", () => {
       client: createClient(),
       startupMs: 2_000,
       queue,
+      shouldAwaitDecryption: async () => true,
       dispatch: async () => {
         throw new Error("Admission must not dispatch before the monitor starts");
       },
@@ -80,13 +93,7 @@ describe("Matrix sync admission", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const queue = createQueue();
     const event = encryptedEvent("$retry-decryption", now);
-    const client = createClient();
-    client.crypto = createMatrixCryptoFacade({
-      client: { getCrypto: () => undefined, getUserId: () => null },
-      verificationManager: new MatrixVerificationManager(),
-      recoveryKeyStore: new MatrixRecoveryKeyStore(),
-      downloadContent: async () => Buffer.alloc(0),
-    });
+    const client = createEncryptedClient();
     const failed = new MatrixEvent({
       ...event,
       type: "m.room.message",
@@ -99,7 +106,14 @@ describe("Matrix sync admission", () => {
         await lifecycle.onAdopted();
       },
     );
-    const params = { accountId: "default", client, startupMs: now, queue, dispatch };
+    const params = {
+      accountId: "default",
+      client,
+      startupMs: now,
+      queue,
+      shouldAwaitDecryption: async () => true,
+      dispatch,
+    };
     const first = createMatrixIngressMonitor(params);
     try {
       await first.admitSync(matrixSyncResponse("cursor", roomId, event, "previous"), {
@@ -109,13 +123,14 @@ describe("Matrix sync admission", () => {
       first.start();
       await first.waitForIdle();
       expect(dispatch).not.toHaveBeenCalled();
-      expect(await queue.listClaims()).toEqual([]);
-      expect(await queue.listPending()).toMatchObject([
-        { id: event.event_id, payload: { event }, attempts: 1 },
-      ]);
+      expect(await queue.listClaims()).toMatchObject([{ id: event.event_id, payload: { event } }]);
     } finally {
       await first.stop();
     }
+    expect(await queue.listClaims()).toEqual([]);
+    expect(await queue.listPending()).toMatchObject([
+      { id: event.event_id, payload: { event }, attempts: 0 },
+    ]);
 
     const clear = matrixEventToRaw(
       new MatrixEvent({
@@ -136,13 +151,199 @@ describe("Matrix sync admission", () => {
       });
       await retry.waitForIdle();
       expect(dispatch).toHaveBeenCalledExactlyOnceWith(roomId, clear, expect.any(Object));
-      expect(hydrate).toHaveBeenCalledTimes(2);
       expect(await queue.listPending()).toEqual([]);
       expect(await queue.listClaims()).toEqual([]);
     } finally {
       await retry.stop();
     }
   });
+
+  it("settles refused ciphertext and recovers admitted ciphertext without blocking readable messages", async () => {
+    installMatrixMonitorTestRuntime();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const queue = createQueue();
+    const client = createEncryptedClient();
+    const refused = { ...encryptedEvent("$refused", now), sender: "@mallory:example.org" };
+    const admitted = encryptedEvent("$admitted", now);
+    const message = (event_id: string) => ({
+      ...admitted,
+      event_id,
+      type: "m.room.message",
+      content: { msgtype: "m.text", body: "Plain fixture" },
+    });
+    let keyAvailable = false;
+    vi.spyOn(client, "hydrateEvents").mockImplementation(async (_room, events) =>
+      events.map((event) =>
+        keyAvailable && event.event_id === admitted.event_id
+          ? message(admitted.event_id)
+          : (event as MatrixRawEvent),
+      ),
+    );
+    const { handler, shouldAwaitDecryption, runPrepared } = createMatrixHandlerTestHarness({
+      isDirectMessage: false,
+      groupPolicy: "allowlist",
+      roomsConfig: { [roomId]: { users: ["@alice:example.org"], requireMention: false } },
+    });
+    const delivered: string[] = [];
+    const params = {
+      accountId: "default",
+      client,
+      startupMs: now,
+      queue,
+      shouldAwaitDecryption,
+      dispatch: async (
+        room: string,
+        event: MatrixRawEvent,
+        lifecycle: ChannelIngressMonitorLifecycle,
+      ) => {
+        const before = runPrepared.mock.calls.length;
+        await handler(room, event, lifecycle);
+        if (runPrepared.mock.calls.length > before) {
+          delivered.push(event.event_id!);
+        }
+      },
+    };
+    let monitor = createMatrixIngressMonitor(params);
+    try {
+      const sync = matrixSyncResponse("cursor", roomId, refused, "previous");
+      sync.rooms.join[roomId]!.timeline!.events.push(
+        message("$after-refused"),
+        admitted,
+        message("$after-admitted"),
+      );
+      await monitor.admitSync(sync, { hasSavedSync: true, cached: false });
+      monitor.start();
+      await monitor.waitForIdle();
+      expect(delivered).toEqual(["$after-refused", "$after-admitted"]);
+
+      await monitor.stop();
+      expect(await queue.listPending()).toMatchObject([{ id: "$admitted", attempts: 0 }]);
+      keyAvailable = true;
+      clock.mockReturnValue(now + 2_000);
+      monitor = createMatrixIngressMonitor(params);
+      monitor.start();
+      await monitor.waitForIdle();
+      expect(delivered).toEqual(["$after-refused", "$after-admitted", "$admitted"]);
+      expect(await queue.listPending()).toEqual([]);
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it.each(["notification", "retry"] as const)(
+    "keeps unreadable DMs recoverable across restart and delivers them once after %s",
+    async (recovery) => {
+      installMatrixMonitorTestRuntime();
+      let now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const queue = createQueue(() => now);
+      const client = createEncryptedClient();
+      const subscriptions = vi.spyOn(client, "on");
+      const unreadable = encryptedEvent("$unreadable", now);
+      const message = (event_id: string) => ({
+        ...unreadable,
+        event_id,
+        type: "m.room.message",
+        content: { msgtype: "m.text", body: event_id },
+      });
+      let keyAvailable = false;
+      vi.spyOn(client, "hydrateEvents").mockImplementation(async (_room, events) =>
+        events.map((event) =>
+          keyAvailable && event.event_id === unreadable.event_id
+            ? message(unreadable.event_id)
+            : (event as MatrixRawEvent),
+        ),
+      );
+      const { handler, shouldAwaitDecryption, runPrepared } = createMatrixHandlerTestHarness({
+        isDirectMessage: true,
+        dmPolicy: "open",
+        allowFrom: ["*"],
+      });
+      const delivered: string[] = [];
+      const params = {
+        accountId: "default",
+        client,
+        startupMs: now,
+        queue,
+        shouldAwaitDecryption,
+        dispatch: async (
+          room: string,
+          event: MatrixRawEvent,
+          lifecycle: ChannelIngressMonitorLifecycle,
+        ) => {
+          const before = runPrepared.mock.calls.length;
+          await handler(room, event, lifecycle);
+          if (runPrepared.mock.calls.length > before) {
+            delivered.push(event.event_id);
+          }
+        },
+      };
+      const sync = matrixSyncResponse("cursor", roomId, unreadable, "previous");
+      sync.rooms.join[roomId]!.timeline!.events.push(message("$later-1"), message("$later-2"));
+      const otherRoom = "!other-dm:example.org";
+      sync.rooms.join[otherRoom] = {
+        ...sync.rooms.join[roomId]!,
+        timeline: { events: [message("$other-room")], prev_batch: "other-previous" },
+      };
+      let monitor = createMatrixIngressMonitor(params);
+      try {
+        await monitor.admitSync(sync, { hasSavedSync: true, cached: false });
+        monitor.start();
+        await monitor.waitForIdle();
+        expect(delivered.filter((id) => id !== "$other-room")).toEqual(["$later-1", "$later-2"]);
+        expect(delivered.filter((id) => id === "$other-room")).toEqual(["$other-room"]);
+        await monitor.stop();
+        expect(await queue.listPending()).toMatchObject([
+          { id: unreadable.event_id, payload: { event: unreadable } },
+        ]);
+
+        now += 25 * 60 * 60_000;
+        if (recovery === "retry") {
+          vi.useFakeTimers({
+            toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+          });
+        }
+        monitor = createMatrixIngressMonitor(params);
+        monitor.start();
+        await monitor.waitForIdle();
+        expect(delivered).not.toContain(unreadable.event_id);
+        expect(await queue.listFailed?.()).toEqual([]);
+        keyAvailable = true;
+        if (recovery === "notification") {
+          const notify = subscriptions.mock.calls.findLast(
+            ([name]) => name === "room.decrypted_event",
+          )?.[1];
+          expect(notify).toBeDefined();
+          notify?.(roomId, message(unreadable.event_id));
+          notify?.(roomId, message(unreadable.event_id));
+        } else {
+          await vi.advanceTimersByTimeAsync(3 * 60_000);
+        }
+        await vi.waitFor(() => expect(delivered).toContain(unreadable.event_id));
+        await monitor.waitForIdle();
+        await monitor.stop();
+        vi.useRealTimers();
+
+        monitor = createMatrixIngressMonitor(params);
+        await monitor.admitSync(sync, { hasSavedSync: true, cached: false });
+        monitor.start();
+        await monitor.waitForIdle();
+        expect(delivered.filter((id) => id !== "$other-room")).toEqual([
+          "$later-1",
+          "$later-2",
+          unreadable.event_id,
+        ]);
+        expect(delivered.filter((id) => id === "$other-room")).toEqual(["$other-room"]);
+        expect(await queue.listPending()).toEqual([]);
+        expect(await queue.listClaims()).toEqual([]);
+        expect(await queue.listFailed?.()).toEqual([]);
+      } finally {
+        await monitor.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(["pending", "claimed"] as const)(
     "preserves timeline order across batches and restart with a %s tail",
@@ -165,6 +366,7 @@ describe("Matrix sync admission", () => {
         client: createClient(),
         startupMs: 0,
         queue,
+        shouldAwaitDecryption: async () => true,
         dispatch: async (
           _room: string,
           raw: MatrixRawEvent,

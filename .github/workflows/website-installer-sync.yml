@@ -9,6 +9,7 @@ on:
       - scripts/install-policy.sh
       - scripts/build-installers.mjs
       - scripts/lib/standalone-installers.mjs
+      - src/daemon/launchd-system-probe.mjs
       - scripts/install.ps1
       - test/scripts/install-ps1-entrypoint.ps1
       - .github/workflows/website-installer-sync.yml
@@ -20,6 +21,7 @@ on:
       - scripts/install-policy.sh
       - scripts/build-installers.mjs
       - scripts/lib/standalone-installers.mjs
+      - src/daemon/launchd-system-probe.mjs
       - scripts/install.ps1
       - test/scripts/install-ps1-entrypoint.ps1
       - .github/workflows/website-installer-sync.yml
@@ -87,6 +89,7 @@ jobs:
                     "scripts/install-policy.sh",
                     "scripts/build-installers.mjs",
                     "scripts/lib/standalone-installers.mjs",
+                    "src/daemon/launchd-system-probe.mjs",
                     ".github/workflows/website-installer-sync.yml",
                   ],
                   windows: [
@@ -178,7 +181,7 @@ jobs:
         run: |
           timeout --kill-after=30s 20m docker run --rm \
             -v "$PWD/dist/installers/install.sh:/tmp/install.sh:ro" \
-            node:24.22.1-${{ matrix.debian }}-slim \
+            node:24.24.0-${{ matrix.debian }}-slim \
             bash -lc 'bash /tmp/install.sh --version latest && openclaw --version'
 
       - name: install-cli.sh in Docker
@@ -187,7 +190,7 @@ jobs:
             -e OPENCLAW_NO_ONBOARD=1 \
             -e OPENCLAW_NO_PROMPT=1 \
             -v "$PWD/dist/installers/install-cli.sh:/tmp/install-cli.sh:ro" \
-            node:24.22.1-${{ matrix.debian }}-slim \
+            node:24.24.0-${{ matrix.debian }}-slim \
             bash -lc 'apt-get update -y && apt-get install -y curl && bash /tmp/install-cli.sh --prefix /tmp/openclaw --no-onboard --version latest && /tmp/openclaw/bin/openclaw --version'
 
   debian-installer:
@@ -307,7 +310,7 @@ jobs:
         run: |
           timeout --kill-after=30s 20m docker run --rm -i \
             -v "$PWD/dist/installers/install.sh:/tmp/install.sh:ro" \
-            node:24.22.1-${{ matrix.debian }}-slim \
+            node:24.24.0-${{ matrix.debian }}-slim \
             bash -s <<'CONTAINER'
           set -euo pipefail
           apt-get update -qq
@@ -404,7 +407,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Assemble standalone installers
         run: node scripts/build-installers.mjs
@@ -445,7 +448,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: install.ps1 strict option binding
         shell: pwsh
@@ -582,7 +585,7 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
 
       - name: Verify website with synced installers
         if: steps.changes.outputs.changed == 'true'
@@ -608,7 +611,7 @@ jobs:
           git diff --exit-code "$GITHUB_SHA" origin/main -- \
             scripts/install.sh scripts/install-cli.sh scripts/install.ps1 \
             scripts/install-policy.sh scripts/build-installers.mjs \
-            scripts/lib/standalone-installers.mjs \
+            scripts/lib/standalone-installers.mjs src/daemon/launchd-system-probe.mjs \
             .github/workflows/website-installer-sync.yml
 
       - name: Record validated website tree
@@ -671,7 +674,8 @@ jobs:
           # The action may rebase onto a newer website base. Only the built tree
           # is admitted; preserve the PR for a fresh run if that base changed.
           git diff --exit-code "$VALIDATED_TREE" "$PR_HEAD"
-          for attempt in {1..30}; do
+          # Leave 30 seconds of the 10-minute step for final merge verification.
+          while (( SECONDS < 570 )); do
             record=$(gh pr view "$PR_NUMBER" --repo "$repo" \
               --json headRefOid,mergeStateStatus,state \
               --jq '[.headRefOid, .mergeStateStatus, .state] | @tsv')

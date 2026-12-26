@@ -4,7 +4,7 @@ import {
   CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/scroll.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import {
   closeChatDetails,
   openChatDetails,
@@ -156,8 +156,6 @@ suite.define(() => {
       await closeChatDetails(page);
     }
 
-    // A late media/markdown layout can grow the mounted reply in the same
-    // task as the final wheel event, before ResizeObserver publishes its size.
     await page.locator(".chat-thread").evaluate((thread) => {
       thread.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
       const reply = thread.querySelector(".chat-virtual-row:last-child .chat-text")!;
@@ -229,7 +227,6 @@ suite.define(() => {
     report.afterManualOpen = await dockGeometry(page);
     expectDockClear(report);
     if (mobile) {
-      // The sheet owns dismissal; Latest must not reopen it after keyboard close.
       await page
         .locator(".chat-mobile-host__header")
         .getByRole("button", { name: "Close", exact: true })
@@ -243,7 +240,6 @@ suite.define(() => {
       return;
     }
 
-    // Interrupt an active Latest return with an explicit keyboard close.
     const thread = page.locator(".chat-thread");
     await thread.press("Home");
     await waitForChatScrollIdle(page);
@@ -309,7 +305,6 @@ suite.define(() => {
     await page.goto(`${suite.server.baseUrl}chat`);
     const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
     await thread.locator(".chat-virtual-row").last().waitFor();
-    // Bring preceding history into the viewport beside the long run.
     const tailHeight = await thread
       .locator(".chat-virtual-row:not([data-prepared-row])")
       .last()
@@ -336,7 +331,6 @@ suite.define(() => {
       const after = (report[stage] = await dockGeometry(page));
       expect(after.rowKey).toBe(rowKey);
       expect(after.rowHeight).toBeGreaterThan(before.rowHeight);
-      // Preparing earlier rows can refine estimates; compare the committed tail itself.
       expect(Math.abs(after.tailGap)).toBeLessThanOrEqual(1);
       return after;
     };
@@ -390,7 +384,6 @@ suite.define(() => {
           content: [{ type: "text", text: "Check complete." }],
         }),
       );
-      // The commentary is already visible before the completed tool headline appears.
       await runRow
         .getByRole("button")
         .filter({ hasText: `Ran echo check-${step}` })
@@ -398,7 +391,6 @@ suite.define(() => {
       const after = await expectGrowth(`commentary${step}`, preamble, `Commentary stage ${step}.`);
       expect(after.latestVisible).toBe("false");
     }
-    // Completed items are checkpointed before the terminal clears transient activity.
     const activeSession = { key: "agent:main:main", activeRunIds: [runId], hasActiveRun: true };
     await gateway.setMethodResponse("chat.history", {
       messages: runHistory,

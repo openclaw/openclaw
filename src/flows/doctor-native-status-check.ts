@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { npxSetupHint } from "../cli/install-completeness.js";
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
 const CHECK_ID = "core/doctor/native-status";
@@ -22,6 +23,7 @@ export const nativeStatusCheck: HealthCheck = {
       getFsSafeNativeStatus({ probe: true }),
       getProcSafeNativeStatus({ probe: true }),
     ]);
+    const fsHint = await npxSetupHint(import.meta.url, statuses[0]);
     const nativeChildReapingAvailable =
       process.platform !== "linux" || isNativeChildReapingSupported();
     return statuses.map((status, index): HealthFinding => {
@@ -38,14 +40,12 @@ export const nativeStatusCheck: HealthCheck = {
           if (isRecord(header) && typeof header.glibcVersionRuntime === "string") {
             runtime = ` (glibc ${header.glibcVersionRuntime})`;
           }
-        } catch {
-          // Runtime diagnostics must not prevent Doctor from reporting the remedy.
-        }
+        } catch {}
       }
       const baseMessage = `${library}: ${status.reason}${runtime}`;
       const remedy = linuxProcessLoadFailure
         ? `${status.guidance ? `${status.guidance} ` : ""}Linux update ancestry can use /proc/<pid>/stat without the native helper. If ancestry remains unavailable, restore readable /proc or install a compatible process helper; after the recorded update driver exits, run \`openclaw update repair\`.`
-        : status.guidance;
+        : ((library === "fs-safe" ? fsHint : undefined) ?? status.guidance);
       return {
         checkId: CHECK_ID,
         severity: status.loaded || status.mode === "off" ? "info" : "warning",

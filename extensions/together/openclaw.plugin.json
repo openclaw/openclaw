@@ -1,11 +1,17 @@
 {
   "id": "together",
   "categories": ["models"],
+  "homepage": "https://www.together.ai/",
+  "privacyPolicyUrl": "https://www.together.ai/privacy",
+  "termsOfServiceUrl": "https://www.together.ai/terms-of-service",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["together"],
+  "providerNames": {
+    "together": "Together AI"
+  },
   "providerRequest": {
     "providers": {
       "together": {

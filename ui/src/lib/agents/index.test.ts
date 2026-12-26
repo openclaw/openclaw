@@ -4,6 +4,7 @@ import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import {
   createGatewayHarness,
   sessionsResult,
@@ -41,6 +42,21 @@ function agentFixture(request: TestRequest) {
 }
 
 describe("createAgentCapability lifecycle", () => {
+  it("defers listener hydration without a warm list and lets an explicit refresh replace it", async () => {
+    const request = vi.fn(async () => ({ agents: [] }));
+    const { agents, publish } = agentFixture(request);
+    agents.subscribe(() => {});
+    const client = createTestGatewayClient(request);
+    const release = holdReconnectReply(client);
+    publish(true, client);
+    expect(request).not.toHaveBeenCalled();
+    await agents.refreshList();
+    expect(request).toHaveBeenCalledOnce();
+    release();
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it.each(["account", "recovery scope"])(
     "retires catalogs when the same client's %s changes",
     async (change) => {
@@ -185,7 +201,6 @@ describe("createAgentCapability lifecycle", () => {
         expect(staleStatus.loading).toBe(false);
         expect(snapshot().loading).toBe(false);
       }
-      // Retirement releases native readers before the old transport replies.
       await expect(staleRead).resolves.toBeNull();
       await expect(staleLoad).resolves.toBeNull();
       publish(true);

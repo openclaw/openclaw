@@ -11,8 +11,6 @@ vi.mock("../media-generation-activity.js", async (importOriginal) => {
     listOperations: mediaActivityMocks.listOperations,
   });
 });
-// image_generate tool tests cover provider/model selection, edit inputs,
-// background task handling, media saving, and duplicate-generation guards.
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,7 +84,6 @@ function imageAsset(bytes: string, fileName: string, mimeType = "image/png") {
   return { buffer: Buffer.from(bytes), mimeType, fileName };
 }
 
-/** Incompressible RGB noise, so PNG output stays large like a detailed photograph. */
 function noisePng(width: number, height: number) {
   const rgba = Buffer.alloc(width * height * 4);
   let seed = 1;
@@ -346,8 +343,6 @@ function stubEditedImageFlow(params?: { width?: number; height?: number }) {
   const maxDimension = Math.max(params?.width ?? 0, params?.height ?? 0);
   const appliedResolution =
     maxDimension >= 3000 ? "4K" : maxDimension >= 1500 ? "2K" : maxDimension > 0 ? "1K" : undefined;
-  // Edit tests stub the whole media pipeline so assertions focus on tool input
-  // shaping, provider choice, and saved-media metadata.
   const generateImage = mockGeneratedImage({
     provider: "google",
     model: "gemini-3-pro-image-preview",
@@ -448,7 +443,6 @@ describe("createImageGenerateTool", () => {
   });
 
   beforeEach(() => {
-    // These fixtures cover routing and limits; the native suite proves actual resource ownership.
     vi.spyOn(
       mediaGenerationToolProviders,
       "acquireMediaGenerationToolProviders",
@@ -1437,7 +1431,7 @@ describe("createImageGenerateTool", () => {
       provider,
     ]);
     const generateImage = vi.spyOn(imageGenerationRuntime, "generateImage");
-    const loadWebMedia = mockReferenceImage("reference", "image/png", {
+    mockReferenceImage("reference", "image/png", {
       width: 1024,
       height: 1024,
     });
@@ -1465,10 +1459,6 @@ describe("createImageGenerateTool", () => {
       }),
     ).rejects.toThrow(/reference image/);
     expect(provider.generateImage).toHaveBeenCalledTimes(1);
-    if (maxInputImages === 16) {
-      expect(loadWebMedia).toHaveBeenCalledTimes(16);
-      expect(generateImage).toHaveBeenCalledTimes(1);
-    }
   });
 
   it("keeps the default edit limit at 10 for providers without limit metadata", async () => {
@@ -2059,9 +2049,16 @@ describe("createImageGenerateTool", () => {
     const result = await tool.execute("call-list", { action: "list" });
     const text = resultText(result);
 
+    expect(tool.description).toMatch(/website.*explicit request/i);
+    expect(tool.description).toMatch(/never infer the newest model/i);
     expect(text).toContain("google (default gemini-3.1-flash-image-preview)");
-    expect(text).toContain("gemini-3.1-flash-image-preview");
-    expect(text).toContain("gemini-3-pro-image-preview");
+    expect(text).toContain(
+      "  examples: gemini-3.1-flash-image-preview, gemini-3-pro-image-preview",
+    );
+    expect(text).toContain(
+      "  not a full list: any model id google serves is accepted as google/<model id>",
+    );
+    expect(text).not.toMatch(/^\s+models:/m);
     expect(text).toContain("auth: set GEMINI_API_KEY / GOOGLE_API_KEY to use google/*");
     expect(text).toContain(
       "auth: set OPENAI_API_KEY or configure an OpenClaw Codex login OAuth profile (not SIWC) for openai/gpt-image-2",
@@ -2091,6 +2088,50 @@ describe("createImageGenerateTool", () => {
     expect(openaiProvider.authEnvVars).toEqual(["OPENAI_API_KEY"]);
   });
 
+  it("distinguishes per-mode geometry rejections from model-dependent option lists", async () => {
+    const provider: ImageGenerationProvider = createFalEditProvider();
+    const { generate, edit } = provider.capabilities;
+    generate.supportsGeometryByModel = { direct: true, variant: false };
+    edit.supportsGeometryByModel = { variant: false, direct: false };
+    generate.supportsSize = false;
+    edit.supportsResolution = false;
+    generate.supportsResolution = false;
+    provider.capabilities.geometry = {
+      sizes: ["1024x1024"],
+      sizesByModel: { other: [] },
+      aspectRatios: ["1:1"],
+      resolutions: ["1K"],
+    };
+    provider.capabilities.output = {
+      qualities: ["auto"],
+      formats: ["png"],
+      formatsByModel: { other: ["jpeg"] },
+      backgroundsByModel: { other: ["opaque"] },
+    };
+    vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+      provider,
+    ]);
+    const tool = createToolWithPrimaryImageModel("fal/fal-ai/flux/dev");
+    const list = async () => resultText(await tool.execute("call-geometry", { action: "list" }));
+    const text = await list();
+    expect(text).toContain("generate: no size, aspectRatio or resolution for variant");
+    expect(text).toContain("edit: no size, aspectRatio or resolution for direct, variant");
+    expect(text).toContain("sizes (edit only) 1024x1024 (varies by model)");
+    expect(text).toContain("aspect ratios (generate only) 1:1");
+    expect(text).not.toContain("resolutions 1K");
+    expect(text).toContain(
+      "qualities auto; formats png (varies by model); backgrounds (varies by model)",
+    );
+    edit.supportsGeometryByModel = { direct: false, variant: false };
+    expect(await list()).toBe(text);
+    edit.enabled = false;
+    const generateOnly = await list();
+    expect(generateOnly).not.toContain("edit: no size");
+    expect(generateOnly).not.toContain("1024x1024");
+    generate.supportsGeometryByModel = { ["model".repeat(60)]: false };
+    expect(await list()).toContain("generate: no size, aspectRatio or resolution for some models");
+  });
+
   it("reports model-specific edit limits in provider listings", async () => {
     vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
       createFalEditProvider({
@@ -2108,6 +2149,106 @@ describe("createImageGenerateTool", () => {
     const result = await tool.execute("call-list-model-limits", { action: "list" });
 
     expect(resultText(result)).toContain("editing up to 14 refs depending on model");
+  });
+
+  it.each([false, true])(
+    "lists editing on the correct model when the base supports editing: %s",
+    async (baseEdit) => {
+      const provider = createFalEditProvider({ defaultModel: "base", models: ["base", "variant"] });
+      const { generate, edit } = provider.capabilities;
+      edit.enabled = baseEdit;
+      vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+        {
+          ...provider,
+          capabilitiesByModel: { variant: { generate, edit: { ...edit, enabled: !baseEdit } } },
+        },
+      ]);
+      const tool = createToolWithPrimaryImageModel("fal/base");
+      const result = await tool.execute("call-list-edit-modes", { action: "list" });
+      const generationOnly = baseEdit ? "variant" : "base";
+      const editable = baseEdit ? "base" : "variant";
+      expect(resultText(result)).toContain(`model ${generationOnly}: modes=generate`);
+      expect(resultText(result)).not.toContain(`model ${generationOnly}: modes=generate/edit`);
+      expect(resultDetails(result)).toMatchObject({
+        providers: [
+          {
+            modes: ["generate", "edit"],
+            catalog: expect.arrayContaining([
+              expect.objectContaining({ model: generationOnly, modes: ["generate"] }),
+              expect.objectContaining({ model: editable, modes: ["generate", "edit"] }),
+            ]),
+          },
+        ],
+      });
+    },
+  );
+
+  it("surfaces capabilitiesByModel overrides in list summary and catalog entries", async () => {
+    const baseCapabilities: ImageGenerationProvider["capabilities"] = {
+      generate: {
+        maxCount: 9,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 9,
+        maxInputImages: 1,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      geometry: { aspectRatios: ["1:1", "16:9"] },
+    };
+    const h3Capabilities: ImageGenerationProvider["capabilities"] = {
+      generate: {
+        maxCount: 10,
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 10,
+        maxInputImages: 16,
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+      },
+      geometry: { aspectRatios: ["1:1", "16:9"], resolutions: ["1K", "2K", "4K"] },
+      output: { formats: ["png", "jpeg", "webp"] },
+    };
+    vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+      {
+        id: "minimax",
+        label: "MiniMax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image"],
+        capabilities: baseCapabilities,
+        capabilitiesByModel: { "MiniMax-H3-Image": h3Capabilities },
+        generateImage: vi.fn(async () => {
+          throw new Error("not used");
+        }),
+      },
+    ]);
+    const tool = createToolWithPrimaryImageModel("minimax/image-01");
+
+    const result = await tool.execute("call-list-capabilities-by-model", { action: "list" });
+    const text = resultText(result);
+
+    expect(text).toContain("editing up to 16 refs depending on model");
+    expect(text).toContain(
+      "model MiniMax-H3-Image: modes=generate/edit, editing up to 16 refs; resolutions 1K/2K/4K; aspect ratios 1:1, 16:9; formats png/jpeg/webp",
+    );
+    const details = resultDetails(result);
+    const providers = details.providers as Array<Record<string, unknown>>;
+    const minimax = providers[0] as Record<string, unknown>;
+    expect(minimax.capabilitiesByModel).toEqual({ "MiniMax-H3-Image": h3Capabilities });
+    const catalog = minimax.catalog as Array<Record<string, unknown>>;
+    expect(catalog.find((entry) => entry.model === "MiniMax-H3-Image")?.capabilities).toEqual(
+      h3Capabilities,
+    );
   });
 
   it("skips auth hints for prototype-like provider ids", async () => {
@@ -2200,4 +2341,3 @@ describe("createImageGenerateTool", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

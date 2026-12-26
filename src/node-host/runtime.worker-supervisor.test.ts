@@ -2,14 +2,16 @@ import fs from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
   NODE_WORKER_PRIVATE_COMMANDS,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
 } from "../infra/node-commands.js";
 import * as secretRegistry from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
+import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -101,7 +103,6 @@ it("keeps a claimed worker alive across invoke cancel and reconnect until runtim
     await capacityReady.promise;
     expect(capacitySnapshots).toEqual([0, 2].map((available) => ({ total: 2, available })));
     const launching = invoke("invoke-launch", "worker.launch.v1", input);
-    // Hold the completed launch response so cancellation exercises the admitted worker's lifetime.
     await launchResponseEntered.promise;
     expect((await store.get(input.launchId))?.state).toBe("running");
 
@@ -128,6 +129,85 @@ it("keeps a claimed worker alive across invoke cancel and reconnect until runtim
 
   expect((await store.get(input.launchId))?.state).toBe("interrupted");
 });
+
+it.skipIf(process.platform === "win32")(
+  "reports a quiet command only after the Gateway has its readiness",
+  async ({ signal }) => {
+    const fixture = worker.writeNodeWorkerFixture(tempDirs.make("node-quiet-command-"));
+    fs.mkdirSync(fixture.stateDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(fixture.stateDir, 0o700);
+    const progressAcknowledged = createDeferred();
+    const spawned = vi.spyOn(getProcessSupervisor(), "spawn");
+    onTestFinished(() => spawned.mockRestore());
+    const sent: string[] = [];
+    const results = new Map<string, { ok: boolean; payloadJSON?: string }>();
+    const request: NodeHostClient["request"] = async <T>(method: string, params?: unknown) => {
+      if (method === "node.invoke.progress") {
+        const { chunk } = params as { chunk: string };
+        if (chunk) {
+          sent.push((JSON.parse(chunk) as { kind: string }).kind);
+        }
+        await progressAcknowledged.promise;
+      } else if (method === "node.invoke.result") {
+        const result = params as { id: string; ok: boolean; payloadJSON?: string };
+        results.set(result.id, result);
+        if (result.id === "quiet") {
+          sent.push("result");
+        }
+      }
+      return {} as T;
+    };
+    const prepared = await prepareNodeHostRuntime({
+      config: { nodeHost: { skills: { enabled: false }, workerRuns: { enabled: true } } },
+      env: { ...fixture.env, PATH: process.env.PATH },
+    });
+    const runtime = prepared.start({ client: { request } });
+    const invoke = (id: string, command: string, params: unknown) =>
+      runtime.invoke({ id, nodeId: "node-1", command, paramsJSON: JSON.stringify(params) });
+    const owner = {
+      gatewayNamespace: "gateway-1",
+      environmentId: "environment-1",
+      sessionId: "session-1",
+    };
+    try {
+      await invoke("prepare", NODE_WORKER_WORKSPACE_EXEC_COMMAND, {
+        ...owner,
+        generation: 1,
+        argv: ["node", "-e", ""],
+      });
+      const { workspaceDir } = JSON.parse(results.get("prepare")?.payloadJSON ?? "{}") as {
+        workspaceDir: string;
+      };
+      spawned.mockClear();
+      const quiet = invoke("quiet", NODE_WORKER_SANDBOX_EXEC_COMMAND, {
+        ...owner,
+        ownerEpoch: 1,
+        sessionKey: "agent:main:main",
+        workspaceDir,
+        cwd: workspaceDir,
+        argv: ["/bin/sh", "-c", ":"],
+        env: {},
+        stdin: "pipe-closed",
+        pty: false,
+      });
+      await vi.waitFor(() => expect(spawned).toHaveBeenCalledOnce(), { timeout: 10_000 });
+      const run = await spawned.mock.results[0]!.value;
+      await withinTest(run.wait(), signal);
+      await withinTest(run.waitForExtinction?.() ?? Promise.resolve(), signal);
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(sent).not.toContain("result");
+      progressAcknowledged.resolve();
+      await quiet;
+      expect(sent).toEqual(["ready", "result"]);
+      expect(results.get("quiet")).toMatchObject({ ok: true });
+    } finally {
+      progressAcknowledged.resolve();
+      await runtime.close();
+    }
+  },
+);
 
 describe("dedicated worker provider identity transport", () => {
   const header = "synthetic-provider-header";
@@ -160,13 +240,13 @@ describe("dedicated worker provider identity transport", () => {
     resetSecretRedactionRegistryForTest();
   });
 
-  it.each([
+  it.for([
     { ephemeral: true, preparedHome: false },
     { ephemeral: true, preparedHome: true },
     { ephemeral: false, preparedHome: true },
   ])(
     "delivers node-local transport through workspace and supervisor with %j",
-    async ({ ephemeral, preparedHome }) => {
+    async ({ ephemeral, preparedHome }, { signal }) => {
       const fixture = worker.writeNodeWorkerFixture(tempDirs.make("worker-turn-provider-"));
       fs.mkdirSync(fixture.stateDir, { recursive: true, mode: 0o700 });
       fs.renameSync(fixture.bundleRoot, path.join(fixture.stateDir, "node-host"));
@@ -213,7 +293,15 @@ describe("dedicated worker provider identity transport", () => {
         }
       });
       resetSecretRedactionRegistryForTest();
-      const runtime = prepared.start({ client: { request } });
+      let capacityAvailable = createDeferred();
+      const runtime = prepared.start({
+        client: { request },
+        onRunnerCapacityChanged: ({ available, total }) => {
+          if (available === total) {
+            capacityAvailable.resolve();
+          }
+        },
+      });
       runtime.updateGatewayConnection({ url: "ws://127.0.0.1:18789" });
       const workspaceInput = {
         gatewayNamespace: "provider-fixture",
@@ -277,7 +365,6 @@ describe("dedicated worker provider identity transport", () => {
         expect(responses.at(-1)).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
         expect(requests).toHaveLength(ephemeral ? 1 : 0);
         if (preparedHome) {
-          // The workspace owner supplies HOME; the real supervisor still owns child launch.
           vi.spyOn(
             NodeWorkerWorkspaceRuntime.prototype,
             "acquirePreparedWorkspace",
@@ -288,15 +375,18 @@ describe("dedicated worker provider identity transport", () => {
             release: () => {},
           });
         }
+        await withinTest(capacityAvailable.promise, signal);
+        capacityAvailable = createDeferred();
         await runtime.invoke({
           id: "launch-identity-turn",
           nodeId: "node-1",
           command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
           paramsJSON: JSON.stringify(input),
         });
-        await vi.waitFor(async () => {
-          expect((await store.get(input.launchId))?.state).toBe("failed");
-        });
+        expect(responses.at(-1)).toMatchObject({ ok: true });
+        await withinTest(capacityAvailable.promise, signal);
+        const receipt = await store.get(input.launchId);
+        expect(receipt?.state).toBe("failed");
         expect(
           JSON.parse(
             fs.readFileSync(path.join(fixture.workspaceDir, "identity-turn.identity.json"), "utf8"),
@@ -315,7 +405,6 @@ describe("dedicated worker provider identity transport", () => {
             ? Array.from({ length: 2 }, () => ({ purposeMatches: true, headerMatches: true }))
             : [],
         );
-        const receipt = await store.get(input.launchId);
         expect(secretRegistry.isSecretValueRegisteredForRedaction(header)).toBe(false);
         expect(receipt?.errorText).toContain(ephemeral ? "[REDACTED]" : "transport-unavailable");
         expect(JSON.stringify([prepared.manifest, input, responses, receipt])).not.toContain(

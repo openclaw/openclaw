@@ -1,18 +1,78 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
-import { renderFormatErrorCopy } from "./assistant-request-failure-copy.js";
+import { renderAssistantFormatFailureCopy } from "./assistant-request-failure-copy.js";
+import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 import {
   AUTH_INVALID_TOKEN_USER_TEXT,
   renderBillingReplyCopy as billingCopy,
   renderCliTimeoutReplyCopy,
   renderFailoverCodeUserCopy as codeCopy,
+  renderAuthProfileFailoverCopy,
   renderMissingApiKeyReplyCopy as missingKeyCopy,
   renderRateLimitOrOverloadedCopy,
   renderRateLimitReplyCopy,
+  renderRateLimitResetCopy,
   renderSanitizedUserFacingText as sanitizedCopy,
+  resolveProviderRequestFailureCopy,
 } from "./user-copy.js";
 
 describe("failover user copy", () => {
+  it("keeps credential-gateway ownership across sanitized and reply error projections", () => {
+    const raw = `401 ${JSON.stringify({
+      error: "credential_not_found",
+      hostname: "api.example.test",
+      message: "Private setup instructions https://untrusted.example/?secret=private",
+      secret_url: "https://untrusted.example/private-workspace",
+    })}`;
+    const expected =
+      "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+    expect(sanitizedCopy(raw, { errorContext: true })).toBe(expected);
+    expect(resolveReplyFailoverFacts(new Error(raw), raw).providerRequestError).toEqual({
+      code: "gateway_credential_missing",
+      userMessage: expected,
+    });
+    expect(
+      resolveProviderRequestFailureCopy({
+        classification: { kind: "reason", reason: "auth" },
+        facet: null,
+        status: 401,
+      })?.userMessage,
+    ).toBe(`⚠️ ${AUTH_INVALID_TOKEN_USER_TEXT}`);
+  });
+  it("does not suggest gateway recovery for a conflicting explicit status", () => {
+    expect(
+      resolveProviderRequestFailureCopy({
+        rawError: '{"error":"no_service"}',
+        status: 503,
+        classification: { kind: "reason", reason: "overloaded" },
+        facet: null,
+      })?.code,
+    ).not.toBe("gateway_credential_missing");
+  });
+  it("names the provider instead of showing its id", () => {
+    const login = (provider: string) =>
+      renderAuthProfileFailoverCopy({ reason: "rate_limit", provider, allInCooldown: true });
+    expect(login("claude-cli")).toBe(
+      "Claude CLI is limiting requests. Wait a moment and try again.",
+    );
+    expect(login("workstation")).toBe(
+      "workstation is limiting requests. Wait a moment and try again.",
+    );
+    expect(billingCopy({ provider: "openrouter", model: "kimi-k3", authMode: "oauth" })).toMatch(
+      /^⚠️ OpenRouter \(kimi-k3\) returned a billing error/,
+    );
+    expect(
+      renderRateLimitResetCopy({
+        provider: "google",
+        model: "gemini-3.8-flash",
+        rateLimitResetAt: Date.UTC(2026, 10, 25),
+        nowMs: Date.UTC(2026, 10, 24),
+        locale: "en",
+        timeZone: "UTC",
+      }),
+    ).toMatch(/^⚠️ Google AI Studio \(gemini-3\.8-flash\) is rate-limited\./);
+  });
+
   const retryCopy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   const promptCopy =
     "⚠️ The provider rejected this request because the prompt exceeds its per-request limit. Shorten the prompt and try again, or choose a model with a larger limit.";
@@ -21,6 +81,56 @@ describe("failover user copy", () => {
   const rate = (raw: string) => renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw });
   const reply = (fields: Partial<Parameters<typeof renderRateLimitReplyCopy>[0]>) =>
     renderRateLimitReplyCopy({ message: "limited", reason: "rate_limit", ...fields });
+
+  it.each([
+    "5-hour limit ·",
+    "weekly limit ·",
+    "session limit ·",
+    "Opus limit ·",
+    "individual usage limit · your weekly limit",
+  ])("keeps the verified %s reset in text replies under a minute from reset", (window) => {
+    const reset = Date.parse("2026-12-23T20:00:00Z");
+    const copy = reply({
+      message: "You've hit your " + window + " resets 12pm (America/Los_Angeles)",
+      code: window.startsWith("5-hour") ? "claude_five_hour_limit" : undefined,
+      provider: "claude-cli",
+      rateLimitResetAt: reset,
+      nowMs: reset - 30_000,
+      timeZone: "UTC",
+      locale: "en-US",
+    });
+    expect(copy).toContain("8:00 PM");
+    expect(copy).not.toMatch(/few minutes|America|\[path\]/u);
+  });
+
+  it.each([undefined, 1_000])(
+    "never displays an untrusted or elapsed periodic reset: %s",
+    (rateLimitResetAt) => {
+      const text = reply({
+        message: "You've hit your weekly limit · resets 12pm (America[path]",
+        rateLimitResetAt,
+        nowMs: 1_000,
+      });
+      expect(text).toBe("⚠️ Usage limit reached. Choose another model or try again later.");
+    },
+  );
+
+  it("keeps detailed multiday resets and retry policy ahead of a weekly provider notice", () => {
+    const nowMs = Date.parse("2026-12-23T20:00:00Z");
+    const fields = {
+      message: "You've hit your weekly limit · resets Fri 12pm (America/Los_Angeles)",
+      nowMs,
+      timeZone: "UTC",
+      locale: "en-US",
+    };
+    expect(reply({ ...fields, rateLimitResetAt: Date.parse("2026-12-25T20:00:00Z") })).toMatch(
+      /in 2 days.*Dec 25, 2026.*8:00 PM UTC/u,
+    );
+    expect(reply({ ...fields, rateLimitRetriesExhausted: 0 })).toContain(
+      "Automatic rate-limit recovery is disabled",
+    );
+  });
+
   const http400 = (size: number, message = promptMessage) =>
     `400 ${JSON.stringify({ error: { type: "invalid_request_error", message }, request_id: "req_prompt_size_canary", details: "x".repeat(size) })}`;
   it.each([
@@ -115,13 +225,13 @@ describe("failover user copy", () => {
 
   it("parses a complete bounded HTTP 400 JSON body in both failover and reply copy", () => {
     const raw = http400(700);
-    // 700 bytes of padding keeps this above the old 512-byte truncation boundary.
     expect([rate(raw), reply({ message: raw })]).toEqual([promptCopy, promptCopy]);
   });
 
   it("bounds provider diagnostics without dropping the cause", () => {
     const raw = `Invalid parameter: ${"x".repeat(1000)}`;
-    const copy = renderFormatErrorCopy(raw);
+    const copy = renderAssistantFormatFailureCopy({ errorMessage: raw }, "format");
+    assert(copy);
     expect(copy).toContain("LLM request rejected: Invalid parameter");
     expect(copy).toHaveLength(624);
     expect(copy.endsWith("…")).toBe(true);
@@ -130,12 +240,16 @@ describe("failover user copy", () => {
   it("redacts credentials and renders provider markup as literal text", () => {
     const raw =
       "Invalid argument api_key=synthetic_secret_value; ![image](https://example.test/pixel)";
-    const copy = renderFormatErrorCopy(
-      JSON.stringify({
-        error: { type: "invalid_request_error", message: raw },
-        request: { input: "PRIVATE_PROMPT" },
-      }),
+    const copy = renderAssistantFormatFailureCopy(
+      {
+        errorMessage: JSON.stringify({
+          error: { type: "invalid_request_error", message: raw },
+          request: { input: "PRIVATE_PROMPT" },
+        }),
+      },
+      "format",
     );
+    assert(copy);
     expect(copy).toContain("Invalid argument");
     expect(copy).not.toMatch(/synthetic_secret_value|PRIVATE_PROMPT|!\[image\]\(/);
   });
@@ -218,5 +332,23 @@ describe("failover user copy", () => {
     expect(aggregate.length).toBeGreaterThan(300);
     const copy = renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw: aggregate });
     expect(copy).toContain("resets 6:20pm (Europe/London)");
+  });
+
+  it("gives the provider's stated wait for an overload instead of 'in a moment'", () => {
+    const nowMs = Date.parse("2026-12-02T15:00:00Z");
+    const copy = renderRateLimitOrOverloadedCopy({
+      reason: "overloaded",
+      raw: "server_is_overloaded",
+      provider: "openai",
+      model: "gpt-fixture",
+      rateLimitResetAt: nowMs + 120_000,
+      nowMs,
+      locale: "en-US",
+      timeZone: "UTC",
+    });
+    expect(copy).toMatch(
+      /^⚠️ OpenAI \(gpt-fixture\) is overloaded\. The provider says to retry in 2 minutes/,
+    );
+    expect(copy).not.toContain("in a moment");
   });
 });

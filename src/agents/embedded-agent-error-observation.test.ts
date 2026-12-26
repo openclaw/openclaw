@@ -1,11 +1,19 @@
-// Covers sanitized provider-error observation fields for embedded-agent runs.
+import { APIConnectionError, APIConnectionTimeoutError } from "openai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as loggingConfigModule from "../logging/config.js";
+import {
+  readProviderRunFailurePresentation,
+  renderProviderErrorWithoutDetails,
+} from "../shared/provider-run-failure-presentation.js";
+import { readRunFailureCause } from "../shared/run-failure-notice.js";
 import { sanitizeForConsole } from "./console-sanitize.js";
 import {
   buildApiErrorObservationFields,
   buildTextObservationFields,
 } from "./embedded-agent-error-observation.js";
+import { resolveAuthProfileFailureReason } from "./embedded-agent-runner/run/auth-profile-failure-policy.js";
+import { classifyFailoverSignal } from "./failover/classify.js";
+import { shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
 
 const OBSERVATION_BEARER_TOKEN = "sk-redact-test-token";
 const OBSERVATION_COOKIE_VALUE = "session-cookie-token";
@@ -15,9 +23,42 @@ afterEach(() => {
 });
 
 describe("buildApiErrorObservationFields", () => {
+  it.each([
+    [new APIConnectionError({}), undefined, "connection", "Couldn't connect to the AI service."],
+    [new APIConnectionError({}), "EAI_AGAIN", "dns", "Couldn't connect to the AI service."],
+    [new APIConnectionError({}), "ECONNRESET", "connection", "Couldn't connect to the AI service."],
+    [new APIConnectionTimeoutError(), undefined, "timeout", "The request took too long."],
+    [new APIConnectionError({}), "ETIMEDOUT", "timeout", "The request took too long."],
+    [new Error("408 Connection error."), undefined, "timeout", "The request took too long."],
+    [new Error("504 Connection error."), undefined, "timeout", "The request took too long."],
+  ] as const)(
+    "preserves factual transport kind %s / %s without changing retry policy",
+    (error, code, kind, title) => {
+      const signal = { message: error.message, code };
+      const observed = buildApiErrorObservationFields(error.message, { code });
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toEqual({ kind: "reason", reason: "timeout" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+      expect(
+        resolveAuthProfileFailureReason({
+          failoverReason: classification?.kind === "reason" ? classification.reason : null,
+          providerStarted: true,
+        }),
+      ).toBe("timeout");
+      expect(observed.providerRuntimeFailureKind).toBe(kind);
+      const facts = { provider: "fixture", failoverReason: "timeout", ...observed };
+      expect(renderProviderErrorWithoutDetails(error.message, facts)).toContain(title);
+      expect(readProviderRunFailurePresentation(facts)).toMatchObject({
+        title,
+        recoveries: ["retry"],
+      });
+      expect(readProviderRunFailurePresentation(readRunFailureCause(facts))).toMatchObject({
+        title,
+        recoveries: ["retry"],
+      });
+    },
+  );
   it("redacts request ids and exposes stable hashes instead of raw payloads", () => {
-    // Raw request ids are sensitive trace handles; diagnostics use hashes so
-    // equivalent failures can still be correlated safely.
     const observed = buildApiErrorObservationFields(
       '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_overload"}',
     );
@@ -108,8 +149,6 @@ describe("buildApiErrorObservationFields", () => {
   });
 
   it("keeps fingerprints stable across request ids for equivalent errors", () => {
-    // Fingerprints intentionally ignore request ids, while raw hashes keep the
-    // exact sanitized payload distinct.
     const first = buildApiErrorObservationFields(
       '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_001"}',
     );
@@ -130,13 +169,9 @@ describe("buildApiErrorObservationFields", () => {
     expect(observed.rawErrorPreview).toBeTypeOf("string");
     expect(observed.providerErrorMessagePreview).toBe(`${"X".repeat(199)}…`);
     expect(observed.rawErrorPreview?.length).toBeLessThanOrEqual(401);
-    expect(observed.providerErrorMessagePreview?.length).toBeLessThanOrEqual(201);
-    expect(observed.providerErrorMessagePreview?.endsWith("…")).toBe(true);
   });
 
   it("caps oversized raw inputs before hashing and fingerprinting", () => {
-    // Hashing a bounded prefix keeps diagnostic work predictable for huge
-    // provider payloads.
     const oversized = `${"X".repeat(63_999)}🚀tail`;
     const bounded = "X".repeat(63_999);
 
@@ -183,8 +218,6 @@ describe("buildApiErrorObservationFields", () => {
   });
 
   it("fails closed when observation sanitization throws", () => {
-    // Observation helpers run on error paths; sanitization failures should drop
-    // metadata rather than leak raw provider text.
     vi.spyOn(loggingConfigModule, "readLoggingConfig").mockImplementation(() => {
       throw new Error("boom");
     });

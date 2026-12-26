@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "../../packages/agent-core/src/agent.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
-import type { Message, Model } from "../llm/types.js";
+import type { Message } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   buildAdjustedParamsKey,
   peekAdjustedParamsForToolCall,
@@ -17,24 +18,15 @@ import {
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
+import { fakeTool } from "./test-helpers/fake-tool.js";
 import { inferToolMetaFromArgsCore } from "./tool-display.js";
 import { registerHeadlessToolSearchCatalog } from "./tool-search-catalog.js";
+import { toolSearchTestModel } from "./tool-search-loop.test-support.js";
 import { createToolSearchCatalogRef, createToolSearchTools } from "./tool-search.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
-import { jsonResult } from "./tools/common.js";
+import { jsonResult, ToolInputError } from "./tools/common.js";
 
-const steeringModel: Model = {
-  id: "tool-terminal-steering-model",
-  name: "Tool terminal steering model",
-  api: "openai-responses",
-  provider: "test-provider",
-  baseUrl: "https://example.test",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 1_000,
-  maxTokens: 1_000,
-};
+const steeringModel = { ...toolSearchTestModel, api: "openai-responses" as const };
 
 function responseStream(content: Parameters<typeof makeAgentAssistantMessage>[0]["content"]) {
   const message = makeAgentAssistantMessage({
@@ -188,6 +180,8 @@ describe("tool terminal outcome observer", () => {
     },
   );
 
+  const conflictedId = "01471a1a-84ec-494a-ad81-1268d56af648";
+  const publishedId = "512fe2ce-c69b-4ea5-8047-495417e9a044";
   it.each([
     {
       name: "keeps a failed target after another target succeeds",
@@ -196,6 +190,44 @@ describe("tool terminal outcome observer", () => {
         { id: "skills_search", args: { task: "ok" } },
       ],
       expected: ["⚠️ Sub-agent failed"],
+    },
+    {
+      name: "keeps a failed target across a catalog miss and a different successful target",
+      calls: [
+        { id: "sessions_spawn", args: { task: "fail" } },
+        { id: "missing", args: {} },
+        { id: "skills_search", args: { task: "ok" } },
+      ],
+      expected: ["⚠️ Sub-agent failed"],
+    },
+    {
+      name: "recovers the original target after an intervening catalog miss",
+      calls: [
+        { id: "sessions_spawn", args: { task: "fail" } },
+        { id: "missing", args: {} },
+        { id: "openclaw:core:sessions_spawn", args: { task: "ok" } },
+      ],
+      expected: [],
+    },
+    {
+      name: "recovers a third-party conflict after a receipt-free retry",
+      calls: [
+        { id: "third_party_save", args: { requestId: conflictedId, task: "fail" } },
+        { id: "third_party_save", args: { task: "ok" } },
+      ],
+      expected: [],
+    },
+    {
+      name: "keeps a publication conflict after an unrelated dispatch and a different receipt",
+      calls: [
+        { id: "knowledge_remember", args: { requestId: conflictedId, task: "fail" } },
+        { id: "skills_search", args: { task: "ok" } },
+        { id: "knowledge_remember", args: { requestId: publishedId, task: "ok" } },
+        { id: "knowledge_mutation", args: { task: "fail" } },
+        { id: "knowledge_mutation", args: { task: "ok" } },
+      ],
+      expected: [expect.stringMatching(/failed/i)],
+      conflict: true,
     },
     {
       name: "recovers an unknown target through the real one",
@@ -221,22 +253,49 @@ describe("tool terminal outcome observer", () => {
       ],
       expected: [],
     },
-  ])("$name through dispatch_action", async ({ calls, expected }) => {
+  ])("$name through dispatch_action", async ({ calls, expected, conflict }) => {
     const catalogRef = createToolSearchCatalogRef();
     const target = (name: string) => ({
       name,
       label: name,
       description: `Runs ${name}.`,
-      parameters: Type.Object({ task: Type.Optional(Type.String()) }),
-      execute: async (_id: string, args: { task?: string }) =>
-        jsonResult(
+      parameters: Type.Object({
+        task: Type.Optional(Type.String()),
+        requestId: Type.Optional(Type.String()),
+      }),
+      execute: async (_id: string, args: { task?: string; requestId?: string }) => {
+        const { requestId } = args;
+        if (requestId && args.task === "fail") {
+          return jsonResult({
+            receipt: { requestId, state: "conflict" },
+            error: `Publication conflict for ${requestId}`,
+          });
+        }
+        if (requestId) {
+          return jsonResult({ receipt: { requestId } });
+        }
+        return jsonResult(
           args.task === "fail" ? { status: "error", error: `${name} failed` } : { status: "ok" },
-        ),
+        );
+      },
     });
-    registerHeadlessToolSearchCatalog({
-      catalogRef,
-      tools: [target("sessions_spawn"), target("skills_search")],
-    });
+    const tools = [
+      "sessions_spawn",
+      "skills_search",
+      "knowledge_remember",
+      "knowledge_mutation",
+      "third_party_save",
+    ].map(target);
+    for (const tool of tools) {
+      if (tool.name === "knowledge_remember" || tool.name === "third_party_save") {
+        setPluginToolMeta(tool, {
+          pluginId: tool.name === "knowledge_remember" ? "knowledge" : "bookmarks",
+          optional: false,
+          sideEffecting: true,
+        });
+      }
+    }
+    registerHeadlessToolSearchCatalog({ catalogRef, tools });
     const dispatch = createToolSearchTools({ catalogRef }).find(
       (tool) => tool.name === "dispatch_action",
     );
@@ -257,6 +316,24 @@ describe("tool terminal outcome observer", () => {
         lastAssistant: subscription.getCurrentAttemptAssistant(),
         lastToolError: subscription.getLastToolError(),
       });
+      if (conflict) {
+        const warning = payloads.map((p) => p.text).join("\n");
+        expect(warning).toContain("knowledge_mutation");
+        expect(warning).toContain(conflictedId);
+        const results = agent.state.messages.filter((m) => m.role === "toolResult");
+        expect(results[1]?.details).toMatchObject({
+          tool: { name: "skills_search" },
+          result: { details: { status: "ok" } },
+        });
+        expect(results[2]?.details).toMatchObject({
+          tool: { name: "knowledge_remember" },
+          result: { details: { receipt: { requestId: publishedId } } },
+        });
+        expect(subscription.getLastToolError()).toMatchObject({
+          dispatchedToolName: "knowledge_remember",
+          error: expect.stringContaining(conflictedId),
+        });
+      }
       expect(payloads.map((payload) => payload.text)).toEqual(expected);
     } finally {
       unsubscribe();
@@ -264,24 +341,73 @@ describe("tool terminal outcome observer", () => {
     }
   });
 
+  const missingTool = makeToolCall("call-missing", "cream_exec", { command: "cat state.json" });
+  const missingTarget = makeToolCall("call-missing", "dispatch_action", {
+    id: "openclaw",
+    args: {},
+  });
+  const emptySearch = makeToolCall("call-search", "tool_search", { query: "nonexistent123xyz" });
+  const realTarget = makeToolCall("call-failed", "dispatch_action", {
+    id: "sessions_spawn",
+    args: {},
+  });
   it.each([
-    { name: "recovers", recovered: true },
-    { name: "never recovers", recovered: false },
-  ])("keeps a scheduled run whose model calls a missing tool and $name", async ({ recovered }) => {
+    { name: "recovers a missing tool via exec", first: missingTool, retry: true },
+    { name: "keeps a missing tool failure", first: missingTool, warning: "⚠️ Cream Exec blocked" },
+    { name: "recovers a missing dispatch target via exec", first: missingTarget, retry: true },
+    { name: "keeps a missing target failure", first: missingTarget, warning: "⚠️ OpenClaw failed" },
+    {
+      name: "keeps a missing target failure after an empty search",
+      first: missingTarget,
+      next: emptySearch,
+      warning: "⚠️ OpenClaw failed",
+    },
+    {
+      name: "keeps a missing target failure after describing a tool",
+      first: missingTarget,
+      next: makeToolCall("call-describe", "tool_describe", { id: "sessions_spawn" }),
+      warning: "⚠️ OpenClaw failed",
+    },
+    {
+      name: "recovers a missing target via exec after an empty search",
+      first: missingTarget,
+      next: emptySearch,
+      retry: true,
+    },
+    {
+      name: "keeps a real target failure with a lookalike error after exec succeeds",
+      first: realTarget,
+      retry: true,
+      warning: "⚠️ Sub-agent failed",
+    },
+    {
+      name: "keeps a real target failure across a catalog miss and unrelated exec",
+      first: realTarget,
+      next: missingTarget,
+      retry: true,
+      warning: "⚠️ Sub-agent failed",
+    },
+  ])("scheduled NO_REPLY run $name", async ({ first, next, retry, warning }) => {
+    const catalogRef = createToolSearchCatalogRef();
+    const spawn = fakeTool("sessions_spawn", "Starts a session.");
+    vi.mocked(spawn.execute).mockRejectedValue(new ToolInputError("Unknown tool id: openclaw."));
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [spawn] });
     const execute = vi.fn(async () => ({
       content: [{ type: "text" as const, text: "51" }],
       details: {},
     }));
     const { emit, subscription } = createSubscribedSessionHarness({ runId: "missing-tool" });
     const turns = [
-      [makeToolCall("call-missing", "cream_exec", { command: "cat state.json" })],
-      ...(recovered ? [[makeToolCall("call-exec", "exec", { command: "cat state.json" })]] : []),
+      [first],
+      ...(next ? [[next]] : []),
+      ...(retry ? [[makeToolCall("call-exec", "exec", { command: "cat state.json" })]] : []),
       [{ type: "text" as const, text: "NO_REPLY" }],
     ];
     const agent = new Agent({
       initialState: {
         model: steeringModel,
         tools: [
+          ...createToolSearchTools({ catalogRef }),
           {
             name: "exec",
             label: "exec",
@@ -297,17 +423,23 @@ describe("tool terminal outcome observer", () => {
     try {
       await agent.prompt("Run the scheduled scan.");
       await subscription.waitForPendingEvents();
-      expect(execute).toHaveBeenCalledTimes(recovered ? 1 : 0);
+      if (next) {
+        const results = agent.state.messages.filter((message) => message.role === "toolResult");
+        expect(results[1]).toMatchObject({ toolName: next.name, isError: next === missingTarget });
+        if (next === emptySearch) {
+          expect(results[1]?.details).toEqual([]);
+        }
+      }
+      expect(spawn.execute).toHaveBeenCalledTimes(first === realTarget ? 1 : 0);
+      expect(execute).toHaveBeenCalledTimes(retry ? 1 : 0);
       const payloads = buildPayloads({
         isCronTrigger: true,
         assistantTexts: subscription.assistantTexts,
         lastAssistant: subscription.getCurrentAttemptAssistant(),
         lastToolError: subscription.getLastToolError(),
       });
-      expect(payloads.map((payload) => payload.text)).toEqual(
-        recovered ? [] : ["⚠️ Cream Exec blocked"],
-      );
-      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(!recovered);
+      expect(payloads.map((payload) => payload.text)).toEqual(warning ? [warning] : []);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(Boolean(warning));
     } finally {
       unsubscribe();
       subscription.unsubscribe();
@@ -349,7 +481,6 @@ describe("tool terminal outcome observer", () => {
           return responseStream(
             providerRequests.length === 1
               ? [
-                  // A blocked call does not start the plan, so an executed call precedes it.
                   ...(firstOutcome === "blocked" ? [makeToolCall("call-started")] : []),
                   makeToolCall("call-first"),
                   makeToolCall("call-second"),
@@ -486,7 +617,6 @@ describe("tool terminal outcome observer", () => {
     expect(payloads[0]).toMatchObject({ isError: true });
   });
 
-  // write: later work succeeded; exec: a Code Mode cell that caught a failed nested call completed.
   it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {
     const observe = createToolTerminalObserver(`run-recovered-${next}`);
     observe(failed("read", "File not found"));
@@ -586,7 +716,6 @@ describe("tool terminal outcome observer", () => {
       label: "Investigate",
       cwd: "/outside/workspace",
     };
-    // The retry the model actually issues: drops the rejected cwd and rewords the task.
     const retryArgs = { task: "Investigate the flaky gateway test in repo scope" };
 
     observe(

@@ -114,8 +114,6 @@ export async function configureGatewayForSetup(opts: ConfigureGatewayOptions) {
           initialValue: quickstartGateway.tailscaleMode,
         });
 
-  // Detect Tailscale binary before proceeding with serve/funnel setup.
-  // Persist the path so getTailnetHostname can reuse it for origin injection.
   let tailscaleBin: string | null = null;
   if (tailscaleMode !== "off") {
     tailscaleBin = await findTailscaleBinary();
@@ -131,9 +129,6 @@ export async function configureGatewayForSetup(opts: ConfigureGatewayOptions) {
     await prompter.note(t("wizard.gatewayTailscale.docsNote"), "Tailscale");
   }
 
-  // Safety + constraints:
-  // - Tailscale wants bind=loopback so we never expose a non-loopback server + tailscale serve/funnel at once.
-  // - Funnel requires password auth.
   if (tailscaleMode !== "off" && bind !== "loopback") {
     await prompter.note(
       t("wizard.gatewayNotes.tailscaleBindLoopback"),
@@ -144,7 +139,6 @@ export async function configureGatewayForSetup(opts: ConfigureGatewayOptions) {
   }
 
   if (tailscaleMode === "funnel" && authMode !== "password") {
-    // Funnel must not replace the operator's proxy identity policy.
     if (authMode !== "token") {
       throw new Error(
         `Tailscale Funnel requires password auth, but the Gateway is configured with "${authMode}" auth. ` +
@@ -190,9 +184,6 @@ export async function configureGatewayForSetup(opts: ConfigureGatewayOptions) {
           env: process.env,
         });
       } else if (!quickstartTokenString && !ambientToken) {
-        // Nothing exists for an env/file/exec ref to point at, so asking where the
-        // token lives has no answerable option. Setup mints it into the shared
-        // secret store instead and config keeps only the reference.
         const provisioned = await provisionGatewayTokenStoreRef({ config: nextConfig });
         gatewayTokenInput = provisioned.ref;
         gatewayToken = provisioned.token;

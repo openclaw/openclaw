@@ -29,7 +29,6 @@ registerSessionOrganizationEnglish();
 
 export type TranscriptSearchProps = TranscriptSearchState & {
   transcriptSearchAvailable: boolean;
-  /** Beside the phone toolbar's search field the trigger needs its own icon. */
   phoneLayout?: boolean;
   onTranscriptSearchChange: (query: string) => void;
   onTranscriptSearch: () => void;
@@ -50,7 +49,6 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
   const query = createMemo(() => props.transcriptSearchQuery);
   const queryLength = createMemo(() => query().trim().length);
   const tooLong = () => queryLength() > TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH;
-  // The retained controls observe pending work without holding the results boundary.
   const search = createDeferred(() => props.transcriptSearch, { loadingValue: null });
   const loading = () => isPending(search);
   return (
@@ -166,7 +164,7 @@ export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
           </div>
         )}
       >
-        {/* Query and scope changes unmount this slot; repeating the same search does not. */}
+        {}
         <Loading
           fallback={
             <div class="sessions-transcript-search__status" aria-live="polite" aria-busy="true">
@@ -185,7 +183,26 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
   const resultState = createDeferred(() => props.transcriptSearch);
   const refreshing = () => isPending(resultState);
   const results = createMemo(() => resultState()?.results ?? []);
-  const rows = createMemo(() => resultState()?.sessions ?? []);
+  const naming = createMemo(() => {
+    const titles = new Map<string, string>();
+    const firstKeyByTitle = new Map<string, string>();
+    const duplicateTitles = new Set<string>();
+    for (const row of resultState()?.sessions ?? []) {
+      const title = [row.label, row.displayName, row.derivedTitle]
+        .map(normalizeOptionalString)
+        .find((name) => name && name !== row.key);
+      if (title) {
+        titles.set(row.key, title);
+        const first = firstKeyByTitle.get(title);
+        if (first && first !== row.key) {
+          duplicateTitles.add(title);
+        } else {
+          firstKeyByTitle.set(title, row.key);
+        }
+      }
+    }
+    return { titles, duplicateTitles };
+  });
   const retryNotice = () => {
     return resultState()?.indexing ? t("sessionsView.transcriptSearchIndexing") : null;
   };
@@ -215,7 +232,9 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
       ) : undefined}
       {resultState() && results().length === 0 && !resultState()?.indexing ? (
         <div class="sessions-transcript-search__empty" role="status">
-          {t("sessionsView.transcriptSearchEmpty")}
+          {resultState()?.truncated
+            ? t("sessionsView.transcriptSearchEmptyRecent")
+            : t("sessionsView.transcriptSearchEmpty")}
         </div>
       ) : undefined}
       {results().length > 0 ? (
@@ -240,14 +259,9 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                     mainKey: props.mainKey,
                   }),
                 );
-                const label = createMemo(() => {
-                  const row = rows().find((candidate) => candidate.key === hit.sessionKey);
-                  return (
-                    normalizeOptionalString(row?.label) ??
-                    normalizeOptionalString(row?.displayName) ??
-                    hit.sessionKey
-                  );
-                });
+                const label = createMemo(
+                  () => naming().titles.get(hit.sessionKey) ?? hit.sessionKey,
+                );
                 const timestamp = createMemo(() =>
                   hit.timestamp > 0 ? formatRelativeTimestamp(hit.timestamp) : t("common.na"),
                 );
@@ -271,7 +285,11 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                       </span>
                     </span>
                     <span class="sessions-transcript-search__snippet">{hit.snippet}</span>
-                    <span class="sessions-transcript-search__key">{hit.sessionKey}</span>
+                    <Show
+                      when={label() !== hit.sessionKey && naming().duplicateTitles.has(label())}
+                    >
+                      <span class="sessions-transcript-search__key">{hit.sessionKey}</span>
+                    </Show>
                   </a>
                 );
               }}

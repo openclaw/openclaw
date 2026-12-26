@@ -9,15 +9,17 @@ import {
 import { RegistryUnavailable } from "./registry-client.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import {
-  STORES_CONFIG_PATH,
-  agentIdPattern,
   canonicalJson,
-  effectiveBinding,
   grantsRevision,
-  parseMembership,
-  readStoresSection,
   storesRevision,
   type ConversationGrants,
+} from "./store-revisions.js";
+import {
+  STORES_CONFIG_PATH,
+  agentIdPattern,
+  effectiveBinding,
+  parseMembership,
+  readStoresSection,
   type StoresSection,
 } from "./stores-config.js";
 import type {
@@ -31,7 +33,6 @@ import { changedAgents, type Stores } from "./stores.js";
 
 type Outcome = StoresChangeOutput["outcome"];
 const OPERATOR_READ = new Set(["operator.read", "operator.write", "operator.admin"]);
-/** Change rejected before anything was journaled or written. */
 class Rejected extends Error {
   constructor(
     readonly outcome: Outcome,
@@ -42,7 +43,6 @@ class Rejected extends Error {
 }
 class ConfigConflict extends Error {}
 
-/** Typed operator operations for store assignments (spec §7). */
 export function createStoreOperations(stores: Stores) {
   const api = stores.api;
   const displayName = (agent: string) => {
@@ -72,7 +72,6 @@ export function createStoreOperations(stores: Stores) {
   };
   const writable = () => typeof api.runtime.config.mutateConfigFile === "function";
 
-  /** Non-provisioning inventory. Counts come only from stores already running. */
   async function snapshot(
     context: FeatureInvocationContext,
     includeRecordCounts = true,
@@ -133,7 +132,6 @@ export function createStoreOperations(stores: Stores) {
         });
       }
     }
-    // Agents using a default that does not exist yet still appear, unprovisioned.
     for (const agent of agents) {
       const binding = `agent:${agent}`;
       if (
@@ -161,7 +159,6 @@ export function createStoreOperations(stores: Stores) {
       client = context.source === "session-action" ? context.action.client : undefined;
     return {
       revision: membership.revision,
-      // Only grants for agents this operator's role covers; keys name conversations.
       grants: {
         revision: grants.revision,
         entries: Object.entries(grants.section)
@@ -201,8 +198,6 @@ export function createStoreOperations(stores: Stores) {
       issues: [...(failure ? [failure] : []), ...membership.issues].slice(0, 50),
     };
   }
-  // Private-partition counts for running stores, read through their lanes
-  // with this operator's live authority. Stores not running stay unknown.
   async function countRecords(
     entries: StoreEntry[],
     registry: RegistrySnapshot | undefined,
@@ -213,7 +208,6 @@ export function createStoreOperations(stores: Stores) {
         const vaultId = registry?.bindings[entry.binding],
           runtime = vaultId ? stores.running(vaultId) : undefined,
           client = context.source === "session-action" ? context.action.client : undefined,
-          // Count through a member this operator may browse; a count is private metadata.
           agentId = [...entry.members, entry.owner].find(
             (id) => id && (client?.allowsAgent?.(id) ?? true),
           );
@@ -221,7 +215,6 @@ export function createStoreOperations(stores: Stores) {
           return;
         }
         try {
-          // The same live policy as operator browsing: role agents, shared-Gateway admin.
           const pinned = pinPrincipal(
             featurePrincipal(context, stores.policy.operatorRead, false, agentId, stores.grantFor),
           );
@@ -246,7 +239,6 @@ export function createStoreOperations(stores: Stores) {
     );
   }
 
-  // Build the next membership section for a change, or reject it.
   function plan(input: StoresChangeInput, registry: RegistrySnapshot) {
     const membership = stores.membership(),
       agents = stores.agents(),
@@ -414,7 +406,6 @@ export function createStoreOperations(stores: Stores) {
         rebind: next.rebind,
       });
     } catch (e) {
-      // An identical concurrent request may have journaled first: report its outcome.
       const raced = await stores.registry.call("operation", input.requestId);
       if (raced?.intent === intent) {
         return status({ requestId: input.requestId }, context);
@@ -431,11 +422,8 @@ export function createStoreOperations(stores: Stores) {
         try {
           await api.runtime.config.mutateConfigFile({
             afterWrite: { mode: "auto" },
-            // The operator may disconnect or lose access while this change waits
-            // for the registry, store lanes and the config lock.
             writeOptions: { assertCurrent: () => assertCallerCurrent(context) },
             mutate(draft) {
-              // Compare only the stores section; unrelated edits never conflict.
               if (storesRevision(readStoresSection(draft)) !== input.expectedRevision) {
                 throw new ConfigConflict();
               }
@@ -448,34 +436,24 @@ export function createStoreOperations(stores: Stores) {
             e instanceof ConfigConflict
               ? "Store settings changed while saving. Nothing was changed; review and save again."
               : `Saving settings failed: ${(e as Error).message}`; // SAFETY: config writes throw only Error objects.
-          // A failed write before persistence leaves config unchanged; if the
-          // outcome is uncertain the journal stays pending for reconciliation.
+
           if (outcome === "conflict") {
             await stores.registry.call("settle", input.requestId, "conflict", message, false);
           }
           return;
         }
-        // The host publishes this write to config.current() shortly after it
-        // resolves; until then the prior revision is expected lag, not an edit.
         stores.expectLag(input.expectedRevision);
         await stores.registry.call("settle", input.requestId, "applied", message, true);
       });
     } finally {
       stores.activeChange = undefined;
     }
-    // Reconcile the same request against the persisted configuration.
     if (outcome === "unknown") {
       return status({ requestId: input.requestId }, context);
     }
     return { outcome, message, snapshot: await snapshot(context) };
   }
 
-  /** Owner direction: an operator admin grants, changes or revokes one
-   * conversation's access to its agent's private partition. Grants are
-   * Knowledge state in the registry, not configuration. No journal or cutover:
-   * a grant never moves a physical store, the registry write is one
-   * compare-and-set, and every in-flight principal re-resolves grants at its
-   * next live check, so a revocation fences work that has not yet published. */
   async function grant(
     input: GrantChangeInput,
     context: FeatureInvocationContext,
@@ -504,7 +482,6 @@ export function createStoreOperations(stores: Stores) {
     if (input.access !== "none" && !stores.agents().includes(agent)) {
       return { outcome: "invalid", message: "Unknown agent. Nothing was changed." };
     }
-    // The settings snapshot lists at most MAX_GRANTS; refuse more rather than hide them.
     if (
       input.access !== "none" &&
       !Object.hasOwn(current.section, input.sessionKey) &&
@@ -521,8 +498,6 @@ export function createStoreOperations(stores: Stores) {
     } else {
       next[input.sessionKey] = input.access;
     }
-    // Checked at the write: the operator may have disconnected, or lost this
-    // agent from their role, while this waited.
     assertCallerCurrent(context);
     if (client?.allowsAgent && !client.allowsAgent(agent)) {
       return {
@@ -534,9 +509,6 @@ export function createStoreOperations(stores: Stores) {
     if (stores.grants().revision !== grantsRevision(next)) {
       return conflict();
     }
-    // The registry worker can't consult caller authority, so recheck once the
-    // write has committed and undo it if the operator lost access meanwhile. A
-    // crash between the two leaves the grant (accepted: rare, visible, revocable).
     const stillAllowed = () => {
       try {
         assertCallerCurrent(context);
@@ -606,11 +578,8 @@ function writeStoresSection(draft: Record<string, unknown>, section: StoresSecti
   }
   node[STORES_CONFIG_PATH.at(-1)!] = section;
 }
-// Matches the snapshot schema's grant entry bound.
 const MAX_GRANTS = 500;
-// The agent a grant's session key belongs to (the key pattern guarantees the shape).
 const grantAgent = (sessionKey: string) => sessionKey.split(":", 2)[1]!;
-// Collision-safe key from a display name; keys never come from the browser.
 function storeKey(label: string, taken: Set<string>) {
   const base =
     label

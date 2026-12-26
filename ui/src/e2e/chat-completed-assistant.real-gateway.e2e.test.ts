@@ -1,20 +1,27 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { type Page, webkit } from "playwright";
 import { expect, it, onTestFinished } from "vitest";
 import { persistColdLoadWarmState } from "../../../scripts/lib/control-ui-bench-warm-state.ts";
 import {
+  appendSessionTranscriptReport,
   appendTranscriptMessages,
   patchSessionEntryCore,
 } from "../../../src/config/sessions/session-accessor.ts";
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import type { ConfigSnapshot } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
-import { connectChatGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
+import {
+  createChatGatewayFixture,
+  createChatGatewayInstance,
+} from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const sessionKey = "agent:main:completed-history-proof";
@@ -31,18 +38,11 @@ const text = (value: string) => ({ type: "text", text: value });
 const messageId = (message: unknown) =>
   asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 const suite = createControlUiE2eSuite({
   name: "Completed assistant history through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     instance = await createChatGatewayInstance({
       name: "completed-history",
@@ -70,7 +70,144 @@ const suite = createControlUiE2eSuite({
   },
 });
 
+async function holdOlderHistory(page: Page, key: string, holdRefresh = false) {
+  let heldId: string | undefined;
+  let refreshId: string | undefined;
+  const held = Promise.withResolvers<() => void>();
+  const refresh = Promise.withResolvers<() => void>();
+  await page.routeWebSocket("**/*", (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((data) => {
+      const frame = asOptionalRecord(JSON.parse(data.toString()));
+      const params = asOptionalRecord(frame?.params);
+      if (
+        !heldId &&
+        frame?.method === "chat.history" &&
+        typeof frame.id === "string" &&
+        params?.sessionKey === key &&
+        (params.cursor || (holdRefresh && params.messageId)) &&
+        !params.knownState
+      ) {
+        heldId = frame.id;
+      } else if (
+        holdRefresh &&
+        heldId &&
+        !refreshId &&
+        frame?.method === "chat.history" &&
+        typeof frame.id === "string" &&
+        params?.sessionKey === key &&
+        params.knownState
+      ) {
+        refreshId = frame.id;
+      }
+      server.send(data);
+    });
+    server.onMessage((data) => {
+      const frame = asOptionalRecord(JSON.parse(data.toString()));
+      if (heldId && frame?.id === heldId && frame.type === "res" && frame.ok) {
+        held.resolve(() => socket.send(data));
+      } else if (refreshId && frame?.id === refreshId && frame.type === "res" && frame.ok) {
+        refresh.resolve(() => socket.send(data));
+      } else {
+        socket.send(data);
+      }
+    });
+  });
+  return { received: held.promise, refreshReceived: refresh.promise };
+}
+
 suite.define(() => {
+  it("returns to a reply original after a tail refresh interrupts older history", async () => {
+    const key = "agent:main:reply-refresh-proof";
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Field trip planning",
+    });
+    const original = "Travel budget approved: reserve $480 for the field trip.";
+    const latest = "I will reserve the vans within that budget.";
+    await appendTranscriptMessages(
+      { agentId: "main", sessionKey: key, sessionId, env: instance.env },
+      {
+        messages: [
+          { eventId: "trip-budget", message: { role: "user", content: [text(original)] } },
+          ...Array.from({ length: 96 }, (_, i) => ({
+            message: {
+              role: i % 2 ? "assistant" : "user",
+              content: [
+                text("Field trip planning note " + (i + 1) + ": confirm the route and supplies."),
+              ],
+            },
+          })),
+          {
+            eventId: "trip-reply",
+            message: {
+              role: "user",
+              content: [text(latest)],
+              __openclaw: { replyToId: "trip-budget" },
+            },
+          },
+        ],
+      },
+    );
+    const context = await suite.newBrowserContext({
+      viewport,
+      colorScheme: "light",
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    const page = await context.newPage();
+    await pairFixture(page, instance);
+    const history = await holdOlderHistory(page, key, true);
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+    await waitForControlUiGatewayReady(page);
+    await assertServedUi(page, suite.server.baseUrl);
+    const { pane } = chatControls(page);
+    await pane.getByText(latest, { exact: true }).waitFor();
+    await pane
+      .locator('[data-entry-id="trip-reply"] .chat-reply-attribution--inline')
+      .getByRole("button")
+      .click();
+    const releaseOlder = await withTimeout(history.received, 10_000);
+    expect(new URL(page.url()).searchParams.get("message")).toBe("trip-budget");
+    await getClient().request("chat.inject", {
+      sessionKey: key,
+      message: "The route map is now ready.",
+    });
+    const releaseRefresh = await withTimeout(history.refreshReceived, 10_000);
+    if (captureMedia) {
+      await page.screenshot({
+        path: path.join(suite.artifactDir, "reply-refresh-interrupted.png"),
+      });
+    }
+    releaseRefresh();
+    releaseOlder();
+    const selected = pane.locator('[data-entry-id="trip-budget"].chat-bubble--reply-target');
+    try {
+      await selected.waitFor({ timeout: 5000 });
+      await expect
+        .poll(() =>
+          selected.evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            const thread = el.closest(".chat-thread")!.getBoundingClientRect();
+            return rect.top >= thread.top && rect.bottom <= thread.bottom;
+          }),
+        )
+        .toBe(true);
+      expect(new URL(page.url()).searchParams.has("message")).toBe(false);
+    } finally {
+      if (captureMedia) {
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          pane,
+          [pane.getByRole("textbox", { name: "Chat composer", exact: true })],
+          { animations: "disabled" },
+        );
+        await writeFile(path.join(suite.artifactDir, "reply-refresh-after-retry.png"), frame.png);
+      }
+    }
+  });
+
   it("recovers a newly completed turn when returning to the retained conversation", async () => {
     const key = "agent:main:retained-completion";
     const other = "agent:main:retained-neighbor";
@@ -78,12 +215,12 @@ suite.define(() => {
     const question = "Inspect the workspace.";
     const reply = "The workspace is clean.";
     const scope = { agentId: "main", sessionKey: key, env: instance.env };
-    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
       key,
       agentId: "main",
       label: "Workspace check",
     });
-    const neighbor = await client.request<{ sessionId: string }>("sessions.create", {
+    const neighbor = await getClient().request<{ sessionId: string }>("sessions.create", {
       key: other,
       agentId: "main",
       label: "Other conversation",
@@ -134,7 +271,6 @@ suite.define(() => {
       await visible.getByText(question, { exact: true }).waitFor();
       await select(other);
       await visible.getByText("Another chat.", { exact: true }).waitFor();
-      // A separate writer persists the turn. The Gateway publishes its roster row, not the message body.
       await appendTranscriptMessages(
         { ...scope, sessionId },
         {
@@ -156,7 +292,7 @@ suite.define(() => {
         lastRunId: runId,
         endedAt: Date.now(),
       }));
-      await client.request("sessions.patch", { key, label: "Completed check" });
+      await getClient().request("sessions.patch", { key, label: "Completed check" });
       await page
         .locator(`.sidebar-recent-session[data-session-key="${key}"]`)
         .getByText("Completed check", { exact: true })
@@ -178,7 +314,7 @@ suite.define(() => {
   ] as const)("opens %s entries for %s", async (layout, query) => {
     const key = `agent:main:bridge-inspection-${layout}-${query.replace(/[^a-z]/g, "-")}`;
     const label = `East pier inspection (${layout}: ${query})`;
-    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
       key,
       agentId: "main",
       label,
@@ -213,8 +349,7 @@ suite.define(() => {
       ],
     });
     if (query === "parser 東京") {
-      // The paired browser opts in at connect; this ordinary RPC client did not.
-      const { results } = await client.request<{
+      const { results } = await getClient().request<{
         results: { sessionKey: string; matchLines?: number[] }[];
       }>("sessions.search", { query, scope: { agentId: "main" } });
       const legacyHit = results.find((hit) => hit.sessionKey === key);
@@ -229,12 +364,19 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         const { pane } = chatControls(page);
         await pane.getByText(selected, { exact: true }).waitFor();
-        const toggleCommentary = async () => {
+        const toggleCommentary = async (persisted: boolean) => {
           await pane.locator(".chat-header-session-menu__trigger").click();
           await pane.getByRole("menuitem", { name: "View", exact: true }).hover();
           await pane.getByRole("menuitemcheckbox", { name: /Keep commentary/ }).click();
+          await expect
+            .poll(async () => {
+              const snapshot = await getClient().request<ConfigSnapshot>("config.get", {});
+              return asOptionalRecord(asOptionalRecord(snapshot.config?.ui)?.prefs)
+                ?.chatPersistCommentary;
+            })
+            .toBe(persisted);
         };
-        await toggleCommentary();
+        await toggleCommentary(false);
         await pane.getByText(selected, { exact: true }).waitFor({ state: "hidden" });
         await page.goto(new URL("sessions", suite.server.baseUrl).href);
         const search = page.getByRole("search", { name: "Search chats" });
@@ -258,24 +400,308 @@ suite.define(() => {
         expect(await pane.getByText(unrelated, { exact: true }).isVisible()).toBe(false);
         expect(await highlight.getByText(final, { exact: true }).isVisible()).toBe(false);
         expect(
-          await page.getByText("The original message is unavailable.", { exact: true }).isVisible(),
+          await page.getByText("Couldn’t open the original message.", { exact: true }).isVisible(),
         ).toBe(false);
         await page.reload();
         await pane.getByText(final, { exact: true }).waitFor();
         expect(await pane.getByText(selected, { exact: true }).isVisible()).toBe(false);
-        await toggleCommentary();
+        await toggleCommentary(true);
         await pane.getByText(other, { exact: true }).waitFor();
       },
     );
   });
 
+  it("shows the Find match when older history arrives late", async () => {
+    const key = "agent:main:shoreline-inspection";
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Shoreline inspection",
+    });
+    const query = "amber survey marker";
+    const notes = Array.from(
+      { length: 150 },
+      (_, i) => `Station ${i + 1}: ${i === 74 ? query : "water level steady"}.`,
+    ).join("\n\n");
+    await appendTranscriptMessages(
+      { agentId: "main", sessionKey: key, sessionId, env: instance.env },
+      {
+        messages: Array.from({ length: 98 }, (_, i) => ({
+          message: {
+            role: i % 2 ? "assistant" : "user",
+            content: [
+              text(
+                i === 1
+                  ? `<details>\n<summary>Field notes</summary>\n\n${notes}\n\n</details>`
+                  : `Inspection update ${i + 1}.`,
+              ),
+            ],
+          },
+        })),
+      },
+    );
+    await suite.withPage(
+      { viewport: { width: 1280, height: 800 }, colorScheme: "light", serviceWorkers: "block" },
+      async ({ page }) => {
+        await pairFixture(page, instance);
+        const history = await holdOlderHistory(page, key);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await waitForControlUiGatewayReady(page);
+        await assertServedUi(page, suite.server.baseUrl);
+        const { pane } = chatControls(page);
+        await pane.getByText("Inspection update 98.", { exact: true }).waitFor();
+        await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+        await pane.getByRole("textbox", { name: "Search loaded messages" }).fill(query);
+        const release = await history.received;
+        await page.evaluate(async () => {
+          for (let i = 0; i < 150; i++) {
+            await new Promise<number>((resolve) => {
+              requestAnimationFrame(resolve);
+            });
+          }
+        });
+        release();
+        const thread = pane.locator(".chat-thread");
+        const match = thread.getByText("Station 75: amber survey marker.", { exact: true });
+        await match.waitFor();
+        try {
+          await expect
+            .poll(() =>
+              thread.evaluate((el) => {
+                const bounds = el.getBoundingClientRect();
+                return Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) => {
+                  const box = (range as Range).getBoundingClientRect();
+                  return box.height > 0 && box.top >= bounds.top && box.bottom <= bounds.bottom;
+                });
+              }),
+            )
+            .toEqual([true]);
+        } finally {
+          if (captureMedia) {
+            await page.screenshot({ path: path.join(suite.artifactDir, "late-find.png") });
+          }
+        }
+      },
+    );
+  });
+
+  it("reveals the second palette match in one entry while older history is loading", async () => {
+    const key = "agent:main:harbor-survey";
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Harbor survey",
+    });
+    const first = "The amber buoy is anchored at the north pier.";
+    const second = "The cobalt beacon is visible from the harbor entrance.";
+    const latest = "The harbor log is ready for handover.";
+    const notes = Array.from({ length: 96 }, (_, i) => ({
+      message: {
+        role: i % 2 ? "assistant" : "user",
+        content: [
+          text(
+            i === 95
+              ? latest
+              : "Survey station " +
+                  (i + 1) +
+                  (i % 2 ? ": inspection complete." : ": check the water level."),
+          ),
+        ],
+      },
+    }));
+    await appendTranscriptMessages(
+      { agentId: "main", sessionKey: key, sessionId, env: instance.env },
+      {
+        messages: [
+          { message: { role: "user", content: [text("Inspect the harbor navigation marks.")] } },
+          {
+            eventId: "markers",
+            message: {
+              role: "assistant",
+              stopReason: "stop",
+              content: [first, second, "Both marks are in service."].map((value, i) => ({
+                type: "text",
+                text: value,
+                textSignature: JSON.stringify({
+                  v: 1,
+                  id: "mark-" + i,
+                  phase: i === 2 ? "final_answer" : "commentary",
+                }),
+              })),
+            },
+          },
+          ...notes,
+        ],
+      },
+    );
+    const browser =
+      process.env.OPENCLAW_CONTROL_UI_E2E_BROWSER === "webkit"
+        ? await webkit.launch()
+        : suite.browser;
+    const context = await browser.newContext({
+      viewport,
+      colorScheme: "light",
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    try {
+      const page = await context.newPage();
+      await pairFixture(page, instance);
+      const history = await holdOlderHistory(page, key);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      await waitForControlUiGatewayReady(page);
+      await assertServedUi(page, suite.server.baseUrl);
+      const { pane } = chatControls(page);
+      await pane.getByText(latest, { exact: true }).waitFor();
+      const select = async (query: string) => {
+        await page.keyboard.press("ControlOrMeta+k");
+        const palette = page.locator(".cmd-palette");
+        await palette.locator(".cmd-palette__input").fill(query);
+        const result = palette.getByRole("option").filter({ hasText: query });
+        await result.waitFor();
+        const href = new URL((await result.getAttribute("href"))!, page.url());
+        expect(href.searchParams.get("message")).toBe("markers");
+        expect(href.searchParams.get("transcript")).toBe(sessionId);
+        expect(href.hash).toMatch(/^#hit=entry&line=/u);
+        await result.click();
+        await page.waitForURL(href.href);
+        return href;
+      };
+      const firstHit = await select("amber buoy");
+      const release = await history.received;
+      const secondHit = await select("cobalt beacon");
+      expect(secondHit.pathname + secondHit.search).toBe(firstHit.pathname + firstHit.search);
+      expect(secondHit.hash).not.toBe(firstHit.hash);
+      release();
+      const highlight = pane.locator(".chat-bubble--reply-target");
+      try {
+        const selected = highlight.getByText(second, { exact: true });
+        await selected.waitFor({ timeout: 5000 });
+        await expect
+          .poll(() =>
+            selected.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              const thread = el.closest(".chat-thread")!.getBoundingClientRect();
+              return rect.top >= thread.top && rect.bottom <= thread.bottom;
+            }),
+          )
+          .toBe(true);
+        expect(await highlight.getByText(first, { exact: true }).count()).toBe(0);
+        expect(new URL(page.url()).searchParams.has("message")).toBe(false);
+      } finally {
+        if (captureMedia) {
+          await page.screenshot({ path: path.join(suite.artifactDir, "second-palette-hit.png") });
+        }
+      }
+    } finally {
+      await context.close();
+      if (browser !== suite.browser) {
+        await browser.close();
+      }
+    }
+  });
+
+  it("keeps background delivery in work details without hiding a blocked reply", async () => {
+    const key = "agent:main:dashboard:delivery-history";
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Release notes review",
+    });
+    const scope = { agentId: "main", sessionKey: key, sessionId, env: instance.env };
+    const append = (id: string, role: string, content: string) =>
+      appendTranscriptMessages(scope, {
+        messages: [
+          { eventId: id, message: { role, content: [text(content)], __openclaw: { runId: id } } },
+        ],
+      });
+    const report = (runId: string, content: string, childRunId?: string) =>
+      appendSessionTranscriptReport(scope, {
+        kind: "custom",
+        customTypes: ["run-failed-before-reply"],
+        selectReport: () => ({
+          customType: "run-failed-before-reply",
+          display: true,
+          content,
+          details: { runId, ...(childRunId ? { childRunId } : { summaryAsTitle: true }) },
+        }),
+      });
+    await append("review", "user", "Which changes are in the release notes?");
+    const findings = ["Composer layout is documented.", "Sidebar navigation is documented."];
+    for (const [i, finding] of findings.entries()) {
+      const child = "review-" + i;
+      expect(
+        (
+          await report(
+            "subagent-delivery-failure:" + child + ":1",
+            "The child result couldn't be delivered to this conversation.\n\n" + finding,
+            child,
+          )
+        ).ok,
+      ).toBe(true);
+    }
+    const releaseSummary = "The release notes cover the composer layout and sidebar navigation.";
+    await append("review-answer", "assistant", releaseSummary);
+    await append("follow-up", "user", "Can you check the mobile changes too?");
+    const blockedReply = "The AI service is temporarily unavailable.";
+    expect((await report("follow-up", blockedReply)).ok).toBe(true);
+    await suite.withPage(
+      { viewport, colorScheme: "dark", permissions: ["local-network-access"] },
+      async ({ page }) => {
+        await pairFixture(page, instance);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await waitForControlUiGatewayReady(page);
+        const { pane, composer } = chatControls(page);
+        const reply = pane.getByText(releaseSummary, { exact: true });
+        await reply.waitFor();
+        const errors = pane.locator("[data-run-failure]");
+        const blocked = pane
+          .locator('[data-run-failure="follow-up"]')
+          .getByText(blockedReply, { exact: true });
+        await blocked.waitFor();
+        const capture = async (stage: string, selector: string) => {
+          if (!captureMedia) {
+            return;
+          }
+          const target = pane.locator(selector).first();
+          const frame = await takeControlUiScreenshotFrame(page, pane, [target], {
+            elements: [pane, target],
+            animations: "disabled",
+          });
+          await writeFile(path.join(suite.artifactDir, stage + ".png"), frame.png);
+          await writeFile(
+            path.join(suite.artifactDir, stage + ".json"),
+            JSON.stringify(frame.elements.map((e) => e.bounds)),
+          );
+        };
+        await capture("conversation", ".chat-activity-group__summary");
+        expect(await errors.count()).toBe(1);
+        await composer.fill("Keep my follow-up draft");
+        const work = pane.locator(".chat-activity-group__summary").first();
+        await work.click();
+        for (const finding of findings) {
+          await pane.getByText(finding, { exact: false }).last().waitFor();
+        }
+        await capture("work-details", ".chat-tool-card__block-content");
+        await work.click();
+        await blocked.waitFor();
+        await capture("blocked-reply", '[data-run-failure="follow-up"] .chat-run-failure');
+        expect(await composer.inputValue()).toBe("Keep my follow-up draft");
+        await page.reload();
+        await blocked.waitFor();
+        expect(await errors.count()).toBe(1);
+        await reply.waitFor();
+      },
+    );
+  });
+
   it("restores completed history on reload without empty replies or lost drafts", async () => {
-    const created = await client.request<{ sessionId: string }>("sessions.create", {
+    const created = await getClient().request<{ sessionId: string }>("sessions.create", {
       key: sessionKey,
       agentId: "main",
       label: "Saved evidence",
     });
-    await client.request("sessions.patch", { key: sessionKey, reasoningLevel: "on" });
+    await getClient().request("sessions.patch", { key: sessionKey, reasoningLevel: "on" });
     const assistant = (content: unknown[], stopReason = "stop") => ({
       role: "assistant",
       content,
@@ -312,7 +738,6 @@ suite.define(() => {
         ],
       },
     );
-    // Pair before recording so the single-use handoff stays outside proof media.
     const setup = await suite.newBrowserContext({
       viewport,
       permissions: ["local-network-access"],
@@ -331,7 +756,6 @@ suite.define(() => {
         ...(captureMedia ? { recordVideo: { dir: suite.artifactDir, size: viewport } } : {}),
       },
       async ({ page }) => {
-        // Reuse the loading fixture's passive frame boundary, retaining only history facts.
         type HistoryRead = {
           cursor: boolean;
           completed: boolean;
@@ -444,7 +868,6 @@ suite.define(() => {
             sessionKey,
             sidebarView: "sessions",
           };
-          // Sidebar persistence has its own writer; transcript settlement does not flush it.
           await page
             .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
             .waitFor();
@@ -480,8 +903,6 @@ suite.define(() => {
             ),
           },
         };
-        // Preserve the real scope/session/current cursor and replace only the affected rows.
-        // Unload pagehide writers before replacing one snapshot; draft/outbox stores stay owned.
         const url = page.url();
         const resetUrl = new URL("/__control-ui-bench-warm-reset__", url).href;
         await page.route(resetUrl, (route) =>
@@ -515,7 +936,6 @@ suite.define(() => {
         await page.goto(url);
         await waitForControlUiGatewayReady(page);
         await capture("warm-version12", staleStart, true);
-        // A replacement snapshot must also survive an ordinary current-cursor reload.
         if (captureMedia) {
           await page.evaluate(() => {
             const cue = document.createElement("aside");
@@ -532,14 +952,14 @@ suite.define(() => {
             });
             document.body.append(cue);
           });
-          await page.waitForTimeout(700); // Readable cue after the settled capture.
+          await page.waitForTimeout(700);
         }
         const warmStart = reads.length;
         await page.reload();
         await waitForControlUiGatewayReady(page);
         await capture("warm-current", warmStart, false);
         if (captureMedia) {
-          await page.waitForTimeout(700); // Keep the settled result legible.
+          await page.waitForTimeout(700);
         }
         for (const observation of observations) {
           expect(observation.ids, observation.phase).toEqual(expectedIds);

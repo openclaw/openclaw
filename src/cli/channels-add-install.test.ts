@@ -5,19 +5,23 @@ import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { withTempHome } from "../config/home-env.test-harness.js";
 import { ExitError } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import * as clackPrompter from "../wizard/clack-prompter.js";
 import { registerChannelsCli } from "./channels-cli.js";
+import { applyCliProfileEnv } from "./profile.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+vi.mock("../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../version.js")>()),
+  VERSION: "2026.12.1",
+}));
+
+afterEach(restoreMocksAndEnvs);
 
 async function expectInstallFailure(
   install: { npmSpec?: string; clawhubSpec?: string; localPath?: string },
-  cause: string,
+  cause: string | string[],
   privateText?: string,
 ) {
   await withTempHome("openclaw-channels-add-", async (home) => {
@@ -77,9 +81,11 @@ async function expectInstallFailure(
       expect.stringContaining('Could not install the plugin for channel "fixture-chat". '),
     );
     const stderrText = stderr.mock.calls.flat().join("\n");
-    expect(stderrText).toContain(cause);
+    for (const expected of Array.isArray(cause) ? cause : [cause]) {
+      expect(stderrText).toContain(expected);
+      expect(stdoutText).not.toContain(expected);
+    }
     expect(stderrText).toContain("Install the plugin manually");
-    expect(stdoutText).not.toContain(cause);
     if (privateText) {
       for (const output of [stdoutText, stderrText]) {
         expect(output).not.toContain(privateText);
@@ -153,7 +159,7 @@ it.each([false, true])(
         () =>
           expectInstallFailure(
             { clawhubSpec: "clawhub:@fixture/fixture-chat", localPath: "plugins/fixture-chat" },
-            "Package not found on ClawHub.",
+            ["Package not found on ClawHub: @fixture/fixture-chat.", "plugins search --help"],
           ),
       );
     } finally {
@@ -170,3 +176,31 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([
+  { profile: "work", channel: undefined, retry: "<id> --use-env" },
+  { profile: "default", channel: undefined, retry: "<id> --use-env" },
+  { profile: "default", channel: "signal", retry: "signal --help" },
+])("keeps $profile in the $retry setup hint", async ({ profile, channel, retry }) => {
+  await withTempHome("openclaw-channels-profile-", async () => {
+    const tty = createCliTtyMock();
+    try {
+      tty.set(false);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+      vi.stubEnv("OPENCLAW_PROFILE", undefined);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+      applyCliProfileEnv({ profile: "work" });
+      applyCliProfileEnv({ profile });
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+      const argv = ["node", "openclaw", "channels", "add", ...(channel ? [channel] : [])];
+      const program = new Command().name("openclaw").enablePositionalOptions().exitOverride();
+      await registerChannelsCli(program, argv);
+      await expect(program.parseAsync(argv)).rejects.toMatchObject({ code: 1 });
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining(`openclaw --profile ${profile} channels add --channel ${retry}`),
+      );
+    } finally {
+      tty.restore();
+    }
+  });
+});

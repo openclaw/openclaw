@@ -10,24 +10,20 @@ import {
   setDiscordAudioOutputStatus,
 } from "./audio-worker-protocol.js";
 import { DiscordOpusEncodeStream, createRealtimePcmToDiscordConverter } from "./audio.js";
-import { resolveDiscordOutputAudioDelta } from "./output-activity.js";
-import {
-  DISCORD_REALTIME_PLAYBACK_IDLE_MS,
-  type DiscordRealtimePlayer,
-  type DiscordRealtimePlayerRequest,
+import { hasDiscordOutputIdleSilence, resolveDiscordOutputAudioDelta } from "./output-activity.js";
+import type {
+  DiscordRealtimePlayer,
+  DiscordRealtimePlayerRequest,
 } from "./realtime-player.runtime.js";
 import { loadDiscordVoiceSdk } from "./sdk-runtime.js";
 
 const logger = createSubsystemLogger("discord/voice");
 const DISCORD_RAW_PCM_FRAME_BYTES = 3_840;
 const DISCORD_REALTIME_OUTPUT_PREROLL_FRAMES = 25;
-// Cover the provider's 80 ms reorder window plus two Discord playback ticks.
 const DISCORD_CONTINUOUS_PREROLL_FRAMES = 6;
 const DISCORD_CONTINUOUS_START_DEADLINE_MS = DISCORD_CONTINUOUS_PREROLL_FRAMES * 20;
-// Leave room for the realtime player's two-second missed-frame tolerance.
 const DISCORD_REALTIME_OUTPUT_PLAYBACK_WATCHDOG_MARGIN_MS = 3_000;
 
-/** One output stream retains ownership through queued and audible playback. */
 export class DiscordRealtimeOutput {
   readonly activity = createRealtimeVoiceOutputActivityTracker({
     now: () => performance.now(),
@@ -44,8 +40,6 @@ export class DiscordRealtimeOutput {
   private drainHandler: (() => void) | undefined;
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private startupTimer: ReturnType<typeof setTimeout> | undefined;
-  private silenceTimer: ReturnType<typeof setTimeout> | undefined;
-  private silentSince: number | undefined;
   private closed = false;
   private failed = false;
 
@@ -62,8 +56,6 @@ export class DiscordRealtimeOutput {
     },
   ) {
     this.stream.once("close", () => {
-      // Encoding can finish before the player consumes the resource. Idle owns
-      // completion after playback starts, even if the PCM stream has closed.
       if (!this.activity.snapshot().playbackStarted) {
         this.close("stream-close");
       }
@@ -85,10 +77,6 @@ export class DiscordRealtimeOutput {
     );
   }
 
-  private hasUnplayedAudibleAudio(): boolean {
-    return !this.closed && this.playedPcmBytes < this.lastAudiblePcmEndBytes;
-  }
-
   markPlayback(acknowledge: () => void): void {
     if (!this.closed) {
       this.playbackMarks.push({ endBytes: this.activity.snapshot().sinkAudioBytes, acknowledge });
@@ -103,12 +91,16 @@ export class DiscordRealtimeOutput {
       resolveDiscordOutputAudioDelta(this.activity.snapshot(), sourcePcm.length),
     );
     if (audible) {
-      this.clearTimer("silenceTimer");
-      this.silentSince = undefined;
       this.lastAudiblePcmEndBytes = this.activity.snapshot().sinkAudioBytes;
     }
     this.writeConverted(this.converter.process(sourcePcm));
-    this.scheduleSilenceRetirement();
+    if (
+      this.params.continuous &&
+      hasDiscordOutputIdleSilence(this.activity.snapshot(), this.lastAudiblePcmEndBytes)
+    ) {
+      this.finish("continuous-idle", true);
+      return;
+    }
     if (this.params.continuous) {
       this.enqueuePlayback();
     }
@@ -118,7 +110,6 @@ export class DiscordRealtimeOutput {
     if (this.activity.snapshot().sinkAudioBytes >= DISCORD_RAW_PCM_FRAME_BYTES * prerollFrames) {
       this.startPlayback();
     } else if (this.params.continuous && !this.ready && !this.startupTimer) {
-      // Continuous providers may never send response.done, including short replies.
       this.startupTimer = setTimeout(() => {
         this.startupTimer = undefined;
         this.startPlayback();
@@ -132,7 +123,6 @@ export class DiscordRealtimeOutput {
       return;
     }
     if (this.activity.snapshot().playbackStarted && !this.drainHandler) {
-      // A false write return accepts this chunk; only later chunks are queued.
       if (!this.stream.write(pcm)) {
         this.waitForDrain();
       }
@@ -147,7 +137,6 @@ export class DiscordRealtimeOutput {
       return;
     }
     this.publishRetiring();
-    this.clearTimer("silenceTimer");
     if (playBuffered) {
       this.writeConverted(this.converter.flush());
     }
@@ -184,7 +173,6 @@ export class DiscordRealtimeOutput {
       playbackRetirement && this.playbackMarks.some((mark) => mark.endBytes > this.playedPcmBytes);
     this.closed = true;
     setDiscordAudioOutputStatus(this.params.clock, DiscordAudioOutputStatus.Closed);
-    this.clearTimer("silenceTimer");
     this.clearTimer("startupTimer");
     this.playbackMarks = [];
     this.clearTimer("watchdog");
@@ -205,14 +193,11 @@ export class DiscordRealtimeOutput {
         new Error(`Discord realtime audio stopped before playback completed: ${reason}`),
       );
     }
-    // Retire the exact output before stop can synchronously grant another one.
     this.params.onClose(this, reason);
     if (this.request) {
       this.params.player.cancel(this.request);
       this.request = undefined;
     }
-    // Idle can retire the resource before its final read microtask. Preserve
-    // heard acknowledgments after retirement, never report discarded PCM as played.
     try {
       for (const mark of heardMarks) {
         mark.acknowledge();
@@ -277,7 +262,6 @@ export class DiscordRealtimeOutput {
   private createResource() {
     const voiceSdk = loadDiscordVoiceSdk();
     const opusStream = new DiscordOpusEncodeStream();
-    // The SDK emits Idle on error before the pipeline completion callback runs.
     opusStream.once("error", () => {
       this.failed = true;
     });
@@ -301,7 +285,6 @@ export class DiscordRealtimeOutput {
       buffered.length > 0 &&
       buffered.length < DISCORD_RAW_PCM_FRAME_BYTES
     ) {
-      // The player cannot read to flush a partial packet until its first packet exists.
       opusStream.flushPartialFrameWhenReady();
     }
     const resource = voiceSdk.createAudioResource(opusStream, {
@@ -319,13 +302,10 @@ export class DiscordRealtimeOutput {
       let packet: Buffer | null;
       try {
         packet = read();
-        // Drain a partial frame only when playback needs it, never on chunk arrival.
         if (!packet && opusStream.flushPartialFrame()) {
           packet = read();
         }
         if (packet) {
-          // SDK cleanup reads the stream directly after destroy; only player reads
-          // count as heard. SDK-generated silence has no source PCM metadata.
           this.playedPcmBytes += opusStream.takePcmBytes(packet);
           Atomics.store(this.params.clock, DISCORD_AUDIO_PLAYED_BYTES, BigInt(this.playedPcmBytes));
           if (resource.silenceRemaining >= 0) {
@@ -333,19 +313,14 @@ export class DiscordRealtimeOutput {
           }
           const remaining = this.activity.snapshot().sinkAudioBytes - this.playedPcmBytes;
           if (remaining > 0 && remaining <= DISCORD_RAW_PCM_FRAME_BYTES) {
-            // Render the held filter tail before the last packet is needed, giving
-            // the yielding encoder one playback tick to prepare it.
             this.writeConverted(this.converter.drain());
           }
-          this.scheduleSilenceRetirement();
         }
       } catch (error) {
         opusStream.destroy(error instanceof Error ? error : new Error(formatErrorMessage(error)));
         return null;
       }
       if (this.playbackMarks.length > 0) {
-        // Finish the SDK's packet preparation before an acknowledgment can start
-        // another response or synchronously cancel this output.
         queueMicrotask(() => this.acknowledgePlayedMarks());
       }
       return packet;
@@ -368,40 +343,7 @@ export class DiscordRealtimeOutput {
     }
   }
 
-  private scheduleSilenceRetirement(): void {
-    const activity = this.activity.snapshot();
-    if (
-      !this.params.continuous ||
-      this.closed ||
-      activity.streamEnding ||
-      !activity.playbackStarted ||
-      this.hasUnplayedAudibleAudio()
-    ) {
-      return;
-    }
-    this.silentSince ??= performance.now();
-    // Source silence preserves pauses but must not keep an idle speaker's lane forever.
-    // Without source silence, the SDK still owns ordinary packet-starvation retirement.
-    if (activity.sinkAudioBytes <= this.lastAudiblePcmEndBytes || this.silenceTimer) {
-      return;
-    }
-    this.silenceTimer = setTimeout(
-      () => {
-        this.silenceTimer = undefined;
-        if (
-          !this.closed &&
-          !this.activity.snapshot().streamEnding &&
-          !this.hasUnplayedAudibleAudio()
-        ) {
-          this.finish("continuous-idle", true);
-        }
-      },
-      Math.max(0, DISCORD_REALTIME_PLAYBACK_IDLE_MS - (performance.now() - this.silentSince)),
-    );
-    this.silenceTimer.unref();
-  }
-
-  private clearTimer(timer: "silenceTimer" | "startupTimer" | "watchdog"): void {
+  private clearTimer(timer: "startupTimer" | "watchdog"): void {
     clearTimeout(this[timer]);
     this[timer] = undefined;
   }

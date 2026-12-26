@@ -10,6 +10,7 @@ import {
   ensureApiKeyFromEnvOrPrompt,
   normalizeOptionalSecretInput,
   type OpenClawConfig,
+  ProviderAuthFailure,
   type SecretInput,
 } from "openclaw/plugin-sdk/provider-auth";
 import { upsertAuthProfileWithLockOrThrow } from "openclaw/plugin-sdk/provider-auth-api-key";
@@ -24,6 +25,8 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { applyProviderConnectionConfig } from "openclaw/plugin-sdk/provider-onboard";
 import { applyProviderDefaultModel } from "openclaw/plugin-sdk/provider-setup";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
+import { sanitizeTerminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { buildLlamaCppAuthProfileRemovalPatch } from "../auth-config.js";
 import { hasLlamaServerAuthorizationHeader } from "./auth-policy.js";
 import { resolveLlamaServerProviderHeaders, resolveLlamaServerRuntimeApiKey } from "./auth.js";
@@ -46,25 +49,64 @@ function selectSetupModelId(discovery: Extract<LlamaServerDiscoveryResult, { kin
   return selectPreferredLocalModelId(ids) ?? ids[0];
 }
 
+function selectManualSetupModelId(
+  discovery: Extract<LlamaServerDiscoveryResult, { kind: "success" }>,
+  server: LlamaServerIdentity,
+) {
+  const modelId = selectSetupModelId(discovery);
+  if (!modelId && setupChatModels(discovery).some((model) => model.failed)) {
+    const label = server.id === LLAMA_CPP_SERVER.id ? "llama-server" : server.label;
+    throw new Error(
+      `${label} reported a model load failure at ${discovery.endpoint.origin}. Check the server logs, then retry setup.`,
+    );
+  }
+  return modelId;
+}
+
 function describeDiscoveryFailure(
   result: Exclude<LlamaServerDiscoveryResult, { kind: "success" }>,
   server: LlamaServerIdentity,
 ): string {
   const label = server.id === LLAMA_CPP_SERVER.id ? "llama-server" : server.label;
-  const nextStep =
-    server.id === LLAMA_CPP_SERVER.id
-      ? ""
-      : " Open the Llama app (https://llama.app/), then retry.";
+  const app = server.id === LLAMA_APP_SERVER.id;
+  const checkAddress = app ? " Check the Llama server address and try again." : "";
   switch (result.kind) {
-    case "unreachable":
-      return `${label} could not be reached at ${result.endpoint.origin}.${nextStep}`;
-    case "http-error":
-      return `${label} returned HTTP ${result.status} for ${result.path} at ${result.endpoint.origin}.${nextStep}`;
+    case "unreachable": {
+      const hint = app
+        ? " Make sure Llama is open and the server address is correct."
+        : " Start llama-server or check the URL, then retry setup.";
+      return `${label} could not be reached at ${result.endpoint.origin}.${hint}`;
+    }
+    case "http-error": {
+      let hint = checkAddress;
+      if (app && (result.status === 401 || result.status === 403)) {
+        hint = " Check your API key and access to this server, then retry setup.";
+      } else if (app && result.status === 503) {
+        hint = " Wait for Llama to be ready, then try again.";
+      }
+      return `${label} returned HTTP ${result.status} for ${result.path} at ${result.endpoint.origin}.${hint}`;
+    }
     case "invalid-response":
-      return `${label} returned an invalid response from ${result.path} at ${result.endpoint.origin}.${nextStep}`;
+      return `${label} returned an invalid response from ${result.path} at ${result.endpoint.origin}.${checkAddress}`;
     default:
       throw new Error("Unexpected llama-server discovery result");
   }
+}
+
+function interactiveDiscoveryError(
+  result: Exclude<LlamaServerDiscoveryResult, { kind: "success" }>,
+  server: LlamaServerIdentity,
+): Error {
+  const providerDetail = describeDiscoveryFailure(result, server);
+  if (server.id === LLAMA_APP_SERVER.id) {
+    if (result.kind === "http-error" && (result.status === 401 || result.status === 403)) {
+      return new ProviderAuthFailure("grant_rejected", { providerDetail });
+    }
+    if (result.kind === "unreachable") {
+      return new ProviderAuthFailure("network", { providerDetail });
+    }
+  }
+  return new Error(providerDetail);
 }
 
 function stripAuthOverrides(
@@ -168,6 +210,7 @@ function buildExistingProviderConfig(
   params: {
     config: OpenClawConfig;
     discovery: Extract<LlamaServerDiscoveryResult, { kind: "success" }>;
+    modelId: string;
     resetEndpoint: boolean;
     persistence: AuthPersistence<unknown>;
   },
@@ -179,8 +222,6 @@ function buildExistingProviderConfig(
     params.persistence.kind === "preserve"
       ? endpointSafe
       : stripAuthOverrides(endpointSafe, params.persistence.kind === "upsert");
-  // A refreshable connection saves no model rows. Persist successful keyless setup explicitly
-  // so inference does not depend on inferring a synthetic credential from a populated catalog.
   const keyless =
     params.persistence.kind === "remove"
       ? !hasLlamaServerAuthorizationHeader(existing?.headers)
@@ -200,10 +241,16 @@ function buildExistingProviderConfig(
       providerId: server.id,
       api: "openai-completions",
       baseUrl,
-      catalogModels: params.discovery.models.map(({ config }) => config),
+      catalogModels: setupChatModels(params.discovery).flatMap(({ config }) => {
+        if (config.inference?.chatEvidence !== "unlikely") {
+          return [config];
+        }
+        // A manual choice can opt into an uncertain row without enrolling siblings.
+        const { inference: _inference, ...selected } = config;
+        return config.id === params.modelId ? [selected] : [];
+      }),
     },
   );
-  // The connection owner decides catalog seeding; auth fields stay with this owner.
   return normalizeLlamaServerProviderConfig(
     {
       ...existing,
@@ -275,7 +322,8 @@ async function removeDefaultAuthProfile(
 
 async function discoverForSetup(
   ctx: ProviderAppGuidedSetupContext,
-  server: LlamaServerIdentity = LLAMA_CPP_SERVER,
+  server: LlamaServerIdentity,
+  availabilityOnly = false,
 ) {
   const provider = ctx.config.models?.providers?.[server.id];
   if (provider?.localService) {
@@ -293,8 +341,6 @@ async function discoverForSetup(
           server,
           config: ctx.config,
         }).catch((error: unknown) => {
-          // An unconfigured local server may accept anonymous discovery. Other auth failures
-          // (for example an unresolved SecretRef) still stop this candidate.
           if (
             !provider?.apiKey &&
             !provider?.auth &&
@@ -311,7 +357,8 @@ async function discoverForSetup(
     const discovery = await discoverLlamaServer({
       server,
       baseUrl: provider?.baseUrl ?? server.defaultOrigin,
-      requireAppListener: server.id === LLAMA_APP_SERVER.id && !provider,
+      requireAppListener: server.id === LLAMA_APP_SERVER.id && (!provider || availabilityOnly),
+      availabilityOnly,
       apiKey,
       headers,
       allowPrivateNetwork: provider?.request?.allowPrivateNetwork,
@@ -326,7 +373,12 @@ async function discoverForSetup(
   }
 }
 
-/** Read-only discovery for the guided local-provider setup ladder. */
+export async function detectLlamaAppAvailability(
+  ctx: ProviderAppGuidedSetupContext,
+): Promise<boolean> {
+  return (await discoverForSetup(ctx, LLAMA_APP_SERVER, true)) !== null;
+}
+
 export async function detectLlamaServerSetup(
   ctx: ProviderAppGuidedSetupContext,
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,
@@ -345,7 +397,6 @@ export async function detectLlamaServerSetup(
   };
 }
 
-/** Rechecks one guided candidate and returns the config needed for a live probe. */
 export async function prepareLlamaServerSetup(
   ctx: ProviderAppGuidedSetupContext & { modelRef: string },
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,
@@ -371,6 +422,98 @@ export async function prepareLlamaServerSetup(
   );
 }
 
+function llamaModelGuidance(app: LlamaServerDiscoveryResult) {
+  if (app.kind === "unreachable") {
+    return "OpenClaw lost its connection to Llama. Reopen Llama on the Gateway computer, then check for models.";
+  }
+  if (app.kind !== "success") {
+    if (app.kind === "http-error" && app.status === 503) {
+      return "Llama is temporarily unavailable. Wait for it to be ready, then check for models.";
+    }
+    throw interactiveDiscoveryError(app, LLAMA_APP_SERVER);
+  }
+  if (app.appLoading) {
+    return "Llama is starting. Wait for it to finish, then check for models.";
+  }
+  if (!app.readyApp) {
+    throw new Error("Llama is not ready. Check its server address, then retry setup.");
+  }
+  if (app.download === "downloading") {
+    return "Llama is downloading a model. Wait for the download to finish on the Gateway computer, then check for models.";
+  }
+  if (app.download === "incomplete") {
+    return "A model download is incomplete. Finish it in Llama on the Gateway computer, then check for models.";
+  }
+  if (setupChatModels(app).some((model) => model.failed)) {
+    return "Llama couldn't load a chat model. Check the error in Llama on the Gateway computer or choose another model, then check for models.";
+  }
+  return [
+    app.models.length
+      ? "None of the available models can be used for chat."
+      : "Llama needs a chat model.",
+    process.platform === "win32"
+      ? "Open Llama on the Gateway computer. Check the size before you choose a chat model to download."
+      : "On the Gateway computer, open Llama from the menu bar. Check the size under Recommended for your Mac or Browse models. Choosing a recommendation starts the download.",
+    "When the download finishes, check for models.",
+  ].join(" ");
+}
+
+async function confirmLlamaModel(ctx: ProviderAuthContext, modelId: string, name?: string) {
+  const id = sanitizeTerminalText(modelId);
+  const displayName = sanitizeTerminalText(name ?? "").trim();
+  // Router IDs often include a repository and quantization. Keep the full ID in the prompt.
+  const repoModel = /^[^/]+\/([^/]+)-GGUF(?::[^/]+)?$/iu.exec(id)?.[1];
+  const label =
+    displayName && displayName !== id ? displayName : (repoModel?.replaceAll("-", " ") ?? id);
+  const choice = await ctx.prompter.select({
+    message: `Use ${id} for chat in OpenClaw?`,
+    options: [
+      { value: "use", label: `Use ${label}` },
+      { value: "cancel", label: "Cancel" },
+    ],
+    initialValue: "cancel",
+  });
+  if (choice !== "use") {
+    throw new WizardCancelledError();
+  }
+  ctx.signal?.throwIfAborted();
+}
+
+async function guideLlamaAppSetup(
+  ctx: ProviderAuthContext,
+  discoverApp: () => Promise<LlamaServerDiscoveryResult>,
+) {
+  let app = await discoverApp();
+  if (app.kind === "unreachable" || (app.kind === "success" && !app.readyApp && !app.appLoading)) {
+    // An empty compatible server alone does not establish a local Llama installation.
+    return undefined;
+  }
+  while (true) {
+    ctx.signal?.throwIfAborted();
+    if (app.kind === "success" && app.readyApp) {
+      const modelId = selectSetupModelId(app);
+      if (modelId) {
+        const model = app.models.find(({ config }) => config.id === modelId);
+        await confirmLlamaModel(ctx, modelId, model?.config.name);
+        return { discovery: app, modelId };
+      }
+    }
+    const choice = await ctx.prompter.select({
+      message: llamaModelGuidance(app),
+      options: [
+        { value: "retry", label: "Check for models" },
+        { value: "cancel", label: "Cancel" },
+      ],
+      initialValue: "retry",
+    });
+    if (choice !== "retry") {
+      throw new WizardCancelledError();
+    }
+    ctx.signal?.throwIfAborted();
+    app = await discoverApp();
+  }
+}
+
 export async function runLlamaServerSetup(
   ctx: ProviderAuthContext,
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,
@@ -379,7 +522,6 @@ export async function runLlamaServerSetup(
   const serverName = server.id === LLAMA_CPP_SERVER.id ? "llama-server" : `${server.label} server`;
   const baseUrl = await ctx.prompter.text({
     message: `${server.label} URL`,
-    // Prefill only a saved URL: a prefilled default makes typed input append to it.
     initialValue: existing?.baseUrl
       ? resolveLlamaServerEndpoint(existing.baseUrl, server).origin
       : undefined,
@@ -457,25 +599,35 @@ export async function runLlamaServerSetup(
     }
   }
 
-  const discovery = await discoverLlamaServer({
-    server,
-    baseUrl: endpoint.inferenceBaseUrl,
-    apiKey,
-    headers,
-    allowPrivateNetwork: existing?.request?.allowPrivateNetwork,
-    signal: ctx.signal,
-    useRuntimeDefaults: false,
-  });
+  const discover = (requireAppListener = false) =>
+    discoverLlamaServer({
+      server,
+      baseUrl: endpoint.inferenceBaseUrl,
+      apiKey,
+      headers,
+      allowPrivateNetwork: existing?.request?.allowPrivateNetwork,
+      signal: ctx.signal,
+      useRuntimeDefaults: false,
+      requireAppListener,
+    });
+  let discovery = await discover();
   if (discovery.kind !== "success") {
-    throw new Error(describeDiscoveryFailure(discovery, server));
+    throw interactiveDiscoveryError(discovery, server);
   }
-  const modelId = selectSetupModelId(discovery);
+  let modelId = selectSetupModelId(discovery);
+  if (!modelId && server.id === LLAMA_APP_SERVER.id) {
+    const guided = await guideLlamaAppSetup(ctx, () => discover(true));
+    if (guided) {
+      ({ discovery, modelId } = guided);
+    }
+  }
+  modelId ??= selectManualSetupModelId(discovery, server);
   if (!modelId) {
     throw new Error(
       `No ${serverName} text models were found at ${discovery.endpoint.origin}.` +
         (server.id === LLAMA_CPP_SERVER.id
           ? ""
-          : " Choose and download a model in Llama, then retry."),
+          : " Check the server address and available chat models, then retry."),
     );
   }
   if (persistence.kind === "remove") {
@@ -563,7 +715,7 @@ async function validateNonInteractiveDiscovery(
     throw new Error(describeDiscoveryFailure(discovery, server));
   }
   const requestedModelId = normalizeOptionalSecretInput(ctx.opts.customModelId);
-  const modelId = requestedModelId ?? selectSetupModelId(discovery);
+  const modelId = requestedModelId ?? selectManualSetupModelId(discovery, server);
   if (!modelId || !setupChatModels(discovery).some((model) => model.config.id === modelId)) {
     const available = setupChatModels(discovery)
       .map((model) => model.config.id)
@@ -574,7 +726,7 @@ async function validateNonInteractiveDiscovery(
         : `No ${server.id === LLAMA_CPP_SERVER.id ? "llama-server" : server.label} text models were found at ${discovery.endpoint.origin}.` +
             (server.id === LLAMA_CPP_SERVER.id
               ? ""
-              : " Choose and download a model in Llama, then retry."),
+              : " Check the server address and available chat models, then retry."),
     );
   }
   return {
@@ -593,7 +745,6 @@ export async function validateLlamaServerNonInteractive(
   return true;
 }
 
-/** Non-interactive setup with optional API-key persistence. */
 export async function configureLlamaServerNonInteractive(
   ctx: ProviderAuthMethodNonInteractiveContext,
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,

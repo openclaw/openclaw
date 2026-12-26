@@ -230,7 +230,7 @@ nothing else. There are no certificate chains and no list of revoked keys.
 Device keys are per claw origin, so the same browser holds a different D and W at each claw;
 removing "a device" applies to the claw it is removed from.
 
-The Control UI says this before it signs: "Your devices" (account menu) shows who approved each
+The Control UI says this before it signs: "Signed-in devices" (account menu) shows who approved each
 device and names the devices that will lose access with the one being revoked. A removed device
 can come back only with the recovery kit or a fresh approval from a current owner device. This
 browser cannot revoke itself from the Control UI.
@@ -267,14 +267,14 @@ steps 2-4 under the pinned root (`reset.previous_root_pub`) and names that same 
 3. It names the served root (`root_mismatch`), which differs from the previous one
    (`reset_mismatch`).
 4. The served binding is signed by that root (`wrong_signer`, `bad_signature`), for the same claw
-   and hostname (`wrong_claw`, `host_mismatch`), with the same K_srv and K_gw and the reset's
+   and hostname (`wrong_claw`, `host_mismatch`), with the same K_srv, a new K_gw and the reset's
    binding_seq (`reset_mismatch`).
 
 Any failure is reported as `root_mismatch` (the detail names the step), so a forged reset
 still shows the substitution warning. `owner_reset` is not a pass: the client dials nothing,
 stores nothing, and offers to set the browser up again with the new kit. It proves only that
-whoever holds the K_gw this browser already verified changed the root, which is what owner
-reset means.
+the previously pinned K_gw vouched for the root change. Discovery must separately check
+the owner account's code before publication.
 
 The K_gw must come from the pin, not from the descriptor: the previous binding is signed only by
 the old root, and a reset is often done because that root's kit leaked. With the old kit alone,
@@ -296,8 +296,8 @@ Discovery's snapshot (`getSnapshot`, untrusted):
 1. Verify the snapshot under the binding's K_gw (`verifyMembershipSnapshot`).
 2. A verified snapshot names a higher binding_seq than the binding it verified under ->
    `snapshot_ahead`, and nothing of it is stored: only R-signed bindings raise the binding_seq
-   high-water. A re-bind always replaces K_gw, so an honest K_gw never names a binding beyond
-   its own; a stolen one must not be able to retire every binding a client can still verify.
+   high-water. Re-bind and owner reset both replace K_gw. An honest K_gw never names a binding
+   beyond its own; a stolen one must not be able to retire every binding a client can still verify.
 3. A binding below the highest binding_seq this client verified -> `stale_binding`. This is
    how a replaced server key is retired: the new binding's higher binding_seq, not a
    revocation list. A replayed old binding the client never saw replaced is still refused by

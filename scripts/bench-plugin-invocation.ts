@@ -1,4 +1,3 @@
-// Run with pnpm bench:plugins:invocation; opt in with inworld-readiness sync|async.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -100,7 +99,6 @@ async function measureReadiness(hook: ReadinessHook): Promise<ReadinessObservati
   process.env.INWORLD_API_KEY = environmentKey;
   try {
     const registrationStart = performance.now();
-    // The same registration owner exported by plugin-test-runtime, without its unrelated barrel.
     const { registerProviderPlugin, requireRegisteredProvider } =
       await import("../src/test-utils/plugin-registration.js");
     const { default: plugin } = await import("../extensions/inworld/index.js");
@@ -114,7 +112,6 @@ async function measureReadiness(hook: ReadinessHook): Promise<ReadinessObservati
     const registrationMs = performance.now() - registrationStart;
     const provenance = readinessProvenance();
     const hostLoad = loadavg();
-    // No readiness call precedes this entry. Timings include dispatch and the literal-result check.
     const coldCpu = process.cpuUsage();
     const coldStart = performance.now();
     assert.equal(
@@ -190,7 +187,6 @@ function runReadiness(hook: ReadinessHook) {
   emitBenchmarkReport(observations[0], { json: true, help: false }, () => []);
 }
 
-// The collection protocol binds these declared hashes to Git revisions; rows cannot choose them.
 function reportReadiness(args: string[]) {
   assert.equal(
     args.length,
@@ -259,7 +255,6 @@ async function runSyntheticBenchmarks() {
     return owner;
   }
 
-  // Synthetic registered shapes isolate invocation overhead from network/storage work.
   const channel = instance("channel-fixture");
   const onEvent = (value: number) => value + 1;
   const channelView = channel.wrap({

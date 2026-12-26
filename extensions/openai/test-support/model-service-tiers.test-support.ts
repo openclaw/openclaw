@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import { OPENAI_CODEX_RESPONSES_BASE_URL } from "../base-url.js";
 import type { runCatalogWithFetchGuard as RunCatalog } from "./live-catalog.test-support.js";
 
-/** Register in the provider suite so its auth mocks and cache-reset hooks remain authoritative. */
 export function registerOpenAIServiceTierCatalogTests({
   runCatalogWithFetchGuard,
 }: {
@@ -38,6 +37,16 @@ export function registerOpenAIServiceTierCatalogTests({
         provider: "openai",
         profileId: "openai:tiers",
         status: "ready",
+        modelAudioInput: {
+          api: "openai-chatgpt-responses",
+          baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
+          byModel: {
+            "synthetic-tier-model": false,
+            "synthetic-empty": false,
+            "synthetic-unknown": false,
+            "synthetic-invalid": false,
+          },
+        },
         modelServiceTiers: [
           ["synthetic-tier-model", ["ultrafast", "priority"]],
           ["synthetic-empty", []],

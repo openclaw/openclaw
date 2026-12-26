@@ -52,10 +52,10 @@ it("does not report a session authority refusal as a model fallback candidate", 
 
 it.each([
   ["Gateway shutdown", () => new GatewayDrainingError()],
-  ["Stop", () => createAgentRunDirectAbortError(true)],
+  ["Stop", () => createAgentRunDirectAbortError("user-stop")],
   [
     "client Stop RPC",
-    () => Object.assign(createAgentRunDirectAbortError(), { gatewayStopReason: "rpc" }),
+    () => Object.assign(createAgentRunDirectAbortError("rpc"), { gatewayStopReason: "rpc" }),
   ],
   [
     "unavailable memory persistence tools",
@@ -112,7 +112,7 @@ it("reports the owner's aborted operation as interrupted", async () => {
 });
 
 it.each([
-  createAgentRunDirectAbortError(),
+  createAgentRunDirectAbortError("rpc"),
   createAgentRunRestartAbortError(),
   new DOMException("deadline", "TimeoutError"),
   new DOMException("unrelated provider abort", "AbortError"),
@@ -135,4 +135,39 @@ it.each([
     expect.stringContaining("lane task error: lane=nested"),
     expect.any(Object),
   );
+});
+
+function laneErrorLines() {
+  return diag.error.mock.calls
+    .map(([message]) => String(message))
+    .filter((message) => message.startsWith("lane task error:"));
+}
+
+it("reports a nested lane task failure once", async () => {
+  const error = new Error("provider timeout");
+  await expect(
+    enqueueCommandInLane("outer", () =>
+      enqueueCommandInLane("inner", async () => {
+        throw error;
+      }),
+    ),
+  ).rejects.toBe(error);
+
+  expect(laneErrorLines()).toEqual([expect.stringContaining("lane task error: lane=inner ")]);
+});
+
+it("reports independent tasks that reject with one shared error", async () => {
+  const error = new Error("shared provider outage");
+  const fail = async () => {
+    throw error;
+  };
+  await Promise.all([
+    expect(enqueueCommandInLane("first", fail)).rejects.toBe(error),
+    expect(enqueueCommandInLane("second", fail)).rejects.toBe(error),
+  ]);
+
+  expect(laneErrorLines()).toEqual([
+    expect.stringContaining("lane task error: lane=first "),
+    expect.stringContaining("lane task error: lane=second "),
+  ]);
 });

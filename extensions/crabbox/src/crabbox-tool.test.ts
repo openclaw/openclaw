@@ -67,6 +67,7 @@ function fixture(toolContext = context) {
       subscribeSessionChanges: unexpected,
       readSessionFacts: unexpected,
       withSessionFacts: unexpected,
+      notifyPage: unexpected,
       appendAgentMessage: unexpected,
       openPluginPanel: unexpected,
     },
@@ -178,12 +179,14 @@ describe("Crabbox conversation tool", () => {
       expect(result.content[0]).toMatchObject({ text: expect.stringContaining(fragment) });
     }
     if (action === "stop") {
+      expect(tool.getExecutionTimeoutMs?.({ action })).toBe(600_000);
       expect(result.content[0]).toMatchObject({ text: expect.not.stringContaining("released") });
     }
     expect(result.details).toBe(response);
   });
 
   it("publishes one update before create I/O", async () => {
+    expect(tool.getExecutionTimeoutMs?.({ action: "create" })).toBe(1_230_000);
     const onUpdate = vi.fn();
     request.mockImplementation(async () => {
       expect(onUpdate).toHaveBeenCalledTimes(1);
@@ -222,6 +225,11 @@ describe("Crabbox conversation tool", () => {
     await expect(
       tool!.execute("aborted", { action: "create" }, AbortSignal.abort(), onUpdate),
     ).rejects.toThrow();
+    for (const timeoutMs of [0, 600_001, "bad"]) {
+      const args = { action: "exec", argv: ["true"], timeoutMs };
+      expect(() => tool.getExecutionTimeoutMs?.(args)).not.toThrow();
+      await expect(tool.execute("invalid-timeout", args, undefined, onUpdate)).rejects.toThrow();
+    }
     expect(onUpdate).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
   });
@@ -299,20 +307,28 @@ describe("Crabbox conversation tool", () => {
     expect(live.request).not.toHaveBeenCalled();
   });
 
-  it("preserves command and stdin bytes", async () => {
-    const argv = ["node", "-e", "process.stdout.write(process.argv[1])", "  padded\n"];
-    const params = {
-      environmentId: "box",
-      argv,
-      input: "\n payload \n",
-    };
-    await execute("exec", params);
-    expect(request).toHaveBeenCalledWith(
-      "environments.session.exec",
-      { action: "run", ...params },
-      expect.anything(),
-    );
-  });
+  it.each([
+    { timeoutMs: undefined, executionBudget: 1_935_000 },
+    { timeoutMs: 540_000, executionBudget: 2_355_000 },
+  ])(
+    "preserves command bytes and its execution budget ($timeoutMs)",
+    async ({ timeoutMs, executionBudget }) => {
+      const argv = ["node", "-e", "process.stdout.write(process.argv[1])", "  padded\n"];
+      const params = {
+        environmentId: "box",
+        argv,
+        input: "\n payload \n",
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      };
+      expect(tool.getExecutionTimeoutMs?.({ action: "exec", ...params })).toBe(executionBudget);
+      await execute("exec", params);
+      expect(request).toHaveBeenCalledWith(
+        "environments.session.exec",
+        { action: "run", ...params },
+        { timeoutMs: executionBudget, scopes: ["operator.admin"] },
+      );
+    },
+  );
 
   it("replays background identity and stops only that process", async () => {
     await tool!.execute("launch", backgroundStart);

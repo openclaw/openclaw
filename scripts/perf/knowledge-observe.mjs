@@ -1,30 +1,3 @@
-/**
- * Knowledge observe owner benchmark (synthetic SQLite and Markdown only).
- * Run from the repo root:
- * ITERATIONS=2000 node --expose-gc --import ./scripts/tsx.mjs scripts/perf/knowledge-observe.mjs [baseline-storage-base.ts baseline-identity-store.ts]
- * Repeat in AB/BA order; SAMPLE=1 measures allocation separately; PROFILE_SQL=1
- * attributes statement time in an instrumented pass. RECORDS defaults to 1000.
- * TOMBSTONES adds unavailable observation rows to exercise depleted stores.
- * BODY_REPEATS controls record text size (default 150; 650 is about 18 KiB).
- * REVISIONS controls retained revisions (default 10). Every tenth record ends
- * with two conversions; the next is operator-authored. Holds time successful
- * BEGIN through COMMIT, excluding lock acquisition. Each sample reports CPU and
- * wall time. Acceptance: unchanged results/state, lower hold median and p95,
- * no >20% regression in owner CPU, elapsed time or sampled JS allocation.
- * Run serial ABBA arms (>=5 observations each); the repeated arms are A/A controls.
- *
- * Assumed store: 1,000 current 4 KiB records, ten revisions per record and 10,000
- * completed journal plans. These are scale assumptions, not measured Team counts.
- * Setup and digest checks are excluded. The public scanner validates the fixture
- * first; timed calls isolate its synchronous observe callback with unchanged
- * records, as during a rescan after an unrelated file changes. Git is disabled.
- * This measures worker CPU and JS allocation, not Gateway main-thread latency or
- * native SQLite allocation. Sampling includes objects collected during the run.
- * State and returned-record digests must match between base and candidate.
- * With at least three records, post-timing edits/rename/delete/restore run through
- * the public scanner with a fixed ISO clock and produce a second state digest.
- * Fixture files live under .local and are removed even after an assertion fails.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -249,7 +222,6 @@ try {
   }
   const storage = new StorageBase(cfg, store),
     evidence = new EvidenceInspector(path.join(dir, "private"));
-  // First reproduce through the public scanner; subsequent samples isolate the synchronous observe owner.
   const scanned = await storage.run(access, (v) => v.scan());
   assert.equal(scanned.records.length, n);
   assert.equal(scanned.issues.length, 0, JSON.stringify(scanned.issues.slice(0, 2)));

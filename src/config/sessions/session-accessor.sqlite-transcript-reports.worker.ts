@@ -53,7 +53,6 @@ export type TranscriptReportWorkerTarget = {
   >;
 };
 
-/** Domain binding borrows the existing SQLite broker's canonical writer. */
 export function bindSqliteWorkerBackend(
   target: TranscriptReportWorkerTarget,
   context: {
@@ -123,11 +122,17 @@ export function bindSqliteWorkerBackend(
               return ok("cold");
             }
             prepared = {
-              facts: prepareTranscriptReportSelection(database, resolved, command.input),
+              facts: prepareTranscriptReportSelection(
+                database,
+                resolved,
+                command.input,
+                version.generation,
+              ),
               version,
             };
             return ok(prepared.facts);
           },
+          { operationLabel: "session.transcript.report.prepare" },
         );
       }
       return runOpenClawAgentWriteTransaction<

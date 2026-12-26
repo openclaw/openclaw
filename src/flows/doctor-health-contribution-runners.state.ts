@@ -11,7 +11,6 @@ import {
   renderStructuredHealthFindings,
 } from "./doctor-health-contribution.js";
 
-/** The repair rewrites exactly the manifests this collects. */
 export async function checkLegacyPluginManifestPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
@@ -24,7 +23,6 @@ export async function checkLegacyPluginManifestPending(
     import("../commands/doctor-live-store-pending.js"),
     import("../state/openclaw-state-db.paths.js"),
   ]);
-  // Manifest discovery reads the installed plugin index from the state database.
   return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath()], () =>
     collectLegacyPluginManifestContractMigrations({ config: ctx.cfg, env: process.env }).length > 0
       ? "work"
@@ -71,8 +69,6 @@ export async function runCodexSessionRouteHealth(ctx: DoctorHealthFlowContext): 
     await import("../commands/doctor/shared/codex-route-warnings.js");
   const blockedModelIdentities = new Set(ctx.configResult.blockedCodexModelIdentities);
   if (ctx.prompter.shouldRepair && !ctx.configResultWriteCommitted) {
-    // External reporting reloads cfg. A legacy updater can leave an unpublished
-    // candidate in cfg. Saved selections still refer to the persisted catalog.
     const persisted = ctx.externalConfigRepairsPending
       ? ctx.cfg
       : (ctx.configResult.referenceSource?.resolved ?? ctx.cfg);
@@ -87,6 +83,9 @@ export async function runCodexSessionRouteHealth(ctx: DoctorHealthFlowContext): 
   }
   const result = await maybeRepairCodexSessionRoutes({
     cfg: ctx.cfg,
+    ...(ctx.configResult.referenceSource?.resolved
+      ? { preMigrationCfg: ctx.configResult.referenceSource.resolved }
+      : {}),
     modelReplacements: ctx.options.modelReplacements,
     ...(ctx.configResult.retiredModelRefConfig
       ? { retiredModelRefConfig: ctx.configResult.retiredModelRefConfig }
@@ -116,7 +115,7 @@ export async function runSessionTranscriptsHealth(ctx: DoctorHealthFlowContext):
     cfg: ctx.cfg,
     env: ctx.env ?? process.env,
     shouldRepair: ctx.prompter.shouldRepair,
-    integrityCheck: ctx.options.fullIntegrityCheck ? "full" : "quick",
+    integrityCheck: ctx.options.integrityCheck,
     onWarnings: (warnings) => recordDoctorHealthWarnings(ctx, [], warnings),
     onFindings: (findings) => renderStructuredHealthFindings(ctx, findings),
     ...(ctx.configResult.postSessionPluginMigration
@@ -140,7 +139,7 @@ function sessionTranscriptRepairInputs(ctx: DoctorHealthFlowContext) {
     cfg: ctx.cfg,
     env: ctx.env ?? process.env,
     shouldRepair: ctx.prompter.shouldRepair,
-    integrityCheck: ctx.options.fullIntegrityCheck ? ("full" as const) : ("quick" as const),
+    integrityCheck: ctx.options.integrityCheck,
   };
 }
 
@@ -189,17 +188,6 @@ export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise
       prompter: ctx.prompter,
     }),
   );
-  const { maybeRepairCronInferenceBindings } =
-    await import("../commands/doctor/cron/inference-binding-migration.js");
-  const inference = await measureGatewayBootstrapStep("doctor.legacy-cron.inference", () =>
-    maybeRepairCronInferenceBindings({
-      cfg: ctx.cfg,
-      env: ctx.env,
-      shouldRepair: ctx.prompter.shouldRepair,
-    }),
-  );
-  noteDoctorRepairResult(inference);
-  recordDoctorHealthWarnings(ctx, [], inference.warnings);
   const { noteScheduledContextReport } =
     await import("../commands/doctor/cron/execution-context-check.js");
   await measureGatewayBootstrapStep("doctor.legacy-cron.execution-context", () =>
@@ -207,11 +195,6 @@ export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise
   );
 }
 
-/**
- * Read-only: whether `runLegacyStateHealth` would write. Its two core repairs answer for
- * themselves; the legacy-state migration runs unless preflight already migrated this exact
- * config; the exec-approval cleanup removes only generated grants the store still holds.
- */
 export async function checkLegacyStatePending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
@@ -228,8 +211,6 @@ export async function checkLegacyStatePending(
     !(ctx.options.repair === true || ctx.options.yes === true) ||
     !isDeepStrictEqual(ctx.configResult.preflightLegacyStateConfig, ctx.cfg)
   ) {
-    // The migration then decides through its own detection, whose snapshot read can copy the
-    // state database, so it is not repeated here.
     return "work";
   }
   const [
@@ -246,11 +227,6 @@ export async function checkLegacyStatePending(
   );
 }
 
-/**
- * Read-only: the plugin registry repair's own no-op test. The registry lives in the state
- * database, so it decides only while a connection holds it. The repair still runs that test
- * inside the stop, where the alternative, the plugin lease, writes rows on every run.
- */
 export async function checkPluginRegistryContributionPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
@@ -272,10 +248,6 @@ export async function checkPluginRegistryContributionPending(
   );
 }
 
-/**
- * Read-only: the Telegram General-topic repair's own detection, which opens each agent
- * database. It decides only while a connection holds the stores it reads.
- */
 export async function checkTelegramGeneralTopicConversationsPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
@@ -339,7 +311,6 @@ export async function checkConfiguredPluginInstallReleasePending(
     import("../state/openclaw-state-db.paths.js"),
   ]);
   const inputs = configuredPluginInstallReleaseInputs(ctx);
-  // Plugin install records and metadata snapshots live in the state database.
   return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath(inputs.env)], () =>
     checkConfiguredPluginInstallReleaseStepPending(inputs),
   );

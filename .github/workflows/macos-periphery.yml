@@ -45,6 +45,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: /scripts/native-protocol-inputs.json
+          sparse-checkout-cone-mode: false
           fetch-tags: false
           persist-credentials: false
           submodules: false
@@ -72,12 +75,17 @@ jobs:
 
             // pull_request checks out GitHub's synthetic merge commit. Its first
             // parent is the exact base tree used to produce the tested result.
-            const result = await exec.getExecOutput("git", [
-              "diff",
-              "--quiet",
-              "HEAD^1",
-              "HEAD",
-              "--",
+            const select = async (output, paths) => {
+              const result = await exec.getExecOutput("git", [
+                "diff-tree", "-r", "--quiet", "--no-renames", "HEAD^1", "HEAD", "--", ...paths,
+              ], { ignoreReturnCode: true, silent: true });
+              if (result.exitCode !== 0 && result.exitCode !== 1) {
+                throw new Error(`git diff-tree failed with exit code ${result.exitCode}`);
+              }
+              core.setOutput(output, String(result.exitCode === 1));
+            };
+
+            await select("should-scan", [
               "apps/macos/",
               ".github/workflows/macos-periphery.yml",
               ".github/workflows/ios-periphery-comment.yml",
@@ -86,18 +94,9 @@ jobs:
               "scripts/lib/swift-toolchain.sh",
               ":(exclude)apps/macos/README.md",
               ":(exclude)apps/macos/AGENTS.md",
-            ], { ignoreReturnCode: true, silent: true });
-            if (result.exitCode !== 0 && result.exitCode !== 1) {
-              throw new Error(`git diff failed with exit code ${result.exitCode}`);
-            }
-            core.setOutput("should-scan", String(result.exitCode === 1));
+            ]);
 
-            const iosResult = await exec.getExecOutput("git", [
-              "diff",
-              "--quiet",
-              "HEAD^1",
-              "HEAD",
-              "--",
+            await select("ios-scan", [
               "apps/ios/",
               "apps/shared/OpenClawKit/Sources/",
               "apps/swabble/Sources/SwabbleKit/",
@@ -123,19 +122,10 @@ jobs:
               ":(exclude)apps/ios/VERSIONING.md",
               ":(exclude)apps/ios/fastlane/SETUP.md",
               ":(exclude)apps/ios/fastlane/metadata/README.md",
-            ], { ignoreReturnCode: true, silent: true });
-            if (iosResult.exitCode !== 0 && iosResult.exitCode !== 1) {
-              throw new Error(`git diff failed with exit code ${iosResult.exitCode}`);
-            }
-            core.setOutput("ios-scan", String(iosResult.exitCode === 1));
+            ]);
 
             const protocolInputs = JSON.parse(require("node:fs").readFileSync("scripts/native-protocol-inputs.json", "utf8"));
-            const sharedResult = await exec.getExecOutput("git", [
-              "diff",
-              "--quiet",
-              "HEAD^1",
-              "HEAD",
-              "--",
+            await select("shared-scan", [
               "apps/ios/",
               "apps/macos/",
               "apps/shared/OpenClawKit/",
@@ -160,11 +150,7 @@ jobs:
               ":(exclude)apps/ios/fastlane/metadata/README.md",
               ":(exclude)apps/macos/README.md",
               ":(exclude)apps/macos/AGENTS.md",
-            ], { ignoreReturnCode: true, silent: true });
-            if (sharedResult.exitCode !== 0 && sharedResult.exitCode !== 1) {
-              throw new Error(`git diff failed with exit code ${sharedResult.exitCode}`);
-            }
-            core.setOutput("shared-scan", String(sharedResult.exitCode === 1));
+            ]);
 
   macos-index:
     name: Build macOS Periphery reports
@@ -176,6 +162,8 @@ jobs:
       app-failure: ${{ steps.app-report.outputs.should-fail }}
       shared-complete: ${{ steps.build.outcome == 'success' && steps.shared-scan.outcome == 'success' && steps.shared-upload.outcome == 'success' }}
       shared-status: ${{ steps.shared-scan.outputs.status }}
+      shared-artifact-id: ${{ steps.shared-upload.outputs.artifact-id }}
+      shared-attempt: ${{ github.run_attempt }}
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -427,6 +415,8 @@ jobs:
       app-failure: ${{ steps.app-report.outputs.should-fail }}
       shared-complete: ${{ steps.build.outcome == 'success' && steps.shared-scan.outcome == 'success' && steps.shared-upload.outcome == 'success' }}
       shared-status: ${{ steps.shared-scan.outputs.status }}
+      shared-artifact-id: ${{ steps.shared-upload.outputs.artifact-id }}
+      shared-attempt: ${{ github.run_attempt }}
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -671,7 +661,6 @@ jobs:
             cp "$output_dir/periphery.stdout.json" "$output_dir/periphery.json"
           fi
 
-      # Resolve this producer's actual attempt when a partial rerun keeps its result.
       - name: Upload iOS consumer report
         id: shared-upload
         if: ${{ !cancelled() && needs.scope.outputs.shared-scan == 'true' }}
@@ -708,7 +697,7 @@ jobs:
 
   intersect:
     name: Intersect shared OpenClawKit dead code
-    needs: [scope, scan-ios-shared, scan-macos]
+    needs: [scope, ios-index, macos-index, scan-ios-shared, scan-macos]
     if: ${{ always() && needs.scope.outputs.shared-scan == 'true' && needs.scan-ios-shared.result != 'cancelled' && needs.scan-macos.result != 'cancelled' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -723,8 +712,14 @@ jobs:
           persist-credentials: false
           submodules: false
 
-      - name: Resolve producing attempts
+      # A partial rerun retains each upload receipt with its producing job.
+      - name: Verify shared report artifacts
         id: producers
+        env:
+          IOS_ARTIFACT_ID: ${{ needs.ios-index.outputs.shared-artifact-id }}
+          IOS_ATTEMPT: ${{ needs.ios-index.outputs.shared-attempt }}
+          MACOS_ARTIFACT_ID: ${{ needs.macos-index.outputs.shared-artifact-id }}
+          MACOS_ATTEMPT: ${{ needs.macos-index.outputs.shared-attempt }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
@@ -734,73 +729,24 @@ jobs:
             if (run.head_sha !== (context.payload.pull_request?.head.sha ?? context.sha)) {
               throw new Error("Periphery producer head does not match this run");
             }
-            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-              owner, repo, run_id, filter: "all", per_page: 100,
-            });
-            // Keep this selector identical at the trusted workflow_run comment boundary.
-            const producerAttempt = (name) => {
-              const normalizeName = (value) => typeof value === "string" ? value.replace(/^scan \/ /, "") : value;
-              const candidates = jobs.filter((job) => normalizeName(job.name) === name);
-              const attempts = new Set();
-              for (const job of candidates) {
-                if (!Number.isSafeInteger(job.run_attempt) || job.run_attempt < 1 || attempts.has(job.run_attempt)) {
-                  throw new Error(`Missing or ambiguous Periphery producer attempt for ${name}`);
-                }
-                attempts.add(job.run_attempt);
-              }
-              const timestamp = (value, nullable = false) => {
-                if (value === null && nullable) return null;
-                if (typeof value !== "string" || !value.trim() || !Number.isFinite(Date.parse(value))) return;
-                return new Date(value).toISOString();
-              };
-              const executionKey = (job) => {
-                const started = timestamp(job.started_at);
-                const completed = timestamp(job.completed_at);
-                if (job.run_id !== run_id || job.head_sha !== run.head_sha || job.status !== "completed" ||
-                    typeof job.conclusion !== "string" || !job.conclusion || !started || !completed ||
-                    !Array.isArray(job.steps) || !job.steps.length) return;
-                const steps = [];
-                let previousNumber = 0;
-                for (const step of job.steps) {
-                  const skipped = step.conclusion === "skipped";
-                  const start = timestamp(step.started_at, skipped);
-                  const end = timestamp(step.completed_at, skipped);
-                  if (!Number.isSafeInteger(step.number) || step.number <= previousNumber ||
-                      typeof step.name !== "string" || !step.name || step.status !== "completed" ||
-                      typeof step.conclusion !== "string" || !step.conclusion ||
-                      start === undefined || end === undefined) return;
-                  previousNumber = step.number;
-                  steps.push([step.number, step.name, step.status, step.conclusion, start, end]);
-                }
-                return JSON.stringify([job.run_id, job.head_sha, normalizeName(job.name),
-                  job.status, job.conclusion, started, completed, steps]);
-              };
-              const latest = candidates.reduce((selected, job) =>
-                !selected || job.run_attempt > selected.run_attempt ? job : selected, undefined);
-              const key = latest && executionKey(latest);
-              if (!key) throw new Error(`Missing or invalid Periphery producer execution for ${name}`);
-              // Reruns can project one physical execution into several logical attempts.
-              // Only its earliest identical, complete execution owns the artifact suffix.
-              return Math.min(...candidates.filter((job) => executionKey(job) === key).map((job) => job.run_attempt));
-            };
             const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
               owner, repo, run_id, per_page: 100,
             });
-            for (const [platform, name] of [
-              ["ios", "Build iOS Periphery reports"],
-              ["macos", "Build macOS Periphery reports"],
+            for (const [platform, id, attempt] of [
+              ["ios", process.env.IOS_ARTIFACT_ID, process.env.IOS_ATTEMPT],
+              ["macos", process.env.MACOS_ARTIFACT_ID, process.env.MACOS_ATTEMPT],
             ]) {
-              const attempt = producerAttempt(name);
               const artifactName = `shared-periphery-${platform}-${run_id}-${attempt}`;
               const matches = artifacts.filter((item) => item.name === artifactName);
               const artifact = matches[0];
-              if (matches.length !== 1 || !Number.isSafeInteger(artifact.id) || artifact.id < 1 ||
+              if (!/^[1-9][0-9]*$/.test(attempt) || Number(attempt) > context.runAttempt ||
+                  matches.length !== 1 || !Number.isSafeInteger(artifact.id) || artifact.id < 1 ||
+                  String(artifact.id) !== id ||
                   artifacts.filter((item) => item.id === artifact.id).length !== 1 ||
                   artifact.workflow_run?.id !== run_id || artifact.workflow_run?.head_sha !== run.head_sha ||
                   artifact.expired !== false) {
                 throw new Error(`Missing or invalid ${artifactName} artifact`);
               }
-              core.setOutput(`${platform}-attempt`, String(attempt));
               core.setOutput(`${platform}-artifact-id`, String(artifact.id));
             }
 
@@ -819,7 +765,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Intersect exact Swift identities

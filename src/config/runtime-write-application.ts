@@ -11,24 +11,24 @@ import {
 } from "./runtime-snapshot.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
+type DeferredApplication = { status: "deferred"; reason: string; appliesWhen: string };
+
 export type RuntimeConfigWriteApplicationStatus =
   | "applied"
   | "applied-restart-required"
-  // Restart admission accepted the saved config; the current runtime is not updated.
   | "restart-pending"
   | "superseded"
   | "failed"
   | "stopped"
   | "unclaimed"
-  | { status: "deferred"; reason: string; appliesWhen: string };
+  | DeferredApplication;
 
 export type RuntimeConfigWriteApplicationClaim = {
   settle: (status: RuntimeConfigWriteApplicationStatus) => void;
+  acknowledgeDeferred?: (status: DeferredApplication) => void;
   isCarriedBy?: (config: OpenClawConfig) => boolean;
   prepare?: (assertCurrent: () => void) => Promise<void>;
   requireImmediateApplication?: boolean;
-  // Re-enter only the originating request root so channel drain excludes the RPC awaiting
-  // this receipt; unrelated watcher reloads retain their independent transaction root.
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>;
 };
 
@@ -41,11 +41,13 @@ type RuntimeConfigWriteApplication = {
 
 const runtimeConfigWriteApplications = new WeakMap<object, RuntimeConfigWriteApplication>();
 
-/** Creates a single-owner receipt for one persisted config write. */
 export function createRuntimeConfigWriteApplication(
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>,
-  activation?: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication">,
+  options: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication"> & {
+    allowDeferredAcknowledgement?: boolean;
+  } = {},
 ): RuntimeConfigWriteApplication {
+  const { allowDeferredAcknowledgement, ...activation } = options;
   let claimed = false;
   let settled = false;
   let isCarriedBy: RuntimeConfigWriteApplicationClaim["isCarriedBy"];
@@ -56,7 +58,7 @@ export function createRuntimeConfigWriteApplication(
       return claimed;
     },
     recordConfigChange: (previous, written) => {
-      if (!activation?.prepare && !activation?.requireImmediateApplication) {
+      if (!activation.prepare && !activation.requireImmediateApplication) {
         const patch = createMergePatch(previous, written);
         isCarriedBy = (config) => !settled && !mergePatchConflicts(written, config, patch);
       }
@@ -66,12 +68,16 @@ export function createRuntimeConfigWriteApplication(
         return null;
       }
       claimed = true;
+      const acknowledge = (status: RuntimeConfigWriteApplicationStatus) => {
+        delete claim.runTransaction;
+        delete claim.acknowledgeDeferred;
+        result.resolve(status);
+      };
       const claim: RuntimeConfigWriteApplicationClaim = {
+        ...(allowDeferredAcknowledgement ? { acknowledgeDeferred: acknowledge } : {}),
         settle: (status) => {
           settled = true;
-          // Reply settlement releases the RPC root; retained watcher intent must reacquire admission.
-          delete claim.runTransaction;
-          result.resolve(status);
+          acknowledge(status);
         },
         ...(runTransaction ? { runTransaction } : {}),
         ...activation,
@@ -82,7 +88,6 @@ export function createRuntimeConfigWriteApplication(
   };
 }
 
-/** Attaches a private application receipt without changing the config notification contract. */
 export function attachRuntimeConfigWriteApplication<T extends object>(
   target: T,
   application: RuntimeConfigWriteApplication | undefined,
@@ -93,7 +98,6 @@ export function attachRuntimeConfigWriteApplication<T extends object>(
   return target;
 }
 
-/** Copies a private application receipt when rebuilding an internal write carrier. */
 export function copyRuntimeConfigWriteApplication<T extends object>(
   source: object | undefined,
   target: T,
@@ -104,7 +108,6 @@ export function copyRuntimeConfigWriteApplication<T extends object>(
   );
 }
 
-/** Returns the private application receipt attached to a write or notification. */
 export function getRuntimeConfigWriteApplication(
   target: object,
 ): RuntimeConfigWriteApplication | undefined {

@@ -1,19 +1,26 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import {
   setRuntimeConfigSnapshot,
   clearRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { resolveCliTranscriptResumeStart } from "../config/sessions/cli-session-binding.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
 import { MemoryCliSessionHistoryIndex } from "../gateway/cli-session-history-index-memory.js";
 import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import type { CliNativeReply, CliOutput } from "./cli-output-contracts.js";
 import { transformCliResultText } from "./cli-output-results.js";
 import { createClaudeParser, joinJsonlFrames } from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
+import { createCliTurnInterruptRequest } from "./cli-runner/execute-turn-interrupt.js";
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "./command/claude-cli-project-dir.js";
+import { SessionManager } from "./sessions/session-manager.js";
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
 // mock-isolation: supply parsed output without spawning a backend.
@@ -48,6 +55,55 @@ async function prepareHistoryRun(sessionId: string, runId: string) {
   return { target, context };
 }
 
+it.each(["private", "scheduled", "public"])(
+  "keeps native transcript ownership for a %s reply",
+  async (mode) => {
+    const { target, context } = await prepareHistoryRun("native-visibility", "visibility-run");
+    if (mode === "private") {
+      context.params.privateCompletion = true;
+    } else if (mode === "scheduled") {
+      context.params.inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" };
+    }
+    execute.mockImplementationOnce(async (_context, _session, options) => {
+      const parser = createClaudeParser({ onNativeReply: options.onNativeReply });
+      const block = (uuid: string, text: string) => ({
+        type: "assistant",
+        session_id: "native",
+        uuid,
+        message: {
+          role: "assistant",
+          id: "response",
+          content: [{ type: "text", text }],
+          stop_reason: null,
+        },
+      });
+      parser.push(
+        joinJsonlFrames(block("prefix", "Status: "), block("answer", "Ready."), {
+          type: "result",
+          subtype: "success",
+          result: "Status: Ready.",
+          session_id: "native",
+        }),
+      );
+      parser.finish();
+      return parser.getOutput();
+    });
+    await runPreparedCliAgent(context);
+    const messages = (await loadTranscriptEvents(target)).flatMap((event) =>
+      typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+    );
+    if (mode === "public") {
+      expect(messages).toMatchObject([{ __openclaw: { externalId: "answer" } }]);
+      expect(messages[0]).not.toHaveProperty("display", false);
+    } else {
+      expect(messages).toMatchObject([
+        { display: false, __openclaw: { externalId: "prefix" } },
+        { display: false, __openclaw: { externalId: "answer" } },
+      ]);
+    }
+  },
+);
+
 it("anchors a silent Claude final without delivering its text", async () => {
   const { target, context } = await prepareHistoryRun("silent", "silent-run");
   context.params.messageChannel = "webchat";
@@ -67,7 +123,135 @@ it("anchors a silent Claude final without delivering its text", async () => {
   ]);
 });
 
-// Completed held answers are not narration: canonical consumers need both results.
+it.each(["current", "missing", "other run"] as const)(
+  "publishes a receipt checkpoint only on its delivered row (mirror: %s)",
+  async (mirror) => {
+    const { target, context } = await prepareHistoryRun("source-reply", "source-run");
+    context.params.messageChannel = "webchat";
+    for (const key of mirror === "missing" ? ["progress-send"] : ["progress-send", "final-send"]) {
+      await appendAssistantMessageToSessionTranscript({
+        ...target,
+        expectedSessionId: target.sessionId,
+        runId: key === "final-send" && mirror === "other run" ? "earlier" : context.params.runId,
+        idempotencyKey: key,
+        text: "Ready.",
+      });
+    }
+    const narration: CliNativeReply = {
+      timestamp: 1,
+      cliSessionId: "native",
+      externalId: "send-uuid",
+      text: "Sending the answer.",
+    };
+    execute.mockImplementationOnce(async (_context, _session, options) => {
+      options?.onNativeReply?.(narration);
+      return {
+        text: "",
+        sessionId: "native",
+        resumeCheckpointId: "send-uuid",
+        usage: { input: 10, output: 2 },
+        ...createCliTurnInterruptRequest().sourceReplyEvidence(
+          {
+            mirrorKey: "final-send",
+            nativeCheckpoint: { assistantId: "send-uuid", resultId: "receipt-uuid" },
+          },
+          "send-uuid",
+        ),
+        messagingToolSourceReplyPayloads: [
+          {
+            text: "Ready.",
+            transcriptOwner: true,
+            idempotencyKey: "final-send",
+            sourceReplyFinal: true,
+          },
+        ],
+      };
+    });
+    const result = await withEnvAsync({ CLAUDE_CONFIG_DIR: context.workspaceDir }, async () => {
+      const dir = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: context.workspaceDir });
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, "native.jsonl"),
+        [
+          {
+            type: "assistant",
+            uuid: narration.externalId,
+            message: {
+              role: "assistant",
+              content: [
+                { type: "text", text: narration.text },
+                {
+                  type: "tool_use",
+                  id: "send",
+                  name: "message",
+                  input: { action: "send", final: true },
+                },
+              ],
+            },
+          },
+          {
+            type: "user",
+            uuid: "receipt-uuid",
+            parentUuid: narration.externalId,
+            message: {
+              role: "user",
+              content: [{ type: "tool_result", tool_use_id: "send", content: "Sent." }],
+            },
+          },
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n") + "\n",
+      );
+      return runPreparedCliAgent(context);
+    });
+    const binding = result.meta.agentMeta?.cliSessionBinding;
+    if (!binding) {
+      throw new Error("Expected a resumable native session");
+    }
+    const expectedId = mirror === "current" ? "receipt-uuid" : "send-uuid";
+    expect(binding.resumeCheckpointId).toBe(expectedId);
+    const entries = (
+      await SessionManager.openBoundedAsync(target, { maxBytes: 64_000, maxEvents: 16 })
+    ).getBranch();
+    const accounting = entries.filter(
+      (entry) =>
+        entry.type === "message" &&
+        "idempotencyKey" in entry.message &&
+        entry.message.idempotencyKey === "cli-usage:source-run",
+    );
+    expect(accounting).toMatchObject([
+      { message: { content: [], display: false, usage: { totalTokens: 12 } } },
+    ]);
+    expect(accounting[0]).not.toHaveProperty("message.__openclaw.externalId");
+    const next = resolveCliTranscriptResumeStart({
+      entries,
+      binding: { ...binding, forkNextResume: true },
+      windowStart: 0,
+    });
+    expect(entries[(next ?? 0) - 1]).toMatchObject({
+      type: "message",
+      message: {
+        ...(mirror === "current"
+          ? { idempotencyKey: "final-send" }
+          : { content: [{ text: narration.text }] }),
+        __openclaw: {
+          runId: "source-run",
+          importedFrom: "claude-cli",
+          cliSessionId: "native",
+          externalId: expectedId,
+        },
+      },
+    });
+    const progress = entries.find(
+      (e) =>
+        e.type === "message" &&
+        "idempotencyKey" in e.message &&
+        e.message.idempotencyKey === "progress-send",
+    );
+    expect(progress).not.toHaveProperty("message.__openclaw.externalId");
+  },
+);
+
 it.each([
   { transformed: false, finalInterim: false },
   { transformed: true, finalInterim: false },
@@ -109,7 +293,6 @@ it.each([
     if (!output) {
       throw new Error("Expected completed CLI output");
     }
-    // The process layer applies output replacements before the runner sees replies or output.
     execute.mockImplementation(async (_context, _session, options) => {
       for (const reply of replies) {
         options?.onNativeReply?.(
@@ -175,7 +358,6 @@ it.each([
     ...(interrupted ? { terminalInterruption: { reason: "aborted" } } : {}),
     ...(yielded ? { yielded: true } : {}),
   };
-  // The process layer applies output replacements before the runner sees the result.
   execute.mockResolvedValue(transformed ? transformCliResultText(parsed, replacements) : parsed);
   if (transformed) {
     context.backendResolved.textTransforms = { output: replacements };
@@ -192,7 +374,6 @@ it.each([
     expect(local[0]).not.toHaveProperty("__openclaw.externalId");
     return;
   }
-  // Narration stays in Claude's native rows; the canonical row is the final message.
   expect(local[0]).toMatchObject({
     content: [{ type: "text", text: transformed ? "Finished" : "Done" }],
     __openclaw: {
@@ -203,7 +384,6 @@ it.each([
   });
   const index = new MemoryCliSessionHistoryIndex();
   index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
-  // Claude wrote these native rows while the turn ran, before the canonical final committed.
   const startedAt = Date.now() - 10_000;
   for (const [offset, uuid, text] of [
     [0, "progress-uuid", "Checking now"],
@@ -222,7 +402,6 @@ it.each([
     });
   }
   index.finish();
-  // Each narration and the final answer appear once; the final is the canonical row.
   expect(index.count).toBe(3);
   expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([null, null, 1]);
   index.close();

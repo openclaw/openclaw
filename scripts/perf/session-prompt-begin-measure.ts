@@ -1,24 +1,3 @@
-/**
- * Measures prompt-series initialization with a resident, synthetic SessionManager.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-prompt-begin-measure.ts
- *   --entries 4096 --iterations 3000 [--allocation] [--disabled]
- * Save the old session-prompt-state.ts with git show, then pass --baseline-source <file>
- * to load that exact owner at its original URL and use its eager entries contract.
- * Run timing and sampled-allocation passes separately, alternating revision order.
- * Preparation/warmup are excluded. This measures branch acquisition + begin, not
- * transcript hydration, writer contention, provider latency, or full Gateway startup.
- * --continuations measures --sessions interleaved prompt pins (default 65, 64 KiB each) over alternating
- * visible/omitted compaction markers, with the same authoritative boundary count.
- * It reports unnecessary series restarts; CPU/allocation are owner costs, not billing.
- * In this mode --baseline-source accepts the current-main owner before the repair.
- * --provider-requests also prepares real Responses requests over distinct frozen
- * 600-message tool histories, measured compaction prefixes and accepted continuations.
- * Test --sessions 65/256 here and 1024 owner-only; histories share immutable payloads,
- * not message identities. Prompts and replay identities are distinct. Exact
- * request/pressure hashes are checked outside timing before and after the loop.
- * Use the same baseline source for both A/A arms, then >=5 alternating A/B arms.
- * This excludes database/workspace scale, provider I/O and full Gateway overhead.
- */
 import assert from "node:assert/strict";
 import { createHash, hash } from "node:crypto";
 import { Session, type HeapProfiler } from "node:inspector/promises";
@@ -27,10 +6,6 @@ import { parseArgs } from "node:util";
 import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
 import { Type } from "typebox";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  captureOpenAIResponsesCompaction,
-} from "../../packages/ai/src/transports/openai-responses-compaction-replay.js";
 import {
   resolveResponsesContinuationRequest,
   type ResponsesContinuationState,
@@ -195,24 +170,15 @@ if (values["provider-requests"]) {
 }
 const providerFixtures = values["provider-requests"]
   ? sessionKeys.map((sessionKey, index) => {
-      const identity = { sessionId: sessionKey, authProfileId: "synthetic-profile" };
-      const options = { ...identity, replayResponsesItemIds: true };
-      const checkpoint = assistant([]);
-      captureOpenAIResponsesCompaction(
-        checkpoint,
-        { type: "compaction", encrypted_content: "synthetic-checkpoint" },
-        0,
-        model,
-        buildOpenAIResponsesReasoningReplayMetadata(model, identity),
-      );
-      freezeJsonSnapshot(checkpoint);
+      const options = {
+        sessionId: sessionKey,
+        authProfileId: "synthetic-profile",
+        replayResponsesItemIds: true,
+      };
       const context: Context = {
         systemPrompt: prompts[index],
         preparedSystemPrompt: prepareSystemPrompt(prompts[index]!),
-        messages: [
-          checkpoint,
-          ...providerHistory.map((message) => freezeJsonSnapshot({ ...message })),
-        ],
+        messages: providerHistory.map((message) => freezeJsonSnapshot({ ...message })),
         tools: [
           {
             name: "lookup",
@@ -263,7 +229,7 @@ function providerRequest(index: number, systemPrompt: string) {
     context,
     contextTokenBudget: 200_000,
     reserveTokens: 0,
-    replay: { model, ...fixture.options },
+    model,
   });
   const full = buildOpenAIResponsesParams(model, context, fixture.options);
   const continued = resolveResponsesContinuationRequest(fixture.continuation, full);
@@ -308,7 +274,6 @@ const getEntries = () => {
   branchReads++;
   return manager.getBranch();
 };
-// The baseline owner predates universal pinning: it takes route parameters and reads the branch.
 type BaselineBegin = (params: {
   state: typeof lease.state;
   routeKey: string;
@@ -339,7 +304,6 @@ function runOne() {
       getEntries,
     });
   }
-  // Every route now pins its series; beginning one no longer reads the branch.
   beginSessionSystemPrompt(lease.state);
   return false;
 }

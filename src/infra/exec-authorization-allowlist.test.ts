@@ -1,10 +1,14 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import {
   makeExecutable,
   makePathEnv,
   makeExecApprovalsTempDir,
 } from "./exec-approvals-test-helpers.js";
 import {
+  buildCwdBoundHashedArgPattern,
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
@@ -24,6 +28,443 @@ function evaluate(
 }
 
 describe.skipIf(process.platform === "win32")("authorization-backed exec allowlist", () => {
+  it.each([
+    "bash -norc script.sh true",
+    "sh -norc script.sh true",
+    "bash -verbose script.sh -c true",
+    "bash -init-file -c true",
+    "bash -rcfile -c true",
+    "bash -e -rcfile 'echo unreviewed' -c true",
+  ])("requires approval for the actual Bash invocation: %s", async (command) => {
+    const result = await evaluate(command);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(true);
+  });
+
+  it.each(["bash -c true", "bash -ec true", "bash -eo pipefail -c true", "bash -norc -c true"])(
+    "keeps ordinary inline commands eligible for the allowlist: %s",
+    async (command) => {
+      expect(await evaluate(command)).toMatchObject({ allowlistSatisfied: true });
+    },
+  );
+
+  it.each([
+    "RANDOM='6+1'; true",
+    "bash -c 'SRANDOM=6+1; true'",
+    "OPTIND+=6+1; true",
+    "HISTCMD=6+1; true",
+    "BASHPID=6+1; true",
+    "bash -c 's=$SECONDS; SECONDS=6+1; true'",
+    "BASH_CMDS=(report ./bin/report); true",
+    "LINENO=6+1; true",
+    String.raw`bash -xc 'PS4="trace-\$? "; true'`,
+    String.raw`dash -xc 'PS4="trace-\$? "; true'`,
+    "zsh -f -c 'HISTSIZE=6+1; true'",
+    "zsh -f -c 'path=(bin); true'",
+    "zsh -f -o PROMPT_SUBST -xc 'PROMPT4=trace; true'",
+    "bash -oo errexit allexport -c 'BASH_ENV=/dev/null; true'",
+    "bash -Oo nullglob allexport -c 'ENV=/dev/null; true'",
+    "bash -ac 'ZDOTDIR=profile; true'",
+    "bash -ac 'BASH_ENV=/dev/null; true'",
+    "bash -o allexport -c 'ENV=/dev/null; true'",
+    "zsh -f -oALL_EXPORT -c 'BASH_ENV=/dev/null; true'",
+    "zsh -f --allexport -c 'ENV=/dev/null; true'",
+    "HISTSIZE=6+1; true",
+    "PATH=bin; bash -c true",
+    "HOME=alternate; true",
+  ])("does not authorize a special assignment through the next command: %s", async (command) => {
+    const result = await evaluate(command);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(true);
+  });
+
+  it("requires independent permission for a wrapper and its neighbors", async () => {
+    const dir = makeExecApprovalsTempDir();
+    const bash = makeExecutable(dir, "bash");
+    const options = {
+      cwd: dir,
+      env: makePathEnv(dir),
+      allowlist: [{ pattern: bash, argPattern: "^-c HOME=other && true$" }],
+    };
+    const wrapper = "bash -c 'HOME=other && true'";
+    expect((await evaluate(wrapper, options)).allowlistSatisfied).toBe(true);
+    for (const command of [
+      `true && ${wrapper.replace("other", "changed")}`,
+      `${wrapper} && unlisted`,
+      `HOME=first; ${wrapper}`,
+      `HOME=first ${wrapper}`,
+    ]) {
+      expect((await evaluate(command, options)).allowlistSatisfied).toBe(false);
+    }
+  });
+
+  it.each([
+    ["ZDOTDIR=fixture; true", { ZDOTDIR: "" }],
+    ["bash +a -c 'ZDOTDIR=fixture; true'", { ZDOTDIR: "prior" }],
+    ["bash -ac 'LD_PRELOAD=fixture; true'", {}],
+    ["bash -ac 'DYLD_LIBRARY_PATH=fixture; true'", {}],
+    ["bash -ac 'GIT_SSH_COMMAND=fixture; true'", {}],
+    ["bash -ac 'GIT_CONFIG_GLOBAL=fixture; true'", {}],
+    ["bash -ac 'GIT_CONFIG_VALUE_0=fixture; true'", {}],
+    ["GIT_SSH_COMMAND=fixture; true", { GIT_SSH_COMMAND: "" }],
+    ["GRADLE_USER_HOME=profile; true", { GRADLE_USER_HOME: "prior" }],
+    ["RUSTUP_HOME=profile; true", { RUSTUP_HOME: "prior" }],
+    ["RUSTUP_TOOLCHAIN=fixture; true", { RUSTUP_TOOLCHAIN: "prior" }],
+    ["KUBECONFIG=fixture; true", { KUBECONFIG: "prior" }],
+    ["CLASSPATH=fixture; true", { CLASSPATH: "prior" }],
+    ["AWS_CONFIG_FILE=fixture; true", { AWS_CONFIG_FILE: "prior" }],
+    ["GIT_PAGER=fixture; true", { GIT_PAGER: "" }],
+    ["MANPAGER=fixture; true", { MANPAGER: "" }],
+    ["MANPAGER=cat; true", { MANPAGER: "prior" }],
+    ["bash -ac 'MANPAGER=fixture; true'", {}],
+    ["bash -ac 'PAGER=fixture; true'", {}],
+    ["bash -ac 'PHPRC=fixture; true'", {}],
+    ["bash -ac 'PYTHONUSERBASE=profile; true'", {}],
+    ["bash -c 'XDG_CONFIG_HOME=profile; true'", { XDG_CONFIG_HOME: "" }],
+    ["PATH=bin\n/bin/sh task.sh", {}],
+  ] as const)("requires independent approval for %s", async (command, env) => {
+    const result = await evaluate(command, {
+      env,
+      allowlist: [{ pattern: "/bin/sh" }],
+    });
+    expect(result.allowlistSatisfied).toBe(false);
+  });
+
+  it("matches the original two-file sed grant without granting a changed program", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [
+        { pattern: makeExecutable(cwd, "sed"), argPattern: "^-nf [.]/one -f [.]/two input$" },
+      ],
+    };
+    expect((await evaluate("sed -nf ./one -f ./two input", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate("sed -nf ./one -f ./three input", options)).allowlistSatisfied).toBe(
+      false,
+    );
+  });
+
+  it("keeps a saved mawk grant bound to its arguments and cwd under AWKPATH", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "mawk");
+    const argv = [pattern, "-f", "one.awk", "-f", "two.awk", "input.txt"];
+    const env = { ...makePathEnv(cwd), AWKPATH: makeExecApprovalsTempDir() };
+    const allowlist = [{ pattern, argPattern: buildCwdBoundHashedArgPattern(argv, cwd) }];
+    const command = argv.join(" ");
+    const options = { cwd, env, allowlist };
+    expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+    expect(
+      (await evaluate(command.replace("one.awk", "./one.awk"), options)).allowlistSatisfied,
+    ).toBe(false);
+    expect((await evaluate(command, { ...options, cwd: env.AWKPATH })).allowlistSatisfied).toBe(
+      false,
+    );
+  });
+
+  it("does not use local mawk identity to approve a remote program search", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const mawk = makeExecutable(cwd, "mawk");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      unknownInheritedEnv: true,
+      remoteAbsolutePaths: true,
+      allowlist: [{ pattern: "*" }],
+    };
+    expect((await evaluate(`${mawk} -f rules.awk`, options)).allowlistSatisfied).toBe(false);
+    expect((await evaluate(`${mawk} -f ./rules.awk`, options)).allowlistSatisfied).toBe(true);
+  });
+
+  it("keeps AWKPATH protection for a mawk alias of gawk", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    fs.symlinkSync(makeExecutable(cwd, "gawk"), path.join(cwd, "mawk"));
+    const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern: "*" }] };
+    const command = "mawk -f one.awk -f two.awk input.txt";
+    expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+    const env = { ...options.env, AWKPATH: makeExecApprovalsTempDir() };
+    expect((await evaluate(command, { ...options, env })).allowlistSatisfied).toBe(false);
+  });
+
+  it("matches literal gawk includes only with an applicable explicit grant", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "gawk");
+    const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern }] };
+    for (const command of [
+      "gawk -i ./lib -f ./rules input",
+      "gawk --include=./lib --file=./rules input",
+    ]) {
+      expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+    }
+    for (const command of ["gawk -i ./l* -f ./rules input", "gawk -i ./lib -f ./r* input"]) {
+      expect((await evaluate(command, options)).allowlistSatisfied).toBe(false);
+    }
+  });
+
+  it.each(["sed", "gsed", "awk", "gawk", "mawk", "nawk"])(
+    "respects explicit multi-file %s grants without using skill trust",
+    async (name) => {
+      const cwd = makeExecApprovalsTempDir();
+      const env = makePathEnv(cwd);
+      const flag = name.endsWith("sed") ? "-nf" : "-f";
+      const command = `${name} ${flag} ./one -f ./two input`;
+      const pattern = makeExecutable(cwd, name);
+      const exact = { pattern, argPattern: `^${flag} [.]/one -f [.]/two input$` };
+      const wildcard = { pattern: "*" };
+      const options = {
+        cwd,
+        env,
+        autoAllowSkills: true,
+        skillBins: [{ name, resolvedPath: pattern }],
+      };
+      for (const allowlist of [
+        [exact],
+        [wildcard],
+        [{ pattern }],
+        [wildcard, exact],
+        [exact, wildcard],
+      ]) {
+        const result = await evaluate(command, { ...options, allowlist });
+        expect(result.allowlistSatisfied).toBe(true);
+        expect(result.allowlistMatches).toEqual([
+          allowlist.includes(wildcard) ? wildcard : allowlist[0],
+        ]);
+      }
+      expect((await evaluate(command, options)).allowlistSatisfied).toBe(false);
+      expect(
+        (await evaluate(command.replace("./two", "./other"), { ...options, allowlist: [exact] }))
+          .allowlistSatisfied,
+      ).toBe(false);
+      expect(
+        (await evaluate(`${name} ${flag} ./one input`, { ...options, allowlist: [{ pattern }] }))
+          .allowlistSatisfied,
+      ).toBe(true);
+    },
+  );
+
+  it("matches the original attached program option without widening an argument grant", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv(cwd);
+    const sed = makeExecutable(cwd, "sed");
+    const options = { cwd, env, allowlist: [{ pattern: sed, argPattern: "^-f[.]/rules input$" }] };
+    expect((await evaluate("sed -f./rules input", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate("sed -f./other input", options)).allowlistSatisfied).toBe(false);
+    expect((await evaluate("sed -f ./rules input", options)).allowlistSatisfied).toBe(false);
+  });
+
+  it.each([
+    "setopt ALLEXPORT",
+    'setopt -m "allexp*"; unsetopt ALLEXPORT',
+    "set -a; set +o ALL_EXPORT",
+  ])("requires a payload grant even after Zsh option changes (%s)", async (options) => {
+    const cwd = makeExecApprovalsTempDir();
+    const zsh = makeExecutable(cwd, "zsh");
+    const result = await evaluate(`zsh -fc '${options}; BASH_ENV=./startup; /bin/bash -c true'`, {
+      cwd,
+      env: makePathEnv(cwd),
+      autoAllowSkills: true,
+      skillBins: [{ name: "zsh", resolvedPath: zsh }],
+    });
+    expect(result.allowlistSatisfied).toBe(false);
+  });
+
+  it("does not authorize an assignment by matching a literal script operand", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv("/bin:/usr/bin");
+    makeExecutable(cwd, "sh");
+    const script = makeExecutable(cwd, "[ab].sh");
+    const options = { cwd, env, allowlist: [{ pattern: script }] };
+    const literal = 'sh "[ab].sh"';
+    const untrusted = await evaluate(literal, { ...options, env: makePathEnv(cwd) });
+    expect(untrusted.allowlistSatisfied).toBe(false);
+    expect(
+      await resolveAllowAlwaysPatternEntries({
+        segments: untrusted.segments,
+        cwd,
+        env: makePathEnv(cwd),
+      }),
+    ).toEqual([]);
+    const direct = await evaluate(literal, options);
+    expect(direct.allowlistSatisfied).toBe(true);
+    expect(
+      await resolveAllowAlwaysPatternEntries({ segments: direct.segments, cwd, env }),
+    ).toMatchObject([{ pattern: script }]);
+    for (const command of [
+      "x=local; sh [ab].sh",
+      "x=local; " + literal,
+      "bash -c 'x=local; " + literal + "'",
+    ]) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(false);
+    }
+  });
+
+  it("resolves equals program options using the owning shell even without a local", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv(cwd);
+    const sed = makeExecutable(cwd, "sed");
+    for (const [owner, operand, allowed] of [
+      ["zsh", "=rules", false],
+      ["zsh", "'=rules'", true],
+      ["bash", "=rules", true],
+    ] as const) {
+      const command = "sed -f " + operand + " input";
+      const result = await evaluate(command, {
+        cwd,
+        env,
+        allowlist: [{ pattern: sed }],
+        shellArgv: [owner, "-c", command],
+      });
+      expect(result.allowlistSatisfied, owner + operand).toBe(allowed);
+    }
+  });
+
+  it("keeps a verified home executable distinct from quoted and changed lookups", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = { ...makePathEnv(cwd), HOME: cwd, OPENCLAW_HOME: cwd };
+    const report = makeExecutable(cwd, "report");
+    const options = { cwd, env, allowlist: [{ pattern: report }] };
+    for (const command of ["~/report", report]) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(true);
+    }
+    for (const command of [
+      '"~/report"',
+      "\\~/report",
+      "x=local; ~/report",
+      "HOME=other; ~/report",
+    ]) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(false);
+    }
+  });
+
+  it("uses the exact script operand for a grant and for persistence", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv("/bin:/usr/bin");
+    const script = makeExecutable(cwd, "task.sh");
+    makeExecutable(cwd, "task.sh ");
+    const options = { cwd, env, allowlist: [{ pattern: script }] };
+    for (const command of [
+      'x=local\nsh "task.sh "',
+      'sh "task.sh "; x=local',
+      'sh " " task.sh',
+      '"sh " task.sh',
+      'sh "' + script + ' "',
+    ]) {
+      const { allowlistSatisfied, segments } = await evaluate(command, options);
+      expect(allowlistSatisfied, command).toBe(false);
+      const entries = await resolveAllowAlwaysPatternEntries({ segments, cwd, env });
+      expect(
+        entries.map((entry) => entry.pattern),
+        command,
+      ).not.toContain(script);
+    }
+    expect((await evaluate("sh task.sh", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate('sh task.sh " data "', options)).allowlistSatisfied).toBe(true);
+  });
+
+  it("distinguishes literal and expanded home paths for grants and persistence", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = { ...makePathEnv("/bin:/usr/bin"), HOME: cwd };
+    const directory = path.join(cwd, "~");
+    fs.mkdirSync(directory);
+    const literal = makeExecutable(directory, "task.sh");
+    const allowlist = [{ pattern: literal }];
+    const selected = await evaluate('sh "~/task.sh"', { cwd, env, allowlist });
+    expect(selected.allowlistSatisfied).toBe(true);
+    expect(
+      await resolveAllowAlwaysPatternEntries({ segments: selected.segments, cwd, env }),
+    ).toMatchObject([{ pattern: literal }]);
+    const script = makeExecutable(cwd, "task.sh");
+    const options = { cwd, env, allowlist: [{ pattern: script }] };
+    const command = "sh ~/task.sh";
+    expect(
+      (await evaluate(command, { ...options, unknownInheritedEnv: true })).allowlistSatisfied,
+    ).toBe(false);
+    expect(
+      (await evaluate(command, { ...options, shellArgv: ["bash", "-lc", command] }))
+        .allowlistSatisfied,
+    ).toBe(false);
+    expect((await evaluate(command, { cwd, env, allowlist })).allowlistSatisfied).toBe(false);
+    const { segments, allowlistSatisfied } = await evaluate(command, options);
+    expect(allowlistSatisfied).toBe(true);
+    expect((await evaluate("sh ~/task.sh report~", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate("sh ~/task.sh ~/report", options)).allowlistSatisfied).toBe(false);
+    const saved = await resolveAllowAlwaysPatternEntries({ segments, cwd, env });
+    expect(saved).toMatchObject([{ pattern: script }]);
+    expect((await evaluate(command, { cwd, env, allowlist: saved })).allowlistSatisfied).toBe(true);
+    for (const other of ["x=local; sh ~/task.sh", "HOME=other; sh ~/task.sh", 'sh "~/task.sh"']) {
+      expect((await evaluate(other, options)).allowlistSatisfied).toBe(false);
+    }
+  });
+
+  it.each([
+    "random='6+1'; home=$HOME; x=(one two); true",
+    "RANDOM=2; true; true",
+    "true; OPTIND=2\ntrue",
+    "bash -c 'PATH=$PATH && true'",
+    "bash -c 'HOME=\"$HOME\"; true'",
+    "dash -xc 'PS4=label; true'",
+    "bash -c 'RANDOM=2 && true'",
+    "bash -c 'RANDOM=2; true; unlisted'",
+  ])("does not use a neighboring grant for %s", async (command) => {
+    const result = await evaluate(command, { shellArgv: ["bash", "-c", command] });
+    expect(result.allowlistSatisfied).toBe(false);
+  });
+
+  it("limits a wrapper grant to the risks inside its arguments", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: makeExecutable(cwd, "bash"), argPattern: "^-c true >/dev/null$" }],
+    };
+    const wrapper = "bash -c 'true >/dev/null'";
+    expect((await evaluate(wrapper, options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate(`true && ${wrapper}`, options)).allowlistSatisfied).toBe(false);
+    for (const suffix of ["; RANDOM=2", "; localValue=2"]) {
+      const command = wrapper + suffix;
+      const result = await evaluate(command, { ...options, shellArgv: ["bash", "-c", command] });
+      expect(result.allowlistSatisfied, command).toBe(false);
+    }
+  });
+
+  it.each(["\r", "\v", "\f"])(
+    "requires approval for shell text containing %j",
+    async (separator) => {
+      if (process.platform === "win32") {
+        return;
+      }
+      const dir = makeExecApprovalsTempDir();
+      const toolPath = makeExecutable(dir, "tool");
+      for (const { command, allowlist } of [
+        { command: `true${separator}#; printf unexpected`, allowlist: [] },
+        { command: `tool arg${separator}#; printf unexpected`, allowlist: [{ pattern: toolPath }] },
+        { command: `sh -c 'true${separator}#; printf unexpected'`, allowlist: [] },
+        {
+          command: `sh -c $'true\\x${separator.charCodeAt(0).toString(16)}#; printf unexpected'`,
+          allowlist: [],
+        },
+      ]) {
+        const result = await evaluate(command, {
+          allowlist,
+          cwd: dir,
+          env: makePathEnv(dir),
+        });
+        expect(result).toMatchObject({ analysisOk: false, allowlistSatisfied: false });
+        expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(
+          true,
+        );
+      }
+    },
+  );
+
+  it("keeps POSIX whitespace eligible for builtin authorization", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const result = await evaluate("true \t# comment\ntrue");
+    expect(result).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+  });
+
   it.each([
     { command: `echo "$HOME"; python3 -c 'print(1)'`, analysisOk: false, first: ["echo", "$HOME"] },
     { command: `sh -c 'echo ok; python3 -c "print(1)"'`, analysisOk: true, first: ["echo", "ok"] },
@@ -61,6 +502,45 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ).toEqual({ kind: "one-shot", reasons: expect.arrayContaining(["no-reusable-pattern"]) });
   });
 
+  const controlReason = "Shell command contains unsupported control characters";
+  const separatorReason = "ambiguous-token-separator";
+  it.each([
+    ["tool -s \v#;touch x", controlReason],
+    ["tool -s \f#;touch x", controlReason],
+    ["tool -s \r#;touch x", controlReason],
+    ["tool -s \\ #;touch x", separatorReason],
+    ["tool -s \\\t#;touch x", separatorReason],
+    ["\v#;touch x", controlReason],
+    ["tool -s ==\ntouch x", separatorReason],
+    ["tool -s ==\r\ntouch x", controlReason],
+    ["tool -s =~\ntouch x", separatorReason],
+  ])(
+    "requires approval when the shell may split tokens differently: %j",
+    async (command, reason) => {
+      const dir = makeExecApprovalsTempDir();
+      const result = await evaluate(command, {
+        allowlist: [{ pattern: makeExecutable(dir, "tool") }],
+        cwd: dir,
+        env: makePathEnv(dir),
+      });
+      expect(result).toMatchObject({ analysisOk: false, allowlistSatisfied: false });
+      expect(result.authorizationPlan).toMatchObject({
+        ok: false,
+        reason,
+      });
+    },
+  );
+
+  it("keeps ordinary separators and comments eligible for the allowlist", async () => {
+    const dir = makeExecApprovalsTempDir();
+    const result = await evaluate("  tool -s  -a\t# note\ntool -v;# note\n", {
+      allowlist: [{ pattern: makeExecutable(dir, "tool") }],
+      cwd: dir,
+      env: makePathEnv(dir),
+    });
+    expect(result).toMatchObject({ allowlistSatisfied: true });
+  });
+
   it.each(["NODE_OPTIONS=--x tool", "NODE_OPTIONS+=--x tool"])(
     "keeps env-assignment preludes prompt-only for allowlisted executables: %s",
     async (command) => {
@@ -93,6 +573,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["echo safe \\\nunsafe", ["echo"], "line-continuation", null],
     ["tr x\n\\id", ["tr"], "line-continuation", null],
     ["y='a[$(id)]'; x=$((y)); :", [], "dynamic-assignment", null],
+    ["label=blue; true", [], "dynamic-assignment", null],
+    ["for ((; 0; )); do true; done", [], "for", [["true"]]],
     ["x[y]=1; true", [], "dynamic-assignment", null],
     ["y='a[$(id)]'; x=([y]=1); true", [], "dynamic-assignment", null],
     ["y='a[$(id)]'; x=([y]+=1); true", [], "dynamic-assignment", null],

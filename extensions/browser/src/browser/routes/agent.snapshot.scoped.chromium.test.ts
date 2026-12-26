@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../../test-support/hanging-loopback-server.js";
 import { useAutoCleanupTempDirTracker } from "../../../test-support.js";
 import { resolveBrowserConfig } from "../config.js";
+import { readTargetId } from "../pw-chromium.test-support.js";
 import { closePlaywrightBrowserConnection } from "../pw-session.js";
 import * as pageCdp from "../pw-session.page-cdp.js";
 import { createBrowserRouteContext, type BrowserServerState } from "../server-context.js";
@@ -310,7 +311,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SCOPED_REFS_E2E === "1")(
           const nativeSend = expectDefined(options.send, "scoped capture CDP session");
           const send: typeof nativeSend = async (method, params) => {
             const response = await nativeSend(method, params);
-            // Hold the real browser's reply before the owner can clear any markers.
             if (method === "DOM.resolveNode") {
               await read.block();
             }
@@ -404,6 +404,100 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SCOPED_REFS_E2E === "1")(
       expect(action.statusCode).toBeGreaterThanOrEqual(400);
       expect(await page.locator("output").textContent()).toBe("");
     });
+
+    const searchBox = '<input aria-label="Search notes">';
+    const messageBox =
+      '<input aria-label="Message" onkeydown="if (event.key === `Enter`) document.querySelector(`output`).textContent = this.value">';
+    const insertMessageBox = (tab: Page) =>
+      tab.locator("input").evaluate((el, html) => {
+        el.insertAdjacentHTML("beforebegin", html);
+      }, messageBox);
+    it.each([
+      {
+        name: "a role snapshot shifts",
+        first: { interactive: true },
+        next: { interactive: true },
+        change: insertMessageBox,
+        keeps: true,
+      },
+      {
+        name: "an ARIA snapshot shifts",
+        first: { format: "aria" },
+        next: { format: "aria" },
+        change: insertMessageBox,
+        keeps: true,
+      },
+      {
+        name: "a message box replaces the search box",
+        first: { interactive: true },
+        next: { interactive: true },
+        change: (tab: Page) =>
+          tab.locator("input").evaluate((el, html) => {
+            el.outerHTML = html;
+          }, messageBox),
+      },
+      {
+        name: "a full snapshot follows an interactive one",
+        html: `${messageBox}${searchBox}`,
+        first: { interactive: true },
+        next: {},
+      },
+      {
+        name: "an interactive snapshot follows a full one",
+        html: `${messageBox}${searchBox}`,
+        first: {},
+        next: { interactive: true },
+      },
+    ])(
+      "never types an old search ref into the message box when $name",
+      async ({ html = searchBox, first, next, change, keeps }) => {
+        const tab = await context.newPage();
+        try {
+          await tab.goto(`http://127.0.0.1:${fixturePort}/`);
+          await tab.setContent(`${html}<output></output>`);
+          const tabId = await readTargetId(tab);
+          const refs = async (query: Record<string, unknown>) => {
+            const result = await capture({ ...query, targetId: tabId });
+            return (name: string) =>
+              expectDefined(
+                result.nodes?.find((node) => node.role === "textbox" && node.name === name)?.ref ??
+                  Object.entries(result.refs ?? {}).find(([, info]) => info.name === name)?.[0],
+                `${name} ref`,
+              );
+          };
+          const type = (ref: string, text: string) =>
+            call("post", "/act", {
+              kind: "type",
+              targetId: tabId,
+              ref,
+              text,
+              submit: true,
+              timeoutMs: 1_000,
+            });
+          const sent = () => tab.locator("output").textContent();
+          const oldRef = (await refs(first))("Search notes");
+          await change?.(tab);
+          const latest = await refs(next);
+          const action = await type(oldRef, "tide tables");
+          expect(await sent()).toBe("");
+          if (keeps) {
+            expect(latest("Search notes")).toBe(oldRef);
+            ok(action);
+            expect(await tab.getByLabel("Search notes").inputValue()).toBe("tide tables");
+          } else {
+            expect(action.statusCode).toBeGreaterThanOrEqual(400);
+            expect(action.body).toMatchObject({
+              error: expect.stringContaining(`Unknown ref "${oldRef}". Run a new snapshot`),
+            });
+          }
+          ok(await type(latest("Message"), "back by six"));
+          expect(await sent()).toBe("back by six");
+        } finally {
+          await tab.close();
+        }
+      },
+      30_000,
+    );
 
     it("keeps a frame URL appendix isolated from parent links", async () => {
       await page.goto(`http://127.0.0.1:${fixturePort}/`);

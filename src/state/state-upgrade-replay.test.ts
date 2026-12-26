@@ -44,7 +44,6 @@ it("replays a shipped plan replacing SQLite, adding a sidecar, and removing an o
   }
   fs.writeFileSync(nextSidecar, '{"upgraded":true}');
   fs.writeFileSync(removed, "obsolete");
-  // This is the durable plan shape written by shipped copy-and-swap upgrades.
   const plan = {
     appVersion,
     ops: [
@@ -91,8 +90,6 @@ it("retains the WAL commit from a shipped interrupted plan before the startup gu
   fs.mkdirSync(path.dirname(next), { recursive: true });
   fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, JSON.stringify({ gateway: { mode: "local" } }));
 
-  // Produce a real WAL-only commit and a coherent staged image, as the shipped
-  // private migration did. The live main is deliberately the pre-commit image.
   {
     using source = new DatabaseSync(path.join(root, "source.sqlite"));
     source.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
@@ -109,9 +106,10 @@ it("retains the WAL commit from a shipped interrupted plan before the startup gu
     expect(fs.statSync(path.join(root, "source.sqlite-wal")).size).toBeGreaterThan(0);
     fs.copyFileSync(path.join(root, "source.sqlite"), live);
     source.exec(`ALTER TABLE worker_session_placements ADD COLUMN confirmed_loss_recovery_json TEXT;
-      PRAGMA user_version = 42;
-      UPDATE schema_meta SET schema_version = 42 WHERE meta_key = 'primary';
-      UPDATE config_machine_state SET value_json = '42'
+      DROP INDEX idx_meeting_transcript_sessions_id;
+      PRAGMA user_version = 43;
+      UPDATE schema_meta SET schema_version = 43 WHERE meta_key = 'primary';
+      UPDATE config_machine_state SET value_json = '43'
         WHERE state_key = 'state.schema.contentVersion';`);
     source.prepare("VACUUM INTO ?").run(next);
     for (const suffix of ["-wal", "-shm"]) {
@@ -127,8 +125,6 @@ it("retains the WAL commit from a shipped interrupted plan before the startup gu
     ],
   };
   fs.writeFileSync(path.join(workDir, "plan.json"), JSON.stringify(plan));
-  // Exact interruption point: applyPlan already preserved/removed the WAL and
-  // removed SHM, but has not renamed the coherent staged database into place.
   fs.linkSync(`${live}-wal`, `${live}-wal.pre-${appVersion}`);
   fs.rmSync(`${live}-wal`);
   fs.rmSync(`${live}-shm`);

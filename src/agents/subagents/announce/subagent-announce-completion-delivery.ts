@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizePendingFinalDeliveryText } from "../../../auto-reply/reply/pending-final-delivery-state.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
+import { createReplyMediaPathNormalizer } from "../../../auto-reply/reply/reply-media-paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../../../gateway/operator-tool-gateway-authority.js";
 import { waitForGatewayDispatch } from "../../../gateway/server-in-process-dispatch.js";
@@ -16,12 +17,15 @@ import {
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../../sessions/input-provenance.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
+import { withChannelReadAuthority } from "../../../shared/channel-read-authority.js";
 import type { SubagentCompletion } from "../../../shared/subagent-completion.js";
+import { resolveAgentWorkspaceDir } from "../../agent-scope.js";
 import { hasVisibleAgentPayload } from "../../embedded-agent-runner/message-visibility.js";
 import { hasVisibleCompletionResult } from "../../internal-event-contract.js";
 import { collectAgentInternalEventMedia, type AgentInternalEvent } from "../../internal-events.js";
 import type { ReplyExpectation } from "../../reply-completion.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
+import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
 import {
   SourceOwnerChangedError,
   summarizeDeliveryError,
@@ -70,8 +74,6 @@ export async function runAnnounceAgentCall(params: {
     ...(gatewayOwner ? [getGatewayContextLifetime(gatewayOwner).signal] : []),
   ]);
   const signal = AbortSignal.any([lifecycleSignal, deadline.signal]);
-  // A private input stays owned by Gateway admission when an observer times out.
-  // Caller or source lifecycle cancellation still stops that underlying turn.
   const executionSignal = params.privateCompletion ? lifecycleSignal : signal;
   const timer =
     params.timeoutMs === undefined
@@ -129,15 +131,11 @@ export async function runAnnounceAgentCall(params: {
                 },
               }
             : {}),
-          // Accepted queue waits belong to session admission; execution belongs to
-          // the requester runtime budget, not the announcement handoff deadline.
           onAccepted: (payload) => {
             clearTimeout(timer);
             params.onAccepted?.(payload);
           },
           onStartOwner: (owner) => {
-            // Private callers still time out their observation while admission keeps custody.
-            // Public handoffs transfer their cancelling deadline at source registration.
             if (!params.privateCompletion && owner.observe()) {
               clearTimeout(timer);
             }
@@ -148,10 +146,8 @@ export async function runAnnounceAgentCall(params: {
               const reason = new SourceOwnerChangedError();
               materializeErrorStack(reason);
               sourceLifecycle.abort(reason);
-              // Classify execution immediately, before Gateway observes cancellation.
-              throw createAgentRunDirectAbortError();
+              throw createAgentRunDirectAbortError("source-changed");
             }
-            // Execution can be observed before acceptance on an already-running replay.
             clearTimeout(timer);
             params.onExecutionStarted?.();
             if (params.typing) {
@@ -190,7 +186,12 @@ export {
   resolvePrivateCompletionDeliveryResult,
 } from "./subagent-announce-obligation.js";
 
-type DirectCompletionContent = { content: string; mediaUrls: string[]; audioAsVoice?: boolean };
+type DirectCompletionContent = {
+  content: string;
+  mediaUrls: string[];
+  audioAsVoice?: boolean;
+  sourceSessionKey?: string;
+};
 
 function collectDirectCompletionContent(params: {
   agentResult?: { payloads?: unknown };
@@ -217,16 +218,11 @@ function collectDirectCompletionContent(params: {
         continue;
       }
       const normalized = normalizeOutboundReplyPayloadCore(record);
-      // Hidden runtime context must not contribute media directives: strip the
-      // protected block before extraction so a MEDIA reference it carries can
-      // never become an attachment; visible directives still deliver.
       const parsed = splitMediaFromOutput(sanitizePendingFinalDeliveryText(normalized.text ?? ""));
       if (parsed.audioAsVoice === true || record.audioAsVoice === true) {
         audioAsVoice = true;
       }
       const text = sanitizePendingFinalDeliveryText(parsed.text);
-      // A result that only reads like the producer's placeholder is still a real
-      // result: absence is recorded on the event fact, never matched here.
       if (text) {
         textParts.push(text);
       }
@@ -258,7 +254,6 @@ function collectDirectCompletionContent(params: {
     if (event?.type !== "task_completion" || event.source !== "subagent" || event.status !== "ok") {
       continue;
     }
-    // Placeholder copy for an absent child result is not deliverable content.
     if (!hasVisibleCompletionResult(event)) {
       continue;
     }
@@ -269,6 +264,7 @@ function collectDirectCompletionContent(params: {
       return {
         content: parsedEvent?.content ?? "",
         mediaUrls: [...mediaUrls],
+        sourceSessionKey: event.childSessionKey,
         ...(parsedEvent?.audioAsVoice ? { audioAsVoice: true as const } : {}),
       };
     }
@@ -279,6 +275,9 @@ function collectDirectCompletionContent(params: {
 export async function deliverCompletionDirect(params: {
   cfg: OpenClawConfig;
   requesterSessionKey: string;
+  runtimePolicySessionKey?: string;
+  sourceSessionKey?: string;
+  sourceAgentId?: string;
   requesterSessionId?: string;
   requesterAgentId?: string;
   directIdempotencyKey: string;
@@ -300,8 +299,8 @@ export async function deliverCompletionDirect(params: {
     agentResult: params.agentResult,
     events: params.internalEvents,
   });
-  const content = completionContent?.content;
-  const mediaUrls = completionContent?.mediaUrls ?? [];
+  let content = completionContent?.content;
+  let mediaUrls = completionContent?.mediaUrls ?? [];
   const audioAsVoice = completionContent?.audioAsVoice === true;
   if (
     (!content && mediaUrls.length === 0) ||
@@ -336,6 +335,35 @@ export async function deliverCompletionDirect(params: {
     if (params.signal?.aborted) {
       return { delivered: false, path: "none" };
     }
+    if (mediaUrls.length > 0) {
+      const sourceSessionKey = completionContent?.sourceSessionKey;
+      const sourceAgentId = sourceSessionKey
+        ? resolveSubagentChildAgentId({
+            childSessionKey: sourceSessionKey,
+            childAgentId:
+              sourceSessionKey === params.sourceSessionKey ? params.sourceAgentId : undefined,
+          })
+        : agentId;
+      if (!sourceAgentId) {
+        return undefined;
+      }
+      const normalized = await withChannelReadAuthority(
+        assertDeliveryCurrent,
+        () =>
+          createReplyMediaPathNormalizer({
+            cfg: params.cfg,
+            agentId: sourceAgentId,
+            sessionKey:
+              sourceSessionKey ?? params.runtimePolicySessionKey ?? params.requesterSessionKey,
+            workspaceDir: resolveAgentWorkspaceDir(params.cfg, sourceAgentId),
+            messageProvider: params.deliveryTarget.channel,
+            accountId: params.deliveryTarget.accountId,
+          })({ text: content, mediaUrls, audioAsVoice }),
+        params.signal,
+      );
+      content = normalized.text;
+      mediaUrls = normalized.mediaUrls ?? [];
+    }
     const sendResult = await sendSubagentAnnounceMessage({
       cfg: params.cfg,
       channel: params.deliveryTarget.channel,
@@ -343,8 +371,7 @@ export async function deliverCompletionDirect(params: {
       accountId: params.deliveryTarget.accountId,
       threadId: params.deliveryTarget.threadId,
       requesterSessionKey: params.requesterSessionKey,
-      // The child produced this result; the requester key scopes policy only.
-      session: { agentId, policyKey: params.requesterSessionKey },
+      session: { agentId, policyKey: params.runtimePolicySessionKey ?? params.requesterSessionKey },
       agentId,
       conversationType: "direct",
       content: content ?? "",
@@ -359,16 +386,11 @@ export async function deliverCompletionDirect(params: {
         if (committedDelivery) {
           return;
         }
-        // This single payload must finish every chunk and attachment before settling,
-        // still ahead of potentially blocked conversation history.
         committedDelivery = { delivered: true, path: "direct", deliveredAt: Date.now() };
         deliveryResultReported = Promise.resolve(
           params.onDeliveryResult?.(committedDelivery),
-        ).catch(() => {
-          // Bookkeeping failure cannot make a fully sent result retryable.
-        });
+        ).catch(() => {});
       },
-      // Pin history to the requester generation that spawned the child.
       ...(params.requesterSessionId
         ? {
             transcriptExpectedGeneration: {
@@ -392,8 +414,6 @@ export async function deliverCompletionDirect(params: {
     return { delivered: true, path: "direct" };
   } catch (err) {
     if (committedDelivery) {
-      // Post-send bookkeeping must never turn an identified delivery into a
-      // failure and send the same completion twice.
       return committedDelivery;
     }
     if (err instanceof SourceOwnerChangedError) {
