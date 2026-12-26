@@ -406,6 +406,71 @@ describe("createCliJsonlStreamingParser reasoning", () => {
     expect(thinking).toEqual(expected);
   });
 
+  it("shows a Claude Code progress update as a reply instead of reasoning", () => {
+    const replies: string[] = [];
+    const { parser, thinking, push } = createClaudeTaggedReasoningHarness({
+      onNativeReply: (reply) => replies.push(reply.text),
+    });
+    const note = "Yes, the videos are included.";
+
+    push(
+      claudeMessageStart("msg-progress"),
+      {
+        type: "stream_event",
+        thinking_display: "updates",
+        event: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "thinking_delta", thinking: note },
+        },
+      },
+      {
+        type: "assistant",
+        session_id: "session-progress",
+        uuid: "progress-1",
+        thinking_display: "updates",
+        narration_block_indexes: [0],
+        message: {
+          id: "msg-progress",
+          stop_reason: null,
+          content: [
+            { type: "thinking", thinking: note, signature: "sig-progress" },
+            { type: "text", text: "The photo backup is complete." },
+          ],
+        },
+      },
+      { type: "result", session_id: "session-progress", result: "The photo backup is complete." },
+    );
+    parser.finish();
+
+    expect(thinking).toEqual([]);
+    expect(replies.join("")).toContain(note);
+    expect(replies.join("")).toContain("The photo backup is complete.");
+    expect(replies.join("").split(note)).toHaveLength(2);
+  });
+
+  it("keeps unlabelled Claude thinking as reasoning", () => {
+    const { parser, thinking, push } = createClaudeTaggedReasoningHarness();
+
+    push(
+      claudeMessageStart("msg-plain"),
+      claudeThinkingDelta("Private step.", 0),
+      {
+        type: "assistant",
+        message: {
+          id: "msg-plain",
+          stop_reason: null,
+          content: [thought("Private step.", "sig-plain"), { type: "text", text: "Answer." }],
+        },
+      },
+      { type: "result", session_id: "session-plain", result: "Answer." },
+    );
+    parser.finish();
+
+    expect(thinking.at(-1)?.text).toBe("Private step.");
+    expect(parser.getOutput()?.text).toBe("Answer.");
+  });
+
   it("emits token progress for Claude CLI 2.1 empty thinking deltas", () => {
     const progress: CliThinkingProgress[] = [];
     const { parser, thinking } = createClaudeTaggedReasoningHarness({

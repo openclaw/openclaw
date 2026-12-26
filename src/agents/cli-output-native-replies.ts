@@ -3,6 +3,7 @@ import { readClaudeReplyContent } from "./cli-output-claude-content.js";
 import type { CliNativeReplyCallbacks } from "./cli-output-contracts.js";
 import { claudeVisibleText } from "./cli-output-events.js";
 import {
+  isClaudeProgressUpdateRecord,
   isClaudeStopHookEligibleReason,
   isClaudeStopHookFeedbackRecord,
   isClaudeStopHookNotification,
@@ -122,7 +123,9 @@ export function createClaudeNativeReplies(
         canCoverResponse = false;
         return false;
       }
-      const source = readClaudeReplyContent(content);
+      const source = readClaudeReplyContent(content, {
+        progressUpdates: isClaudeProgressUpdateRecord(record),
+      });
       const raw = Array.isArray(content) && !isClaudeSyntheticNoResponse(record) ? source.text : "";
       const text = claudeVisibleText(raw);
       if (!text) {

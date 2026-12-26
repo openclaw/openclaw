@@ -778,6 +778,23 @@ export function missingMessageBoundarySeparator(previousText: string, nextDelta:
   return "\n".repeat(Math.max(0, 2 - trailing - leading));
 }
 
+/**
+ * Claude Code labels the notes the model addresses to the person in the middle
+ * of a job ("progress updates") with `thinking_display: "updates"`. They travel
+ * in thinking blocks next to the real reasoning, so without reading the label
+ * they are filed as reasoning and the person never sees them.
+ */
+const CLAUDE_PROGRESS_UPDATE_DISPLAY = "updates";
+
+export function isClaudeProgressUpdateRecord(parsed: Record<string, unknown>): boolean {
+  return parsed.thinking_display === CLAUDE_PROGRESS_UPDATE_DISPLAY;
+}
+
+/** Text a progress update carries in a thinking block or delta; empty for pure reasoning. */
+export function readClaudeProgressUpdateText(thinking: unknown): string {
+  return typeof thinking === "string" && thinking.trim() ? thinking : "";
+}
+
 export function parseClaudeCliStreamingDelta(
   params: Parameters<typeof pickCliResumeCheckpointId>[0] & { previousText: string },
 ): string | null {
@@ -790,9 +807,14 @@ export function parseClaudeCliStreamingDelta(
       return null;
     }
     const delta = event.delta;
-    return delta.type === "text_delta" && typeof delta.text === "string" && delta.text
-      ? delta.text
-      : null;
+    if (delta.type === "text_delta") {
+      return typeof delta.text === "string" && delta.text ? delta.text : null;
+    }
+    // A progress update streams as a thinking delta; it is a reply, not reasoning.
+    if (delta.type === "thinking_delta" && isClaudeProgressUpdateRecord(params.parsed)) {
+      return readClaudeProgressUpdateText(delta.thinking) || null;
+    }
+    return null;
   }
   if (
     !isClaudeStreamJsonDialect(params) ||
@@ -804,10 +826,19 @@ export function parseClaudeCliStreamingDelta(
     return null;
   }
   const content = Array.isArray(params.parsed.message.content) ? params.parsed.message.content : [];
+  const progressUpdate = isClaudeProgressUpdateRecord(params.parsed);
   const snapshot = content
-    .map((block) =>
-      isRecord(block) && block.type === "text" && typeof block.text === "string" ? block.text : "",
-    )
+    .map((block) => {
+      if (!isRecord(block)) {
+        return "";
+      }
+      if (block.type === "text" && typeof block.text === "string") {
+        return block.text;
+      }
+      return progressUpdate && block.type === "thinking"
+        ? readClaudeProgressUpdateText(block.thinking)
+        : "";
+    })
     .join("");
   return snapshot.startsWith(params.previousText)
     ? snapshot.slice(params.previousText.length) || null
