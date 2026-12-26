@@ -508,6 +508,9 @@ export function createTalkRealtimeRelaySession(
       if (!relayCallId) {
         return;
       }
+      if (outputOwnership.stoppedResponse) {
+        relay.toolCalls.markStopped([relayCallId]);
+      }
       let shouldSubmitWorkingResult = false;
       if (toolCall.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
         const forcedConsult = relay.harness.forcedConsults.recordNativeConsult(

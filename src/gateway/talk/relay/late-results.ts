@@ -19,7 +19,7 @@ import {
 } from "../../../talk/agent-consult-tool.js";
 import { readSpeakableRealtimeVoiceToolResult } from "../../../talk/consult-question.js";
 import { isTalkAgentConsultFinalMessage } from "../agent-consult-transcript.js";
-import type { RelayAgentRunRegistration, RelaySession } from "./state.js";
+import { stopRelayToolCalls, type RelayAgentRunRegistration, type RelaySession } from "./state.js";
 
 const MAX_FOLLOWED_RUNS = 64;
 
@@ -39,8 +39,10 @@ export class RelayLateResults {
     this.observe(update),
   );
   private readonly unsubscribeStop = onSessionRunStopped(({ sessions }) => {
-    const target = this.getSession()?.sessionTarget;
+    const session = this.getSession();
+    const target = session?.sessionTarget;
     if (
+      session &&
       sessions.some(
         ({ agentId, sessionKey }) =>
           agentId === target?.agentId && sessionKey === target?.canonicalKey,
@@ -48,6 +50,7 @@ export class RelayLateResults {
     ) {
       this.discard();
       this.stopped = true;
+      stopRelayToolCalls(session);
     }
   });
 

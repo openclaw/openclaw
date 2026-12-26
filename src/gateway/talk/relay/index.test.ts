@@ -3064,6 +3064,14 @@ describe("talk realtime gateway relay", () => {
     });
   }
 
+  function stopChat(sessionKey = "agent:main:main") {
+    notifySessionRunStopped({
+      source: "client-session",
+      sessions: [{ agentId: "main", sessionKey }],
+      runIds: ["run-1"],
+    });
+  }
+
   function resetChat(sessionKey: string) {
     const identity = { sessionId: "session-1", sessionKeys: [sessionKey] };
     emitSessionIdentityMutation({
@@ -3121,11 +3129,7 @@ describe("talk realtime gateway relay", () => {
       { sendUserMessage, submitToolResult },
       { register: false },
     );
-    notifySessionRunStopped({
-      source: "client-session",
-      sessions: [{ agentId: "main", sessionKey: "agent:main:main" }],
-      runIds: [],
-    });
+    stopChat();
     askForTests(captured.request);
     await registerRun(fixture.session, "call-1");
     if (speaks) {
@@ -3148,6 +3152,52 @@ describe("talk realtime gateway relay", () => {
       deleteSession(command.id);
       clearAgentRunContext("wake-1");
     }
+  });
+
+  it.each([
+    { label: "a lookup still running", stage: "running" },
+    { label: "a lookup asked just before it", stage: "asked" },
+    { label: "a lookup the voice was still asking for", stage: "asking" },
+  ])("after Stop in its chat, ends $label quietly and takes new requests", async ({ stage }) => {
+    const submitToolResult = vi.fn();
+    const { captured, ...fixture } = await createRunRelay(
+      { sendUserMessage: vi.fn(), submitToolResult },
+      { register: false },
+    );
+    if (stage === "asking") {
+      providerEvent(captured.request, "response.created", { responseId: "ask-1" });
+      stopChat();
+      consultCall(captured.request, "call-1", "call-1", "run the tests");
+      captured.request?.onResponseDone?.({ status: "completed", responseId: "ask-1" });
+    } else {
+      askForTests(captured.request);
+      if (stage === "running") {
+        await registerRun(fixture.session, "call-1");
+      }
+      stopChat();
+    }
+    if (stage !== "running") {
+      await expect(registerRun(fixture.session, "call-1")).rejects.toThrow(
+        "The chat was stopped before this voice request started",
+      );
+    }
+    await fixture.submit({ error: "Stopped" });
+    expect(submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { error: "Stopped" },
+      { suppressResponse: true },
+    );
+
+    captured.request?.onTranscript?.("user", "run the lint", true);
+    providerEvent(captured.request, "response.created", { responseId: "ask-2" });
+    consultCall(captured.request, "call-2", "call-2", "run the lint");
+    await registerRun(fixture.session, "call-2");
+    await submitResult(fixture.session, "call-2", { text: "Lint is clean" });
+    expect(submitToolResult).toHaveBeenLastCalledWith(
+      "call-2",
+      { text: "Lint is clean" },
+      undefined,
+    );
   });
 
   it("does not repeat a result the voice request already returned", async () => {
@@ -3216,12 +3266,7 @@ describe("talk realtime gateway relay", () => {
       } else if (action === "chat-reset" || action === "other-chat-reset") {
         resetChat(action === "chat-reset" ? "agent:main:main" : "agent:main:other");
       } else if (action === "chat-stop" || action === "other-chat-stop") {
-        const sessionKey = action === "chat-stop" ? "agent:main:main" : "agent:main:other";
-        notifySessionRunStopped({
-          source: "client-session",
-          sessions: [{ agentId: "main", sessionKey }],
-          runIds: ["run-1"],
-        });
+        stopChat(action === "chat-stop" ? "agent:main:main" : "agent:main:other");
       } else if (action) {
         cancelled = fixture.cancel(action);
       }

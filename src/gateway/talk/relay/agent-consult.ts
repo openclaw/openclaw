@@ -286,6 +286,9 @@ export function createRelayAgentRunRegistration(
       ) {
         throw new Error("Realtime provider cancelled the tool call before run registration");
       }
+      if (callId && session.toolCalls.isStopped(callId)) {
+        throw new Error("The chat was stopped before this voice request started");
+      }
     };
     const assertCurrent = () => {
       assertCallerCurrent();

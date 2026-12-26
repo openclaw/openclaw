@@ -108,6 +108,7 @@ export class TalkRealtimeRelayOutputOwnership {
   turnId?: string;
   responseId?: string;
   heardTurnId?: string;
+  stoppedResponse = false;
   drain?: { promise: Promise<void>; resolve: () => void };
   private cancelledTerminal?: { responseId?: string };
   onIdle?: () => void;
@@ -195,7 +196,12 @@ export class TalkRealtimeRelayOutputOwnership {
       return "ignore";
     }
     this.drain?.resolve();
-    Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
+    Object.assign(this, {
+      phase: "unowned" as const,
+      turnId: undefined,
+      responseId: undefined,
+      stoppedResponse: false,
+    });
     queueMicrotask(() => this.onIdle?.());
     return cancelled ? "cancelled" : "completed";
   }
@@ -213,7 +219,12 @@ export class TalkRealtimeRelayOutputOwnership {
     this.outputGeneration += 1;
     this.cancelledTerminal = undefined;
     this.drain?.resolve();
-    Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
+    Object.assign(this, {
+      phase: "unowned" as const,
+      turnId: undefined,
+      responseId: undefined,
+      stoppedResponse: false,
+    });
   }
 
   bind(
@@ -448,6 +459,33 @@ export function ensureRelayTurn(session: RelaySession): string {
     broadcastToOwner(session, { type: "inputAudio", byteLength: 0, talkEvent: turn.event });
   }
   return turn.turnId;
+}
+
+export function openRelayToolCallIds(session: RelaySession): Set<string> {
+  const { forcedConsults } = session.harness;
+  const forcedNativeCallIds = new Set(
+    forcedConsults.handles().flatMap((handle) => forcedConsults.nativeCallIds(handle)),
+  );
+  const callIds = new Set([
+    ...session.activeAgentToolCalls.keys(),
+    ...forcedConsults.handles().map((handle) => handle.id),
+  ]);
+  for (const [callId, providerCallId] of session.providerToolCallIds) {
+    if (
+      !forcedNativeCallIds.has(providerCallId) &&
+      !session.toolCalls.isAgentCompleted(callId) &&
+      !session.toolCalls.isProviderCompleted(providerCallId)
+    ) {
+      callIds.add(callId);
+    }
+  }
+  return callIds;
+}
+
+export function stopRelayToolCalls(session: RelaySession): void {
+  session.harness.forcedConsults.clearPending();
+  session.outputOwnership.stoppedResponse = session.outputOwnership.phase === "owned";
+  session.toolCalls.markStopped(openRelayToolCallIds(session));
 }
 
 export function hasRelayAgentRunRegistrations(
