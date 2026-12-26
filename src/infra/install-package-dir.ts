@@ -10,8 +10,8 @@ import { hasErrnoCode } from "./errno.js";
 import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
 import { FsSafeError, pathExists } from "./fs-safe.js";
 import {
+  readGitDirectoryPointerTarget,
   readGitMetadataDirectories,
-  readGitMetadataFile,
   readGitMetadataPrefix,
   readGitObjectStorageDependencies,
   resolveGitStoragePath,
@@ -123,16 +123,8 @@ function gitSourceOverlapsTarget(
     }
     return [...paths].some(traversesTarget);
   };
-  const pointer = (file: string, prefix: string) => {
-    const raw = readGitMetadataFile(native(file))
-      .toString(encoding)
-      .replace(/[\r\n]+$/, "");
-    if (!raw.startsWith(prefix) || raw.length === prefix.length || raw.includes("\0")) {
-      throw new Error("Cannot resolve the Git directory. Check the checkout and retry.");
-    }
-    const target = raw.slice(prefix.length);
-    return path.isAbsolute(target) ? target : `${path.dirname(file)}${path.sep}${target}`;
-  };
+  const pointer = (file: string, prefix: string) =>
+    readGitDirectoryPointerTarget(file, prefix, 0, encoding);
 
   const source = project(origin);
   if (inside(source)) {

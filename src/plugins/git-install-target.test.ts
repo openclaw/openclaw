@@ -184,6 +184,36 @@ describe("git install target ownership", () => {
     },
   );
 
+  it.runIf(process.platform === "linux")(
+    "updates through a relative rewrite from a non-ASCII working directory",
+    async () => {
+      const installed = await install();
+      const commit = await commitPlugin("demo", "2.0.0");
+      const cwd = state.path("café");
+      await fs.mkdir(cwd);
+      const config = state.path("gitconfig");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+      await fs.writeFile(
+        config,
+        `[url "../source"]\n\tinsteadOf = ${pathToFileURL(sourceDir).href}\n`,
+      );
+
+      const caller = process.cwd();
+      process.chdir(cwd);
+      try {
+        const updated = await install({ mode: "update", expectedPluginId: "demo" });
+        expect(updated).toMatchObject({
+          targetDir: installed.targetDir,
+          version: "2.0.0",
+          git: { commit },
+        });
+        expect(await head(updated.targetDir)).toBe(commit);
+      } finally {
+        process.chdir(caller);
+      }
+    },
+  );
+
   it("preserves a local Git source reached through an alias of the managed checkout", async () => {
     const gitDir = state.path("git");
     const target = resolvePluginGitRepoDir(gitDir, spec);

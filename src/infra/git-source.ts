@@ -6,6 +6,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { runCommandBuffered, runCommandWithTimeout } from "../process/exec.js";
 import { isImmutableGitCommitRef } from "./git-commit-ref.js";
+import { absoluteGitStoragePath, readGitDirectoryPointerTarget } from "./git-root.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { withInstallWorkspace } from "./install-source-utils.js";
 
@@ -43,16 +44,37 @@ async function selectLocalGitCheckout(
     return { originPath: safeStatSync(bundle)?.isFile() ? bundle : origin };
   }
 
-  const base = Buffer.from(origin.toString("latin1").replace(/\/+$/, ""), "latin1");
+  const base = Buffer.from(
+    absoluteGitStoragePath(origin.toString("latin1"), "latin1").replace(/\/+$/, ""),
+    "latin1",
+  );
   if (!base.length) {
     return { originPath: origin };
   }
   const sibling = Buffer.concat([base, Buffer.from(".git")]);
-  const stat = fs.statSync(base, { throwIfNoEntry: false });
   const probeByteRepo = async (target: Buffer, aliasName: string, dir: string) => {
+    const stat = fs.statSync(target, { throwIfNoEntry: false });
+    if (!stat?.isDirectory() && !stat?.isFile()) {
+      return undefined;
+    }
+    let directory = target;
+    if (stat.isFile()) {
+      // Git resolves a relative gitdir beside the original file, not beside our alias.
+      try {
+        directory = Buffer.from(
+          readGitDirectoryPointerTarget(target.toString("latin1"), "gitdir: ", 0, "latin1"),
+          "latin1",
+        );
+      } catch {
+        return undefined;
+      }
+      if (!fs.statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+        return undefined;
+      }
+    }
     const alias = path.join(dir, aliasName);
-    await fs.promises.symlink(target, alias);
-    if (await isGitDir(`${alias}/.git`)) {
+    await fs.promises.symlink(directory, alias);
+    if (stat.isDirectory() && (await isGitDir(`${alias}/.git`))) {
       return Buffer.concat([target, Buffer.from("/.git")]);
     }
     return (await isGitDir(alias)) ? target : undefined;
@@ -60,17 +82,13 @@ async function selectLocalGitCheckout(
   // Node argv cannot carry arbitrary POSIX bytes. A temporary directory
   // alias lets Git inspect the real repository without recoding its name.
   return await withInstallWorkspace("openclaw-git-probe-", async (dir) => {
-    if (stat) {
-      const exactGitDir = await probeByteRepo(base, "checkout", dir);
-      if (exactGitDir) {
-        return { originPath: origin, originGitDir: exactGitDir };
-      }
+    const exactGitDir = await probeByteRepo(base, "checkout", dir);
+    if (exactGitDir) {
+      return { originPath: origin, originGitDir: exactGitDir };
     }
-    if (fs.existsSync(sibling)) {
-      const siblingGitDir = await probeByteRepo(sibling, "sibling", dir);
-      if (siblingGitDir) {
-        return { originPath: sibling, originGitDir: siblingGitDir };
-      }
+    const siblingGitDir = await probeByteRepo(sibling, "sibling", dir);
+    if (siblingGitDir) {
+      return { originPath: sibling, originGitDir: siblingGitDir };
     }
     const bundle = Buffer.concat([base, Buffer.from(".bundle")]);
     return {

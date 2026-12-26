@@ -370,6 +370,28 @@ describe("installSkillFromSource", () => {
     },
   );
 
+  it.runIf(process.platform === "linux")(
+    "protects the relative target of a byte-named Gitfile ahead of a .git sibling",
+    async () => {
+      const target = path.join(workspaceDir, "skills", "demo");
+      await initGitSkillRepo(target, "demo");
+      const head = await runGitOk(target, ["rev-parse", "HEAD"]);
+      const file = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
+      const pointer = `gitdir: ${path.relative(root, path.join(target, ".git"))}\n`;
+      await fs.writeFile(file, pointer);
+      await initGitSkillRepo(sourceDir, "sibling");
+      await fs.rename(sourceDir, Buffer.concat([file, Buffer.from(".git")]));
+      const url = `${pathToFileURL(sourceDir).href}%FF`;
+
+      await expect(install({ spec: `git:${url}`, force: true })).rejects.toThrow(
+        "overlaps the install directory",
+      );
+      expect(await fs.readFile(file, "utf8")).toBe(pointer);
+      expect(await runGitOk(target, ["rev-parse", "HEAD"])).toBe(head);
+      expect(await runGitOk(target, ["cat-file", "-t", head])).toBe("commit");
+    },
+  );
+
   it("checks a bare shared repository's own alternates even when an empty .git directory exists", async () => {
     const target = path.join(workspaceDir, "skills", "demo");
     await writeSkill(target, { name: "existing" });

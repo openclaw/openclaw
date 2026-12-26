@@ -74,11 +74,16 @@ export function readGitMetadataFile(
   }
 }
 
-export function readGitDirectoryPointerTarget(filePath: string, prefix = "", flags = 0): string {
-  const bytes = readGitMetadataFile(filePath, undefined, flags);
-  const raw = bytes.toString("utf8").replace(/[\r\n]+$/u, "");
+export function readGitDirectoryPointerTarget(
+  filePath: string,
+  prefix = "",
+  flags = 0,
+  encoding: GitPathEncoding = "utf8",
+): string {
+  const bytes = readGitMetadataFile(nativeGitPath(filePath, encoding), undefined, flags);
+  const raw = bytes.toString(encoding).replace(/[\r\n]+$/u, "");
   if (
-    !isUtf8(bytes) ||
+    (encoding === "utf8" && !isUtf8(bytes)) ||
     !raw.startsWith(prefix) ||
     raw.length === prefix.length ||
     raw.includes("\0")
@@ -101,6 +106,13 @@ function nativeGitPath(name: string, encoding: GitPathEncoding) {
   return encoding === "latin1" ? Buffer.from(name, encoding) : name;
 }
 
+// Preserve symlink/.. traversal and use the same byte representation for the prefix.
+export function absoluteGitStoragePath(target: string, encoding: GitPathEncoding): string {
+  return path.isAbsolute(target)
+    ? target
+    : `${Buffer.from(process.cwd()).toString(encoding)}${path.sep}${target}`;
+}
+
 export function resolveGitStoragePath(
   target: string,
   paths: Set<string>,
@@ -108,7 +120,7 @@ export function resolveGitStoragePath(
   encoding: GitPathEncoding = "utf8",
 ): string | undefined {
   assertBudget();
-  const raw = path.isAbsolute(target) ? target : `${process.cwd()}${path.sep}${target}`;
+  const raw = absoluteGitStoragePath(target, encoding);
   paths.add(raw);
   const real = (name: string) =>
     fs.realpathSync
