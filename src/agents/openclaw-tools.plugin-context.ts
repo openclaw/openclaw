@@ -134,6 +134,27 @@ export function resolveOpenClawPluginToolInputs(params: {
           : {}),
       }
     : options?.toolBindings;
+  const hostToolBindings: NonNullable<OpenClawToolsOptions["toolBindings"]> = {
+    ...toolBindings,
+    knowledge_retirement_allowed: () => {
+      const assertAllowed = getGatewayToolCallerIdentity()?.assertToolAllowed;
+      if (!assertAllowed) {
+        return false;
+      }
+      try {
+        assertAllowed("knowledge_supersede");
+        return true;
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message === "knowledge_supersede is not allowed by this conversation's tool policy"
+        ) {
+          return false;
+        }
+        throw error;
+      }
+    },
+  };
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey,
     config: resolvedConfig,
@@ -205,28 +226,7 @@ export function resolveOpenClawPluginToolInputs(params: {
         : options?.approvalReviewerDeviceId
           ? [options.approvalReviewerDeviceId]
           : undefined,
-      toolBindings: {
-        ...toolBindings,
-        knowledge_retirement_allowed: () => {
-          const assertAllowed = getGatewayToolCallerIdentity()?.assertToolAllowed;
-          if (!assertAllowed) {
-            return false;
-          }
-          try {
-            assertAllowed("knowledge_supersede");
-            return true;
-          } catch (error) {
-            if (
-              error instanceof Error &&
-              error.message ===
-                "knowledge_supersede is not allowed by this conversation's tool policy"
-            ) {
-              return false;
-            }
-            throw error;
-          }
-        },
-      },
+      toolBindings: hostToolBindings,
       activeProjectKeys: options?.activeProjectKeys,
       conversationRecall: options?.conversationRecall,
       activeModel,

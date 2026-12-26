@@ -524,6 +524,81 @@ it("preserves explicit correction subjects across separate conversation windows"
   });
 });
 
+it("does not retire distinct saved subjects in one conversation lesson", async () => {
+  const s = await seeded({}, false);
+  const original = "The team chose option B.";
+  const replacement = "The team chose option C.";
+  const hints = ["Entrance signs", "Exit signs"];
+  const originals = [];
+  for (const hint of hints) {
+    originals.push(
+      await s.saveClaim({
+        title: hint,
+        body: original,
+        entities: [s.project.id],
+        subject_hint: hint,
+      }),
+    );
+  }
+  s.context.toolBindings = {
+    knowledge_scribe: "conversations",
+    knowledge_finish_conversation: () => 2000,
+  };
+  const hits = (await s.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits;
+  const references = originals.map((old) => ({
+    correctionRef: hits.find((row: { id: string }) => row.id === old.id).correctionRef,
+    quote: original,
+  }));
+  const sessionKey = "agent:main:combined-subjects";
+  const lesson = {
+    kind: "decision",
+    text: replacement,
+    excerpt: "We approved option C for both the entrance and exit signs.",
+    subject: "Garden Pilot",
+  };
+  await expect(
+    s.tool("knowledge_finish_conversation", {
+      sessionKey,
+      through: 2000,
+      lessons: [{ ...lesson, about: hints[0], replaces: references }],
+    }),
+  ).rejects.toThrow("subject");
+  for (const old of originals) {
+    expect(await s.detail(old.id)).toMatchObject({
+      lifecycle: "active",
+      hash: old.hash,
+      revision: old.revision,
+    });
+  }
+  expect(
+    await s.tool("knowledge_plan_conversations", {
+      sources: [{ sessionKey, updatedAt: 2000 }],
+    }),
+  ).toMatchObject({ pending: [sessionKey], covered: [] });
+  await s.tool("knowledge_finish_conversation", {
+    sessionKey,
+    through: 2000,
+    lessons: references.map((reference, index) => ({
+      ...lesson,
+      about: hints[index],
+      replaces: [reference],
+    })),
+  });
+  const destinations = [];
+  for (const [index, old] of originals.entries()) {
+    const retired = await s.detail(old.id);
+    expect(retired.lifecycle).toBe("superseded");
+    const successor = await s.detail(retired.metadata.superseded_by);
+    expect(successor).toMatchObject({
+      lifecycle: "active",
+      body: replacement,
+      metadata: { subject_hint: hints[index] },
+    });
+    destinations.push(successor.id);
+  }
+  expect(new Set(destinations).size).toBe(2);
+});
+
 it("agent write receipts carry the new revision, full hash and ontology fingerprint only", async () => {
   const s = await seeded();
   expect(s.status).toEqual({
@@ -1198,35 +1273,39 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
   expect(sent.owner).toBeUndefined();
   expect(sent.due_at).toBeUndefined();
 
-  const drawingSource = await s.attach(
-    "Alex will deliver the drawings.\nAlex delivered the drawings.",
-    "Delivery chat",
-  );
-  const drawingPromise = await s.saveClaim({
-    title: "Drawing delivery",
-    body: "Alex will deliver the drawings.",
-    claim_kind: "commitment",
-    subject_hint: "Drawing delivery",
-    entities: currentFields.entities,
-    dependencies: [s.meeting.id],
-    attribution: "Delivery chat",
-    evidence: [{ ...drawingSource, start_line: 1, end_line: 1 }],
-  });
-  const completed = "Alex delivered the drawings.";
-  const partialOutcome = await s.saveClaim({
-    title: "Drawings delivered",
-    body: completed,
-    claim_kind: "event",
-    entities: [s.project.id],
-    dependencies: [s.project.id],
-    attribution: "Delivery chat",
-    evidence: [{ ...drawingSource, start_line: 2, end_line: 2 }],
-  });
-  const hit = (await s.tool("knowledge_grep", { query: "drawings", kind: "claim" })).hits.find(
-    (row: { id: string }) => row.id === drawingPromise.id,
-  );
-  const finishDrawings = (target = hit, sessionKey = "agent:main:drawings") =>
-    s.tool("knowledge_finish_conversation", {
+  for (const [index, missing] of ["subjects", "dependencies", "hint"].entries()) {
+    const promised = "Alex will deliver drawing set " + index + ".";
+    const completed = "Alex delivered drawing set " + index + ".";
+    const hint = "Drawing set " + index;
+    const source = await s.attach(promised + "\n" + completed, "Delivery chat");
+    const preserved = {
+      entities: currentFields.entities,
+      dependencies: [s.meeting.id],
+      subject_hint: hint,
+    };
+    const promise = await s.saveClaim({
+      ...preserved,
+      title: hint,
+      body: promised,
+      claim_kind: "commitment",
+      attribution: "Delivery chat",
+      evidence: [{ ...source, start_line: 1, end_line: 1 }],
+    });
+    const incomplete = await s.saveClaim({
+      title: "Drawings delivered",
+      body: completed,
+      claim_kind: "event",
+      entities: missing === "subjects" ? [s.project.id] : preserved.entities,
+      dependencies: missing === "dependencies" ? [s.project.id] : preserved.dependencies,
+      ...(missing === "hint" ? {} : { subject_hint: hint }),
+      attribution: "Delivery chat",
+      evidence: [{ ...source, start_line: 2, end_line: 2 }],
+    });
+    const hit = (await s.tool("knowledge_grep", { query: promised, kind: "claim" })).hits.find(
+      (row: { id: string }) => row.id === promise.id,
+    );
+    const sessionKey = "agent:main:drawings-" + index;
+    await s.tool("knowledge_finish_conversation", {
       sessionKey,
       through: 2000,
       lessons: [
@@ -1236,59 +1315,27 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
           text: completed,
           excerpt: completed,
           subject: "Garden Pilot",
-          replaces: [
-            { correctionRef: target.correctionRef, quote: "Alex will deliver the drawings." },
-          ],
+          replaces: [{ correctionRef: hit.correctionRef, quote: promised }],
         },
       ],
     });
-  await expect(finishDrawings()).rejects.toThrow("missing subject links");
-  expect((await s.detail(drawingPromise.id)).lifecycle).toBe("active");
-  expect((await s.detail(partialOutcome.id)).metadata.entities).toEqual([s.project.id]);
-  const outcome = {
-    title: "Drawings delivered",
-    body: completed,
-    claim_kind: "event",
-    entities: currentFields.entities,
-    attribution: "Delivery chat",
-    evidence: [{ ...drawingSource, start_line: 2, end_line: 2 }],
-  };
-  await s.saveClaim({ ...outcome, dependencies: [s.project.id] });
-  await expect(finishDrawings()).rejects.toThrow("missing dependency links");
-  expect((await s.detail(drawingPromise.id)).lifecycle).toBe("active");
-  const singleSubject = await s.saveClaim({
-    ...outcome,
-    body: "Alex will deliver the drawings.",
-    claim_kind: "commitment",
-    entities: [s.project.id],
-    dependencies: [s.meeting.id],
-    evidence: [{ ...drawingSource, start_line: 1, end_line: 1 }],
-  });
-  const singleHit = (
-    await s.tool("knowledge_grep", { query: "drawings", kind: "claim" })
-  ).hits.find((row: { id: string }) => row.id === singleSubject.id);
-  await expect(finishDrawings(singleHit, "agent:main:drawings-dependency")).rejects.toThrow(
-    "missing dependency links",
-  );
-  expect((await s.detail(singleSubject.id)).lifecycle).toBe("active");
-  const missingHint = await s.saveClaim({
-    ...outcome,
-    title: "A drawings delivered",
-    dependencies: [s.meeting.id],
-  });
-  await expect(finishDrawings()).rejects.toThrow("subject_hint");
-  expect((await s.detail(drawingPromise.id)).lifecycle).toBe("active");
-  const completeOutcome = await s.saveClaim({
-    ...outcome,
-    title: "Z drawings delivered",
-    dependencies: [s.meeting.id],
-    subject_hint: "Drawing delivery",
-  });
-  await finishDrawings();
-  expect((await s.detail(drawingPromise.id)).metadata.superseded_by).toBe(completeOutcome.id);
-  expect((await s.detail(completeOutcome.id)).metadata.dependencies).toEqual([s.meeting.id]);
-  expect((await s.detail(completeOutcome.id)).metadata.subject_hint).toBe("Drawing delivery");
-  expect((await s.detail(missingHint.id)).metadata.subject_hint).toBeUndefined();
+    const retired = await s.detail(promise.id);
+    expect(retired.lifecycle).toBe("superseded");
+    expect(retired.metadata.superseded_by).not.toBe(incomplete.id);
+    expect(await s.detail(retired.metadata.superseded_by)).toMatchObject({
+      lifecycle: "active",
+      body: completed,
+      metadata: preserved,
+    });
+    expect(await s.detail(incomplete.id)).toMatchObject({
+      lifecycle: "active",
+      hash: incomplete.hash,
+      revision: incomplete.revision,
+    });
+    expect(
+      await s.tool("knowledge_plan_conversations", { sources: [{ sessionKey, updatedAt: 2000 }] }),
+    ).toMatchObject({ pending: [], covered: [{ sessionKey, through: 2000 }] });
+  }
 
   const otherOwner = await s.page("Bea Chen", "person");
   const assignments: { owner: string; dependencies: string[] }[] = [

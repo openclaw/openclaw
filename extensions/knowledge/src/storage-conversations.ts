@@ -504,20 +504,6 @@ export class StorageConversations extends StorageIngestion {
             }
           }
         }
-        const fallback = targets.some(({ n }) => !plan[n]!.duplicateOf)
-          ? planRemember(
-              data,
-              current,
-              {
-                items: input.lessons,
-                attribution,
-                hints: resolved.map(({ lesson, fields }) =>
-                  lesson.replaces?.length ? fields.subject_hint : undefined,
-                ),
-              },
-              withdrawn,
-            )
-          : [];
         const destinations = plan.map((item, n) => {
           const group = item.sameAs ?? n;
           const members = plan.flatMap((entry, index) =>
@@ -525,12 +511,7 @@ export class StorageConversations extends StorageIngestion {
           );
           const selected =
             members.find((index) => resolved[index]!.lesson.replaces?.length) ?? group;
-          const duplicateOf =
-            plan[group]!.duplicateOf ??
-            members
-              .filter((index) => resolved[index]!.lesson.replaces?.length)
-              .map((index) => fallback[index]?.duplicateOf)
-              .find(Boolean);
+          const duplicateOf = plan[group]!.duplicateOf;
           return { by: duplicateOf ?? "@lesson" + group, duplicateOf, selected };
         });
         const plannedCorrections = targets.map(({ target, quote, n }) => {
