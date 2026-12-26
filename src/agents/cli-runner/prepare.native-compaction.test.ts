@@ -89,27 +89,32 @@ beforeEach(() => {
         },
         runtimeArtifact: undefined,
         validateExecution: undefined,
-        prepareExecution: async (context) => ({
-          ...(await backend.prepareExecution?.(context)),
-          async *executeV2(input: CliBackendExecuteContextV2) {
-            sent.push(input);
-            await onExecute();
-            if (input.args.includes("missing-picture")) {
-              throw new FailoverError("Missing checkpoint", { reason: "session_expired" });
-            }
-            const sessionId = input.args.includes("--fork-session")
-              ? forkSessionId()
-              : nativeSessionId;
-            yield {
-              type: "assistant",
-              uuid: `reply-${sent.length}`,
-              session_id: sessionId,
-              message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
-            };
-            afterAssistant();
-            yield { type: "result", subtype: "success", result: "ok", session_id: sessionId };
-          },
-        }),
+        prepareExecution: async (context) => {
+          const prepared = await backend.prepareExecution?.(context);
+          return {
+            ...prepared,
+            ...(prepared?.executeV2 && {
+              async *executeV2(input: CliBackendExecuteContextV2) {
+                sent.push(input);
+                await onExecute();
+                if (input.args.includes("missing-picture")) {
+                  throw new FailoverError("Missing checkpoint", { reason: "session_expired" });
+                }
+                const sessionId = input.args.includes("--fork-session")
+                  ? forkSessionId()
+                  : nativeSessionId;
+                yield {
+                  type: "assistant",
+                  uuid: `reply-${sent.length}`,
+                  session_id: sessionId,
+                  message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
+                };
+                afterAssistant();
+                yield { type: "result", subtype: "success", result: "ok", session_id: sessionId };
+              },
+            }),
+          };
+        },
       },
     ],
   });
@@ -569,3 +574,53 @@ it.each([
     expect(grantContexts.map((context) => context.toolExecutionAllow)).toEqual([undefined, []]);
   },
 );
+
+it.each([
+  { name: "replaces Claude Code's prompt", flag: "--system-prompt-file" },
+  {
+    name: "keeps Claude Code's prompt for native web search",
+    native: ["WebSearch"],
+    flag: "--append-system-prompt-file",
+  },
+])("isolated completion $name", async ({ flag, native = [] }) => {
+  const { dir } = fixture.session;
+  vi.stubEnv("HOME", dir);
+  const config: OpenClawConfig = {
+    agents: { defaults: { workspace: dir } },
+    plugins: { enabled: false },
+  };
+  setRuntimeConfigSnapshot(config);
+  let launch: { argv: string[]; systemPrompt: string } | undefined;
+  supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
+    const argv = spawn.mode === "child" ? spawn.argv : [];
+    const file = argv.indexOf(flag) + 1;
+    launch = { argv, systemPrompt: file ? fs.readFileSync(argv[file] ?? "", "utf8") : "" };
+    return createManagedRun({
+      ...createSuccessfulProcessExit(),
+      stdout: JSON.stringify({ type: "result", result: "Fan noise at low load" }),
+    });
+  });
+  const context = await fixture.prepare({
+    config,
+    provider: "claude-cli",
+    model: "haiku",
+    prompt: JSON.stringify({ conversationLabelSource: "Why is the fan spinning up?" }),
+    extraSystemPrompt: "Return only a short title.",
+    executionMode: "side-question",
+    isolatedCompletion: true,
+    disableTools: true,
+    cliToolAvailability: { native, openClaw: [] },
+  });
+  try {
+    await executePreparedCliRun(context);
+  } finally {
+    await context.preparedBackend.cleanup?.();
+  }
+
+  expect(launch?.systemPrompt).toBe("Return only a short title.");
+  expect(launch?.argv.filter((arg) => arg.includes("system-prompt"))).toEqual([
+    flag,
+    expect.stringMatching(/system-prompt\.md$/),
+  ]);
+  expect(launch?.argv[(launch?.argv.indexOf("--tools") ?? 0) + 1]).toBe(native.join(","));
+});

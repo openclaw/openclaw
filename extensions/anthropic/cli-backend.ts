@@ -272,7 +272,9 @@ export function buildAnthropicCliBackend(
         isolatedCompletionPrompt?: string;
         isolatedCompletionSystemPrompt?: string;
       };
-      const prepare = (isOAuthToken: (value: string) => boolean = () => false) => {
+      const prepare = (
+        isOAuthToken: (value: string) => boolean = () => false,
+      ): CliBackendPreparedExecution => {
         const authInput = resolveClaudeCliAuthInput(credentialContext.authCredential, isOAuthToken);
         const isolatedCompletion = credentialContext.isolatedCompletionPrompt !== undefined;
         const cliExecution =
@@ -307,6 +309,10 @@ export function buildAnthropicCliBackend(
         return {
           env,
           ...(isolatedCompletion ? { isolatedCompletionEnforced: true as const } : {}),
+          isolatedCompletionSystemPromptFileArg:
+            isolatedCompletion && !context.toolAvailability?.native.length
+              ? "--system-prompt-file"
+              : undefined,
           ...(authInput?.clearEnv ? { clearEnv: authInput.clearEnv } : {}),
           ...(authInput?.secretInput ? { secretInput: authInput.secretInput } : {}),
           ...(authInput?.cleanup ? { cleanup: authInput.cleanup } : {}),

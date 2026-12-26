@@ -1332,6 +1332,9 @@ async function prepareCliRunContextWithinReadFence(
       }
     }, preparedBackendCleanup);
     const { liveSession: _liveSession, ...processPerTurnBackend } = preparedBackend.backend;
+    const isolatedSystemPromptFileArg = params.isolatedCompletion
+      ? preparedExecution?.isolatedCompletionSystemPromptFileArg
+      : undefined;
     const preparedBackendFinal: PreparedCliRunContext["preparedBackend"] = {
       ...preparedBackend,
       ...(backendAuthPolicy &&
@@ -1340,7 +1343,13 @@ async function prepareCliRunContextWithinReadFence(
         ? { prepareCredentialUse: createCliCredentialUseCheck(effectiveAuthProfileId, agentDir) }
         : {}),
       backend: isSideQuestion
-        ? { ...processPerTurnBackend, sessionMode: "none" as const }
+        ? {
+            ...processPerTurnBackend,
+            sessionMode: "none" as const,
+            ...(isolatedSystemPromptFileArg
+              ? { systemPromptFileArg: isolatedSystemPromptFileArg }
+              : {}),
+          }
         : params.disableCliLiveSession
           ? processPerTurnBackend
           : preparedBackend.backend,
