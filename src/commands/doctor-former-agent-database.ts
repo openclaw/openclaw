@@ -28,8 +28,13 @@ const MANIFEST_NAME = "archive.json";
 const ARCHIVED_DIRECTORIES = ["agent", "sessions"] as const;
 
 type FormerDatabase = { agentId: string; path: string };
-type Manifest = { agentId: string; from: string; state: "moving" | "archived" };
-type Candidate = FormerDatabase & { interrupted?: string };
+type Manifest = {
+  agentId: string;
+  from: string;
+  sha256?: string;
+  state: "moving" | "archived";
+};
+type Candidate = FormerDatabase & { interrupted?: string; sha256?: string };
 
 const formerName = (databasePath: string) =>
   path.basename(path.dirname(path.dirname(databasePath)));
@@ -48,12 +53,14 @@ function listNames(directory: string): string[] {
 }
 
 function listDirectories(directory: string): string[] {
-  return fs.existsSync(directory)
-    ? fs
-        .readdirSync(directory, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)
-    : [];
+  try {
+    return fs
+      .readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
 }
 
 function readManifest(target: string): Manifest | undefined {
@@ -76,7 +83,14 @@ function findInterrupted(env: NodeJS.ProcessEnv): Candidate[] {
       const target = path.join(root, directory, version);
       const manifest = readManifest(target);
       return manifest?.state === "moving"
-        ? [{ agentId: manifest.agentId, path: manifest.from, interrupted: target }]
+        ? [
+            {
+              agentId: manifest.agentId,
+              path: manifest.from,
+              interrupted: target,
+              sha256: manifest.sha256,
+            },
+          ]
         : [];
     }),
   );
@@ -171,6 +185,16 @@ function findHolder(
         value.startsWith("~") ? resolveUserPath(value, env) : path.resolve(stateDir, value),
       ),
   ];
+  const agentsDir = identity(path.join(stateDir, "agents"));
+  const enclosing = agentIds
+    .map((agentId) => resolveAgentWorkspaceDir(cfg, agentId, env))
+    .find((workspace) => {
+      const resolved = identity(workspace);
+      return isPathInside(agentsDir, resolved) && isPathInside(resolved, identity(agentRoot));
+    });
+  if (enclosing) {
+    return `the workspace ${enclosing} contains it`;
+  }
   const setting = configured.find(uses);
   if (setting) {
     return `a setting uses ${setting}`;
@@ -189,15 +213,22 @@ function findHolder(
   return undefined;
 }
 
-function findOwnerProblem(candidate: Candidate, env: NodeJS.ProcessEnv): string | undefined {
-  // An interrupted archive may already have moved the database into the archive.
-  const database = [candidate.path]
+// An interrupted archive may already have moved the database into the archive.
+function selectDatabase(candidate: Candidate): string | undefined {
+  return [candidate.path]
     .concat(candidate.interrupted ? movedDatabase(candidate.interrupted) : [])
     .find((pathname) => fs.existsSync(pathname));
+}
+
+function findOwnerProblem(candidate: Candidate, env: NodeJS.ProcessEnv): string | undefined {
+  const database = selectDatabase(candidate);
   if (!database) {
     return undefined;
   }
   try {
+    if (database !== candidate.path && hashFile(database) !== candidate.sha256) {
+      return "the archived database is not the one recorded for this move";
+    }
     const read = withOpenClawAgentDatabaseReadOnly(({ db }) => readExistingAgentSchemaMeta(db), {
       agentId: candidate.agentId,
       path: database,
@@ -215,7 +246,7 @@ export function findFormerAgentDatabasePaths(
 ): string[] {
   return findCandidates(cfg, env)
     .filter((candidate) => !findHolder(cfg, env, candidate))
-    .map((candidate) => candidate.path);
+    .map((candidate) => selectDatabase(candidate) ?? candidate.path);
 }
 
 export function hasFormerAgentDatabaseWork(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): boolean {
@@ -345,24 +376,21 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
         await disposeOpenClawAgentDatabaseByPath(candidate.path);
         checkpoint(candidate.path);
       }
+      const manifest = {
+        agentId: candidate.agentId,
+        from: candidate.path,
+        sha256: candidate.sha256 ?? (candidate.interrupted ? undefined : hashFile(candidate.path)),
+      };
       let target = candidate.interrupted;
       if (!target) {
         target = createArchiveVersion(env, candidate);
-        writeManifest(target, {
-          agentId: candidate.agentId,
-          from: candidate.path,
-          state: "moving",
-        });
+        writeManifest(target, { ...manifest, state: "moving" });
       }
       for (const name of ARCHIVED_DIRECTORIES) {
         moveDirectory(path.join(agentRoot, name), path.join(target, name));
       }
       unregisterOpenClawAgentDatabase({ agentId: candidate.agentId, path: candidate.path, env });
-      writeManifest(target, {
-        agentId: candidate.agentId,
-        from: candidate.path,
-        state: "archived",
-      });
+      writeManifest(target, { ...manifest, state: "archived" });
       if (listNames(agentRoot).length === 0 && fs.existsSync(agentRoot)) {
         fs.rmdirSync(agentRoot);
       }
