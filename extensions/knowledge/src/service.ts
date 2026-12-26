@@ -385,6 +385,7 @@ export function createKnowledgeService(
               pending: [...(batch.outstanding ?? []), ...pending],
               covered: [],
               coveredCount: plan.covered.length,
+              ...(plan.held?.length ? { held: plan.held } : {}),
               remaining: plan.pending.length - offset - pending.length,
               unavailable: batch.unavailable ?? 0,
               previousCursors: [
