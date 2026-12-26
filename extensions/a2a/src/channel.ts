@@ -63,10 +63,19 @@ type A2aRpcIdentifier = string | number | null;
 
 type A2aRpcResponse =
   | { jsonrpc: "2.0"; id: A2aRpcIdentifier; result: unknown }
-  | { jsonrpc: "2.0"; id: A2aRpcIdentifier; error: { code: number; message: string } };
+  | {
+      jsonrpc: "2.0";
+      id: A2aRpcIdentifier;
+      error: { code: number; message: string; data?: { reason: "rate_limited" } };
+    };
 
-function createRpcError(id: A2aRpcIdentifier, code: number, message: string): A2aRpcResponse {
-  return { jsonrpc: "2.0", id, error: { code, message } };
+function createRpcError(
+  id: A2aRpcIdentifier,
+  code: number,
+  message: string,
+  data?: { reason: "rate_limited" },
+): A2aRpcResponse {
+  return { jsonrpc: "2.0", id, error: { code, message, ...(data ? { data } : {}) } };
 }
 
 function writeRpcResponse(
@@ -345,7 +354,9 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
             const notification = parsed.success && !Object.hasOwn(parsed.data, "id");
 
             if (isRateLimited(peerName)) {
-              return notification ? undefined : createRpcError(id, -32000, "Peer is rate limited");
+              return notification
+                ? undefined
+                : createRpcError(id, -32000, "Peer is rate limited", { reason: "rate_limited" });
             }
 
             if (!parsed.success) {
@@ -539,7 +550,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
               }
               if (payload.length > MAX_BATCH_REQUESTS) {
                 const error = isRateLimited(peerName)
-                  ? createRpcError(null, -32000, "Peer is rate limited")
+                  ? createRpcError(null, -32000, "Peer is rate limited", { reason: "rate_limited" })
                   : createRpcError(
                       null,
                       -32000,

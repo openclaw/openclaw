@@ -484,6 +484,64 @@ describe("A2A source-bound task reads", () => {
     },
   );
 
+  it.each([
+    {
+      name: "structured",
+      message: "private peer detail",
+      data: { reason: "rate_limited", secret: "private-data" },
+    },
+    { name: "released receiver", message: "Peer is rate limited", data: undefined },
+  ])("keeps a $name throttled read retryable without resending", async ({ message, data }) => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockClear().mockImplementationOnce(async (_url, init) => {
+      const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string; params: { id: string } };
+      expect(rpc.params.id).toBe("task-1");
+      return Response.json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32000, message, data } });
+    });
+    const error = await f.read().catch((failure: unknown) => failure);
+    expect(String(error)).toMatch(
+      /rate limited.*limit to clear.*Retry reading the same task ID.*do not resend/i,
+    );
+    expect(String(error)).not.toMatch(/private peer detail|private-data/);
+    expect(f.fetchMock).toHaveBeenCalledOnce();
+    expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
+    expect(f.fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { code: -32000, message: "other failure", data: { reason: "other", secret: "private-data" } },
+    { code: -32000, message: "Peer is rate limited", data: { reason: "other" } },
+    { code: -32602, message: "other failure", data: { reason: "rate_limited" } },
+  ])("does not classify unrelated RPC errors as throttling", async ({ code, message, data }) => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockClear().mockImplementationOnce(async (_url, init) => {
+      const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
+      return Response.json({ jsonrpc: "2.0", id: rpc.id, error: { code, message, data } });
+    });
+    const error = await f.read().catch((failure: unknown) => failure);
+    expect(String(error)).toMatch(/operator to reconcile.*do not resend/i);
+    expect(String(error)).not.toMatch(/Retry reading|private-data|other failure/);
+    expect(f.fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("does not trust a throttling marker without a correlated response", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockClear().mockResolvedValueOnce(
+      Response.json({
+        jsonrpc: "2.0",
+        id: "another-request",
+        error: { code: -32000, message: "private peer detail", data: { reason: "rate_limited" } },
+      }),
+    );
+    const error = await f.read().catch((failure: unknown) => failure);
+    expect(String(error)).toMatch(/uncorrelated.*operator to reconcile/i);
+    expect(String(error)).not.toMatch(/Retry reading|private peer detail/);
+    expect(f.fetchMock).toHaveBeenCalledOnce();
+  });
+
   it.each([403, 503])(
     "reserves read retry guidance for transient HTTP failures (%i)",
     async (status) => {

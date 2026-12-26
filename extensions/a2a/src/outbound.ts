@@ -122,6 +122,7 @@ const A2aOutboundResponseSchema = z.object({
     .object({
       code: z.number(),
       message: z.string(),
+      data: z.unknown().optional(),
     })
     .optional(),
   result: z.unknown().optional(),
@@ -232,11 +233,9 @@ export async function requestA2aPeer(
     selected === undefined
       ? await discoverPeerProtocol(peer.url, signal, params.assertCurrent)
       : undefined;
-  // Start with the A2A compatibility baseline when discovery is inconclusive.
-  // A legacy peer can reject a newer binding without echoing our RPC ID, which
-  // cannot establish that it is safe to retry an already submitted message.
+  // Preserve the released 1.0 first-send policy when discovery is inconclusive.
   let protocolVersion: TaskReceipt["protocolVersion"] =
-    selected ?? (discovery === "modern" ? "1.0" : "0.3");
+    selected ?? (discovery === "legacy" ? "0.3" : "1.0");
   const legacyMethod = params.method === "SendMessage" ? "message/send" : "tasks/get";
   let requestId = randomUUID();
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -343,11 +342,17 @@ export async function requestA2aPeer(
           continue;
         }
         if (params.method === "GetTask") {
-          const { code } = parsed.data.error;
-          // Only a correlated failure can describe this task. Never expose the peer's message.
-          const reason =
-            code === -32001 ? "A2A task is unavailable from the peer" : "A2A task read rejected";
-          throw new A2aPeerReadError(`${reason} (JSON-RPC error ${code})`);
+          const { code, message, data } = parsed.data.error;
+          const throttleData = z.object({ reason: z.literal("rate_limited") }).safeParse(data);
+          const rateLimited =
+            code === -32000 &&
+            (throttleData.success || (data === undefined && message === "Peer is rate limited"));
+          const reason = rateLimited
+            ? "A2A task read rate limited; wait for the peer's limit to clear"
+            : code === -32001
+              ? "A2A task is unavailable from the peer"
+              : "A2A task read rejected";
+          throw new A2aPeerReadError(`${reason} (JSON-RPC error ${code})`, rateLimited);
         }
         const detail = redactProviderResponseErrorText(parsed.data.error.message, headers);
         const hint =

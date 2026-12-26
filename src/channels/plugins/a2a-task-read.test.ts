@@ -261,227 +261,283 @@ describe("A2A task reads through real host action admission", () => {
     "v1",
     "legacy",
     "advertised-legacy",
+    "advertised-legacy-idless",
     "cardless-legacy",
     "cardless-modern",
     "offline-legacy",
     "offline-modern",
-  ] as const)(
-    "uses a %s HTTP peer and rejects task-ID reassignment before read I/O",
-    async (protocol) => {
-      const legacy = protocol !== "v1" && !protocol.endsWith("-modern");
-      let cardOffline = false;
-      const advertisedLegacy = protocol === "advertised-legacy";
-      const f = fixture(advertisedLegacy ? "legacy-task-1" : undefined);
-      vi.restoreAllMocks();
-      const taskId = f.readContext.params.messageId;
-      const requests: { method: string; version: string | undefined; historyLength?: number }[] =
-        [];
-      const cardRequests: {
-        path: string | undefined;
-        authorization: string | undefined;
-        cookie: string | undefined;
-      }[] = [];
-      let endpoint = "";
-      let contextId = "";
-      const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
-        if (req.method === "GET") {
-          cardRequests.push({
-            path: req.url,
-            authorization: req.headers.authorization,
-            cookie: req.headers.cookie,
-          });
-          if (cardOffline) {
-            // A repeat lookup during the delegated read would time out.
-            return;
-          }
-          if (protocol.startsWith("offline-") || protocol.startsWith("cardless-")) {
-            res.writeHead(protocol.startsWith("offline-") ? 503 : 404).end();
-            return;
-          }
-          const binding = advertisedLegacy
-            ? { url: endpoint, preferredTransport: "JSONRPC", protocolVersion: "0.3.0" }
-            : {
-                supportedInterfaces: [
-                  { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "1.0" },
-                ],
-              };
-          res.writeHead(200, { "content-type": "application/json" });
-          res.end(
-            JSON.stringify({
-              ...binding,
-              name: "Fixture peer",
-              description: "Synthetic A2A HTTP peer",
-              version: "1.0.0",
-              capabilities: {},
-              defaultInputModes: ["text/plain"],
-              defaultOutputModes: ["text/plain"],
-              skills: [],
-            }),
-          );
+    "cardless-legacy-correlated",
+    "offline-legacy-correlated",
+    "cardless-legacy-pinned",
+    "offline-legacy-pinned",
+    "cardless-modern-idless",
+    "offline-modern-idless",
+    "cardless-modern-idless-legacy-pin",
+    "offline-modern-idless-legacy-pin",
+    "cardless-modern-pinned",
+    "offline-modern-pinned",
+  ] as const)("handles a %s HTTP peer through host admission", async (protocol) => {
+    const legacy =
+      protocol === "legacy" ||
+      protocol.startsWith("advertised-legacy") ||
+      protocol.startsWith("cardless-legacy") ||
+      protocol.startsWith("offline-legacy");
+    const pinned = protocol.endsWith("-pinned") || protocol.endsWith("-legacy-pin");
+    const pinnedVersion = legacy || protocol.endsWith("-legacy-pin") ? "0.3" : "1.0";
+    const ambiguousRejection =
+      protocol === "cardless-legacy" ||
+      protocol === "offline-legacy" ||
+      protocol === "advertised-legacy-idless" ||
+      protocol.includes("-modern-idless");
+    let cardOffline = false;
+    const advertisedLegacy = protocol.startsWith("advertised-legacy");
+    const f = fixture(advertisedLegacy ? "legacy-task-1" : undefined);
+    vi.restoreAllMocks();
+    const taskId = f.readContext.params.messageId;
+    const requests: {
+      id: string;
+      method: string;
+      version: string | undefined;
+      messageId?: string;
+      historyLength?: number;
+    }[] = [];
+    const cardRequests: {
+      path: string | undefined;
+      authorization: string | undefined;
+      cookie: string | undefined;
+    }[] = [];
+    let endpoint = "";
+    let contextId = "";
+    const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
+      if (req.method === "GET") {
+        cardRequests.push({
+          path: req.url,
+          authorization: req.headers.authorization,
+          cookie: req.headers.cookie,
+        });
+        if (cardOffline) {
+          // A repeat lookup during the delegated read would time out.
           return;
         }
-        const chunks: Buffer[] = [];
-        for await (const chunk of req) {
-          chunks.push(Buffer.from(chunk));
+        if (protocol.startsWith("offline-") || protocol.startsWith("cardless-")) {
+          res.writeHead(protocol.startsWith("offline-") ? 503 : 404).end();
+          return;
         }
-        const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-          id: string;
-          method: string;
-          params: {
-            message?: {
-              kind?: string;
-              contextId: string;
-              role: string;
-              parts: { kind?: string }[];
+        const binding = advertisedLegacy
+          ? { url: endpoint, preferredTransport: "JSONRPC", protocolVersion: "0.3.0" }
+          : {
+              supportedInterfaces: [
+                { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "1.0" },
+              ],
             };
-            configuration?: { blocking?: boolean; returnImmediately?: boolean };
-            historyLength?: number;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ...binding,
+            name: "Fixture peer",
+            description: "Synthetic A2A HTTP peer",
+            version: "1.0.0",
+            capabilities: {},
+            defaultInputModes: ["text/plain"],
+            defaultOutputModes: ["text/plain"],
+            skills: [],
+          }),
+        );
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.from(chunk));
+      }
+      const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        id: string;
+        method: string;
+        params: {
+          message?: {
+            kind?: string;
+            messageId: string;
+            contextId: string;
+            role: string;
+            parts: { kind?: string }[];
           };
+          configuration?: { blocking?: boolean; returnImmediately?: boolean };
+          historyLength?: number;
         };
-        const versionHeader = req.headers["a2a-version"];
-        const version = typeof versionHeader === "string" ? versionHeader : undefined;
-        requests.push({ method: rpc.method, version, historyLength: rpc.params.historyLength });
-        if ((legacy && version === "1.0") || (protocol.endsWith("-modern") && version === "0.3")) {
-          res.writeHead(200, { "content-type": "application/json" });
-          res.end(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: legacy && protocol !== "legacy" ? undefined : rpc.id,
-              error: { code: -32601, message: "Method not found" },
-            }),
-          );
-          return;
-        }
-        const expectedVersion = legacy ? "0.3" : "1.0";
-        const expectedSend = legacy ? "message/send" : "SendMessage";
-        const expectedRead = legacy ? "tasks/get" : "GetTask";
-        if (
-          version !== expectedVersion ||
-          req.headers.authorization !== "Bearer fixture-outbound" ||
-          ![expectedSend, expectedRead].includes(rpc.method) ||
-          (legacy &&
-            rpc.params.message &&
-            (rpc.params.message.kind !== "message" ||
-              rpc.params.message.role !== "user" ||
-              rpc.params.message.parts[0]?.kind !== "text" ||
-              rpc.params.configuration?.blocking !== false))
-        ) {
-          res.writeHead(400, { "content-type": "application/json" });
-          res.end(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: rpc.id,
-              error: { code: -32602, message: "Invalid wire contract" },
-            }),
-          );
-          return;
-        }
-        contextId = rpc.params.message?.contextId ?? contextId;
-        const task = {
-          id: taskId,
-          contextId,
-          status: { state: legacy ? "completed" : "TASK_STATE_COMPLETED" },
-          artifacts: [{ parts: [{ text: "Synthetic HTTP answer" }] }],
-          ...(rpc.method === expectedRead && rpc.params.historyLength !== 0
-            ? { history: "h".repeat(1024 * 1024 + 1) }
-            : {}),
-        };
+      };
+      const versionHeader = req.headers["a2a-version"];
+      const version = typeof versionHeader === "string" ? versionHeader : undefined;
+      requests.push({
+        id: rpc.id,
+        method: rpc.method,
+        version,
+        messageId: rpc.params.message?.messageId,
+        historyLength: rpc.params.historyLength,
+      });
+      if (
+        (legacy && version === "1.0") ||
+        (protocol.endsWith("-modern") && version === "0.3") ||
+        protocol === "advertised-legacy-idless" ||
+        protocol.includes("-modern-idless")
+      ) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
             jsonrpc: "2.0",
-            id: rpc.id,
-            result:
-              rpc.method === expectedSend ? (legacy ? { ...task, kind: "task" } : { task }) : task,
+            id: protocol === "legacy" || protocol.endsWith("-correlated") ? rpc.id : undefined,
+            error: { code: -32601, message: "Method not found" },
           }),
         );
+        return;
+      }
+      const expectedVersion = legacy ? "0.3" : "1.0";
+      const expectedSend = legacy ? "message/send" : "SendMessage";
+      const expectedRead = legacy ? "tasks/get" : "GetTask";
+      if (
+        version !== expectedVersion ||
+        req.headers.authorization !== "Bearer fixture-outbound" ||
+        ![expectedSend, expectedRead].includes(rpc.method) ||
+        (legacy &&
+          rpc.params.message &&
+          (rpc.params.message.kind !== "message" ||
+            rpc.params.message.role !== "user" ||
+            rpc.params.message.parts[0]?.kind !== "text" ||
+            rpc.params.configuration?.blocking !== false))
+      ) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            error: { code: -32602, message: "Invalid wire contract" },
+          }),
+        );
+        return;
+      }
+      contextId = rpc.params.message?.contextId ?? contextId;
+      const task = {
+        id: taskId,
+        contextId,
+        status: { state: legacy ? "completed" : "TASK_STATE_COMPLETED" },
+        artifacts: [{ parts: [{ text: "Synthetic HTTP answer" }] }],
+        ...(rpc.method === expectedRead && rpc.params.historyLength !== 0
+          ? { history: "h".repeat(1024 * 1024 + 1) }
+          : {}),
       };
-      const peer = createServer((req, res) => {
-        void handleRequest(req, res).catch((error: unknown) => {
-          res.destroy(error instanceof Error ? error : new Error(String(error)));
-        });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result:
+            rpc.method === expectedSend ? (legacy ? { ...task, kind: "task" } : { task }) : task,
+        }),
+      );
+    };
+    const peer = createServer((req, res) => {
+      void handleRequest(req, res).catch((error: unknown) => {
+        res.destroy(error instanceof Error ? error : new Error(String(error)));
       });
-      await new Promise<void>((resolve, reject) => {
-        peer.once("error", reject);
-        peer.listen(0, "127.0.0.1", resolve);
-      });
-      try {
-        const address = peer.address();
-        if (!address || typeof address === "string") {
-          throw new Error("HTTP peer did not bind a TCP port");
-        }
-        endpoint = `http://127.0.0.1:${address.port}/a2a`;
-        const cfg = {
-          channels: {
-            a2a: {
-              enabled: true,
-              peers: {
-                peer: {
-                  token: "fixture-inbound",
-                  outboundToken: "fixture-outbound",
-                  url: endpoint,
-                },
+    });
+    await new Promise<void>((resolve, reject) => {
+      peer.once("error", reject);
+      peer.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const address = peer.address();
+      if (!address || typeof address === "string") {
+        throw new Error("HTTP peer did not bind a TCP port");
+      }
+      endpoint = `http://127.0.0.1:${address.port}/a2a`;
+      const cfg = {
+        channels: {
+          a2a: {
+            enabled: true,
+            peers: {
+              peer: {
+                token: "fixture-inbound",
+                outboundToken: "fixture-outbound",
+                url: endpoint,
+                ...(pinned ? { outboundProtocolVersion: pinnedVersion } : {}),
               },
             },
           },
-        };
-        const send = { ...f.context, cfg };
-        const read = { ...f.readContext, cfg };
-        await expect(sendThroughCore(send)).resolves.toMatchObject({
-          details: { messageId: taskId, taskId, readAvailable: true },
-        });
-        cardOffline = true;
-        await expect(dispatchChannelMessageAction(read)).resolves.toMatchObject({
-          details: { terminal: true, text: "Synthetic HTTP answer" },
-        });
-        cardOffline = false;
-        await expect(
-          dispatchChannelMessageAction({ ...read, sessionKey: "agent:main:other" }),
-        ).rejects.toThrow("exact agent/session");
-        const expected = {
-          v1: ["SendMessage", "GetTask"],
-          legacy: ["SendMessage", "message/send", "tasks/get"],
-          "offline-legacy": ["message/send", "tasks/get"],
-          "offline-modern": ["message/send", "SendMessage", "GetTask"],
-          "cardless-legacy": ["message/send", "tasks/get"],
-          "cardless-modern": ["message/send", "SendMessage", "GetTask"],
-          "advertised-legacy": ["message/send", "tasks/get"],
-        }[protocol];
-        expect(requests.map((request) => request.method)).toEqual(expected);
-        const anonymousCardRequest = {
-          path: "/.well-known/agent-card.json",
-          authorization: undefined,
-          cookie: undefined,
-        };
-        expect(cardRequests).toEqual([anonymousCardRequest]);
-        expect(
-          requests
-            .filter((request) => request.method === "GetTask" || request.method === "tasks/get")
-            .every((request) => request.historyLength === 0),
-        ).toBe(true);
-        await expect(
-          sendThroughCore({ ...send, sessionKey: "agent:main:other" }),
-        ).resolves.toMatchObject({ details: { readAvailable: false } });
-        await expect(dispatchChannelMessageAction(read)).rejects.toThrow("exact agent/session");
-        expect(requests.map((request) => request.method)).toEqual([
-          ...expected,
-          ...expected.filter((method) => method === "SendMessage" || method === "message/send"),
+        },
+      };
+      const send = { ...f.context, cfg };
+      const read = { ...f.readContext, cfg };
+      if (ambiguousRejection) {
+        await expect(sendThroughCore(send)).rejects.toThrow("Method not found");
+        expect(requests.map(({ method, version }) => ({ method, version }))).toEqual([
+          pinned || advertisedLegacy
+            ? { method: "message/send", version: "0.3" }
+            : { method: "SendMessage", version: "1.0" },
         ]);
-        expect(cardRequests).toEqual([anonymousCardRequest, anonymousCardRequest]);
-      } finally {
-        peer.closeAllConnections();
-        await new Promise<void>((resolve, reject) => {
-          peer.close((error) => {
-            if (error) {
-              reject(error);
-            } else {
-              resolve();
-            }
-          });
-        });
+        expect(cardRequests).toHaveLength(pinned ? 0 : 1);
+        await expect(dispatchChannelMessageAction(read)).rejects.toThrow(/receipt/i);
+        expect(requests).toHaveLength(1);
+        expect(cardRequests).toHaveLength(pinned ? 0 : 1);
+        return;
       }
-    },
-  );
+      await expect(sendThroughCore(send)).resolves.toMatchObject({
+        details: { messageId: taskId, taskId, readAvailable: true },
+      });
+      cardOffline = true;
+      await expect(dispatchChannelMessageAction(read)).resolves.toMatchObject({
+        details: { terminal: true, text: "Synthetic HTTP answer" },
+      });
+      cardOffline = false;
+      await expect(
+        dispatchChannelMessageAction({ ...read, sessionKey: "agent:main:other" }),
+      ).rejects.toThrow("exact agent/session");
+      const expected = legacy
+        ? protocol === "legacy" || protocol.endsWith("-correlated")
+          ? ["SendMessage", "message/send", "tasks/get"]
+          : ["message/send", "tasks/get"]
+        : ["SendMessage", "GetTask"];
+      expect(requests.map((request) => request.method)).toEqual(expected);
+      expect(requests.map((request) => request.version)).toEqual(
+        expected.map((method) =>
+          method === "message/send" || method === "tasks/get" ? "0.3" : "1.0",
+        ),
+      );
+      if (expected.length === 3) {
+        expect(requests[0]?.id).not.toBe(requests[1]?.id);
+        expect(requests[0]?.messageId).toEqual(expect.any(String));
+        expect(requests[1]?.messageId).toBe(requests[0]?.messageId);
+      }
+      const anonymousCardRequest = {
+        path: "/.well-known/agent-card.json",
+        authorization: undefined,
+        cookie: undefined,
+      };
+      expect(cardRequests).toEqual(pinned ? [] : [anonymousCardRequest]);
+      expect(
+        requests
+          .filter((request) => request.method === "GetTask" || request.method === "tasks/get")
+          .every((request) => request.historyLength === 0),
+      ).toBe(true);
+      await expect(
+        sendThroughCore({ ...send, sessionKey: "agent:main:other" }),
+      ).resolves.toMatchObject({ details: { readAvailable: false } });
+      await expect(dispatchChannelMessageAction(read)).rejects.toThrow("exact agent/session");
+      expect(requests.map((request) => request.method)).toEqual([
+        ...expected,
+        ...expected.filter((method) => method === "SendMessage" || method === "message/send"),
+      ]);
+      expect(cardRequests).toEqual(pinned ? [] : [anonymousCardRequest, anonymousCardRequest]);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        peer.close((error) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
+        });
+      });
+    }
+  });
 
   it.each(["peer-task", "", " ", "unknown", "  UNKNOWN ", "skipped", "suppressed"])(
     "settles an accepted send with task ID %j when the caller closes after peer acceptance",

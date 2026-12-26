@@ -10,6 +10,7 @@ import {
   withStateDirEnv,
 } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { a2aPluginConfigSchema } from "./config-schema.js";
 import { sendA2aChannelText } from "./outbound.js";
 import { A2aSendMessageParamsSchema } from "./protocol.js";
 import {
@@ -136,36 +137,36 @@ describe("A2A outbound channel delivery", () => {
   });
 
   it.each([401, 404, 410, 429, 500, 503])(
-    "delivers to an unpinned 0.3 peer on the first write when discovery fails (HTTP %s)",
+    "delivers an existing unpinned 1.0 configuration on the first write when discovery fails (HTTP %s)",
     async (status) => {
+      const runtime = a2aPluginConfigSchema.runtime;
+      assert(runtime, "expected A2A runtime config schema");
+      const parsed = runtime.safeParse(
+        JSON.parse(
+          '{"enabled":true,"peers":{"hermes":{"token":"inbound-token","url":"https://hermes.example/a2a/v1","outboundToken":"outbound-token"}}}',
+        ),
+      );
+      assert(parsed.success, "expected the stored configuration to load");
+      const cfg: A2aCoreConfig = {
+        channels: { a2a: parsed.data as NonNullable<A2aCoreConfig["channels"]>["a2a"] },
+      };
       cardFetch.mockResolvedValueOnce(new Response(null, { status }));
       fetchMock.mockImplementationOnce(async (_url, init) => {
-        const { id, method } = parseA2aRequestBody(init?.body);
-        if (method !== "message/send") {
+        const { id, method, params } = parseA2aRequestBody(init?.body);
+        if (method !== "SendMessage") {
           return rpcError();
         }
-        return Response.json({ jsonrpc: "2.0", id, result: { kind: "task", id: "legacy-task-1" } });
+        expect(A2aSendMessageParamsSchema.parse(params).configuration?.returnImmediately).toBe(
+          true,
+        );
+        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer outbound-token");
+        return Response.json({ jsonrpc: "2.0", id, result: { task: { id: "existing-task" } } });
       });
-      await expect(send()).resolves.toMatchObject({ taskId: "legacy-task-1" });
+      await expect(send(cfg)).resolves.toMatchObject({ taskId: "existing-task" });
       expect(fetchMock).toHaveBeenCalledOnce();
-      expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get("a2a-version")).toBe("0.3");
+      expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get("a2a-version")).toBe("1.0");
     },
   );
-
-  it("keeps an existing OpenClaw peer asynchronous when its Agent Card returns HTTP 503", async () => {
-    cardFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
-    fetchMock.mockImplementationOnce(async (_url, init) => {
-      const request = parseA2aRequestBody(init?.body);
-      expect(request.method).toBe("message/send");
-      expect(request.params).toMatchObject({ configuration: { blocking: false } });
-      // The released receiver accepts both methods but inspects returnImmediately.
-      const inbound = A2aSendMessageParamsSchema.parse(request.params);
-      expect(inbound.configuration?.returnImmediately).toBe(true);
-      return Response.json({ jsonrpc: "2.0", id: request.id, result: { task: { id: "async-1" } } });
-    });
-    await expect(send()).resolves.toMatchObject({ taskId: "async-1" });
-    expect(fetchMock).toHaveBeenCalledOnce();
-  });
 
   it("keeps the 0.3 configuration exact when the peer advertises its version", async () => {
     cardFetch.mockResolvedValueOnce(legacyCard());
@@ -176,15 +177,15 @@ describe("A2A outbound channel delivery", () => {
   });
 
   it.each([404, 503])(
-    "recovers a 1.0 peer with the same message ID after a correlated rejection (Card HTTP %i)",
+    "recovers a 0.3 peer with the same message ID after a correlated rejection (Card HTTP %i)",
     async (status) => {
       cardFetch.mockResolvedValueOnce(new Response(null, { status }));
       fetchMock
         .mockImplementationOnce(async (_url, init) =>
           rpcError(-32601, "Method not found", parseA2aRequestBody(init?.body).id),
         )
-        .mockResolvedValueOnce(rpcTask("modern"));
-      await expect(send()).resolves.toMatchObject({ messageId: "modern" });
+        .mockResolvedValueOnce(rpcTask("legacy"));
+      await expect(send()).resolves.toMatchObject({ messageId: "legacy" });
       const calls = fetchMock.mock.calls.map(
         ([, init]) =>
           parseA2aRequestBody(init?.body) as {
@@ -193,17 +194,17 @@ describe("A2A outbound channel delivery", () => {
             params: { message: { messageId: string } };
           },
       );
-      expect(calls.map((rpc) => rpc.method)).toEqual(["message/send", "SendMessage"]);
+      expect(calls.map((rpc) => rpc.method)).toEqual(["SendMessage", "message/send"]);
       expect(calls[0]!.id).not.toBe(calls[1]!.id);
       expect(calls[0]!.params.message.messageId).toEqual(expect.any(String));
       expect(calls[1]!.params.message.messageId).toBe(calls[0]!.params.message.messageId);
       expect(calls[1]!.params.message).toMatchObject({
-        role: "ROLE_USER",
-        parts: [{ text: "hello" }],
+        role: "user",
+        parts: [{ kind: "text", text: "hello" }],
       });
       expect(
         fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("a2a-version")),
-      ).toEqual(["0.3", "1.0"]);
+      ).toEqual(["1.0", "0.3"]);
     },
   );
 
@@ -337,7 +338,7 @@ describe("A2A outbound channel delivery", () => {
     { name: "malformed JSON", card: () => new Response("not JSON") },
     { name: "oversize", card: () => legacyCard({ description: "x".repeat(64 * 1024) }) },
   ])(
-    "uses the compatibility baseline without trusting an unrelated Agent Card ($name)",
+    "uses the released 1.0 default without trusting an unrelated Agent Card ($name)",
     async ({ card }) => {
       cardFetch.mockResolvedValueOnce(card());
       fetchMock.mockResolvedValueOnce(rpcError());
@@ -347,19 +348,19 @@ describe("A2A outbound channel delivery", () => {
       expect(fetchMock).toHaveBeenCalledOnce();
       const [url, init] = fetchMock.mock.calls[0]!;
       expect(url).toBe("https://hermes.example/a2a/v1");
-      expect(new Headers(init?.headers).get("a2a-version")).toBe("0.3");
-      expect(parseA2aRequestBody(init?.body).method).toBe("message/send");
+      expect(new Headers(init?.headers).get("a2a-version")).toBe("1.0");
+      expect(parseA2aRequestBody(init?.body).method).toBe("SendMessage");
     },
   );
 
-  it("can still reach an old peer when discovery times out", async () => {
+  it("retains the released 1.0 first send when discovery times out", async () => {
     cardFetch.mockRejectedValueOnce(new DOMException("synthetic timeout", "TimeoutError"));
     fetchMock.mockResolvedValueOnce(rpcTask("accepted"));
 
     await expect(send()).resolves.toMatchObject({ messageId: "accepted" });
     expect(cardFetch).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(parseA2aRequestBody(fetchMock.mock.calls[0]?.[1]?.body).method).toBe("message/send");
+    expect(parseA2aRequestBody(fetchMock.mock.calls[0]?.[1]?.body).method).toBe("SendMessage");
   });
 
   it.each([

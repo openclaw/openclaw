@@ -145,9 +145,9 @@ Address outbound messages to `a2a:hermes`. OpenClaw uses the configured URL and 
 
 To skip discovery and use one version exclusively, set `channels.a2a.peers.hermes.outboundProtocolVersion` to `"0.3"` or `"1.0"`. This also disables protocol retries.
 
-By default, OpenClaw checks `/.well-known/agent-card.json` on the same origin without credentials or redirects. The card cannot change the configured destination. OpenClaw prefers 1.0 when the card advertises a matching 1.0 JSON-RPC interface at the exact configured URL. It uses 0.3 for an advertised legacy interface or when discovery is inconclusive, including HTTP 503, a timeout or an unreadable card. When discovery is inconclusive, the first send includes both `blocking: false` and `returnImmediately: true` so an existing OpenClaw peer can return its task ID without waiting for the answer. Pinned and advertised 0.3 peers receive only `blocking: false`.
+By default, OpenClaw checks `/.well-known/agent-card.json` on the same origin without credentials or redirects. The card cannot change the configured destination. OpenClaw prefers 1.0 when the card advertises a matching 1.0 JSON-RPC interface at the exact configured URL. It uses 0.3 for an advertised legacy interface and retains the existing 1.0 first-send behavior when discovery is inconclusive, including HTTP 503, a timeout or an unreadable card. An advertised or pinned 0.3 peer receives `blocking: false`.
 
-If you are upgrading an existing configuration, keep your peer URL and tokens. Pin `"1.0"` before sending to a 1.0-only peer that lacks a usable card and rejects older methods without returning the request ID. Pin `"0.3"` to avoid discovery for a known legacy peer. A missing response ID never justifies repeating a send. Check the peer's task status before manually resending an unconfirmed message.
+Existing 1.0 peer URLs and tokens continue to work without a version pin. Pin `"0.3"` for a known legacy-only peer whose card is unavailable and whose rejection does not echo the request ID. A missing response ID never justifies repeating a send. Check the peer's task status before manually resending an unconfirmed message.
 
 Peers receive only the agent's final replies, not status notices or error details. A failed run marks its task `TASK_STATE_FAILED` with the reason `Agent run failed`.
 
@@ -181,7 +181,7 @@ remains accepted with its task ID, the result omits `contextId`, and
 A delegated read uses the version that accepted the task, even if the Agent Card
 goes offline. An explicit pin takes precedence. In automatic mode, OpenClaw can
 switch once from 1.0 (`SendMessage`, `GetTask`) to 0.3 (`message/send`,
-`tasks/get`), or from 0.3 to 1.0 after inconclusive discovery, only when a JSON-RPC
+`tasks/get`) only when a JSON-RPC
 2.0 error echoes the request ID and reports method not found (`-32601`) or
 version not supported (`-32009`). An error without a matching ID cannot trigger
 a second send. Native A2A sends reject `bestEffort: false` before contacting
@@ -208,7 +208,7 @@ and cleared when the channel stops. After restart, expiry, reset, eviction, or
 peer credential/endpoint changes, agent reads fail closed: an operator must
 reconcile the old task. A peer can also remove the task before your receipt expires.
 If the peer reports `-32001`, ask an operator to check the original task with the peer.
-For a temporary network failure, retry reading the same ID. Do not resend the work.
+For a temporary network failure, retry reading the same ID. If the read is rate limited, wait for the limit to clear before retrying the same ID. Do not resend the work.
 
 Sends without a remote task ID, correlated JSON-RPC response, or trusted source
 session return `readAvailable: false`. Raw transport, forced core-queue delivery,
@@ -255,7 +255,7 @@ Tasks run with the tools and permissions of their routed agent. Work that needs 
 | Message text             | 64 KiB; longer text is shortened with a marker                            |
 | Request rate             | 30 per minute per peer (`rateLimitPerMinute`), including invalid requests |
 
-Set `rateLimitPerMinute` to `0` only on a separately protected network. Rate-limited requests return a JSON-RPC error with HTTP status 200.
+Set `rateLimitPerMinute` to `0` only on a separately protected network. Rate-limited requests return a JSON-RPC error with HTTP status 200 and `error.data.reason` set to `"rate_limited"`.
 
 Outbound messages go only to the peer URLs you configure. Inbound callers cannot redirect them.
 

@@ -416,10 +416,10 @@ describe("A2A HTTP authentication and request limits", () => {
 
     await harness.post(request);
     await harness.post(request);
-    await expectReply(
-      harness.post(request),
-      rpcError(-32000, expect.stringContaining("rate limited")),
-    );
+    await expectReply(harness.post(request), {
+      id: "task",
+      error: { code: -32000, message: "Peer is rate limited", data: { reason: "rate_limited" } },
+    });
 
     await expectReply(harness.post(request, "beta-secret"), rpcError(-32001));
 
