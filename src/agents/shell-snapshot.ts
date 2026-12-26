@@ -47,21 +47,20 @@ const SECRET_SHELL_STATE_PATTERNS = [
   /\b(ghp_|github_pat_|sk-[A-Za-z0-9]|xox[baprs]-|ya29\.|AIza[0-9A-Za-z_-]|AKIA[0-9A-Z]{16})/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ] as const;
+const ZSH_COMPLETION_NAME_PATTERN = /^_openclaw(?:_|$)/;
+const ZSH_GENERATED_COMPLETION_BODY_PATTERN =
+  /^\s*(?:(?:local -a commands\s+)?(?:local -a options\s+)?_arguments\s+(?:-s\s+)?-C\b)/;
+
 // Fallback for zsh profiles where generated completion functions (`_openclaw_*` whose
 // bodies open with optional `local -a commands`/`options` and `_arguments [-s] -C `)
-// contain specs like `--password=` that trip `SECRET_SHELL_STATE_PATTERNS`. Runs into a
-// separate file only when `_openclaw_root_completion` is loaded, and TypeScript reads
-// it only if `main`'s plain capture was rejected by `SECRET_SHELL_STATE_PATTERNS`.
+// contain specs like `--password=` that trip `SECRET_SHELL_STATE_PATTERNS`. Dumps
+// aliases and `${(@kv)functions[@]}` as NUL-separated records in one `builtin print -rN`
+// call only when `_openclaw_root_completion` is loaded; TypeScript reads it only if
+// `main`'s plain capture was rejected by `SECRET_SHELL_STATE_PATTERNS`.
 function buildZshFallbackCaptureCommand(fallbackOutputPath: string): string {
-  const inner = [
-    "options[extendedglob]=on options[ksharrays]=off options[shwordsplit]=off options[globsubst]=off options[shglob]=off",
-    "alias -L 2>/dev/null",
-    'for _openclaw_fn in ${(ko)functions}; do [[ $_openclaw_fn == _openclaw_* && ${functions[$_openclaw_fn]} == [[:space:]]#("local -a commands"[[:space:]]#"local -a options"[[:space:]]#)#"_arguments "("-s "|)"-C "* ]] || typeset -f -- "$_openclaw_fn" || exit 1; done',
-    `printf '\\n%s\\n' ${shQuote(ZSH_FALLBACK_DONE_MARKER)}`,
-  ].join(" && ");
   return [
-    "if ( options[ksharrays]=off; (( $+functions[_openclaw_root_completion] )) ) 2>/dev/null; then",
-    `  ( ${inner} ) >| ${shQuote(fallbackOutputPath)} 2>/dev/null || true`,
+    "if (( ${+functions[_openclaw_root_completion]} )) 2>/dev/null; then",
+    `  ( set -- "\${(@kv)functions[@]}"; \\disable -f builtin command print alias 2>/dev/null || true; builtin print -rN -- "$(builtin alias -L 2>/dev/null || true)" "$@" ${shQuote(ZSH_FALLBACK_DONE_MARKER)} ) >| ${shQuote(fallbackOutputPath)} 2>/dev/null || true`,
     "fi",
   ].join("\n");
 }
@@ -403,11 +402,48 @@ function buildFallbackSnapshotFile(
   if (!extracted) {
     return null;
   }
-  const suffix = `\n${ZSH_FALLBACK_DONE_MARKER}\n`;
-  if (!fallbackRaw.endsWith(suffix)) {
+  const records = fallbackRaw.split("\0");
+  if (
+    records.length < 3 ||
+    records[records.length - 1] !== "" ||
+    records[records.length - 2] !== ZSH_FALLBACK_DONE_MARKER
+  ) {
     return null;
   }
-  const shellState = fallbackRaw.slice(0, -suffix.length).trim();
+  const aliasesText = (records[0] ?? "").trim();
+  const functionRecords = records.slice(1, -2);
+  if (functionRecords.length % 2 !== 0) {
+    return null;
+  }
+
+  let sawRootCompletion = false;
+  const keptFunctions: string[] = [];
+  for (let index = 0; index < functionRecords.length; index += 2) {
+    const name = functionRecords[index];
+    const body = functionRecords[index + 1];
+    if (!name || body === undefined) {
+      return null;
+    }
+    if (name === "_openclaw_root_completion") {
+      sawRootCompletion = true;
+    }
+    const formatted = `${shQuote(name)} () {\n${body}\n}`;
+    if (SECRET_SHELL_STATE_PATTERNS.some((pattern) => pattern.test(formatted))) {
+      if (
+        ZSH_COMPLETION_NAME_PATTERN.test(name) &&
+        ZSH_GENERATED_COMPLETION_BODY_PATTERN.test(body)
+      ) {
+        continue;
+      }
+      return null;
+    }
+    keptFunctions.push(formatted);
+  }
+  if (!sawRootCompletion) {
+    return null;
+  }
+
+  const shellState = [aliasesText, ...keptFunctions].filter(Boolean).join("\n");
   if (!shellState || SECRET_SHELL_STATE_PATTERNS.some((pattern) => pattern.test(shellState))) {
     return null;
   }

@@ -886,11 +886,11 @@ describe("exec shell snapshots", () => {
       home,
       [
         "alias short='echo alias-ok'",
-        "readonly _openclaw_fn=locked",
         "_openclaw_root_completion() {",
         "  _arguments -C \\",
         '    "--password[Gateway password]:password:"',
         "}",
+        "unset functions 2>/dev/null",
         "",
       ],
       ".zshrc",
@@ -899,8 +899,8 @@ describe("exec shell snapshots", () => {
     const { wrapped } = await wrap("true");
     expect(wrapped).toBe("true");
 
-    // Partial / newline-stripped fallback output when completion is loaded also fails closed.
-    const { home: partialHome, wrap: partialWrap } = setup(zsh);
+    // A printf wrapper stripping newlines does not break NUL-separated fallback framing.
+    const { home: partialHome, run: partialRun } = setup(zsh);
     writeRc(
       partialHome,
       [
@@ -914,8 +914,7 @@ describe("exec shell snapshots", () => {
       ],
       ".zshrc",
     );
-    const partial = await partialWrap("true");
-    expect(partial.wrapped).toBe("true");
+    expect(await partialRun("short")).toBe("alias-ok\n");
   });
 
   it("discards zsh snapshots when the environment worker fails, with or without completion", async () => {
@@ -974,13 +973,13 @@ describe("exec shell snapshots", () => {
     expect(await run("short; u")).toBe("alias-ok\nfn-ok\n");
   });
 
-  it("rejects the fallback snapshot when a non-final typeset -f fails", async () => {
+  it("keeps functions when typeset -l _openclaw_fn is set alongside OpenClaw completion", async () => {
     const zsh = resolveZshForTest();
     if (!zsh) {
       return;
     }
 
-    const { home, wrap } = setup(zsh);
+    const { home, run } = setup(zsh);
     writeRc(
       home,
       [
@@ -997,6 +996,58 @@ describe("exec shell snapshots", () => {
       ".zshrc",
     );
 
-    expect((await wrap("true")).wrapped).toBe("true");
+    expect(await run("Upper; u")).toBe("Upper\nfn-ok\n");
+  });
+
+  it("keeps zsh shortcuts when a slow TRAPDEBUG hook runs alongside harmless _openclaw_root_completion", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    const functions = Array.from({ length: 525 }, (_, i) => `_openclaw_cmd_${i}() { :; }`);
+    writeRc(
+      home,
+      [
+        "alias short='echo alias-ok'",
+        "_openclaw_root_completion() { :; }",
+        ...functions,
+        "zmodload zsh/zselect",
+        "TRAPDEBUG() { zselect -t 2 2>/dev/null || true; }",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run("short")).toBe("alias-ok\n");
+  });
+
+  it("preserves custom completion-like _openclaw_ functions during fallback recovery", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "alias short='echo alias-ok'",
+        "_arguments() { :; }",
+        "_openclaw_profile() {",
+        "  _arguments -C '1:profile:(dev prod)'",
+        "  echo custom-profile-ok",
+        "}",
+        "_openclaw_root_completion() {",
+        "  _arguments -C \\",
+        '    "--password[Gateway password]:password:"',
+        "}",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run("short; _openclaw_profile")).toBe("alias-ok\ncustom-profile-ok\n");
   });
 });
