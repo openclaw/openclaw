@@ -414,6 +414,9 @@ function replaceSnapshot(watch: Watch, snapshot: Snapshot, rootPid?: number): bo
   for (const [pid, charge] of snapshot.pids) {
     const oldCharge = previous.pids.get(pid);
     newDescendant ||= !oldCharge && pid !== rootPid;
+    if (watch.sharedSwap && oldCharge && charge.swapBytes < oldCharge.swapBytes) {
+      watch.sharedSwap = false;
+    }
     usage.memoryBytes += charge.memoryBytes;
     usage.swapBytes += charge.swapBytes;
     if (rssBytes !== undefined) {
@@ -556,6 +559,9 @@ function assess() {
           const estimate = watch.usage[confirmedDimension];
           if (confirmedDimension === "swapBytes") {
             return estimate > confirmedLargest;
+          }
+          if (Number.isFinite(watch.due) || rankDue !== undefined) {
+            return estimate >= confirmedLargest / 2;
           }
           return estimate > confirmedLargest * (1 - rssRankingMargin);
         });
@@ -728,8 +734,6 @@ export function watchHostExecMemory(
           watch.rssOvercount = Math.max(0, memoryBytes - watch.usage.memoryBytes);
           watch.sharedSwap = swapBytes > watch.usage.swapBytes;
           watch.recheck ||= watch.sharedSwap;
-        } else if (watch.usage.swapBytes === 0 || watch.usage.swapBytes < swapBytes) {
-          watch.sharedSwap = false;
         }
         intervalMs = newDescendant || watch.recheck ? 1000 : quietIntervalMs;
         assess();

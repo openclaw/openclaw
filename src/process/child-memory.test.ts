@@ -356,23 +356,26 @@ it("includes a child started before a delayed durable charge triggers confirmati
   expect(onLimit).not.toHaveBeenCalled();
 });
 
-it("confirms a near-limit estimate before a delayed durable unit can win", async () => {
-  mockFiles({
-    "/proc/100/status": "VmRSS: 120 kB\n",
-    "/proc/100/smaps_rollup": "rollup\nPss: 135 kB\n",
-  });
-  const usage = createDeferred<HostExecMemoryUsage>();
-  const tree = watch();
-  const onLimit = vi.fn();
-  stops.push(
-    watchHostExecMemory({ readUsage: () => usage.promise, onLimit, onDiagnostic: vi.fn() }),
-  );
-  await vi.advanceTimersByTimeAsync(1100);
-  usage.resolve({ memoryBytes: 130 * 1024, swapBytes: 0 });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(tree.onLimit).toHaveBeenCalledOnce();
-  expect(onLimit).not.toHaveBeenCalled();
-});
+it.each([116, 120])(
+  "confirms a %i kB estimate before a delayed durable unit can win",
+  async (rss) => {
+    mockFiles({
+      "/proc/100/status": `VmRSS: ${rss} kB\n`,
+      "/proc/100/smaps_rollup": "rollup\nPss: 135 kB\n",
+    });
+    const usage = createDeferred<HostExecMemoryUsage>();
+    const tree = watch();
+    const onLimit = vi.fn();
+    stops.push(
+      watchHostExecMemory({ readUsage: () => usage.promise, onLimit, onDiagnostic: vi.fn() }),
+    );
+    await vi.advanceTimersByTimeAsync(1100);
+    usage.resolve({ memoryBytes: 130 * 1024, swapBytes: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tree.onLimit).toHaveBeenCalledOnce();
+    expect(onLimit).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps a slow tree's proportional check due while a durable unit samples", async () => {
   const blocked = createDeferred<string[]>();
@@ -489,27 +492,32 @@ it.each([
   },
 );
 
-it("resumes regular pressure checks after shared swap becomes small private swap", async () => {
-  let shared = true;
-  procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
-  const reads = procfs.readFile.mockImplementation(async (file) => {
-    if (file.endsWith("/children")) {
-      return "101 102 103";
-    }
-    return file.endsWith("/status")
-      ? `VmRSS: 20 kB\nVmSwap: ${shared ? 24 : 1} kB\n`
-      : `rollup\nRss: 20 kB\nPss: 20 kB\nSwap: ${shared ? 24 : 1} kB\nSwapPss: ${shared ? 6 : 1} kB\n`;
-  });
-  const { onLimit } = watch();
-  await vi.advanceTimersByTimeAsync(2000);
-  shared = false;
-  await vi.advanceTimersByTimeAsync(1000);
-  reads.mockClear();
-  await vi.advanceTimersByTimeAsync(2000);
-  expect(reads.mock.calls.filter(([file]) => file.endsWith("/status"))).toHaveLength(8);
-  expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
-  expect(onLimit).not.toHaveBeenCalled();
-});
+it.each(["private", "redistributed"])(
+  "resumes regular pressure checks when swap becomes %s",
+  async (mode) => {
+    let shared = true;
+    procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+    const reads = procfs.readFile.mockImplementation(async (file) => {
+      if (file.endsWith("/children")) {
+        return "101 102 103";
+      }
+      const retained = mode === "private" ? 1 : file.startsWith("/proc/100/") ? 24 : 0;
+      const swap = shared ? 24 : retained;
+      return file.endsWith("/status")
+        ? `VmRSS: 20 kB\nVmSwap: ${swap} kB\n`
+        : `rollup\nRss: 20 kB\nPss: 20 kB\nSwap: ${swap} kB\nSwapPss: ${shared ? 6 : retained} kB\n`;
+    });
+    const { onLimit } = watch();
+    await vi.advanceTimersByTimeAsync(2000);
+    shared = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    reads.mockClear();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reads.mock.calls.filter(([file]) => file.endsWith("/status"))).toHaveLength(8);
+    expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
+    expect(onLimit).not.toHaveBeenCalled();
+  },
+);
 
 it("does not confirm cached swap charges for children that exited during a quiet poll", async () => {
   let exiting = false;
