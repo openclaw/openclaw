@@ -10,7 +10,7 @@ import org.junit.Test
 
 class ToolActivityPresentationTest {
   @Test
-  fun `summaries consume prepared titles and outcomes instead of tool names`() {
+  fun `summaries preserve prepared visibility and exceptional outcomes`() {
     val quiet =
       ai.openclaw.app.chat
         .ChatAgentActivity("wait", "tool", "end", "Wait", status = "completed", hideFromChannelProgress = true)
@@ -25,12 +25,33 @@ class ToolActivityPresentationTest {
       listOf(
         tool("process").copy(activity = quiet, activityPrepared = true),
         tool("arbitrary_name").copy(activity = failed, activityPrepared = true),
-        tool("read").copy(activity = unknown, activityPrepared = true),
+        tool("read", isError = true).copy(activity = unknown, activityPrepared = true),
         tool("read").copy(activity = skipped, activityPrepared = true),
+        tool("ToolSearch").copy(activity = failed.copy(itemId = "lookup", title = "Find tools"), activityPrepared = true),
+        tool("write").copy(activity = skipped.copy(itemId = "blocked", title = "Save draft", status = "blocked"), activityPrepared = true),
       )
-    assertEquals("Check process (failed), Outcome unknown, Read draft (skipped)", completedToolGroupSummary(tools))
-    assertEquals("Tool details", completedToolGroupSummary(listOf(tools.first())))
-    assertEquals("Tool details", completedToolGroupSummary(emptyList()))
+    assertEquals("Check process (failed), Outcome unknown, Read draft (skipped), Find tools (failed), Save draft (blocked)", completedToolGroupSummary(tools))
+    assertEquals("", completedToolGroupSummary(listOf(tools.first())))
+    assertEquals("", completedToolGroupSummary(listOf(tool("exec").copy(activityPrepared = true))))
+    assertEquals("", completedToolGroupSummary(emptyList()))
+  }
+
+  @Test
+  fun `loaded and cached summaries count work instead of tool names`() {
+    for (prefix in listOf("", "mcp__openclaw__", "mcp_openclaw_")) {
+      for (prepared in listOf(false, true)) {
+        val tools =
+          listOf("ToolSearch", "exec", "exec", "exec", "read", "read").mapIndexed { index, name ->
+            val id = "call-$index"
+            tool("$prefix$name").copy(
+              toolCallId = id,
+              activity = if (prepared) ChatAgentActivity(id, "tool", "end", name, toolCallId = id, status = "completed") else null,
+              activityPrepared = prepared,
+            )
+          }
+        assertEquals("3 commands, 2 file reads", completedToolGroupSummary(tools))
+      }
+    }
   }
 
   @Test
@@ -56,6 +77,7 @@ class ToolActivityPresentationTest {
   fun `progress note uses web receipt wording`() {
     val note = tool("progress_card", buildJsonObject { put("markdown", "Still working") })
     assertEquals("Progress note updated", progressReceiptLabel(note))
+    assertEquals("Progress Card", completedToolGroupSummary(listOf(note)))
   }
 
   @Test

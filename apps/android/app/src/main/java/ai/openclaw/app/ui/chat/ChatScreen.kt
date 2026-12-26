@@ -2822,11 +2822,19 @@ private fun ToolActivityDisclosure(
   waitingForApproval: Boolean,
 ) {
   val tools = item.tools.map { it.activity }
+  val summaryTools =
+    item.tools.groupBy { it.identity }.map { (identity, rows) ->
+      val liveOutcome = item.liveTools[identity]?.activity?.status
+      when (liveOutcome) {
+        "failed", "blocked", "skipped" -> rows.first()
+        else -> rows.lastOrNull { it.activity.activityPrepared } ?: rows.last()
+      }.activity
+    }
+  val summary = completedToolGroupSummary(summaryTools)
+  if (summary.isEmpty()) return
   val stableKey = "$sessionKey:${item.disclosureKey}"
-  if (tools.isEmpty()) return
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
   var showAll by rememberSaveable(stableKey) { mutableStateOf(false) }
-  val summary = completedToolGroupSummary(tools)
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
 

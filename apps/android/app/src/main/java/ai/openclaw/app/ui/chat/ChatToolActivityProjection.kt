@@ -85,7 +85,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     val tools = group.tools.toMutableList()
     val displayCall = unwrapToolCallForDisplay(call.name, call.args)
     if (index < 0) {
-      tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, true)))
+      tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, call.activity != null)))
       index = tools.lastIndex
     }
     val entry = tools[index]

@@ -8,6 +8,13 @@ import kotlinx.serialization.json.JsonObject
 
 internal enum class CompletedToolKind { Command, Read, Edit, Write, Search, Fetch, Progress, Other }
 
+private fun normalizedToolName(name: String): String =
+  name
+    .trim()
+    .lowercase()
+    .removePrefix("mcp__openclaw__")
+    .removePrefix("mcp_openclaw_")
+
 internal fun completedToolKind(name: String): CompletedToolKind =
   when (name.trim().lowercase()) {
     "bash", "exec", "shell", "run_command", "run_terminal_cmd", "terminal", "exec_command" -> CompletedToolKind.Command
@@ -28,17 +35,48 @@ internal fun completedToolDisplayName(name: String): String =
   }
 
 internal fun completedToolGroupSummary(tools: List<ChatToolActivity>): String {
+  val visible = tools.filter { tool -> tool.activity?.isVisible ?: !tool.activityPrepared }
   val items =
-    tools
-      .mapNotNull { it.activity }
-      .filter { !it.suppressChannelProgress }
-      .associateBy { it.toolCallId ?: it.itemId }
-      .values
-      .filter { it.isVisible }
-  if (items.isEmpty()) return nativeString("Tool details")
-  return items.groupingBy { if (it.status == "failed" || it.status == "blocked" || it.status == "skipped") nativeString("\${it.title} (\${it.status})", it.title, it.status) else it.title }.eachCount().entries.joinToString(", ") { (title, count) ->
-    if (count == 1) title else nativeString("\$title ×\$count", title, count)
-  }
+    visible
+      .filterNot { tool ->
+        val name = normalizedToolName(tool.name)
+        (name == "toolsearch" || name == "tool_search") &&
+          (tool.activity?.status == "completed" || (tool.activity == null && !tool.isError))
+      }.ifEmpty { visible }
+  val (counted, named) =
+    items.partition { tool ->
+      when (completedToolKind(normalizedToolName(tool.name))) {
+        CompletedToolKind.Other, CompletedToolKind.Progress -> false
+        else -> tool.activity?.let { it.status == "completed" || it.status == "running" } ?: !tool.isError
+      }
+    }
+  val counts =
+    counted
+      .groupingBy { completedToolKind(normalizedToolName(it.name)).let { kind -> if (kind == CompletedToolKind.Write) CompletedToolKind.Edit else kind } }
+      .eachCount()
+      .mapNotNull { (kind, count) ->
+        when (kind) {
+          CompletedToolKind.Command -> if (count == 1) nativeString("1 command") else nativeString("\$count commands", count)
+          CompletedToolKind.Read -> if (count == 1) nativeString("1 file read") else nativeString("\$count file reads", count)
+          CompletedToolKind.Edit, CompletedToolKind.Write -> if (count == 1) nativeString("1 file change") else nativeString("\$count file changes", count)
+          CompletedToolKind.Search -> if (count == 1) nativeString("1 search") else nativeString("\$count searches", count)
+          CompletedToolKind.Fetch -> if (count == 1) nativeString("1 page fetch") else nativeString("\$count page fetches", count)
+          CompletedToolKind.Progress, CompletedToolKind.Other -> null
+        }
+      }
+  val titles =
+    named
+      .groupingBy { tool ->
+        val title = tool.activity?.title ?: completedToolDisplayName(tool.name)
+        val status = tool.activity?.status
+        when {
+          status == "failed" || status == "blocked" || status == "skipped" -> nativeString("\$title (\$status)", title, status)
+          tool.activity == null && tool.isError -> nativeString("\$title (failed)", title)
+          else -> title
+        }
+      }.eachCount()
+      .map { (title, count) -> if (count == 1) title else nativeString("\$title ×\$count", title, count) }
+  return (counts + titles).joinToString(", ")
 }
 
 internal fun completedCommandText(

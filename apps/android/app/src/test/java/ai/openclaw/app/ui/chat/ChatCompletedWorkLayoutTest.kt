@@ -332,6 +332,7 @@ class ChatCompletedWorkLayoutTest {
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.size == 2 } }
     capture("live-tools-collapsed")
+    composeRule.onNode(hasText("1 file read, 1 command") and hasClickAction()).assertIsDisplayed()
     composeRule
       .onNode(hasText(nativeString("Tool activity")) and hasClickAction())
       .assertIsDisplayed()
@@ -659,14 +660,28 @@ class ChatCompletedWorkLayoutTest {
 
   @Test
   fun collapsedBlankReadFailureRemainsInspectable() {
-    showToolResults(listOf(toolResult("read-error", "read", "", isError = true)))
-    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).performClick()
-    val row = composeRule.onNode(hasClickAction() and hasText(nativeString("Failed")) and hasText("Read"))
-    capture("failed-read-collapsed")
-    row.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    composeRule.onNodeWithText(nativeString("No output — tool failed."), useUnmergedTree = true).assertDoesNotExist()
-    row.performClick()
-    composeRule.onNodeWithText(nativeString("No output — tool failed.")).assertIsDisplayed()
+    val cases =
+      listOf(
+        Triple("read", "", nativeString("No output — tool failed.")),
+        Triple("mcp__openclaw__progress_card", "validation error", "validation error"),
+      )
+    for ((index, case) in cases.withIndex()) {
+      val (name, result, expected) = case
+      showToolResults(listOf(toolResult("inspectable-error-$index", name, result, isError = true)))
+      val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+      group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
+      group.performClick()
+      val row = composeRule.onNode(hasClickAction() and hasText(nativeString("Failed")))
+      capture(if (index == 0) "failed-read-collapsed" else "failed-prefixed-progress-collapsed")
+      row.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
+      if (name == "read") row.assert(hasText("Read"))
+      composeRule.onNodeWithText(expected, useUnmergedTree = true).assertDoesNotExist()
+      row.performClick()
+      composeRule.onNodeWithText(expected).assertIsDisplayed()
+      row.performClick()
+      group.performClick()
+      group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
+    }
   }
 
   @Test
@@ -702,16 +717,46 @@ class ChatCompletedWorkLayoutTest {
         toolResult("command-ok", "exec", "Command succeeded.", isError = false),
       ),
     )
-    val group = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool details")))
+    val group = composeRule.onNode(hasClickAction() and hasText("1 file read, 1 command"))
     group.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
     group.performClick()
     composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
+    for ((prefix, secondRun, expected) in listOf(Triple("same", "read-run", "1 file read"), Triple("cross", "other-run", "2 file reads"))) {
+      showToolResults(
+        listOf(
+          toolResult("$prefix-first", "read", "First read detail", false, toolCallId = "shared-read", runId = "read-run"),
+          buildJsonObject {
+            put("role", "assistant")
+            put("content", "Checking the read again")
+            put("phase", "commentary")
+            put("timestamp", 1783555002500L)
+            put(
+              "__openclaw",
+              buildJsonObject {
+                put("id", "$prefix-commentary")
+                put("runId", "read-run")
+              },
+            )
+          },
+          toolResult("$prefix-second", "read", "Second read detail", false, toolCallId = "shared-read", runId = secondRun),
+        ),
+      )
+      composeRule.onNode(hasClickAction() and hasText(expected)).assertIsDisplayed()
+    }
+    showToolResults(
+      listOf(toolResult("hidden-command", "exec", "Wrapper result", isError = false)),
+      activity = Json.parseToJsonElement("""[{"messageId":"hidden-command","items":[]}]""").jsonArray,
+    )
+    composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
   }
 
-  private fun showToolResults(results: List<JsonObject>) {
+  private fun showToolResults(
+    results: List<JsonObject>,
+    activity: JsonArray? = null,
+  ) {
     val history = Json.parseToJsonElement(HISTORY).jsonObject
     val expectedEntryIds =
       results.map {
@@ -723,7 +768,7 @@ class ChatCompletedWorkLayoutTest {
           .content
       }
     // No later answer: exercise the retained failure rows through the real timeline owner.
-    historyResponse = JsonObject(history + ("messages" to JsonArray(results))).toString()
+    historyResponse = JsonObject(history + ("messages" to JsonArray(results)) + activity?.let { mapOf("activity" to it) }.orEmpty()).toString()
     composeRule.runOnIdle { model.refreshChat() }
     // History is published from IO, then bridged to the ViewModel on Main.
     val historyRefresh =
@@ -752,15 +797,23 @@ class ChatCompletedWorkLayoutTest {
     name: String,
     output: String,
     isError: Boolean,
+    toolCallId: String = id,
+    runId: String? = null,
   ): JsonObject =
     buildJsonObject {
       put("role", "toolResult")
-      put("toolCallId", id)
+      put("toolCallId", toolCallId)
       put("toolName", name)
       put("content", output)
       put("isError", isError)
       put("timestamp", 1783555002500L)
-      put("__openclaw", buildJsonObject { put("id", id) })
+      put(
+        "__openclaw",
+        buildJsonObject {
+          put("id", id)
+          runId?.let { put("runId", it) }
+        },
+      )
     }
 
   private fun capture(name: String) {
