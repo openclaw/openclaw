@@ -414,6 +414,22 @@ describe("RealtimeTalkSession consult handoff", () => {
         result: answer,
       },
       {
+        name: "the whole answer if an earlier message cannot be loaded",
+        history: () => ({
+          ...transcript,
+          messages: [
+            transcript.messages[0],
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Let me look…" }],
+              __openclaw: { id: "m1", runId: "run-1", truncated: true, reason: "oversized" },
+            },
+            assistant("m2", answer),
+          ],
+        }),
+        result: answer,
+      },
+      {
         name: "only a short answer that itself ends with an ellipsis",
         reply: "The network…",
         history: () => ({
