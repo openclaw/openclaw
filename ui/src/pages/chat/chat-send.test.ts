@@ -1428,6 +1428,35 @@ describe("handleSendChat", () => {
     },
   );
 
+  it.each([
+    { state: "an idle chat", chatRunId: null },
+    { state: "a run that inherits Steer", chatRunId: "active-run" },
+  ])("leaves the reader in place behind a failed command in $state", async ({ chatRunId }) => {
+    const scrollToEnd = vi.fn(() => true);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      callback(0);
+      return 1;
+    });
+    const host = makeChatHost({
+      requestHandlers: { "chat.history": idleChatHistory() },
+      chatMessage: "send while reading",
+      chatQueue: [
+        { ...createQueuedLocalCommand("failed-command", "/compact"), sendState: "failed" },
+      ],
+      chatRunId,
+      chatFollowUpMode: "steer",
+      chatHasAutoScrolled: true,
+      chatFollowLocked: true,
+      chatScrollElement: () => document.createElement("div"),
+      chatScrollToEnd: scrollToEnd,
+    });
+    admitHostQueueItems(host);
+    await handleSendChat(host);
+    expect(host.chatQueue.map((item) => item.text)).toEqual(["/compact", "send while reading"]);
+    expectNoRpc(host.request, "chat.send");
+    expect(scrollToEnd).not.toHaveBeenCalled();
+  });
+
   it("preserves reader ownership across a settings-delayed send", async () => {
     const settings = createDeferred<boolean>();
     const ack = createDeferred<{ status: string; runId: string }>();

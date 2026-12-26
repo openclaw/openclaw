@@ -127,6 +127,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "beforeRecoveryCompaction"
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
+    fullAccessConsentSessionId?: string;
     preserveActiveTurn?: true;
     summaryFallback?: SummaryFallback;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
