@@ -23,6 +23,7 @@ async function connect(
   client: GatewayBrowserClient,
   tickIntervalMs = 30_000,
   capabilities?: string[],
+  methods = ["health"],
 ) {
   const { ws, connectFrame } = await startConnect(client, "heartbeat-challenge");
   ws.emitMessage(
@@ -30,7 +31,7 @@ async function connect(
       type: "hello-ok",
       protocol: 4,
       auth: { role: "operator", scopes: [] },
-      features: { methods: ["health"], capabilities },
+      features: { methods, capabilities },
       policy: { tickIntervalMs },
     }),
   );
@@ -39,10 +40,54 @@ async function connect(
 }
 
 function probes(ws: MockWebSocket): { id: string; method: string; params: unknown }[] {
-  return ws.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.method === "health");
+  return ws.sent
+    .map((frame) => JSON.parse(frame))
+    .filter((frame) => frame.method === "health" || frame.method === "health.ping");
 }
 
 describe("GatewayBrowserClient heartbeat recovery", () => {
+  it("sends advertised pings immediately, confirms silence, and renegotiates after reconnect", async () => {
+    const client = createClient();
+    const ws = await connect(client, 30_000, [], ["health", "health.ping"]);
+    client.checkInboundSilence(true);
+    expect(probes(ws)).toEqual([{ type: "req", id: expect.any(String), method: "health.ping" }]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probes(ws).map((p) => p.method)).toEqual(["health.ping", "health.ping"]);
+    expect(probes(ws)[1]!.id).not.toBe(probes(ws)[0]!.id);
+    ws.emitMessage({ type: "res", id: probes(ws)[1]!.id, ok: true });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(ws.lastClose).toBeNull();
+    client.stop();
+    const legacy = await connect(client);
+    client.checkInboundSilence(true);
+    expect(probes(legacy)).toEqual([
+      expect.objectContaining({ method: "health", params: { probe: false } }),
+    ]);
+  });
+
+  it.each([
+    ["INVALID_REQUEST", "unknown method: health.ping", "health"],
+    ["INVALID_REQUEST", "unknown method: health", "health.ping"],
+    ["FORBIDDEN", "unknown method: health.ping", "health.ping"],
+    ["UNAVAILABLE", "busy", "health.ping"],
+  ])("negotiates the next probe after %s: %s", async (code, message, next) => {
+    const client = createClient();
+    const ws = await connect(client, 30_000, [], ["health", "health.ping"]);
+    client.checkInboundSilence(true);
+    ws.emitMessage(gatewayErrorFrame(probes(ws)[0]!.id, { code, message }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(probes(ws)).toHaveLength(1);
+    client.checkInboundSilence(true);
+    expect(probes(ws).map((p) => p.method)).toEqual(["health.ping", next]);
+    if (next === "health") {
+      expect(probes(ws)[1]!.params).toEqual({ probe: false });
+      client.stop();
+      const replacement = await connect(client, 30_000, [], ["health", "health.ping"]);
+      client.checkInboundSilence(true);
+      expect(probes(replacement).map((p) => p.method)).toEqual(["health.ping"]);
+    }
+  });
+
   it.each([true, false])(
     "keeps an idle socket open when its silence probe answers (ok=%s)",
     async (ok) => {
