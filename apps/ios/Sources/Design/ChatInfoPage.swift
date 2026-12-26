@@ -97,12 +97,10 @@ struct ChatInfoPage: View {
                         (self.visit.isProfile ? ChatInfoAvatarMotion.titleHandoff : 72)
                 } action: { _, collapsed in self.scrolled = collapsed }
                 .onScrollGeometryChange(for: CGFloat.self) {
-                    // Past its own height the avatar is gone, so further scrolling has nothing to update.
                     self.visit.isProfile
                         ? min($0.contentOffset.y + $0.contentInsets.top, ChatInfoAvatarMotion.size)
                         : 0
                 } action: { _, offset in self.avatarScroll.offset = offset }
-                // The scroll view's own frame ends at the safe area and the navigation bar.
                 .onGeometryChange(for: CGFloat.self) { self.visit.isProfile ? $0.size.height : 0 } action: {
                     self.visibleHeight = $0
                 }

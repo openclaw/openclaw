@@ -7,11 +7,8 @@ final class ChatInfoAvatarScroll {
     var offset: CGFloat = 0
 }
 
-/// Where the profile's avatar is for one scroll offset. Zero is its center at rest, which is the top edge
-/// of the scrolled content. Every value comes from the offset, so scrolling back retraces the same path.
 struct ChatInfoAvatarMotion: Equatable {
     static let size: CGFloat = 104
-    /// The name leaves the page and appears in the bar at this one offset, so the two never overlap.
     static let titleHandoff: CGFloat = 96
     /// iOS keeps this distance between the Dynamic Island and the content below it on every iPhone that has one.
     /// The Island's width differs by model and grows with a Live Activity, so nothing here depends on it.
@@ -32,7 +29,6 @@ struct ChatInfoAvatarMotion: Equatable {
             ? statusBarInset - Self.islandClearance - contentInset - 1
             : nil
         self.islandEdge = island
-        // With an Island the avatar ends inside it; without one it is gone before the title takes its place.
         let end = island.map { $0 - 17 } ?? -84
         let progress = min(max(offset / -end, 0), 1)
         self.progress = progress
@@ -41,20 +37,16 @@ struct ChatInfoAvatarMotion: Equatable {
             self.diameter = 26 + (Self.size - 26) * pow(1 - progress, 1.8)
             self.opacity = progress < 1 ? 1 : 0
         } else if reduceMotion {
-            // It fades where it is, clear of the cutout, before the name reaches it.
             self.center = max(-offset, 0)
             self.diameter = Self.size
             self.opacity = 1 - Self.ease(offset, from: 0, to: 24)
         } else {
-            // The top stays below the status bar while the bottom follows the finger.
             self.center = offset < 0 ? -offset : end * progress / 2
             self.diameter = Self.size + end * progress
             self.opacity = 1 - Self.ease(progress, from: 0.35, to: 0.95)
         }
     }
 
-    /// A page that ends partway through would rest with the avatar half drawn in. It gets the missing distance
-    /// at its end. A page that fits on the screen gets none and stays still.
     static func missingScroll(content: CGFloat, visible: CGFloat) -> CGFloat {
         let distance = content - visible
         guard visible > 0, distance > 0 else { return 0 }
@@ -71,12 +63,9 @@ struct ChatInfoAvatarMotion: Equatable {
     }
 }
 
-/// The avatar and the Island as two drops of one liquid. A round fillet on each side touches both outlines.
-/// While the fillets are too small to meet they leave two tips; once they meet, one bridge.
 struct ChatInfoAvatarBridge {
     private(set) var avatar = Path()
     private(set) var islandTip = Path()
-    /// Half the width of the bridge where it meets the Island.
     private(set) var reach: CGFloat = 0
 
     init(motion: ChatInfoAvatarMotion, midX: CGFloat) {
@@ -104,7 +93,6 @@ struct ChatInfoAvatarBridge {
         let touch = atan2(right.y - center.y, reach)
         var outline = Path()
         if reach >= fillet || gap <= 0 {
-            // The Island covers this overlap. It hides a seam if a model's edge is a few points higher.
             outline.move(to: CGPoint(x: left.x, y: edge - 6))
             outline.addLine(to: CGPoint(x: right.x, y: edge - 6))
             outline.addArc(right, fillet, from: up, to: touch - .pi, clockwise: true)
@@ -154,7 +142,6 @@ struct ChatInfoCollapseRoom: ViewModifier {
     }
 }
 
-/// The agent's name in the page. It reads the offset itself, so scrolling leaves the rest of the page alone.
 struct ChatInfoAgentTitle: View {
     let name: String
     let scroll: ChatInfoAvatarScroll
@@ -167,8 +154,6 @@ struct ChatInfoAgentTitle: View {
     }
 }
 
-/// Draws the profile's avatar above the page, so the bar's edge effect never blurs it.
-/// Only this view reads the offset: scrolling redraws the avatar and leaves the page alone.
 struct ChatInfoAvatarCollapse: View {
     let image: UIImage?
     let badge: String
@@ -196,7 +181,6 @@ struct ChatInfoAvatarCollapse: View {
         let bottom = motion.center + motion.diameter / 2
         let circleTop = motion.center - motion.diameter / 2
         let edge = motion.islandEdge ?? circleTop
-        // The picture stretches up into the bridge, then darkens from the Island down.
         let stretch = ChatInfoAvatarMotion.ease(motion.progress, from: 0.12, to: 0.35)
         let top = circleTop > edge ? circleTop + (edge - circleTop) * stretch : circleTop
         let height = bottom - top
@@ -207,7 +191,6 @@ struct ChatInfoAvatarCollapse: View {
             bridge.islandTip.fill(.black)
             ZStack {
                 if motion.islandEdge != nil, motion.progress > 0 {
-                    // Larger than the outline: the bridge is wider and taller than the picture.
                     Color.black
                         .frame(width: 2 * ChatInfoAvatarMotion.size, height: 3 * ChatInfoAvatarMotion.size)
                         .position(x: midX, y: motion.center)

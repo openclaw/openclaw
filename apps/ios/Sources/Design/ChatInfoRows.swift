@@ -13,7 +13,6 @@ struct ChatInfoAvatar: View {
     }
 }
 
-/// The avatar before its outline: a photo, or the emoji or initials on a solid tile.
 struct ChatInfoAvatarPicture: View {
     let image: UIImage?
     let badge: String
