@@ -187,6 +187,54 @@ it("applies the same safeguards to an interrupted archive", async () => {
   });
 });
 
+it("keeps the registration when an interrupted archive has no database", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const target = archiveOf(stateDir, 1);
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(
+      path.join(target, "archive.json"),
+      JSON.stringify({ agentId: "scribe", from: former, state: "moving" }),
+    );
+    fs.rmSync(former);
+    await archive(config({ scribe: {} }));
+    expect(registeredPaths()).toContain(former);
+  });
+});
+
+it("leaves a database whose owner cannot be read", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    fs.writeFileSync(`${former}.empty`, "");
+    fs.renameSync(`${former}.empty`, former);
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("treats any spelling of the main folder as main", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const main = databaseAt(stateDir, "Main");
+    seedClaim({ databaseAgentId: "scribe", databasePath: main, key: "agent:scribe:main-folder" });
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(main)).toBe(true);
+  });
+});
+
+it("leaves a folder used by a workspace relative to the working directory", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const cwd = process.cwd();
+    process.chdir(path.dirname(stateDir));
+    try {
+      const workspace = path.join(".openclaw", "agents", "former", "agent", "workspace");
+      await archive(config({ scribe: { workspace } }));
+    } finally {
+      process.chdir(cwd);
+    }
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
 it("ignores stray and unreadable files in the archive", async () => {
   await withFormerStore(async ({ stateDir, former }) => {
     fs.mkdirSync(archiveOf(stateDir, 1), { recursive: true });

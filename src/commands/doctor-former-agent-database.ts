@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { listAgentIds } from "../agents/agent-roster.js";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -11,6 +13,7 @@ import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existe
 import { isPathInside } from "../infra/path-guards.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../state/openclaw-agent-db-disposal.js";
+import { readExistingAgentSchemaMeta } from "../state/openclaw-agent-db-metadata.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
   listOpenClawRegisteredAgentDatabases,
@@ -75,9 +78,9 @@ function findInterrupted(env: NodeJS.ProcessEnv): Candidate[] {
 }
 
 function findCandidates(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): Candidate[] {
-  const agentIds = new Set(listAgentIds(cfg));
+  const agentIds = new Set(listAgentIds(cfg).map((id) => normalizeAgentId(id)));
   const isFormer = ({ agentId, path: databasePath }: FormerDatabase) => {
-    const directory = formerName(databasePath);
+    const directory = normalizeAgentId(formerName(databasePath));
     return (
       agentIds.has(agentId) &&
       !agentIds.has(directory) &&
@@ -148,6 +151,7 @@ function findHolder(
   const agentIds = listAgentIds(cfg);
   const configured = [
     ...resolveConfiguredAgentDatabaseCandidatePaths(cfg, { env }),
+    ...agentIds.map((agentId) => resolveAgentWorkspaceDir(cfg, agentId, env)),
     ...collectStrings(cfg)
       .filter((value) => value.startsWith("~") || value.includes("/") || value.includes(path.sep))
       .flatMap((value) =>
@@ -183,12 +187,12 @@ function findOwnerProblem(candidate: FormerDatabase, env: NodeJS.ProcessEnv): st
     return undefined;
   }
   try {
-    withOpenClawAgentDatabaseReadOnly(() => true, {
+    const read = withOpenClawAgentDatabaseReadOnly(({ db }) => readExistingAgentSchemaMeta(db), {
       agentId: candidate.agentId,
       path: candidate.path,
       env,
     });
-    return undefined;
+    return read.found && read.value?.agentId ? undefined : "its owner could not be read";
   } catch (error) {
     return formatErrorMessage(error);
   }
@@ -205,7 +209,12 @@ export function findFormerAgentDatabasePaths(
 
 export function hasFormerAgentDatabaseWork(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): boolean {
   return findCandidates(cfg, env).some(
-    (candidate) => !findHolder(cfg, env, candidate) && !findOwnerProblem(candidate, env),
+    (candidate) =>
+      (!candidate.interrupted ||
+        fs.existsSync(candidate.path) ||
+        fs.existsSync(path.join(candidate.interrupted, "agent", DATABASE_NAME))) &&
+      !findHolder(cfg, env, candidate) &&
+      !findOwnerProblem(candidate, env),
   );
 }
 
@@ -220,6 +229,20 @@ function checkpoint(databasePath: string): void {
   }
 }
 
+function hashFile(pathname: string): string {
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const file = fs.openSync(pathname, "r");
+  try {
+    for (let read = fs.readSync(file, buffer); read > 0; read = fs.readSync(file, buffer)) {
+      hash.update(buffer.subarray(0, read));
+    }
+  } finally {
+    fs.closeSync(file);
+  }
+  return hash.digest("hex");
+}
+
 function fingerprint(root: string, relative = ""): string[] {
   return fs
     .readdirSync(path.join(root, relative))
@@ -231,9 +254,7 @@ function fingerprint(root: string, relative = ""): string[] {
       if (stat.isDirectory()) {
         return [`${name}\0`].concat(fingerprint(root, name));
       }
-      const content = stat.isSymbolicLink()
-        ? fs.readlinkSync(pathname)
-        : sha256Hex(fs.readFileSync(pathname));
+      const content = stat.isSymbolicLink() ? fs.readlinkSync(pathname) : hashFile(pathname);
       return [`${name}\0${content}`];
     });
 }
@@ -300,6 +321,14 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
       const holder = findHolder(cfg, env, candidate) ?? findOwnerProblem(candidate, env);
       if (holder) {
         warnings.push(`Left former agent database ${candidate.path} in place: ${holder}.`);
+        continue;
+      }
+      const archived =
+        candidate.interrupted && path.join(candidate.interrupted, "agent", DATABASE_NAME);
+      if (archived && !fs.existsSync(candidate.path) && !fs.existsSync(archived)) {
+        warnings.push(
+          `Left former agent database ${candidate.path} registered: neither it nor ${archived} exists.`,
+        );
         continue;
       }
       if (fs.existsSync(candidate.path)) {
