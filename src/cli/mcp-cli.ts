@@ -93,7 +93,7 @@ function failUnknownMcpServer(
 }
 
 function requireMcpServer(loaded: LoadedMcpConfig, name: string, opts?: { json?: boolean }) {
-  const server = loaded.mcpServers[name];
+  const server = Object.hasOwn(loaded.mcpServers, name) ? loaded.mcpServers[name] : undefined;
   if (!server) {
     failUnknownMcpServer(name, loaded.path, opts);
   }
@@ -326,7 +326,9 @@ async function collectMcpDoctorIssues(params: {
       if (diagnostic) {
         issues.push(issue("error", `check failed: ${diagnostic.message}`));
       } else {
-        const connectedServer = result.servers[name];
+        const connectedServer = Object.hasOwn(result.servers, name)
+          ? result.servers[name]
+          : undefined;
         if (!connectedServer) {
           issues.push(issue("error", "check did not connect to this server"));
         } else if (connectedServer.approvalHint) {
@@ -499,7 +501,9 @@ export function registerMcpCli(program: Command) {
             : terminalText`OpenClaw-managed MCP servers (${loaded.path}):`,
         );
       }
-      defaultRuntime.writeJson(name ? value[name] : value);
+      defaultRuntime.writeJson(
+        name ? (Object.hasOwn(value, name) ? value[name] : undefined) : value,
+      );
     });
 
   mcp
@@ -567,7 +571,7 @@ export function registerMcpCli(program: Command) {
         async (_owner, name: string | undefined, opts: { json?: boolean }) => {
           const loaded = await loadMcpConfig(opts);
           const servers = selectMcpServers(loaded, name, opts);
-          if (name && loaded.mcpServers[name]?.enabled === false) {
+          if (name && Object.hasOwn(servers, name) && servers[name]?.enabled === false) {
             fail(
               `MCP server "${name}" is disabled in ${loaded.path}. Run ${formatCliCommand(`openclaw mcp configure ${name} --enable`)} before checking it.`,
               opts.json,
