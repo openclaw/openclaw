@@ -223,7 +223,8 @@ When content exceeds the inline limit, the result includes `spill.path` and a
 **Full output** location. Use `read` with that path and bounded `offset`/`limit`
 to get the rest, including the rest of a document Firecrawl extracted. Saved
 output keeps the untrusted-content warning and is capped at 2,000,000 characters;
-`spill.truncated` marks an incomplete save.
+`spill.truncated` marks an incomplete save. Outside
+sandboxes, it is [removed after 30 days without activity](/tools#large-tool-results) in the conversation.
 
 This also works in local Docker and Podman sandboxes. Some other sandbox backends cannot
 save the file; the result then says full output is unavailable.

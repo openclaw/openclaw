@@ -100,7 +100,7 @@ cd openclaw
   <Step title="Configure channels (optional)">
     ```bash
     # WhatsApp (QR)
-    docker compose run --rm openclaw-cli channels login
+    docker compose run --rm openclaw-cli channels login --channel whatsapp
 
     # Telegram
     docker compose run --rm openclaw-cli channels add --channel telegram --token "<token>"

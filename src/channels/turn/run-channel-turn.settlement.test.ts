@@ -1,8 +1,12 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
-import { attachReplyDispatchUndeliveredFallback } from "../../auto-reply/reply/reply-dispatcher.js";
+import {
+  attachReplyDispatchUndeliveredFallback,
+  captureReplyDispatchDeliveryOutcome,
+  createReplyDispatcher,
+} from "../../auto-reply/reply/reply-dispatcher.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { registerGatewayLifecycleRuntime } from "../../gateway/server-lifecycle-runtime-context.js";
@@ -18,7 +22,92 @@ import {
   expectDispatched,
 } from "./run-channel-turn.delivery.test-helpers.js";
 
+const savingDelivered = vi.hoisted(() => ({ fails: false }));
+
+vi.mock("../../infra/outbound/delivery-completion.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../infra/outbound/delivery-completion.js")>();
+  return {
+    ...actual,
+    settlePendingFinalDelivery: (
+      ...args: Parameters<typeof actual.settlePendingFinalDelivery>
+    ): ReturnType<typeof actual.settlePendingFinalDelivery> =>
+      savingDelivered.fails && args[1] === "delivered"
+        ? Promise.reject(new Error("database is locked"))
+        : actual.settlePendingFinalDelivery(...args),
+  };
+});
+
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-channel-settlement-");
+
+afterEach(() => {
+  savingDelivered.fails = false;
+});
+
+it.each(["channel turn", "dispatcher"])(
+  "keeps the restart record and stays silent when saving a delivered answer fails (%s)",
+  async (owner) => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const sessionKey = "agent:main:telegram:direct:chat-1";
+    const scope = { sessionKey, storePath };
+    const { completion, entry } = createPendingFinalFixture(storePath, "delivery-1", sessionKey, {
+      text: "the final answer",
+      context: { channel: "telegram", to: "chat-1", accountId: "default" },
+    });
+    await replaceSessionEntry(scope, entry);
+    const deliver = vi.fn(async () => ({ visibleReplySent: true, messageIds: ["message-1"] }));
+    const captures: ReturnType<typeof captureReplyDispatchDeliveryOutcome>[] = [];
+    const createPayload = () => {
+      const payload = setReplyPayloadMetadata(
+        { text: "the final answer" },
+        {
+          pendingFinalDeliveryCompletion: { ...completion },
+          pendingFinalDeliveryCleanup: { preserveActivity: true },
+        },
+      );
+      captures.push(captureReplyDispatchDeliveryOutcome(payload));
+      return payload;
+    };
+    const run = async () => {
+      if (owner === "dispatcher") {
+        const dispatcher = createReplyDispatcher({ deliver });
+        dispatcher.sendFinalReply(createPayload());
+        dispatcher.markComplete();
+        await dispatcher.waitForIdle();
+        return;
+      }
+      await dispatchAssembledChannelTurn({
+        cfg: { session: { store: storePath } },
+        agentId: "main",
+        storePath,
+        channel: "telegram",
+        accountId: "default",
+        routeSessionKey: sessionKey,
+        ctxPayload: createCtx({
+          SessionKey: sessionKey,
+          Provider: "telegram",
+          Surface: "telegram",
+        }),
+        recordInboundSession: async () => undefined,
+        dispatchReplyWithBufferedBlockDispatcher: createDispatcherBackedDispatch(
+          () => {},
+          createPayload,
+        ),
+        delivery: { deliver },
+      });
+    };
+    savingDelivered.fails = true;
+    await run();
+    savingDelivered.fails = false;
+
+    const record = (await readSessionEntryReadOnlyInWorker(scope))?.pendingFinalDelivery;
+    expect(record?.deliveries).toEqual([{ id: completion.deliveryId, state: "unknown" }]);
+    await run();
+    expect(deliver).toHaveBeenCalledOnce();
+    await expect(captures[0]?.promise).resolves.toBe("failed-deliver");
+    expect(captures[0]?.needsFailureNotice()).toBe(false);
+  },
+);
 
 it.each([
   { label: "successful observer", observerThrows: false, sibling: false },
@@ -101,7 +190,11 @@ it.each([
   expect((await readEntry())?.pendingFinalDelivery).toEqual(expectedPending);
   expect(onError.mock.calls).toEqual(observerThrows ? [[observerError, { kind: "final" }]] : []);
   if (observerThrows) {
-    expect(observerError).toMatchObject({ sentBeforeError: true, visibleReplySent: true });
+    expect(observerError).toMatchObject({
+      sentBeforeError: true,
+      visibleReplySent: true,
+      deliveredInFull: true,
+    });
   }
   await run();
   once();

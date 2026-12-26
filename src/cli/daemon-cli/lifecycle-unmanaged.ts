@@ -25,6 +25,7 @@ import {
   writeGatewayRestartIntentSync,
 } from "../../infra/restart-intent.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { formatCliCommand } from "../command-format.js";
 import { appendGatewayLifecycleAudit } from "./lifecycle-audit.js";
 import { commandInterrupted } from "./lifecycle-core.js";
 import {
@@ -269,7 +270,10 @@ export async function runExternalSupervisorRestart(opts: DaemonLifecycleOptions)
   }
   if (!health.healthy) {
     const message = `Gateway restart timed out after ${healthWait.timeoutSeconds}s waiting for health checks.`;
-    fail(message, renderGatewayPortHealthDiagnostics(health));
+    fail(message, [
+      ...renderGatewayPortHealthDiagnostics(health),
+      formatCliCommand(`openclaw gateway status --deep --no-probe --port ${health.portUsage.port}`),
+    ]);
     return false;
   }
 

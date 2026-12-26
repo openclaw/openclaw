@@ -1,3 +1,4 @@
+import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -58,9 +59,12 @@ export function buildHelpMessage(cfg?: OpenClawConfig): string {
 }
 
 const COMMANDS_PER_PAGE = 8;
+const SEARCH_RESULT_LIMIT = 20;
+const SKILL_DESCRIPTION_LIMIT = 100;
 
 export type CommandsMessageOptions = {
   page?: number;
+  query?: string;
   surface?: string;
   forcePaginatedList?: boolean;
 };
@@ -72,6 +76,96 @@ export type CommandsMessageResult = {
   hasNext: boolean;
   hasPrev: boolean;
 };
+
+type SkillsMessageResult = CommandsMessageResult & {
+  skills: Array<{ name: string; label: string }>;
+};
+
+function normalizeSearchText(text: string): string {
+  return text.toLowerCase().replace(/[-_]/gu, " ");
+}
+
+function selectListItems<T extends { text: string }>(
+  items: T[],
+  options: { page?: number; query?: string; paginate: boolean },
+) {
+  const words = normalizeSearchText(options.query ?? "")
+    .split(/\s+/u)
+    .filter(Boolean);
+  if (words.length > 0) {
+    const matches = items.filter((item) => {
+      const text = normalizeSearchText(item.text);
+      return words.every((word) => text.includes(word));
+    });
+    return {
+      items: matches.slice(0, SEARCH_RESULT_LIMIT),
+      matchCount: matches.length,
+      totalPages: 1,
+      currentPage: 1,
+    };
+  }
+  const totalPages = options.paginate
+    ? Math.max(1, Math.ceil(items.length / COMMANDS_PER_PAGE))
+    : 1;
+  const currentPage = Math.min(Math.max(1, options.page ?? 1), totalPages);
+  const start = (currentPage - 1) * COMMANDS_PER_PAGE;
+  return {
+    items: options.paginate ? items.slice(start, start + COMMANDS_PER_PAGE) : items,
+    matchCount: undefined,
+    totalPages,
+    currentPage,
+  };
+}
+
+function formatSearchHeader(kind: string, query: string, matchCount: number): string {
+  if (matchCount === 0) {
+    return `🔎 No ${kind} match “${query}”.`;
+  }
+  const limit =
+    matchCount > SEARCH_RESULT_LIMIT ? `, showing the first ${SEARCH_RESULT_LIMIT}` : "";
+  return `🔎 ${kind[0]?.toUpperCase()}${kind.slice(1)} matching “${query}” (${matchCount}${limit})`;
+}
+
+export function buildSkillsMessagePaginated(
+  skillCommands: SkillCommandSpec[],
+  options?: Pick<CommandsMessageOptions, "page" | "query"> & { buttons?: boolean },
+): SkillsMessageResult {
+  const query = options?.query?.trim() ?? "";
+  const buttons = options?.buttons !== false;
+  const { items, matchCount, totalPages, currentPage } = selectListItems(
+    skillCommands
+      .map((command) => {
+        const label = command.skillName || command.name;
+        const typed = !buttons && /\s/u.test(label) ? `${command.name} (${label})` : label;
+        return { name: command.name, label, text: `${typed} - ${command.description}` };
+      })
+      .toSorted((left, right) => left.label.localeCompare(right.label, "en")),
+    { page: options?.page, query, paginate: buttons },
+  );
+  const lines = [
+    matchCount === undefined
+      ? `🧩 Skills (${currentPage}/${totalPages})`
+      : formatSearchHeader("skills", query, matchCount),
+    "",
+    ...items.map(({ text }) => {
+      const short = truncateCodePoints(text, SKILL_DESCRIPTION_LIMIT);
+      return `• ${short === text ? text : `${short.trimEnd()}…`}`;
+    }),
+    "",
+    items.length > 0
+      ? `${buttons ? "Tap a skill to run it, or send" : "To run one, send"} /skill <name> <request>.`
+      : "Send /skill to see them all.",
+    ...(items.length > 0 ? ["Don't know the name? /skill <word> searches."] : []),
+  ];
+  return {
+    text: lines.join("\n"),
+    skills: items.map(({ name, label }) => ({ name, label })),
+    totalPages,
+    currentPage,
+    hasNext: currentPage < totalPages,
+    hasPrev: currentPage > 1,
+  };
+}
 
 function formatCommandEntry(command: ChatCommandDefinition): string {
   const primary = command.nativeName
@@ -105,16 +199,16 @@ export function buildCommandsMessagePaginated(
   skillCommands?: SkillCommandSpec[],
   options?: CommandsMessageOptions,
 ): CommandsMessageResult {
-  const page = Math.max(1, options?.page ?? 1);
+  const query = options?.query?.trim() ?? "";
   const surface = normalizeOptionalLowercaseString(options?.surface);
   const prefersPaginatedList =
-    options?.forcePaginatedList === true ||
+    options?.forcePaginatedList ??
     Boolean(surface && getChannelPlugin(surface)?.commands?.buildCommandsListChannelData);
 
   const commands = cfg
     ? listChatCommandsForConfig(cfg, { skillCommands })
     : listChatCommands({ skillCommands });
-  const pluginCommands = listPluginCommands();
+  const pluginCommands = listPluginCommands(surface);
   const grouped = groupRecords(commands, (command) =>
     command.category === "docks" ? "tools" : (command.category ?? "tools"),
   );
@@ -135,14 +229,12 @@ export function buildCommandsMessagePaginated(
     });
   }
 
-  const totalPages = prefersPaginatedList
-    ? Math.max(1, Math.ceil(items.length / COMMANDS_PER_PAGE))
-    : 1;
-  const currentPage = prefersPaginatedList ? Math.min(page, totalPages) : 1;
-  const startIndex = (currentPage - 1) * COMMANDS_PER_PAGE;
-  const pageItems = prefersPaginatedList
-    ? items.slice(startIndex, startIndex + COMMANDS_PER_PAGE)
-    : items;
+  const {
+    items: pageItems,
+    matchCount,
+    totalPages,
+    currentPage,
+  } = selectListItems(items, { page: options?.page, query, paginate: prefersPaginatedList });
   const itemLines: string[] = [];
   for (const [index, item] of pageItems.entries()) {
     if (item.label !== pageItems[index - 1]?.label) {
@@ -153,12 +245,19 @@ export function buildCommandsMessagePaginated(
     }
     itemLines.push(`  ${item.text}`);
   }
+  const title = prefersPaginatedList
+    ? `ℹ️ Commands (${currentPage}/${totalPages})`
+    : "ℹ️ Slash commands";
   const lines = [
-    prefersPaginatedList ? `ℹ️ Commands (${currentPage}/${totalPages})` : "ℹ️ Slash commands",
+    matchCount === undefined ? title : formatSearchHeader("commands", query, matchCount),
     "",
     itemLines.join("\n"),
   ];
-  if (!prefersPaginatedList) {
+  if (matchCount === 0) {
+    lines.push("Send /commands to see them all.");
+  } else if (prefersPaginatedList) {
+    lines.push("", "Search: /commands <word>");
+  } else {
     lines.push("", "More: /tools for available capabilities");
   }
 

@@ -37,6 +37,7 @@ import {
   withRecentActiveTranscriptEvents as visitRecentEvents,
 } from "./session-accessor.sqlite-history.test-support.js";
 import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
+import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection as waitProjection } from "./session-transcript-reconcile.js";
@@ -441,7 +442,11 @@ it.for([1, 40])(
     expect(eventIds(context.events)).toEqual([scope.sessionId, "model", "thinking", "boundary"]);
     expect(context.serializedBytes).toBe(serializedBytes(context.events));
     expect(context.serializedBytes).toBeLessThanOrEqual(2048);
-    expect(context.firstKeptRanges.get("boundary")).toEqual({ startIndex: 3, endIndex: 3 });
+    expect(context.firstKeptRanges.get("boundary")).toEqual({
+      startIndex: 3,
+      endIndex: 3,
+      truncated: true,
+    });
     expect(context.truncated).toBe(true);
     const restored = (
       await SessionManager.openBoundedAsync(scope, { maxBytes: 2048, maxEvents })
@@ -708,6 +713,81 @@ it("keeps the latest compaction ahead of superseded checkpoints and newer rows",
   expect(eventIds(tight.events)).toEqual([scope.sessionId, "summary", "follow-up", "checkpoint-3"]);
   expect(tight.serializedBytes).toBe(serializedBytes(tight.events));
   expect(tight.truncated).toBe(true);
+  expect(context.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
+  expect(tight.firstKeptRanges.get("summary")).toHaveProperty("truncated", true);
+});
+
+it("reports lost kept history by chat order when replies are stored before questions", async ({
+  scope,
+}) => {
+  const chat = [
+    storedMessage("old", null, "user", "old"),
+    storedMessage("old-reply", "old", "assistant", "old reply"),
+    storedMessage("kept", "old-reply", "user", "kept"),
+    storedMessage("kept-reply", "kept", "assistant", "kept reply"),
+    storedMessage("kept-2", "kept-reply", "user", "kept 2"),
+    storedMessage("kept-reply-2", "kept-2", "assistant", "kept reply 2"),
+    compaction("summary", "kept-reply-2", "kept-2", "earlier work"),
+    storedMessage("next", "summary", "user", "next"),
+    storedMessage("next-reply", "next", "assistant", "next reply"),
+  ].map((event) =>
+    Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z", appendMode: "side" }),
+  );
+  const stored = [1, 0, 3, 2, 5, 4, 6, 8, 7].map((index) => chat[index]!);
+  await withTranscriptWriteSequence(scope, (writer) =>
+    writer.replaceEvents([
+      { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId },
+      ...stored,
+      {
+        type: "leaf",
+        id: "selected",
+        parentId: "next-reply",
+        targetId: "next-reply",
+        appendParentId: "next-reply",
+        timestamp: "2026-08-30T00:00:00.000Z",
+      },
+    ]),
+  );
+  await waitProjection(scope);
+
+  for (let maxEvents = 1; maxEvents <= 8; maxEvents++) {
+    const limits = { maxBytes: 65_536, maxEvents };
+    const manager = await SessionManager.openBoundedAsync(scope, limits);
+    const loaded = new Set(manager.getBranch().map((entry) => entry.id));
+    expect({
+      maxEvents,
+      historyDropped: manager.getHistoryGuardPressure(limits).historyDropped,
+    }).toEqual({ maxEvents, historyDropped: !loaded.has("kept-2") || !loaded.has("kept-reply-2") });
+  }
+});
+
+it("keeps a summary-only checkpoint restored at the event limit", async ({ scope }) => {
+  await persist(scope, [user("old", null)]);
+  await appendTranscriptEvent(scope, compaction("summary", "old", "summary", "earlier work"));
+  await persist(scope, [user("question", "summary"), assistant("answer", "question")]);
+  let parentId = "answer";
+  for (const id of ["prompt-1", "prompt-2", "prompt-3", "prompt-4"]) {
+    await appendTranscriptEvent(scope, {
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp: "2026-08-30T00:00:00.000Z",
+      data: { restart: false },
+    });
+    parentId = id;
+  }
+
+  const context = readContext(scope, 65_536, 6);
+  expect(eventIds(context.events)).toEqual([
+    scope.sessionId,
+    "summary",
+    "question",
+    "answer",
+    "prompt-4",
+  ]);
+  expect(context.truncated).toBe(true);
+  expect(context.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
 });
 
 it("keeps reset history closed across compaction with a warm history cache", async ({ scope }) => {
