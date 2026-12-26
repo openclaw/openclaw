@@ -2,7 +2,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolvePublishedModelCatalogOwner } from "./prepared-model-catalog-owner.js";
-import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
+import {
+  assertPreparedModelRuntimeAdmissionCanWait,
+  waitForPreparedOwner,
+} from "./prepared-model-runtime-admission.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
@@ -181,7 +184,7 @@ export class PreparedReplyDispatchPublicationOwner {
       }
       const pending = replacement ?? pendingOwner?.pending;
       if (pending) {
-        await racePromiseWithAbortSignal<void | PreparedModelRuntimeSnapshot>(pending, abortSignal);
+        await waitForPreparedOwner(pending, abortSignal, params.waitForReplacement);
         continue;
       }
       const runtime = this.#publication.find((candidate) => candidate.agentId === agentId);

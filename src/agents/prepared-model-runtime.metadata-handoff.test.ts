@@ -377,13 +377,17 @@ describe("auth replacement publication", () => {
     holdBuilds(authBuild, configBuild);
     mutate();
     await waitForBuilds(2);
-    const authWaiter = work.track(dispatch());
+    const waitForReplacement = vi.fn(async (pending: Promise<void>) => await pending);
+    const authWaiter = work.track(
+      loadPublishedDispatch({ agentId: "default", demand: "scheduled", waitForReplacement }),
+    );
     const reload = work.track(refreshConfigured(replacementConfig));
     authBuild.resolve({});
     await waitForBuilds(3);
     configBuild.reject(failure);
     await expect(reload).rejects.toBe(failure);
     await expect(authWaiter).rejects.toBe(failure);
+    expect(waitForReplacement).toHaveBeenCalledOnce();
     await expect(dispatch()).resolves.toMatchObject({ config: replacementConfig });
   });
   it("revokes changed auth immediately and publishes it after plugin drain replacement", async () => {

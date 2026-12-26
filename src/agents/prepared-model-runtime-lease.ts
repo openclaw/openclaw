@@ -6,7 +6,10 @@ import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/gener
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
-import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
+import {
+  assertPreparedModelRuntimeAdmissionCanWait,
+  waitForPreparedOwner,
+} from "./prepared-model-runtime-admission.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
@@ -64,7 +67,12 @@ type PreparedModelRuntimeLeaseContext = {
   getPendingReplacement(
     input?: PreparedModelRuntimeInput,
   ): PreparedModelRuntimeReplacement | undefined;
-  ensureReady(params: { agentId: string; abortSignal?: AbortSignal }): Promise<void>;
+  ensureReady(params: {
+    agentId: string;
+    abortSignal?: AbortSignal;
+    demand?: "scheduled" | "interactive";
+    waitForReplacement?: PreparedModelRuntimeLeaseOptions["waitForReplacement"];
+  }): Promise<void>;
 };
 
 function createPreparedModelRuntimeAdmissionClaim(context: PreparedModelRuntimeLeaseContext) {
@@ -272,14 +280,25 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
     if (configured?.catalogRecovery && configured.needsRefresh && recoveryAgentId) {
       await runOutsidePreparedModelRuntimePluginGenerationScope(() =>
         runOutsidePluginRuntimeGenerationScope(() =>
-          context.ensureReady({ agentId: recoveryAgentId, abortSignal: options.abortSignal }),
+          context.ensureReady({
+            agentId: recoveryAgentId,
+            abortSignal: options.abortSignal,
+            ...(options.waitForReplacement && {
+              demand: "scheduled",
+              waitForReplacement: options.waitForReplacement,
+            }),
+          }),
         ),
       );
       assertAdmission();
     }
     if (configured?.pending) {
       assertPreparedModelRuntimeAdmissionCanWait(configured);
-      await racePromiseWithAbortSignal(configured.pending, options.abortSignal);
+      await waitForPreparedOwner(
+        configured.pending,
+        options.abortSignal,
+        options.waitForReplacement,
+      );
       assertAdmission();
     }
   }
@@ -407,7 +426,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
     if (owner?.pending) {
       assertPreparedModelRuntimeAdmissionCanWait(owner);
       admission.claim(key, owner);
-      await racePromiseWithAbortSignal(owner.pending, options.abortSignal);
+      await waitForPreparedOwner(owner.pending, options.abortSignal, options.waitForReplacement);
       assertAdmission();
     }
 

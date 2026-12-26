@@ -1,4 +1,5 @@
 import { getInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
+import { isInertAgentToolGate } from "../agents/agent-tool-availability.js";
 import { bindAgentToolSourceExecutionGuard } from "../agents/agent-tool-source-execution-guard.js";
 import { wrapToolWithAbortSignal } from "../agents/agent-tools.abort.js";
 import { rewrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
@@ -32,14 +33,16 @@ export function createCronScriptToolExecutor(
   return (call) =>
     withGatewayToolCallerIdentity(caller, async () => {
       assertActive();
+      const source = call.tool as AnyAgentTool;
       const tool = wrapToolWithAbortSignal(
         rewrapToolWithBeforeToolCallHook(
           // SAFETY: Headless registration and preparation retain AnyAgentTool instances.
-          bindAgentToolSourceExecutionGuard(call.tool as AnyAgentTool, assertActive),
+          bindAgentToolSourceExecutionGuard(source, assertActive),
         ),
         signal,
       );
-      const report = call.replaySafe ? undefined : onPotentialSideEffects;
+      const report =
+        call.replaySafe || isInertAgentToolGate(source) ? undefined : onPotentialSideEffects;
       const prepare = report && getInternalToolExecutionPreparer(tool);
       const execute = async () => {
         if (!prepare) {
