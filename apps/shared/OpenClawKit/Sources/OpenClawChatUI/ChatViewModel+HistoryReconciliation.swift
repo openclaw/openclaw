@@ -1051,6 +1051,7 @@ extension OpenClawChatViewModel {
         // Live history is the source of truth: it clears the cached marker and
         // is written through so the next cold open pre-paints current rows.
         self.hasAppliedLiveHistory = true
+        self.outboxRestoreEvidence.latestAppliedHistoryRequestID = request.id
         self.cancelTranscriptCacheRead()
         self.isShowingCachedTranscript = false
         self.recordTranscriptPresentationTarget(from: payload, isDelta: isDelta)
