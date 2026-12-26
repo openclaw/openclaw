@@ -115,6 +115,7 @@ export abstract class NewSessionModelSelection {
   agentRuntime: string | undefined;
   contextWindow = "";
   thinkingLevel = "";
+  private withheldThinkingLevel = "";
   fastMode: FastMode | undefined;
   cyberAccessProgram: CyberAccessProgram | undefined;
 
@@ -125,6 +126,10 @@ export abstract class NewSessionModelSelection {
   };
 
   readonly subscribe = this.listeners.subscribe;
+
+  private get rememberedThinkingLevel(): string {
+    return this.thinkingLevel || this.withheldThinkingLevel;
+  }
 
   constructor(
     private readonly onSelectionChange: ModelSelectionChange,
@@ -143,6 +148,7 @@ export abstract class NewSessionModelSelection {
     this.selectionGeneration += 1;
     this.restoringPreference = false;
     this.thinkingLevel = value;
+    this.withheldThinkingLevel = "";
     this.markExplicitSelection();
     this.persistSelection();
     this.onDraftSelectionChange?.();
@@ -173,6 +179,7 @@ export abstract class NewSessionModelSelection {
     this.agentRuntime = undefined;
     this.contextWindow = "";
     this.thinkingLevel = "";
+    this.withheldThinkingLevel = "";
     this.fastMode = undefined;
     this.cyberAccessProgram = undefined;
     this.selectionOrigin = "none";
@@ -198,7 +205,7 @@ export abstract class NewSessionModelSelection {
           agentId,
           model: this.selected,
           agentRuntime: this.agentRuntime,
-          thinkingLevel: this.thinkingLevel,
+          thinkingLevel: this.rememberedThinkingLevel,
           cyberAccessProgram: this.cyberAccessProgram,
         }
       : undefined;
@@ -218,7 +225,7 @@ export abstract class NewSessionModelSelection {
       return {
         model: this.selected,
         agentRuntime: this.agentRuntime,
-        thinkingLevel: this.thinkingLevel,
+        thinkingLevel: this.rememberedThinkingLevel,
         cyberAccessProgram: this.cyberAccessProgram ?? preference?.cyberAccessProgram,
         fastMode,
       };
@@ -231,7 +238,7 @@ export abstract class NewSessionModelSelection {
         ...access,
         model: options.initialModelPending ? options.initialModel : this.selected,
         agentRuntime: this.agentRuntime,
-        thinkingLevel: this.thinkingLevel,
+        thinkingLevel: this.rememberedThinkingLevel,
         fastMode,
       };
     }
@@ -255,6 +262,7 @@ export abstract class NewSessionModelSelection {
     this.selected = selection.model;
     this.agentRuntime = selection.agentRuntime;
     this.thinkingLevel = selection.thinkingLevel;
+    this.withheldThinkingLevel = "";
     this.cyberAccessProgram = selection.cyberAccessProgram;
     if (!this.fastModeSelected) {
       this.fastMode = fastMode ?? this.fastMode;
@@ -278,6 +286,7 @@ export abstract class NewSessionModelSelection {
     this.selected = "";
     this.agentRuntime = undefined;
     this.thinkingLevel = "";
+    this.withheldThinkingLevel = "";
     this.cyberAccessProgram = undefined;
     this.contextWindow = "";
     return true;
@@ -306,6 +315,9 @@ export abstract class NewSessionModelSelection {
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
     const changed = this.applyModelSelection(selection) || accessChanged;
+    const modelDropped = !selection.model && Boolean(preference.model?.trim());
+    this.withheldThinkingLevel =
+      selection.thinkingLevel || modelDropped ? "" : (preference.thinkingLevel ?? "");
     if (selection.repaired && persistRepair) {
       this.persistSelection(preference.agentRuntime ? (this.agentRuntime ?? "") : undefined);
     }
@@ -339,6 +351,7 @@ export abstract class NewSessionModelSelection {
     ) {
       return false;
     }
+    this.withheldThinkingLevel = "";
     const runtimeChanged = this.agentRuntime !== selection.agentRuntime;
     const target =
       resolveDraftModelTarget(
@@ -373,7 +386,7 @@ export abstract class NewSessionModelSelection {
     this.onSelectionChange({
       model: this.selected,
       ...(agentRuntime !== undefined ? { agentRuntime } : {}),
-      thinkingLevel: this.thinkingLevel,
+      thinkingLevel: this.rememberedThinkingLevel,
       fastMode: this.fastMode,
       ...(this.cyberAccessProgram === undefined
         ? {}

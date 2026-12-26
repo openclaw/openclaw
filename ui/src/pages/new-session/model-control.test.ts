@@ -243,6 +243,71 @@ it("preserves an explicitly remembered Off effort", async () => {
   expect(control.selected).toBe("");
 });
 
+it.each(["stored", "chosen in this tab"])(
+  "keeps a %s effort that the recovered catalog does not offer",
+  async (origin) => {
+    const gatewayUrl = "ws://remembered-effort";
+    const agent = {
+      id: "main",
+      agentRuntime: { id: "auto", source: "implicit" as const },
+      model: { primary: "openai/gpt-5.6-sol" },
+      thinkingLevels: levels(["off", "high"]).map((level) =>
+        Object.assign(level, { fallback: true as const }),
+      ),
+    };
+    const catalog = (ids: string[]) => [
+      {
+        ...sol,
+        agentRuntime: { id: "openclaw", source: "model" as const },
+        thinkingLevels: levels(ids),
+      },
+    ];
+    const { context, request, emitCatalogChanged } = contextWith(catalog(["low", "high"]));
+    context.config.current.newSessionModelDefaults = "last-used";
+    const control = managed.make(
+      () => undefined,
+      (change) =>
+        replaceBrowserPreference(gatewayUrl, "main", {
+          ...loadNewSessionPreference(gatewayUrl, "main"),
+          ...change,
+        }),
+    );
+    const load = () =>
+      control.load(context, "main", true, {
+        agent,
+        preference: loadNewSessionPreference(gatewayUrl, "main"),
+      });
+    const recover = async (ids: string[]) => {
+      request.mockResolvedValue({ models: catalog(ids) });
+      emitCatalogChanged();
+      control.invalidate(false);
+      load();
+      await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    };
+    try {
+      if (origin === "stored") {
+        replaceBrowserPreference(gatewayUrl, "main", { thinkingLevel: "high" });
+        load();
+      } else {
+        load();
+        await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+        const props = control.renderProps({ context, agent, agentId: "main", sending: false });
+        props.onThinkingSelect?.("high", props.sessionKey);
+      }
+      await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+
+      await recover(["low", "medium"]);
+      await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+      expect(loadNewSessionPreference(gatewayUrl, "main")?.thinkingLevel).toBe("high");
+
+      await recover(["low", "medium", "high"]);
+      await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+    } finally {
+      localStorage.clear();
+    }
+  },
+);
+
 it("keeps an all-cold catalog disabled with provider setup", async () => {
   const { control, context, draw, find, navigate } = setup(
     [luna, sol].map((model) =>
