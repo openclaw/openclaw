@@ -3,6 +3,7 @@ import {
   fetchWithRuntimeDispatcherOrMockedGlobal,
   type DispatcherAwareRequestInit,
 } from "../infra/net/runtime-fetch.js";
+import type { SsrFPolicy } from "../infra/net/ssrf.js";
 import { MediaFetchError, saveRemoteMedia, type FetchLike } from "./fetch.js";
 import type { SavedMedia } from "./store.js";
 
@@ -30,6 +31,7 @@ export async function saveRemoteMediaForStore(params: {
   subdir: string;
   maxBytes: number;
   abortSignal?: AbortSignal;
+  ssrfPolicy?: SsrFPolicy;
   createTooLargeError?: (responseContentType: string | null) => Error;
 }): Promise<SavedMedia> {
   let responseContentType: string | null = null;
@@ -43,6 +45,7 @@ export async function saveRemoteMediaForStore(params: {
     requestInit: { headers: params.headers, signal: params.abortSignal },
     filePathHint: params.source,
     originalFilename: `_${getFileExtension(params.source) ?? ""}`,
+    ssrfPolicy: params.ssrfPolicy,
     maxBytes: params.maxBytes,
     maxRedirects: 5,
     responseHeaderTimeoutMs: REMOTE_MEDIA_TIMEOUT_MS,
