@@ -1059,8 +1059,9 @@ it.each(["current", "replaced"])(
         }
         return read(...args);
       });
+    const target = { ...scope, expectedWriterRunId: "first" };
     const append = withSelectedTranscriptReader(
-      { ...scope, expectedWriterRunId: "first" },
+      target,
       () => manager.appendMessageAsync(toolResult("saved")),
       true,
     );
