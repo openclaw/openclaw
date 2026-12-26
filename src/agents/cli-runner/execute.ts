@@ -231,6 +231,7 @@ export async function executePreparedCliRun(
     : await prepareCliPromptImagePayload({
         backend,
         prompt,
+        escapeFileReferences: Boolean(params.cliToolAvailability) && backend.imageArg === "@",
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
         agentId: params.agentId,
