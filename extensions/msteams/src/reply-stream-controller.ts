@@ -380,21 +380,18 @@ export function createTeamsReplyStreamController(params: {
     pushApprovalEvent: progressDraft.pushApprovalEvent.bind(progressDraft),
     pushPlanProgress: progressDraft.pushPlanProgress.bind(progressDraft),
 
-    preparePayload(payload: ReplyPayload, isToolResult = false): ReplyPayload | undefined {
+    preparePayload(payload: ReplyPayload): ReplyPayload | undefined {
       if (!stream) {
         return payload;
       }
       if (wasCanceled()) {
         return undefined;
       }
-      if (isToolResult && streamMode === "partial" && !replacementSettlementPending) {
-        return payload;
-      }
       if (payload.text) {
         progressDraft.markFinalReplyStarted();
       }
       if (replacementSettlementPending) {
-        if (isToolResult || !replacementFinalPending || !payload.text) {
+        if (!replacementFinalPending || !payload.text) {
           deferredReplacementEntries.push({ kind: "payload", payload });
           return undefined;
         }

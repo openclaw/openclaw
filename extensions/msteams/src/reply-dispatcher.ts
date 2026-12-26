@@ -357,11 +357,12 @@ export function createMSTeamsReplyDispatcher(params: {
         );
         resolvedPayload = nativePayload ?? fallbackPayload;
       }
-      const preparedPayload = streamController.preparePayload(
-        resolvedPayload,
-        info.kind === "tool",
-      );
-      const native = streamController.claimNativeDelivery();
+      const separateTool =
+        info.kind === "tool" && teamsStreamMode === "partial" && streamController.hasStream();
+      const preparedPayload = separateTool
+        ? resolvedPayload
+        : streamController.preparePayload(resolvedPayload);
+      const native = !separateTool && streamController.claimNativeDelivery();
       if (preparedPayload && !native && findPendingNativeDelivery()) {
         await settleDelivery();
       }
@@ -388,10 +389,13 @@ export function createMSTeamsReplyDispatcher(params: {
       };
       pendingDeliveries.push(pending);
 
-      if (blockStreamingEnabled) {
+      if (blockStreamingEnabled || separateTool) {
         await flushPendingMessages();
       }
       settlePendingDelivery(pending);
+      if (separateTool) {
+        return pending.finalization.promise;
+      }
       return {
         visibleReplySent: false,
         finalization: pending.finalization.promise,

@@ -392,31 +392,50 @@ describe("createMSTeamsReplyDispatcher", () => {
       const answer = await teams.send({ text });
       await teams.dispatcherOptions.onSettled?.();
 
-      await expectFinalization(tool, "Checked hosts", ["tool-id"]);
+      expect(tool).toEqual({
+        visibleReplySent: true,
+        content: "Checked hosts",
+        messageIds: ["tool-id"],
+      });
       await expectFinalization(answer, text, ["stream-final"]);
       expect(sendMessagesMock).toHaveBeenCalledTimes(1);
     },
   );
 
-  it("keeps a tool image separate from the preview and its final receipt", async () => {
-    const teams = createImageDispatcher();
-    const stream = teams.stream();
-    const image = { mediaUrl: "https://example.com/image.png" };
-    teams.replyOptions.onPartialReply?.({ text: "Done" });
-    stream.acknowledge("Done");
-    const tool = await teams.delivery.deliver(image, { kind: "tool" });
-    const final = await teams.send({ text: "Done" });
-    await teams.dispatcherOptions.onSettled?.();
+  it.each(["Done", "Revised answer"])(
+    "settles a tool image before the delayed final without closing its preview (%s)",
+    async (text) => {
+      const teams = createImageDispatcher();
+      const stream = teams.stream();
+      const image = { mediaUrl: "https://example.com/image.png" };
+      const deliveries: Array<Awaited<ReturnType<typeof teams.delivery.deliver>>> = [];
+      const producer = createReplyDispatcher({
+        deliver: async (payload, info) => {
+          const result = await teams.delivery.deliver(payload, info);
+          deliveries.push(result);
+          return result;
+        },
+        onIdle: async () => {
+          await teams.dispatcherOptions.onSettled?.();
+        },
+      });
+      teams.replyOptions.onPartialReply?.({ text: "Done" });
+      stream.acknowledge("Done");
+      teams.replyOptions.onPartialReply?.({ text });
+      expect(producer.sendToolResult(image)).toBe(true);
+      await producer.waitForIdle();
+      expect(deliveries).toEqual([{ visibleReplySent: true, messageIds: ["image-id"] }]);
+      expect(stream.close).not.toHaveBeenCalled();
 
-    await expect(tool?.finalization).resolves.toEqual({
-      visibleReplySent: true,
-      messageIds: ["image-id"],
-    });
-    await expectFinalization(final, "Done", ["stream-final"]);
-    expect(stream.close).toHaveBeenCalledTimes(1);
-    expect(sendMessagesMock).toHaveBeenCalledTimes(1);
-    expect(sendMessagesMock.mock.calls[0]?.[0].messages).toEqual([image]);
-  });
+      expect(producer.sendFinalReply({ text })).toBe(true);
+      producer.markComplete();
+      await producer.waitForIdle();
+      await expectFinalization(deliveries[1], text, ["stream-final"]);
+      expect(stream.close).toHaveBeenCalledTimes(1);
+      expect(sendMessagesMock).toHaveBeenCalledTimes(1);
+      expect(sendMessagesMock.mock.calls[0]?.[0].messages).toEqual([image]);
+    },
+  );
 
   it.each(["tool", "final"] as const)(
     "does not use an unseen preview as a %s image caption",
@@ -429,7 +448,7 @@ describe("createMSTeamsReplyDispatcher", () => {
       const final = kind === "tool" ? await teams.send(answer) : undefined;
       await teams.dispatcherOptions.onSettled?.();
 
-      await expect(media?.finalization).resolves.toEqual({
+      expect(await (media?.finalization ?? media)).toEqual({
         visibleReplySent: true,
         messageIds: ["image-id"],
       });
