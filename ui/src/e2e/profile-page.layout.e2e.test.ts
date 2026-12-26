@@ -29,8 +29,10 @@ suite.define(() => {
       await gateway.waitForRequest("users.github.status");
       const accounts = page.locator("openclaw-model-accounts");
       const action = page.locator('[data-github-connection="personal"] button');
+      const label = action.locator("span:visible");
       await expect(accounts.getByRole("status")).toBeVisible();
       await expect(action).toHaveAccessibleName("Manage accounts");
+      await expect(label).toHaveText(["Manage"]);
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       const pending = await action.boundingBox();
       expect(pending).not.toBeNull();
@@ -40,6 +42,7 @@ suite.define(() => {
       expect(await action.boundingBox()).toEqual(pending);
       await gateway.resolveDeferred("users.github.status");
       await expect(action).toHaveAccessibleName("Connect My GitHub");
+      await expect(label).toHaveText(["Connect"]);
       expect(await action.boundingBox()).toEqual(pending);
     });
   });

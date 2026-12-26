@@ -32,6 +32,16 @@ import {
   expandProvider,
 } from "./model-providers-page.test-support.tsx";
 
+function createPendingConfigHarness() {
+  const harness = createHarness("main");
+  const config = deferred<unknown>();
+  const original = harness.request.getMockImplementation()!;
+  harness.request.mockImplementation((method) =>
+    method === "config.get" ? config.promise : original(method),
+  );
+  return { ...harness, config };
+}
+
 function createProviderAddHarness() {
   const harness = createHarness("main");
   const original = harness.request.getMockImplementation()!;
@@ -164,12 +174,7 @@ describe("ModelProvidersPage agent scope", () => {
   });
 
   it("places saved providers before the catalog when config arrives after auth", async () => {
-    const { context, request } = createHarness("main");
-    const config = deferred<unknown>();
-    const original = request.getMockImplementation()!;
-    request.mockImplementation((method) =>
-      method === "config.get" ? config.promise : original(method),
-    );
+    const { context, config } = createPendingConfigHarness();
     const page = appendPage(context);
     await waitForSolid(() => expect(page.view.props.authStatus).not.toBeNull());
     expect(page.querySelector(".model-providers__loading")).not.toBeNull();
@@ -1190,21 +1195,31 @@ describe("ModelProvidersPage agent scope", () => {
     ).toBe(false);
   });
 
-  it("shows a roster failure without automatically retrying it", async () => {
-    const { settingsAgentSelection, context } = createHarness("main");
+  it("shows a roster failure and allows Retry before config arrives", async () => {
+    const { settingsAgentSelection, context, config } = createPendingConfigHarness();
     settingsAgentSelection.state.selectedId = null;
     settingsAgentSelection.state.scopeId = null;
+    const loading = context.runtimeConfig.ensureLoaded();
+    await waitForSolid(() => expect(context.runtimeConfig.state.configLoading).toBe(true));
     context.agents.state.agentsList = null;
     context.agents.state.agentsError = "Agent roster unavailable";
 
     const page = appendPage(context);
     await page.updateComplete;
-
+    expect(context.runtimeConfig.state.configLoading).toBe(true);
     expect(context.agents.ensureList).not.toHaveBeenCalled();
     expect(page.renderRoot.textContent).toContain("Agent roster unavailable");
 
-    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click();
+    const retry = page.querySelector<HTMLButtonElement>(".model-providers__provider-list button");
+    expect(retry?.textContent?.trim()).toBe("Retry");
+    retry?.click();
     expect(context.agents.refreshList).toHaveBeenCalledOnce();
+
+    config.resolve({ config: {}, hash: "empty", valid: true });
+    await loading;
+    await waitForSolid(() => expect(context.runtimeConfig.state.configLoading).toBe(false));
+    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click();
+    expect(context.agents.refreshList).toHaveBeenCalledTimes(2);
   });
 
   it("discards stale route data when selection changes during preload", async () => {
