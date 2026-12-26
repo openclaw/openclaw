@@ -87,6 +87,12 @@ async function agentCommandInternal(
   watchSkills = false,
 ) {
   let maintenanceRequest: SessionMaintenanceRequest | undefined;
+  if (
+    prepared.opts.sessionEffects !== "internal" &&
+    getCurrentSessionControllerOwner()?.key !== prepared.sessionKey
+  ) {
+    (await beginForegroundSessionMaintenance(prepared.sessionKey ?? prepared.sessionId))();
+  }
   return await withSessionTurn(
     {
       sessionKey: prepared.sessionKey,

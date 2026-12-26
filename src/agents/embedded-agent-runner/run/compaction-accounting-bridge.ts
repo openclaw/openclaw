@@ -51,6 +51,7 @@ type CompactionMemoryTranscript = {
 };
 
 type CompactionAccountingRecorder = CompactionRequestConstraints & {
+  afterReply?: true;
   operatorAuthority?: import("../../admitted-run-context.js").AdmittedRunOperatorAuthority;
   hostOwnsCompactionLifecycle?: boolean;
   readOverflowSystemPrompt?: ReadOverflowSystemPrompt;

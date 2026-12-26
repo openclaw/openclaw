@@ -14,6 +14,7 @@ import {
   createPreparedModelRuntimeSnapshotBorrow,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { beginForegroundSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import {
@@ -222,8 +223,11 @@ async function executeAgentRun(
       dispatch: Parameters<typeof dispatchAgentRunWithMedia>[0],
       borrow: ReturnType<typeof createPreparedModelRuntimeSnapshotBorrow>,
     ) =>
-      withCurrentUserTurnInput(prepared.userTurn.recorder, () =>
-        withSessionTurn(
+      withCurrentUserTurnInput(prepared.userTurn.recorder, async () => {
+        if (!params.suppressVisibleSessionEffects && !params.request.internalEvents?.length) {
+          (await beginForegroundSessionMaintenance(params.resolvedSessionKey))();
+        }
+        return await withSessionTurn(
           {
             controllerInput: abortEntry?.input,
             sessionKey: params.resolvedSessionKey,
@@ -243,8 +247,8 @@ async function executeAgentRun(
                 borrow.read,
               ),
             ),
-        ),
-      );
+        );
+      });
     const execute = async () => {
       await yieldAfterAgentAcceptedAck();
       const settleUnstartedFollowup = (outcome: AgentRunTerminalOutcome) =>

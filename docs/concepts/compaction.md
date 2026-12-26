@@ -31,7 +31,8 @@ See [Idle summary](/reference/prompt-caching#idle-summary) for the full rules.
 
 ## When compaction runs
 
-- **Before a request that would nearly fill the context window.** The limit is 85% of the window, or the window minus space for the reply if that is smaller. For a 1,000,000-token window, that is 850,000 tokens. This can happen between tool calls; the same turn then continues.
+- **After a reply, when the chat uses 85% or more of the context window.** You get the answer first. OpenClaw then saves memory notes and writes the checkpoint in the background. If you send a message before it finishes, OpenClaw stops it, answers you, and tries again after that reply.
+- **Before a request that would not fit.** The request must leave space for the reply in the context window. If it does not, or if OpenClaw does not know the reply limit of the model, it compacts first and then answers. This can happen between tool calls; the same turn then continues.
 - **When the history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries.
 - **When you send `/compact`.** You can add up to 800 characters of guidance, such as `/compact Focus on the API design decisions`.
 - **When the provider rejects a request as too large.** OpenClaw compacts and retries once. If that also fails, you get an error.
@@ -39,7 +40,7 @@ See [Idle summary](/reference/prompt-caching#idle-summary) for the full rules.
 
 If instructions and tools alone nearly fill the window, compaction cannot help. Use fewer tools or a model with a larger window.
 
-Set `agents.defaults.compaction.enabled: false` to turn off compaction before requests and after idle. `/compact` and recovery from rejected requests still work. A [context engine](/concepts/context-engine) plugin can replace this behavior with its own.
+Set `agents.defaults.compaction.enabled: false` to turn off compaction after replies, before requests and after idle. `/compact` and recovery from rejected requests still work. A [context engine](/concepts/context-engine) plugin can replace this behavior with its own.
 
 <a id="how-it-works" />
 
@@ -109,7 +110,7 @@ These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction 
 
 By default, OpenClaw doesn’t send a separate chat message when only recent history fits. The Control UI still shows **Only recent messages were available**. Expand it for details. Your full history remains saved.
 
-To receive chat notices about omitted history, compaction progress, and degraded checkpoints:
+To receive chat notices about omitted history, compaction progress, and degraded checkpoints, set `notifyUser`. OpenClaw then compacts at 85% of the context window before it answers, not after the reply:
 
 ```json5
 {

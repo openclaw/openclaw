@@ -59,15 +59,17 @@ async function prepareCompactionSessionAgent(params: {
         provider: params.effectiveModel.provider,
       })
     : params.resolvedApiKey;
-  params.session.agent.streamFn = resolveEmbeddedAgentStream({
+  const { streamFn, resolveOutputTokens } = resolveEmbeddedAgentStream({
     ...params,
+    providerOutputTokens: getModelProviderRuntimePluginHandle(params.effectiveModel)?.plugin
+      ?.resolveRequestOutputTokens,
     currentStreamFn: resolveEmbeddedAgentBaseStreamFn({ session: params.session }),
     model: params.effectiveModel,
     transportAuthAvailable: Boolean(transportApiKey?.trim()),
     authProfileId: params.runtimePlan?.auth.forwardedAuthProfileId,
-  }).streamFn;
+  });
   params.session.agent.streamFn = wrapStreamFnWithModelRequestGate(
-    params.session.agent.streamFn,
+    streamFn,
     {
       agentId: params.sessionAgentId,
       ...(params.params.sessionKey ? { sessionKey: params.params.sessionKey } : {}),
@@ -115,6 +117,7 @@ async function prepareCompactionSessionAgent(params: {
     params.agentDir,
     undefined,
     {
+      resolveOutputTokens,
       modelCallUrgency: params.modelCallUrgency,
       // Cold summaries build a separate stream. Resolve against this route so
       // a fallback cannot reuse the previous model's cache preference.

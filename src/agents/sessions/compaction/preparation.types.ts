@@ -28,6 +28,7 @@ export type CompactionRequestConstraints = Readonly<{
   requestFromEntryId?: string;
   pendingUserEntryId?: string;
   minimumTail?: true;
+  keepConfiguredTail?: true;
   historyGuard?: {
     maxBytes: number;
     maxEvents: number;

@@ -191,6 +191,7 @@ export async function runMemoryFlushIfNeeded(
   const shouldFlushMemory =
     params.recoveryContextTokenBudget !== undefined ||
     params.compactionPending === true ||
+    params.compactionPlanned === true ||
     shouldRunPreflightCompaction({
       entry,
       tokenCount: tokenCountForFlush,

@@ -289,6 +289,7 @@ export async function executeQueuedContextEngineCompaction(input: {
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
                 operatorAuthority: host.sourceAuthority.operatorAuthority,
                 hostOwnsCompactionLifecycle: engineOwnsCompaction,
+                afterReply: host.afterReply,
                 requestBudget: host.requestBudget,
                 pendingUserEntryId: host.pendingUserEntryId,
                 preparedSession:

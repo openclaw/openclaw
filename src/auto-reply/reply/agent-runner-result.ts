@@ -381,6 +381,7 @@ export async function finalizeReplyAgentRun(
         lifecycleRevision: activeSessionEntry.lifecycleRevision,
         lifecycleGeneration: replyOperation.lifecycleGeneration,
         startedAt: replyOperation.startedAtMs,
+        compactBeforeAnswer: meta?.compactBeforeAnswer,
       });
       if (maintenanceRequest) {
         scheduleSessionMaintenance(

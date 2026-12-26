@@ -2,6 +2,7 @@ import { rejectedModelRequestError } from "@openclaw/ai/internal/model-request-b
 import { projectProviderError } from "@openclaw/ai/internal/shared";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { resolveCompactionThreshold } from "../../auto-reply/reply/memory-flush.js";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
@@ -30,6 +31,7 @@ import {
 import type { AgentSession } from "../sessions/agent-session.js";
 import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
 import { estimateTokens } from "../sessions/compaction/compaction.js";
+import { createCompactionRequestBudget } from "../sessions/compaction/request-budget.js";
 import { getModelRegistryRuntime } from "../sessions/model-registry-runtime.js";
 import { DefaultResourceLoader } from "../sessions/resource-loader.js";
 import { createAgentSession } from "../sessions/sdk.js";
@@ -139,6 +141,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       }),
       contextTokenBudget,
     });
+    const afterReply = accountingRecorder?.afterReply === true;
     const providerStreamFn = registerProviderStreamForModel({
       model: effectiveModel,
       cfg: params.config,
@@ -206,8 +209,22 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           model: effectiveModel,
         })
       : [];
+    const requestTools = sentTools ?? effectiveTools;
+    const requestBudget = afterReply
+      ? createCompactionRequestBudget({
+          contextWindow: contextTokenBudget,
+          reserveTokens:
+            contextTokenBudget -
+            resolveCompactionThreshold({
+              contextWindowTokens: contextTokenBudget,
+              reserveTokensFloor: settingsManager.getCompactionReserveTokens(),
+            }),
+          systemPrompt: initialSystemPromptText,
+          tools: requestTools,
+        })
+      : accountingRecorder?.requestBudget;
     const customTools = toToolDefinitions(
-      sentTools ?? effectiveTools,
+      requestTools,
       {
         agentId: sessionAgentId,
         config: params.config,
@@ -277,6 +294,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           session: streamSession,
           streamFn,
           cyberAccessProgramFallback,
+          resolveOutputTokens,
         } = await prepareCompactionSessionStream(
           runtime,
           settingsManager,
@@ -369,7 +387,17 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                   (trigger === "overflow" ? ("unresolved" as const) : undefined),
                 {
                   itemId: diagId,
-                  requestBudget: accountingRecorder?.requestBudget,
+                  requestBudget,
+                  ...(afterReply
+                    ? {
+                        keepConfiguredTail: true,
+                        transport: {
+                          contextWindow: contextTokenBudget,
+                          resolveOutputTokens,
+                          summaryOutputMutable: hookRunner?.hasHooks("before_model_request"),
+                        },
+                      }
+                    : {}),
                   requestFromEntryId: accountingRecorder?.requestFromEntryId,
                   pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
                   ...(accountingRecorder?.minimumTail ? { minimumTail: true } : {}),
@@ -400,7 +428,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           estimateTokensFn: estimateTokens,
           observedTokenCount,
           fullSessionTokensBefore: limitedTranscriptTokensBefore ?? 0,
-          requestBudget: accountingRecorder?.requestBudget,
+          requestBudget,
         });
         const messageCountAfter = session.messages.length;
         const compactedCount = Math.max(0, messageCountOriginal - messageCountAfter);

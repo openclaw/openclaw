@@ -1,7 +1,10 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { setImmediate as drainContinuations } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { buildEmbeddedRunExecutionParams } from "../../auto-reply/reply/agent-runner-utils.js";
 import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -31,6 +34,10 @@ vi.mock("../command/runtime-loaders.js", () => ({
   loadAgentRunnerMemoryRuntime: async () => (await import("./run.test-support.js")).memory,
   loadSessionStoreRuntime: () => import("../command/session-store.runtime.js"),
 }));
+
+const compact = vi.hoisted(() => vi.fn());
+// mock-isolation: the Gateway e2e runs the real summary; these cases only check order and selection.
+vi.mock("../embedded-agent.js", () => ({ compactEmbeddedAgentSession: compact }));
 
 vi.mock("../../utils/provider-utils.js", () => ({
   isReasoningTagProvider: () => {
@@ -171,3 +178,108 @@ it("keeps an explicitly passed operator authority on the maintenance run", () =>
   });
   expect(maintenance.operatorAuthority).toBe(operatorAuthority);
 });
+
+it.each([
+  { chat: "long", totalTokens: 170_000, effects: ["notes", "summary"] },
+  { chat: "below the threshold", totalTokens: 169_999, effects: ["notes"] },
+  {
+    chat: "larger configured reserve",
+    totalTokens: 160_000,
+    settings: { reserveTokens: 40_000 },
+    effects: ["notes", "summary"],
+  },
+  {
+    chat: "compaction turned off by the agent",
+    totalTokens: 170_000,
+    settings: { enabled: false },
+    effects: ["notes"],
+  },
+  {
+    chat: "disabled context engine still named",
+    totalTokens: 170_000,
+    engine: { enabled: false },
+    effects: ["notes", "summary"],
+  },
+  {
+    chat: "active context engine",
+    totalTokens: 170_000,
+    engine: { enabled: true },
+    effects: ["notes"],
+  },
+  { chat: "sub-agent", totalTokens: 170_000, key: "subagent:worker", effects: ["notes"] },
+  { chat: "cron run", totalTokens: 170_000, key: "cron:job:run:one", effects: ["notes"] },
+])(
+  "saves notes and then summarizes after a reply ($chat)",
+  ({ chat, totalTokens, key, settings, engine, effects }) =>
+    withOpenClawTestState({ label: "maintenance-summary" }, async ({ env }) => {
+      const { scope, request } = await setup(
+        env,
+        `maintenance-summary-${chat}`,
+        { totalTokens, totalTokensFresh: true, totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION },
+        `agent:main:${key ?? "main"}`,
+      );
+      const agentDir = path.dirname(scope.storePath);
+      await fs.writeFile(
+        path.join(agentDir, "settings.json"),
+        JSON.stringify({ compaction: settings ?? {} }),
+      );
+      request.followupRun.run.agentDir = agentDir;
+      if (engine) {
+        request.prepared.cfg = {
+          plugins: { slots: { contextEngine: "custom" }, entries: { custom: engine } },
+        };
+      }
+      const seen: string[] = [];
+      compact.mockReset();
+      memory.runMemoryFlushIfNeeded.mockImplementationOnce(async () => {
+        seen.push("notes");
+        return {};
+      });
+      compact.mockImplementationOnce(async () => {
+        seen.push("summary");
+        return { ok: true, compacted: false, reason: "nothing to compact" };
+      });
+      withPluginRuntimeGatewayRequestScope(
+        { pluginRegistry: createEmptyPluginRegistry(), isWebchatConnect: () => false },
+        () => scheduleSessionMaintenance(request),
+      );
+      await waitForSessionMaintenance(scope.sessionKey);
+      expect(seen).toEqual(effects);
+      expect(memory.runMemoryFlushIfNeeded).toHaveBeenCalledWith(
+        expect.objectContaining({ compactionPlanned: effects.includes("summary") }),
+      );
+    }),
+);
+
+it("does not try a refused summary again until the chat has grown", () =>
+  withOpenClawTestState({ label: "maintenance-refused" }, async ({ env }) => {
+    compact.mockReset();
+    compact.mockResolvedValue({
+      ok: true,
+      compacted: false,
+      reason: "Nothing to compact (session too small)",
+    });
+    const attempts: number[] = [];
+    for (const [totalTokens, keepRecentTokens] of [
+      [170_000, 20_000],
+      [171_000, 20_000],
+      [179_999, 20_000],
+      [180_000, 20_000],
+      [181_000, 20_000],
+      [181_000, 5_000],
+    ] as const) {
+      const { scope, request } = await setup(env, "maintenance-refused", {
+        totalTokens,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+      });
+      request.prepared.cfg = { agents: { defaults: { compaction: { keepRecentTokens } } } };
+      withPluginRuntimeGatewayRequestScope(
+        { pluginRegistry: createEmptyPluginRegistry(), isWebchatConnect: () => false },
+        () => scheduleSessionMaintenance(request),
+      );
+      await waitForSessionMaintenance(scope.sessionKey);
+      attempts.push(compact.mock.calls.length);
+    }
+    expect(attempts).toEqual([1, 1, 1, 2, 2, 3]);
+  }));

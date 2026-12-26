@@ -159,6 +159,7 @@ export function completeEmbeddedAttemptResult(
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
     systemPromptReport: systemPrompt.systemPromptReport,
+    compactBeforeAnswer: systemPrompt.compactBeforeAnswer,
     finalPromptText: prompt.finalPromptText,
     messagesSnapshot: prompt.messagesSnapshot,
     ...(prompt.beforeAgentFinalizeRevisionReason

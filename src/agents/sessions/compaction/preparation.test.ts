@@ -87,6 +87,75 @@ describe("prepareAgentCompactionWork", () => {
     expect(next.route).toBe("fits");
   });
 
+  it.each([
+    { contextWindow: 64_000, keepRecentTokens: 5_000, kept: 4 },
+    { contextWindow: 32_000, keepRecentTokens: 20_000, kept: undefined },
+    { contextWindow: 32_000, keepRecentTokens: 30_000, kept: undefined },
+    { contextWindow: 64_000, keepRecentTokens: 100_000, kept: undefined },
+  ])(
+    "never cuts a configured tail of $keepRecentTokens tokens in a $contextWindow-token window",
+    ({ contextWindow, keepRecentTokens, kept }) => {
+      const history = Array.from({ length: 24 }, (_, index) =>
+        userEntry(
+          `turn-${index}`,
+          "Archived project details. ".repeat(180),
+          index ? `turn-${index - 1}` : null,
+        ),
+      );
+      const work = prepareAgentCompactionWork(history, {
+        ...options(),
+        settings: { enabled: true, keepRecentTokens, reserveTokens: 8_000 },
+        requestBudget: createCompactionRequestBudget({ contextWindow, reserveTokens: 8_000 }),
+        keepConfiguredTail: true,
+      });
+      expect(work).toMatchObject(
+        kept === undefined
+          ? { status: "skipped", reason: expect.stringContaining("Nothing to compact") }
+          : { status: "prepared", preparation: { firstKeptEntryId: `turn-${24 - kept}` } },
+      );
+    },
+  );
+
+  it("keeps the same tail when provider usage includes a large fixed prompt", () => {
+    const prepare = (totalTokens: number) => {
+      const entries: SessionEntry[] = Array.from({ length: 24 }, (_, index) =>
+        userEntry(
+          `turn-${index}`,
+          "Archived project details. ".repeat(180),
+          index ? `turn-${index - 1}` : null,
+        ),
+      );
+      entries.push({
+        type: "message",
+        id: "answer",
+        parentId: "turn-23",
+        timestamp: "2026-01-01T00:00:01.000Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Done." }],
+          api: "openai-responses",
+          provider: "openai",
+          model: "fixture",
+          usage: { ...createZeroUsageFixture(), input: totalTokens, totalTokens },
+          stopReason: "stop",
+          timestamp: 1_000,
+        },
+      });
+      const work = prepareAgentCompactionWork(entries, {
+        ...options(),
+        settings: { enabled: true, keepRecentTokens: 15_000, reserveTokens: 20_000 },
+        requestBudget: createCompactionRequestBudget({
+          contextWindow: 200_000,
+          reserveTokens: 30_000,
+        }),
+        keepConfiguredTail: true,
+      });
+      return work.status === "prepared" ? work.preparation.firstKeptEntryId : work.reason;
+    };
+    expect(prepare(28_000)).toMatch(/^turn-/);
+    expect(prepare(172_000)).toBe(prepare(28_000));
+  });
+
   it("preserves admitted pending input and composes its retention and summary budgets", () => {
     const pending = userEntry("pending", "Keep this unprocessed request.", "history");
     const answer: SessionMessageEntry = {

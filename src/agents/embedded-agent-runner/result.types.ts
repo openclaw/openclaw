@@ -131,6 +131,7 @@ export type EmbeddedAgentRunMeta = {
   agentMeta?: EmbeddedAgentMeta;
   aborted?: boolean;
   systemPromptReport?: SessionSystemPromptReport;
+  compactBeforeAnswer?: true;
   finalPromptText?: string;
   finalAssistantVisibleText?: string;
   finalAssistantRawText?: string;

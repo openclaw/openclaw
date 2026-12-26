@@ -374,6 +374,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
             lifecycleGeneration,
             startedAt: params.attempt.startedAt,
             oneShotCliRun: params.opts.oneShotCliRun,
+            compactBeforeAnswer: result.meta.compactBeforeAnswer,
           })
         : undefined;
 

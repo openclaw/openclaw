@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { beginForegroundSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import {
   combineAgentRunTerminalOutcomes,
@@ -27,6 +28,7 @@ import {
   trackSessionControllerSourceWork,
 } from "../../sessions/session-controller.mailbox.js";
 import { waitForReplyOperationSourceRelease } from "../../sessions/session-controller.settlement.js";
+import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { observeAgentRunStart } from "../agent-run-start.js";
 import {
@@ -284,19 +286,30 @@ export function createDispatchReplyOperationCoordinator(
       params.operationSessionStoreEntry.entry?.sessionId ??
       crypto.randomUUID();
     const replyTurnKind = resolveReplyTurnKind(params.replyOptions);
-    const activeReplyOperation = input
-      ? input.mailbox.owner.active
-      : getSessionControllerOperation(
-          dispatchOperationSessionKey,
-          params.operationSessionStoreEntry.storePath
-            ? captureSessionTarget({
-                storeScope: params.operationSessionStoreEntry.storePath,
-                sessionKey: dispatchOperationSessionKey,
-                agentId: params.agentId,
-                incarnation: params.operationSessionStoreEntry.entry?.sessionId,
-              })
-            : undefined,
-        );
+    const resolveActiveReplyOperation = () =>
+      input
+        ? input.mailbox.owner.active
+        : getSessionControllerOperation(
+            dispatchOperationSessionKey,
+            params.operationSessionStoreEntry.storePath
+              ? captureSessionTarget({
+                  storeScope: params.operationSessionStoreEntry.storePath,
+                  sessionKey: dispatchOperationSessionKey,
+                  agentId: params.agentId,
+                  incarnation: params.operationSessionStoreEntry.entry?.sessionId,
+                })
+              : undefined,
+          );
+    let activeReplyOperation = resolveActiveReplyOperation();
+    if (
+      replyTurnKind === "visible" &&
+      activeReplyOperation &&
+      getSessionControllerEntryForOperation(activeReplyOperation).attachment
+        ?.projectSessionActive === false
+    ) {
+      (await beginForegroundSessionMaintenance(activeReplyOperation.key))();
+      activeReplyOperation = resolveActiveReplyOperation();
+    }
     const explicitQueueCommandTurn =
       isExplicitSteerCommandTurn(params.ctx) || isExplicitFollowupCommandTurn(params.ctx);
     const commandRequiresTurn =

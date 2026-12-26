@@ -2024,11 +2024,12 @@ describe("warm text compaction at the request boundary", () => {
 
   it.each([
     { carrier: false, requested: 512, verified: undefined, defer: true, measured: true },
-    { carrier: true, requested: 512, verified: 3_000, defer: true, measured: true },
+    { carrier: true, requested: 512, verified: 600, defer: true, measured: true },
+    { carrier: true, requested: 512, verified: 3_000, defer: false, measured: true },
     { carrier: false, requested: 2_048, verified: 512, defer: false, measured: true },
     { carrier: true, requested: 2_048, verified: 512, defer: false, measured: false },
   ])(
-    "uses the requested reply after tools (requested $requested, verified $verified, measured $measured)",
+    "uses the larger of the requested and verified reply after tools (requested $requested, verified $verified, measured $measured)",
     async ({ carrier, requested, verified, defer, measured }) => {
       const f = await fixture({ history: SessionManager.inMemory() });
       const compact = vi
@@ -2080,6 +2081,127 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
+  it.each([
+    { input: 27_000, window: 32_000, reply: 4_096, compacts: true },
+    { input: 175_000, window: 200_000, reply: 4_096, compacts: false },
+    { input: 180_000, window: 200_000, reply: 4_096, compacts: false },
+    { input: 180_001, window: 200_000, reply: 4_096, compacts: true },
+    { input: 175_000, window: 200_000, reply: 32_000, compacts: true },
+    { input: 160_000, window: 200_000, reply: 128_000, compacts: false },
+    { input: 175_000, window: 200_000, reply: undefined, compacts: true },
+    { input: 175_000, window: 200_000, reply: 4_096, hook: true, compacts: true },
+    { input: 890_000, window: 922_000, total: 1_050_000, reply: 128_000, compacts: false },
+    { input: 903_000, window: 922_000, total: 1_050_000, reply: 128_000, compacts: true },
+  ])(
+    "keeps the reserve and the reply cap free: $input of $window, reply $reply, hook $hook, compacts $compacts",
+    async ({ input, window, total = window, reply, hook, compacts }) => {
+      const f = await fixture({ history: SessionManager.inMemory() });
+      const compact = vi
+        .spyOn(f.session, agentSessionRunWarmCompaction)
+        .mockResolvedValue(undefined);
+      if (hook) {
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([
+            { hookName: "before_model_request", handler: async () => undefined },
+          ]),
+        );
+      }
+      try {
+        const messages = [{ role: "user" as const, content: "next", timestamp: 1 }];
+        await createRequestBoundaryCompaction({
+          session: f.session,
+          resolveOutputTokens: () => reply,
+          contextTokenBudget: window,
+          reserveTokens: 20_000,
+          isToolBoundarySafe: () => true,
+          timeoutMs: 30_000,
+          assertActive: () => {},
+          withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+          onCompacted: () => {},
+        })(
+          f.session.agent.streamFn,
+          { ...model, contextWindow: total, maxTokens: reply ?? 4_096 },
+          { messages },
+          {},
+          {
+            requestIndex: 1,
+            messageCount: messages.length,
+            contextTokens:
+              input - createFreshLlmBoundaryTokenEstimator({})({ messages: [], prompt: "" }),
+          },
+        );
+        expect(compact).toHaveBeenCalledTimes(compacts ? 1 : 0);
+      } finally {
+        resetGlobalHookRunner();
+      }
+    },
+  );
+
+  it.each([
+    { requestLimit: "fixed", clamp: undefined, compacts: true },
+    { requestLimit: "observed", clamp: undefined, first: 160_000, compacts: true },
+    {
+      requestLimit: "clamped",
+      clamp: { contextWindow: 200_000, minimumTokens: 16 },
+      compacts: false,
+    },
+  ])(
+    "checks the $requestLimit output limit again on the second tool round",
+    async ({ requestLimit, clamp, first = 175_000, compacts }) => {
+      const f = await fixture({ history: SessionManager.inMemory() });
+      const compact = vi
+        .spyOn(f.session, agentSessionRunWarmCompaction)
+        .mockResolvedValue(undefined);
+      const messages = [
+        {
+          role: "toolResult" as const,
+          toolName: "lookup",
+          toolCallId: "finished-call",
+          content: [{ type: "text" as const, text: "complete" }],
+          timestamp: 1,
+          isError: false,
+        },
+      ];
+      const runId = `two-tool-rounds-${requestLimit}`;
+      if (requestLimit === "observed") {
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([
+            { hookName: "before_model_request", handler: async () => undefined },
+          ]),
+        );
+      }
+      const boundary = createRequestBoundaryCompaction({
+        session: f.session,
+        resolveOutputTokens: () => ({ maxTokens: 24_000, outputClamp: clamp }),
+        runId,
+        contextTokenBudget: 200_000,
+        reserveTokens: 20_000,
+        isToolBoundarySafe: () => true,
+        timeoutMs: 30_000,
+        assertActive: () => {},
+        withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+        onCompacted: () => {},
+      });
+      const send = (contextTokens: number) =>
+        boundary(
+          f.session.agent.streamFn,
+          { ...model, contextWindow: 200_000, maxTokens: 4_096 },
+          { messages },
+          { maxTokens: 4_096 },
+          { requestIndex: 1, messageCount: messages.length, contextTokens },
+        );
+      try {
+        await send(first);
+        expect(compact).not.toHaveBeenCalled();
+        await send(179_000);
+        expect(compact).toHaveBeenCalledTimes(compacts ? 1 : 0);
+      } finally {
+        resetGlobalHookRunner();
+        clearBoundaryMaintenance(runId);
+      }
+    },
+  );
+
   it("does not checkpoint a single answer larger than the remaining retry space", async () => {
     const f = await fixture({
       model: { ...model, maxTokens: 20_000 },
@@ -2103,7 +2225,7 @@ describe("warm text compaction at the request boundary", () => {
   });
 
   it.each([
-    { contextWindow: 128_000, reserve: 20_000, threshold: 108_000, maxTokens: 16_000 },
+    { contextWindow: 128_000, reserve: 20_000, threshold: 108_001, maxTokens: 16_000 },
     { contextWindow: 32_000, reserve: 8_000, threshold: 24_000, maxTokens: 6_400 },
   ])(
     "starts cold compaction at $threshold tokens in a $contextWindow-token window",

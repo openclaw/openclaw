@@ -112,7 +112,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   ) => string[];
   registerSystemPromptTransform?: (
     transform: (prompt: string) => string,
-    options: { replacesBase: boolean },
+    options: { replacesBase: boolean; limitsTools: boolean },
   ) => void;
   prepareSystemPrompt?: (currentSystemPrompt: string) => Promise<string>;
   setActiveSessionSystemPrompt: (systemPrompt: string) => void;
@@ -336,7 +336,10 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         });
   };
   if (input.pinnedSystemPrompt === undefined) {
-    input.registerSystemPromptTransform?.(compose, { replacesBase: Boolean(legacySystemPrompt) });
+    input.registerSystemPromptTransform?.(compose, {
+      replacesBase: Boolean(legacySystemPrompt),
+      limitsTools: effectiveToolsAllow !== undefined,
+    });
   }
   const composedSystemPrompt =
     input.pinnedSystemPrompt ??

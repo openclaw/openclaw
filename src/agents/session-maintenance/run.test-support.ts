@@ -4,6 +4,7 @@ import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import { prepareSessionStoreCandidatesInWorker } from "../../config/sessions/session-transcript-worker-resources.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -21,10 +22,14 @@ beforeEach(() => {
   memory.runMemoryFlushIfNeeded.mockReset();
 });
 
-export async function setup(env: NodeJS.ProcessEnv, sessionId: string) {
+export async function setup(
+  env: NodeJS.ProcessEnv,
+  sessionId: string,
+  facts: Pick<SessionEntry, "totalTokens" | "totalTokensFresh" | "totalTokensVersion"> = {},
+  sessionKey = `agent:main:${sessionId}`,
+) {
   const database = openOpenClawAgentDatabase({ agentId: "main", env });
-  const sessionKey = `agent:main:${sessionId}`;
-  const entry = { sessionId, lifecycleRevision: "initial", updatedAt: 1 };
+  const entry = { sessionId, lifecycleRevision: "initial", updatedAt: 1, ...facts };
   writeSessionEntry(database, sessionKey, entry);
   await closeOpenClawAgentDatabaseByPathAsync(database.path);
   const scope = { agentId: "main", sessionKey, sessionId, storePath: database.path };
