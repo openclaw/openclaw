@@ -4,6 +4,9 @@ import { hasVerifiedResponseClosure } from "./barnacle-auto-response.mjs";
 import {
   BARNACLE,
   READY_FOR_MAINTAINER,
+  WAITING,
+  DECISION,
+  PR_HANDOFFS,
   ciHandoff,
   sourceMatches,
   trustedClawSweeper,
@@ -114,9 +117,6 @@ function headWitnesses(snapshot) {
   ];
 }
 
-const WAITING = "status: ⏳ waiting on maintainer";
-const DECISION = "status: needs maintainer proof decision";
-const PR_HANDOFFS = [READY_FOR_MAINTAINER, WAITING, DECISION];
 const AUTHOR_STATUSES = [
   "status: ⏳ waiting on author",
   "status: 🛠️ actively grinding",
@@ -158,22 +158,43 @@ function reviewMarker(snapshot) {
   ) {
     return null;
   }
-  const markers = [
-    ...latest.body.matchAll(
-      /^<!-- clawsweeper-review-state:([a-z-]+) item=(\d+) sha=([0-9a-f]{40}) v=1( hold=maintainer_decision)? -->$/gm,
-    ),
-  ];
-  if (markers.length !== 1 || Number(markers[0][2]) !== snapshot.pr.number) {
+  const tail = latest.body
+    .trimEnd()
+    .split(/\r?\n/)
+    .filter((line) => line.trim())
+    .slice(-3);
+  const [stateLine, versionLine, itemLine] = tail;
+  if (itemLine !== `<!-- clawsweeper-review item=${snapshot.pr.number} -->`) {
     return null;
   }
-  const [, state, , head, decision] = markers[0];
-  return { state, head, decision: Boolean(decision), at: time(latest.updated_at) };
+  const state =
+    /^<!-- clawsweeper-review-state:(ready|blocked|needs-changes) item=([1-9]\d*) sha=([0-9a-f]{40}) v=1( hold=maintainer_decision)? -->$/.exec(
+      stateLine,
+    );
+  const version =
+    /^<!-- clawsweeper-review-version item=([1-9]\d*) reviewed_at=(\S+) sha=([0-9a-f]{40})(?: source_revision=\S+)? lease_owner=([\w./:@-]+) lease_comment_id=([1-9]\d*) v=1 -->$/.exec(
+      versionLine,
+    );
+  if (
+    !state ||
+    !version ||
+    Number(state[2]) !== snapshot.pr.number ||
+    state[2] !== version[1] ||
+    state[3] !== version[3] ||
+    !time(version[2]) ||
+    version[4] === "unknown" ||
+    !Number.isSafeInteger(Number(version[5])) ||
+    (state[4] && state[1] !== "blocked")
+  ) {
+    return null;
+  }
+  return { state: state[1], head: state[3], decision: Boolean(state[4]), at: time(version[2]) };
 }
 
 function labelHandoff(snapshot, witnesses) {
   const { pr } = snapshot;
   const labels = labelsOf(pr);
-  const statuses = pr.head ? PR_HANDOFFS : [WAITING, READY_FOR_MAINTAINER];
+  const statuses = pr.head ? PR_HANDOFFS : [WAITING];
   const active = statuses.filter((name) => labels.includes(name));
   const released = labelTime(snapshot, statuses, "unlabeled");
   const unknown = { protection: "unknown-maintainer-handoff" };
@@ -185,22 +206,26 @@ function labelHandoff(snapshot, witnesses) {
     return labeled <= released ? { released } : unknown;
   }
   const [status] = active;
-  const since = labelTime(snapshot, active, "labeled");
+  const applied = labelTime(snapshot, active, "labeled");
+  const routing = pr.head ? [] : ISSUE_HANDOFFS.filter((name) => labels.includes(name));
+  const since = Math.max(applied, labelTime(snapshot, routing, "labeled"));
+  if (active.length !== 1 || !applied || !since || released > applied) {
+    return status === READY_FOR_MAINTAINER ? { protection: "protected-label" } : unknown;
+  }
   const returned = (pr.head ? AUTHOR_STATUSES : REPORTER_STATUSES).filter((name) =>
     labels.includes(name),
   );
   if (returned.length) {
     const at = labelTime(snapshot, returned, "labeled");
-    return at && at > since ? { released: Math.max(released, at) } : unknown;
-  }
-  if (active.length !== 1 || !since || released > since) {
-    return status === READY_FOR_MAINTAINER ? { protection: "protected-label" } : unknown;
+    if (!at || at === since || (pr.head && at < since)) {
+      return unknown;
+    }
+    if (at > since) {
+      return { released: Math.max(released, at) };
+    }
   }
   if (!pr.head) {
-    if (status === READY_FOR_MAINTAINER) {
-      return { protection: "protected-label" };
-    }
-    if (!ISSUE_HANDOFFS.some((label) => labels.includes(label))) {
+    if (!routing.length) {
       const removed = labelTime(snapshot, ISSUE_HANDOFFS, "unlabeled");
       return Number.isFinite(removed) ? { released: Math.max(released, removed) } : unknown;
     }
@@ -221,6 +246,7 @@ function labelHandoff(snapshot, witnesses) {
     (review) =>
       review.state === "CHANGES_REQUESTED" &&
       review.author?.__typename === "User" &&
+      snapshot.reviewWriters?.has(review.author.id) &&
       review.commit_id === pr.head.sha &&
       time(review.submittedAt) > Math.max(marker.at, since),
   );
@@ -228,16 +254,16 @@ function labelHandoff(snapshot, witnesses) {
     return { released: Math.max(released, time(changed.submittedAt)) };
   }
   if (marker.state === "needs-changes") {
-    return { released: Math.max(released, marker.at) };
+    return marker.at > since ? { released: Math.max(released, marker.at) } : unknown;
   }
-  if (
-    status === READY_FOR_MAINTAINER
-      ? marker.state !== "ready"
-      : marker.state !== "blocked" || (status === DECISION && !marker.decision)
-  ) {
+  if (marker.state !== (status === READY_FOR_MAINTAINER ? "ready" : "blocked")) {
     return unknown;
   }
-  return { since, task: marker.decision ? "proof decision" : "review" };
+  return {
+    since,
+    task:
+      status === DECISION ? "proof decision" : marker.decision ? "maintainer decision" : "review",
+  };
 }
 
 function activityAt(snapshot, witnesses, released, ignoredComment) {
@@ -389,10 +415,25 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
       continue;
     }
     const at = time(event.created_at);
+    const closedIndex = snapshot.timeline.indexOf(event);
+    const labels = new Set(labelsOf(snapshot.pr));
+    for (const change of snapshot.timeline.slice(closedIndex + 1).toReversed()) {
+      const name = change.label?.name?.toLowerCase();
+      if (![WAITING, ...ISSUE_HANDOFFS, ...REPORTER_STATUSES].includes(name)) {
+        continue;
+      }
+      if (change.event === "labeled") {
+        labels.delete(name);
+      }
+      if (change.event === "unlabeled") {
+        labels.add(name);
+      }
+    }
     const past = {
       ...snapshot,
+      pr: { ...snapshot.pr, labels: [...labels] },
       comments: snapshot.comments.filter((comment) => time(comment.created_at) <= at),
-      timeline: snapshot.timeline.filter((entry) => time(entry.created_at) < at),
+      timeline: snapshot.timeline.slice(0, closedIndex),
       edits: snapshot.edits.filter((edit) => time(edit.editedAt) <= at),
     };
     if (hasVerifiedResponseClosure(snapshot, event)) {
@@ -401,13 +442,15 @@ export async function auditRecentBugClosures({ github, context, now = Date.now, 
     const policy = policyFor(past.pr, past.ownershipProtection);
     const warning = latestWarning(past);
     const handoff = labelHandoff(past, []);
-    const activity = activityAt(past, [], handoff.released ?? 0);
+    const human = humanActivityAt(past);
+    const activity = Math.max(human, handoff.released ?? 0);
     const receipt =
       warning &&
       past.comments.findLast(
         (comment) =>
           trustedBarnacle(comment) &&
-          comment.body === closeBody(item, warning.id, activity) &&
+          (comment.body === closeBody(item, warning.id, activity) ||
+            comment.body === closeBody(item, warning.id, human)) &&
           time(comment.created_at) >= time(warning.created_at) &&
           !warningWasEdited(snapshot, comment),
       );

@@ -361,8 +361,11 @@ function handOff(seed, label, at = "2026-09-01T00:00:00Z") {
   seed.timeline.push(statusEvent(label, at));
   if (seed.pr.head) {
     const state = label === READY ? "ready" : "blocked";
-    const hold = label === DECISION ? " hold=maintainer_decision" : "";
-    const body = `<!-- clawsweeper-review-state:${state} item=${seed.pr.number} sha=${HEAD} v=1${hold} -->`;
+    const body = [
+      `<!-- clawsweeper-review-state:${state} item=${seed.pr.number} sha=${HEAD} v=1 -->`,
+      `<!-- clawsweeper-review-version item=${seed.pr.number} reviewed_at=${at} sha=${HEAD} source_revision=${"c".repeat(64)} lease_owner=fixture lease_comment_id=77 v=1 -->`,
+      `<!-- clawsweeper-review item=${seed.pr.number} -->`,
+    ].join("\n\n");
     seed.comments.push({
       ...comment(99, body, at, { id: 274271284, type: "Bot" }),
       performed_via_github_app: { id: 3306130 },
@@ -370,6 +373,7 @@ function handOff(seed, label, at = "2026-09-01T00:00:00Z") {
     seed.checkRollup = "PENDING";
   } else {
     seed.pr.labels.push({ name: "clawsweeper:needs-product-decision" });
+    seed.timeline.push(statusEvent("clawsweeper:needs-product-decision", at));
   }
   return seed;
 }
@@ -417,6 +421,38 @@ describe("Barnacle maintainer handoffs", () => {
       }
     });
   }
+
+  it("audits an unchanged pre-handoff v2 receipt after later routing edits", async () => {
+    const seed = issueSnapshot({ bug: true });
+    const closed = new Date(NOW).toISOString();
+    Object.assign(seed.pr, { state: "closed", state_reason: "not_planned", closed_at: closed });
+    const notice = [
+      "This bug report has had no qualifying human activity for 30 days. Please retest on the current release and share the result.",
+      "Without new human activity, Barnacle may close it as not planned 14 days after this message was posted. This is administrative inactivity cleanup, not a claim that the problem is fixed.",
+      "A human update restarts the inactivity clock; a new PR head also restarts it. A maintainer can add no-stale for a durable hold, or bad-barnacle to suppress Barnacle. Remove the hold when work can resume.",
+      "<!-- barnacle-stale:v2 item=10 kind=issue lane=bug head=none -->\n",
+    ].join("\n");
+    const receipt =
+      "Closing as not planned after the inactivity notice and full retest/update grace. This is an administrative close; the reported problem has not been confirmed fixed. Please reopen with current reproduction details if it still occurs.\n\n<!-- barnacle-close:v2 item=10 warning=1 activity=2026-07-01T00:00:00.000Z -->\n";
+    seed.comments = [comment(1, notice, "2026-09-05T00:00:00Z"), comment(2, receipt, RECENT)];
+    seed.pr.labels.push(WAITING, "clawsweeper:needs-product-decision");
+    seed.timeline = [
+      statusEvent(WAITING, "2026-07-20T00:00:00Z"),
+      statusEvent(WAITING, WARNING, "unlabeled"),
+      { event: "closed", created_at: closed, actor: bot },
+      statusEvent(WAITING, closed),
+      statusEvent("clawsweeper:needs-product-decision", closed),
+    ];
+    const h = harness(seed);
+    h.options.github.rest.issues.listForRepo = async () => ({ data: [h.state.pr] });
+    const audit = () => auditRecentBugClosures(h.options);
+    assert.deepEqual((await audit()).violations, []);
+    assert.deepEqual((await audit()).violations, []);
+    assert.deepEqual(h.state.comments, seed.comments);
+    h.state.timeline[1].created_at = "2026-09-04T00:00:00Z";
+    await assert.rejects(audit(), /premature/);
+    assert.deepEqual(h.writes, []);
+  });
 
   it("keeps advisory labels, ordinary review requests and handoff prose out of the hold policy", () => {
     const seed = snapshot();
@@ -486,14 +522,27 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual([...review.writes, ...approval.writes], []);
   });
 
-  it("requires current review authority and returns work on a newer head or human change request", async () => {
+  it("requires a matching leased durable review and accepts both blocked proof variants", () => {
     const seed = handOff(snapshot(), DECISION);
     const marker = seed.comments.at(-1);
     const original = marker.body;
+    assert.equal(evaluateItem(seed, NOW).task, "proof decision");
+    marker.body = original.replace(" v=1 -->", " v=1 hold=maintainer_decision -->");
+    assert.equal(evaluateItem(seed, NOW).task, "proof decision");
     for (const body of [
       original.replace("item=10", "item=11"),
-      original.replace(" hold=maintainer_decision", ""),
+      original.split("\n")[0],
+      original.replace("review-version item=10", "review-version item=11"),
+      original.replace("review item=10", "review item=11"),
+      original.replace(HEAD, "b".repeat(40)),
+      original.replace("lease_owner=fixture", "lease_owner=unknown"),
+      original.replace("lease_comment_id=77", "lease_comment_id=0"),
+      original.replace("reviewed_at=2026", "reviewed_at=invalid"),
+      original + "\nquoted review",
       original.replace("blocked", "ready"),
+      original
+        .replace("blocked", "needs-changes")
+        .replace("reviewed_at=2026-09", "reviewed_at=2026-08"),
     ]) {
       marker.body = body;
       assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
@@ -502,17 +551,74 @@ describe("Barnacle maintainer handoffs", () => {
     marker.performed_via_github_app.id = 1;
     assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
     marker.performed_via_github_app.id = 3306130;
+    marker.body = original;
+    seed.pr.labels = [WAITING];
+    seed.timeline = [statusEvent(WAITING, WARNING)];
+    assert.equal(evaluateItem(seed, NOW).task, "review");
+    marker.body = original.replace(" v=1 -->", " v=1 hold=maintainer_decision -->");
+    assert.equal(evaluateItem(seed, NOW).task, "maintainer decision");
+  });
+
+  function requestedChanges(at = RECENT) {
+    const seed = handOff(snapshot(), DECISION);
     seed.reviews.push({
       id: 4,
       node_id: "review-4",
-      author: { id: 5, __typename: "User" },
+      author: { id: 5, login: "reviewer", __typename: "User" },
       state: "CHANGES_REQUESTED",
       commit: { oid: HEAD },
-      submittedAt: RECENT,
+      submittedAt: at,
     });
-    const h = harness(seed);
-    assert.equal((await runStaleLifecycle(h.options)).decisions[0].action, "unmark");
-    seed.reviews = [];
+    return seed;
+  }
+
+  function reviewerAccess(h, lookup) {
+    const repos = h.options.github.rest.repos;
+    const permission = repos.getCollaboratorPermissionLevel;
+    repos.getCollaboratorPermissionLevel = async (params) =>
+      params.username === "reviewer" ? { data: lookup() } : permission(params);
+  }
+
+  it("only lets a verified repository writer release the current handoff", async () => {
+    const h = harness(requestedChanges());
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    for (const evidence of [
+      { user: { id: 5 }, permission: "read" },
+      { user: { id: 6 }, permission: "write" },
+      { permission: "admin" },
+    ]) {
+      reviewerAccess(h, () => evidence);
+      assert.equal((await scan()).reason, "maintainer-handoff");
+    }
+    reviewerAccess(h, () => {
+      throw Object.assign(new Error("unknown"), { status: 403 });
+    });
+    assert.equal((await scan()).reason, "maintainer-handoff");
+    reviewerAccess(h, () => ({ user: { id: 5 }, role_name: "maintain" }));
+    assert.equal((await scan()).action, "unmark");
+    h.state.pr.labels = [];
+    h.state.timeline = [];
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "read" }));
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+  });
+
+  it("withholds closure if reviewer access is lost after the close comment", async () => {
+    let permission = "write";
+    const seed = requestedChanges("2026-09-03T00:00:00Z");
+    seed.comments[0] = comment(1, noticeBody(seed.pr), "2026-09-16T00:00:00Z");
+    const h = harness(seed, () => {
+      permission = "read";
+    });
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission }));
+    await assert.rejects(
+      runStaleLifecycle({ ...h.options, dryRun: false }),
+      /changed-before-close: maintainer-handoff/,
+    );
+    assert.deepEqual(h.writes, ["close-comment"]);
+  });
+
+  it("returns work on a newer head", () => {
+    const seed = handOff(snapshot(), DECISION);
     seed.pr.head.sha = "b".repeat(40);
     seed.workflowRuns[0].head_sha = seed.pr.head.sha;
     seed.workflowRuns[0].created_at = RECENT;
@@ -551,6 +657,18 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(issue, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
     issue.pr.labels = [WAITING];
     assert.equal(evaluateItem(issue, NOW).action, "warn");
+  });
+
+  it("orders maintainer routing against reporter requests without guessing ties", () => {
+    const issue = handOff(issueSnapshot(), WAITING);
+    issue.pr.labels.push("clawsweeper:needs-info");
+    const ask = statusEvent("clawsweeper:needs-info", WARNING);
+    issue.timeline.unshift(ask);
+    assert.equal(evaluateItem(issue, NOW).task, "product decision");
+    ask.created_at = issue.timeline[1].created_at;
+    assert.equal(evaluateItem(issue, NOW).reason, "unknown-maintainer-handoff");
+    ask.created_at = RECENT;
+    assert.equal(evaluateItem(issue, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
   });
 
   it("routes a week-old bug handoff before the normal 30-day inactivity scan", async () => {
@@ -658,6 +776,18 @@ describe("Barnacle maintainer handoffs", () => {
       assert.equal(result.decisions[0].reason, "unknown-ci-authorization");
       assert.deepEqual(h.writes, []);
     }
+  });
+
+  it("leaves explicitly skipped fork CI on the normal stale path", async () => {
+    const h = forkRun(null);
+    h.state.pr.draft = true;
+    Object.assign(h.run, { conclusion: "skipped", run_attempt: 1 });
+    h.job.steps = [];
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    assert.equal((await scan()).action, "close");
+    h.state.comments = [];
+    assert.equal((await scan()).action, "warn");
+    assert.deepEqual(h.reads, []);
   });
 
   it("preserves missing attempt history without stopping the scan", async () => {
@@ -932,6 +1062,8 @@ describe("Barnacle unified lifecycle", () => {
   for (const mutation of [
     "valid",
     "maintainer-valid",
+    "routing-added-later",
+    "routing-removed-later",
     "maintainer-early",
     "missing",
     "edited",
@@ -961,6 +1093,19 @@ describe("Barnacle unified lifecycle", () => {
         comment(2, closeBody(seed.pr, 1, Date.parse(OLD)), RECENT),
       ];
       seed.timeline = [{ event: "closed", created_at: new Date(NOW).toISOString(), actor: bot }];
+      if (mutation.startsWith("routing-")) {
+        const added = mutation === "routing-added-later";
+        for (const name of [WAITING, "clawsweeper:needs-product-decision"]) {
+          if (added) {
+            seed.pr.labels.push({ name });
+          } else {
+            seed.timeline.unshift(statusEvent(name, WARNING));
+          }
+          seed.timeline.push(
+            statusEvent(name, new Date(NOW + 1000).toISOString(), added ? "labeled" : "unlabeled"),
+          );
+        }
+      }
       if (mutation === "missing") {
         seed.comments.pop();
       }
@@ -976,7 +1121,7 @@ describe("Barnacle unified lifecycle", () => {
       const h = harness(seed);
       h.options.github.rest.issues.listForRepo = async () => ({ data: [h.state.pr] });
       const run = () => auditRecentBugClosures(h.options);
-      if (mutation === "valid" || mutation === "maintainer-valid") {
+      if (["valid", "maintainer-valid", "routing-added-later"].includes(mutation)) {
         assert.deepEqual((await run()).violations, []);
       } else {
         await assert.rejects(run(), /Unauthenticated or premature/);

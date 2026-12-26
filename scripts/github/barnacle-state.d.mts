@@ -1,5 +1,8 @@
 export const BARNACLE: Map<number, number>;
 export const READY_FOR_MAINTAINER: string;
+export const WAITING: string;
+export const DECISION: string;
+export const PR_HANDOFFS: readonly string[];
 export function trustedClawSweeper(comment: unknown): boolean;
 export function sourceMatches(pr: unknown, run: unknown): boolean;
 export function ciHandoff(snapshot: unknown): {

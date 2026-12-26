@@ -974,21 +974,26 @@ Barnacle pauses both the warning and the close when a maintainer has the next
 step. Use the **Stale** run summary to find these items, not the stale label:
 an earlier warning can still be visible while the item is protected.
 
-- **Issues:** ClawSweeper pairs `status: ⏳ waiting on maintainer` with
+- **Issues (pending ClawSweeper rollout):** Issue protection starts only when
+  ClawSweeper publishes `status: ⏳ waiting on maintainer` with
   `clawsweeper:needs-maintainer-review` or `clawsweeper:needs-product-decision`.
-  Neither advisory label alone is a hold. A newer request for information or a
-  live reproduction puts the next step back with the reporter.
+  Neither advisory label alone is a hold. Until publication, maintainers can
+  use `no-stale`. The newer of the complete handoff and a request for information
+  or live reproduction determines who acts next. Ambiguous timing preserves the issue.
 - **PRs:** Barnacle checks the current status against ClawSweeper's authenticated
   review for that PR and head. `status: 👀 ready for maintainer look` goes to
   review; `status: ⏳ waiting on maintainer` requires a blocked review;
-  `status: needs maintainer proof decision` requires an explicit decision hold.
-  A superseding author status, new head or later human request for changes can
-  return work to the contributor. Incomplete evidence preserves the item without
+  `status: needs maintainer proof decision` also accepts a blocked review with
+  or without a separate decision hold. A superseding author status, new head or
+  later request for changes from a verified repository writer can return work
+  to the contributor. Other human reviews count as activity but cannot release
+  a handoff. Incomplete evidence preserves the item without
   claiming that a maintainer action has been verified.
 - **CI:** Only an explicit `action_required` on the latest matching pull-request
   run of `ci.yml` queues CI authorization. Barnacle checks the head SHA, source
   repository and branch, and PR number when GitHub supplies it. Failed, queued,
-  waiting and skipped runs do not establish an approval block. GitHub can update
+  waiting and skipped runs do not establish an approval block. A completed,
+  deliberately skipped run needs no execution proof. GitHub can update
   a fork run in place when authorized. Barnacle uses the earliest job that
   actually ran on [attempt one](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
   as the latest possible time of authorization. This can include time spent
@@ -1021,8 +1026,10 @@ ClawSweeper receives the stale-bug label event, but its reviews cannot shorten
 Barnacle's grace. Closed issues stay unlocked so later retest replies remain possible.
 The workflow audits recent Barnacle bug closures for authenticated current-policy
 notice/close receipts, human inactivity, the full grace and administrative reason.
-That audit does not reconstruct historical label or ownership changes; live
-admission checks remain responsible for those protections before closure.
+The audit reconstructs handoff routing at closure, so later label edits do not
+rewrite history. It accepts earlier v2 receipts recording only human activity
+without shortening the required inactivity or grace. Other ownership checks
+remain part of live admission.
 Separately authorized reason-driven responses, such as invalid or spam, are
 audited against the response owner's exact authenticated receipt instead of an
 inactivity notice. They do not assert that a bug was fixed.

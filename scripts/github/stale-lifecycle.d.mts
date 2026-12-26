@@ -6,7 +6,7 @@ export interface StaleDecision {
   lane: string;
   action: "preserve" | "warn" | "unmark" | "close";
   reason: string;
-  task?: "review" | "proof decision" | "product decision" | "authorize CI";
+  task?: "review" | "proof decision" | "maintainer decision" | "product decision" | "authorize CI";
   since?: number;
   warning?: number;
   witness?: string;

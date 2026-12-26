@@ -4,6 +4,9 @@ export const BARNACLE = new Map([
 ]);
 const CLAWSWEEPER = 274271284;
 export const READY_FOR_MAINTAINER = "status: 👀 ready for maintainer look";
+export const WAITING = "status: ⏳ waiting on maintainer";
+export const DECISION = "status: needs maintainer proof decision";
+export const PR_HANDOFFS = [READY_FOR_MAINTAINER, WAITING, DECISION];
 const SECURITY_BOUNDARY = "merge-risk: 🚨 security-boundary";
 const PROTECTED = new Set([
   "maintainer",
@@ -94,7 +97,7 @@ export function cheapProtection(pr, policy = "response") {
       if (
         stale &&
         (label === "maintainer" ||
-          label === READY_FOR_MAINTAINER ||
+          (pr.head && label === READY_FOR_MAINTAINER) ||
           (pr.head && label === SECURITY_BOUNDARY))
       ) {
         return false;
@@ -138,25 +141,58 @@ export async function freshTarget(github, context, number) {
   return { ...pr, locked: issue.locked, closed_by: issue.closed_by };
 }
 
+async function repositoryPermission(io, login) {
+  try {
+    const { data } = await io.call(io.github.rest.repos.getCollaboratorPermissionLevel, {
+      username: login,
+    });
+    return { id: data.user?.id, writer: ROLES.has(data.permission) || ROLES.has(data.role_name) };
+  } catch (error) {
+    if (error.status === 403 || error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function changeRequestWriters(io, pr, reviews) {
+  const writers = new Set();
+  if (!pr.head || !labelsOf(pr).some((name) => PR_HANDOFFS.includes(name))) {
+    return writers;
+  }
+  const reviewers = new Map();
+  for (const { state, author, commit_id } of reviews) {
+    if (
+      state === "CHANGES_REQUESTED" &&
+      commit_id === pr.head.sha &&
+      author?.__typename === "User" &&
+      author.login &&
+      Number.isSafeInteger(author.id) &&
+      author.id > 0
+    ) {
+      reviewers.set(author.id, author.login);
+    }
+  }
+  for (const [id, login] of reviewers) {
+    const permission = await repositoryPermission(io, login);
+    if (permission?.writer && permission.id === id) {
+      writers.add(id);
+    }
+  }
+  return writers;
+}
+
 export async function ownershipProtection(io, item) {
   let maintainer = false;
   for (const user of [item.user, ...(item.assignees ?? [])]) {
     if (!user?.login) {
       return "unknown-ownership";
     }
-    try {
-      const { data } = await io.call(io.github.rest.repos.getCollaboratorPermissionLevel, {
-        username: user.login,
-      });
-      if (ROLES.has(data.permission) || ROLES.has(data.role_name)) {
-        maintainer = true;
-      }
-    } catch (error) {
-      if (error.status === 403 || error.status === 404) {
-        return "unknown-ownership";
-      }
-      throw error;
+    const permission = await repositoryPermission(io, user.login);
+    if (!permission) {
+      return "unknown-ownership";
     }
+    maintainer ||= permission.writer;
   }
   return maintainer ? "maintainer-ownership" : null;
 }
@@ -463,6 +499,9 @@ export function ciHandoff({ pr, workflowRuns }) {
   if (required(latest)) {
     return { task: "authorize CI", since: time(latest.created_at) };
   }
+  if (latest.status === "completed" && latest.conclusion === "skipped") {
+    return {};
+  }
   if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
     return { forkRun: latest };
   }
@@ -573,7 +612,7 @@ export async function snapshotOf(
       }
       cursors.add(after);
       const response = await io.graphql(
-        `query($owner:String!,$repo:String!,$number:Int!,${inspectChecks ? "$head:GitObjectID!," : ""}$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){${inspectChecks ? "object(oid:$head){...on Commit{oid statusCheckRollup{state}}}" : ""} pullRequest(number:$number){id lastEditedAt reviews(first:100,after:$after){nodes{id databaseId:fullDatabaseId submittedAt state lastEditedAt commit{oid} author{__typename ...on User{id:databaseId} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,${inspectChecks ? "$head:GitObjectID!," : ""}$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){${inspectChecks ? "object(oid:$head){...on Commit{oid statusCheckRollup{state}}}" : ""} pullRequest(number:$number){id lastEditedAt reviews(first:100,after:$after){nodes{id databaseId:fullDatabaseId submittedAt state lastEditedAt commit{oid} author{__typename ...on User{id:databaseId login} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
         { number, ...(inspectChecks ? { head: pr.head.sha } : {}), after },
       );
       checkRollup =
@@ -624,6 +663,7 @@ export async function snapshotOf(
   }
   const ci = inspectChecks ? ciHandoff({ pr, workflowRuns }) : {};
   const firstStartedAt = ci.forkRun ? await firstAttemptStart(io, ci.forkRun) : 0;
+  const reviewWriters = inspectChecks ? await changeRequestWriters(io, pr, reviews) : undefined;
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||
@@ -635,6 +675,7 @@ export async function snapshotOf(
     comments,
     reviewComments,
     reviews,
+    reviewWriters,
     timeline,
     runs,
     workflowRuns,
