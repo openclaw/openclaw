@@ -743,7 +743,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         isGroup,
         isReaction: Boolean(reaction),
         cfg,
-        hasControlCommand: hasControlCommandInMessage,
+        commandText: messageText,
         contextBinding,
       });
     const accessDecision = await resolveChannelIngress();
