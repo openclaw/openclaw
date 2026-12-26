@@ -21,6 +21,26 @@ export function describeBinding(binding: AgentRouteBinding): string {
   return parts.join(" ");
 }
 
+export function bindingSessionFields(binding: AgentRouteBinding) {
+  const { dmScope, groupScope } = binding.session ?? {};
+  if (!dmScope && !groupScope) {
+    return {};
+  }
+  return {
+    session: { ...(dmScope ? { dmScope } : {}), ...(groupScope ? { groupScope } : {}) },
+  };
+}
+
+export function describeBindingDetails(binding: AgentRouteBinding): string {
+  const description = describeBinding(binding);
+  const { session } = bindingSessionFields(binding);
+  if (!session) {
+    return description;
+  }
+  const scopes = Object.entries(session).map(([key, value]) => `session.${key}=${value}`);
+  return [description, ...scopes].join(" ");
+}
+
 export function describeBindingConflict(conflict: {
   binding: AgentRouteBinding;
   existingAgentId: string;

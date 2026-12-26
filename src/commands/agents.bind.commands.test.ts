@@ -94,6 +94,37 @@ describe("agents bind/unbind commands", () => {
     );
   });
 
+  it("lists explicit session scopes without changing the JSON match description", async () => {
+    const session = { dmScope: "per-peer", groupScope: "per-group" } as const;
+    setConfig({
+      agents: explicitAgents,
+      session: { groupScope: "main" },
+      bindings: [
+        { ...route("telegram", "work"), session },
+        { ...route("matrix"), session: {} },
+        route("signal"),
+        route("telegram", "other", "ops"),
+      ],
+    });
+    await update("list", { agent: "main", json: true });
+    expect(json).toHaveBeenCalledExactlyOnceWith([
+      {
+        agentId: "main",
+        match: { channel: "telegram", accountId: "work" },
+        description: "telegram accountId=work",
+        session,
+      },
+      { agentId: "main", match: { channel: "matrix" }, description: "matrix" },
+      { agentId: "main", match: { channel: "signal" }, description: "signal" },
+    ]);
+    await update("list", { agent: "main" });
+    expect(runtime.log).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "telegram accountId=work session.dmScope=per-peer session.groupScope=per-group",
+      ),
+    );
+  });
+
   it("uses the persisted default ops for bind and unbind", async () => {
     const config: OpenClawConfig = {
       agents: { ...explicitAgents, defaults: { systemAgent: { agentId: "ops" } } },
