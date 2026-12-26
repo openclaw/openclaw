@@ -1007,9 +1007,9 @@ describe("worktree Git maintenance", () => {
     expect(await packNames(repo)).toEqual(original);
     trackRetirement(repo);
     // Each group can yield after retiring its first input, then resume on the next pass.
-    for (let pass = 0; pass < original.length; pass++) {
+    for (const pass of original.keys()) {
       const retried = await maintenancePass(maintain, { retryDeferred: true });
-      expect(retried.issues).toEqual([]);
+      expect(retried.issues, `retirement pass ${pass + 1}`).toEqual([]);
       if (retried.gitMaintenance?.packsAfter === 2) {
         break;
       }
