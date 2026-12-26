@@ -208,12 +208,12 @@ Each model has one alias at `agents.defaults.models.<key>.alias`. Adding another
 
 ```bash
 openclaw models fallbacks list [--json] [--plain]
-openclaw models fallbacks add <model-or-alias> [--json]
-openclaw models fallbacks remove <model-or-alias> [--json]
-openclaw models fallbacks clear [--json]
+openclaw models fallbacks add <model-or-alias>
+openclaw models fallbacks remove <model-or-alias>
+openclaw models fallbacks clear
 ```
 
-Manage `agents.defaults.model.fallbacks`. `models image-fallbacks` does the same for `agents.defaults.imageModel.fallbacks`.
+Manage `agents.defaults.model.fallbacks`; `models image-fallbacks` manages `agents.defaults.imageModel.fallbacks`. Both accept `--json` for add/remove/clear.
 
 ## Personal model accounts
 
