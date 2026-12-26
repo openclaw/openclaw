@@ -782,15 +782,26 @@ describe("session event target custody", () => {
     },
   );
 
+  it("rejects a missing or replaced transcript at pinned capture", async ({ state: { env } }) => {
+    for (const key of [sessionKey, "agent:main:missing"]) {
+      await expect(
+        withGatewayToolCallerIdentity({ ...eventScope, sessionKey: key }, () =>
+          captureTarget("main", key, { env, pinnedSessionId: "stale" }),
+        ),
+      ).rejects.toThrow("missing or has changed");
+    }
+  });
+
   it("does not fall back to the session owner when a direct operator cannot be readmitted", async ({
     state: { env },
   }) => {
     const guest = createTestOperatorAuthority({ profileId: "guest", scopes: ["operator.write"] });
     const invocation = new AbortController();
-    const capture = (operatorRunAuthority?: typeof guest) =>
+    const capture = (operatorRunAuthority?: typeof guest, system = false) =>
       runWithOperatorToolGatewayAuthority(
         {
-          operatorRoleActor: { kind: "operator", profileId: "guest" },
+          operatorRoleActor: system ? { kind: "system" } : { kind: "operator", profileId: "guest" },
+          sessionEventToolsAllow: { mode: "exact", allow: ["read"] },
           scopes: guest.scopes,
           signal: invocation.signal,
           operatorRunAuthority,
@@ -798,11 +809,13 @@ describe("session event target custody", () => {
         () =>
           withGatewayToolCallerIdentity(
             { ...eventScope, gatewayContextResolver: () => undefined },
-            () => captureTarget("main", sessionKey, { env }),
+            () => captureTarget("main", sessionKey, { env, pinnedSessionId: "original-session" }),
           ),
       );
     await expect(capture()).rejects.toThrow(GatewayOperatorAccessUnavailableError);
+    await expect(capture(undefined, true)).rejects.toThrow(GatewayOperatorAccessUnavailableError);
     const target = await capture(guest);
+    expect(target.toolsAllow).toEqual({ mode: "exact", allow: ["read"] });
     invocation.abort();
     await expect(prepareTarget(target)).rejects.toThrow(GatewayOperatorAccessUnavailableError);
   });

@@ -605,6 +605,9 @@ async function invokeGatewayToolWithSignal(
         authenticatedUserProfile,
         operatorRoleActor: params.operatorRoleActor,
         scopes: client.connect.scopes ?? [],
+        sessionEventToolsAllow: exactToolGrant(
+          tools.filter(isAgentToolExecutionAvailable).flatMap(toolPolicyNames),
+        ),
         assertCurrent: assertInvocationCurrent,
         assertInputCommitAllowed: assertCapturedInputCommitAllowed,
       },
@@ -615,10 +618,6 @@ async function invokeGatewayToolWithSignal(
           {
             agentId: agentId ?? selectedAgentId,
             sessionKey,
-            sessionEventToolsAllow: exactToolGrant(
-              tools.filter(isAgentToolExecutionAvailable).flatMap(toolPolicyNames),
-            ),
-            sessionEventToolsAllowHostPrepared: true,
             gatewayContextResolver: scope?.resolveGatewayContext ?? (context && (() => context)),
           },
           async () => {

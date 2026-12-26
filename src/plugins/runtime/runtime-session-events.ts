@@ -26,7 +26,7 @@ const targets = resolveGlobalSingleton(
       {
         target: HostTarget;
         owner?: ChannelInteractionOwner;
-        pin: Pick<HostTarget, "sessionId" | "lifecycleRevision">;
+        pin?: Pick<HostTarget, "sessionId" | "lifecycleRevision">;
       }
     >(),
 );
@@ -64,6 +64,17 @@ export function captureSessionEventTarget(
   return captureTarget(agentId, sessionKey);
 }
 
+export function capturePinnedSessionEventTargetV1(
+  agentId: string,
+  sessionKey: string,
+  sessionId: string,
+): Promise<SessionEventTarget> {
+  if (!sessionId?.trim()) {
+    throw new Error("Pinned events require an existing requesting session");
+  }
+  return captureTarget(agentId, sessionKey, undefined, sessionId);
+}
+
 export type ChannelInteractionBindingV1 = {
   canReportChannelInteractionRefusalV1: (
     destination: Pick<SessionEventInteraction, "bindingPluginId">,
@@ -92,6 +103,7 @@ async function captureTarget(
   agentId: string,
   sessionKey: string,
   binding?: { interaction: SessionEventInteraction; owner: ChannelInteractionOwner },
+  pinnedSessionId?: string,
 ): Promise<SessionEventTarget> {
   const assertSystemCurrent = getPluginRuntimeGatewayRequestScope()?.assertSystemOwnerCurrent;
   const assertCurrent = binding
@@ -106,6 +118,7 @@ async function captureTarget(
   const target = await captureSessionEventTargetForHost(agentId, sessionKey, {
     assertCurrent,
     interaction: binding?.interaction,
+    ...(pinnedSessionId ? { pinnedSessionId } : {}),
   });
   assertCurrent?.();
   // SAFETY: This mint registers the fresh handle in the private WeakMap; redemption rejects copies and validates the host-captured target.
@@ -113,7 +126,9 @@ async function captureTarget(
   targets.set(handle, {
     target,
     owner: binding?.owner,
-    pin: { sessionId: target.sessionId, lifecycleRevision: target.lifecycleRevision },
+    pin: pinnedSessionId
+      ? { sessionId: pinnedSessionId, lifecycleRevision: target.lifecycleRevision }
+      : undefined,
   });
   return handle;
 }
@@ -131,7 +146,6 @@ function enqueueSessionEvent(
     groupChannel?: string;
     abortSignal?: AbortSignal;
     expectedTarget?: SessionEventTarget;
-    pinSession?: true;
     createIfMissing?: true;
     presentation?: "internal";
     /** @deprecated Ignored. The trusted coordinator can always message its workers as the owner. */
@@ -152,8 +166,8 @@ function enqueueSessionEvent(
       "Session event target was not captured by this runtime; capture it before asynchronous work",
     );
   }
-  const transcriptPin = options.pinSession ? captured?.pin : undefined;
-  if (options.pinSession && (!transcriptPin?.sessionId || options.createIfMissing)) {
+  const transcriptPin = captured?.pin;
+  if (transcriptPin && options.createIfMissing) {
     throw new Error("Pinned events require a captured existing session without creation");
   }
   let sourceTurnId: string | undefined;

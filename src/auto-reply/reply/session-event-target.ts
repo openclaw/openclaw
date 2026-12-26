@@ -45,6 +45,10 @@ import {
   decideChannelOwnerPrincipal,
   prepareChannelSenderAdmission,
 } from "../../gateway/operator-admission.js";
+import {
+  captureAmbientGatewayOperatorAuthority,
+  type CapturedGatewayOperatorAuthority,
+} from "../../gateway/operator-invocation-authority.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import type {
@@ -195,6 +199,7 @@ export async function captureSessionEventTargetForHost(
     runtimePolicySessionKey?: string;
     assertCurrent?: () => void;
     assertCaptureCurrent?: () => void;
+    pinnedSessionId?: string;
     requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
     operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -249,6 +254,13 @@ export async function captureSessionEventTargetForHost(
   const generation = getAgentEventLifecycleGeneration();
   const caller = getGatewayToolCallerIdentity();
   const callerAgentMatches = caller?.agentId === agentId;
+  let capturedDirect: CapturedGatewayOperatorAuthority | undefined;
+  if (
+    options.pinnedSessionId &&
+    (!callerAgentMatches || resolveSessionEventKey(agentId, caller.sessionKey) !== sessionKey)
+  ) {
+    throw new Error("Pinned results require the invoking tool's own session");
+  }
   const callerRunId = callerAgentMatches ? caller.operationalRunInstance?.runId : undefined;
   const callerRun = callerRunId ? getAgentRunContext(callerRunId) : undefined;
   if (callerAgentMatches) {
@@ -300,6 +312,9 @@ export async function captureSessionEventTargetForHost(
         return read.value;
       },
     );
+    if (options.pinnedSessionId && entry?.sessionId !== options.pinnedSessionId) {
+      throw new Error("The requesting session is missing or has changed; start a fresh request.");
+    }
     let toolsAllow: ToolGrant | undefined;
     if (caller && callerAgentMatches) {
       assertCaptureCurrent();
@@ -354,15 +369,24 @@ export async function captureSessionEventTargetForHost(
     const inheritCallerRequester =
       callerAgentMatches && !interaction && !options.scheduledRequester;
     const inheritOperator = inheritCallerRequester && !operatorAuthority && !options.operatorSource;
-    const direct = inheritOperator ? readOperatorToolGatewayAuthority() : undefined;
-    direct?.signal.throwIfAborted();
-    direct?.assertCurrent?.();
-    const requesterAuthority = inheritOperator
-      ? (resolveGatewayToolOperatorSelection().operatorAuthority ?? direct?.operatorRunAuthority)
-      : undefined;
-    if (direct && !requesterAuthority && direct.operatorRoleActor?.kind !== "system") {
-      throw new GatewayOperatorAccessUnavailableError();
+    const direct =
+      options.pinnedSessionId && inheritOperator ? readOperatorToolGatewayAuthority() : undefined;
+    if (direct) {
+      direct.signal.throwIfAborted();
+      direct.assertCurrent?.();
+      capturedDirect = await captureAmbientGatewayOperatorAuthority({
+        missingBindingError: () => new GatewayOperatorAccessUnavailableError(),
+      });
+      assertCaptureCurrent();
+      capturedDirect.assertInvocationCurrent?.();
+      if (!capturedDirect.authority) {
+        throw new GatewayOperatorAccessUnavailableError();
+      }
+      toolsAllow = intersectSessionEventToolsAllow(toolsAllow, direct.sessionEventToolsAllow);
     }
+    const requesterAuthority = inheritOperator
+      ? (resolveGatewayToolOperatorSelection().operatorAuthority ?? capturedDirect?.authority)
+      : undefined;
     const queuedRequester = requesterAuthority
       ? {
           source: captureQueuedOperatorRecoverySource(requesterAuthority) ?? {
@@ -470,6 +494,7 @@ export async function captureSessionEventTargetForHost(
     }
     return target;
   } finally {
+    capturedDirect?.release?.();
     preparedCaller?.release();
   }
 }

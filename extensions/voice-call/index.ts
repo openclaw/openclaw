@@ -146,7 +146,6 @@ export default definePluginEntry({
     const resolveCreation = (params: {
       client?: GatewayRequestHandlerOptions["client"];
       requesterSessionKey?: string;
-      expectedRequesterSessionId?: string;
       agentId?: string;
     }) =>
       resolveCallSessionCreation({
@@ -155,7 +154,6 @@ export default definePluginEntry({
         agentId: params.agentId ?? normalizeAgentId(config.agentId),
         client: params.client ?? undefined,
         requesterSessionKey: params.requesterSessionKey,
-        expectedRequesterSessionId: params.expectedRequesterSessionId,
       });
     const registerGatewayCommand = (
       method: string,
@@ -456,17 +454,13 @@ export default definePluginEntry({
               senderIsOwner: toolContext.senderIsOwner,
               brief: rawParams.brief,
             };
-            const placeCall = async (expectedRequesterSessionId?: string) => {
+            const placeCall = async () => {
               if (rawParams.to !== undefined && !initiateParams.to) {
                 throw new VoiceCallCommandInputError("to must be a non-empty string");
               }
               return {
                 ...initiateParams,
-                sessionCreation: await resolveCreation({
-                  requesterSessionKey,
-                  agentId,
-                  expectedRequesterSessionId,
-                }),
+                sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),
               };
             };
             if ("resumeOnEnd" in rawParams && rawParams.action !== "initiate_call") {
@@ -499,16 +493,18 @@ export default definePluginEntry({
                       "resumeOnEnd requires a requesting session",
                     );
                   }
-                  if (!api.runtime.capabilities?.includes("session-event-transcript-pin-v1")) {
+                  const capture = api.runtime.system.capturePinnedSessionEventTargetV1;
+                  if (!capture) {
                     throw new VoiceCallCommandInputError(
                       "resumeOnEnd requires a host with transcript pinning; upgrade OpenClaw before dialing.",
                     );
                   }
-                  const resultTarget = await api.runtime.system.captureSessionEventTarget(
+                  const resultTarget = await capture(
                     agentId,
                     requesterSessionKey,
+                    toolContext.sessionId,
                   );
-                  const options = await placeCall(toolContext.sessionId);
+                  const options = await placeCall();
                   toolContext.assertInvocationCurrent?.();
                   signal?.throwIfAborted();
                   return json(await commands.initiate({ ...options, mode, resultTarget }));

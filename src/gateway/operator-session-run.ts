@@ -13,20 +13,20 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  authorizeGatewaySessionCreation,
-  resolveCreatorSandbox,
-  resolveOperatorRolePolicy,
-} from "./operator-role-policy.js";
+import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "./operator-role-policy.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { resolveOperatorSessionCreation } from "./session-creation-provenance.js";
 import { readSessionDelegatedParticipation } from "./session-principal-run-authority.js";
 import {
-  authorizePreparedSessionMutation,
+  authorizeIncognitoSessionTarget,
+  authorizeSessionMutationTargetPolicy,
   authorizeSessionAgentRun,
 } from "./session-sharing-policy.js";
 import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
-import { prepareSessionSharingProfiles } from "./session-sharing-read.js";
+import {
+  prepareSessionSharingProfiles,
+  prepareProjectedSessionSharing,
+} from "./session-sharing-read.js";
 
 export function resolveSandboxedSessionCreation(
   client: Parameters<typeof resolveOperatorSessionCreation>[0],
@@ -63,15 +63,27 @@ export async function prepareQueuedSessionWrite(params: {
     assertCurrent() {
       const cfg = getConfig();
       const current = facts.readCurrent(cfg);
-      const denied = authorizePreparedSessionMutation(
-        { cfg, client, agentId, sessionKey },
-        current,
-        {
-          policy: resolveOperatorRolePolicy(client, cfg),
-          aliases: profiles.readCurrent().profile?.aliases ?? new Set(),
-        },
-      );
-      if (denied || !current.target?.entry || current.target.entry.archivedAt !== undefined) {
+      const { target } = current;
+      const sharing = prepareProjectedSessionSharing({
+        cfg,
+        client,
+        profiles,
+        isMember: (_, id) => current.membership.has(id),
+        memberAccess: (_, id) => current.memberAccess?.[id],
+      });
+      if (
+        !target?.entry ||
+        target.entry.archivedAt !== undefined ||
+        authorizeIncognitoSessionTarget({ client, sessionKey, target }) ||
+        sharing.authorizeRun(target, Boolean(authority.participationCeiling)) ||
+        authorizeSessionMutationTargetPolicy({
+          method: "chat.send",
+          cfg,
+          client,
+          target,
+          policy: sharing,
+        })
+      ) {
         throw new ToolAuthorizationError(
           "The requester no longer has write access to this session.",
         );

@@ -33,7 +33,6 @@ export function createRuntimeBase(
       COMMAND_SCHEDULED_TURNS_CAPABILITY,
       COMMAND_SCHEDULED_TURNS_RESTART_CAPABILITY,
       "channel-ingress-transform-v1",
-      "session-event-transcript-pin-v1",
     ]),
     config: createRuntimeConfig(),
     llm: createRuntimeLlmFacade(getRuntimeConfig),

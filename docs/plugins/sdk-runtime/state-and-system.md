@@ -69,11 +69,14 @@ Plugin worker stores using `configureSqliteConnectionPragmas` from
     Before asynchronous work, call `captureSessionEventTarget(agentId, sessionKey)`
     and pass the returned handle as `expectedTarget`. Copied, fabricated, or revoked
     handles are rejected. After a reset, events can run in that chat's new session
-    by default. Set `pinSession: true` to require the original session ID and
-    lifecycle revision. This requires a captured existing target and cannot be used
-    with `createIfMissing`. Before starting work that requires this guarantee, check
-    `api.runtime.capabilities?.includes("session-event-transcript-pin-v1")`.
-    Older hosts may ignore the option.
+    by default.
+
+    When a tool result must stay in its original transcript, use
+    `api.runtime.system.capturePinnedSessionEventTargetV1(agentId, sessionKey, sessionId)`
+    with the invoking tool context and pass that handle as `expectedTarget`.
+    Check that the method exists before starting work. Do not fall back to
+    ordinary capture on older hosts. The pinned handle requires the same session
+    ID and lifecycle revision and cannot be used with `createIfMissing`.
 
     Plugins cannot supply a sender. [Slack interactions](/channels/slack#interaction-permissions)
     require the host to bind the verified sender to that target.

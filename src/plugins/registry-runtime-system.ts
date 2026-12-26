@@ -102,9 +102,14 @@ export function createPluginSystemRuntime(params: {
           ),
       }
     : undefined;
+  const capturePinned = system.capturePinnedSessionEventTargetV1;
   return {
     ...system,
     ...interaction,
+    capturePinnedSessionEventTargetV1: capturePinned
+      ? (agentId, sessionKey, sessionId) =>
+          route(() => capturePinned(agentId, sessionKey, sessionId))
+      : undefined,
     captureSessionEventTarget: (agentId, sessionKey) =>
       route(() => system.captureSessionEventTarget(agentId, sessionKey)),
     enqueueSessionEvent: (...args) => route(() => system.enqueueSessionEvent(...args)),

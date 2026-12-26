@@ -435,11 +435,17 @@ it("captures only the invoking session before dialing with resumeOnEnd", async (
   const { system } = createPluginRuntimeMock();
   const sessionKey = "agent:support:main";
   const sessionId = "requester-session";
-  const sessionStore: Record<string, unknown> = { [sessionKey]: { sessionId } };
+  const session = { sessionId };
+  const sessionStore: Record<string, unknown> = { [sessionKey]: session };
+  const capture = vi.fn(async (agentId: string, key: string, id: string) => {
+    if (id !== sessionId || sessionStore[key] !== session) {
+      throw new Error("call not placed");
+    }
+    return system.captureSessionEventTarget(agentId, key);
+  });
   const { service, toolFactory } = registerVoiceCall({
-    system,
+    system: { ...system, capturePinnedSessionEventTargetV1: capture },
     sessionStore,
-    capabilities: ["session-event-transcript-pin-v1"],
   });
   await service.start(createServiceContext());
   const tool = toolFactory({ agentId: "support", sessionKey, sessionId });
@@ -464,7 +470,7 @@ it("captures only the invoking session before dialing with resumeOnEnd", async (
   );
   expect(system.captureSessionEventTarget).not.toHaveBeenCalled();
   await tool.execute("id", args);
-  expect(system.captureSessionEventTarget).toHaveBeenCalledWith("support", sessionKey);
+  expect(capture).toHaveBeenCalledWith("support", sessionKey, sessionId);
   const target = await vi.mocked(system.captureSessionEventTarget).mock.results[0]?.value;
   expect(target).toBeDefined();
   expect(vi.mocked(runtimeStub.manager.initiateCall).mock.calls[0]?.[2]?.resultTarget).toBe(target);
