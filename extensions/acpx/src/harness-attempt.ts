@@ -19,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/agent-core";
 import {
   buildCurrentInboundPrompt,
+  createAgentHarnessAssistantMessage,
   createAgentHarnessAttemptLifecycle,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
@@ -63,7 +64,11 @@ import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metad
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
+  appendSessionTranscriptMessageByIdentityStrict,
+  appendSessionTranscriptMessagesByIdentity,
+  publishSessionTranscriptUpdateByIdentity,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -463,6 +468,8 @@ function collectSteersReceivedByRequest(
   requestId: string,
 ) {
   const received = new Set<string>();
+  const tools = new Set<string>();
+  let foreign = false;
   for (const entry of entries.slice(requestIndex + 1)) {
     if (entry.type !== "message") {
       continue;
@@ -476,10 +483,14 @@ function collectSteersReceivedByRequest(
     }
     const key: unknown = Reflect.get(entry.message, "idempotencyKey");
     if (typeof key !== "string" || !key.startsWith(`${requestId}:acp:`)) {
-      return new Set<string>();
+      foreign = true;
+      continue;
+    }
+    if (key.startsWith(`${requestId}:acp:tool:`)) {
+      tools.add(entry.id);
     }
   }
-  return received;
+  return foreign ? tools : new Set([...received, ...tools]);
 }
 
 function buildReplayMessages(
@@ -490,6 +501,11 @@ function buildReplayMessages(
 ) {
   const candidates = entries.slice(previousIndex + 1);
   const replay = candidates.filter((entry) => !received.has(entry.id) && entry.id !== currentId);
+  for (const [index, entry] of replay.entries()) {
+    if (entry.parentId && received.has(entry.parentId)) {
+      replay[index] = { ...entry, parentId: replay[index - 1]?.id ?? null };
+    }
+  }
   const first = replay[0];
   const boundary = replay.findLast(
     (entry) => entry.type === "compaction" || entry.type === "reset",
@@ -590,6 +606,7 @@ export async function runAcpHarnessAttempt(params: {
   let text = "";
   let preToolFallbackText = "";
   let publishedLength = 0;
+  let publishedText = "";
   let segmentText = "";
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
@@ -601,7 +618,9 @@ export async function runAcpHarnessAttempt(params: {
   let hasPublishedAssistantText = false;
   let assistantMessageIndex = 0;
   let commentaryIndex = 0;
-  let lastCommentaryItemId: string | undefined;
+  let snapshotProgress: () => () => Promise<void>;
+  let saving = Promise.resolve();
+  let hasSteer = false;
   let requestTextStart = 0;
   let antigravity = false;
   const joinedText = () => {
@@ -738,7 +757,7 @@ export async function runAcpHarnessAttempt(params: {
       if (!steerTurn || !canSteer()) {
         throw new Error(`${params.label} is not accepting input for this turn`);
       }
-      let submitting = false;
+      let snapshot: (() => Promise<void>) | undefined;
       const submission = runtime.steerTurn({
         handle: steerTurn.handle,
         requestId: steerTurn.requestId,
@@ -754,7 +773,10 @@ export async function runAcpHarnessAttempt(params: {
           if (!canSteer()) {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
-          submitting = true;
+          if (options?.userTurnTranscriptRecorder) {
+            hasSteer = true;
+          }
+          snapshot = snapshotProgress();
         },
       });
       if (deadline) {
@@ -769,7 +791,7 @@ export async function runAcpHarnessAttempt(params: {
         );
         if (!submitted) {
           submission.catch(() => {});
-          if (!submitting) {
+          if (!snapshot) {
             throw new Error(
               `${params.label} did not start steered input before its delivery deadline`,
             );
@@ -787,14 +809,19 @@ export async function runAcpHarnessAttempt(params: {
       const steered = options?.userTurnTranscriptRecorder;
       if (steered) {
         steered.markSentToProvider?.();
-        try {
-          await steered.persistApproved();
-          if (!steered.hasPersisted()) {
-            throw new Error("ACP steered input was not committed to its transcript");
+        const save = steerGate === "ready" ? snapshot : undefined;
+        saving = saving.then(async () => {
+          await save?.();
+          try {
+            await steered.persistApproved();
+            if (!steered.hasPersisted()) {
+              throw new Error("ACP steered input was not committed to its transcript");
+            }
+          } catch (error) {
+            result = { transcriptCommit: "unconfirmed", errorMessage: formatErrorMessage(error) };
           }
-        } catch (error) {
-          result = { transcriptCommit: "unconfirmed", errorMessage: formatErrorMessage(error) };
-        }
+        });
+        await saving;
       }
     } finally {
       options?.onQueueSettled?.();
@@ -1508,16 +1535,8 @@ export async function runAcpHarnessAttempt(params: {
       }
     }
     assertActive();
-    const emit = (
-      update: AgentEvent,
-      assistantProjection?: { itemId: string; text: string; replace: boolean },
-    ) => {
-      const event = { runId: input.runId, sessionKey, sessionId: input.sessionId, ...update };
-      if (assistantProjection) {
-        emitAgentEventWithAssistantSourceIfCurrent(event, undefined, assistantProjection);
-      } else {
-        emitAgentEvent(event);
-      }
+    const emit = (update: AgentEvent) => {
+      emitAgentEvent({ runId: input.runId, sessionKey, sessionId: input.sessionId, ...update });
       return input.onAgentEvent?.(update);
     };
     const { emitExecutionPhaseOnce } = createAgentHarnessAttemptLifecycle({
@@ -1634,6 +1653,34 @@ export async function runAcpHarnessAttempt(params: {
     });
     let textBeforeTool = false;
     let anonymousToolIndex = 0;
+    let textStartedAt: number | undefined;
+    const progress: (
+      | string
+      | { id: string; text: string; finished: boolean; timestamp: number }
+    )[] = [];
+    let open: Exclude<(typeof progress)[number], string> | undefined;
+    let superseded: typeof open;
+    const commentaryId = () => `${requestId}:acp:commentary:${++commentaryIndex}`;
+    const handedOff = new Set<string>();
+    const handoff = async (itemId: string, progressText: string, toChannel = false) => {
+      const update: AgentEvent = {
+        stream: "item",
+        data: { kind: "preamble", itemId, phase: "end", progressText },
+      };
+      if (!handedOff.has(itemId)) {
+        handedOff.add(itemId);
+        publishedLength = 0;
+        emitAgentEventWithAssistantSourceIfCurrent(
+          { runId: input.runId, sessionKey, sessionId: input.sessionId, ...update },
+          undefined,
+          { itemId: assistantItemId, text: "", replace: true },
+        );
+      }
+      if (toChannel) {
+        await input.onAgentEvent?.(update);
+      }
+      assertActive();
+    };
     const publishText = async (next: string) => {
       let replace = false;
       if (pendingNewAssistantStream) {
@@ -1645,24 +1692,8 @@ export async function runAcpHarnessAttempt(params: {
         publishedLength = 0;
         replace = hasPublishedAssistantText;
         const supersededText = preToolFallbackText.trimEnd();
-        const handoffItemId = lastCommentaryItemId;
-        lastCommentaryItemId = undefined;
         if (replace && supersededText.trim()) {
-          const preambleItemId =
-            handoffItemId ?? `${requestId}:acp:commentary:${++commentaryIndex}`;
-          await emit(
-            {
-              stream: "item",
-              data: {
-                kind: "preamble",
-                itemId: preambleItemId,
-                phase: "end",
-                progressText: supersededText,
-              },
-            },
-            { itemId: assistantItemId, text: "", replace: true },
-          );
-          assertActive();
+          await handoff(superseded?.id ?? commentaryId(), supersededText, true);
         }
         await input.onAssistantMessageStart?.();
         assertActive();
@@ -1672,9 +1703,11 @@ export async function runAcpHarnessAttempt(params: {
       }
       const delta = replace ? "" : next.slice(publishedLength);
       publishedLength = next.length;
+      publishedText = next;
       hasPublishedAssistantText = true;
       textBeforeTool ||= Boolean((replace ? next : delta).trim());
       if (next.trim()) {
+        textStartedAt ??= Date.now();
         emitExecutionPhaseOnce("assistant_output_started", { phase: "assistant_output_started" });
       }
       await emit({
@@ -1715,6 +1748,69 @@ export async function runAcpHarnessAttempt(params: {
         assertActive();
       },
     });
+    const binding = createNativeSessionBindingScope(input.hostCapabilities.assertActive);
+    const attribution = { api: input.model.api, provider: input.provider, modelId: input.modelId };
+    const savedTools = new Set<string>();
+    const savedText = new Map<string, string>();
+    const saveProgress = async (rows: typeof progress, final = false) => {
+      for (const row of rows) {
+        try {
+          if (typeof row === "string") {
+            if (savedTools.has(row)) {
+              continue;
+            }
+            const pair = toolCalls.transcript(attribution, requestId, row);
+            if (final || !pair.length) {
+              for (const entry of pair) {
+                await append(entry.message, entry.idempotencyKey, "tool");
+              }
+              continue;
+            }
+            const group = pair.map(({ message, idempotencyKey }) => ({
+              message: { ...message, idempotencyKey, __openclaw: { runId: input.runId } },
+              idempotencyLookup: "scan" as const,
+            }));
+            const batch = { ...transcript, config: input.config, messages: group };
+            binding.assertCurrent();
+            const written = await appendSessionTranscriptMessagesByIdentity(batch);
+            if (written.length !== group.length) {
+              throw new Error("ACP tool transcript was not committed");
+            }
+            savedTools.add(row);
+            await publishSessionTranscriptUpdateByIdentity(transcript).catch(() =>
+              log.warn("Could not announce ACP tool progress", { runId: input.runId }),
+            );
+          } else if (savedText.get(row.id) !== row.text) {
+            const id = savedText.has(row.id) ? commentaryId() : row.id;
+            const textSignature = JSON.stringify({ v: 1, id, phase: "commentary" });
+            const message = createAgentHarnessAssistantMessage(attribution, row.text, {
+              aborted: false,
+              timestamp: row.timestamp,
+              content: [{ type: "text", text: row.text, textSignature }],
+            });
+            await append({ ...message, excludeFromContext: true }, id, "assistant");
+            savedText.set(row.id, row.text);
+            if (!final && publishedText.trim() === row.text) {
+              await handoff(id, row.text);
+            }
+          }
+        } catch (error) {
+          if (final && typeof row === "string") {
+            throw error;
+          }
+          log.warn("Could not save ACP progress", { runId: input.runId });
+          if (!final) {
+            break;
+          }
+        }
+      }
+    };
+    snapshotProgress = () => {
+      const rows = progress.filter((row) =>
+        typeof row === "string" ? toolCalls.hasResult(row) : row !== open || row.finished,
+      );
+      return () => saveProgress(rows);
+    };
     const promptStop = new AbortController();
     const delivered = loopback?.finalSourceReplySignal;
     const stopPrompt = () => promptStop.abort();
@@ -1847,11 +1943,16 @@ export async function runAcpHarnessAttempt(params: {
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
                 if (text.trim()) {
+                  superseded = open;
+                  open = undefined;
+                  textStartedAt = undefined;
                   preToolFallbackText = text;
                   text = "";
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
+              } else if (open) {
+                open.finished = false;
               }
             }
             fallbackBoundary = false;
@@ -1870,13 +1971,25 @@ export async function runAcpHarnessAttempt(params: {
             toolBoundaryPending = true;
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
+          const newTool = event.toolCallId && !toolUpdates.has(event.toolCallId);
+          if (commentary) {
+            const index = open ? progress.indexOf(open) : progress.length;
+            open = {
+              id: open?.id ?? commentaryId(),
+              text: commentary,
+              timestamp: open?.timestamp ?? textStartedAt ?? Date.now(),
+              finished: open?.finished || !segmentMessageId || Boolean(newTool),
+            };
+            progress[index] = open;
+          }
+          if (newTool && event.toolCallId) {
+            progress.push(event.toolCallId);
+          }
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
             preToolEmitted = true;
-            if (input.onCommentaryText) {
-              commentaryIndex += 1;
-              lastCommentaryItemId = `${requestId}:acp:commentary:${commentaryIndex}`;
+            if (input.onCommentaryText && open) {
               await input.onCommentaryText({
-                itemId: lastCommentaryItemId,
+                itemId: open.id,
                 text: commentary,
               });
               assertActive();
@@ -1987,6 +2100,7 @@ export async function runAcpHarnessAttempt(params: {
       backendError = takeBackendError(false);
     }
     decideSteerGate("closed");
+    await saving;
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
     if (backendError) {
       backendFailed = true;
@@ -1994,6 +2108,7 @@ export async function runAcpHarnessAttempt(params: {
     }
     if (!text && preToolFallbackText) {
       text = preToolFallbackText;
+      open = superseded;
       pendingNewAssistantStream = false;
     }
     if (!text && sawSilentSegment) {
@@ -2138,34 +2253,28 @@ export async function runAcpHarnessAttempt(params: {
         ...(contextUsage ? { contextUsage } : {}),
       },
     };
-    const preparation = {
-      source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
-        .assertLegacyCurrent,
-    };
-    const append = async <T extends AgentMessage>(
+    async function append<T extends AgentMessage>(
       message: T,
       idempotencyKey: string,
       kind: "tool" | "assistant",
-    ) => {
+    ) {
       const written = await appendSessionTranscriptMessageByIdentityStrict({
         ...transcript,
         config: input.config,
         runId: input.runId,
         updateMode: "inline",
         message: { ...message, idempotencyKey },
-        preparation,
+        preparation: { source: binding.assertLegacyCurrent },
       });
       if (written.kind !== "result") {
         throw new Error(`ACP ${kind} transcript was not committed`);
       }
       return written.result;
-    };
-    for (const { message, idempotencyKey } of toolCalls.transcript(
-      { api: input.model.api, provider: input.provider, modelId: input.modelId },
-      requestId,
-    )) {
-      await append(message, idempotencyKey, "tool");
     }
+    await saveProgress(
+      progress.filter((row) => typeof row === "string" || (hasSteer && row !== open)),
+      true,
+    );
     const written = await append(
       handoffRecord ? withContextHandoff(assistant, handoffRecord) : assistant,
       assistantItemId,
@@ -2187,6 +2296,7 @@ export async function runAcpHarnessAttempt(params: {
   } finally {
     settled = true;
     decideSteerGate("closed");
+    await saving;
     clearTimeout(timer);
     if (failure || signal.aborted) {
       await abandonPreflight();

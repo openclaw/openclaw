@@ -63,6 +63,8 @@ vi.mock("openclaw/plugin-sdk/agent-sessions", async (importOriginal) => {
 
 const transcriptMock = vi.hoisted(() => ({
   appendStrict: vi.fn(),
+  appendBatch: vi.fn(),
+  publish: vi.fn(),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
   const actual =
@@ -70,6 +72,8 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
   return {
     ...actual,
     appendSessionTranscriptMessageByIdentityStrict: transcriptMock.appendStrict,
+    appendSessionTranscriptMessagesByIdentity: transcriptMock.appendBatch,
+    publishSessionTranscriptUpdateByIdentity: transcriptMock.publish,
   };
 });
 
@@ -1599,6 +1603,284 @@ describe("runAcpHarnessAttempt assistant segments", () => {
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
   const usage: AcpRuntimeEvent = usageUpdate(10_000);
+  const start = { ...tool, status: "in_progress" as const };
+  const prior = chunk("First", "before");
+  const answer = chunk("Answer", "last");
+  const prefix = chunk("An", "last");
+  const suffix = chunk("swer", "last");
+  const pair = ["toolCall", "read-1"];
+  it.each([
+    [
+      "two steers",
+      [prior, start, "S", "S2", tool, answer],
+      ["First", "S", "S2", ...pair, "Answer"],
+    ],
+    ["open answer", [prior, tool, prefix, "S", suffix], ["First", ...pair, "S", "Answer"]],
+    ["Stop", [prior, tool, prefix, "S", "stop"], ["First", ...pair, "S"]],
+    ["identified", [prefix, "S", suffix], ["S", "Answer"]],
+    ["anonymous", [chunk("An"), "S", chunk("swer")], ["S", "Answer"]],
+    ["late confirmation", [prior, start, "late"], ["First", "S", ...pair, "Answer"]],
+    ["Stop after late confirmation", [prefix, tool, "continue", "stop"], ["An", ...pair, "S"]],
+    ["after prompt", [prior, tool, "pending", answer], ["First", ...pair, "Answer"]],
+    ["delivery deadline", [prior, tool, "deadline", answer], ["First", ...pair, "Answer"]],
+    ["last answer", [answer, "S"], ["S", "Answer"]],
+    ["fallback", [prior, tool, "S"], ["First", ...pair, "S", "First"]],
+    ["known tool", [start, prefix, start, "S", suffix, tool], ["S", ...pair, "Answer"]],
+    [
+      "later tool",
+      [prior, tool, "S", chunk("Next"), { ...tool, toolCallId: "second" }, answer],
+      ["First", ...pair, "S", "Next", "toolCall", "second", "Answer"],
+    ],
+    ["settle during save", [prior, tool, "saving"], ["First", ...pair, "S", "First"]],
+    ["Stop during save", [prior, tool, "saving", "stop"], ["First", ...pair, "S"]],
+    ["no steer", [prior, tool, answer], [...pair, "Answer"]],
+    ["rejected", [prior, tool, "reject", answer], [...pair, "Answer"]],
+    ["retry", [prior, tool, "S", answer], ["S", "First", ...pair, "Answer"]],
+    ["failed twice", [prior, tool, "S", answer], ["S", ...pair, "Answer"]],
+    ["silent end", ["S", prior, tool, chunk("NO_REPLY")], ["S", ...pair, "First"]],
+    [
+      "continued text",
+      [prefix, tool, "S", suffix, { ...tool, toolCallId: "second" }, chunk("Done", "end")],
+      ["An", ...pair, "S", "Answer", "toolCall", "second", "Done"],
+    ],
+    ["result failure", [tool, "S", answer], ["S", ...pair, "Answer"]],
+    [
+      "tool inside a message",
+      [prefix, start, chunk("sw", "last"), "S", chunk("er", "last"), tool],
+      ["S", ...pair, "Answer"],
+    ],
+  ] as const)("saves ACP progress: %s", async (name, events, expected) => {
+    let run: Parameters<typeof setActiveEmbeddedRun>[1];
+    await captureActiveRun((handle) => (run = handle));
+    const rows: string[] = [];
+    const stop = new AbortController();
+    const saving = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pending: Promise<unknown> | undefined;
+    const handoffs: string[] = [];
+    const signatures: string[] = [];
+    let failures = name === "retry" ? 1 : name === "failed twice" ? 2 : 0;
+    let failResult = name === "result failure";
+    const checkResult = (role: string) => {
+      if (failResult && role === "toolResult") {
+        failResult = false;
+        throw new Error("result append failed");
+      }
+    };
+    transcriptMock.publish.mockReset().mockResolvedValue(undefined);
+    if (name === "continued text") {
+      transcriptMock.publish.mockRejectedValueOnce(new Error("notice failed"));
+    }
+    transcriptMock.appendBatch.mockReset().mockImplementation(async ({ messages }) => {
+      const committed: string[] = [];
+      for (const { message } of messages) {
+        checkResult(message.role);
+        committed.push(message.toolCallId ?? message.content[0].type);
+      }
+      rows.push(...committed);
+      return committed.map((messageId) => ({ appended: true, messageId }));
+    });
+    transcriptMock.appendStrict.mockImplementation(async ({ message, preparation }) => {
+      preparation.source();
+      checkResult(message.role);
+      const block = message.content[0];
+      if (block?.text === "First" && failures > 0) {
+        failures--;
+        throw new Error("append failed");
+      }
+      if (message.idempotencyKey.includes(":commentary:")) {
+        signatures.push(message.idempotencyKey);
+        expect(message).toMatchObject({ stopReason: "stop", excludeFromContext: true });
+        expect(JSON.parse(block.textSignature)).toEqual({
+          v: 1,
+          id: message.idempotencyKey,
+          phase: "commentary",
+        });
+      }
+      rows.push(message.role === "toolResult" ? message.toolCallId : (block?.text ?? block?.type));
+      return { kind: "result", result: { message, anchor: { entryId: String(rows.length) } } };
+    });
+    const onAgentEvent: NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]> = (event) => {
+      if (event.data.kind === "preamble") {
+        handoffs.push(String(event.data.itemId));
+      }
+    };
+    const runtime = Object.assign(makeRuntime(), {
+      getCapabilities: async () => ({ controls: [], steer: true }),
+      steerTurn: vi.fn(async (request: { assertActive?: () => void }) => request.assertActive?.()),
+    });
+    streamMock.consume.mockImplementation(
+      async ({
+        onPromptStarted,
+        onOutputEvent,
+      }: {
+        onPromptStarted: () => void;
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        onPromptStarted();
+        for (const event of events) {
+          if (typeof event !== "string") {
+            await onOutputEvent?.(event);
+          } else if (event === "stop") {
+            liveAtStop = live;
+            stop.abort();
+          } else {
+            const text = event === "S2" ? "S2" : "S";
+            const recorder = makeRecorder();
+            const persistApproved = async () => {
+              if (event === "saving") {
+                saving.resolve();
+                await resume.promise;
+              }
+              rows.push(text);
+              return recorder.persistApproved();
+            };
+            if (event === "reject") {
+              runtime.steerTurn.mockRejectedValueOnce(new Error("declined"));
+            }
+            if (event === "continue") {
+              runtime.steerTurn.mockImplementationOnce(async (request) => {
+                request.assertActive?.();
+                await onOutputEvent(suffix);
+              });
+            }
+            if (event === "late") {
+              runtime.steerTurn.mockImplementationOnce(async (request) => {
+                request.assertActive?.();
+                vi.useFakeTimers({ toFake: ["Date"] });
+                await onOutputEvent?.(tool);
+                await onOutputEvent?.(answer);
+                vi.setSystemTime(Date.now() + 1200);
+              });
+            }
+            const deadline = event === "deadline" ? new AbortController() : undefined;
+            if (deadline) {
+              vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+            }
+            if (event === "pending" || deadline) {
+              runtime.steerTurn.mockImplementationOnce(async (request) => {
+                request.assertActive?.();
+                saving.resolve();
+                await resume.promise;
+              });
+            }
+            const sent = run.messageInjectionV2!.queueMessage(
+              text,
+              {
+                userTurnTranscriptRecorder: { ...recorder, persistApproved },
+                ...(deadline && { deliveryTimeoutMs: 1000 }),
+              },
+              () => {},
+              "run",
+            );
+            if (deadline) {
+              await saving.promise;
+              deadline.abort();
+              await expect(sent).resolves.toMatchObject({
+                transcriptCommit: "unconfirmed",
+                errorMessage: expect.stringContaining(
+                  "did not confirm steered input before its delivery deadline",
+                ),
+              });
+              resume.resolve();
+            } else if (event === "pending") {
+              pending = sent;
+              await saving.promise;
+            } else if (event === "reject") {
+              await expect(sent).rejects.toThrow("declined");
+            } else if (event === "saving") {
+              void sent;
+              await saving.promise;
+            } else {
+              await sent;
+            }
+          }
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    let live: string | undefined;
+    let liveAtStop: string | undefined;
+    const unsubscribe = subscribeAgentEvent((event) => {
+      const projection = "assistantProjection" in event && event.assistantProjection;
+      const text =
+        projection && typeof projection === "object" && "text" in projection
+          ? projection.text
+          : event.stream === "assistant" && event.data.text;
+      if (event.runId === "run-1" && typeof text === "string") {
+        live = text;
+      }
+    });
+    let ended = false;
+    const attempt = runAttempt(
+      makeInput({ abortSignal: stop.signal, onAgentEvent }),
+      runtime,
+    ).finally(() => {
+      unsubscribe();
+      ended = true;
+    });
+    if (events.some((event) => event === "saving")) {
+      await saving.promise;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      resume.resolve();
+      expect(ended).toBe(false);
+    }
+    const result = await attempt;
+    expect(result.terminal.kind).toBe(stop.signal.aborted ? "aborted" : "ok");
+    expect(rows).toEqual(expected);
+    if (name === "Stop after late confirmation") {
+      expect(liveAtStop).toBe("Answer");
+    }
+    if (pending) {
+      resume.resolve();
+      await pending;
+      expect(rows).toEqual([...expected, "S"]);
+    }
+    expect(failures).toBe(0);
+    expect(failResult).toBe(false);
+    const stoppedText =
+      name === "Stop after late confirmation" ? "Answer" : name === "Stop" ? "An" : "First";
+    expect(result.assistantTexts).toEqual([stop.signal.aborted ? stoppedText : expected.at(-1)]);
+    expect(result).not.toHaveProperty("answerSegments");
+    if (!stop.signal.aborted) {
+      expect(result.assistantTranscriptIdempotencyKey).toMatch(/:acp:assistant$/u);
+    }
+    const superseded = result.assistantTexts[0] !== "First";
+    if (name === "continued text") {
+      expect(new Set(signatures).size).toBe(2);
+      expect(handoffs).toEqual([signatures[0]]);
+      expect(transcriptMock.appendBatch.mock.calls[0]?.[0].messages).toMatchObject([
+        { message: { role: "assistant", __openclaw: { runId: "run-1" } } },
+        { message: { role: "toolResult", __openclaw: { runId: "run-1" } } },
+      ]);
+      expect(transcriptMock.publish).toHaveBeenCalledTimes(1);
+    } else if (name === "Stop after late confirmation") {
+      expect(handoffs).toEqual([]);
+    } else if (name === "result failure") {
+      expect(transcriptMock.publish).not.toHaveBeenCalled();
+    } else {
+      for (const key of signatures) {
+        expect(handoffs.filter((id) => id === key)).toHaveLength(superseded ? 1 : 0);
+      }
+    }
+    if (name === "late confirmation") {
+      const [progress, call] = transcriptMock.appendStrict.mock.calls;
+      assert(progress && call);
+      expect(progress[0].message.timestamp).toBeLessThanOrEqual(call[0].message.timestamp);
+    }
+    if (name === "two steers") {
+      const { buildEmbeddedRunPayloads } =
+        await import("openclaw/plugin-sdk/agent-runtime-test-contracts");
+      const payloads = buildEmbeddedRunPayloads({
+        ...result,
+        lastAssistant: result.lastAssistant,
+        sessionKey: "agent:agent-1:session-1",
+      });
+      expect(payloads.map((p) => p.text)).toEqual(["Answer"]);
+    }
+  });
   it.each([
     {
       name: "one visible message split into chunks",
@@ -4106,6 +4388,62 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     assert(typeof text === "string", "The prompt must reach the ACP boundary");
     return text;
   };
+  it.each(["progress", "delivered", "follow-up first"])(
+    "does not replay ACP progress tools before an interrupted answer (%s)",
+    async (order) => {
+      const key = "synced-user:acp:prev:acp:tool:read-1";
+      const steer = {
+        role: "user",
+        content: "STEERED",
+        __openclaw: { steerTargetRunId: "run-1" },
+        timestamp: order === "follow-up first" ? 0 : 3,
+      };
+      const runtime = missed([
+        ...(order === "follow-up first" ? [steer] : []),
+        ...(order === "delivered"
+          ? [
+              {
+                role: "assistant",
+                idempotencyKey: "delivery:message:1",
+                content: [{ type: "text", text: "INTERIM" }],
+                usage,
+                stopReason: "stop",
+                timestamp: 0,
+              },
+            ]
+          : []),
+        {
+          role: "assistant",
+          idempotencyKey: key + ":call",
+          content: [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }],
+          usage,
+          stopReason: "toolUse",
+          timestamp: 1,
+        },
+        {
+          role: "toolResult",
+          idempotencyKey: key + ":result",
+          toolCallId: "read-1",
+          toolName: "read",
+          content: [{ type: "text", text: "PRIOR_RESULT" }],
+          timestamp: 2,
+        },
+        ...(order === "follow-up first" ? [] : [steer]),
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "INTERRUPTED" }],
+          usage,
+          stopReason: "aborted",
+          timestamp: 4,
+        },
+      ]);
+      await runAttempt(makeInput(), runtime);
+      expect(sent()).toContain("STEERED");
+      expect(sent()).toContain("INTERRUPTED");
+      expect(sent()).not.toContain("[Assistant tool calls]");
+      expect(sent()).not.toContain("PRIOR_RESULT");
+    },
+  );
   const largeMissedHistory = [
     { role: "user", content: `OLDEST-TURN ${"O".repeat(40_000)}`, timestamp: 10 },
     {

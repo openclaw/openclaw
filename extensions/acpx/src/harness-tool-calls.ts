@@ -197,12 +197,15 @@ export function createAcpToolCallProjection(params: {
         }
       }
     },
+    hasResult: (id: string) => Boolean(calls.get(id)?.result),
     transcript(
       attribution: Parameters<typeof createAgentHarnessToolCallMessage>[0],
       requestId: string,
+      toolId?: string,
     ): Array<{ message: AgentMessage; idempotencyKey: string }> {
-      return [...calls.values()].flatMap((call) => {
-        const result = call.result;
+      const selected = toolId === undefined ? calls.values() : [calls.get(toolId)];
+      return [...selected].flatMap((call) => {
+        const result = call?.result;
         if (!result || result.unknown) {
           return [];
         }
