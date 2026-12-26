@@ -58,7 +58,11 @@ import {
   normalizeInputProvenance,
   SESSION_FORK_SOURCE_TOOL,
 } from "../sessions/input-provenance.js";
-import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
+import {
+  deliveryContextFromSession,
+  sessionDeliveryOrigin,
+} from "../utils/delivery-context.read.js";
 import {
   assertOperatorModelAllowed,
   createOperationalRunInstanceRef,
@@ -67,6 +71,7 @@ import {
 } from "./admitted-run-context.js";
 import { resolveAgentDir, resolveNativeModelPrimary } from "./agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
+import { preparePrivateChatAudience } from "./automations-prompt.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { resolveContextTokensForModel } from "./context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
@@ -470,6 +475,7 @@ async function readSessionForkPinFromBranch(
   ) {
     return undefined;
   }
+  const surface = typeof route.surface === "string" ? route.surface.split(":") : [];
   return {
     prefix: data.prefix,
     target: {
@@ -479,7 +485,8 @@ async function readSessionForkPinFromBranch(
         ? { baseUrl: route.baseUrl }
         : {}),
     },
-    modelToolsEnabled: route.surface !== MODEL_WITHOUT_TOOLS_SURFACE,
+    modelToolsEnabled: surface[0] !== MODEL_WITHOUT_TOOLS_SURFACE,
+    sharedAudience: surface.includes("shared"),
     tools: data.tools,
     unresolvedToolNames: data.unresolvedToolNames,
     reservedNodeNames: data.reservedNodeNames,
@@ -938,6 +945,7 @@ async function runSessionForkInner(
   });
   let registered = false;
   try {
+    await waitForSessionParticipantRecording(source);
     const entry = await readSessionEntryReadOnlyInWorker({
       agentId,
       sessionKey,
@@ -968,6 +976,22 @@ async function runSessionForkInner(
     if (cacheRead && (live || !pin || params.tools.length > 0)) {
       throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
     }
+    const sharedAudience =
+      !cacheRead &&
+      (live || pin) &&
+      !pin?.sharedAudience &&
+      (
+        await preparePrivateChatAudience({
+          chatType: entry?.chatType ?? sessionDeliveryOrigin(entry)?.chatType ?? "direct",
+          config,
+          account: {
+            channel: params.requester?.messageChannel,
+            accountId: params.requester?.agentAccountId,
+          },
+          actorProfileId: params.operatorAuthority?.profileId,
+          readParticipants: async () => entry?.participants,
+        })
+      )?.size === 0;
     await markRunningToolCalls(sessionManager, trailingToolBatch);
     registerAgentRunContext(runId, {
       agentId,
@@ -1060,8 +1084,9 @@ async function runSessionForkInner(
               },
             }
           : {}),
-        ...live,
-        ...(pin ? { pin } : {}),
+        ...(sharedAudience
+          ? { sharedAudience: true as const }
+          : { ...live, ...(pin ? { pin } : {}) }),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
         ...(cacheRead && params.sourceTarget ? { sourceTarget: params.sourceTarget } : {}),

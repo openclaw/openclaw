@@ -208,6 +208,21 @@ describe("automation invocation tools", () => {
       tool.execute("quiet", { action: "record_result", outcome: "no_change" }),
     ).resolves.toMatchObject({ details: { ok: true, outcome: "no_change" } });
     expect(invocation.result).toEqual({ outcome: "no_change" });
+    expect(invocation.nextCheckMs).toBeUndefined();
+  });
+
+  it("asks why a finished automation is stopping before recording the stop", async () => {
+    const { invocation, tool } = createInvocation();
+    const stop = { action: "record_result", stop: true };
+    await expect(tool.execute("bare", { ...stop, outcome: "no_change" })).rejects.toThrow(
+      "add a summary",
+    );
+    expect(invocation.result).toBeUndefined();
+    await tool.execute("stop", { ...stop, outcome: "done", summary: "Shipped." });
+    await expect(tool.execute("next", { action: "next_check", in: "1h" })).rejects.toThrow(
+      "turns off after this run",
+    );
+    expect(invocation).toMatchObject({ result: { outcome: "done" }, nextCheckMs: Infinity });
   });
 
   it.each(["closed", "replacement", "released"] as const)(
