@@ -766,7 +766,9 @@ export function resolvePluginHarnessToolPolicies(
     expandToolGroups(policy.inheritedToolPolicy?.deny ?? []).every((entry) => {
       const name = normalizeToolPolicyName(entry);
       return (
-        (policy.inheritedToolPolicyScope === "conversation" && senderRoleDenies.has(name)) ||
+        (policy.inheritedToolPolicyScope === "conversation" &&
+          !currentRestricted &&
+          senderRoleDenies.has(name)) ||
         (name !== "*" && !isToolAllowedByPolicies(name, [...profilePolicies, ...currentPolicies]))
       );
     });

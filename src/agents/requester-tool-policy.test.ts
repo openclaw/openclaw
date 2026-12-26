@@ -268,6 +268,15 @@ describe("resolveRequesterToolPolicies", () => {
       restricted: true,
     },
     {
+      name: "role limits from a chat turn after the chat became restricted",
+      owner: false,
+      marker: "conversation" as const,
+      tools: { deny: ["session_project"] },
+      deny: ROLE_DENIES,
+      scope: "turn",
+      restricted: true,
+    },
+    {
       name: "role limits from a restricted chat turn",
       owner: false,
       marker: "restricted-conversation" as const,
