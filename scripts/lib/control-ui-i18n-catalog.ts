@@ -107,6 +107,7 @@ import { registerSessionOrganizationEnglish } from "../../ui/src/i18n/locales/en
 import { registerSessionPeopleEnglish } from "../../ui/src/i18n/locales/en-session-people.ts";
 import { registerSessionPlacementEnglish } from "../../ui/src/i18n/locales/en-session-placement.ts";
 import { registerSessionProgressEnglish } from "../../ui/src/i18n/locales/en-session-progress.ts";
+import { registerSessionRecoveryEnglish } from "../../ui/src/i18n/locales/en-session-recovery.ts";
 import { registerSettingsEnglish } from "../../ui/src/i18n/locales/en-settings.ts";
 import { registerSidebarAttentionEnglish } from "../../ui/src/i18n/locales/en-sidebar-attention.ts";
 import { registerSkillLibraryEnglish } from "../../ui/src/i18n/locales/en-skill-library.ts";
@@ -238,6 +239,7 @@ const sourceFiles = [
   "en-session-organization-shared.ts",
   "en-session-organization.ts",
   "en-session-deletion.ts",
+  "en-session-recovery.ts",
   "en-session-people.ts",
   "en-session-placement.ts",
   "en-new-session-runtime.ts",
@@ -793,6 +795,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerChatPublicQrEnglish.catalog,
     registerCodeBlocksEnglish.catalog,
     registerConnectionRecoveryEnglish.catalog,
+    registerSessionRecoveryEnglish.catalog,
     registerCronEnglish.catalog,
     registerDevicesEnglish.catalog,
     registerDevicePairSecureAccessEnglish.catalog,
