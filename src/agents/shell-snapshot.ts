@@ -50,8 +50,9 @@ const SECRET_SHELL_STATE_PATTERNS = [
 // functions by name (cached scripts too), using syntax that user functions cannot replace.
 const ZSH_FUNCTION_CAPTURE = [
   "( options[extendedglob]=on options[ksharrays]=off options[shwordsplit]=off options[globsubst]=off options[shglob]=off",
-  "_openclaw_snapshot_names=(${(ko)functions:#_openclaw_(root_completion|register_completion|command(_(0|[1-9][0-9]#))##)})",
-  "(( ${#_openclaw_snapshot_names} )) && typeset -f -- $_openclaw_snapshot_names ) 2>/dev/null || true",
+  "  for _openclaw_fn in ${(ko)functions}; do",
+  '    [[ $_openclaw_fn == _openclaw_* && ${functions[$_openclaw_fn]} == [[:space:]]#("local -a commands"[[:space:]]#"local -a options"[[:space:]]#)#"_arguments "("-s "|)"-C "* ]] || typeset -f -- "$_openclaw_fn"',
+  "  done ) 2>/dev/null || true",
 ].join("\n");
 
 type ShellSnapshotWrapOptions = {

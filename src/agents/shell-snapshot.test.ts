@@ -646,4 +646,60 @@ describe("exec shell snapshots", () => {
 
     expect(wrapped).toBe("true");
   });
+
+  it("keeps zsh aliases when a legacy v2026.10.9 completion script is sourced", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "alias oc_snap_legacy_alias='printf legacy-alias-ok'",
+        "oc_snap_legacy_fn() { printf legacy-fn-ok; }",
+        "_openclaw_root_completion() {",
+        "  local -a commands",
+        "  local -a options",
+        "  _arguments -C \\",
+        "    \"1: :_values 'command' 'gateway[Gateway]'\" \\",
+        '    "*::arg:->args"',
+        "}",
+        "_openclaw_gateway_diagnostics_export() {",
+        "  _arguments -C \\",
+        '    "--password[Gateway password]:password:"',
+        "}",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run("oc_snap_legacy_alias; printf ' '; oc_snap_legacy_fn")).toBe(
+      "legacy-alias-ok legacy-fn-ok",
+    );
+    expect(readSnapshot()).not.toContain("_openclaw_gateway_diagnostics_export");
+  });
+
+  it("preserves user functions named _openclaw_root_completion and _openclaw_command_0", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "_openclaw_root_completion() { printf custom-root-ok; }",
+        "_openclaw_command_0() { printf custom-cmd0-ok; }",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run("_openclaw_root_completion; printf ' '; _openclaw_command_0")).toBe(
+      "custom-root-ok custom-cmd0-ok",
+    );
+  });
 });
