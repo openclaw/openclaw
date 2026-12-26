@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, expect, onTestFinished, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
-import { bytesToBase64url } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  bytesToBase64url,
+  formatEd25519PublicKey,
+  formatIrohEndpointKey,
+  generateEd25519Signer,
+  randomBytes,
+  signStatement,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
@@ -28,6 +35,7 @@ vi.mock("../server-methods/personal-profile-authorization.js", async (importOrig
 }));
 
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+const issue = vi.fn(async () => Response.json({ token: "sealed-invitation" }));
 let approver = "ocid-other";
 let claims: Record<string, unknown> = {};
 let handlers: typeof import("../server-methods/openclaw-id.js").openclawIdHandlers;
@@ -37,6 +45,9 @@ beforeAll(async () => {
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith("/invite-token")) {
+        return issue();
+      }
       if (url.endsWith("/.well-known/openid-configuration")) {
         const endpoint = (path: string) => `${ISSUER}/oauth2/${path}`;
         return Response.json({
@@ -120,6 +131,44 @@ async function signIn(client: Client, sub: string, link: boolean, tokenClaims = 
 
 const it = stateTest("openclaw-id-account-link-persistence");
 
+it("checks the signing device's invite permission before contacting OpenClaw ID", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const claw = await linkedClaw();
+  const device = await generateEd25519Signer();
+  const peer = formatIrohEndpointKey(randomBytes(32));
+  const cert = await signStatement(
+    "OwnerDeviceCert",
+    {
+      ...claw.cert.body,
+      device_pub: formatEd25519PublicKey(device.publicKey),
+      peer_keys: [peer],
+      caps: ["approve_device"],
+    },
+    claw.root,
+  );
+  const grant = await claw.sign({ op: "add_owner_device", cert }, claw.root);
+  expect(await claw.authority.submit(grant, "local_operator")).toMatchObject({ ok: true });
+  const { service } = serviceFor(claw.authority);
+  const caller = { connId: "limited-owner", internal: { openclawIdPeerKey: peer } };
+  const invite = await ownerInvite({ ...claw, device }, { email: PROFILE_EMAIL });
+  issue.mockClear();
+  const response = await call(
+    caller,
+    {
+      action: "register_invite",
+      cap: invite.cap,
+      proofKey: bytesToBase64url(invite.proofKey),
+      returning: "invite_token",
+    },
+    "openclawId.authority",
+    service,
+  );
+  expect(response).toMatchObject({ ok: false, code: "missing_capability" });
+  expect(issue).not.toHaveBeenCalled();
+});
+
 it("links an admin's profile to the claw owner account through the owner browser's invite", async ({
   state,
 }) => {
@@ -144,6 +193,7 @@ it("links an admin's profile to the claw owner account through the owner browser
       cap: invite.cap,
       proofKey: bytesToBase64url(invite.proofKey),
       existingProfileId: profile.id,
+      returning: "invite_token",
     };
     expect(await as(setup, {}, "openclawId.people")).toMatchObject({
       ok: false,
@@ -153,7 +203,15 @@ it("links an admin's profile to the claw owner account through the owner browser
     expect(await as(owner, {}, "openclawId.people")).toMatchObject({
       payload: { link: { existingProfiles: [{ id: profile.id }] } },
     });
-    expect(await as(owner, register)).toMatchObject({ ok: true });
+    issue.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    expect(await as(owner, register)).toMatchObject({
+      ok: false,
+      code: "invite_signin_unavailable",
+    });
+    expect(await as(owner, register)).toMatchObject({
+      ok: true,
+      payload: { token: "sealed-invitation" },
+    });
     const mail = await redemptionMail({
       clawId: claw.clawId,
       ...invite,

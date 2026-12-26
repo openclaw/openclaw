@@ -55,6 +55,7 @@ export async function createInvite(
 ): Promise<CreatedInvite> {
   requireDefinedRole(link, role, confirmedAdmin);
   const now = Math.floor(Date.now() / 1000);
+  const expiresAt = now + PENDING_REDEMPTION_TTL_SECONDS;
   const { invite_id, secret } = generateInviteSecret();
   const proofKey = await deriveInviteProofKey(secret);
   const cap = await signAsOwner(link, "InviteCap", {
@@ -64,24 +65,31 @@ export async function createInvite(
     audience: { kind: "email", value: email },
     label: email,
     created_at: now,
-    expires_at: now + PENDING_REDEMPTION_TTL_SECONDS,
+    expires_at: expiresAt,
     single_use: true,
     secret_hash: await inviteSecretHash(proofKey),
   });
-  const registered = await request<{ profileId?: string } | undefined>("openclawId.authority", {
+  const registered = await request<{ profileId?: string; token?: string }>("openclawId.authority", {
     action: "register_invite",
+    returning: "invite_token",
     cap,
     proofKey: bytesToBase64url(proofKey),
     ...profile,
   });
+  if (!registered?.token) {
+    throw Object.assign(new Error("Invitation sign-in is unavailable."), {
+      code: "invite_signin_unavailable",
+    });
+  }
   // SAFETY: the Gateway reports rootPub as a formatted ed25519 key; fingerprint rejects anything else.
   const rootFp = await fingerprint(link.rootPub as PublicKeyText);
+  const url = buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp });
   return {
     inviteId: invite_id,
     email,
-    url: buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp }),
-    expiresAt: now + PENDING_REDEMPTION_TTL_SECONDS,
-    ...(registered?.profileId ? { profileId: registered.profileId } : {}),
+    url: `${url}&invite_token=${encodeURIComponent(registered.token)}`,
+    expiresAt,
+    ...(registered.profileId ? { profileId: registered.profileId } : {}),
   };
 }
 

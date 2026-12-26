@@ -8,6 +8,9 @@ const refusal = (code: string, message = "raw authority detail") =>
 
 describe("People error copy", () => {
   it("maps Gateway detail codes and the local missing-owner-key error, never message text", async () => {
+    expect(peopleError(refusal("invite_signin_unavailable"), "update", unchanged).message).toBe(
+      "No invite link was created. Try again when OpenClaw ID is available.",
+    );
     expect(peopleError(refusal("not_direct"), "update", unchanged).message).toBe(
       "Use an approved owner browser to change access.",
     );

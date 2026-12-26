@@ -143,6 +143,35 @@ describe("Gateway invites (spec section 6.3)", () => {
     });
   });
 
+  it("can deny a pending request while another invitation waits for sign-in setup", async () => {
+    const { claw, service, invite } = await invitedClaw();
+    await redeem(claw, invite);
+    const next = await ownerInvite(claw, { email: "another@example.test" });
+    const issuer = Promise.withResolvers<string>();
+    const issueToken = vi.fn(() => issuer.promise);
+    const creating = service.registerInvite("local_operator", {
+      cap: next.cap,
+      proofKey: next.proofKey,
+      issueToken,
+    });
+    try {
+      await vi.waitFor(() => expect(issueToken).toHaveBeenCalledOnce());
+      const deny = await claw.sign({ op: "deny_invite", invite_id: invite.inviteId });
+      const denial = service.submitStatement("local_operator", deny);
+      await vi.waitFor(() =>
+        expect(claw.authority.current()?.authority?.invites[invite.inviteId]?.status).toBe(
+          "consumed",
+        ),
+      );
+      expect(await denial).toMatchObject({ ok: true });
+    } finally {
+      issuer.resolve("sealed");
+      await creating;
+    }
+    expect(await creating).toMatchObject({ ok: true, token: "sealed" });
+    expect(claw.authority.current()?.authority?.invites[invite.inviteId]?.status).toBe("consumed");
+  });
+
   it("denies a pending redemption: the invite is used up and nobody is admitted", async () => {
     const { claw, service, invite } = await invitedClaw();
     const { peerKey } = await redeem(claw, invite);

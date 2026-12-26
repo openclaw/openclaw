@@ -9,12 +9,13 @@ const log = createSubsystemLogger("gateway/openclaw-id");
 export type InviteRegistration = {
   cap: unknown;
   proofKey: Uint8Array;
+  issueToken?: (email: string, expiresAt: number) => Promise<string | null>;
   existingProfileId?: string;
   placeholder?: true;
 };
 
 export type InviteRegistrationResult =
-  | (AuthorityAccepted & { profileId?: string })
+  | (AuthorityAccepted & { profileId?: string; token?: string })
   | AuthorityRefusal;
 
 export async function selectInviteProfile(
