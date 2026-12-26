@@ -203,19 +203,24 @@ describe.each(["proactive", "reply"])("%s channel file sends", (lane) => {
   });
 
   it("uploads private/shared channel files to the channel drive without an organization link", async () => {
-    const drive = "https://graph.microsoft.com/v1.0/drives/b!channel-drive";
+    const filesFolder =
+      "https://graph.microsoft.com/v1.0/teams/group-a/channels/19%3Achannel-a%40thread.tacv2/filesFolder";
+    const uploads = (drive: string) => [
+      `https://graph.microsoft.com/v1.0/drives/${drive}/root:/OpenClawShared/report.txt:/content?@microsoft.graph.conflictBehavior=rename`,
+      `https://graph.microsoft.com/v1.0/drives/${drive}/items/item-a?$select=eTag,webDavUrl,name`,
+    ];
     for (const membership of ["private", "shared"]) {
       const f = fixture();
       f.setMembership(membership);
       await sendFile(lane, f);
-      expect(f.requests.slice(1)).toEqual([
-        "https://graph.microsoft.com/v1.0/teams/group-a/channels/19%3Achannel-a%40thread.tacv2/filesFolder",
-        `${drive}/root:/OpenClawShared/report.txt:/content?@microsoft.graph.conflictBehavior=rename`,
-        `${drive}/items/item-a?$select=eTag,webDavUrl,name`,
-      ]);
+      expect(f.requests.slice(1)).toEqual([filesFolder, ...uploads("b!channel-drive")]);
       expect(f.activities).toHaveLength(1);
+
+      f.requests.length = 0;
+      f.setFilesFolder({ id: "channel-root", parentReference: { driveId: "b!replacement-drive" } });
       await sendFile(lane, f);
-      expect(f.requests.filter((url) => url.includes("/filesFolder"))).toHaveLength(1);
+      expect(f.requests.slice(1)).toEqual([filesFolder, ...uploads("b!replacement-drive")]);
+      expect(f.activities).toHaveLength(2);
       expect(
         f.requests.some((url) => /\/groups\/|\/sites\/|createLink|sharePointIds/.test(url)),
       ).toBe(false);

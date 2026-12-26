@@ -24,14 +24,8 @@ import { buildUserAgent } from "./user-agent.js";
 const GRAPH_SCOPE = "https://graph.microsoft.com";
 
 const teamSiteIds = new Map<string, string>();
-const channelDriveIds = new Map<string, string>();
 const TEAM_SITE_CACHE_MAX_ENTRIES = 500;
 
-/**
- * Where a Teams file send stores its upload. A site's default library gets a sharing link; a
- * private or shared channel's own library gets none, so the file inherits the permissions of its
- * destination folder in that library.
- */
 export type MSTeamsSharePointDrive =
   | { siteId: string; driveId?: undefined }
   | { driveId: string; siteId?: undefined };
@@ -92,21 +86,15 @@ export async function resolveMSTeamsSharePointDrive(
     error: "Get Teams channel failed; verify the existing ChannelSettings.Read.Group RSC grant",
     label: "msteams.graph-upload.channel",
   });
-  const scope = [
+  if (channel.membershipType !== "standard") {
+    return { driveId: await resolveChannelDriveId({ ...params, channelPath }) };
+  }
+  const cacheKey = JSON.stringify([
     params.accountId ?? "default",
     ref.tenantId ?? conversation.tenantId,
     (ref.agent ?? ref.bot)?.id,
     teamId,
-  ];
-  if (channel.membershipType !== "standard") {
-    const driveId = await resolveChannelDriveId({
-      ...params,
-      cacheKey: JSON.stringify([...scope, channelId]),
-      channelPath,
-    });
-    return { driveId };
-  }
-  const cacheKey = JSON.stringify(scope);
+  ]);
   const cached = teamSiteIds.get(cacheKey);
   if (cached) {
     return { siteId: cached };
@@ -128,15 +116,10 @@ export async function resolveMSTeamsSharePointDrive(
 
 async function resolveChannelDriveId(
   params: {
-    cacheKey: string;
     channelPath: string;
     tokenProvider: MSTeamsAccessTokenProvider;
   } & MSTeamsSendHandoff,
 ): Promise<string> {
-  const cached = channelDriveIds.get(params.cacheKey);
-  if (cached) {
-    return cached;
-  }
   const folder = await requestSharePointJson<{
     id?: string;
     parentReference?: { driveId?: string };
@@ -158,8 +141,6 @@ async function resolveChannelDriveId(
         "for a shared channel, send from the team that hosts it.",
     );
   }
-  channelDriveIds.set(params.cacheKey, driveId);
-  pruneMapToMaxSize(channelDriveIds, TEAM_SITE_CACHE_MAX_ENTRIES);
   return driveId;
 }
 
@@ -284,7 +265,6 @@ export async function uploadAndShareSharePoint(
   }
   const itemId = data.id;
   if (params.driveId !== undefined) {
-    // The file inherits the channel library's folder permissions; a link would widen them.
     return { itemId };
   }
 

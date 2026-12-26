@@ -122,7 +122,6 @@ function hangingGraphRoute(includes: string): GraphRoute {
   };
 }
 
-// The destination is fixed per helper; overrides change everything else.
 type UploadOverrides = Partial<
   Omit<Parameters<typeof uploadAndShareSharePoint>[0], "siteId" | "driveId">
 >;
