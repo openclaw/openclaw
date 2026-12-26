@@ -36,7 +36,7 @@ export type SessionEntryCurrentFacts = {
   lastRunId?: unknown;
   activeWriterRunId?: unknown;
   spawnedBy?: unknown;
-  creatorSession?: unknown;
+  $creatorSession?: unknown;
   forkSource?: unknown;
   spawnDepth?: unknown;
   completionOwnerSessionKey?: unknown;

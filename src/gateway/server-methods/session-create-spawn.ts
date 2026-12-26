@@ -109,7 +109,7 @@ export function prepareSessionCreateOpening(params: {
   params.assertCurrent();
   caller.assertCurrent?.();
   const parent = caller.executionIdentityToken;
-  const creator = session.entry.creatorSession;
+  const creator = session.entry.$creatorSession;
   const depth = resolveSessionLimitSource(session.entry).spawnDepth;
   const spawnAdmission =
     spawn &&
@@ -186,7 +186,7 @@ export async function reportCreatedVisibleSpawn(
   publicRead: boolean,
 ): Promise<void> {
   const requesterSessionKey =
-    session.entry.creatorSession?.sessionKey ?? session.entry.parentSessionKey;
+    session.entry.$creatorSession?.sessionKey ?? session.entry.parentSessionKey;
   if (
     creation.via !== "spawn" ||
     creation.requesterSessionKey !== requesterSessionKey ||

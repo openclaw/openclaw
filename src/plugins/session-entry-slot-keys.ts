@@ -60,7 +60,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "parentSessionLifecycleRevision",
   "createdVia",
   "createdIndependently",
-  "creatorSession",
+  "$creatorSession",
   "createdSurface",
   "createdActor",
   "inheritedGitContributorProfileIds",

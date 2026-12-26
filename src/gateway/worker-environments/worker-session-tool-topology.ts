@@ -95,7 +95,7 @@ function sessionLink(entry: SessionEntry) {
   const key = relationKey(entry.parentSessionKey) ?? relationKey(entry.spawnedBy);
   return key
     ? { sessionKey: key, sessionId: relationKey(entry.parentSessionId) }
-    : entry.creatorSession;
+    : entry.$creatorSession;
 }
 
 export async function resolveWorkerSessionToolTarget(params: {

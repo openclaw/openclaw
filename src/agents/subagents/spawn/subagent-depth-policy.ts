@@ -7,7 +7,7 @@ import { getSubagentDepth } from "../../../sessions/session-key-utils.js";
 
 type PersistedSessionDepthEntry = Pick<
   SessionEntry,
-  "sessionId" | "spawnDepth" | "spawnedBy" | "creatorSession"
+  "sessionId" | "spawnDepth" | "spawnedBy" | "$creatorSession"
 >;
 export type SessionDepthEntry = { [Key in keyof PersistedSessionDepthEntry]?: unknown };
 
@@ -43,7 +43,7 @@ export function getSubagentDepthFromEntryLookup(
 
     const entry = resolveEntry(normalizedKey);
     const storedDepth =
-      entry?.creatorSession && !opts?.lineageOnly
+      entry?.$creatorSession && !opts?.lineageOnly
         ? resolveSessionLimitSource(entry).spawnDepth
         : normalizeSpawnDepth(entry?.spawnDepth);
     if (storedDepth !== undefined) {

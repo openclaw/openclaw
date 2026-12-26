@@ -384,7 +384,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
   ctx: RuntimeMsgContext;
   sessionEntry?: Pick<
     SessionEntry,
-    "creatorSession" | "permissionMode" | "spawnedBy" | "toolOverrides"
+    "$creatorSession" | "permissionMode" | "spawnedBy" | "toolOverrides"
   >;
   senderIsOwner: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;

@@ -34,7 +34,7 @@ it("applies the creator's tool policy to an independent session", () => {
   const overlay = resolveInboundReplyToolAuthorityOverlay({
     ctx: {},
     sessionEntry: {
-      creatorSession: {
+      $creatorSession: {
         sessionKey: creator,
         sessionId: "creator",
         requesterSenderIsOwner: false,

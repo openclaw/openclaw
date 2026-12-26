@@ -70,7 +70,7 @@ export function registerSandboxedDelegatedCliTests(harness: SandboxedCliHarness)
       sessionKey: "agent:main:dashboard:independent",
       entry: {
         createdIndependently: true as const,
-        creatorSession: {
+        $creatorSession: {
           sessionKey: parent,
           sessionId: "creator",
           requesterSenderIsOwner: true,

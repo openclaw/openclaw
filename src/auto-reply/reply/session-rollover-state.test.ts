@@ -8,7 +8,7 @@ it("keeps an independent session's inherited tool limits after a rollover", () =
     updatedAt: 1,
     createdVia: "spawn",
     createdIndependently: true,
-    creatorSession: {
+    $creatorSession: {
       sessionKey: "agent:main:main",
       sessionId: "creator",
       requesterSenderIsOwner: true,
@@ -19,7 +19,7 @@ it("keeps an independent session's inherited tool limits after a rollover", () =
   };
   const next = resolveReplySessionRolloverState(entry, "agent:main:dashboard:independent");
   expect(next).toMatchObject({
-    creatorSession: entry.creatorSession,
+    $creatorSession: entry.$creatorSession,
     inheritedToolPolicyVersion: 1,
     inheritedToolDeny: ["exec"],
   });

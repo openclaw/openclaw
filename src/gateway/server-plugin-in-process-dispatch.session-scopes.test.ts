@@ -557,7 +557,7 @@ describe("independent session creation tool", () => {
           sandbox: "required",
           permissionMode: "read-only",
           inheritedToolDeny: ["exec"],
-          creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
+          $creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
         });
         expect(read(receipt.sessionKey)?.spawnedBy).toBeUndefined();
         expect(kickoff.internal).not.toHaveBeenCalled();
@@ -651,7 +651,7 @@ describe("independent session creation tool", () => {
         sessionId: receipt.sessionId,
         createdVia: "spawn",
         sandbox: "required",
-        creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
+        $creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
         spawnDepth: 0,
       });
       expect(entry?.spawnedBy).toBeUndefined();
@@ -776,7 +776,7 @@ describe("independent session creation tool", () => {
         expect(entry).toMatchObject({
           createdVia: "spawn",
           sandbox: "required",
-          creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
+          $creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
           spawnDepth: 0,
         });
         expect(entry?.spawnedBy).toBeUndefined();

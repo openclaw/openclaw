@@ -26,9 +26,9 @@ it("lets a worker reach the session that created its own, but not a replacement"
       requesterSenderIsOwner: true,
       spawnDepth: 1,
     };
-    const created = await write("created", "created-1", { creatorSession });
+    const created = await write("created", "created-1", { $creatorSession: creatorSession });
     const stale = await write("stale", "stale-1", {
-      creatorSession: { ...creatorSession, sessionId: "creator-0" },
+      $creatorSession: { ...creatorSession, sessionId: "creator-0" },
     });
     const reach = (source: WorkerSessionToolSource, target: WorkerSessionToolSource) =>
       resolveWorkerSessionToolTarget({ source, requestedSessionKey: target.sessionKey });

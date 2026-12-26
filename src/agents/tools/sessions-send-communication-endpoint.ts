@@ -43,7 +43,7 @@ export async function readSessionCommunicationLineage(
     const policy = child.entry?.cronRunContinuation?.scheduledToolPolicy;
     const spawner = child.entry?.spawnedBy
       ? { sessionKey: child.entry.spawnedBy, sessionId: child.entry.parentSessionId }
-      : child.entry?.creatorSession;
+      : child.entry?.$creatorSession;
     let requiresParent = Boolean(spawner || child.entry?.scheduledMemoryParent);
     let linkedAgentId: string | undefined;
     let link =

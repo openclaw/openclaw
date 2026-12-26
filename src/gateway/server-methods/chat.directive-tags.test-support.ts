@@ -50,7 +50,7 @@ export const handedOffDashboardSession = {
 export const independentDashboardSession = {
   createdVia: "spawn",
   createdIndependently: true,
-  creatorSession: {
+  $creatorSession: {
     sessionKey: "agent:main:main",
     sessionId: "creator-session",
     requesterSenderIsOwner: true,

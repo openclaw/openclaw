@@ -149,7 +149,7 @@ it.each(["default off", "independent profile", "named", "ordinary", "helper comp
               sessionKey: String(receipt?.sessionKey),
             });
             expect(entry).toMatchObject({
-              creatorSession: { sessionKey: parent, spawnDepth: 1 },
+              $creatorSession: { sessionKey: parent, spawnDepth: 1 },
               createdIndependently: true,
               spawnDepth: 0,
             });

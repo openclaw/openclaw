@@ -244,7 +244,7 @@ export async function resolveMemoryAudienceFromEntry(
       const parent = depth === 0 ? params.scheduledParent : undefined;
       if (parent?.sessionKey === sessionKey) {
         senderIsOwner = parent.senderIsOwner;
-      } else if (parent && entry.spawnedBy === undefined && !entry.creatorSession) {
+      } else if (parent && entry.spawnedBy === undefined && !entry.$creatorSession) {
         sessionKey = parent.sessionKey;
         senderIsOwner = parent.senderIsOwner;
         continue;
@@ -257,9 +257,9 @@ export async function resolveMemoryAudienceFromEntry(
       }
       const source =
         entry.spawnedBy === undefined
-          ? entry.creatorSession && {
-              ...entry.creatorSession,
-              senderIsOwner: entry.creatorSession.requesterSenderIsOwner,
+          ? entry.$creatorSession && {
+              ...entry.$creatorSession,
+              senderIsOwner: entry.$creatorSession.requesterSenderIsOwner,
             }
           : {
               sessionKey: entry.spawnedBy,

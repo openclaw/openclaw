@@ -195,7 +195,7 @@ it.each([
     const independent: FakeSessionRow = {
       ...rootEntry("direct"),
       createdAt: 2,
-      creatorSession: {
+      $creatorSession: {
         sessionKey: ROOT_KEY,
         sessionId: creator.sessionId,
         requesterSenderIsOwner: senderIsOwner,

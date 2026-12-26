@@ -627,7 +627,7 @@ it("shows independent session reports while keeping supervised coordination priv
       const reset = loadSessionEntry({ agentId: "main", sessionKey: childKey });
       expect(reset).toMatchObject({
         createdIndependently: true,
-        creatorSession: { sessionKey: parentKey },
+        $creatorSession: { sessionKey: parentKey },
         spawnDepth: 0,
       });
       expect(reset?.spawnedBy).toBeUndefined();
@@ -732,7 +732,7 @@ it("keeps an independent opening's result obligation while accepting its peer si
   await expectProofIdle();
   expect(loadSessionEntry({ agentId: "main", sessionKey: childKey })).toMatchObject({
     createdIndependently: true,
-    creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
+    $creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
     spawnDepth: 0,
   });
 
@@ -808,7 +808,7 @@ it("creates an independent session as a root that keeps its creator's limits", a
   for (const key of [startedKey, idleKey]) {
     const entry = loadSessionEntry({ agentId: "main", sessionKey: key });
     expect(entry).toMatchObject({
-      creatorSession: { sessionKey: creatorKey, spawnDepth: 1 },
+      $creatorSession: { sessionKey: creatorKey, spawnDepth: 1 },
       spawnDepth: 0,
       permissionMode: "guarded",
       chatType: "direct",
@@ -842,7 +842,7 @@ it("creates an independent session as a root that keeps its creator's limits", a
   await start(startedKey, nested, signal);
   assert(typeof nestedResult?.sessionKey === "string", JSON.stringify(nestedResult));
   expect(loadSessionEntry({ agentId: "main", sessionKey: nestedResult.sessionKey })).toMatchObject({
-    creatorSession: { sessionKey: startedKey, spawnDepth: 2 },
+    $creatorSession: { sessionKey: startedKey, spawnDepth: 2 },
     permissionMode: "guarded",
   });
 
@@ -896,7 +896,7 @@ it("creates from an older independent session whose creator is gone", async ({ s
   await start(creatorKey, marker, signal);
   assert(typeof created?.sessionKey === "string", JSON.stringify(created));
   expect(loadSessionEntry({ agentId: "main", sessionKey: created.sessionKey })).toMatchObject({
-    creatorSession: { sessionKey: creatorKey, spawnDepth: 2 },
+    $creatorSession: { sessionKey: creatorKey, spawnDepth: 2 },
   });
 }, 60_000);
 

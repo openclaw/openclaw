@@ -21,7 +21,7 @@ it("counts spawn limits from an independent root's creation depth", () => {
     updatedAt: 1,
     createdVia: "spawn",
     createdIndependently: true,
-    creatorSession: {
+    $creatorSession: {
       sessionKey: parent,
       sessionId: "parent-id",
       requesterSenderIsOwner: true,
@@ -35,8 +35,8 @@ it("counts spawn limits from an independent root's creation depth", () => {
   expect(getSubagentDepthFromEntryLookup(child, read)).toBe(3);
   expect(getSubagentDepthFromEntryLookup("agent:main:dashboard:nested", read)).toBe(4);
   expect(getSubagentDepthFromEntryLookup(child, read, { lineageOnly: true })).toBe(0);
-  const merged = mergeSessionEntry(root, { creatorSession: undefined, updatedAt: 2 });
-  expect(merged.creatorSession).toEqual(root.creatorSession);
+  const merged = mergeSessionEntry(root, { $creatorSession: undefined, updatedAt: 2 });
+  expect(merged.$creatorSession).toEqual(root.$creatorSession);
 });
 
 it("separates independent conversation identity from admission depth", () => {

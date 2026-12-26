@@ -87,7 +87,7 @@ export async function buildXWorkSessionContext(params: {
       entry.visibility === "draft" ||
       entry.initializationPending ||
       entry.createdVia !== "spawn" ||
-      (entry.spawnedBy ?? entry.creatorSession?.sessionKey) !== requesterSessionKey ||
+      (entry.spawnedBy ?? entry.$creatorSession?.sessionKey) !== requesterSessionKey ||
       !checker.check({ key, spawnedBy: entry.spawnedBy }).allowed
     ) {
       continue;
@@ -130,7 +130,7 @@ export async function resolveXWorkOrigin(
       }),
     });
     assertPromptActive?.();
-    const source = entry?.spawnedBy ?? entry?.creatorSession?.sessionKey;
+    const source = entry?.spawnedBy ?? entry?.$creatorSession?.sessionKey;
     if (entry?.createdVia !== "spawn" || !source) {
       return undefined;
     }

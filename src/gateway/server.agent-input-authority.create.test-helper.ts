@@ -318,7 +318,7 @@ export async function runIndependentCreationInputCase(
             id: "main",
             delegatedBy: { type: "human", source: "profile", id: operator.authority.profileId },
           },
-      creatorSession: { sessionKey: sourceKey, spawnDepth: 1 },
+      $creatorSession: { sessionKey: sourceKey, spawnDepth: 1 },
       spawnDepth: 0,
     });
     expect(target.entry?.spawnedBy).toBeUndefined();

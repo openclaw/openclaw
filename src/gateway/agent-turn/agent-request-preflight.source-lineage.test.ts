@@ -238,7 +238,7 @@ it("keeps an opening assignment only from an independent session's own creator",
           sessionId: "independent-id",
           createdVia: "spawn" as const,
           createdIndependently: true as const,
-          creatorSession: {
+          $creatorSession: {
             sessionKey: creator,
             sessionId: "creator-id",
             requesterSenderIsOwner: true,

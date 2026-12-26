@@ -198,10 +198,10 @@ export type SessionCreatorSource = {
 };
 
 export function resolveSessionLimitSource(
-  entry: { creatorSession?: unknown; spawnedBy?: unknown; spawnDepth?: unknown } | undefined,
+  entry: { $creatorSession?: unknown; spawnedBy?: unknown; spawnDepth?: unknown } | undefined,
 ): { sessionKey?: string; spawnDepth: number } {
-  const { sessionKey, spawnDepth: depth } = isRecord(entry?.creatorSession)
-    ? entry.creatorSession
+  const { sessionKey, spawnDepth: depth } = isRecord(entry?.$creatorSession)
+    ? entry.$creatorSession
     : { sessionKey: entry?.spawnedBy, spawnDepth: entry?.spawnDepth };
   return {
     sessionKey: normalizeOptionalString(sessionKey),
@@ -224,7 +224,7 @@ export function buildSessionCreationStamp(params: {
   createdVia: SessionCreatedVia;
   createdSurface?: SessionRow["createdSurface"];
   createdIndependently?: true;
-  creatorSession?: SessionCreatorSource;
+  $creatorSession?: SessionCreatorSource;
   createdActor?: SessionCreatedActor;
   createdAt: number;
   sandbox?: "required";
@@ -234,7 +234,7 @@ export function buildSessionCreationStamp(params: {
   return {
     createdVia: params.via,
     ...(params.createdIndependently ? { createdIndependently: true as const } : {}),
-    ...(params.creatorSession ? { creatorSession: { ...params.creatorSession } } : {}),
+    ...(params.creatorSession ? { $creatorSession: { ...params.creatorSession } } : {}),
     ...(params.surface ? { createdSurface: params.surface } : {}),
     ...(params.actor ? { createdActor: params.actor } : {}),
     createdAt: params.now ?? Date.now(),
@@ -287,7 +287,7 @@ export function preserveCreationStamp<
         ...entry,
         createdVia: authoritative.createdVia,
         createdIndependently: authoritative.createdIndependently,
-        creatorSession: authoritative.creatorSession,
+        $creatorSession: authoritative.$creatorSession,
         createdSurface: authoritative.createdSurface,
         createdActor: authoritative.createdActor,
         createdAt: authoritative.createdAt,

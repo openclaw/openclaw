@@ -702,7 +702,7 @@ describe("sessions_send communication boundary", () => {
       for (const name of ["first", "second"]) {
         creator = endpoint(name, {
           createdIndependently: true,
-          creatorSession: {
+          $creatorSession: {
             sessionKey: creator.sessionKey,
             sessionId: creator.entry!.sessionId,
             requesterSenderIsOwner: false,

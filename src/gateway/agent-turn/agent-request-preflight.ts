@@ -282,7 +282,7 @@ export async function prepareAgentRequestPreflight(params: {
       }
       if (
         claimsCreator &&
-        (!sourceTarget || targetEntry?.creatorSession?.sessionKey !== sourceTarget.canonicalKey)
+        (!sourceTarget || targetEntry?.$creatorSession?.sessionKey !== sourceTarget.canonicalKey)
       ) {
         delete inputProvenance.sourceTool;
       }
