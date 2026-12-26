@@ -19,7 +19,10 @@ export type AcpPendingPrompt = {
   sessionKey: string;
   ledgerSessionId?: string;
   idempotencyKey: string;
-  replyRunId?: string;
+  run: ReturnType<typeof createPromptRun> & { terminalReply?: AgentRunTerminalReplySnapshot };
+  reply?: { runId: string };
+  yieldedChildren?: Map<string, string>;
+  yieldWait?: (update?: { message?: unknown; parent?: AcpAgentWaitResult }) => Promise<void>;
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
   messageSubscription: AcpSessionMessageSubscription;
@@ -44,8 +47,7 @@ export type AcpPendingPrompt = {
 
 export type AcpPendingApprovalRelay = {
   approvalId: string;
-  runId: string;
-  sessionId: string;
+  prompt: AcpPendingPrompt;
   state: "active" | "completed";
   resolving?: Promise<boolean>;
   permissionRequest?: AbortController;
@@ -59,6 +61,7 @@ type AcpPendingToolCall = {
 };
 
 export type AcpAgentWaitResult = {
+  yielded?: boolean;
   status?: "ok" | "error" | "timeout" | "pending";
   endedAt?: number;
   stopReason?: string;
@@ -78,8 +81,19 @@ export function cumulativeSentText(pending: AcpPendingPrompt): string {
     : interval.cumulativeBeforeTool;
 }
 
+// Only an accepted child receipt transfers event delivery and Stop. A steer
+// changes the poll target alone. A partial wake still accepts its parent's abort.
+export function createPromptRun(runId: string, yieldedBy?: string) {
+  const routes = new Map<string, "reply" | "abort">();
+  if (yieldedBy) {
+    routes.set(yieldedBy, "abort");
+  }
+  routes.set(runId, "reply");
+  return { runId, yieldedBy, routes };
+}
+
 export function activeReplyRunId(pending: AcpPendingPrompt): string {
-  return pending.replyRunId ?? pending.idempotencyKey;
+  return pending.reply?.runId ?? pending.run.runId;
 }
 
 export function isTerminalAgentWaitResult(

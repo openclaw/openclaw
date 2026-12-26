@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   AgentContext,
   CancelNotification,
@@ -22,20 +23,31 @@ import type { InFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
 import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { messageSubagentCompletions } from "../shared/subagent-completion.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
 import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disconnects.js";
 import { prepareAcpPromptInput } from "./translator.prompt-input.js";
 import {
   activeReplyRunId,
+  createPromptRun,
   cumulativeSentText,
   type AcpAgentWaitResult,
   type AcpPendingApprovalRelay,
   type AcpPendingPrompt,
   type AcpSessionMessageSubscription,
 } from "./translator.prompt-state.js";
-import { requestChatHistory, type GatewayChatContentBlock } from "./translator.replay.js";
+import {
+  readYieldHistory,
+  requestChatHistory,
+  type GatewayChatContentBlock,
+} from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
+import {
+  pendingYieldDecision,
+  recordYieldedChildren,
+  takeYieldSuccessor,
+} from "./translator.yield.js";
 
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
 
@@ -103,7 +115,7 @@ export class AcpTranslatorPromptStream {
       (pending, result, context) => this.settleRecoveredPrompt(pending, result, context),
       (pending, error, options) => this.rejectPendingPrompt(pending, error, options),
       (pending) => this.ensureMessageSubscription(pending.messageSubscription),
-      (pending, runId) => void this.followSteerTarget(pending, runId),
+      (pending, runId) => void this.followReplyRun(pending, runId),
       log,
     );
   }
@@ -138,12 +150,17 @@ export class AcpTranslatorPromptStream {
       if (!pending.disconnectContext) {
         continue;
       }
+      const owner = pending.run;
+      const stillOwns = (observedRunId: string) =>
+        pending.run === owner &&
+        owner.routes.get(observedRunId) === "reply" &&
+        this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending;
       const previous = pending.textLengthBeforeTool;
       const missingTools = new Map(pending.toolCalls);
       const readSnapshot = (resume: boolean) =>
         requestChatHistory<{ inFlightRun?: InFlightRunSnapshot }>(this.gateway, {
           sessionKey: pending.sessionKey,
-          ...(resume ? { resumeToolEventsForRun: pending.idempotencyKey } : {}),
+          ...(resume ? { resumeToolEventsForRun: owner.runId } : {}),
           limit: 1,
         });
       const snapshot = Promise.resolve(this.ensureMessageSubscription(pending.messageSubscription))
@@ -160,14 +177,14 @@ export class AcpTranslatorPromptStream {
         });
       pending.recoverToolResults = snapshot
         .then(async ({ inFlightRun: run }) => {
-          if (!run || this.getPendingPrompt(pending.sessionId, run.runId) !== pending) {
+          if (!run || !stillOwns(run.runId)) {
             return;
           }
           for (const event of run.events ?? []) {
             const { phase, toolCallId, isError, result } = event.data;
             if (
               event.stream === "tool" &&
-              this.getPendingPrompt(pending.sessionId, event.runId) === pending &&
+              stillOwns(event.runId) &&
               typeof toolCallId === "string" &&
               (phase === "start" ||
                 (phase === "result" &&
@@ -178,19 +195,14 @@ export class AcpTranslatorPromptStream {
               await this.agentEvents.handleAgentEvent(event, "history");
             }
           }
-          if (missingTools.size > 0) {
+          if (missingTools.size > 0 && stillOwns(run.runId)) {
             await this.readCommittedReply(pending, undefined, missingTools);
           }
         })
         .catch((err: unknown) => this.log(`tool recovery failed: ${String(err)}`));
       pending.textLengthBeforeTool = snapshot
         .then(({ inFlightRun: run }) => {
-          if (
-            !sent ||
-            !run ||
-            this.getPendingPrompt(pending.sessionId, run.runId) !== pending ||
-            !run.text.startsWith(sent)
-          ) {
+          if (!sent || !run || !stillOwns(run.runId) || !run.text.startsWith(sent)) {
             return previous;
           }
           const end = run.events?.findLast(
@@ -229,6 +241,22 @@ export class AcpTranslatorPromptStream {
   }
 
   async handleGatewayEvent(evt: EventFrame): Promise<void> {
+    if (
+      evt.event === "session.message" ||
+      (evt.event === "chat" && asRecord(evt.payload).state === "final")
+    ) {
+      const { sessionKey, message, runId } = asRecord(evt.payload);
+      for (const pending of this.pendingPrompts.values()) {
+        if (!pending.yieldWait || pending.sessionKey !== sessionKey) {
+          continue;
+        }
+        if (evt.event === "session.message") {
+          await pending.yieldWait({ message });
+        } else if (typeof runId !== "string" || pending.run.routes.get(runId) !== "reply") {
+          await pending.yieldWait();
+        }
+      }
+    }
     if (evt.event === "chat.side_result") {
       const { sessionKey, runId, text, isError } = asRecord(evt.payload);
       if (
@@ -276,8 +304,9 @@ export class AcpTranslatorPromptStream {
         return;
       }
 
-      const pending = this.findPendingBySessionKey(sessionKey, runId);
-      if (!pending || pending.replyRunId) {
+      const pending = this.findPendingBySessionKey(sessionKey, runId, state);
+      const stoppedYield = pending?.yieldWait && (state === "aborted" || state === "error");
+      if (!pending || ((pending.reply || pending.yieldWait) && !stoppedYield)) {
         return;
       }
 
@@ -359,28 +388,17 @@ export class AcpTranslatorPromptStream {
       const atTokenLimit = isTokenLimit(payload.stopReason);
       if (state === "final") {
         const stopReason: StopReason = atTokenLimit ? "max_tokens" : "end_turn";
-        if (payload.message === undefined) {
-          const disconnectContext = pending.disconnectContext;
-          const { steerTargetRunId, unavailable } = await this.emitCommittedReplyRemainder(pending);
-          if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
-            return;
-          }
-          if (steerTargetRunId) {
-            void this.followSteerTarget(pending, steerTargetRunId);
-            return;
-          }
-          if (unavailable) {
-            if (pending.disconnectContext && pending.disconnectContext !== disconnectContext) {
-              return;
-            }
-            await this.finishPrompt(pending.sessionId, pending, stopReason, {
-              interruption: `Full reply recovery unavailable (${unavailable}). Check the session history.`,
-            });
-            return;
-          }
+        const missing = payload.message === undefined;
+        if (payload.yielded !== true) {
+          return this.finishChatFinal(pending, stopReason, missing);
         }
-        await this.finishPrompt(pending.sessionId, pending, stopReason);
-        return;
+        const terminalReply = missing ? pending.run.terminalReply : undefined;
+        const parent = terminalReply ? { terminalReply } : undefined;
+        return this.followYield(
+          pending,
+          () => this.finishChatFinal(pending, stopReason, missing, parent),
+          parent,
+        );
       }
       const interruption =
         typeof payload.errorMessage === "string" ? payload.errorMessage : undefined;
@@ -405,6 +423,38 @@ export class AcpTranslatorPromptStream {
     if (evt.event === "agent") {
       await this.agentEvents.handleAgentEvent(evt.payload, "live");
     }
+  }
+
+  private async finishChatFinal(
+    pending: AcpPendingPrompt,
+    stopReason: StopReason,
+    recoverText: boolean,
+    parent?: AcpAgentWaitResult,
+  ): Promise<void> {
+    if (recoverText) {
+      const disconnectContext = pending.disconnectContext;
+      const { steerTargetRunId, unavailable } = await this.emitCommittedReplyRemainder(
+        pending,
+        parent,
+      );
+      if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+        return;
+      }
+      if (steerTargetRunId) {
+        void this.followReplyRun(pending, steerTargetRunId);
+        return;
+      }
+      if (unavailable) {
+        if (pending.disconnectContext && pending.disconnectContext !== disconnectContext) {
+          return;
+        }
+        await this.finishPrompt(pending.sessionId, pending, stopReason, {
+          interruption: `Full reply recovery unavailable (${unavailable}). Check the session history.`,
+        });
+        return;
+      }
+    }
+    await this.finishPrompt(pending.sessionId, pending, stopReason);
   }
 
   async prompt(params: PromptRequest): Promise<PromptResponse> {
@@ -491,6 +541,7 @@ export class AcpTranslatorPromptStream {
           sessionKey: session.sessionKey,
           ...(session.ledgerSessionId ? { ledgerSessionId: session.ledgerSessionId } : {}),
           idempotencyKey: runId,
+          run: createPromptRun(runId),
           confirmAcceptance: () => {
             pending.sendAccepted = true;
             pending.confirmAcceptance = undefined;
@@ -742,7 +793,7 @@ export class AcpTranslatorPromptStream {
       return;
     }
 
-    const activePrompt = pending?.idempotencyKey === scopedRunId ? pending : undefined;
+    const activePrompt = this.getPendingPrompt(session.sessionId, scopedRunId);
     this.sessionStore.cancelActiveRun(session.sessionId, scopedRunId);
     if (activePrompt && this.claimPendingPrompt(activePrompt)) {
       activePrompt.resolve({ stopReason: "cancelled" });
@@ -750,7 +801,7 @@ export class AcpTranslatorPromptStream {
 
     await this.disconnects.abortGatewayRun(
       activePrompt?.sessionKey ?? session.sessionKey,
-      scopedRunId,
+      activePrompt?.run.runId ?? scopedRunId,
       abortTimeoutMs,
     );
     await Promise.all(closingAdmissions);
@@ -778,7 +829,7 @@ export class AcpTranslatorPromptStream {
     if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
       return false;
     }
-    this.agentEvents.clearApprovalRelaysForPrompt(pending.sessionId, pending.idempotencyKey);
+    this.agentEvents.clearApprovalRelaysForPrompt(pending);
     this.pendingPrompts.delete(pending.sessionId);
     if (this.messageSubscriptions.get(pending.sessionId) !== pending.messageSubscription) {
       void this.unsubscribeSessionMessages(pending.messageSubscription);
@@ -913,9 +964,12 @@ export class AcpTranslatorPromptStream {
     const noReply =
       result?.terminalReply?.disposition === "silent" ||
       result?.terminalReply?.disposition === "empty";
+    const toolOwner = pending.run;
+    let explicitYield: boolean | undefined;
+    let sawCompletion = false;
     const reply = await recoverTerminalReply({
       runId: activeReplyRunId(pending),
-      ...(pending.replyRunId ? { userTurnRunId: pending.idempotencyKey } : { followSteer: true }),
+      ...(pending.reply ? { userTurnRunId: pending.idempotencyKey } : { followSteer: true }),
       scope: { sessionKey: pending.sessionKey },
       result: noReply && recoverTools ? { ...result, terminalReply: undefined } : result,
       request: (method, params, requestSignal) =>
@@ -925,6 +979,13 @@ export class AcpTranslatorPromptStream {
       signal,
       onMessage: recoverTools
         ? (message) => {
+            // History can keep tool narration but omit NO_REPLY. The terminal
+            // disposition owns silence, even when recovery collected text.
+            if (pending.yieldedChildren?.size) {
+              explicitYield =
+                pendingYieldDecision(pending.yieldedChildren, message) ?? explicitYield;
+              sawCompletion ||= messageSubagentCompletions(message).length > 0;
+            }
             const blocks = message.role === "toolResult" ? [message] : message.content;
             for (const block of Array.isArray(blocks) ? blocks : []) {
               if (!isRecord(block)) {
@@ -1000,7 +1061,10 @@ export class AcpTranslatorPromptStream {
         }
       }
       for (const { data } of events.toSorted((a, b) => a.order - b.order)) {
-        if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
+        if (
+          this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending ||
+          pending.run !== toolOwner
+        ) {
           break;
         }
         const { phase, toolCallId } = data;
@@ -1012,7 +1076,7 @@ export class AcpTranslatorPromptStream {
         await this.agentEvents.handleAgentEvent(
           {
             sessionKey: pending.sessionKey,
-            runId: pending.idempotencyKey,
+            runId: toolOwner.runId,
             stream: "tool",
             data,
           },
@@ -1020,18 +1084,34 @@ export class AcpTranslatorPromptStream {
         );
       }
     }
-    return noReply ? { outputText: "" } : reply;
+    const stillWaiting =
+      pending.yieldedChildren !== undefined &&
+      pending.yieldedChildren.size > 0 &&
+      !reply.unavailable &&
+      (noReply || (!reply.outputText && !result?.terminalReply)) &&
+      (explicitYield ?? (sawCompletion && result?.terminalReply?.disposition === "silent"));
+    return { ...(noReply ? { outputText: "" } : reply), stillWaiting };
   }
 
   private async emitCommittedReplyRemainder(
     pending: AcpPendingPrompt,
+    result?: AcpAgentWaitResult,
   ): Promise<{ steerTargetRunId?: string; unavailable?: string }> {
-    const reply = await this.readCommittedReply(pending);
-    if (reply.steerTargetRunId || reply.unavailable === "history-request-failed") {
+    const reply = await this.readCommittedReply(pending, result);
+    if (
+      reply.steerTargetRunId ||
+      reply.unavailable === "history-request-failed" ||
+      (result && reply.unavailable)
+    ) {
       return reply;
     }
     const fullText = reply.outputText?.trimEnd() ?? "";
     const sent = await this.resolveSentReplyText(pending, fullText);
+    // ACP chunks are append-only. A changed parent reply needs a warning
+    // before the child starts, even when the replacement is shorter.
+    if (result?.terminalReply?.disposition === "visible" && !fullText.startsWith(sent)) {
+      return { unavailable: "reply-rewritten" };
+    }
     if (
       fullText.length <= sent.length ||
       !fullText.startsWith(sent) ||
@@ -1044,10 +1124,150 @@ export class AcpTranslatorPromptStream {
     return {};
   }
 
-  private async followSteerTarget(pending: AcpPendingPrompt, runId: string): Promise<void> {
-    pending.replyRunId = runId;
+  // Keep the original terminal action with the waiter. If a disconnect
+  // interrupts the first history read, a later read may find no child to follow.
+  private async followYield(
+    pending: AcpPendingPrompt,
+    finishWithoutChildren?: () => Promise<void>,
+    recoveredParent?: AcpAgentWaitResult,
+  ): Promise<void> {
+    if (pending.reply && !pending.yieldedChildren) {
+      return finishWithoutChildren?.();
+    }
+    const children = pending.yieldedChildren ?? new Map<string, string>();
+    const current = pending.run.runId;
+    const yieldedBy = finishWithoutChildren ? current : pending.run.yieldedBy;
+    if (finishWithoutChildren && pending.run.yieldedBy) {
+      // A new explicit yield supersedes the previous parent's abort route.
+      pending.run = createPromptRun(current);
+    }
+    const signal = this.sessionStore.getSession(pending.sessionId)?.abortController?.signal;
+    const withReadLock = createAsyncLock();
+    const active = () =>
+      pending.yieldWait === wait &&
+      this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending;
+    let successor: string | undefined;
+    let unsettledParent: AcpAgentWaitResult | undefined;
+    const match = (message: unknown) => {
+      successor ??= takeYieldSuccessor(children, message);
+      return Boolean(successor);
+    };
+    const resume = (runId: string) => {
+      pending.yieldWait = undefined;
+      pending.run = createPromptRun(runId, yieldedBy);
+      pending.sentText = undefined;
+      pending.retainedTextAfterReset = undefined;
+      pending.liveTextInterval = undefined;
+      pending.sentThought = undefined;
+      pending.streamMessage = undefined;
+      pending.textLengthBeforeTool = undefined;
+      pending.sentPreambles = undefined;
+      pending.preamblePreview = undefined;
+      pending.preambleNeedsSeparator = undefined;
+      void this.followReplyRun(pending, runId);
+      // An approval can precede its receipt or the reconnect history read.
+      // Only now can we associate the request with this prompt.
+      void this.agentEvents.recoverPendingApprovals(pending);
+    };
+    let queued = 0;
+    let interrupted = false;
+    const wait: NonNullable<AcpPendingPrompt["yieldWait"]> = (update) => {
+      const { message, parent } = update ?? {};
+      const context = pending.disconnectContext;
+      queued++;
+      return withReadLock(async () => {
+        queued--;
+        if (!active() || (parent && pending.disconnectContext !== context)) {
+          return;
+        }
+        if (parent) {
+          pending.disconnectContext = undefined;
+        }
+        // A receipt can arrive while agent.wait is still reconciling the
+        // parent. Keep the matched run until its tools and text are settled.
+        if ((message && !match(message) && !interrupted) || pending.disconnectContext) {
+          return;
+        }
+        try {
+          unsettledParent = parent ?? unsettledParent;
+          if (!successor) {
+            const messages = await readYieldHistory(
+              this.gateway,
+              pending.sessionKey,
+              pending.idempotencyKey,
+              signal,
+            );
+            if (!active() || pending.disconnectContext) {
+              return;
+            }
+            if (finishWithoutChildren) {
+              recordYieldedChildren(children, pending.run, messages);
+            }
+            if (!children.size) {
+              pending.yieldWait = undefined;
+              return finishWithoutChildren?.();
+            }
+            pending.yieldedChildren = children;
+            interrupted = false;
+            if (!messages.some(match) && message) {
+              match(message);
+            }
+          }
+          // No-child finals use the normal finish path above. For a handoff,
+          // settle the parent's tools and visible text once before changing runs.
+          if (unsettledParent?.terminalReply) {
+            await pending.recoverToolResults;
+            if (!active() || pending.disconnectContext) {
+              return;
+            }
+            const reply = await this.emitCommittedReplyRemainder(pending, unsettledParent);
+            if (!active() || pending.disconnectContext) {
+              return;
+            }
+            unsettledParent = undefined;
+            if (reply.unavailable) {
+              await this.emitInterruption(
+                pending,
+                `Full reply recovery unavailable (${reply.unavailable}). Check the session history.`,
+              );
+            }
+          }
+          if (successor && active() && !pending.disconnectContext) {
+            resume(successor);
+          }
+        } catch (error) {
+          // A live completion can invalidate a paged read while waiting on
+          // this lock. Match confirmed children first. A new event needs a
+          // fresh snapshot only if it cannot use the confirmed receipts.
+          if (queued) {
+            interrupted = true;
+            return;
+          }
+          if (active() && !pending.disconnectContext && !signal?.aborted) {
+            this.log(`yield recovery failed: ${String(error)}`);
+            await this.finishPrompt(pending.sessionId, pending, "end_turn", {
+              interruption: "Could not recover the subagent follow-up. Check the session history.",
+            });
+          }
+        }
+      });
+    };
+    pending.yieldWait = wait;
+    pending.disconnectContext = undefined;
+    return wait({ parent: recoveredParent });
+  }
+
+  private async followReplyRun(pending: AcpPendingPrompt, runId: string): Promise<void> {
+    // Reconnect can replace a waiter for the same run. Only the new poll
+    // may finish this prompt, including when the previous request rejects.
+    const reply = { runId };
+    pending.reply = reply;
     pending.disconnectContext = undefined;
     const signal = this.sessionStore.getSession(pending.sessionId)?.abortController?.signal;
+    const active = () =>
+      pending.reply === reply &&
+      !pending.disconnectContext &&
+      this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending;
     try {
       let result: AcpAgentWaitResult;
       do {
@@ -1056,13 +1276,23 @@ export class AcpTranslatorPromptStream {
           { runId },
           { timeoutMs: null, signal },
         );
-      } while (result.status === "timeout" && result.endedAt === undefined);
-      if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending) {
-        await this.settleRecoveredPrompt(pending, result);
-      }
+        if (result.status === "pending") {
+          await delay(250, undefined, { signal });
+        }
+        if (!active()) {
+          return;
+        }
+      } while (
+        result.status === "pending" ||
+        (result.status === "timeout" && result.endedAt === undefined)
+      );
+      await this.settleRecoveredPrompt(pending, result);
     } catch (err) {
-      this.log(`steered run ${runId} wait failed: ${String(err)}`);
-      if (!isGatewayCloseError(err) && !pending.disconnectContext && !signal?.aborted) {
+      if (!active()) {
+        return;
+      }
+      this.log(`reply run ${runId} wait failed: ${String(err)}`);
+      if (!isGatewayCloseError(err) && !signal?.aborted) {
         await this.finishPrompt(pending.sessionId, pending, "end_turn", {
           interruption: "Full reply recovery unavailable (wait-failed). Check the session history.",
         });
@@ -1075,9 +1305,34 @@ export class AcpTranslatorPromptStream {
     result: AcpAgentWaitResult,
     disconnectContext = pending.disconnectContext,
   ): Promise<void> {
+    const terminal = resolveAgentRunWaitTerminalFacts(result);
+    if (terminal?.status === "ok") {
+      if (pending.yieldWait) {
+        await pending.yieldWait({ parent: result });
+        return;
+      }
+      if (result.yielded === true) {
+        // A recovered yield proves acceptance even when the send ack was lost.
+        // Stop can settle the prompt before any child replies.
+        void pending.confirmAcceptance?.();
+        return this.followYield(
+          pending,
+          () => this.finishRecoveredPrompt(pending, result, terminal),
+          result,
+        );
+      }
+    }
+    return this.finishRecoveredPrompt(pending, result, terminal, disconnectContext);
+  }
+
+  private async finishRecoveredPrompt(
+    pending: AcpPendingPrompt,
+    result: AcpAgentWaitResult,
+    terminal: ReturnType<typeof resolveAgentRunWaitTerminalFacts>,
+    disconnectContext = pending.disconnectContext,
+  ): Promise<void> {
     const { sessionId } = pending;
     const disposition = result.terminalReply?.disposition;
-    const terminal = resolveAgentRunWaitTerminalFacts(result);
     const cancelled = terminal && classifyAgentRunTerminalOutcome(terminal) === "cancellation";
     if (disposition || cancelled) {
       void pending.confirmAcceptance?.();
@@ -1089,21 +1344,20 @@ export class AcpTranslatorPromptStream {
       }
     }
     const reply = await this.readCommittedReply(pending, result);
+    if (pending.disconnectContext !== disconnectContext) {
+      return;
+    }
+    if (terminal?.status === "ok" && reply.stillWaiting && !isTokenLimit(result.stopReason)) {
+      return this.followYield(pending);
+    }
     if (reply.steerTargetRunId) {
-      void this.followSteerTarget(pending, reply.steerTargetRunId);
+      void this.followReplyRun(pending, reply.steerTargetRunId);
       return;
     }
     if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {
         interruption: result.error?.trim() || "The run timed out before replying.",
       });
-    }
-    if (
-      reply.unavailable === "history-request-failed" &&
-      pending.disconnectContext &&
-      pending.disconnectContext !== disconnectContext
-    ) {
-      return;
     }
     const sentText = await this.resolveSentReplyText(pending, reply.outputText);
     if (!this.claimPendingPrompt(pending)) {
@@ -1148,23 +1402,27 @@ export class AcpTranslatorPromptStream {
   private findPendingBySessionKey(
     sessionKey: string,
     runId?: string,
+    state?: string,
   ): AcpPendingPrompt | undefined {
     for (const pending of this.pendingPrompts.values()) {
       if (pending.sessionKey !== sessionKey) {
         continue;
       }
-      if (runId && pending.idempotencyKey !== runId) {
+      if (!runId) {
+        if (!pending.yieldedChildren && !pending.yieldWait) {
+          return pending;
+        }
         continue;
       }
-      return pending;
+      const route = pending.run.routes.get(runId);
+      if (route === "reply" || (route === "abort" && pending.yieldWait && state === "aborted")) {
+        return pending;
+      }
     }
     if (runId) {
       for (const pending of this.pendingPrompts.values()) {
-        if (pending.idempotencyKey !== runId) {
+        if (pending.yieldedChildren || !pending.run.routes.has(runId)) {
           continue;
-        }
-        if (pending.sessionKey === sessionKey) {
-          return pending;
         }
         this.log(`session key reconciled: ${pending.sessionKey} -> ${sessionKey}`);
         pending.sessionKey = sessionKey;

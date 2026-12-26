@@ -26,6 +26,27 @@ const recover = (request: RecoveryRequest, terminal: unknown = result) =>
     signal: new AbortController().signal,
   });
 
+it("delivers matching tools when history omits the assistant without claiming a reply", async () => {
+  const tool = { role: "toolResult", toolCallId: "tool", __openclaw: { runId: "run" } };
+  const onMessage = vi.fn();
+  const replay = (terminal: unknown) =>
+    recoverTerminalReply({
+      runId: "run",
+      scope,
+      result: terminal,
+      signal: new AbortController().signal,
+      request: async () => ({
+        sessionId: "session",
+        messages: [unrelated, { ...tool, __openclaw: { runId: "other" } }, tool],
+      }),
+      onMessage,
+    });
+  await expect(replay(result)).resolves.toEqual({ unavailable: "reply-not-found" });
+  expect(onMessage).not.toHaveBeenCalled();
+  await expect(replay({})).resolves.toEqual({ unavailable: "reply-not-found" });
+  expect(onMessage.mock.calls).toEqual([[tool]]);
+});
+
 it("recovers native tool results across pages back to the submitted prompt", async () => {
   const user = (content: unknown) => ({ role: "user", content, __openclaw: { runId: "run" } });
   const read = (id: string, content = id, truncated = true) => ({
