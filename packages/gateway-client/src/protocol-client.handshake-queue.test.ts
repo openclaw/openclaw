@@ -420,22 +420,50 @@ it("does not release held requests when async hello acceptance retires its socke
   expect(client.hasPendingRequests).toBe(false);
 });
 
-it("keeps the public history timeout while a longer handshake holds dispatch", async () => {
-  const { client, connection } = startProtocolHarness({ connectTimeoutMs: 65_000 });
+it.each([false, true])(
+  "expires queued history before a late hello (opening: %s)",
+  async (opening) => {
+    const { client, connection } = startProtocolHarness({ connectTimeoutMs: 65_000 });
+    receiveConnectChallenge(connection);
+    const expired = vi.fn();
+    void getGatewaySessionMessageSubscriptionCoordinator(client)
+      .acquire("main", {
+        initialHistory: { limit: 24 },
+        opening: opening ? { deadline: performance.now() + 30_000, timeoutMs: 45_000 } : undefined,
+      })
+      .catch(expired);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(expired).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(expired).toHaveBeenCalledWith(
+      expect.objectContaining({ timeoutMs: 30_000, requestSent: false }),
+    );
+    receiveHello(connection);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.frames.map((frame) => frame.method)).toEqual(["connect"]);
+  },
+);
+
+it("keeps history without requesting approvals when the access check rejects before hello", async () => {
+  const { client, connection } = startProtocolHarness();
   receiveConnectChallenge(connection);
-  const expired = vi.fn();
-  void getGatewaySessionMessageSubscriptionCoordinator(client)
-    .acquire("main", { initialHistory: { limit: 24 } })
-    .catch(expired);
-  await vi.advanceTimersByTimeAsync(29_999);
-  expect(expired).not.toHaveBeenCalled();
+  const history = getGatewaySessionMessageSubscriptionCoordinator(client).acquire("main", {
+    initialHistory: { limit: 24 },
+    signal: new AbortController().signal,
+    opening: { approvals: Promise.reject(new Error("connection closed")) },
+  });
   await vi.advanceTimersByTimeAsync(1);
-  expect(expired).toHaveBeenCalledWith(
-    expect.objectContaining({ timeoutMs: 30_000, requestSent: false }),
-  );
   receiveHello(connection);
   await vi.advanceTimersByTimeAsync(0);
-  expect(connection.frames.map((frame) => frame.method)).toEqual(["connect"]);
+  expect(connection.frames.map((frame) => frame.method)).toEqual([
+    "connect",
+    "sessions.messages.subscribe",
+  ]);
+  const frame = lastFrame(connection);
+  expect(frame).toHaveProperty("params.initialHistory.limit", 24);
+  expect(frame).not.toHaveProperty("params.includeApprovals");
+  respond(connection, frame.id, { key: "main" });
+  await expect(history).resolves.toMatchObject({ key: "main" });
 });
 
 it("keeps a bundled subscription's response window when hello holds its dispatch", async () => {

@@ -57,6 +57,7 @@ type SessionMessageSubscriptionResponse = {
 type PendingSubscription = GatewaySessionMessageSubscriptionOptions & {
   historyResult?: GatewaySessionInitialHistoryResult;
   sent?: boolean;
+  shareUntil?: number;
   deadline?: number;
 };
 
@@ -153,14 +154,18 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     if (!normalizedKey) {
       throw new Error("Session message subscription requires a session key");
     }
-    const waiter: PendingSubscription = { ...options, deadline: options.opening?.deadline };
+    const { opening } = options;
+    const waiter: PendingSubscription = {
+      ...options,
+      deadline: opening?.deadline,
+      opening: opening && { ...opening, approvals: opening.approvals?.catch(() => false) },
+    };
     const agentId = waiter.agentId?.trim() || null;
     const scopeAgentId = normalizedAgentScope(agentId);
     const signal = waiter.signal;
     const narration = waiter.mode === "narration";
     const includeApprovals = waiter.includeApprovals === true;
     const includeLiveToolOutput = waiter.includeLiveToolOutput === true;
-    const { opening } = waiter;
     const joinDeadline = performance.now() + DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
     const timeout = () => openingTimeout(opening ? 0 : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
     const bounded = <T>(work: Promise<T>) =>
@@ -240,7 +245,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const upgrade = includeApprovals || includeLiveToolOutput || (!narration && existing.mode);
       const separate =
         opening ||
-        (owner && ((owner.signal && !owner.sent) || (existing.admission !== "pending" && upgrade)));
+        (owner &&
+          ((owner.signal && !owner.sent) ||
+            (owner.shareUntil ?? Infinity) < joinDeadline ||
+            (existing.admission !== "pending" && upgrade)));
       const blocking = existing.release ?? (separate && (replay?.ready ?? existing.wireRequest));
       if (!blocking) {
         entry = existing;
@@ -254,7 +262,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       await bounded<unknown>(blocking.catch(() => undefined));
     }
 
-    const interrupted = entry.repair && entry.handles.size;
+    const interrupted = entry.repair && (entry.handles.size || waiter.deadline !== undefined);
     entry.pending.add(waiter);
     try {
       if (needsAdmission) {
@@ -751,6 +759,16 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     };
     const bounded =
       opening && Number.isFinite(timeoutMs) && (initialHistory || includeLiveToolOutput);
+    if (owner && bounded && initialHistory) {
+      owner.shareUntil = performance.now() + timeoutMs;
+    }
+    const initialHistoryResponseWindow = !bounded
+      ? true
+      : !Number.isFinite(remaining)
+        ? "afterHello"
+        : start
+          ? { beforeHelloMs: remaining }
+          : false;
     return this.#client.request<
       SessionMessageSubscriptionResponse & {
         agentId?: string | null;
@@ -772,7 +790,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         ...(bounded && signal ? { signal, retainSentResultOnAbort: true } : {}),
         ...(bounded || background ? { background: true } : {}),
         ...(bounded && (start || signal) ? { onSent } : {}),
-        ...(initialHistory ? { initialHistoryResponseWindow: bounded ? "afterHello" : true } : {}),
+        ...(initialHistory ? { initialHistoryResponseWindow } : {}),
       },
     );
   }
