@@ -452,7 +452,7 @@ it.each(["timestamps", "gitCommit", "npmSelector", "clawhubSelector"] as const)(
   },
 );
 
-it.each(["queued", "uncertain", "partial"] as const)(
+it.each(["queued", "queued after a load warning", "uncertain", "partial"] as const)(
   "settles plugin activation without reinstalling (%s)",
   async (outcome) => {
     await useState("openclaw-boot-plugin-retry-");
@@ -460,10 +460,18 @@ it.each(["queued", "uncertain", "partial"] as const)(
     await writes.finishUpdateRunAsync(prior.runId, { status: "succeeded" });
     await writes.recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    if (outcome === "queued after a load warning") {
+      await writes.recordUpdateRunStepAsync(run.runId, {
+        step: "plugins",
+        status: "failed",
+        failureFacts: [createPluginMaintenanceRetry("load", ["other-plugin"]).fact],
+      });
+    }
     await writes.finishUpdateRunAsync(run.runId, {
       status: "succeeded",
       after: { version: VERSION },
     });
+    const queued = outcome.startsWith("queued");
     const targets = [{ pluginId: "example", installHash: "1".repeat(64) }];
     vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
       stdout: JSON.stringify(
@@ -493,10 +501,12 @@ it.each(["queued", "uncertain", "partial"] as const)(
     }
     vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
 
-    if (outcome === "queued") {
+    if (queued) {
       const registry = createEmptyPluginRegistry();
       registry.plugins.push(
-        createPluginRecord({ id: "example", status: "error", activated: true, enabled: true }),
+        ...["example", "other-plugin"].map((id) =>
+          createPluginRecord({ id, status: "error", activated: true, enabled: true }),
+        ),
       );
       setActivePluginRegistry(registry, "queued", "default");
       onTestFinished(resetPluginRuntimeStateForTest);
@@ -511,7 +521,7 @@ it.each(["queued", "uncertain", "partial"] as const)(
       steps: expect.arrayContaining([
         expect.objectContaining({
           step: "plugins",
-          status: outcome === "uncertain" ? "failed" : "completed",
+          status: ["queued", "partial"].includes(outcome) ? "completed" : "failed",
           ...(outcome === "queued"
             ? { detail: expect.stringContaining("example replacement waits for running turns") }
             : {}),
@@ -869,11 +879,11 @@ it("keeps an earlier plugin update failure until a retry confirms recovery", asy
   expect(await getUpdateRunAsync(run.runId)).toMatchObject({ status: "succeeded" });
   expect(await summary()).toContain("earlier-plugin");
 
-  setActivePluginRegistry(createEmptyPluginRegistry(), "loaded", "default");
   command.resolve(maintenance([{ reason: "plugin-config-conflict", message: "Deferred." }]));
   await Promise.all(backgroundWork);
   expect(await summary()).toContain("earlier-plugin");
 
+  setActivePluginRegistry(createEmptyPluginRegistry(), "loaded", "default");
   vi.mocked(runCommandWithTimeout).mockResolvedValueOnce(maintenance([]));
   await bootReady();
   await Promise.all(backgroundWork);
