@@ -44,6 +44,7 @@ import type { WorkerWriteOperationContext } from "../../state/worker-operation-r
 import { withEnv } from "../../test-utils/env.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { createExternalAuthRuntime } from "./external-auth.js";
+import { resolveApiKeyForProfile } from "./oauth.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import { coercePersistedAuthProfileStore } from "./persisted-store.js";
 import { deleteAuthProfileJsonCell, writeAuthProfileJsonCell } from "./sqlite-json-write.js";
@@ -672,6 +673,43 @@ describe.each(["shared-state", "agent"] as const)("%s released SDK credential wr
 });
 
 describe("prepared persisted credential readers", () => {
+  it("does not report a failed OAuth refresh when shared credential authority was lost before refresh", async () => {
+    const current = fixture("shared-state");
+    useReaderEnvironment(current);
+    const profiles = Object.fromEntries(
+      ["openai:default", "openai:other"].map((id) => [
+        id,
+        {
+          type: "oauth" as const,
+          provider: "openai",
+          authFlow: "chatgpt-token-sharing" as const,
+          access: `synthetic-${id}`,
+          refresh: `synthetic-refresh-${id}`,
+          expires: Date.now() + 3_600_000,
+        },
+      ]),
+    );
+    const saved = { version: 1, profiles };
+    current.transact(({ db }) => writeAuthProfileJsonCell(db, "store", "shared-state", saved));
+    beginAuthProfileCredentialBatch(current.context).finish(false);
+    const admission = vi.fn();
+    await Promise.all(
+      Object.keys(profiles).map(async (id) => {
+        await expect(
+          resolveApiKeyForProfile({
+            cfg: {},
+            profileId: id,
+            store: saved,
+            assertRefreshAdmission: admission,
+          }),
+        ).rejects.toMatchObject({
+          message: "Auth profile credential authority is unavailable; retry after owner recovery",
+        });
+      }),
+    );
+    expect(admission).not.toHaveBeenCalled();
+  });
+
   it.each(["committed", "unknown"] as const)(
     "waits for an in-flight catalog publication before preparing credentials (%s)",
     async (outcome) => {
