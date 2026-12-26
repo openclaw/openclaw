@@ -120,9 +120,46 @@ describe("createTeamsReplyStreamController", () => {
     const finalizing = ctrl.finalize();
     stream.acknowledge("**Status**");
     await expect(finalizing).resolves.toEqual({
-      visibleReplySent: false,
+      ...acknowledged,
+      content: "**Status**",
       logicalContent: text,
       fallbackPayload: { text },
+    });
+  });
+
+  it("credits a late original chunk while its replacement is queued", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "Done" });
+    ctrl.onPartialReply({ text: "Done earlier" });
+    const text = "Done now";
+    ctrl.onPartialReply({ text });
+    expect(ctrl.preparePayload({ text })).toBeUndefined();
+    stream.acknowledge("Done");
+    stream.close.mockRejectedValueOnce(new Error("close failed"));
+    await expect(ctrl.finalize()).resolves.toEqual({
+      ...acknowledged,
+      content: "Done",
+      logicalContent: text,
+      postNativePayloads: [{ text: " now" }],
+    });
+  });
+
+  it("retires the original offsets on a repeated replacement acknowledgement", async () => {
+    const stream = makeAcknowledgedStream();
+    const ctrl = makeController(stream);
+    ctrl.onPartialReply({ text: "# Status\n" });
+    const text = "**Status**";
+    expect(stream.emit.mock.calls).toEqual([[text]]);
+    ctrl.onPartialReply({ text });
+    expect(ctrl.preparePayload({ text })).toBeUndefined();
+    stream.acknowledge(text);
+    stream.acknowledge(text);
+    stream.close.mockRejectedValueOnce(new Error("close failed"));
+    await expect(ctrl.finalize()).resolves.toEqual({
+      ...acknowledged,
+      content: text,
+      logicalContent: text,
     });
   });
 

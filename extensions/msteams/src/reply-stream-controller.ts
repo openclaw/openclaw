@@ -168,34 +168,35 @@ export function createTeamsReplyStreamController(params: {
 
   if (typeof streamEvents?.on === "function" && typeof streamEvents.off === "function") {
     streamChunkSubscription = streamEvents.on("chunk", (activity) => {
-      const replacementAcknowledgementPending =
-        replacementTextAwaitingAcknowledgement !== undefined;
-      const replacementAcknowledgement =
-        typeof activity.text === "string" &&
-        replacementAcknowledgementPending &&
-        activity.text === replacementTextAwaitingAcknowledgement?.text;
+      const { text } = activity;
       if (
         activity.type !== "typing" ||
         activity.channelData?.streamType !== "streaming" ||
         !activity.id ||
-        !activity.text ||
-        (acknowledgedStreamId !== undefined && activity.id !== acknowledgedStreamId) ||
-        (replacementAcknowledgementPending
-          ? !replacementAcknowledgement
-          : !activity.text.startsWith(acknowledgedText)) ||
-        (!replacementAcknowledgement && !emittedText.startsWith(activity.text))
+        !text ||
+        (acknowledgedStreamId !== undefined && activity.id !== acknowledgedStreamId)
+      ) {
+        return;
+      }
+
+      // Clearing the SDK queue cannot retract a request already in flight. Keep the
+      // original offsets until Teams accepts the replacement, then retire them together.
+      const pending = replacementTextAwaitingAcknowledgement;
+      if (pending && text === pending.text) {
+        renderedSourceLengths.clear();
+        recordEmission(pending.logicalText, text);
+        replacementTextAwaitingAcknowledgement = undefined;
+      } else if (
+        !text.startsWith(acknowledgedText) ||
+        !emittedText.startsWith(text) ||
+        (pending && !renderedSourceLengths.has(text.length))
       ) {
         return;
       }
       acknowledgedStreamId = activity.id;
-      acknowledgedText = activity.text;
-      acknowledgedLogicalText = replacementAcknowledgement
-        ? replacementTextAwaitingAcknowledgement!.logicalText
-        : emittedRawText.slice(0, renderedSourceLengths.get(activity.text.length) ?? 0) ||
-          activity.text;
-      if (replacementAcknowledgement) {
-        replacementTextAwaitingAcknowledgement = undefined;
-      }
+      acknowledgedText = text;
+      acknowledgedLogicalText =
+        emittedRawText.slice(0, renderedSourceLengths.get(text.length) ?? 0) || text;
     });
   }
 
@@ -257,8 +258,6 @@ export function createTeamsReplyStreamController(params: {
     replacementTextAwaitingAcknowledgement = { text: activity.text!, logicalText: text };
     activeStream.emit(activity);
     queuedFinalActivity = activity;
-    emittedText = activity.text!;
-    emittedRawText = text;
   };
 
   const renderStreamText = (text: string) => finalStreamActivity(text).text ?? "";
