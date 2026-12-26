@@ -418,7 +418,7 @@ describe("sessions_send communication boundary", () => {
       }
       const input = () => operation(run, endpoint("peer"));
       if (kind === "linked source") {
-        await denied(input(), "lineage changed");
+        await denied(input(), "deleted or replaced");
       } else {
         await delivered(input());
         state.config.session = { communication: { send: "never" } };
@@ -705,8 +705,10 @@ describe("sessions_send communication boundary", () => {
         ]);
       }
       state.rows.delete("agent:main:creator");
+      const orphaned = direction === "send" ? operation(creator) : operation(undefined, creator);
+      orphaned.callGateway.mockClear();
       await denied(
-        direction === "send" ? operation(creator) : operation(undefined, creator),
+        orphaned,
         "Session agent:main:first cannot exchange messages: the session that created it was deleted or replaced.",
       );
     },
