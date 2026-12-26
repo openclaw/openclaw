@@ -23,6 +23,31 @@ it("shares sealed rows in new transcript snapshots after the freezer memo rotate
   }
 });
 
+it("detaches sparse history with ordinary and inherited field names", () => {
+  const content = { text: "retained" };
+  const message = { role: "user", content };
+  Object.defineProperty(message, "__proto__", { value: content, enumerable: true });
+  const messages: Array<typeof message> = [];
+  messages.length = 4;
+  messages[1] = Object.freeze(message);
+
+  const cloned = cloneTranscriptView(messages, { shareImmutablePayloads: false });
+  expect(cloned).toHaveLength(4);
+  expect(Object.keys(cloned)).toEqual(["1"]);
+  const copy = cloned[1]!;
+  expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+  expect(Object.getOwnPropertyDescriptor(copy, "__proto__")).toEqual({
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value: copy.content,
+  });
+  expect(Reflect.get(copy, "__proto__")).toBe(copy.content);
+  copy.content.text = "edited";
+  copy.role = "assistant";
+  expect(message).toMatchObject({ role: "user", content: { text: "retained" } });
+});
+
 it.each([true, false])(
   "preserves own symbol data and descriptors (sharing=%s)",
   (shareImmutablePayloads) => {
