@@ -12,6 +12,7 @@ import {
   steerRealtimeTalkActiveConsult,
   shouldAutoControlRealtimeVoiceAgentText,
   shouldInterruptRealtimeTalkControlResponse,
+  subscribeTalkGatewayEvent,
   submitRealtimeTalkAgentControl,
   submitRealtimeTalkConsult,
   type RealtimeTalkTranscript,
@@ -39,7 +40,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private peer: RTCPeerConnection | null = null;
   private channel: RTCDataChannel | null = null;
   private readonly input = this.ctx.input;
-  private readonly publicCaptions = new Set<RealtimeTalkTranscript["role"]>();
   private unsubscribeCaptions?: () => void;
   private audio: HTMLAudioElement | null = null;
   private inputMeter: RealtimeTalkMediaStreamMeter | null = null;
@@ -79,6 +79,12 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     this.startupError = null;
     const peer = new RTCPeerConnection();
     this.peer = peer;
+    if (
+      this.session.provider === "openai" &&
+      this.session.model?.toLowerCase().startsWith("gpt-live-")
+    ) {
+      this.watchPublicCaptions();
+    }
     this.audio = document.createElement("audio");
     this.audio.autoplay = true;
     this.audio.muted = false;
@@ -284,8 +290,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       case "session.input_transcript.delta":
       case "session.output_transcript.delta": {
         const role = event.type === "session.input_transcript.delta" ? "user" : "assistant";
-        if (this.emitTranscript(role, event.delta, false, undefined, "verbatim")) {
-          this.watchPublicCaption(role);
+        if (!this.unsubscribeCaptions) {
+          this.emitTranscript(role, event.delta, false, undefined, "verbatim");
         }
         return;
       }
@@ -432,37 +438,46 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
-  // Public Live emits unkeyed fragments. Only the Gateway final knows the saved row's ID.
-  private watchPublicCaption(liveRole: RealtimeTalkTranscript["role"]): void {
+  // Public Live media fragments have no item ID. Consume deltas and saved
+  // finals on one ordered connection so late media cannot reopen a caption.
+  private watchPublicCaptions(): void {
     const { client, voiceSessionId, callbacks } = this.ctx;
     if (!voiceSessionId) {
       return;
     }
-    this.publicCaptions.add(liveRole);
-    this.unsubscribeCaptions ??= client.addEventListener?.(({ event, payload }) => {
-      const call = event === "talk.event" ? asOptionalRecord(payload) : undefined;
-      if (call?.voiceSessionId !== voiceSessionId) {
+    this.unsubscribeCaptions = subscribeTalkGatewayEvent(client, "talk.event", (payload) => {
+      const call = asOptionalRecord(payload);
+      const frame = asOptionalRecord(call?.talkEvent);
+      if (call?.voiceSessionId !== voiceSessionId || frame?.sessionId !== voiceSessionId) {
         return;
       }
-      const frame = asOptionalRecord(call.talkEvent);
-      if (frame?.final !== true || frame.sessionId !== voiceSessionId) {
-        return;
-      }
-      const role =
-        frame.type === "output.text.done"
-          ? "assistant"
-          : frame.type === "transcript.done"
-            ? "user"
-            : undefined;
       const { text, transcriptId } = asOptionalRecord(frame.payload) ?? {};
-      if (
-        role &&
-        typeof text === "string" &&
-        typeof transcriptId === "string" &&
-        transcriptId &&
-        this.publicCaptions.delete(role)
-      ) {
-        callbacks.onTranscript?.({ role, text, transcriptId, final: true, textMode: "snapshot" });
+      if (typeof text !== "string" || !text) {
+        return;
+      }
+      switch (frame.type) {
+        case "output.text.delta":
+        case "transcript.delta":
+          this.emitTranscript(
+            frame.type === "transcript.delta" ? "user" : "assistant",
+            text,
+            false,
+            undefined,
+            "verbatim",
+          );
+          break;
+        case "output.text.done":
+        case "transcript.done":
+          if (frame.final === true && typeof transcriptId === "string" && transcriptId) {
+            const role = frame.type === "transcript.done" ? "user" : "assistant";
+            callbacks.onTranscript?.({
+              role,
+              text,
+              transcriptId,
+              final: true,
+              textMode: "snapshot",
+            });
+          }
       }
     });
   }

@@ -27,6 +27,7 @@ function savedCaptionPosition(
   positions: ReadonlyMap<string, number>,
   id: string,
 ) {
+  const capturedAt = positions.get(id)!;
   let to = from;
   while (to > 0) {
     const row = result[to - 1];
@@ -39,14 +40,28 @@ function savedCaptionPosition(
     }
     // A second call can finish saving while the first call is draining.
     const position = positions.get(previous);
-    if (position !== undefined && position > positions.get(id)!) {
+    if (position !== undefined && position > capturedAt) {
       to--;
       continue;
     }
     if (anchors.get(previous) === anchor) {
       break;
     }
-    if (previous.startsWith("voice:") || position !== undefined) {
+    if (position !== undefined) {
+      // As for live speech, follow adjacent earlier captions even when the
+      // reply started before the question saved and has a different anchor.
+      for (let index = to - 2; index >= 0; index--) {
+        const before = persistedMessageEntryId(result[index]);
+        if (before === anchor) {
+          return to;
+        }
+        if (!before || (positions.get(before) ?? capturedAt) >= capturedAt) {
+          return from;
+        }
+      }
+      return anchor === null ? to : from;
+    }
+    if (previous.startsWith("voice:")) {
       return from;
     }
     to--;
