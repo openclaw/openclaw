@@ -40,6 +40,19 @@ describe("slack directory live cursor pagination", () => {
     expect(slackClientMocks.usersList).toHaveBeenCalledTimes(2);
   });
 
+  it("matches a member ID prefix across pages before applying the peer limit", async () => {
+    slackClientMocks.usersList
+      .mockResolvedValueOnce({
+        members: [{ id: "U9012ABCDE", name: "team012" }],
+        response_metadata: { next_cursor: "cursor-1" },
+      })
+      .mockResolvedValueOnce({ members: [{ id: "U012ABCDEF" }, { id: "U001GHIJKL" }] });
+
+    const rows = await listSlackDirectoryPeersLive({ ...params, query: "U0", limit: 1 });
+
+    expect(rows.map((row) => row.id)).toEqual(["user:U012ABCDEF"]);
+  });
+
   it("rejects a repeated users.list cursor instead of paginating forever", async () => {
     slackClientMocks.usersList.mockResolvedValue({
       members: [],
