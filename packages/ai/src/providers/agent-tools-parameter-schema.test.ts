@@ -168,9 +168,9 @@ it("inlines malformed and encoded references and removes unused definitions", ()
   }
 });
 
-it("retains Responses payload inlining", () => {
+it("keeps an enum beside $ref when inlining a Responses tool parameter", () => {
   const schema = {
-    ...closed({ value: { ...reference("value"), description: "Value" } }),
+    ...closed({ value: { ...reference("value"), description: "Value", enum: ["red", "blue"] } }),
     $defs: { value: { type: "string", maxLength: 10 } },
   };
   const normalized = normalize(schema, openai);
@@ -179,10 +179,232 @@ it("retains Responses payload inlining", () => {
   const [tool] = convertTools(tools, { strict: false });
   expect(tool).toMatchObject({
     strict: false,
-    parameters: object({ value: { type: "string", maxLength: 10, description: "Value" } }),
+    parameters: object({
+      value: { type: "string", maxLength: 10, description: "Value", enum: ["red", "blue"] },
+    }),
   });
   expect(JSON.stringify(tool)).not.toContain('"$ref"');
   expect(tool?.parameters).not.toHaveProperty("$defs");
+});
+
+it("validates fields from both the referenced object and the properties beside $ref", () => {
+  const parameters = normalize({
+    ...required({
+      weather: {
+        ...reference("place"),
+        properties: { unit: { ...reference("unit"), enum: ["C", "K"] } },
+        required: ["unit"],
+      },
+    }),
+    $defs: {
+      place: required({ city: { type: "string" } }),
+      unit: { type: "string", enum: ["C", "F"] },
+    },
+  });
+  const weather = { city: "Paris", unit: "C" };
+  expect(validate(parameters, { weather })).toEqual({ weather });
+  expect(() => validate(parameters, { weather: { unit: "C" } })).toThrow(/city/);
+  expect(() => validate(parameters, { weather: { city: "Paris" } })).toThrow(/unit/);
+  expect(() => validate(parameters, { weather: { ...weather, unit: "F" } })).toThrow(/unit/);
+  expect(() => validate(parameters, { weather: { ...weather, unit: "K" } })).toThrow(/unit/);
+});
+
+it.each(["anyOf", "oneOf"])("keeps a required reference beside a root %s", (keyword) => {
+  const parameters = normalize({
+    ...reference("place"),
+    $defs: { place: { ...required({ city: { type: "string" } }), maxProperties: 2 } },
+    [keyword]: ["C", "F"].map((unit) => required({ unit: { const: unit } })),
+  });
+  const weather = { city: "Paris", unit: "C" };
+  expect(validate(parameters, weather)).toEqual(weather);
+  expect(() => validate(parameters, { unit: "C" })).toThrow(/city/);
+  expect(() => validate(parameters, { city: "Paris" })).toThrow(/unit/);
+  expect(() => validate(parameters, { ...weather, extra: true })).toThrow();
+});
+
+it.each(["anyOf", "oneOf"])("ignores false when counting required %s fields", (keyword) => {
+  const parameters = normalize({
+    [keyword]: [false, required({ city: { type: "string" } })],
+  });
+  expect(validate(parameters, { city: "Oslo" })).toEqual({ city: "Oslo" });
+  expect(() => validate(parameters, {})).toThrow(/city/);
+});
+
+it("keeps the root requirements when a union has an empty alternative", () => {
+  const parameters = normalize({
+    ...reference("place"),
+    $defs: { place: required({ city: { type: "string" } }) },
+    anyOf: [required({ unit: { type: "string" } }), {}],
+  });
+  expect(validate(parameters, { city: "Paris" })).toEqual({ city: "Paris" });
+  expect(Compile(parameters).Check({ city: "Paris", unit: 1 })).toBe(true);
+  expect(() => validate(parameters, { unit: "C" })).toThrow(/city/);
+});
+
+it.each(["anyOf", "oneOf"])(
+  "keeps later %s alternatives callable on a declared field",
+  (keyword) => {
+    const parameters = normalize({
+      ...object({ city: { type: "string", minLength: 3 } }),
+      [keyword]: ["^P", "^O"].map((pattern) => required({ city: { type: "string", pattern } })),
+    });
+    for (const city of ["Paris", "Oslo"]) {
+      expect(validate(parameters, { city })).toEqual({ city });
+    }
+    for (const city of ["Os", "Berlin"]) {
+      expect(() => validate(parameters, { city })).toThrow(/city/);
+    }
+    expect(() => validate(parameters, {})).toThrow(/city/);
+  },
+);
+
+it("keeps the closed set of names when a pattern admits a union field", () => {
+  const root = {
+    ...closed({ id: { type: "string" } }),
+    patternProperties: { "^ci": { type: "string" } },
+  };
+  for (const key of ["city", "other"]) {
+    const parameters = normalize(
+      { ...root, anyOf: ["Paris", "Oslo"].map((value) => required({ [key]: { const: value } })) },
+      { modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] } },
+    );
+    const validator = Compile(parameters);
+    expect(validator.Check({ id: "1", [key]: "Oslo" })).toBe(key === "city");
+    expect(validator.Check({ id: "1" })).toBe(false);
+    expect(validator.Check({ [key]: "Paris" })).toBe(false);
+  }
+});
+
+it("does not expand a referenced enum with the alternatives of a root union", () => {
+  const parameters = normalize({
+    ...reference("place"),
+    $defs: { place: required({ city: { type: "string", enum: ["Paris", "Rome"] } }) },
+    anyOf: ["Paris", "Oslo"].map((city) => required({ city: { const: city } })),
+  });
+  expect(validate(parameters, { city: "Paris" })).toEqual({ city: "Paris" });
+  expect(() => validate(parameters, { city: "Oslo" })).toThrow(/city/);
+  expect(() => validate(parameters, { city: "Rome" })).toThrow(/city/);
+});
+
+it("keeps the original constraints when a provider strips allOf", () => {
+  const parameters = normalize(
+    {
+      ...required({
+        place: {
+          ...reference("place"),
+          properties: { city: { minLength: 2 }, unit: { type: "string" } },
+          required: ["city", "unit"],
+        },
+        code: { ...reference("code"), maxLength: 2, enum: ["en", "zh", "en-US"] },
+      }),
+      $defs: {
+        place: {
+          ...required({ city: { type: "string", minLength: 1 } }),
+          additionalProperties: true,
+        },
+        code: { type: "string", maxLength: 5, enum: ["en", "fr", "en-US"] },
+      },
+    },
+    { modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] } },
+  );
+  const place = { city: "Paris", unit: "C" };
+  expect(validate(parameters, { place, code: "en" })).toEqual({ place, code: "en" });
+  expect(() => validate(parameters, { place: { unit: "C" }, code: "en" })).toThrow(/city/);
+  expect(() => validate(parameters, { place: { city: "Paris" }, code: "en" })).toThrow(/unit/);
+  expect(() => validate(parameters, { place: { ...place, city: "P" }, code: "en" })).toThrow(
+    /city/,
+  );
+  expect(() => validate(parameters, { place, code: "en-US" })).toThrow(/code/);
+  expect(() => validate(parameters, { place, code: "zh" })).toThrow(/code/);
+  expect(() => validate(parameters, { place, code: "fr" })).toThrow(/code/);
+});
+
+it("projects referenced allOf fields before applying the OpenAI compatibility filter", () => {
+  const location = {
+    ...object({ city: { type: "string" } }),
+    allOf: [{ properties: { country: { type: "string" } } }],
+    unevaluatedProperties: false,
+  };
+  const parameters = normalize(
+    {
+      ...required({
+        weather: { ...reference("place"), minProperties: 2, unevaluatedProperties: false },
+      }),
+      $defs: { place: location },
+    },
+    { ...openai, modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] } },
+  );
+  const weather = { city: "Oslo", country: "Norway" };
+  expect(validate(parameters, { weather })).toEqual({ weather });
+  expect(() => validate(parameters, { weather: { city: "Oslo" } })).toThrow();
+  expect(() => validate(parameters, { weather: { ...weather, other: true } })).toThrow();
+});
+
+it("keeps unevaluatedProperties scoped to the definition that declared it", () => {
+  const place = required({ city: { type: "string" } });
+  const weather = { ...reference("place"), properties: { unit: { type: "string" } } };
+  const options = { modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] } };
+  const project = (target: TSchema, field: TSchema) =>
+    Compile(
+      normalize(
+        {
+          ...required({ weather: field }),
+          $defs: { place: target },
+        },
+        options,
+      ),
+    );
+  const closedDefinition = project({ ...place, unevaluatedProperties: false }, weather);
+  const extended = project(place, { ...weather, unevaluatedProperties: false });
+  const input = { weather: { city: "Paris", unit: "C" } };
+  expect(closedDefinition.Check({ weather: { city: "Paris" } })).toBe(true);
+  expect(closedDefinition.Check(input)).toBe(false);
+  for (const target of [
+    { ...place, additionalProperties: false },
+    { ...place, unevaluatedProperties: false, anyOf: [{ required: ["city"] }] },
+  ]) {
+    const closedBoth = project(target, { ...weather, unevaluatedProperties: false });
+    expect(closedBoth.Check({ weather: { city: "Paris" } })).toBe(true);
+    expect(closedBoth.Check(input)).toBe(false);
+    expect(closedBoth.Check({ weather: { unit: "C" } })).toBe(false);
+  }
+  expect(extended.Check(input)).toBe(true);
+  expect(extended.Check({ weather: { unit: "C" } })).toBe(false);
+});
+
+const lengths = { anyOf: [{ maxLength: 2 }, { maxLength: 3 }] };
+it.each([
+  [{ nullable: true }, { maxLength: 2 }],
+  [{ nullable: true }, lengths],
+  [{}, { ...lengths, nullable: true }],
+] as const)(
+  "keeps a Responses const with definition flags %j and reference constraints %j",
+  (flags, constraints) => {
+    const parameters = {
+      ...required({
+        language: { ...reference("locale"), ...constraints },
+        fallback: { ...reference("fallback"), ...constraints },
+      }),
+      $defs: {
+        locale: { type: "string", ...flags, const: "en", maxLength: 5 },
+        fallback: { type: "string", ...flags, maxLength: 5 },
+      },
+    };
+    const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+    assert(tool?.parameters);
+    const validator = Compile(tool.parameters);
+    expect(validator.Check({ language: "en", fallback: null })).toBe(true);
+    expect(validator.Check({ language: null, fallback: null })).toBe(false);
+  },
+);
+
+it("keeps additionalProperties scoped to fields declared alongside it", () => {
+  const parameters = normalize({
+    ...required({ filter: { ...reference("filter"), additionalProperties: false } }),
+    $defs: { filter: object({ city: { type: "string" } }) },
+  });
+  expect(validate(parameters, { filter: {} })).toEqual({ filter: {} });
+  expect(() => validate(parameters, { filter: { city: "Paris" } })).toThrow(/filter/);
 });
 
 it("keeps batch types through shared normalization and Codex projection", () => {
@@ -416,6 +638,78 @@ describe("schema depth", () => {
     expect(normalized.enum).toBe(schema.enum);
     expect(normalized.properties.short).toBe(shared);
     expectLeaf(normalized.properties.long, MAX_TOOL_SCHEMA_DEPTH, {}, true);
+  });
+
+  it("keeps the last record of a large shallow tool on a route that requires inlining", () => {
+    const schema = {
+      ...object(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i, reference("pair")]))),
+      $defs: { pair: object({ left: reference("data"), right: reference("data") }), data: detail },
+    };
+    const parameters = normalize(schema, {
+      toolName: "inline",
+      modelCompat: { unsupportedToolSchemaKeywords: ["$ref"] },
+    });
+    expect(parameters).toHaveProperty(
+      "properties.99.properties.left.properties.field_49.type",
+      "string",
+    );
+    expect(parameters).toHaveProperty("properties.99.properties.right", detail);
+    expect(JSON.stringify(parameters)).not.toContain('"$ref"');
+    expect(schemaDepth.wasToolSchemaTruncated(parameters)).toBe(false);
+    expect(logWarn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a compact, callable schema when the expansion budget runs out", () => {
+    const group = { ...reference("pair"), properties: { right: reference("data") } };
+    const schema = {
+      ...object(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i, group]))),
+      $defs: { pair: required({ left: reference("data") }), data: detail },
+    };
+    const parameters = normalize(schema, {
+      toolName: "grouped",
+      modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] },
+    });
+    expect(parameters).toHaveProperty("properties.99", group);
+    expect(parameters).toHaveProperty("$defs.data", detail);
+    const record = { field_0: "ok" };
+    const args = { 99: { left: record, right: record } };
+    expect(validate(parameters, args)).toEqual(args);
+    for (const side of ["left", "right"]) {
+      expect(() => validate(parameters, { 99: { ...args[99], [side]: {} } })).toThrow(/field_0/);
+    }
+    expect(schemaDepth.wasToolSchemaTruncated(parameters)).toBe(false);
+    expect(logWarn).not.toHaveBeenCalled();
+  });
+
+  it("limits extra sibling expansion without truncating inline targets", () => {
+    const group = { ...reference("pair"), properties: { right: reference("data") } };
+    const groups = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [i, group]));
+    let expansions = 0;
+    const data = {
+      ...detail,
+      get properties() {
+        expansions++;
+        return fields;
+      },
+    };
+    const schema = {
+      ...object({ ...groups, label: { type: "string" } }),
+      $defs: { pair: object({ left: reference("data") }), data },
+    };
+    const options = {
+      toolName: "grouped",
+      modelCompat: { unsupportedToolSchemaKeywords: ["$ref"] },
+    };
+    const parameters = normalize(schema, options);
+    expect(parameters).toHaveProperty("properties.0.properties.left", detail);
+    expect(parameters).toHaveProperty("properties.199.properties.left", detail);
+    expect(parameters).toHaveProperty("properties.0.properties.right", detail);
+    expect(parameters).toHaveProperty("properties.label.type", "string");
+    expect(expansions).toBeLessThan(2 * Object.keys(groups).length);
+    expect(schemaDepth.wasToolSchemaTruncated(parameters)).toBe(true);
+    expect(normalize(schema, options)).toBe(parameters);
+    expect(logWarn).toHaveBeenCalledTimes(1);
+    expect(logWarn.mock.calls[0]?.[1]).toContain('Tool "grouped"');
   });
 
   it("bounds flat reference expansion and reports the named tool once", () => {

@@ -3,6 +3,7 @@ import { getAiTransportHost } from "../host.js";
 import { SCHEMA_ARRAY_KEYS, SCHEMA_MAP_KEYS, SCHEMA_OBJECT_KEYS } from "./schema-walk.js";
 
 export const MAX_TOOL_SCHEMA_DEPTH = 128;
+export const MAX_TOOL_SCHEMA_REF_NODES = 8_192;
 
 export type ToolSchemaPosition = {
   kind: "schema" | "map" | "array" | "dependencies";
@@ -68,7 +69,7 @@ export function reportToolSchemaTruncation(schema: unknown, toolName?: string): 
   names.add(toolName);
   getAiTransportHost().logWarn(
     "[tool-schema]",
-    `Tool "${toolName}" schema exceeds ${MAX_TOOL_SCHEMA_DEPTH} nested levels; deep subschemas were replaced with {}. The tool remains available with reduced validation.`,
+    `Tool "${toolName}" schema exceeds ${MAX_TOOL_SCHEMA_DEPTH} nested levels or ${MAX_TOOL_SCHEMA_REF_NODES} nodes expanded from references. Excess subschemas were replaced with {}. The tool remains available with reduced validation.`,
   );
 }
 

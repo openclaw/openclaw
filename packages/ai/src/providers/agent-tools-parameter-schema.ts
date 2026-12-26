@@ -27,7 +27,8 @@ import { normalizeToolSchema } from "./tool-schema-normalization.js";
 import {
   setOwnSchemaProperty,
   inlineLocalToolSchemaRefs,
-  canPreserveRootSchemaRefs,
+  intersectToolSchemas,
+  type CompactSchemaRefs,
   SCHEMA_MAP_KEYS,
   SCHEMA_OBJECT_KEYS,
   SCHEMA_ARRAY_KEYS,
@@ -122,10 +123,13 @@ function mergePropertySchemas(
   incoming: unknown,
   allowUnconstrainedString: boolean,
 ): unknown {
-  if (!existing) {
+  if (existing === true || incoming === true) {
+    return true;
+  }
+  if (existing === undefined || existing === false) {
     return incoming;
   }
-  if (!incoming) {
+  if (incoming === false) {
     return existing;
   }
 
@@ -256,16 +260,21 @@ export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSche
         normalizedProvider.includes("gemini") ||
         /(?:^|[/:])gemini(?:$|[-/:.])/.test(normalizedModelId) ||
         normalizedToolSchemaProfile === "gemini"));
+  const acceptsRefs =
+    !cleanForGemini &&
+    normalizedToolSchemaProfile !== "llamacpp" &&
+    !["$ref", "$defs", "definitions"].some((key) => unsupportedToolSchemaKeywords.has(key));
   const policy = {
     cacheKey,
     geminiToolSchema,
     cleanForGemini,
     cleanForLlamacpp: normalizedToolSchemaProfile === "llamacpp",
-    preserveRefs:
-      normalizedProvider === "openai" &&
-      !cleanForGemini &&
-      normalizedToolSchemaProfile !== "llamacpp" &&
-      !["$ref", "$defs", "definitions"].some((key) => unsupportedToolSchemaKeywords.has(key)),
+    compactRefs: acceptsRefs
+      ? {
+          preferred: normalizedProvider === "openai",
+          filterAllOf: unsupportedToolSchemaKeywords.has("allOf"),
+        }
+      : undefined,
     unsupportedToolSchemaKeywords,
     omitEmptyArrayItems,
   };
@@ -293,7 +302,7 @@ function normalizeToolParameterSchemaForPolicy(
     geminiToolSchema?: GeminiToolSchemaPolicy;
     cleanForGemini: boolean;
     cleanForLlamacpp: boolean;
-    preserveRefs: boolean;
+    compactRefs?: CompactSchemaRefs;
     unsupportedToolSchemaKeywords: ReadonlySet<string>;
     omitEmptyArrayItems: boolean;
   },
@@ -316,9 +325,7 @@ function normalizeToolParameterSchemaForPolicy(
     reportToolSchemaTruncation(schema, toolName);
   }
   const inlinedSchema = normalizeToolSchema(
-    policy.preserveRefs && canPreserveRootSchemaRefs(boundedSchema)
-      ? boundedSchema
-      : inlineLocalToolSchemaRefs(boundedSchema, toolName),
+    inlineLocalToolSchemaRefs(boundedSchema, toolName, policy.compactRefs),
     "openapi",
   );
   const rememberResult = (normalized: TSchema): TSchema => {
@@ -383,23 +390,36 @@ function normalizeToolParameterSchemaForPolicy(
       Object.keys(schemaRecord).length === 0 ? { type: "object", properties: {} } : inlinedSchema,
     );
   }
-  const variants = schemaRecord[flattenableVariantKey] as unknown[];
-  const rootProperties = isSchemaRecord(schemaRecord.properties) ? schemaRecord.properties : {};
-  const mergedProperties: Record<string, unknown> = { ...rootProperties };
+  const variants = (schemaRecord[flattenableVariantKey] as unknown[]).filter(
+    (entry) => entry !== false,
+  );
+  if (variants.length === 0) {
+    return applyProviderCleaning(schemaRecord);
+  }
+  const { [flattenableVariantKey]: _, ...base } = schemaRecord;
+  const rootProperties = isSchemaRecord(base.properties) ? { ...base.properties } : {};
+  const root: Record<string, unknown> = {
+    additionalProperties: true,
+    ...base,
+    type: "object",
+    properties: rootProperties,
+  };
+  const mergedProperties: Record<string, unknown> = {};
   const propertyAlternatives = new Map<string, unknown[]>();
   const requiredCounts = new Map<string, number>();
-  let objectVariants = 0;
 
   for (const entry of variants) {
-    if (!entry || typeof entry !== "object") {
+    if (
+      flattenableVariantKey === "anyOf" &&
+      (entry === true || (isSchemaRecord(entry) && Object.keys(entry).length === 0))
+    ) {
+      return applyProviderCleaning(root);
+    }
+    if (!isSchemaRecord(entry)) {
       continue;
     }
-    const props = (entry as { properties?: unknown }).properties;
-    if (!props || typeof props !== "object") {
-      continue;
-    }
-    objectVariants += 1;
-    for (const [key, value] of Object.entries(props as Record<string, unknown>)) {
+    const props = isSchemaRecord(entry.properties) ? entry.properties : {};
+    for (const [key, value] of Object.entries(props)) {
       const alternatives = propertyAlternatives.get(key);
       if (alternatives) {
         alternatives.push(value);
@@ -407,54 +427,81 @@ function normalizeToolParameterSchemaForPolicy(
         propertyAlternatives.set(key, [value]);
       }
     }
-    const required = Array.isArray((entry as { required?: unknown }).required)
-      ? (entry as { required: unknown[] }).required
-      : [];
-    for (const key of required) {
-      if (typeof key !== "string") {
-        continue;
-      }
+    for (const key of filterStringEntries(entry.required)) {
       requiredCounts.set(key, (requiredCounts.get(key) ?? 0) + 1);
     }
   }
 
+  // Declaring a branch field on a closed object must not admit names that
+  // no original pattern matches. Leave pattern matching to the validator.
+  if (base.additionalProperties === false && isSchemaRecord(base.patternProperties)) {
+    const added = [...propertyAlternatives.keys()].filter(
+      (key) => !Object.hasOwn(rootProperties, key),
+    );
+    const patterns = Object.keys(base.patternProperties);
+    if (added.length && patterns.length) {
+      const names = Object.keys(rootProperties);
+      const allowed = {
+        anyOf: [
+          ...(names.length ? [{ enum: names }] : []),
+          ...patterns.map((pattern) => ({ pattern })),
+        ],
+      };
+      root.propertyNames = isSchemaRecord(base.propertyNames)
+        ? intersectToolSchemas(base.propertyNames, allowed)
+        : base.propertyNames === false
+          ? false
+          : allowed;
+      for (const key of added) {
+        setOwnSchemaProperty(rootProperties, key, true);
+      }
+    }
+  }
   for (const [key, alternatives] of propertyAlternatives) {
-    const allowUnconstrainedString =
+    // Naming a new field exempts it from additionalProperties. Carry its original
+    // rule onto the field unless a pattern may already evaluate the name.
+    if (
       !Object.hasOwn(rootProperties, key) &&
-      alternatives.every(
-        (alternative) =>
-          isUnconstrainedStringSchema(alternative) ||
-          isStringArray(extractEnumValues(alternative, true)),
-      );
-    let merged = Object.hasOwn(mergedProperties, key) ? mergedProperties[key] : undefined;
+      isSchemaRecord(base.additionalProperties) &&
+      !base.patternProperties
+    ) {
+      setOwnSchemaProperty(rootProperties, key, base.additionalProperties);
+    }
+    const declared = Object.hasOwn(rootProperties, key);
+    if (declared && alternatives.length !== variants.length) {
+      continue;
+    }
+    const allowUnconstrainedString = alternatives.every(
+      (alternative) =>
+        isUnconstrainedStringSchema(alternative) ||
+        isStringArray(extractEnumValues(alternative, true)),
+    );
+    // A first-branch approximation can narrow a declared field. Project the
+    // disjunction on that field when it cannot be represented by one enum.
+    if (
+      declared &&
+      alternatives.length > 1 &&
+      !allowUnconstrainedString &&
+      !alternatives.every((item) => extractEnumValues(item, true) !== undefined)
+    ) {
+      setOwnSchemaProperty(mergedProperties, key, { anyOf: alternatives });
+      continue;
+    }
+    let merged: unknown;
     for (const alternative of alternatives) {
       merged = mergePropertySchemas(merged, alternative, allowUnconstrainedString);
     }
     setOwnSchemaProperty(mergedProperties, key, merged);
   }
 
-  const baseRequired = filterStringEntries(schemaRecord.required);
-  const mergedRequired =
-    baseRequired.length > 0
-      ? baseRequired
-      : objectVariants > 0
-        ? Array.from(requiredCounts.entries())
-            .filter(([, count]) => count === objectVariants)
-            .map(([key]) => key)
-        : undefined;
-
-  const flattenedSchema = {
-    type: "object",
-    ...(typeof schemaRecord.title === "string" ? { title: schemaRecord.title } : {}),
-    ...(typeof schemaRecord.description === "string"
-      ? { description: schemaRecord.description }
-      : {}),
-    properties:
-      Object.keys(mergedProperties).length > 0 ? mergedProperties : (schemaRecord.properties ?? {}),
-    ...(mergedRequired && mergedRequired.length > 0 ? { required: mergedRequired } : {}),
-    additionalProperties:
-      "additionalProperties" in schemaRecord ? schemaRecord.additionalProperties : true,
-  };
-
-  return applyProviderCleaning(flattenedSchema);
+  const required = Array.from(requiredCounts)
+    .filter(([, count]) => count === variants.length)
+    .map(([key]) => key);
+  // Union the alternatives first. Every argument must also satisfy the root.
+  return applyProviderCleaning(
+    intersectToolSchemas(root, {
+      properties: mergedProperties,
+      ...(required.length > 0 ? { required } : {}),
+    }),
+  );
 }

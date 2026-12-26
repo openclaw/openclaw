@@ -1145,6 +1145,146 @@ describe("OpenAI completions compatibility and tools", () => {
     },
   );
 
+  describe.each(["managed llama.cpp", "Responses without allOf"])("%s tool schemas", (route) => {
+    const city = { type: "string" };
+    const unit = { type: "string", enum: ["C", "F"] };
+    const place = (properties: Record<string, unknown>, extra?: Record<string, unknown>) =>
+      objectSchema(properties, { required: Object.keys(properties), ...extra });
+
+    function project(parameters: Record<string, unknown>) {
+      const context = toolContext(parameters);
+      if (route === "managed llama.cpp") {
+        const model = {
+          ...proxy,
+          compat: { supportsStrictMode: false, toolSchemaProfile: "llamacpp" },
+        };
+        return requestMode("managed", model, undefined, context).tools?.[0]?.function.parameters;
+      }
+      const model = {
+        ...proxy,
+        api: "openai-responses" as const,
+        compat: { supportsStrictMode: true, unsupportedToolSchemaKeywords: ["allOf"] },
+      };
+      return buildOpenAIResponsesParams(model, context, undefined).tools?.[0]?.parameters;
+    }
+
+    it("exposes both required fields of a referenced object", () => {
+      const weather = { $ref: "#/$defs/place", properties: { unit }, required: ["unit"] };
+      const parameters = project(place({ weather }, { $defs: { place: place({ city }) } }));
+      expect(parameters).toMatchObject({
+        properties: {
+          weather: {
+            properties: { city, unit },
+            required: expect.arrayContaining(["city", "unit"]),
+          },
+        },
+      });
+    });
+
+    it("retains the referenced fields when a sibling closes the object and tightens its size", () => {
+      const country = { type: "string" };
+      const weather = {
+        $ref: "#/$defs/place",
+        properties: { unit },
+        minProperties: 2,
+        unevaluatedProperties: false,
+      };
+      const parameters = project(
+        place({ weather }, { $defs: { place: place({ city, country }, { minProperties: 1 }) } }),
+      );
+      expect(parameters).toMatchObject({
+        properties: {
+          weather: {
+            properties: { city, country, unit },
+            required: ["city", "country"],
+            minProperties: 2,
+            unevaluatedProperties: false,
+          },
+        },
+      });
+    });
+
+    it("shows a required union field admitted by the root pattern", () => {
+      const parameters = project({
+        type: "object",
+        additionalProperties: false,
+        patternProperties: { "^ci": city },
+        anyOf: ["Paris", "Oslo"].map((value) => place({ city: { const: value } })),
+      });
+      expect(parameters).toMatchObject({
+        properties: { city: { enum: ["Paris", "Oslo"] } },
+        required: ["city"],
+        patternProperties: { "^ci": city },
+        additionalProperties: false,
+      });
+    });
+
+    it("keeps the sibling size limit outside separate evaluation scopes", () => {
+      const location = objectSchema(
+        { city },
+        { allOf: [{ properties: { country: { type: "string" } } }], unevaluatedProperties: false },
+      );
+      const weather = { $ref: "#/$defs/location", minProperties: 2, unevaluatedProperties: false };
+      const parameters = project(place({ weather }, { $defs: { location } }));
+      expect(parameters).toHaveProperty("properties.weather.properties.country.type", "string");
+      expect(parameters).toHaveProperty("properties.weather.minProperties", 2);
+    });
+
+    it("keeps required alternatives visible under schema-valued additionalProperties", () => {
+      const parameters = project({
+        type: "object",
+        additionalProperties: { type: "string", minLength: 3 },
+        anyOf: ["Paris", "Oslo"].map((value) => place({ city: { const: value } })),
+      });
+      expect(parameters).toMatchObject({
+        properties: { city: { type: "string", minLength: 3, enum: ["Paris", "Oslo"] } },
+        required: ["city"],
+        additionalProperties: { type: "string", minLength: 3 },
+      });
+    });
+
+    it("keeps limits and narrows properties already evaluated by the reference", () => {
+      const location = objectSchema(
+        { city, unit: { type: "string" } },
+        { minProperties: 2, unevaluatedProperties: false, allOf: [{ maxProperties: 2 }] },
+      );
+      const weather = { $ref: "#/$defs/location", properties: { unit } };
+      const parameters = project(place({ weather }, { $defs: { location } }));
+      expect(parameters).toMatchObject({
+        properties: {
+          weather: { minProperties: 2, unevaluatedProperties: false, properties: { city, unit } },
+        },
+      });
+    });
+
+    it("keeps independent limits visible when an added field needs a separate scope", () => {
+      const location = objectSchema(
+        { city },
+        { minProperties: 2, unevaluatedProperties: false, allOf: [{ properties: { unit } }] },
+      );
+      const weather = { $ref: "#/$defs/location", properties: { unit } };
+      const parameters = project(place({ weather }, { $defs: { location } }));
+      expect(parameters).toHaveProperty("properties.weather.minProperties", 2);
+    });
+
+    it("intersects a boolean property with the required fields of the union", () => {
+      const parameters = project(
+        objectSchema(
+          { city: true, unit: { type: "string" } },
+          {
+            additionalProperties: false,
+            anyOf: ["C", "F"].map((value) => place({ city, unit: { const: value } })),
+          },
+        ),
+      );
+      expect(parameters).toMatchObject({
+        properties: { city, unit },
+        required: ["city", "unit"],
+        additionalProperties: false,
+      });
+    });
+  });
+
   it("normalizes projected schemas according to strictness and compatibility", () => {
     const cases = [
       [

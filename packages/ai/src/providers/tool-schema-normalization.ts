@@ -9,7 +9,7 @@ import {
 import { getPublishedRuntimeToolInputSchema } from "./tool-schema-json-projection.js";
 import { createToolSchemaNormalizationCache } from "./tool-schema-normalization-cache.js";
 import {
-  copySchemaMeta,
+  applyOpenApiNullable,
   SCHEMA_MAP_KEYS as OPENAPI_MAP_KEYS,
   SCHEMA_OBJECT_KEYS as OPENAPI_OBJECT_KEYS,
   SCHEMA_ARRAY_KEYS as OPENAPI_ARRAY_KEYS,
@@ -24,22 +24,6 @@ const OPENAPI_SCHEMA_ANNOTATION_KEYS = new Set([
   "xml",
   "example",
 ]);
-
-function isNullSchemaLike(schema: unknown): boolean {
-  if (!isRecord(schema)) {
-    return false;
-  }
-  if (schema.type === "null") {
-    return true;
-  }
-  if (Array.isArray(schema.type) && schema.type.includes("null")) {
-    return true;
-  }
-  if ("const" in schema && schema.const === null) {
-    return true;
-  }
-  return Array.isArray(schema.enum) && schema.enum.includes(null);
-}
 
 const OPENAI_NULLABLE_ANNOTATION_KEYS = new Set([
   "default",
@@ -181,28 +165,9 @@ function normalizeToolSchemaRecursive(
 
   if (profile === "openapi") {
     if (nullable) {
-      if ([normalized.allOf, normalized.anyOf, normalized.oneOf].some(Array.isArray)) {
-        if (
-          (Array.isArray(normalized.anyOf) && normalized.anyOf.some(isNullSchemaLike)) ||
-          (Array.isArray(normalized.oneOf) && normalized.oneOf.some(isNullSchemaLike))
-        ) {
-          return normalized;
-        }
-        const wrapped = { anyOf: [normalized, { type: "null" }] };
-        copySchemaMeta(normalized, wrapped);
-        return wrapped;
-      }
-      const type = normalized.type;
-      if (typeof type === "string" && type !== "null") {
-        normalized.type = [type, "null"];
-      } else if (Array.isArray(type) && !type.includes("null")) {
-        normalized.type = [...type, "null"];
-      }
-      if (Array.isArray(normalized.enum) && !normalized.enum.includes(null)) {
-        normalized.enum = [...normalized.enum, null];
-      }
+      return applyOpenApiNullable(normalized);
     }
-    return changed || nullable ? normalized : schema;
+    return changed ? normalized : schema;
   }
 
   if (profile === "compat") {
