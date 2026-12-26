@@ -98,6 +98,23 @@ describe("registered mcp.authLogin shared links", () => {
     }
   });
 
+  it("tells the operator how to fix a pre-registered client's callback address", async () => {
+    const oauth = {
+      clientId: "settings-client",
+      issuer: new URL(suite.resourceUrl).origin,
+      redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+    };
+    await suite.configure({ ...suite.config, oauth });
+    try {
+      const started = await rpcReq(owner, "mcp.authLogin", { serverName: "docs" });
+      expect(started.error?.message).toContain(
+        `Register http://127.0.0.1:${gateway.port}/oauth/mcp/callback with the OAuth client`,
+      );
+    } finally {
+      await suite.configure();
+    }
+  });
+
   it("can sign in again while a nonrenewable bearer is inside the request safety window", async () => {
     const tokens = {
       access_token: "old-access",
