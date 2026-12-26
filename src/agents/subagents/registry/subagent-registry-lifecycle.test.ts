@@ -76,6 +76,7 @@ import { createSubagentRegistryContextCleanup } from "./subagent-registry-contex
 import { registerRequesterDatabaseAdmissionTests } from "./subagent-registry-lifecycle-admission.test-support.js";
 import {
   registerCleanupBurstAuthorityTest,
+  registerDroppedQueuedCleanupTest,
   registerDetachedCleanupAuthorityTest,
   registerDeliveryRetryOwnerTests,
   registerDirectSessionCleanupAuthorityTests,
@@ -1305,13 +1306,14 @@ describe("subagent registry lifecycle hardening", () => {
   });
 
   it.each([
-    { withWake: true, cleanup: "keep", pendingDescendants: 0 },
-    { withWake: false, cleanup: "keep", pendingDescendants: 0 },
-    { withWake: false, cleanup: "delete", pendingDescendants: 0 },
-    { withWake: false, cleanup: "delete", pendingDescendants: 1 },
+    { withWake: true, cleanup: "keep", killed: false, pendingDescendants: 0 },
+    { withWake: false, cleanup: "keep", killed: false, pendingDescendants: 0 },
+    { withWake: false, cleanup: "delete", killed: false, pendingDescendants: 0 },
+    { withWake: false, cleanup: "delete", killed: true, pendingDescendants: 0 },
+    { withWake: false, cleanup: "delete", killed: true, pendingDescendants: 1 },
   ] as const)(
-    "retires a pending history retry when Stop cancels its requester reply (wake=$withWake, cleanup=$cleanup, descendants=$pendingDescendants)",
-    async ({ withWake, cleanup, pendingDescendants }) => {
+    "retires a pending history retry when Stop cancels its requester reply (wake=$withWake, cleanup=$cleanup, killed=$killed, descendants=$pendingDescendants)",
+    async ({ withWake, cleanup, killed, pendingDescendants }) => {
       vi.useFakeTimers();
       const entry = createRunEntry({
         cleanup,
@@ -1320,7 +1322,7 @@ describe("subagent registry lifecycle hardening", () => {
         expectsCompletionMessage: true,
         requesterTurnRunId: "requester-turn",
         outcome: { status: "ok" },
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        endedReason: killed ? SUBAGENT_ENDED_REASON_KILLED : SUBAGENT_ENDED_REASON_COMPLETE,
         delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
         retainAttachmentsOnKeep: true,
         requesterSettleWake: withWake
@@ -1353,6 +1355,7 @@ describe("subagent registry lifecycle hardening", () => {
           await controller.retireSubagentObligations(readLifecycleRun(entry), () => {}, {
             requesterNotified: true,
             retirePendingDelivery: true,
+            keepUndeliveredResult: true,
           }),
         ).toBe(true);
         pending = pendingDescendants;
@@ -1365,9 +1368,9 @@ describe("subagent registry lifecycle hardening", () => {
           await vi.advanceTimersByTimeAsync(1_000);
           await join(true);
         }
-        expect(gatewayMocks.callGateway).toHaveBeenCalledTimes(cleanup === "delete" ? 1 : 0);
+        expect(gatewayMocks.callGateway).toHaveBeenCalledTimes(killed ? 1 : 0);
         expect(settle).toHaveBeenCalledOnce();
-        if (cleanup === "delete") {
+        if (killed) {
           expect(runs.has(entry.runId)).toBe(false);
           expect(gatewayMocks.callGateway).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -5078,4 +5081,5 @@ describe("requester settle wake trigger", () => {
   });
 
   registerCleanupBurstAuthorityTest({ createRunEntry, createLifecycleController });
+  registerDroppedQueuedCleanupTest({ createRunEntry, createLifecycleController });
 });

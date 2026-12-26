@@ -463,6 +463,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           workspaceDir: this.workspaceDir,
           settings: this.settings,
           files: this.memoryFiles,
+          signal: opts?.signal,
         });
         const rows = await database.readSourceState({ source: "memory" });
         assertReadOwner();

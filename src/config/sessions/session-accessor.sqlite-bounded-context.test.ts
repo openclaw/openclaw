@@ -38,7 +38,9 @@ import {
 } from "./session-accessor.sqlite-history.test-support.js";
 import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
 import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
+import { restoreHeldTranscriptEntries } from "./session-actor-transcript-replica.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
+import type { HeldTranscriptEntries } from "./session-transcript-hydration.types.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection as waitProjection } from "./session-transcript-reconcile.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
@@ -519,6 +521,49 @@ it.for(["identity", "compressed"] as const)(
     }
   },
 );
+
+it("rebuilds the full context from held entries without reading their payloads again", async ({
+  scope,
+}) => {
+  const marker = "synthetic-held-payload:";
+  await persist(scope, [
+    user("a", null, "first"),
+    assistant("b", "a", `${marker}b`),
+    user("c", "b", `${marker}c`),
+  ]);
+  const limits = { maxBytes: 16_384, maxEvents: 10 };
+  let held: HeldTranscriptEntries | undefined;
+  let heldSequences: number[] = [];
+  const full = boundedContext(scope, {
+    ...limits,
+    onRead: (projection, rows) => {
+      heldSequences = rows.map(({ rawSeq }) => rawSeq);
+      held = { version: projection.version, ranges: heldSequences.map((seq) => [seq, seq]) };
+    },
+  });
+  const heldEvents = new Map(heldSequences.map((seq, index) => [seq, full.events[index]]));
+  expect(eventIds(full.events)).toEqual([scope.sessionId, "a", "b", "c"]);
+  const { db } = openOpenClawAgentDatabase({ agentId: scope.agentId });
+  let reused: typeof full | undefined;
+  let residentRows: Array<{ rawSeq: number; serializedBytes: number }> | undefined;
+  const acquisition = observePayloadAcquisition(db, marker, () => {
+    reused = boundedContext(scope, {
+      ...limits,
+      held,
+      onRead: (_projection, rows) => {
+        residentRows = rows;
+      },
+    });
+  });
+  expect(acquisition).toMatchObject({ acquiredBytes: 0, decodedRows: 0 });
+  expect(reused?.events).toEqual([full.events[0], full.events[1], undefined, undefined]);
+  const restored = restoreHeldTranscriptEntries(
+    { kind: "bounded", snapshot: reused!, residentRows },
+    heldEvents,
+  );
+  expect(restored.snapshot).toEqual(full);
+  expect(eventIds(restored.snapshot.events)).toEqual([scope.sessionId, "a", "b", "c"]);
+});
 
 it.for(["header", "compaction"] as const)(
   "bounds oversized %s before acquiring its payload",

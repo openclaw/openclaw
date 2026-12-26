@@ -572,6 +572,34 @@ it.each([false, true])(
   },
 );
 
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "serves indexed notes when an added folder has an unreadable subfolder",
+  async () => {
+    const settings = { multimodal: stableMultimodal, vectorEnabled: false };
+    await publishIndex(fixture.createConfig(settings));
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, "locked");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+    await fs.chmod(locked, 0o000);
+    try {
+      const manager = await fixture.getFreshManager(
+        fixture.createConfig({ ...settings, extraPaths: [shared] }),
+        "default",
+      );
+      try {
+        expect((await manager.search("alpha")).map((result) => result.path)).toEqual([
+          "memory/2026-01-12.md",
+        ]);
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
 it.each(
   versionKeys.flatMap((versionKey) =>
     (["default", "cli"] as const).map((purpose) => ({ versionKey, purpose })),
