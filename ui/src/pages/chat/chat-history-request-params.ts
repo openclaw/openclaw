@@ -1,12 +1,12 @@
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 
-const SUBSCRIPTION_HISTORY_MAX_BYTES = 6_144;
-export function subscriptionHistory({
-  sessionKey: _key,
-  agentId: _agent,
-  ...history
-}: ReturnType<typeof chatHistoryRequestParams>) {
-  return { ...history, maxBytes: SUBSCRIPTION_HISTORY_MAX_BYTES };
+export function subscriptionParams(request: ReturnType<typeof chatHistoryRequestParams>) {
+  return request.cursor === undefined ? { ...request, maxBytes: 6_144 } : request;
+}
+
+export function subscriptionHistory(request: ReturnType<typeof chatHistoryRequestParams>) {
+  const { sessionKey: _key, agentId: _agent, ...history } = subscriptionParams(request);
+  return history;
 }
 
 const maxPageBytes = 256 * 1024;

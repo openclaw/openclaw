@@ -263,14 +263,20 @@ export async function handleChatHistoryRequest({
     if (!initialPage) {
       return;
     }
-    const startupProjection = await (startupProjectionPromise ?? readStartupProjection());
-    const deferMetadata =
+    const prepared = await (startupProjectionPromise ?? readStartupProjection());
+    const startupProjection =
       subscription &&
+      prepared?.metadata &&
       knownState !== undefined &&
-      (!knownState.commands || knownState.commands !== startupProjection?.commandsRevision) &&
-      hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL);
-    const startupMetadata =
-      method === "chat.startup" && !deferMetadata ? startupProjection?.metadata : undefined;
+      (!knownState.commands || knownState.commands !== prepared.commandsRevision) &&
+      hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL)
+        ? {
+            ...prepared,
+            commandsRevision: undefined,
+            metadata: { ...prepared.metadata, commands: undefined },
+          }
+        : prepared;
+    const startupMetadata = method === "chat.startup" ? startupProjection?.metadata : undefined;
     const { pendingInputs, inputReceipts, inputConsumptions, hasCompatibleQueue } =
       await readChatHistoryPendingInputs(
         { agentId: sessionAgentId, sessionKey: canonicalKey, sessionId, storePath },

@@ -61,6 +61,14 @@ it.each(["ready", "busy", "failed"] as const)(
         getRuntimeConfig: () => cfg,
         subscribeSessionMessageEvents: subscribers.subscribe,
         unsubscribeSessionMessageEvents: subscribers.unsubscribe,
+        readChatStartupProjection: async () => ({
+          commandsRevision: "current",
+          metadata: {
+            commands: [{ name: "fixture" }],
+            swarmEnabled: false,
+            requiredWorkerInferenceProfileId: "coding",
+          },
+        }),
       });
       if (outcome === "ready") {
         const direct = await requestHistory(
@@ -70,6 +78,10 @@ it.each(["ready", "busy", "failed"] as const)(
           client,
         );
         expect(direct.mock.calls[0]?.[0], JSON.stringify(direct.mock.calls)).toBe(true);
+        expect(direct.mock.calls[0]?.[1]).toMatchObject({
+          metadata: { commands: [{ name: "fixture" }], requiredWorkerInferenceProfileId: "coding" },
+        });
+        client.connect.caps = [GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL];
       }
       const readHistory = historyPages.readChatHistoryPage;
       let observedDuringRead = false;
@@ -95,7 +107,12 @@ it.each(["ready", "busy", "failed"] as const)(
               key: scope.sessionKey,
               subscriptionId: "foreground",
               includeLiveToolOutput: true,
-              initialHistory: { limit: 80, maxBytes: 256 * 1024, toolResultMaxChars: 2_000 },
+              initialHistory: {
+                limit: 80,
+                maxBytes: 256 * 1024,
+                toolResultMaxChars: 2_000,
+                knownState: {},
+              },
             },
           },
           client,
@@ -118,6 +135,8 @@ it.each(["ready", "busy", "failed"] as const)(
                 ? {
                     ok: true,
                     payload: expect.objectContaining({
+                      metadata: { swarmEnabled: false, requiredWorkerInferenceProfileId: "coding" },
+                      stateRevision: expect.not.objectContaining({ commands: expect.anything() }),
                       messages: expect.arrayContaining([
                         expect.objectContaining({ role: "assistant", content: "Ready" }),
                       ]),
@@ -240,9 +259,7 @@ it.each([
         const response = asOptionalRecord(respond.mock.calls[0]?.[1]);
         const history = asOptionalRecord(asOptionalRecord(response?.initialHistory)?.payload);
         if (tail) {
-          expect(history?.metadata).toEqual(
-            commands === "current" ? { swarmEnabled: false } : undefined,
-          );
+          expect(history?.metadata).toEqual({ swarmEnabled: false });
           expect(asOptionalRecord(history?.stateRevision)?.commands).toBe(
             commands === "current" ? commands : undefined,
           );

@@ -342,7 +342,7 @@ it.each(["before", "after"])(
           key: "agent:main:warm",
           initialHistory: {
             limit: 80,
-            maxBytes: 6_144,
+            maxBytes: 256 * 1024,
             toolResultMaxChars: 2000,
             cursor: "warm-cursor",
             knownState: { commands: "commands-1" },

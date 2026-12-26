@@ -941,6 +941,20 @@ export async function hydrateChatHistory(
     }
 
     applyRun(historyProjection.runs, resetStream, observedRunActivity);
+    if (res.observation.oversizedTail && nextSessionId) {
+      void loadHeldHistoryGap().then(
+        ({ recoverOversizedTail }) =>
+          recoverOversizedTail(
+            state,
+            messages.at(-1),
+            nextSessionId,
+            requestAgentId,
+            isCurrent,
+            read.signal,
+          ),
+        () => undefined,
+      );
+    }
     switchTiming?.finish("ok");
 
     return res;

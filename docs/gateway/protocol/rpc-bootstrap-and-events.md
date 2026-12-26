@@ -113,9 +113,13 @@ protocol v4.
 
 Clients that can load commands separately can advertise `chat-subscription-tail-v1`
 and send `initialHistory.knownState` (an empty object on first open). When the
-command revision is missing or stale, the Gateway omits startup metadata;
-read `chat.metadata` instead. Set `initialHistory.maxBytes` to bound the
-message page. Use [history cursors](/gateway/protocol/rpc-session-control#chat-history)
+command revision is missing or stale, the Gateway still sends available
+session details, including the required worker profile. It omits the command
+list and its revision. Read `chat.metadata` when you need the commands.
+
+`initialHistory.maxBytes` limits the message page, not the entire response.
+The Control UI requests 6 KiB on first open and keeps its usual page budget
+when catching up from a saved cursor. Use [history cursors](/gateway/protocol/rpc-session-control#chat-history)
 for older rows and `chat.message.get` to read an oversized row in full.
 
 For browser Control UI operators, `chat-subscription-tail-v1` also enables

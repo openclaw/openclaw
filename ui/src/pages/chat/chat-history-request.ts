@@ -219,13 +219,11 @@ export function requestSharedHistory(
         : undefined;
       const page = opening && !isHistoryCursor(opening) ? opening : undefined;
       const rows = page?.messages;
-      const oversized =
-        rows?.findLastIndex(
-          (message) =>
-            asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.reason === "oversized",
-        ) ?? -1;
-      const start = oversized + 1;
-      const recover = start > 0 && start === rows?.length;
+      const oversized = (message: unknown) =>
+        asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.reason === "oversized";
+      const start = (rows?.findLastIndex(oversized) ?? -1) + 1;
+      const trailing = start > 0 && start === rows?.length;
+      const recover = trailing && rows.every(oversized);
       let visibleMessageStart: number | undefined;
       if (
         start > 0 &&
@@ -277,6 +275,7 @@ export function requestSharedHistory(
         observation: observation && {
           ...observation,
           oversizedRecovery: recover,
+          oversizedTail: trailing && !recover,
           visibleMessageStart,
         },
       };

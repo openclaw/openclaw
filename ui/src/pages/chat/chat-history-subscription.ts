@@ -19,7 +19,7 @@ import {
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { chatHistoryRequestParams, subscriptionHistory } from "./chat-history-request-params.ts";
+import { chatHistoryRequestParams, subscriptionParams } from "./chat-history-request-params.ts";
 import { captureChatHistoryRun } from "./chat-history-request.ts";
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
@@ -293,10 +293,16 @@ async function synchronizeSelectedSessionMessageSubscription(
               shouldRequestCompactOpening(state),
             )
           : undefined;
+        const params = requested && subscriptionParams(requested);
         admit();
         const historyVersion =
           paneRequests.historyVersion +
           (getChatHistoryLoadState(state).phase === "in-flight" ? 0 : 1);
+        const {
+          sessionKey: _sessionKey,
+          agentId: _agentId,
+          ...initialHistory
+        } = params ?? { sessionKey: nextKey, agentId: requestAgentId };
         const subscribed = await sessions.subscribeMessages(
           nextKey,
           {
@@ -305,7 +311,7 @@ async function synchronizeSelectedSessionMessageSubscription(
             includeApprovals:
               state.connected &&
               canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
-            initialHistory: requested && subscriptionHistory(requested),
+            initialHistory: params ? initialHistory : undefined,
             signal,
           },
           opts?.beforeHello ? { beforeHello: true } : undefined,
