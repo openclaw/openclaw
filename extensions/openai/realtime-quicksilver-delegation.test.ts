@@ -319,7 +319,7 @@ it("consumes aborted ownership before starting the pending replacement", async (
   expect(readAppends(socket)).toHaveLength(1);
 });
 
-it("steers one accepted run and appends its final result only to the latest delegation", async () => {
+it("sends each yielded result once to the latest steered delegation", async () => {
   const steerAgentConsult = vi
     .fn<NonNullable<ConsultRunner["steer"]>>()
     .mockResolvedValue({ text: "" });
@@ -338,10 +338,12 @@ it("steers one accepted run and appends its final result only to the latest dele
 
   result.resolve({ text: "work continues", yielded: true });
   await waitForAppend(socket, "delegation-latest", "work continues");
+  expect(request?.requesterFinal?.append("first result", true)).toBe(true);
   expect(appendFinal(runAgentConsult, 0, "latest result")).toBe(true);
   expect(appendFinal(runAgentConsult, 0, "duplicate result")).toBe(false);
   expect(readAppends(socket, "delegation-latest")).toEqual([
     delegationAppend("delegation-latest", "work continues"),
+    delegationAppend("delegation-latest", "first result"),
     delegationAppend("delegation-latest", "latest result"),
   ]);
   expect(readAppends(socket, "delegation-first")).toEqual([]);

@@ -22,6 +22,7 @@ export type AgentPatchedSessionModelFallback = {
   prevContextWindow?: string;
   prevThinkingLevel?: string;
   prevFastMode?: FastMode | null;
+  outgoingSpeeds?: { ts: number; fastMode: FastMode | null }[];
   preferencePatchTs?: Partial<Record<keyof SessionPreferences, number>>;
   lastValidatedPatchTs?: number;
   ts: number;
@@ -113,13 +114,42 @@ export function realignModelFallbackPreferences(
   }
 }
 
+// Each in-flight validation only knows its starting speed. Capture the departure
+// speed with the switch, bounding history even if no run settles for this session.
+const MAX_PENDING_SPEEDS = 16;
+
+export function advancePendingModelFallback(
+  marker: AgentPatchedSessionModelFallback,
+  outgoing: FastMode | undefined,
+  now: number,
+): AgentPatchedSessionModelFallback {
+  return {
+    ...marker,
+    outgoingSpeeds: [
+      ...(marker.outgoingSpeeds ?? []).slice(1 - MAX_PENDING_SPEEDS),
+      { ts: marker.ts, fastMode: outgoing ?? null },
+    ],
+    ts: Math.max(now, marker.ts + 1),
+  };
+}
+
 export function promoteValidatedModelFallback(
   validated: AgentPatchedSessionModelFallback,
   marker: AgentPatchedSessionModelFallback,
 ) {
   // A late success can promote its model, never erase edits since that switch.
+  const speeds = marker.outgoingSpeeds;
+  const outgoing = speeds?.find((item) => item.ts === validated.ts);
+  const pending = speeds?.filter((item) => item.ts > validated.ts);
   return copyPreferences(
-    { ...validated, ts: marker.ts, lastValidatedPatchTs: validated.ts },
+    {
+      ...validated,
+      ts: marker.ts,
+      lastValidatedPatchTs: validated.ts,
+      // An evicted switch must not resurrect a superseded fast-mode override.
+      prevFastMode: speeds ? (outgoing?.fastMode ?? null) : validated.prevFastMode,
+      ...(pending?.length ? { outgoingSpeeds: pending } : {}),
+    },
     { thinkingLevel: marker.prevThinkingLevel, contextWindow: marker.prevContextWindow },
     (key) => {
       const ts = marker.preferencePatchTs?.[key];

@@ -1,10 +1,7 @@
-import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { afterEach, expect, it, vi, type Mock } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createFollowupRunner } from "../auto-reply/reply/followup-runner.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -84,7 +81,7 @@ it.for([
   async ([mode, interrupted, scheduleKind, priorErrors], { signal }) => {
     const { storePath } = await makeStorePath();
     const clock = createGatewaySchedulerClock(Date.now());
-    const reachedInterruption = createDeferred();
+    const reachedInterruption = createTestCheckpoint();
     const acknowledgment = createDeferred();
     const received: string[] = [];
     const receive = async (text: string) => {
@@ -208,12 +205,9 @@ it.for([
       );
       clock.setTime(job.state.nextRunAtMs!);
       tick = onTimer(first.state);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          reachedInterruption.promise,
-          tick,
-          "Cron run settled before reaching the interruption",
-        ),
+      await reachedInterruption.waitBefore(
+        tick,
+        "Cron run settled before reaching the interruption",
         signal,
       );
       expect(received).toEqual(expectedDeliveries);
@@ -302,7 +296,7 @@ it.for([
   ["cold in-flight edit", 1, 1],
   ["changed definition", 0, 1],
   ["metadata edit", 0, 2],
-  ["manual before retry", 0, 3],
+  ["manual before retry", 0, 2],
   ["provider backoff", 0, 3],
   ["cold provider backoff", 3, 3],
   ["paused provider backoff", 0, 3],
@@ -315,12 +309,15 @@ it.for([
   async ([scenario, coldAt, expectedRuns], { signal }) => {
     const { storePath } = await makeStorePath();
     const clock = createGatewaySchedulerClock(Date.now());
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const cancel = scenario === "explicit cancel";
     const editInFlight = scenario.endsWith("in-flight edit");
     const restart = scenario !== "unattributed abort";
-    const run = vi.fn(async () => {
+    const seen: unknown[] = [];
+    const run: Mock<CronServiceDeps["runIsolatedAgentJob"]> = vi.fn(async ({ job }) => {
+      const m = job.state.restartRetryConsumed;
+      seen.push(typeof m === "object" ? m.sessionId : m);
       if (scenario.includes("provider backoff") && run.mock.calls.length === 2) {
         return { status: "error" as const, error: "429 rate limit exceeded" };
       }
@@ -334,6 +331,7 @@ it.for([
       }
       return {
         status: "error" as const,
+        sessionId: `s${run.mock.calls.length}`,
         error: restart ? "Gateway restarting." : "Aborted",
         errorClassification: { kind: "aborted" as const },
         interruptedByRestart: restart,
@@ -370,10 +368,7 @@ it.for([
         const tick = onTimer(current.state);
         const editNow = editInFlight && attempt === 0;
         if (attempt + 1 === coldAt || cancel || editNow) {
-          await withinTest(
-            awaitGateBeforeSettlement(entered.promise, tick, "retry did not start"),
-            signal,
-          );
+          await entered.waitBefore(tick, "retry did not start", signal);
         }
         if (editNow) {
           await current.cron.update(job.id, {
@@ -401,7 +396,7 @@ it.for([
           }
           if (attempt === 0 && scenario === "metadata edit") {
             const pending = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
-            expect(pending).toBeGreaterThan(clock.clock.now());
+            expect(pending).toBe(clock.clock.now());
             const metadata = {
               name: "renamed job",
               displayName: "new display name",
@@ -433,8 +428,11 @@ it.for([
           }
           if (attempt === 0 && scenario === "manual before retry") {
             const pending = await current.cron.readJob(job.id);
-            expect(pending?.state.nextRunAtMs).toBeGreaterThan(clock.clock.now());
-            await current.cron.run(job.id, "force");
+            expect(pending?.state.nextRunAtMs).toBe(clock.clock.now());
+            await expect(current.cron.run(job.id, "force")).resolves.toMatchObject({
+              ran: false,
+              reason: "already-running",
+            });
             expect(await current.cron.readJob(job.id)).toMatchObject({
               enabled: true,
               state: { nextRunAtMs: pending?.state.nextRunAtMs },
@@ -443,7 +441,9 @@ it.for([
           current.cron.stop();
           await current.cron.waitForIdle();
         }
+        current.cron.pauseScheduling();
         await current.cron.start();
+        current.state.schedulingPaused = false;
       }
       expect(run).toHaveBeenCalledTimes(expectedRuns);
       const ended = await current.cron.readJob(job.id);
@@ -452,6 +452,14 @@ it.for([
       if (editInFlight) {
         expect(ended?.payload).toMatchObject({ message: "new task" });
         expect(ended?.state.restartRetryConsumed).toBeUndefined();
+      }
+      const want: Partial<Record<string, unknown[]>> = {
+        "manual before retry": [undefined, "s1"],
+        "provider backoff": [undefined, "s1", true],
+        "cold original": [undefined, true],
+      };
+      if (want[scenario]) {
+        expect(seen).toEqual(want[scenario]);
       }
     } finally {
       current.cron.stop();

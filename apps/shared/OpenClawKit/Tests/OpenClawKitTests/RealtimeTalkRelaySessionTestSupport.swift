@@ -479,6 +479,41 @@ actor RealtimeRelayEventSource {
     }
 }
 
+@MainActor
+func makeTestRelaySession(
+    transport: RealtimeTalkRelayTransport = unusedRealtimeRelayTransport(),
+    options: RealtimeTalkRelaySession.Options = .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
+    audioCapture: any RealtimeTalkAudioCapturing = TestRealtimeTalkAudioCapture(),
+    pcmPlayer: any PCMStreamingAudioPlaying = UnusedPCMStreamingAudioPlayer(),
+    onStatus: @escaping (String) -> Void = { _ in },
+    onIssue: @escaping (RealtimeTalkRelayIssue) -> Void = { _ in },
+    onTermination: @escaping (RealtimeTalkRelayTermination) -> Void = { _ in },
+    onSpeakingChanged: @escaping (Bool) -> Void = { _ in },
+    onInputLevel: @escaping (Double) -> Void = { _ in },
+    onTranscript: @escaping (RealtimeTalkTranscript) -> Void = { _ in }) -> RealtimeTalkRelaySession
+{
+    RealtimeTalkRelaySession(
+        transport: transport,
+        options: options,
+        audioCapture: audioCapture,
+        pcmPlayer: pcmPlayer,
+        onStatus: onStatus,
+        onIssue: onIssue,
+        onTermination: onTermination,
+        onSpeakingChanged: onSpeakingChanged,
+        onInputLevel: onInputLevel,
+        onTranscript: onTranscript)
+}
+
+func recordingRelayTransport(_ requests: RealtimeRelayStartupRequestLog) -> RealtimeTalkRelayTransport {
+    RealtimeTalkRelayTransport(
+        subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
+        request: { method, params, _ in
+            await requests.record(method: method, params: params)
+            return Data("{\"ok\":true}".utf8)
+        })
+}
+
 func unusedRealtimeRelayTransport() -> RealtimeTalkRelayTransport {
     RealtimeTalkRelayTransport(
         subscribeServerEvents: { _ in AsyncStream { $0.finish() } },

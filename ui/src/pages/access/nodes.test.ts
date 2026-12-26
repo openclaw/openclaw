@@ -1,5 +1,5 @@
 import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import {
   base64urlToBytes,
   deriveInviteProofKey,
@@ -9,6 +9,7 @@ import {
   parseNodeJoinLink,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { ensureOwnerDeviceSigner } from "../../lib/openclaw-id/device-key.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createNodeInvite, decideNodeInvite, removeNode } from "./nodes.ts";
 import type { Link, NodeInvite } from "./types.ts";
 
@@ -44,10 +45,7 @@ beforeEach(async () => {
   vi.spyOn(Date, "now").mockReturnValue(1000);
   await installOwnerKey();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it("registers only a signed cap and proof key; builds the secret-bearing command locally", async () => {
   const request = vi

@@ -7,7 +7,8 @@ description: Debug OpenClaw model/provider/tool-surface/code-mode/streaming and 
 
 ## Read First
 
-- `docs/logging.md`: log files, `openclaw logs`, targeted debug flags.
+- `docs/gateway/logging.md`: log files, `openclaw logs`, targeted debug flags.
+- `contributing/gateway/logging.md`: diagnostic log record fields and timing semantics.
 - `contributing/reference/test.md`: local test commands.
 - `docs/tools/code-mode.md`: code-mode exec/wait + tool catalog rules.
 - `$openclaw-testing`: test-lane choice.

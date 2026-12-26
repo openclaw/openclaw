@@ -193,7 +193,6 @@ describe("chat pane sidebar layout", () => {
               presentationId="focus-return"
               layout={setSidebarOpen(layout, state().open)}
               sideFocusLocked={state().locked}
-              sideFocusManaged={true}
               panelDefinitions={definitions}
               header={
                 <>
@@ -446,7 +445,7 @@ describe("chat pane sidebar layout", () => {
   it.each([
     ["saved bottom dock", { ...singleSlot("terminal"), dock: "bottom" }, "dashboard"],
     ["closed browser", { ...singleSlot("browser"), open: false }, "dashboard"],
-    ["selected companion", openSlot(singleSlot("dashboard"), "companion"), "dashboard"],
+    ["selected terminal", openSlot(singleSlot("dashboard"), "terminal"), "dashboard"],
     ["dashboard on chat", { ...singleSlot("dashboard"), open: false }, "chat"],
   ] as const)("preserves %s", (_name, layout, face) => {
     expect(resolveBoard(layout, board(face))).toEqual(layout);

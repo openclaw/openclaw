@@ -14,48 +14,52 @@ export function readWebchatMcpRequester(run: {
   return caller?.sessionKey === run.sessionKey ? caller?.webchatMcpRequester : undefined;
 }
 
-export function captureRunMcpRequester(params: {
-  sessionId: string;
-  mcpRequesterProfileId?: string;
-  operatorAuthority?: AdmittedRunOperatorAuthority;
-  assertActive: () => void;
-  participants?: ReplyTurnParticipants;
-  directBrowserTurn: boolean;
-  gatewayUiCommandTarget?: GatewayUiCommandTarget;
-  senderId?: string | null;
-  messageChannel?: string | null;
-  messageProvider?: string | null;
-  inputProvenance?: InputProvenance;
-  spawnedBy?: string | null;
-  trigger?: string;
-  controlOperation?: unknown;
-  scheduledToolPolicy?: unknown;
-}): WebchatMcpRequester | undefined {
+export function captureRunMcpRequester(
+  attempt: {
+    sessionId: string;
+    gatewayUiCommandTarget?: GatewayUiCommandTarget;
+    senderId?: string | null;
+    messageChannel?: string | null;
+    messageProvider?: string | null;
+    inputProvenance?: InputProvenance;
+    spawnedBy?: string | null;
+    controlOperation?: unknown;
+    scheduledToolPolicy?: unknown;
+  },
+  params: {
+    mcpRequesterProfileId?: string;
+    operatorAuthority?: AdmittedRunOperatorAuthority;
+    assertActive: () => void;
+    participants?: ReplyTurnParticipants;
+    directBrowserTurn: boolean;
+    trigger?: string;
+  },
+): WebchatMcpRequester | undefined {
   const { operatorAuthority, mcpRequesterProfileId: profileId, participants } = params;
   if (
     !profileId ||
-    params.spawnedBy ||
+    attempt.spawnedBy ||
     params.trigger === "memory" ||
-    params.controlOperation ||
-    params.scheduledToolPolicy ||
-    (params.inputProvenance && params.inputProvenance.kind !== "external_user")
+    attempt.controlOperation ||
+    attempt.scheduledToolPolicy ||
+    (attempt.inputProvenance && attempt.inputProvenance.kind !== "external_user")
   ) {
     return undefined;
   }
-  const browser = params.gatewayUiCommandTarget;
+  const browser = attempt.gatewayUiCommandTarget;
   if (
     browser &&
     (!params.directBrowserTurn ||
       !participants ||
       !browser.connId ||
       browser.profileId !== profileId ||
-      params.senderId?.trim() ||
-      (params.messageChannel ?? params.messageProvider) !== "webchat")
+      attempt.senderId?.trim() ||
+      (attempt.messageChannel ?? attempt.messageProvider) !== "webchat")
   ) {
     return undefined;
   }
   return Object.freeze({
-    sessionId: params.sessionId,
+    sessionId: attempt.sessionId,
     initiatingProfile:
       browser &&
       profileId !== GATEWAY_OWNER_PROFILE_ID &&

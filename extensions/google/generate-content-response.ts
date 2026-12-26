@@ -10,6 +10,7 @@ export type GoogleGenerateContentResponse = {
     content?: {
       parts?: Array<{
         text?: string;
+        audioTranscription?: { text?: string };
         inlineData?: GoogleInlineDataPart;
         inline_data?: GoogleInlineDataPart;
       }>;

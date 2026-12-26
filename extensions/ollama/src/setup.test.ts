@@ -90,8 +90,20 @@ describe("ollama setup", () => {
               api: "ollama" as const,
               maxTokens,
               models: [
-                { ...buildOllamaModelDefinition("configured", 131_072), maxTokens: 8192 },
-                { ...buildOllamaModelDefinition(exact, 131_072), maxTokens: 8192 },
+                {
+                  ...buildOllamaModelDefinition("configured", 65_536),
+                  contextTokens: 21_000,
+                  params: { num_ctx: 22_000 },
+                  maxTokens: 8192,
+                },
+                {
+                  ...buildOllamaModelDefinition(exact, 131_072),
+                  maxTokens: 8192,
+                  contextTokens: 12_288,
+                  params: { num_ctx: 12_345 },
+                  api: "ollama" as const,
+                  baseUrl,
+                },
                 { ...buildOllamaModelDefinition("explicit", 131_072), maxTokens: 512 },
                 {
                   ...buildOllamaModelDefinition("setup-model:latest", 131_072),
@@ -128,6 +140,23 @@ describe("ollama setup", () => {
           contextTokens: 32_768,
           maxTokens: expected,
         });
+        const configured = provider?.models?.find((row) => row.id === pinned);
+        if (providerLimit === undefined) {
+          expect(configured?.contextTokens).toBe(32_768);
+          expect(configured?.params).toBeUndefined();
+        } else {
+          expect(configured).toMatchObject({
+            contextWindow: 131_072,
+            contextTokens: 21_000,
+            params: { num_ctx: 22_000 },
+          });
+        }
+        const matching = provider?.models?.find((row) => row.id === exact);
+        const sameServer = providerLimit !== undefined;
+        expect(matching?.baseUrl).toBe(sameServer ? baseUrl : undefined);
+        expect(matching?.api).toBe(sameServer ? "ollama" : undefined);
+        expect(matching?.contextTokens).toBe(sameServer ? 12_288 : 32_768);
+        expect(matching?.params).toEqual(sameServer ? { num_ctx: 12_345 } : undefined);
         for (const tag of [pinned, exact]) {
           expect(provider?.models?.find((row) => row.id === tag)?.maxTokens).toBe(override);
         }
@@ -346,11 +375,18 @@ describe("ollama setup", () => {
     );
   });
 
-  it("saves vision for a new picker row when the previous host had Gemma's :latest tag", async () => {
-    const oldModel = buildOllamaModelDefinition("gemma4:latest", undefined, ["vision"]);
+  it.each([
+    { saved: "gemma4:latest", inputs: ["vision"], vision: true, expected: ["text", "image"] },
+    { saved: "gemma4", inputs: ["vision"], vision: true, expected: ["text", "image"] },
+    { saved: "gemma4", inputs: ["vision"], vision: false, expected: ["text"] },
+    { saved: "gemma4", inputs: [], vision: true, expected: ["text"] },
+  ])("checks a download after $saved ($inputs) with vision=$vision", async (test) => {
+    const oldModel = buildOllamaModelDefinition(test.saved, undefined, test.inputs);
     const previous = { baseUrl: "http://old-host:11434", maxTokens: 4096, models: [oldModel] };
     const cfg = { models: { providers: { ollama: previous } } };
-    const fetchMock = createOllamaFetchMock({ capabilities: { gemma4: ["completion", "vision"] } });
+    const fetchMock = createOllamaFetchMock({
+      capabilities: { gemma4: test.vision ? ["completion", "vision"] : ["completion"] },
+    });
     vi.stubGlobal("fetch", fetchMock);
     const prompter = createLocalPrompter({
       confirm: vi.fn().mockResolvedValueOnce(false),
@@ -371,8 +407,10 @@ describe("ollama setup", () => {
       prompter,
     });
     const rows = config.models?.providers?.ollama?.models;
-    expect(rows?.find((row) => row.id === "gemma4:latest")).toEqual(oldModel);
-    expect(rows?.find((row) => row.id === "gemma4")?.input).toEqual(["text", "image"]);
+    if (test.saved === "gemma4:latest") {
+      expect(rows?.find((row) => row.id === test.saved)).toEqual(oldModel);
+    }
+    expect(rows?.find((row) => row.id === "gemma4")?.input).toEqual(test.expected);
   });
 
   it("skips a broken model and continues setup when one inspection fails", async () => {

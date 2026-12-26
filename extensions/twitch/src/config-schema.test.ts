@@ -6,7 +6,6 @@ import { TwitchConfigSchema } from "./config-schema.js";
 function validateTwitchConfig(value: unknown): boolean {
   const schema = buildChannelConfigSchema(TwitchConfigSchema).schema;
   const result = validateJsonSchemaValue({
-    cacheKey: "twitch.config-schema.test",
     schema,
     value,
   });

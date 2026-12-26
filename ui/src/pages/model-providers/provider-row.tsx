@@ -163,11 +163,14 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
   if (!result) {
     return undefined;
   }
+  const summary = probeStatus(result);
   return (
     <div class="model-providers__probe" role="status">
-      <div class="model-providers__probe-summary">
-        <SettingsStatus {...probeStatus(result)} />
-      </div>
+      {summary && (
+        <div class="model-providers__probe-summary">
+          <SettingsStatus {...summary} />
+        </div>
+      )}
       <For each={result.results}>
         {(target) => (
           <div class="model-providers__probe-target">
@@ -209,6 +212,7 @@ export function createKeyReplacement(
       label: profileIdentity(profile, profiles),
       profileId: profile.profileId,
       configured: profile.configuredForProvider,
+      shared: profile.configuredForProvider || profile.shared === true,
       named: Boolean(profile.displayName || profile.email || profiles.length > 1),
     }));
     if (owner?.apiKey?.source !== "config") {
@@ -224,6 +228,7 @@ export function createKeyReplacement(
           : t("modelProviders.credentials.configKey"),
         profileId: undefined,
         configured: true,
+        shared: true,
         named: false,
       },
     ];
@@ -240,6 +245,14 @@ export function createKeyReplacement(
   return {
     profileId: () => (selected()?.configured ? undefined : selected()?.profileId),
     needsChoice,
+    shared: () => {
+      const key = selected();
+      if (key) {
+        return key.shared;
+      }
+      const providers = props.authStatus?.sharedApiKeyProviders;
+      return providers === "all" || providers?.includes(normalizeProviderId(provider()));
+    },
     label: () => {
       const key = selected();
       if (!key) {

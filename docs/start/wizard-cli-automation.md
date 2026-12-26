@@ -7,9 +7,14 @@ title: "CLI automation"
 sidebarTitle: "CLI automation"
 ---
 
-Use `openclaw onboard --non-interactive` to script setup. It requires `--accept-risk`: non-interactive setup can write credentials and daemon config without a confirmation prompt, so the flag is the explicit risk acknowledgement.
+Use `openclaw onboard --non-interactive` to script setup. It requires `--accept-risk`, because it can write credentials and service config without asking.
 
-Each command can install a managed Gateway with `--install-daemon`, require an already-running compatible Gateway by omitting daemon flags, explicitly leave the Gateway stopped with `--skip-daemon`, or use `--skip-health` for config-only setup. The explicit skip still checks for an existing Gateway and reports whether one is reachable, but an absent listener is informational rather than a setup failure.
+| Flag               | Effect on the Gateway                                               |
+| ------------------ | ------------------------------------------------------------------- |
+| `--install-daemon` | Installs and starts the Gateway service.                            |
+| `--skip-daemon`    | Leaves the Gateway stopped. Setup succeeds even if none is running. |
+| `--skip-health`    | Writes config only.                                                 |
+| none of these      | Needs a compatible Gateway that is already running.                 |
 
 <Note>
 `--json` does not imply non-interactive mode. Pass `--non-interactive --accept-risk` explicitly for scripts.
@@ -17,28 +22,18 @@ Each command can install a managed Gateway with `--install-daemon`, require an a
 
 ## Review required plugins
 
-Bundled plugins and verified plugins from OpenClaw's official catalog do not
-require capability consent during setup. This includes the official Codex
-runtime installed for OpenAI setup.
-
-Non-interactive onboarding cannot accept new third-party plugin capabilities.
-`--accept-risk` acknowledges onboarding risk only; it does not grant plugin
-consent. Before automating a setup that needs a third-party provider, runtime,
-or channel plugin, review its source and declared capabilities, then preinstall
-it with explicit consent:
+Bundled and official plugins need no consent during setup. Third-party plugins
+do, and `--accept-risk` does not give it. Review the plugin's source and
+capabilities, then install it before you run onboarding:
 
 ```bash
 openclaw plugins install <plugin-spec> --accept-capabilities
 ```
 
-If onboarding reports a required plugin capability review, review and install
-the named plugin and rerun the same command. For an already-installed plugin
-that needs approval to enable it, use
-`openclaw plugins enable <plugin-id> --accept-capabilities`.
-
-Consent applies to the reviewed plugin operation, not every subsequent install.
-See [Capability consent](/plugins/manage-plugins#capability-consent) for artifact
-review, enablement, and update rules.
+If onboarding stops for a plugin review, do the same for the named plugin and
+rerun the command. For a plugin that is installed but not enabled, use
+`openclaw plugins enable <plugin-id> --accept-capabilities`. See
+[Capability consent](/plugins/manage-plugins#capability-consent).
 
 ## Baseline non-interactive example
 
@@ -63,9 +58,9 @@ Add `--json` for a machine-readable summary.
   `--gateway-password <value>` to supply a password explicitly; the password flag
   also selects password mode on its own. Tailscale Funnel requires password mode.
 - `--skip-bootstrap` skips creating default workspace files, for automation that pre-seeds its own workspace.
-- `--secret-input-mode ref` stores new credentials as env-backed references, in the form `{ source: "env", provider: "default", id: "<ENV_VAR>" }`. Set the provider env var when you add a credential or pass an inline key flag. Existing resolvable named profiles and their `env`, `file`, `exec`, or `store` references are reused unchanged, without a new credential write or additional provider env var. Existing plaintext is not migrated. Run `openclaw secrets configure --apply`, then `openclaw secrets audit --check`. See [Secrets management](/gateway/secrets).
-- The gateway token follows the same mode. Setup generates that value itself, so reference mode has no env var to point at unless you supply one. With `OPENCLAW_GATEWAY_TOKEN` exported, `gateway.auth.token` becomes an `env` ref to it. Otherwise the token goes into the SQLite secret store as `OPENCLAW_GATEWAY_TOKEN`, and config keeps a `store` ref. Either way `openclaw.json` holds no plaintext gateway token. Inspect the entry with `openclaw secrets store list`.
-- In reference mode, explicit `--gateway-password` and `--remote-password` must match `OPENCLAW_GATEWAY_PASSWORD`. `--remote-token` must match `OPENCLAW_GATEWAY_TOKEN`. Missing or mismatched environment values fail before setup changes state. Matching credentials are stored as env SecretRefs.
+- `--secret-input-mode ref` stores new credentials as env-backed references, in the form `{ source: "env", provider: "default", id: "<ENV_VAR>" }`. Set the provider env var first. Existing references are reused. Existing plaintext is not migrated; to move it, run `openclaw secrets configure --apply`, then `openclaw secrets audit --check`. See [Secrets management](/gateway/secrets).
+- In reference mode, `openclaw.json` holds no plaintext gateway token. If `OPENCLAW_GATEWAY_TOKEN` is exported, config refers to that variable. Otherwise setup generates a token and saves it in the secret store; see it with `openclaw secrets store list`.
+- In reference mode, explicit `--gateway-password` and `--remote-password` must match `OPENCLAW_GATEWAY_PASSWORD`. `--remote-token` must match `OPENCLAW_GATEWAY_TOKEN`. Otherwise setup fails before it changes anything.
 
 ```bash
 openclaw onboard --non-interactive --accept-risk --skip-health \
@@ -213,7 +208,7 @@ Anthropic setup-token auth remains supported, but OpenClaw prefers Claude CLI re
 
 ## Add another agent
 
-`openclaw agents add <name>` creates a separate agent with its own workspace, sessions, and auth profiles. Running it without `--workspace` (and no other flags) launches the interactive wizard; passing any of `--workspace`, `--model`, `--agent-dir`, `--bind`, or `--non-interactive` runs it non-interactively and then requires `--workspace`.
+`openclaw agents add <name>` creates a separate agent with its own workspace, sessions, and auth profiles. Without flags it starts the interactive wizard. With `--workspace`, `--model`, `--agent-dir`, `--bind`, or `--non-interactive`, it runs non-interactively and requires `--workspace`.
 
 ```bash
 openclaw agents add work \
@@ -235,12 +230,11 @@ Notes:
 
 - Default workspace (when `--workspace` is omitted in the interactive wizard): `~/.openclaw/workspace-<agentId>`.
 - `--bind <channel[:accountId]>` is repeatable; add bindings to route inbound messages to the new agent (the wizard can also do this interactively).
-- The agent name is normalized to a valid agent id. `main` is allowed, but an
-  existing named installation may require `openclaw doctor --fix` to finish
-  legacy-session and shared-auth ownership migrations before creating it.
+- The agent name is normalized to a valid agent id. If creating `main` fails on an
+  existing installation, run `openclaw doctor --fix` first.
 
 ## Related docs
 
-- Onboarding hub: [Onboarding (CLI)](/start/wizard)
+- Onboarding hub: [Onboarding](/start/onboarding#cli-onboarding)
 - Full reference: [CLI Setup Reference](/start/wizard-cli-reference)
 - Command reference: [`openclaw onboard`](/cli/onboard)

@@ -1,4 +1,5 @@
 import { GatewayRelayRealtimeTalkTransport } from "./gateway-relay.ts";
+import { GoogleDuplexRealtimeTalkTransport } from "./google-duplex.ts";
 import { GoogleLiveRealtimeTalkTransport } from "./google-live.ts";
 import type {
   RealtimeTalkSessionResult,
@@ -12,6 +13,12 @@ export function createRealtimeTalkTransport(
   ctx: RealtimeTalkTransportContext,
 ): RealtimeTalkTransport {
   if (session.transport === "webrtc") {
+    if (session.protocol === "google-live-interactions-webrtc") {
+      return new GoogleDuplexRealtimeTalkTransport(session, ctx);
+    }
+    if (session.protocol) {
+      throw new Error(`Unsupported realtime WebRTC protocol: ${session.protocol}`);
+    }
     return new WebRtcSdpRealtimeTalkTransport(session, ctx);
   }
   if (session.transport === "provider-websocket") {

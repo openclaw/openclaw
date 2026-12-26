@@ -92,7 +92,6 @@ export function installSpawnAuthorityFixture() {
     });
   async function configure(cfg: ReturnType<typeof config.getRuntimeConfig>) {
     await writeFile(path.join(stateDir, "openclaw.json"), JSON.stringify(cfg));
-    config.clearConfigCache();
     config.clearRuntimeConfigSnapshot();
     await config.captureRuntimeConfigAsyncReader()();
   }
@@ -150,7 +149,6 @@ export function installSpawnAuthorityFixture() {
         vi.mocked(callGateway).mockReset();
         spawnTesting.setDepsForTest();
         config.clearRuntimeConfigSnapshot();
-        config.clearConfigCache();
         await flushLogger();
         resetLogger();
         await rm(stateDir, { recursive: true, force: true }).catch(recordFailure);

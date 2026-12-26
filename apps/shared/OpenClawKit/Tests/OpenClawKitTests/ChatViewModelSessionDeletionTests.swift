@@ -4,7 +4,7 @@ import Testing
 
 /// Minimal transport for delete-session flows; unrelated protocol methods keep
 /// their throwing defaults.
-private final class DeleteSessionTestTransport: @unchecked Sendable, OpenClawChatTransport {
+private final class DeleteSessionTestTransport: @unchecked Sendable, ChatTransportStub {
     private let lock = NSLock()
     private var deletedKeysStorage: [String] = []
     private var historyRequestsStorage: [String] = []
@@ -37,16 +37,6 @@ private final class DeleteSessionTestTransport: @unchecked Sendable, OpenClawCha
         {"runId":"\(UUID().uuidString)","status":"ok"}
         """
         return try JSONDecoder().decode(OpenClawChatSendResponse.self, from: Data(json.utf8))
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { continuation in
-            continuation.finish()
-        }
     }
 
     func deleteSession(key: String) async throws {

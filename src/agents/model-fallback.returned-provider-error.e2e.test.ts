@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../shared/provider-refusal-notice.test-support.js";
 import type {
   EmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
@@ -29,18 +30,11 @@ vi.mock("./models-config.js", () => ({
   ensureOpenClawModelsJson: vi.fn(async () => ({ wrote: false })),
 }));
 
-let runEmbeddedEntryFallback: ReturnType<typeof createEmbeddedFallbackEntryRunner>;
+let runEmbeddedEntryFallback: Awaited<ReturnType<typeof createEmbeddedFallbackEntryRunner>>;
 
 beforeAll(async () => {
   fallbackMocks.install();
-  runEmbeddedEntryFallback = createEmbeddedFallbackEntryRunner({
-    runEmbeddedAgent: (await import("./embedded-agent-runner/run.js")).runEmbeddedAgent,
-    runEmbeddedAgentEntry: (await import("./embedded-agent-runner/run-entry.js"))
-      .runEmbeddedAgentEntry,
-    createModelRoutingTestAdmission: (
-      await import("./test-helpers/model-routing-decision-e2e-fixtures.js")
-    ).createModelRoutingTestAdmission,
-  });
+  runEmbeddedEntryFallback = await createEmbeddedFallbackEntryRunner();
 });
 
 beforeEach(() => {
@@ -275,7 +269,7 @@ it("shows the refusal when every model refuses", async () => {
   const { run } = await runCommand("refusal-exhausted");
 
   expect(providedBy()).toEqual(["openai", "groq"]);
-  expect(payloadTexts(run).join("\n")).toContain("category: bio");
+  expect(payloadTexts(run)).toEqual([PROVIDER_REFUSAL_NOTICE]);
   expect(payloadTexts(run)).not.toContain("fallback ok");
 });
 

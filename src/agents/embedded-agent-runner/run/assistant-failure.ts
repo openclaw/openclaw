@@ -8,6 +8,8 @@ import {
   isModelInCredentialListing,
   type ProviderCatalogOutcome,
 } from "../../../plugins/provider-catalog-outcome.js";
+import { captureApiRejection } from "../../../shared/assistant-error-format.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { withAgentTerminalSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileFailureReason } from "../../auth-profiles.js";
@@ -48,6 +50,7 @@ import { isListedModelChatRejection } from "../../live-model-errors.js";
 import { resolveSessionSuspensionReason } from "../../session-suspension.js";
 import { isSessionTranscriptTurnMismatchErrorMessage } from "../../sessions/transcript-turn-error.js";
 import { log } from "../logger.js";
+import { markRejectedThinkingRequest } from "../provider-prompt-state.js";
 import type { TraceAttempt } from "../types.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
 import type { SettledToolContinuation } from "./attempt-recovery.js";
@@ -82,11 +85,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   providerOutcomes?: readonly ProviderCatalogOutcome[];
   preparedRuntime: Pick<
     PreparedRuntime,
-    | "provider"
-    | "modelId"
-    | "attemptedThinking"
-    | "attemptAuthProfileStore"
-    | "maybeRefreshRuntimeAuthForAuthError"
+    "provider" | "modelId" | "attemptAuthProfileStore" | "maybeRefreshRuntimeAuthForAuthError"
   > & { model: Pick<PreparedRuntime["model"], "id"> };
   normalizedAttempt: Pick<
     NormalizedEmbeddedRunAttempt,
@@ -98,9 +97,14 @@ export async function handleEmbeddedAssistantFailure(input: {
   >;
   runtime: Pick<
     ReturnType<PreparedRuntime["snapshot"]>,
-    "thinkLevel" | "lastProfileId" | "pluginHarnessOwnsTransport"
+    "thinkLevel" | "lastProfileId" | "pluginHarnessOwnsTransport" | "attemptedThinking"
   > &
-    Partial<Pick<ReturnType<PreparedRuntime["snapshot"]>, "thinking">>;
+    Partial<
+      Pick<
+        ReturnType<PreparedRuntime["snapshot"]>,
+        "thinking" | "canRetryThinkingLevel" | "retryOnLevel" | "effectiveModel"
+      >
+    >;
   providerOwner: PreparedProviderFailoverOwner | undefined;
   getThinkLevel: () => ThinkLevel | undefined;
   runtimeAuthRetry: boolean;
@@ -151,13 +155,21 @@ export async function handleEmbeddedAssistantFailure(input: {
   } = projectAgentRunAttemptTerminal(attempt.terminal);
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(terminalState.outcome);
   const { signalOwnedInterruption } = terminalState;
-  const fallbackThinking =
+  const rejection =
     runtime.thinking?.kind === "native"
       ? undefined
-      : pickFallbackThinkingLevel({
-          message: failedAssistant?.errorMessage,
-          attempted: preparedRuntime.attemptedThinking,
-        });
+      : captureApiRejection(failedAssistant?.errorMessage, failedAssistant);
+  const fallbackThinking =
+    rejection &&
+    pickFallbackThinkingLevel({
+      ...rejection,
+      responseApi: failedAssistant?.api,
+      thinkingExplicit: runInput.runParams.thinkingExplicit,
+      attempted: runtime.attemptedThinking,
+      model: runtime.effectiveModel,
+      canRetry: runtime.canRetryThinkingLevel,
+      retryOnLevel: runtime.retryOnLevel,
+    });
   const authFailure = isAuthAssistantError(failedAssistant);
   const rateLimitFailure = isRateLimitAssistantError(failedAssistant);
   const billingFailure = isBillingAssistantError(failedAssistant);
@@ -201,6 +213,14 @@ export async function handleEmbeddedAssistantFailure(input: {
     });
   }
   if (fallbackThinking && !terminalInterrupted && currentAttemptReplaySafe && !rateLimitHandoff) {
+    markRejectedThinkingRequest({
+      runId: runInput.runParams.runId,
+      level: fallbackThinking,
+      route: runtime.attemptedThinking,
+      ...rejection,
+      errorBody: failedAssistant?.errorBody,
+      responseApi: failedAssistant?.api,
+    });
     log.warn(
       `unsupported thinking level for ${provider}/${modelId}; retrying with ${fallbackThinking}`,
     );
@@ -249,9 +269,12 @@ export async function handleEmbeddedAssistantFailure(input: {
       attempt,
       assistant: failedAssistant,
     });
+  const historySummaryFailed = failedAssistant?.errorMessage === HISTORY_SUMMARY_FAILED_MESSAGE;
   if (
+    runInput.runParams.retryTransientErrors !== false &&
     replaySafeSilentErrorFailure &&
     unclassifiedError &&
+    !historySummaryFailed &&
     input.emptyErrorRetries < MAX_EMPTY_ERROR_RETRIES
   ) {
     const emptyErrorRetries = input.emptyErrorRetries + 1;
@@ -273,7 +296,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     runInput.fallbackConfigured &&
     assistantFailoverReason === null &&
     replaySafeSilentErrorFailure &&
-    input.emptyErrorRetries >= MAX_EMPTY_ERROR_RETRIES;
+    (historySummaryFailed || input.emptyErrorRetries >= MAX_EMPTY_ERROR_RETRIES);
   const effectiveFailoverReason = exhaustedUnclassifiedSilentError
     ? ("unknown" as const)
     : listedModelRejection
@@ -310,6 +333,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   ) {
     return buildOutcome(input, {
       action: "retry",
+      thinkLevel: input.getThinkLevel(),
       authRetryPending: true,
       assistantProfileFailureReason,
     });
@@ -342,6 +366,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       fallbackConfigured: runInput.fallbackConfigured,
       failoverFailure,
       failoverReason: assistantFailoverReason,
+      failoverCode: failedAssistant?.errorCode,
       errorMessage: failedAssistant?.errorMessage,
       harnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
       listedModelRejected: listedModelRejection,
@@ -587,6 +612,7 @@ export async function handleEmbeddedAssistantFailure(input: {
           ? {
               timeoutPhase: terminalOutcome.timeoutPhase,
               providerStarted: terminalOutcome.providerStarted,
+              retryCount: input.failover.transientRetryCount,
             }
           : undefined,
       suspend:

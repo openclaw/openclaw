@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { ToolInputError } from "../agents/tool-input-error.js";
-import { parseAutomationResult } from "../cron/automation-result.js";
+import { isAutomationChecks, parseAutomationResult } from "../cron/automation-result.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import {
   getAgentRunContext,
@@ -9,9 +10,20 @@ import {
   listAgentRunsForSession,
   validateAgentRunDelegatedAuthority,
 } from "./agent-run-registry.js";
-import type { AutomationResult } from "./agent-run-registry.types.js";
+import type { AgentRunContext, AutomationResult } from "./agent-run-registry.types.js";
 
 export const CRON_RUN_ENDED_ERROR = "cron run has ended; inspect the result in its run record";
+
+export function readAutomationCreationPlans(
+  runId: string | undefined,
+): NonNullable<AgentRunContext["automationCreationPlans"]> | undefined {
+  const context = runId ? getAgentRunContext(runId) : undefined;
+  if (!context) {
+    return undefined;
+  }
+  context.automationCreationPlans ??= { pending: new Map() };
+  return context.automationCreationPlans;
+}
 
 export function isEndedCronRun(sessionKey: string): boolean {
   return (
@@ -101,17 +113,22 @@ export function createAutomationRunGuard(runId: string, jobId: string): () => vo
 export function createAutomationResultRecorder(
   runId: string,
   jobId: string,
-): (result: unknown) => AutomationResult {
+): (result: unknown, checks?: unknown) => AutomationResult {
   const run = getAgentRunContext(runId)?.cronRunsByJobId?.get(jobId);
   const assertCurrent = createAutomationRunGuard(runId, jobId);
-  return (result) => {
+  return (result, checks) => {
     assertCurrent();
     if (!run) {
       throw new Error("record_result is only available to the currently running automation");
     }
     const normalized = parseAutomationResult(result);
+    if (checks !== undefined && !isAutomationChecks(checks)) {
+      throw new ToolInputError(
+        "Use a unique id and either requestRepair or verified for each check.",
+      );
+    }
     if (run.result) {
-      if (normalized?.outcome === run.result.outcome && normalized.summary === run.result.summary) {
+      if (isDeepStrictEqual(normalized, run.result) && isDeepStrictEqual(checks, run.checks)) {
         return run.result;
       }
       throw new Error("record_result already accepted for this automation run");
@@ -122,6 +139,7 @@ export function createAutomationResultRecorder(
       );
     }
     run.result = normalized;
+    run.checks = checks;
     return normalized;
   };
 }

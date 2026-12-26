@@ -273,6 +273,7 @@ export function buildMinimaxSpeechProvider({
           }),
         },
         timeoutMs: safeTimeoutMs,
+        signal: req.signal,
         policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
         auditContext: "minimax.tts",
       });

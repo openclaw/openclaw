@@ -76,9 +76,11 @@ async function createAugmentFixture({
   require("node:fs").appendFileSync(${JSON.stringify(registrations)},
     require("node:worker_threads").threadId + "\\n");
   api.registerProvider({ id: ${JSON.stringify(AUGMENT_ID)}, label: "Augment fixture", auth: [],
-    augmentModelCatalog: ({ entries }) => entries
+    augmentModelCatalog: ({ entries, resolveProviderApiKey }) => entries
       .filter((entry) => entry.provider === ${JSON.stringify(AUGMENT_ID)})
       .map((entry) => ({ ...entry, id: "augmented-" + entry.id }))
+      .concat(resolveProviderApiKey(${JSON.stringify(AUGMENT_ID)}).profileId === ${JSON.stringify(AUGMENT_ID + ":default")}
+        ? [{provider:${JSON.stringify(AUGMENT_ID)},id:"selected-profile",name:"Selected profile"}] : [])
       .concat(${JSON.stringify(bundled ? [] : [{ provider: AUGMENT_ID, id: "bootstrap-row", name: "Bootstrap row" }])}),
   });
 } };`,
@@ -153,7 +155,8 @@ describe("prepared model catalog worker augmentation scope", () => {
     const idleWorkers = readCatalogWorkers().map((worker) => worker.threadId);
     expect(idleWorkers).toHaveLength(1);
 
-    await loadCompletedFullCatalog(await credentialed.snapshot());
+    const catalog = await loadCompletedFullCatalog(await credentialed.snapshot());
+    expect(fixtureRowIds(catalog)).toContain("selected-profile");
     expect(workerRegistrations()).toEqual(idleWorkers);
   });
 

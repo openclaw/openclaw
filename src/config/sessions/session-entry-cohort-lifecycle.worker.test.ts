@@ -1,10 +1,15 @@
 import { AsyncResource } from "node:async_hooks";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import {
   emptySqliteCounts,
   observeParentSqlite,
 } from "../../../test/helpers/sqlite-parent-observer.js";
+import {
+  createEnteredGate,
+  createTestCheckpoint,
+  waitForGate,
+} from "../../agents/entered-gate.test-support.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -72,7 +77,7 @@ async function admitCohort(scope: SessionAccessScope) {
 }
 
 async function startGatedRead(scope: SessionAccessScope, assertCurrent = noop) {
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   let armed = false;
   const capture = executionOwner.captureOpenClawAgentDatabaseExecutionAsync;
@@ -115,7 +120,7 @@ async function startGatedRead(scope: SessionAccessScope, assertCurrent = noop) {
     await Promise.allSettled([reading]);
   });
   void reading.catch(noop);
-  await awaitGateBeforeSettlement(entered.promise, reading, "Cohort settled before its reply gate");
+  await entered.waitBefore(reading, "Cohort settled before its reply gate");
   return { ...admitted, gate: { release }, reading, consume };
 }
 
@@ -130,21 +135,17 @@ it.for(["warm", "cold"] as const)(
         .run(JSON.stringify(entry), scope.sessionKey);
     }
     const outside = AsyncResource.bind(<T>(run: () => T) => run());
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const writer = holdWriter(
       { agentId: database.agentId, path: database.path, env: scope.env },
-      async () => {
-        entered.resolve();
-        await release.promise;
-      },
+      enteredGate.wait,
     );
     let reads: Promise<unknown> | undefined = undefined;
     onTestFinished(async () => {
-      release.resolve();
+      enteredGate.release();
       await Promise.allSettled([writer, reads]);
     });
-    await withinTest(entered.promise, signal);
+    await withinTest(enteredGate.entered, signal);
     reads = outside(() =>
       Promise.all([
         readEntry(scope, noop, undefined, undefined, reader),
@@ -152,12 +153,9 @@ it.for(["warm", "cold"] as const)(
       ]),
     );
     expect(
-      await withinTest(
-        awaitGateBeforeSettlement(reads, writer, "Writer released before admitted data read"),
-        signal,
-      ),
+      await waitForGate(reads, writer, "Writer released before admitted data read", signal),
     ).toMatchObject([entry, entry]);
-    release.resolve();
+    enteredGate.release();
     await writer;
     seed(scope, { ...entry, label: "committed update" });
     await expect(readOnlyEntry(scope, noop, reader)).resolves.toMatchObject({
@@ -339,7 +337,7 @@ it.each(["native mutation", "caller revocation"] as const)(
 
 async function startQueuedRead(scope: SessionAccessScope, signal: AbortSignal) {
   const { claim, reader } = await admitCohort(scope);
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   const consume = vi.fn();
   let writer: Promise<void> | undefined = undefined;
@@ -353,10 +351,7 @@ async function startQueuedRead(scope: SessionAccessScope, signal: AbortSignal) {
     entered.resolve();
     await release.promise;
   });
-  await withinTest(
-    awaitGateBeforeSettlement(entered.promise, writer, "Host FIFO blocker did not enter"),
-    signal,
-  );
+  await entered.waitBefore(writer, "Host FIFO blocker did not enter", signal);
   reading = reader.withRead(requestFor(scope), noop, consume);
   return { claim, reader, gate: { release }, reading, consume, writer };
 }

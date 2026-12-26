@@ -117,11 +117,16 @@ beforeEach(async () => {
   root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-portal-"));
   const database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } });
   placements = createWorkerSessionPlacementStore({ database });
-  await advancePlacementFixtureToActive(placements, database, SOURCE, {
-    ...WORKER,
-    workspaceBaseManifestRef: `manifest-${SOURCE.sessionId}`,
-    remoteWorkspaceDir: `/workspace/${SOURCE.sessionId}`,
-  });
+  await advancePlacementFixtureToActive(
+    placements,
+    database,
+    { ...SOURCE, executionMode: "worker-turn" },
+    {
+      ...WORKER,
+      workspaceBaseManifestRef: `manifest-${SOURCE.sessionId}`,
+      remoteWorkspaceDir: `/workspace/${SOURCE.sessionId}`,
+    },
+  );
   sourceClaim = await claimTurn("source-claim", "source-run");
   sourceAuthorities.set(
     sourceClaim.claimId,

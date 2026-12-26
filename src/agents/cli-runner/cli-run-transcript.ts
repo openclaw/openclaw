@@ -1,6 +1,9 @@
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  patchSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { resolveSqliteSessionKey } from "../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import type {
@@ -17,7 +20,7 @@ import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "../../config/sessions/session-store-owner.js";
-import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
+import { adoptCommittedTranscriptTurnWriter } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   captureOwnedTranscriptWriteAssertion,
   SessionTranscriptWriterClaimReboundError,
@@ -62,9 +65,13 @@ import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.j
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
-import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
-import { USAGE_COST_COMPONENTS } from "../usage.js";
+import {
+  cacheCoverageFields,
+  mergeCacheTelemetry,
+  unmeasuredCacheInput,
+  USAGE_COST_COMPONENTS,
+} from "../usage.js";
 import {
   cliAssistantItemId,
   cliInterimAssistantItemId,
@@ -103,6 +110,14 @@ export function collectCliNativeReplies(
         replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
+      onNativeReplyPhase: (externalIds: readonly string[], phase: "commentary") => {
+        for (const id of externalIds) {
+          const reply = replies.get(id);
+          if (reply) {
+            reply.phase = phase;
+          }
+        }
+      },
     },
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({
@@ -162,6 +177,20 @@ export async function persistApprovedCliUserTurnTranscript(
   if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
     recorder.markBlocked();
   }
+  // A passing before_agent_run gate can defer the writer claim until this commit.
+  adoptCommittedTranscriptTurnWriter(params.sessionEntry, persisted?.sessionEntry);
+  const replayPrompt = params.imagePrompt ?? params.prompt;
+  if (
+    recorder.hasPersisted() &&
+    !recorder.isBlocked() &&
+    !reusingPersistedTurn &&
+    recorder.getPersistedMessage?.()?.content !== replayPrompt
+  ) {
+    await recorder.captureModelPromptProjection?.(replayPrompt, () => {
+      params.abortSignal?.throwIfAborted();
+      params.assertCurrent?.();
+    });
+  }
   if (persisted && !reusingPersistedTurn) {
     void notifyCliUserMessagePersisted(params, persisted.message, "CLI user turn persistence");
   }
@@ -193,10 +222,13 @@ export async function buildCliAssistantTranscriptUsage(params: {
     if (parentCost) {
       counters.cost = parentCost;
     }
-    let measured = Boolean(parentCost);
-    let partial = params.childUsage.incomplete || !parentCost;
+    let measured = parentCost !== undefined && parentCost.status !== "unavailable";
+    let partial = params.childUsage.incomplete || !parentCost || parentCost.status !== undefined;
     counters.contextUsage ??= { state: "unavailable" };
+    let unmeasured = unmeasuredCacheInput(counters);
     for (const { model, usage } of params.childUsage.calls) {
+      counters.cacheTelemetry = mergeCacheTelemetry(counters, usage);
+      unmeasured += unmeasuredCacheInput(usage);
       const rates = ratesFor(model);
       const cost = rates && estimateTranscriptUsageCost(usage, rates);
       for (const key of USAGE_COST_COMPONENTS) {
@@ -210,12 +242,14 @@ export async function buildCliAssistantTranscriptUsage(params: {
         counters.cacheWrite1h = (counters.cacheWrite1h ?? 0) + usage.cacheWrite1h;
       }
       if (cost) {
-        measured = true;
+        measured ||= cost.status !== "unavailable";
+        partial ||= cost.status !== undefined;
         counters.cost.total += cost.total;
       } else {
         partial = true;
       }
     }
+    Object.assign(counters, cacheCoverageFields(counters, unmeasured));
     counters.cost.status = measured ? (partial ? "partial" : "complete") : "unavailable";
     return { usage: counters, ...(!partial ? { costUsd: counters.cost.total } : {}) };
   }
@@ -229,7 +263,12 @@ export async function buildCliAssistantTranscriptUsage(params: {
     agentDir: params.agentDir,
   });
   const cost = rates ? estimateTranscriptUsageCost(counters, rates) : undefined;
-  return cost ? { usage: { ...counters, cost }, costUsd: cost.total } : { usage: counters };
+  return cost
+    ? {
+        usage: { ...counters, cost },
+        ...(cost.status ? {} : { costUsd: cost.total }),
+      }
+    : { usage: counters };
 }
 
 export async function persistCliAssistantTranscript(params: {
@@ -243,8 +282,10 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
+  phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
+  tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
 }): Promise<{
@@ -304,7 +345,9 @@ export async function persistCliAssistantTranscript(params: {
           : {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
+              phase: reply.phase,
             }),
+        tainted: reply.tainted,
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
         contextHandoff: params.contextHandoff,
@@ -357,6 +400,7 @@ export async function persistCliAssistantTranscript(params: {
           message: projectAgentHarnessTranscriptMessageForDisplay({
             runId: runParams.runId,
             hidden,
+            privateCompletion: runParams.privateCompletion,
             inputProvenance: runParams.inputProvenance,
             message: write.message,
           }),
@@ -379,17 +423,19 @@ export async function persistCliAssistantTranscript(params: {
           ? projectAgentHarnessTranscriptMessageForDisplay({
               runId: runParams.runId,
               hidden,
+              privateCompletion: runParams.privateCompletion,
               inputProvenance: runParams.inputProvenance,
               message,
             })
           : null;
       },
       message: {
-        ...(nativeMetadata || params.contextHandoff
+        ...(nativeMetadata || params.contextHandoff || params.tainted
           ? {
               __openclaw: {
                 ...nativeMetadata,
                 ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
+                ...(params.tainted && { turnTainted: true }),
               },
             }
           : {}),
@@ -400,7 +446,22 @@ export async function persistCliAssistantTranscript(params: {
             provider: runParams.provider,
             id: params.modelId,
           },
-          content: usageOnly ? [] : [{ type: "text", text: params.text }],
+          content: usageOnly
+            ? []
+            : [
+                {
+                  type: "text",
+                  text: params.text,
+                  ...((narration || params.phase) &&
+                    params.stopReason === "stop" && {
+                      textSignature: JSON.stringify({
+                        v: 1,
+                        id: idempotencyKey,
+                        phase: "commentary",
+                      }),
+                    }),
+                },
+              ],
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
@@ -659,16 +720,8 @@ export async function persistCliRunBlock(
             await import("../../config/sessions/session-cold-storage.js");
           await restoreSessionColdTranscript(write.readScope, write.assertCurrent);
         }
-        await withSessionTranscriptWriteAssertion(
-          write.readScope,
-          write.assertCurrent,
-          async () => {
-            const manager = await withSessionTranscriptHydrationCaller("cli-context", () =>
-              SessionManager.openAsync(write.readScope),
-            );
-            write.assertCurrent();
-            await manager.appendMessageAsync(redactedUserMessage);
-          },
+        await withSessionTranscriptWriteAssertion(write.readScope, write.assertCurrent, () =>
+          appendTranscriptMessage(write.readScope, { message: redactedUserMessage }),
         );
       };
       try {

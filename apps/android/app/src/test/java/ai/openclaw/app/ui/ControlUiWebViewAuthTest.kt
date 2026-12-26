@@ -1,7 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.AppearanceThemeMode
-import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.gateway.DeviceAuthPayload
 import ai.openclaw.app.gateway.DeviceAuthStore
@@ -70,7 +70,7 @@ class ControlUiWebViewAuthTest {
   fun startupProjectionFollowsAcceptedSharedCredentialAndDropsRetiredBindings() {
     var accepted: JsonObject? = null
     val page =
-      NodeRuntime.GatewayControlPage(
+      GatewayControlPage(
         baseUrl = "https://gateway.example/control/",
         tlsFingerprintSha256 = null,
         legacyAuth = { checkNotNull(accepted) { "Native connection unavailable" } },
@@ -569,7 +569,7 @@ class ControlUiWebViewAuthTest {
     sign: (String, Long) -> JsonObject,
   ): Mounted {
     val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-    val page = NodeRuntime.GatewayControlPage(baseUrl, tlsFingerprintSha256, sign, legacyAuth = legacyAuth)
+    val page = GatewayControlPage(baseUrl, tlsFingerprintSha256, sign, legacyAuth = legacyAuth)
     controller.get().setContent {
       OpenClawTheme(themeMode = AppearanceThemeMode.System) {
         ControlUiWebView(page, "${page.baseUrl}$path", onExternalLink = onExternalLink)

@@ -8,6 +8,7 @@ import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subag
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { expectRpcFailure } from "../rpc-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { deleteGatewaySession } from "./sessions-delete.js";
 import { seedYieldedSession } from "./sessions.abort-lifecycle.test-support.js";
@@ -76,10 +77,7 @@ it.each([false, true])(
       context: createDirectChatContext({ getRuntimeConfig }),
     });
     if (fails) {
-      expect(result).toMatchObject({
-        ok: false,
-        error: { code: "UNAVAILABLE", message: expect.stringContaining(failure) },
-      });
+      expectRpcFailure(result, { code: "UNAVAILABLE", message: expect.stringContaining(failure) });
       expect(loadSessionEntry(target)).toMatchObject({ sessionId: childId });
       return;
     }

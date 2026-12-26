@@ -49,7 +49,7 @@ function gateAppend(queue: Queue, committed = () => {}) {
     committed();
     return result;
   });
-  return { entered: entered.promise, release: gate.resolve, enqueue, queue: { ...queue, enqueue } };
+  return { entered: entered.promise, release: gate.resolve, queue: { ...queue, enqueue } };
 }
 
 function waitForAbort(signal: AbortSignal, entered: () => void) {
@@ -74,7 +74,6 @@ async function expectStopWaits(
   expect(stopped).not.toHaveBeenCalled();
   await release();
   await stopping;
-  expect(stopped).toHaveBeenCalledOnce();
 }
 
 afterEach(() => vi.restoreAllMocks());

@@ -34,7 +34,11 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { buildBuiltinChatCommands } from "../commands-registry.shared.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
-import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  type ReplyPayload,
+  markCommandReplyForDelivery,
+} from "../reply-payload.js";
 import { handleForkCommand } from "./commands-fork.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
 import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
@@ -295,7 +299,7 @@ it.each([false, true])(
               const result = await handleForkCommand(command, true);
               assert(result?.reply);
               replies.push(result.reply);
-              return result.reply;
+              return markCommandReplyForDelivery(result.reply);
             },
           }),
       });

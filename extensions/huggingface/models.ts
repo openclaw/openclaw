@@ -1,19 +1,27 @@
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
+  applySelectedLiveModelAudioDecision,
   buildLiveModelProviderConfig,
   buildOpenAICompatibleLiveModels,
+  collectEligibleLiveModelCapabilities,
   readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
+  resolveOpenAICompatibleModelDefaults,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
+import {
+  buildManifestModelProviderConfig,
+  normalizeOpenRouterModelReasoning,
+} from "openclaw/plugin-sdk/provider-catalog-shared";
 import { resolveDefaultModelMaxTokens } from "openclaw/plugin-sdk/provider-model-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-types";
+import { resolveEffortThinkingProfile } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
 } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const HUGGINGFACE_MANIFEST_CATALOG = manifest.modelCatalog.providers.huggingface;
@@ -39,12 +47,17 @@ type HFModelEntry = {
   architecture?: {
     input_modalities?: string[];
   };
+  inference?: {
+    chat?: boolean;
+    audioInput?: boolean;
+  };
   reasoning?: unknown;
   providers?: Array<{
     status?: string;
     context_length?: number;
     max_completion_tokens?: number;
     supports_tools?: boolean;
+    supported_parameters?: string[];
   }>;
 };
 
@@ -64,6 +77,32 @@ function routeLimit(routes: readonly unknown[], key: "context_length" | "max_com
     }
   }
   return limit;
+}
+
+function listedThinking(
+  entry: HFModelEntry,
+  defaults: NonNullable<ReturnType<typeof resolveOpenAICompatibleModelDefaults>>,
+) {
+  const profile = normalizeOpenRouterModelReasoning(entry.reasoning);
+  const efforts = profile?.compat?.supportedReasoningEfforts;
+  if (!profile || !efforts) {
+    return { compat: defaults.compat, thinkingLevelMap: defaults.thinkingLevelMap };
+  }
+  const accepted = resolveEffortThinkingProfile(efforts);
+  const levels = accepted?.levels
+    .map(({ id }) => id)
+    .filter((id) => id !== "off" || profile.thinkingLevelMap?.off !== null);
+  const preferred = readLiveModelCatalogStringField(entry.reasoning, "default_effort");
+  return {
+    thinkingLevelMap: profile.thinkingLevelMap,
+    compat: {
+      ...defaults.compat,
+      ...profile.compat,
+      thinkingLevels: levels,
+      defaultThinkingLevel:
+        levels?.find((level) => level === preferred) ?? accepted?.defaultLevel ?? undefined,
+    },
+  };
 }
 
 function displayNameFromApiEntry(entry: HFModelEntry): string {
@@ -117,26 +156,40 @@ export async function discoverHuggingfaceModels(
       const catalogById = new Map(
         HUGGINGFACE_MODEL_CATALOG.map((model) => [model.id, model] as const),
       );
-      const selected = new Map<string, HFModelEntry>();
+      const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) =>
+        readLiveModelCatalogStringField(row, "id"),
+      );
+      const ambiguousSizes = new Set<string>();
       for (const row of rows) {
-        const entry = row as HFModelEntry | undefined;
-        if (!entry || !readLiveModelCatalogStringField(entry, "id")) {
+        const id = readLiveModelCatalogStringField(row, "id");
+        if (!id || !isRecord(row)) {
           continue;
         }
-        const id = readEligibleOpenAICompatibleLiveModelId(entry);
-        if (!id) {
-          continue;
-        }
-        const first = selected.get(id);
-        if (!first) {
-          selected.set(id, entry);
-        } else if (
-          readLiveModelCatalogPositiveSafeIntegerField(first, "parameterCount") !==
-          readLiveModelCatalogPositiveSafeIntegerField(entry, "parameterCount")
+        const winner = eligibleCapabilities.get(id);
+        if (
+          !winner ||
+          winner.representative === row ||
+          !readEligibleOpenAICompatibleLiveModelId(row)
         ) {
-          // Keep the router's first metadata, but never choose a size class by row order.
-          selected.set(id, { ...first, parameterCount: undefined });
+          continue;
         }
+        if (
+          readLiveModelCatalogPositiveSafeIntegerField(winner.representative, "parameterCount") !==
+          readLiveModelCatalogPositiveSafeIntegerField(row, "parameterCount")
+        ) {
+          ambiguousSizes.add(id);
+        }
+      }
+      const selected = new Map<string, HFModelEntry>();
+      for (const [id, { representative, audioDecision }] of eligibleCapabilities) {
+        const entry = representative as HFModelEntry;
+        selected.set(
+          id,
+          applySelectedLiveModelAudioDecision(
+            ambiguousSizes.has(id) ? { ...entry, parameterCount: undefined } : entry,
+            audioDecision,
+          ),
+        );
       }
       // Only bundled IDs have trusted defaults. Classify the selected listing
       // together so a named chat type is evidence for its siblings.
@@ -154,20 +207,43 @@ export async function discoverHuggingfaceModels(
           : [];
         const servedContextWindow = routeLimit(providers, "context_length");
         const maxCompletionTokens = routeLimit(providers, "max_completion_tokens");
-        const model: ModelDefinitionConfig = catalogById.get(id) ?? {
-          id,
-          name: displayNameFromApiEntry(entry),
-          reasoning: entry.reasoning !== undefined && entry.reasoning !== null,
-          input:
-            Array.isArray(modalities) && modalities.includes("image")
-              ? ["text", "image"]
-              : ["text"],
-          cost: HUGGINGFACE_DEFAULT_COST,
-          contextWindow: HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
-          maxTokens: resolveDefaultModelMaxTokens(
-            servedContextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
-          ),
-        };
+        const defaults =
+          evidence.inference?.chat === false ? undefined : resolveOpenAICompatibleModelDefaults(id);
+        const reasoning = defaults
+          ? evidence.reasoning &&
+            entry.reasoning !== null &&
+            !providers.some(
+              (provider) =>
+                Array.isArray(provider?.supported_parameters) &&
+                !provider.supported_parameters.includes("reasoning_effort"),
+            )
+          : entry.reasoning !== undefined && entry.reasoning !== null;
+        const staticModel = catalogById.get(id);
+        const advertisedAudio = evidence.input.includes("audio");
+        const model: ModelDefinitionConfig = staticModel
+          ? advertisedAudio && !staticModel.input.includes("audio")
+            ? { ...staticModel, input: [...staticModel.input, "audio"] }
+            : staticModel
+          : {
+              id,
+              name: displayNameFromApiEntry(entry),
+              reasoning,
+              ...(reasoning && defaults ? listedThinking(entry, defaults) : {}),
+              input: defaults
+                ? evidence.input
+                : [
+                    "text",
+                    ...(Array.isArray(modalities) && modalities.includes("image")
+                      ? (["image"] as const)
+                      : []),
+                    ...(advertisedAudio ? (["audio"] as const) : []),
+                  ],
+              cost: HUGGINGFACE_DEFAULT_COST,
+              contextWindow: HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
+              maxTokens: resolveDefaultModelMaxTokens(
+                servedContextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
+              ),
+            };
         const contextWindow =
           servedContextWindow ?? model.contextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW;
         models.push({

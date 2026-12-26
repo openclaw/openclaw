@@ -9,7 +9,10 @@ export class SerializedGatewayFrame {
   readonly byteLength: number;
   #buffer?: Buffer;
 
-  constructor(readonly segments: readonly Uint8Array[]) {
+  constructor(
+    readonly segments: readonly Uint8Array[],
+    readonly sharedPrefix = false,
+  ) {
     this.byteLength = segments.reduce((sum, bytes) => sum + bytes.byteLength, 0);
   }
 

@@ -59,6 +59,7 @@ describe("usage-accumulator", () => {
         cacheRead: 0,
         cacheWrite: 120,
         total: 240,
+        cacheUnmeasuredInput: 100,
         cacheTelemetry: { state: "unavailable" },
       });
     }
@@ -70,6 +71,65 @@ describe("usage-accumulator", () => {
         expect(normalizedAttempt(...calls)?.cacheTelemetry).toEqual(
           other === missing ? missing.cacheTelemetry : undefined,
         );
+      }
+    }
+  });
+
+  it.each([0, 30])("preserves the unmeasured share across retries with %i reads", (cacheRead) => {
+    const gap = { input: 40, output: 2, cacheWrite: 60 };
+    const measured = { input: 10, cacheRead, output: 2 };
+    for (const calls of [
+      [gap, measured],
+      [measured, gap],
+    ]) {
+      const run = normalizedAttempt(...calls);
+      expect(normalizedAttempt(run, measured)).toMatchObject({
+        input: 60,
+        cacheRead: cacheRead * 2,
+        cacheWrite: 60,
+        cacheUnmeasuredInput: 100,
+        total: 126 + cacheRead * 2,
+      });
+    }
+  });
+
+  it.each([0, 25])("keeps a measured read of %i across attempts without a prompt", (cacheRead) => {
+    const empty: UsageInput = {
+      ...ZERO_USAGE,
+      cacheRead: 0,
+      cacheWrite: 0,
+      usageReport: { state: "available" },
+      cacheTelemetry: { state: "unavailable" },
+    };
+    const measured: UsageInput = {
+      input: 90 - cacheRead,
+      output: 20,
+      cacheRead,
+      cacheWrite: 10,
+      cacheTelemetry: { state: "available" },
+    };
+    expect(normalizedAttempt(empty)).toMatchObject(empty);
+    const implicit = { ...measured, cacheTelemetry: undefined };
+    expect(normalizedAttempt(empty, implicit)?.cacheTelemetry).toBeUndefined();
+    expect(normalizedAttempt(implicit, empty)?.cacheTelemetry).toBeUndefined();
+    for (const other of [empty, { ...empty, output: 3, total: 3 }]) {
+      for (const pair of [
+        [other, measured],
+        [measured, other],
+      ]) {
+        const calls = normalizedAttempt(...pair);
+        const attempts = normalizedAttempt(...pair.map((entry) => normalizedAttempt(entry)));
+        for (const run of [calls, attempts, normalizedAttempt(calls)]) {
+          expect(run).toMatchObject({
+            input: 90 - cacheRead,
+            output: 20 + (other.output ?? 0),
+            cacheRead,
+            cacheWrite: 10,
+            total: 120 + (other.output ?? 0),
+            cacheTelemetry: { state: "available" },
+          });
+          expect(run).not.toHaveProperty("cacheUnmeasuredInput");
+        }
       }
     }
   });
@@ -131,6 +191,27 @@ describe("usage-accumulator", () => {
     expect(toNormalizedUsage(run)?.cost).toBeUndefined();
     mergeUsageIntoAccumulator(run, { input: 1, cost: { total: 0.25 } });
     expect(toNormalizedUsage(run)?.cost).toBeUndefined();
+  });
+
+  it.each([
+    { known: { total: 0.5 }, expected: { cost: { total: 0.5 }, costStatus: "partial" } },
+    { known: { total: 0 }, expected: { costStatus: "unavailable" } },
+  ])("keeps a known $known.total beside a call without a price", ({ known, expected }) => {
+    const priced: UsageInput = { input: 10, cost: known, costStatus: "complete" };
+    const unpriced: UsageInput = { input: 5, costStatus: "unavailable" };
+    for (const calls of [
+      [priced, unpriced],
+      [unpriced, priced],
+    ]) {
+      const run = normalizedAttempt(...calls.map((call) => normalizedAttempt(call)));
+      expect(run).toMatchObject({ input: 15, ...expected });
+      expect(run?.cost).toEqual("cost" in expected ? expected.cost : undefined);
+    }
+    // A call that reports nothing about its price still makes the subtotal unusable.
+    expect(normalizedAttempt(priced, unpriced, { input: 1 })).toMatchObject({
+      input: 16,
+      costStatus: "unavailable",
+    });
   });
 
   it("preserves billed-zero provenance only while every contribution is billed", () => {

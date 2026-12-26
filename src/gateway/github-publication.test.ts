@@ -16,6 +16,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createPersonalPublicationFixture } from "./github-personal-publication.test-support.js";
+import { publicationPullRequestResponse } from "./github-publication-git.test-support.js";
 import {
   BRANCH,
   NEW_HEAD,
@@ -471,7 +472,19 @@ describe("Gateway GitHub publication", () => {
         }
         if (pullLookup(command)) {
           return commandResult(
-            pullRequestExists ? JSON.stringify([{ html_url: PULL_URL, state: "open" }]) : "[]\n",
+            pullRequestExists
+              ? JSON.stringify([
+                  publicationPullRequestResponse({
+                    url: PULL_URL,
+                    state: "open",
+                    userId: 42,
+                    headRef: BRANCH,
+                    headSha: NEW_HEAD,
+                    baseRef: "main",
+                    body: "",
+                  }),
+                ])
+              : "[]\n",
           );
         }
         return undefined;

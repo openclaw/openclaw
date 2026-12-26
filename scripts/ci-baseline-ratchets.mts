@@ -23,6 +23,7 @@ export async function main(argv = process.argv.slice(2)) {
     { name: "assertion-safety", args: ["check:assertion-safety", ...argv] },
     { name: "session-identity", args: ["check:session-identity-ratchet", ...argv] },
     { name: "provider-branching", args: ["check:provider-branching-ratchet", ...argv] },
+    { name: "ui-server-owned", args: ["check:ui-server-owned-ratchet", ...argv] },
     { name: "runtime-process-lifecycle", args: ["check:runtime-process-lifecycle", ...argv] },
     { name: "timeout-race", args: ["check:test-timeout-race-ratchet", ...argv] },
     { name: "mock-exports", args: ["check:test-mock-exports", ...argv] },

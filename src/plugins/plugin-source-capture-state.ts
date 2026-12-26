@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { hasErrnoCode } from "../infra/errno.js";
 import { clearPluginSourceCaptureModuleCache } from "./native-module-require.js";
 
 export function createPluginSourceCaptureState(owner: {
@@ -47,10 +48,39 @@ export function createPluginSourceCaptureState(owner: {
     assertModuleAvailable,
     directory,
     outputRoot: owner.outputRoot,
-    linkHost: (hostRoot: string) => {
+    linkHost: (hostRoot: string, verifyOnly = false) => {
+      assertModuleAvailable(directory);
+      if (disposed) {
+        throw new Error("Plugin module capture has been disposed");
+      }
       const modules = path.join(directory, "node_modules");
-      fs.mkdirSync(modules, { recursive: true, mode: 0o700 });
-      fs.symlinkSync(hostRoot, path.join(modules, "openclaw"), "junction");
+      const parent = fs.lstatSync(modules, { throwIfNoEntry: false });
+      if (parent && !parent.isDirectory()) {
+        throw new Error(`Plugin host link parent is outside its captured source: ${modules}`);
+      }
+      const link = path.join(modules, "openclaw");
+      const entry = fs.lstatSync(link, { throwIfNoEntry: false });
+      if (entry?.isSymbolicLink()) {
+        try {
+          if (fs.realpathSync(link) === hostRoot) {
+            return;
+          }
+        } catch (error) {
+          if (!hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+        }
+      }
+      if (verifyOnly || (entry && !entry.isSymbolicLink())) {
+        throw new Error(`Plugin host link does not resolve to its prepared host: ${link}`);
+      }
+      if (!parent) {
+        fs.mkdirSync(modules, { recursive: true, mode: 0o700 });
+      }
+      if (entry) {
+        fs.unlinkSync(link);
+      }
+      fs.symlinkSync(hostRoot, link, "junction");
     },
     dispose: () => {
       beginDisposal();

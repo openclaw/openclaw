@@ -4,6 +4,7 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withTestDir } from "./test-helpers/temp-dir.js";
 import { withEnv } from "./test-utils/env.js";
+import { restoreMocksAndTimers } from "./test-utils/mock-cleanup.js";
 import {
   CONFIG_DIR,
   displayPath,
@@ -25,10 +26,7 @@ it("ensureDir creates nested directories", async () => {
 });
 
 describe("sleep", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   it("clamps oversized sleep delays before scheduling", async () => {
     vi.useFakeTimers();

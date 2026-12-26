@@ -9,7 +9,6 @@ import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executa
 import { applyNpmFreshnessBypassEnv } from "../infra/npm-install-env.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { retryAsync } from "../infra/retry.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { checkNodeEngine, runsOnBun } from "./preflight.js";
@@ -51,8 +50,9 @@ export async function preparePackage(params: {
     }
     return result.stdout;
   };
+  const npmArgs = ["--no-dry-run", "--pack-destination=.", "--heading=npm"];
   const runNpm = (args: string[], cwd: string, commandEnv = env) =>
-    retryAsync(() => run([...params.npm, ...args, "--heading=npm"], cwd, commandEnv), {
+    retryAsync(() => run([...params.npm, ...args, ...npmArgs], cwd, commandEnv), {
       attempts: 2,
       minDelayMs: 0,
       shouldRetry: (err) => {
@@ -79,7 +79,6 @@ export async function preparePackage(params: {
       archivePath = path.join(params.staging, archive.name);
     }
     const manifestPath = path.join(releaseRoot, "package.json");
-    let manifestBytes: Buffer;
     const archive = { archivePath, timeoutMs: remaining() };
     if (bun) {
       await fs.mkdir(releaseRoot);
@@ -91,14 +90,12 @@ export async function preparePackage(params: {
         tarGzip: true,
         durable: false,
       });
-      manifestBytes = await fs.readFile(manifestPath);
-      await fs.rm(archivePath);
     } else {
       await inspectTarArchive(archive);
-      manifestBytes = await readArchiveEntry(archivePath, "package/package.json", {
-        maxBytes: 1024 * 1024,
-      });
     }
+    const manifestBytes = await readArchiveEntry(archivePath, "package/package.json", {
+      maxBytes: 1024 * 1024,
+    });
     await params.onStep?.("pack", "completed");
     const manifest: {
       name?: string;
@@ -182,6 +179,7 @@ export async function preparePackage(params: {
           "--workspaces=false",
           "--install-strategy=shallow",
           "--package-lock",
+          "--no-package-lock-only",
           "--omit=dev",
           "--no-fund",
           "--no-audit",
@@ -199,11 +197,10 @@ export async function preparePackage(params: {
         deadline,
       );
       await fs.rm(prefix, { recursive: true });
-      await fs.rm(archivePath);
     }
+    await fs.rm(archivePath);
     await params.onStep?.("install", "completed");
-    const buildId = await readBuiltGatewayBuildId(releaseRoot);
-    return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
+    return { ok: true, releaseRoot, version };
   } catch (error) {
     return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   }

@@ -10,6 +10,7 @@ import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
 import { createPluginApprovalHandlers } from "./plugin-approval.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 function createApprovalContext(hasExecApprovalClients = () => true) {
@@ -333,11 +334,7 @@ describe("createPluginApprovalHandlers", () => {
       });
       await invokeHandler(handlers, opts);
 
-      expect(opts.respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: expect.any(String) }),
-      );
+      expectRpcError(opts.respond, { code: expect.any(String) });
       expect(await manager.listPendingRecords()).toHaveLength(0);
     });
 

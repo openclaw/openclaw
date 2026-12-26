@@ -16,6 +16,7 @@ import { packToArchive } from "../../plugins/test-helpers/archive-fixtures.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createNodeEvalArgs, resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import { runFreshUpdateArtifact } from "./update-command-artifact.js";
@@ -40,10 +41,7 @@ beforeEach(() => {
 const childUrl = (key: keyof typeof updateExecutorNativeEntrypoints) =>
   resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints[key]).href;
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   "activate",

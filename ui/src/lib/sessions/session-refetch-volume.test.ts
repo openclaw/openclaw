@@ -5,6 +5,7 @@ import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { createSessionActivity } from "../../pages/activity/session-activity-owner.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createAgentCapability } from "../agents/index.ts";
 import { rosterActivityStore } from "../agents/roster-activity-store.ts";
 import { sessionRequest as gatewayRequest } from "./hydration-family.test-support.ts";
@@ -92,18 +93,16 @@ it("bounds list reads across two viewers and three streaming sessions for three 
     for (let second = 0; second < 60; second += 1) {
       for (const row of rows) {
         row.updatedAt = Date.now();
-        const event: GatewayEventFrame = {
-          type: "event",
-          event: phase === "session.message" ? "session.message" : "sessions.changed",
-          payload:
-            phase === "stores"
-              ? { reason: "stores" }
-              : {
-                  ...(phase === "patch" ? { reason: "patch" } : {}),
-                  sessionKey: row.key,
-                  session: { ...row },
-                },
-        };
+        const event: GatewayEventFrame = gatewayEventFrame(
+          phase === "session.message" ? "session.message" : "sessions.changed",
+          phase === "stores"
+            ? { reason: "stores" }
+            : {
+                ...(phase === "patch" ? { reason: "patch" } : {}),
+                sessionKey: row.key,
+                session: { ...row },
+              },
+        );
         for (const viewer of viewers) {
           viewer.source.publishEvent(event);
           if (event.event === "sessions.changed") {

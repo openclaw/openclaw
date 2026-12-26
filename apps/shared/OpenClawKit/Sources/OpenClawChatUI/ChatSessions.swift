@@ -150,12 +150,16 @@ public struct OpenClawChatFastModeProfile: Sendable, Equatable {
         self.supportsFastMode || self.override != nil
     }
 
+    private static func supportsFastMode(_ model: OpenClawChatModelChoice) -> Bool {
+        model.supportsFastMode ?? ["anthropic", "openai", "xai"].contains(model.provider.lowercased())
+    }
+
     public static func resolve(
         session: OpenClawChatSessionEntry?,
         model: OpenClawChatModelChoice?) -> Self
     {
         Self(
-            supportsFastMode: model?.supportsFastMode == true,
+            supportsFastMode: model.map(self.supportsFastMode) ?? false,
             override: session?.fastMode,
             effective: session?.effectiveFastMode ?? session?.fastMode ?? model?.effectiveFastMode)
     }
@@ -613,6 +617,15 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     }
 
     public var hiddenFromInvolvingMe: Bool?
+    public var isIncognitoSession: Bool {
+        if self.incognito == true { return true }
+        // packages/session-url-contract/src/session-key.ts: partial rows can omit the incognito flag.
+        let space = #"\p{Z}\t-\r\uFEFF"# // ECMAScript whitespace
+        let surface = "(?:dashboard|subagent|internal-session-effects)"
+        let pattern = #"^[\#(space)]*agent:[^:]+:\#(surface):incognito-[\#(space)]*[^:\#(space)][^:]*\z"#
+        return self.key.lowercased().range(of: pattern, options: .regularExpression) != nil
+    }
+
     public var incognito: Bool?
     public var archivedBy: CreatedActor?
     public var archiveReason: String?
@@ -664,6 +677,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var createdAt: Double?
     public var createdActor: CreatedActor?
     public var createdVia: String?
+    public var createdSurface: String?
     public var updatedAt: Double?
     public var lastReadAt: Double?
     public var markedUnreadAt: Double?

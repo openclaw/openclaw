@@ -1,4 +1,5 @@
 import { createMemo, onSettled } from "solid-js";
+import { loadDragPreview, previewDrag } from "../../../app/drag-preview.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { createPointerDrag } from "../../../lib/reactive/pointer-drag.ts";
@@ -116,20 +117,16 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     }
     event.preventDefault();
     event.stopPropagation();
+    void loadDragPreview();
     const host = shell()!;
     const root = host.closest<HTMLElement>(".chat, .new-session-page") ?? host.parentElement!;
     const start = host.getBoundingClientRect().width;
     const origin = event.clientX;
-    const prior = root.style.getPropertyValue("--chat-thread-max-width");
     let width = start;
     let moved = false;
     const finish = (save: boolean) => {
       dragging = false;
-      if (prior) {
-        root.style.setProperty("--chat-thread-max-width", prior);
-      } else {
-        root.style.removeProperty("--chat-thread-max-width");
-      }
+      previewDrag({ thread: undefined });
       if (save && moved && Math.abs(width - start) >= 3) {
         commit(`${width}px`);
       }
@@ -142,7 +139,7 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
         }
         moved = true;
         width = clampWidth(start - 2 * delta);
-        root.style.setProperty("--chat-thread-max-width", `${width}px`);
+        previewDrag({ thread: { root, width } });
       },
       end: () => finish(true),
       cancel: () => finish(false),

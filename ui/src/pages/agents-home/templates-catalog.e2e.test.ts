@@ -771,7 +771,13 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     const plugin = shell.getByRole("button", { name: "@openclaw/workflow-tools", exact: true });
     await plugin.locator(".skeleton").waitFor();
     await gateway.resolveDeferred("plugins.list");
-    await shell.getByRole("button", { name: "Workflow Tools", exact: true }).waitFor();
+    const workflow = shell.getByRole("button", { name: "Workflow Tools", exact: true });
+    await workflow.click();
+    const pluginPreview = page.getByRole("dialog", { name: "Workflow Tools", exact: true });
+    await pluginPreview.getByRole("link", { name: "View plugin" }).waitFor({ timeout: 3000 });
+    await page.keyboard.press("Escape");
+    await pluginPreview.waitFor({ state: "hidden" });
+    await expect.poll(() => workflow.evaluate((el) => el === document.activeElement)).toBe(true);
     expect(await shell.boundingBox()).toEqual(bounds);
     expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
     await evaluateControlUiContext(page, (app) => app.navigateAndWait("templates"));
@@ -841,7 +847,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
   });
 
   it.each([400, 1280])(
-    "returns a rolled-back Add to the catalog with the error on its card at %i px",
+    "returns a rolled-back Add to the catalog with one error toast at %i px",
     async (width) => {
       const { page, gateway } = await fixture({ width, height: 900 });
       const card = page.locator("[data-templates-explore] [data-templates-entry]").first();
@@ -864,15 +870,15 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
         message: "ClawHub could not deliver this Template.",
       });
       await page.waitForURL(/\/templates(?:\?|$)/u);
-      const alert = card.getByRole("alert");
-      await alert.getByText("ClawHub could not deliver this Template.", { exact: true }).waitFor();
-      await capture(page, `template-add-${width}-rolled-back`, card);
+      const toast = page
+        .locator(".app-toast--error")
+        .filter({ hasText: "ClawHub could not deliver this Template." });
+      await toast.waitFor();
+      await capture(page, `template-add-${width}-rolled-back`, toast);
+      expect(await toast.count()).toBe(1);
+      expect(await card.getByRole("alert").count()).toBe(0);
       expect(await pending.filter({ visible: true }).count()).toBe(0);
       expect(await page.locator(".templates-add-consent").count()).toBe(0);
-      const [cardBox, alertBox] = await Promise.all([card.boundingBox(), alert.boundingBox()]);
-      expect(alertBox!.x).toBeGreaterThanOrEqual(cardBox!.x);
-      expect(alertBox!.x + alertBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width);
-      expect(alertBox!.y + alertBox!.height).toBeLessThanOrEqual(cardBox!.y + cardBox!.height);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         width,
       );

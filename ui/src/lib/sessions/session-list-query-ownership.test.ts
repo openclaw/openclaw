@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListSnapshot } from "./session-capability.ts";
 import { sessionRow } from "./session-fixtures.test-support.ts";
@@ -68,6 +69,9 @@ it("reads the primary snapshot once per list check and rechecks later events", (
     },
     ancestorSessions: [],
   };
+  expect(canApplySessionListSnapshot(null, payload, {})).toBe(false);
+  expect(canApplySessionListSnapshot(null, payload, { unreadAgentsOnly: true })).toBe(false);
+  expect(reads).toBe(0);
   expect(canApplySessionListSnapshot(result, payload, {})).toBe(true);
   expect(reads).toBe(1);
   const missing = { ...payload, ancestorSessions: [row("missing")] };
@@ -325,11 +329,7 @@ it("replaces the retained filtered window when a remote personal pin enters or l
     };
   }, "viewer-alias");
   const notify = (key: string) =>
-    emitEvent({
-      type: "event",
-      event: "users.prefs.changed",
-      payload: { profileId: "viewer", keys: [key] },
-    });
+    emitEvent(gatewayEventFrame("users.prefs.changed", { profileId: "viewer", keys: [key] }));
   watch(query);
   await sessions.refreshList(query);
   await sessions.refreshList({ ...query, append: true, offset: 2 });
@@ -563,4 +563,31 @@ it("refreshes a cross-agent owner's count on worker promotion when the gateway o
   ).toBe(true);
   const unrelated = sessionRow("agent:research:dashboard:ordinary", { sidebarRoot: false });
   expect(sessionListEventMatcher({ ...event, session: unrelated })(query, result)).toBe(false);
+});
+
+it("refreshes only the destination sidebar window when an independent chat moves in", () => {
+  const parent = row("parent"),
+    moved = row("incoming", { sidebarParentKey: parent.key, childOwnerSessionKeys: [] });
+  const event = { reason: "patch", sessionKey: moved.key, session: moved, ancestorSessions: [] };
+  const result = { ...sessionsResult([row("held")]), hasMore: false, totalCount: 1 };
+  const match = sessionListEventMatcher(event);
+  const query = { spawnedBy: parent.key };
+  const sidebar = { ...query, source: "sidebar" as const };
+  expect(match(query, result)).toBe(false);
+  expect(match(sidebar, result)).toBe(true);
+  expect(canApplySessionListSnapshot(result, event, sidebar)).toBe(false);
+});
+
+it("refreshes a held placement parent omitted from a worker completion", () => {
+  const parent = row("dashboard:parent", { hasActiveSubagentRun: true }),
+    chat = row("dashboard:chat", { sidebarParentKey: parent.key, hasActiveSubagentRun: true }),
+    worker = row("subagent:worker", { spawnedBy: chat.key });
+  const result = { ...sessionsResult([parent, chat]), hasMore: false, totalCount: 2 };
+  const event = {
+    reason: "patch",
+    sessionKey: worker.key,
+    session: worker,
+    ancestorSessions: [{ ...chat, hasActiveSubagentRun: false }],
+  };
+  expect(canApplySessionListSnapshot(result, event, { excludeSubagents: true })).toBe(false);
 });

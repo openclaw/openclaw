@@ -6,7 +6,16 @@ import {
 } from "./code-mode-json.js";
 import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "./code-mode-runtime.js";
 import { parseCodeModeScriptSyntax } from "./code-mode-script-syntax.js";
-import { prepareSource } from "./code-mode-source.js";
+import { describeStrayExecKeys, prepareSource } from "./code-mode-source.js";
+
+function sourceError(code: string): string {
+  try {
+    prepareSource(code);
+    return "";
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
 
 function projectResult(params: {
   output: unknown[];
@@ -217,6 +226,41 @@ describe("Code Mode guest source validation", () => {
     expect(() => prepareSource(code)).toThrow(
       `SyntaxError at openclaw-code-mode:user.js:${location}: the program ends unexpectedly after line ${location.split(":")[0]}, mid-statement:\n${excerpt}^\n`,
     );
+  });
+
+  it.each([
+    [
+      "return await exec({command:`ls -l out`,workdir:",
+      [" ,timeoutSeconds:60,awaitResults:true});"],
+    ],
+    [
+      "return await exec({command:`python3 check.py`,workdir:",
+      ["yieldMs", "timeoutSeconds", "workdir"],
+    ],
+    ["const base = 'a';\nawait write({path:", [","]],
+    ["return await exec({command:`ls -l out`,workdir:", [",timeoutSeconds:45,yieldMs:1000});"]],
+    ["text(await write({path:", [","]],
+    ["const src = String.raw`'`;\nconst r = await write({path:", [","]],
+    ["return await exec({command:`cat log`,workdir:", ["/app", "yieldMs"]],
+  ])("names stray argument keys when %j fails to parse", (code, keys) => {
+    expect(describeStrayExecKeys(sourceError(code), keys)).toContain(
+      `argument keys outside the exec schema (${keys.map((key) => JSON.stringify(key.slice(0, 24))).join(", ")}).`,
+    );
+  });
+
+  it("bounds and escapes stray key names", () => {
+    const keys = [`a"\n${"b".repeat(100)}`, "c", "d", "e", "f"];
+    expect(describeStrayExecKeys(sourceError("return await exec({command:"), keys)).toContain(
+      `(${JSON.stringify(keys[0]!.slice(0, 24))}, "c", "d" and 2 more).`,
+    );
+  });
+
+  it.each([
+    ["return await exec({command:", []],
+    ["return 1;", ["workdir"]],
+    ["git status", ["workdir"]],
+  ] as const)("adds no stray key hint for %j with keys %j", (code, keys) => {
+    expect(describeStrayExecKeys(sourceError(code), keys)).toBe("");
   });
 
   it("aligns the caret under the token after wide characters", () => {
