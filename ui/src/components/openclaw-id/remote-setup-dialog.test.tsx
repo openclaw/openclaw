@@ -346,12 +346,14 @@ it("keeps the failed sign-in message while the upgrade can still be cancelled", 
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   vi.mocked(account.signInWithOpenClawId).mockRejectedValueOnce(new Error("Unavailable"));
   const { request } = open(upgrade("preparing"), upgrade("switching"));
-  request.mockResolvedValueOnce(upgrade("preparing"));
+  request.mockRejectedValueOnce(new Error("Timed out")).mockResolvedValueOnce(upgrade("preparing"));
   await click("Sign in to cancel");
   await shows("Sign-in with OpenClaw ID didn’t finish");
-  await vi.advanceTimersByTimeAsync(2_000);
-  expect(request).toHaveBeenCalledTimes(1);
-  await shows("Sign-in with OpenClaw ID didn’t finish");
+  for (const reads of [1, 2]) {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(request).toHaveBeenCalledTimes(reads);
+    await shows("Sign-in with OpenClaw ID didn’t finish");
+  }
   await vi.advanceTimersByTimeAsync(2_000);
   await shows("Switching remote access");
 });

@@ -974,9 +974,11 @@ export function showRemoteSetupDialog(options: Options) {
         if (stalled() && (!result || progressKey(result.next) === lastProgress)) {
           return;
         }
-        if (cancelFailed && result && isPreparation(result.next)) {
-          lastProgress = progressKey(result.next);
-          setStatus(result.next);
+        if (cancelFailed && (!result || isPreparation(result.next))) {
+          if (result) {
+            lastProgress = progressKey(result.next);
+            setStatus(result.next);
+          }
           return;
         }
         if (step() === "progress") {
