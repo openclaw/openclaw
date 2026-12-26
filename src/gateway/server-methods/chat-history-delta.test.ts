@@ -743,6 +743,36 @@ it("enriches reply previews on refresh, then resumes the cursor", async () => {
   assert(page.deltaCursor, "Reply page must resume incremental history");
   expect(await readDelta(scope, page.deltaCursor)).toMatchObject({ messages: [] });
 });
+it.each(["NO_REPLY", []])("refreshes a session message when its turn ends with %j", async (end) => {
+  const { scope, cursor } = await createTranscript();
+  const sent = {
+    role: "user",
+    content: "The disk is free again.",
+    idempotencyKey: "notice-run:user",
+    provenance: {
+      kind: "inter_session",
+      sourceSessionKey: "agent:main:dashboard:supervisor",
+      sourceTool: "sessions_send",
+    },
+  };
+  await appendMessage(scope, sent, "notice");
+  const open = await readDelta(scope, cursor);
+  assert(open.deltaCursor);
+  await appendMessage(scope, {
+    __openclaw: { runId: "notice-run" },
+    role: "assistant",
+    content: end,
+    stopReason: "end_turn",
+  });
+  expect(await readResponse(scope, open.deltaCursor)).toEqual({ kind: "reset" });
+  const refreshed = await readTail(scope);
+  expect(refreshed.messages).toContainEqual(
+    expect.objectContaining({
+      __openclaw: expect.objectContaining({ id: "notice", silentTurnInput: {} }),
+    }),
+  );
+});
+
 it("restores hidden activity when delivery arrives after a silent snapshot", async () => {
   const { scope } = await createTranscript();
   const run = { __openclaw: { runId: "check" } };

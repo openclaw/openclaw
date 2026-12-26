@@ -3,10 +3,14 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
+import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts";
+import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 
 registerChatNoticeContentEnglish();
+registerChatToolLabelsEnglish();
 
 type Notice = Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">;
 
@@ -188,6 +192,68 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       return { text: text.replace(/^System note: /u, "") };
   }
   return { text };
+}
+
+export function subagentDeliveryFailure(
+  item: Extract<ChatItem, { kind: "message" }>,
+  showToolCalls: boolean,
+): ChatItem {
+  const title = t("chat.toolCards.subagentResultDeliveryFailed");
+  const error = extractTextCached(item.message) ?? "";
+  return showToolCalls
+    ? {
+        ...item,
+        message: {
+          ...asRecord(item.message),
+          content: [],
+          activity: [
+            {
+              itemId: item.key,
+              kind: "subagent-delivery",
+              phase: "end",
+              status: "failed",
+              title,
+              error,
+            },
+          ],
+        },
+      }
+    : {
+        kind: "notice",
+        key: item.key,
+        text: error,
+        label: title,
+        icon: "bot",
+        collapsedBody: true,
+        systemEvent: "info",
+        timestamp: safeNormalizeMessage(item.message)?.timestamp ?? 0,
+      };
+}
+
+/** Notes that a chat read another session's message but shows nothing in response to it. */
+export function addUnansweredNotice(
+  items: ChatItem[],
+  { key: messageKey, message }: Extract<ChatItem, { kind: "message" }>,
+  shown: { showToolCalls?: boolean; showReasoning?: boolean; persistCommentary?: boolean },
+  hideSearchMiss: (message: unknown, key: string) => void,
+): void {
+  const response = asRecord(asRecord(asRecord(message)?.["__openclaw"])?.silentTurnInput);
+  if (
+    !response ||
+    (response.tools && shown.showToolCalls) ||
+    (response.reasoning && shown.showReasoning) ||
+    (response.commentary && shown.persistCommentary !== false)
+  ) {
+    return;
+  }
+  const key = `notice:no-response:${messageKey}`;
+  hideSearchMiss(message, key);
+  items.push({
+    kind: "notice",
+    key,
+    text: t("chat.systemNotice.readWithoutResponse"),
+    timestamp: safeNormalizeMessage(message)?.timestamp ?? 0,
+  });
 }
 
 export function buildGuardianNoticeItem(

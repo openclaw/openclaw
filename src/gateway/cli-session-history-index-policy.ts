@@ -13,6 +13,7 @@ import { detectImageReferences } from "../agents/embedded-agent-runner/run/image
 import { isOpenClawCliImageCachePath } from "../agents/embedded-agent-runner/run/images.media-refs.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import { resolveAnsweringRunId } from "../shared/session-send-input.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
 import { isChatTurnActivity, type ChatTurnVisibility } from "./chat-turn-visibility.js";
@@ -303,11 +304,10 @@ function projectImportedTurnRun(
   }
   const key = resolveImportedExternalIdentityKey({ ...meta, externalId: turnExternalId });
   const turn = key ? matchExternal(key) : undefined;
-  const turnKey =
+  const runId =
     turn?.role === "user" && turn.metadata
-      ? normalizeOptionalString(asOptionalRecord(JSON.parse(turn.metadata))?.idempotencyKey)
+      ? resolveAnsweringRunId(asOptionalRecord(JSON.parse(turn.metadata)))
       : undefined;
-  const runId = turnKey?.endsWith(":user") ? turnKey.slice(0, -":user".length) : undefined;
   if (runId && meta.runId === undefined) {
     meta.runId = runId;
   }

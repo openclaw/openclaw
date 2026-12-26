@@ -779,7 +779,10 @@ describe("cli session history", () => {
     }
   });
 
-  it("gives native rows the run of the local turn whose prompt they answer", async () => {
+  it.each([
+    ["started", { idempotencyKey: "run-1:user" }],
+    ["joined", { idempotencyKey: "joined-run:user", steerTargetRunId: "run-1" }],
+  ])("gives native rows the run their local prompt %s", async (_name, promptMeta) => {
     const toolTurn = (id: string) => [
       {
         type: "assistant",
@@ -809,10 +812,10 @@ describe("cli session history", () => {
         { type: "user", uuid: "wake", isMeta: true, message: { role: "user", content: "Woke" } },
         ...toolTurn("woken"),
       ],
-      [user("Spawn and yield", undefined, { idempotencyKey: "run-1:user" })],
+      [user("Spawn and yield", undefined, promptMeta)],
     );
     expect(messages.map((message) => readRecord(message)["__openclaw"])).toEqual([
-      expect.objectContaining({ idempotencyKey: "run-1:user", externalId: "prompt" }),
+      expect.objectContaining({ ...promptMeta, externalId: "prompt" }),
       expect.objectContaining({ externalId: "asked-call", runId: "run-1" }),
       expect.not.objectContaining({ runId: expect.anything() }),
     ]);

@@ -61,7 +61,7 @@ function prepareOlderHistory(messages: unknown[]) {
       return (
         row?.role === "custom" ||
         row?.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER ||
-        asOptionalRecord(row?.provenance)?.kind === "internal_system"
+        row?.provenance
       );
     })
   ) {
