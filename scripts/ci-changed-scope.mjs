@@ -139,7 +139,6 @@ const IOS_SCREENSHOT_APP_SCOPE_RE =
   /^(?:apps\/ios\/|apps\/shared\/OpenClawKit\/|apps\/swabble\/|Swabble\/)/;
 const IOS_UNIT_TEST_SWIFT_RE =
   /^apps\/(?:ios\/(?:Tests|WatchTests|ThirdParty\/ESPProvision\/Tests\/ESPProvisionTests)|shared\/OpenClawKit\/Tests\/(?:OpenClawKitTests|OpenClawNativeStateTests)|swabble\/Tests\/(?:SwabbleKitTests|swabbleTests))\/.*\.swift$/;
-// OpenClawTests also references these individual macOS helpers in apps/ios/project.yml.
 const IOS_LINKED_MAC_TEST_RE =
   /^apps\/macos\/Tests\/OpenClawIPCTests\/(?:AsyncTestGate|DashboardHTTPFixture|TestWait|GatewayWebSocketTestSupport)\.swift$/;
 const IOS_SCREENSHOT_SCRIPT_SCOPE_RE =
@@ -407,7 +406,7 @@ export function detectChangedScope(changedPaths, workflowEventName = "") {
  * Release screenshot capture is a conservative pipeline-integrity gate. App,
  * linked Swift, and capture-tool changes must prove the real release lane.
  * @param {string[] | null} changedPaths
- * @param {ReadonlySet<string>} [addedOrModified]
+ * @param {ReadonlySet<string>} [addedOrModified] Added or modified paths in the tree XcodeGen will validate.
  * @returns {boolean}
  */
 export function shouldRunIosScreenshots(changedPaths, addedOrModified) {
@@ -416,8 +415,6 @@ export function shouldRunIosScreenshots(changedPaths, addedOrModified) {
   }
   return changedPaths.some((rawPath) => {
     const { path } = getChangedPathFacts(rawPath);
-    // XcodeGen validates test sources even for the UI scheme. A deletion,
-    // rename or type change can break project generation before the app builds.
     if (IOS_UNIT_TEST_SWIFT_RE.test(path) || IOS_LINKED_MAC_TEST_RE.test(path)) {
       return !addedOrModified?.has(rawPath);
     }
@@ -699,7 +696,7 @@ export function detectNodeFastScope(changedPaths) {
 
 /**
  * @param {string} base
- * @param {string} [head]
+ * @param {string} [head] Git tree to compare, which may differ from the checkout.
  * @param {string} [cwd]
  * @param {boolean} [preferMergeHeadFirstParent]
  * @returns {ChangedFiles}
@@ -734,8 +731,6 @@ export function listChangedFiles(
       encoding: "utf8",
     },
   );
-  // The release gate may compare a different merge tree from the checkout.
-  // Keep both sides of moves and get file status from that same Git diff.
   const fields = output.split("\0");
   if (fields.pop() !== "" || fields.length % 2 !== 0) {
     throw new Error("Incomplete changed-file status");

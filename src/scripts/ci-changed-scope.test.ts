@@ -229,7 +229,7 @@ it.each(["rename", "raw paths"])("preserves %s in Git diff filename tokens", (ch
   expect(change === "rename" ? actual : actual.toSorted()).toEqual(changedPaths.toSorted());
 });
 
-it.each(["edit", "delete", "rename"])("routes a Swift test %s from the compared tree", (change) => {
+it.each(["edit", "delete", "rename"])("routes a Swift test %s while on the base", (change) => {
   const file = "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift";
   const moved = file.replace("ChatPasteboard", "NewPasteboard");
   const repoDir = createRepo(file, "let x = 1\n");
@@ -243,7 +243,6 @@ it.each(["edit", "delete", "rename"])("routes a Swift test %s from the compared 
   }
   commitRepo(repoDir, change);
   const head = git(repoDir, ["rev-parse", "HEAD"]);
-  // A release gate compares an explicit merge tree even if the checkout still has the file.
   git(repoDir, ["switch", "--detach", base]);
   fs.copyFileSync("package.json", path.join(repoDir, "package.json"));
   const outputPath = path.join(repoDir, "scope.out");
