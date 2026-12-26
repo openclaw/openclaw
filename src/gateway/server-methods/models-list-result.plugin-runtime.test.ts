@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Check } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -17,6 +18,7 @@ import {
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import {
   type PreparedGatewayModelCatalogSnapshot,
   registerGatewayModelCatalogPrivateAccess,
@@ -28,6 +30,7 @@ import {
   providerCatalogEntry,
   requestModelsList,
 } from "./models-list-result.openai-routes.test-support.js";
+import { prepareChatComposerMetadata } from "./models-list-session.js";
 
 function catalogEntry(id: string): ModelCatalogEntry {
   return { id, name: id, provider: "custom", api: "openai-responses" };
@@ -449,6 +452,33 @@ describe("models.list plugin metadata handoff", () => {
       expect(
         result.models.find((model) => `${model.provider}/${model.id}` === CLAUDE_MODEL)?.available,
       ).toBe(true);
+      if (view === "configured" && !cliOnly) {
+        const cfg: OpenClawConfig = { agents: { entries: { main: { models: claudeModels() } } } };
+        const context = createDirectChatContext({
+          getRuntimeConfig: () => cfg,
+          readPreparedModelsList: async () => result,
+        });
+        const selected = async (model: string) =>
+          (
+            await prepareChatComposerMetadata(
+              { context, client: null },
+              {
+                agentId: "main",
+                sessionKey: "agent:main:composer",
+                turnModel: { provider: "claude-cli", model },
+              },
+              () => {},
+            )
+          )(cfg).currentModel;
+        expect(await selected("claude-opus-5")).toMatchObject({
+          provider: "anthropic",
+          id: "claude-opus-5",
+          agentRuntime: { id: "claude-cli" },
+        });
+        expect(await selected("missing")).toBeNull();
+        expectDefined(result.models[0], "canonical model").agentRuntime = undefined;
+        expect(await selected("claude-opus-5")).toBeNull();
+      }
     },
   );
 

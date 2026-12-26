@@ -4,6 +4,7 @@ import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { modelKey } from "../../agents/model-ref-shared.js";
+import { resolveCliRuntimeTwinRoute } from "../../agents/model-runtime-aliases.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
 import { resolveSessionConfiguredDefault } from "../../agents/session-model-ref.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -19,7 +20,7 @@ import {
   projectSessionModelCatalog,
   resolveSessionCatalogRuntime,
 } from "./chat-metadata-session-projection.js";
-import type { PreparedModelsListRequest } from "./models-list-context.js";
+import { preparedRecordingCatalog, type PreparedModelsListRequest } from "./models-list-context.js";
 import { buildModelsListResult } from "./models-list-result.js";
 import { projectModelsProviderPresentation } from "./models-provider-presentation.js";
 import { recordingDecision } from "./recording-decision.js";
@@ -150,6 +151,8 @@ export async function prepareSessionModelsList({
         restricted: Boolean(policy),
         current: turnTarget,
         operatorModelPolicy,
+        cliRuntimeBindings: preparedRecordingCatalog.get(result.models)?.projector
+          .cliRuntimeBindings,
       };
     }
     return { catalog, restricted: Boolean(policy) };
@@ -182,7 +185,7 @@ export async function prepareChatComposerMetadata(
     assertCurrent,
   });
   return (cfg: OpenClawConfig): ChatComposerMetadataResult => {
-    const { catalog, current, operatorModelPolicy } = read(cfg);
+    const { catalog, current, operatorModelPolicy, cliRuntimeBindings } = read(cfg);
     const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config: cfg });
     void owner?.recheckNativeLogin?.();
     const { models, modelSelectionPolicy } = catalog;
@@ -190,9 +193,22 @@ export async function prepareChatComposerMetadata(
       current ?? resolveSessionConfiguredDefault(cfg, agentId, { allowPluginNormalization: false });
     const locked = scope.sessionEntry?.modelSelectionLocked;
     const fallback = !locked && modelSelectionPolicy?.defaultModel;
+    const twinScope = { config: cfg, agentId, cliRuntimeBindings: cliRuntimeBindings ?? [] };
+    const selected = target && findSelectedCatalogEntry({ catalog: models, ...target });
+    const twin =
+      !selected && target && cliRuntimeBindings?.length
+        ? resolveCliRuntimeTwinRoute({ provider: target.provider, id: target.model }, twinScope)
+        : undefined;
     const entry =
       target && operatorModelPolicy?.allows(target) !== false
-        ? findSelectedCatalogEntry({ catalog: models, ...target })
+        ? (selected ??
+          (twin?.alias
+            ? models.find(
+                (model) =>
+                  model.agentRuntime?.id === twin.runtime &&
+                  resolveCliRuntimeTwinRoute(model, twinScope)?.key === twin.key,
+              )
+            : undefined))
         : fallback && models.find((model) => modelKey(model.provider, model.id) === fallback);
     let row = current?.unsupportedChat ? null : entry;
     if (row) {
