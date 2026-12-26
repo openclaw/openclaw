@@ -22,6 +22,22 @@ function createMcpSensitiveRecordSchema() {
     .optional();
 }
 
+const McpOAuthInputShape = {
+  identity: z.enum(["shared", "per-requester"]).optional(),
+  authProfileId: z.string().trim().min(1).optional(),
+  scope: z.string().trim().min(1).optional(),
+  redirectUrl: HttpUrlSchema.optional(),
+  clientMetadataUrl: McpOAuthClientMetadataUrlSchema.optional(),
+};
+
+const McpOAuthInputSchema = z.strictObject(McpOAuthInputShape);
+const GatewayMcpOAuthInputSchema = z.strictObject({
+  ...McpOAuthInputShape,
+  issuer: HttpUrlSchema.optional(),
+  clientId: z.string().trim().min(1).optional(),
+  clientSecret: SecretRefSchema.register(sensitive).optional(),
+});
+
 export const McpServerSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -38,18 +54,7 @@ export const McpServerSchema = z
     requestTimeoutMs: z.number().finite().positive().optional(),
     supportsParallelToolCalls: z.boolean().optional(),
     auth: z.literal("oauth").optional(),
-    oauth: z
-      .strictObject({
-        identity: z.enum(["shared", "per-requester"]).optional(),
-        authProfileId: z.string().trim().min(1).optional(),
-        scope: z.string().trim().min(1).optional(),
-        redirectUrl: HttpUrlSchema.optional(),
-        clientMetadataUrl: McpOAuthClientMetadataUrlSchema.optional(),
-        issuer: HttpUrlSchema.optional(),
-        clientId: z.string().trim().min(1).optional(),
-        clientSecret: SecretRefSchema.register(sensitive).optional(),
-      })
-      .optional(),
+    oauth: GatewayMcpOAuthInputSchema.optional(),
     sslVerify: z.boolean().optional(),
     clientCert: z.string().optional(),
     clientKey: z.string().optional(),
@@ -184,15 +189,8 @@ export const McpServerSchema = z
   })
   .catchall(z.unknown());
 
-export const NodeHostMcpServerSchema = McpServerSchema.superRefine(({ oauth }, ctx) => {
-  if (oauth?.clientId || oauth?.issuer || oauth?.clientSecret) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["oauth", "clientId"],
-      message:
-        "Node-hosted MCP servers cannot sign in with a pre-registered client. Add a shared remote server with an HTTP URL to mcp.servers instead.",
-    });
-  }
+export const NodeHostMcpServerSchema = McpServerSchema.safeExtend({
+  oauth: McpOAuthInputSchema.optional(),
 });
 
 export type McpServerConfigInput = z.input<typeof McpServerSchema>;

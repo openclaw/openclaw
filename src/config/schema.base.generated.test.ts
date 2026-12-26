@@ -54,6 +54,38 @@ function collectMetadataOnlyCompositionBranches(
   return hits;
 }
 
+function schemaChild(schema: TestJsonSchema, segment: string): TestJsonSchema | undefined {
+  const direct =
+    segment === "*"
+      ? typeof schema.additionalProperties === "object"
+        ? schema.additionalProperties
+        : undefined
+      : schema.properties?.[segment];
+  if (direct) {
+    return direct;
+  }
+  for (const branch of [
+    ...(schema.allOf ?? []),
+    ...(schema.anyOf ?? []),
+    ...(schema.oneOf ?? []),
+  ]) {
+    const child = schemaChild(branch, segment);
+    if (child) {
+      return child;
+    }
+  }
+  return undefined;
+}
+
+function schemaAtPath(path: string): TestJsonSchema | undefined {
+  return path
+    .split(".")
+    .reduce<TestJsonSchema | undefined>(
+      (schema, segment) => schema && schemaChild(schema, segment),
+      BASE_SCHEMA,
+    );
+}
+
 describe("base config schema", () => {
   it("returns independent schema and hint trees for a fixed generatedAt timestamp", () => {
     const response = computeBaseConfigSchemaResponse({
@@ -71,5 +103,22 @@ describe("base config schema", () => {
 
   it("does not publish metadata-only composition branches", () => {
     expect(collectMetadataOnlyCompositionBranches(BASE_SCHEMA)).toEqual([]);
+  });
+
+  it("publishes fixed OAuth client inputs only for Gateway MCP servers", () => {
+    const gatewayOAuth = expectDefined(schemaAtPath("mcp.servers.*.oauth"), "Gateway MCP OAuth");
+    const nodeHostOAuth = expectDefined(
+      schemaAtPath("nodeHost.mcp.servers.*.oauth"),
+      "node-host MCP OAuth",
+    );
+    const fixedClientFields = ["issuer", "clientId", "clientSecret"];
+
+    for (const field of fixedClientFields) {
+      expect(gatewayOAuth.properties).toHaveProperty(field);
+    }
+    expect(nodeHostOAuth.additionalProperties).toBe(false);
+    expect(Object.keys(nodeHostOAuth.properties ?? {}).toSorted()).toEqual(
+      ["identity", "authProfileId", "scope", "redirectUrl", "clientMetadataUrl"].toSorted(),
+    );
   });
 });
