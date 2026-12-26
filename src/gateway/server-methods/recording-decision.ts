@@ -146,12 +146,10 @@ export function recordingDecision(input: {
         : undefined,
     );
   const select = (ref: typeof requested) => {
-    let row = findSelectedCatalogEntry({ catalog: catalog.models, ...ref });
+    const direct = findSelectedCatalogEntry({ catalog: catalog.models, ...ref });
     const bindings = facts?.projector.cliRuntimeBindings;
-    const cli = row ? undefined : bindings?.find((item) => item.runtime === ref.provider);
-    if (cli) {
-      row = findModelInCatalog(catalog.models, cli.provider, ref.model);
-    }
+    const cli = direct ? undefined : bindings?.find((item) => item.runtime === ref.provider);
+    const row = cli ? findModelInCatalog(catalog.models, cli.provider, ref.model) : direct;
     const runtime = cli?.runtime ?? runtimeFor(ref.provider, ref.model);
     if (!row || !runtime || isDefaultAgentRuntimeId(runtime) || row.agentRuntime?.id === runtime) {
       return row;
@@ -161,11 +159,11 @@ export function recordingDecision(input: {
       const { id, provider, name, alias, tags, providerName, providerIcon } = row;
       return { id, provider, name, alias, tags, providerName, providerIcon, ...match };
     }
-    return !cli && session && facts ? input.present(facts.project(row, runtime)) : undefined;
+    const choice = session && !cli ? facts?.project(row, runtime) : undefined;
+    return choice && input.present(choice);
   };
-  unavailable.currentModel = select(requested);
   if (cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker") {
-    return unavailable;
+    return { ...unavailable, currentModel: select(requested) };
   }
   const attempt = previewModelFallbackAttempt({
     cfg,
@@ -194,14 +192,12 @@ export function recordingDecision(input: {
         : sessionModelFallbackSelection(session, requested)),
     }),
   });
+  const choice = select(attempt ?? requested);
+  unavailable.currentModel = choice;
   if (!attempt) {
     return unavailable;
   }
   const { provider, model } = attempt;
-  const choice =
-    provider === requested.provider && model === requested.model
-      ? unavailable.currentModel
-      : select(attempt);
   const runtimeId = choice?.agentRuntime?.id ?? "openclaw";
   if (!choice || !supportsRecordingRuntime(runtimeId)) {
     return unavailable;

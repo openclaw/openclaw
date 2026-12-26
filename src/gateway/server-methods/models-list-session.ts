@@ -113,12 +113,8 @@ export async function prepareSessionModelsList({
     ) {
       const { recording, currentModel, pending } = recordingDecision({
         present: (row) => {
-          const models = projectSessionModelCatalog(
-            scope ?? { agentId },
-            [row],
-            currentConfig,
-            runtimeOwnership,
-          );
+          const target = scope ?? { agentId };
+          const models = projectSessionModelCatalog(target, [row], currentConfig, runtimeOwnership);
           return (policy ? policy.catalog({ models }).models : models)[0];
         },
         waiting: projected.pendingProviders,

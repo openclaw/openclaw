@@ -41,6 +41,7 @@ import {
   requestModelsList,
   withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
+import { prepareChatComposerMetadata } from "./models-list-session.js";
 
 const metadataSnapshot = createPluginMetadataSnapshotFixture();
 const modelConfig: OpenClawConfig = {
@@ -978,6 +979,9 @@ it.each(["default", "backup"] as const)(
       ]),
       recording: { supported: failed !== "backup" },
     });
+    const scope = { agentId: "main", sessionKey: "agent:main:recording" };
+    const read = await prepareChatComposerMetadata({ context, client: null }, scope, () => {});
+    expect(read(context.getRuntimeConfig()).currentModel).toMatchObject({ id: "voice" });
   },
 );
 

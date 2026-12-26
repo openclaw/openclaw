@@ -806,10 +806,13 @@ export async function prepareModelsListResult({
             project({ id, name, provider }, runtime) {
               const rows = snapshotEntries.filter((m) => m.id === id && m.provider === provider);
               const donor = rows[0] ?? { id, name, provider };
-              const variants = routeVariants.length ? undefined : rows;
+              const variants = preparedCatalog.variantsOf(donor) ?? rows;
               const read = projector.prepareRuntimeVariant(donor, runtime, variants);
               const { entry, evaluation } = read();
-              return projectPublic(entry, evaluation, runtime);
+              const eligible =
+                evaluation.availability === false ||
+                projector.runtimeChoices(donor, variants)?.includes(runtime);
+              return eligible ? projectPublic(entry, evaluation, runtime) : undefined;
             },
           });
         }
