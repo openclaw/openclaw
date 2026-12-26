@@ -9,7 +9,10 @@ import {
   getPluginToolMeta,
 } from "../plugins/tool-metadata.js";
 import {
+  bindAgentToolExecutionSchema,
   finalizeAgentToolAvailability,
+  getAgentToolCatalogActions,
+  resolveAgentToolExecutionSchema,
   getAgentToolAvailabilityBinding,
   isAgentToolExecutionAvailable,
 } from "./agent-tool-availability.js";
@@ -25,7 +28,7 @@ import {
   getBeforeToolCallSourceTool,
 } from "./before-tool-call-metadata.js";
 import { disposeCodeModeResults } from "./code-mode-results.js";
-import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
+import { applyGatewayToolPolicy, narrowActions } from "./gateway-tool-policy.js";
 import { participationToolMatcher } from "./participation-ceiling.js";
 import { readToolInputHint, readToolOutputHint } from "./published-tool-schema-hints.js";
 import type { ToolDefinition } from "./sessions/index.js";
@@ -152,6 +155,7 @@ function sameCatalogDescriptor(a: ToolSearchCatalogEntry, b: ToolSearchCatalogEn
       a.description === b.description &&
       (a.directVisible === true) === (b.directVisible === true) &&
       a.deferredByPin === b.deferredByPin &&
+      a.dispatchOnly === b.dispatchOnly &&
       (a.requiresExactId === true) === (b.requiresExactId === true) &&
       (a.mcp === b.mcp || stableStringify(a.mcp) === stableStringify(b.mcp)) &&
       sameCatalogSchema(a.source, a.listedMcpInputSchema, b.listedMcpInputSchema) &&
@@ -380,15 +384,25 @@ function finalizeCatalogAvailability(
   orderedEntries.forEach((entry, index) => {
     const requiresExactId =
       directNames.has(entry.name) || pinnedMcpAliases?.has(entry.name) === true;
+    const catalog = getAgentToolCatalogActions(entry.tool);
+    const parameters = catalog ? narrowActions(entry.tool, catalog.actions) : entry.tool.parameters;
+    const description = catalog?.description ?? entry.tool.description ?? "";
+    if (catalog) {
+      bindAgentToolExecutionSchema(
+        entry.tool,
+        resolveAgentToolExecutionSchema(entry.tool, entry.tool.parameters),
+      );
+    }
     if (
-      entry.parameters !== entry.tool.parameters ||
-      entry.description !== entry.tool.description ||
+      entry.parameters !== parameters ||
+      entry.description !== description ||
       (entry.requiresExactId === true) !== requiresExactId
     ) {
       orderedEntries[index] = {
         ...entry,
-        parameters: entry.tool.parameters,
-        description: entry.tool.description ?? "",
+        parameters,
+        description,
+        dispatchOnly: catalog && !parameters ? true : undefined,
         requiresExactId,
       };
     }
@@ -593,7 +607,7 @@ export function readToolSearchCatalogTelemetry(
   return getTelemetry(resolveCatalog(ctx));
 }
 
-export function visibleCatalogEntries(
+export function accessibleCatalogEntries(
   catalog: ToolSearchCatalogSession,
   options?: CatalogVisibilityOptions,
 ): ToolSearchCatalogEntry[] {
@@ -605,6 +619,16 @@ export function visibleCatalogEntries(
     (entry) =>
       (includeMcp !== false || entry.source !== "mcp") && (!allowedIds || allowedIds.has(entry.id)),
   );
+}
+
+export function visibleCatalogEntries(
+  catalog: ToolSearchCatalogSession,
+  options?: CatalogVisibilityOptions,
+) {
+  const entries = accessibleCatalogEntries(catalog, options);
+  return entries.some((entry) => entry.dispatchOnly)
+    ? entries.filter((entry) => !entry.dispatchOnly)
+    : entries;
 }
 
 export function toolSearchCatalogInputHint(entry: ToolSearchCatalogDescriptor) {

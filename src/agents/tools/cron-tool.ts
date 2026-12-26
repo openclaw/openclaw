@@ -14,20 +14,21 @@ import {
 import type { CronDelivery, CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../../gateway/client.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
+import { bindAgentToolCatalogActions } from "../agent-tool-availability.js";
 import {
   bindCronManagementGrant,
   bindCronRequesterGrant,
   readPersonalCronGrant,
 } from "../cron-creator-authority-context.js";
+import { policyActions } from "../gateway-tool-policy.js";
 import { CRON_TOOL_DISPLAY_SUMMARY } from "../tool-description-presets.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
-import { AUTOMATIONS_TOOL_NAME, isPersonalAutomationAction } from "./automations-tool-name.js";
+import { AUTOMATIONS_TOOL_NAME, personalAutomationActions } from "./automations-tool-name.js";
 import {
   type AnyAgentTool,
   jsonResult,
@@ -138,8 +139,22 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const assertStreamConfigCurrent = captureCronStreamPolicyConfigCurrentness(opts);
   const personal = readPersonalCronGrant(opts?.runId);
   const personalTask = Boolean(personal && isSubagentSessionKey(opts?.agentSessionKey));
-  const managementAuthority =
-    personalTask || personal?.editsOnly ? undefined : bindCronManagementGrant(opts?.runId, config);
+  const personalActions =
+    personalTask || personal?.editsOnly
+      ? personalAutomationActions(!personal?.editsOnly || personal.callerScopedCreation === true)
+      : undefined;
+  const managementAuthority = personalActions
+    ? undefined
+    : bindCronManagementGrant(opts?.runId, config);
+  const policy = config?.tools?.gatewayPolicy;
+  const configured =
+    personalActions && policy ? policyActions(policy, AUTOMATIONS_TOOL_NAME) : undefined;
+  const available = configured
+    ? personalActions?.filter((action) => configured.includes(action))
+    : personalActions;
+  const scopeHint =
+    available &&
+    `${personal?.queued ? "Your message was queued. " : ""}${available.length ? `This turn can only use these actions on personal automations: ${available.join(", ")}.` : "No personal automation actions are available in this turn."}`;
   const requesterAuthority = bindCronRequesterGrant(opts?.runId);
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
   const automation = createCronAutomationActions(opts);
@@ -147,23 +162,24 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
   const { callerScoped, selfRemoveOnly } = resolveCronToolListing(opts, config);
+  const descriptionOptions = {
+    triggersEnabled,
+    callerScoped,
+    selfRemoveOnly,
+    activeRun,
+    nextCheckEnabled,
+    allowCommandJobs,
+    defaultDestinationConfigured:
+      resolveCronDefaultDeliveryDestination({
+        cronConfig: config?.cron,
+        agentId: parseAgentSessionKey(opts?.agentSessionKey)?.agentId,
+      }) !== undefined,
+  };
   const tool: AnyAgentTool = {
     label: "Automations",
     name: AUTOMATIONS_TOOL_NAME,
     displaySummary: CRON_TOOL_DISPLAY_SUMMARY,
-    description: buildCronToolDescription({
-      triggersEnabled,
-      callerScoped,
-      selfRemoveOnly,
-      activeRun,
-      nextCheckEnabled,
-      allowCommandJobs,
-      defaultDestinationConfigured:
-        resolveCronDefaultDeliveryDestination({
-          cronConfig: config?.cron,
-          agentId: parseAgentSessionKey(opts?.agentSessionKey)?.agentId,
-        }) !== undefined,
-    }),
+    description: buildCronToolDescription(descriptionOptions),
     outputSchema: CronToolOutputSchema,
     parameters: createCronToolSchema({
       allowCommandJobs,
@@ -182,15 +198,12 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       let streamExecutionApproval: CronStreamExecApprovalReceipt | undefined;
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
-      if (
-        (personal?.editsOnly || personalTask) &&
-        !isPersonalAutomationAction(
-          action,
-          !personal?.editsOnly || personal.callerScopedCreation === true,
-        )
-      ) {
+      if (personalActions && !personalActions.includes(action)) {
+        const recovery = personal?.queued
+          ? "Send a new message when the chat is idle."
+          : "Use the Automations page if you have access.";
         throw new Error(
-          operatorRefusalText("tool-policy-denies", `run the automation ${action} action`),
+          `I did not perform the automation action '${action}'. ${scopeHint} ${recovery}`,
         );
       }
       if (managementAuthority && !managementAuthority.allowsMethod(`cron.${action}`)) {
@@ -378,6 +391,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                       ...(!managementAuthority
                         ? {
                             scopeHint:
+                              scopeHint ??
                               "Restricted automation inventory. For Gateway-wide management, use a fresh authenticated configured channel owner or Control UI administrator turn or the Automations page.",
                           }
                         : {}),
@@ -727,5 +741,15 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       return await executePlannedCronMutation(executeAction, slot?.release);
     },
   };
+  if (available && scopeHint && !selfRemoveOnly) {
+    bindAgentToolCatalogActions(
+      tool,
+      available,
+      buildCronToolDescription({
+        ...descriptionOptions,
+        personal: { actions: available, scopeHint },
+      }),
+    );
+  }
   return setToolTerminalPresentation(tool, formatCronTerminalPresentation);
 }

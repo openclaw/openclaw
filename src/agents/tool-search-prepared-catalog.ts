@@ -57,6 +57,7 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
         descriptor.description,
         descriptor.directVisible === true,
         descriptor.deferredByPin === true,
+        descriptor.dispatchOnly === true,
         descriptor.requiresExactId === true,
         descriptor.mcp ? stableStringify(descriptor.mcp) : undefined,
       ] as const,
