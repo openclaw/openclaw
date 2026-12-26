@@ -119,7 +119,7 @@ Press Esc to return to the composer. The question stays pending: type your answe
 | Ctrl+V or Alt+V                   | Paste an image from the clipboard                                                                                                                            |
 | Backspace                         | On an empty prompt, remove the last attached image                                                                                                           |
 | Esc                               | Collapse an open question, or stop the active run and the subagents it started. `/stop` also stops older subagents.                                          |
-| Ctrl+C                            | Clear the input; press twice to exit                                                                                                                         |
+| Ctrl+C           | Clear input; press again within 1 second to exit, or use `/exit`                                                                                 |
 | Ctrl+D                            | Exit                                                                                                                                                         |
 | Ctrl+L                            | Model picker                                                                                                                                                 |
 | Ctrl+G                            | Agent picker                                                                                                                                                 |

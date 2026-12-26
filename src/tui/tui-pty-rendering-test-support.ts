@@ -92,8 +92,8 @@ export async function exerciseStreamingRendering(
         await fixture.run.write("\x03", { delay: false });
         const hint =
           ctrlC === "clear"
-            ? "cleared input; press ctrl+c again to exit"
-            : "press ctrl+c again to exit";
+            ? "cleared input; press ctrl+c again within 1s to exit, or use /exit"
+            : "press ctrl+c again within 1s to exit, or use /exit";
         const rows = await waitForSynchronizedFrameRows(
           fixture.run,
           (frame) => text(frame).includes(hint),

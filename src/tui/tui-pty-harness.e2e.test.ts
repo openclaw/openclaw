@@ -255,7 +255,7 @@ describe("TUI PTY harness", { concurrent: false }, () => {
   const editorInputCases = [
     ["recalls submitted input history through literal terminal navigation", [["w", "history recall proof\r"], ["s", "history recall proof"], ["o", "PTY_RESPONSE: history recall proof"], ["w", "\u001b[A\u0005 edited\r"], ["s", "history recall proof edited"]]],
     ["applies literal terminal shortcuts before submitting editor input",
-      [["w", "discard this input"], ["w", "\u0003"], ["o", "cleared input; press ctrl+c again to exit"], ["w", "shortcut kept input\r"], ["s", "shortcut kept input"], ["n", "discard this input"]]],
+      [["w", "discard this input"], ["w", "\u0003"], ["o", "cleared input; press ctrl+c again within 1s to exit, or use /exit"], ["w", "shortcut kept input\r"], ["s", "shortcut kept input"], ["n", "discard this input"]]],
     ["handles bracketed paste and queues the pasted submit while busy",
       [["w", "\u001b[200~bracketed paste proof\u001b[201~\r"], ["s", "bracketed paste proof"], ["o", "PTY_RESPONSE: bracketed paste proof"], ["w", "slow prompt\r"], ["s", "slow prompt"],
         ["w", "\u001b[200~busy pasted prompt\u001b[201~\r"], ["o", "Queued (1)"], ["o", "PTY_RESPONSE: slow prompt"], ["s", "busy pasted prompt"], ["o", "PTY_RESPONSE: busy pasted prompt"]]],
