@@ -342,15 +342,18 @@ export function readGeneratedPluginModelCatalogProviders<
         }
         const effectiveApi = findConfiguredModel(model.id)?.api ?? configured?.api ?? routeApi;
         const limitPolicy = MODEL_CATALOG_LIMIT_POLICIES.get(effectiveApi ?? "");
+        const preserveDiscoveryOrigin = limitPolicy?.preserveDiscoveredMaxTokens(model);
         const maxTokensSource =
-          model.maxTokens !== undefined && limitPolicy?.preserveDiscoveredMaxTokens(model)
+          model.maxTokens !== undefined &&
+          model.maxTokensDefaulted === false &&
+          preserveDiscoveryOrigin
             ? model
             : metadata;
         return {
           ...discovered,
           ...metadata,
           maxTokens: maxTokensSource.maxTokens,
-          maxTokensDefaulted: maxTokensSource === model ? model.maxTokensDefaulted : false,
+          maxTokensDefaulted: preserveDiscoveryOrigin ? (model.maxTokensDefaulted ?? true) : false,
           ...(input ? { input } : {}),
           ...(model.compat?.supportedReasoningEfforts !== undefined
             ? {

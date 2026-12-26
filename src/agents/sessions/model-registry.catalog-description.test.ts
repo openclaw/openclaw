@@ -171,13 +171,13 @@ describe("ModelRegistry generated catalog description", () => {
   );
 
   it.each([
-    ["compatible", "anthropic-messages", undefined, undefined, 65_536, true, 32_000, 48_384],
+    ["compatible", "anthropic-messages", undefined, undefined, 100_000, true, 32_000, 48_384],
     [
       "compatible",
       "openai-completions",
       "anthropic-messages",
       undefined,
-      65_536,
+      100_000,
       true,
       32_000,
       48_384,
