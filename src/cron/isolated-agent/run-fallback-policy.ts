@@ -10,6 +10,7 @@ import type { RunWithModelFallbackParams } from "../../agents/model-fallback-run
 import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { appendAuthProfileSuffix } from "../../agents/model-selection-config.js";
+import { resolveProviderModelAuthRoutes } from "../../agents/provider-model-route-fence.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -242,6 +243,11 @@ export function resolveCronFallbackPolicy(
       if (auth && saved && selected === saved && (!credential || credential.type === "api_key")) {
         if (job.inferenceBinding?.source === "auto") {
           const { store } = auth;
+          const routes = resolveProviderModelAuthRoutes({
+            provider: candidate.provider,
+            modelId: candidate.model,
+            config: auth.cfg,
+          });
           substitute = resolveAuthProfileOrder({
             ...auth,
             provider: candidate.provider,
@@ -249,15 +255,19 @@ export function resolveCronFallbackPolicy(
             includePendingOAuthRefresh: true,
           }).find((id) => {
             const profile = store.profiles[id];
-            return (
-              profile &&
-              profile.type !== "api_key" &&
-              isAuthModeAllowedForModel({
-                provider: profile.provider,
-                mode: profile.type,
-                authFlow: profile.type === "oauth" ? profile.authFlow : undefined,
-              })
-            );
+            if (!profile || profile.type === "api_key") {
+              return false;
+            }
+            const account = {
+              provider: profile.provider,
+              mode: profile.type,
+              authFlow: profile.type === "oauth" ? profile.authFlow : undefined,
+            };
+            return routes?.kind === "routes"
+              ? routes.routes.some(({ api, baseUrl }) =>
+                  isAuthModeAllowedForModel({ ...account, modelApi: api, modelBaseUrl: baseUrl }),
+                )
+              : isAuthModeAllowedForModel(account);
           });
           if (substitute) {
             return substitute;

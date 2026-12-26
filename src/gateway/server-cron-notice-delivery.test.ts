@@ -142,6 +142,41 @@ it("posts both plain notices in an unopened main chat without starting a turn", 
   expect(handoff).not.toHaveBeenCalled();
 });
 
+it.each(["direct", "group"] as const)(
+  "keeps a first sign-in notice private when a %s chat opens during delivery",
+  async (chatType) => {
+    const { job, context, resolver } = await createNoticeFixture();
+    const sessionKey = "agent:main:main";
+    const target = await cronJobTurnTarget.captureCronJobTurnTarget({
+      job,
+      agentId: "main",
+      sessionKey,
+      context,
+      purpose: "notice",
+    });
+    using _capture = vi
+      .spyOn(cronJobTurnTarget, "captureCronJobTurnTarget")
+      .mockResolvedValueOnce(target);
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey },
+      { sessionId: "first-chat", chatType, updatedAt: 1 },
+    );
+    const pending = resolver.enqueueSessionEvent(NOTICE, {
+      agentId: "main",
+      jobId: job.id,
+      createIfMissing: true,
+      plainOnly: true,
+    });
+    if (chatType === "direct") {
+      await expect(pending).resolves.toEqual({ ok: true });
+      expect(await shownNoticeRoles(sessionKey)).toEqual(["assistant"]);
+    } else {
+      await expect(pending).rejects.toMatchObject({ code: "SESSION_DELIVERY_GENERATION_REVOKED" });
+      expect(await shownNoticeRoles(sessionKey)).toEqual([]);
+    }
+  },
+);
+
 it.each(["failed", "no exact session"] as const)(
   "keeps a possible-write notice visible without a model turn when direct posting has %s",
   async (outcome) => {

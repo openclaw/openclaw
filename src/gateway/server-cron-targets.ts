@@ -27,6 +27,7 @@ import {
   resolveSystemMainSessionTarget,
 } from "../config/sessions.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { isSessionDeliveryGenerationRevokedError } from "../config/sessions/session-delivery-generation-errors.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { activeCronJobNoticeIds, isCronJobActive } from "../cron/active-jobs.js";
@@ -1123,10 +1124,36 @@ export function createGatewayCronTargetResolver(
         error: "The automation for this notice no longer exists.",
       });
     }
-    const post = () =>
-      captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" }).then(
-        enqueue,
-      );
+    const capture = () =>
+      captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" });
+    const post = async () => {
+      const target = await capture();
+      try {
+        return await enqueue(target);
+      } catch (error) {
+        if (
+          !plainOnly ||
+          !eventOpts.createIfMissing ||
+          target.sessionId ||
+          !isSessionDeliveryGenerationRevokedError(error)
+        ) {
+          throw error;
+        }
+        const opened = await capture();
+        if (
+          !opened.sessionId ||
+          opened.storePath !== target.storePath ||
+          opened.generation !== target.generation ||
+          opened.deliveryContext ||
+          (opened.chatType && opened.chatType !== "direct") ||
+          resolveCronTarget({ agentId }).sessionKey !== sessionKey
+        ) {
+          throw error;
+        }
+        opened.deliver = false;
+        return enqueue(opened);
+      }
+    };
     if (!plainOnly) {
       return post();
     }

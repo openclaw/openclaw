@@ -230,6 +230,13 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
       cfg.auth!.order!.openai = [backupId, subscriptionId, platformId];
     }
+    if (kind === "other subscription") {
+      const model = "gpt-5.3-codex-spark";
+      h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model });
+      await saveProfiles({ "openai:shared": { ...oauth(), authFlow: "chatgpt-token-sharing" } });
+      cfg.auth!.profiles!["openai:shared"] = { provider: "openai", mode: "oauth" };
+      cfg.auth!.order!.openai!.unshift("openai:shared");
+    }
     if (deleted) {
       delete cfg.auth!.profiles![subscriptionId];
     } else if (replaced) {
@@ -240,7 +247,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         await saveProfiles({ [claudeProfile]: { ...apiKey(), provider: "anthropic" } });
       }
       cfg.agents!.defaults!.model = {
-        primary: "openai/gpt-4.1",
+        primary: kind === "other subscription" ? "openai/gpt-5.3-codex-spark" : "openai/gpt-4.1",
         fallbacks: retry ? [`openai/gpt-4o@${platformId}`] : [claudeRef],
       };
       const { runWithModelFallback } = await vi.importActual<
