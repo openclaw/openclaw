@@ -5,6 +5,7 @@ import {
   prepareClientCredentialMigrationCustody,
   recoverClientCredentialStore,
 } from "../infra/client-credential-migration.js";
+import { ClientCredentialDatabaseMismatchError } from "../infra/client-credential-readiness.js";
 import type { ClientCredentialCustody } from "../infra/client-credential-store.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -670,7 +671,9 @@ function* repairOpenedStateSchemaSteps(
     return {
       changes: indexChanges,
       warnings: [`${diagnostic}${reason}`],
-      ...(isSqliteLockError(err) ? { failure: err } : {}),
+      ...(isSqliteLockError(err) || err instanceof ClientCredentialDatabaseMismatchError
+        ? { failure: err }
+        : {}),
     };
   } finally {
     if (!ownershipRefused) {

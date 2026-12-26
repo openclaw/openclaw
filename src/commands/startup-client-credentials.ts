@@ -4,6 +4,7 @@ import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareClientCredentialStoreAsync } from "../infra/client-credential-async.js";
 import {
+  ClientCredentialDatabaseMismatchError,
   ClientCredentialMigrationRequiredError,
   readClientCredentialReceipt,
 } from "../infra/client-credential-readiness.js";
@@ -332,6 +333,9 @@ export async function prepareStartupClientCredentials(
           await preparePostgresClientCredentials(env, runtime);
         } else {
           const result = await prepareOpenClawStateDatabaseSchema({ env }, "doctor");
+          if (result.failure instanceof ClientCredentialDatabaseMismatchError) {
+            throw result.failure;
+          }
           for (const warning of result.warnings) {
             runtime.error(warning);
           }
@@ -371,6 +375,15 @@ export async function prepareStartupClientCredentials(
           }
         }
         if ((await readCredentialPreparationState(env, retainedApprovals)) !== "ready") {
+          if (!isStatePostgres()) {
+            const { hasMissingClientCredentialDatabase } =
+              await import("../infra/client-credential-migration.js");
+            if (hasMissingClientCredentialDatabase(env)) {
+              throw new ClientCredentialDatabaseMismatchError(
+                "The shared database for these client credentials is missing.",
+              );
+            }
+          }
           throw new ClientCredentialMigrationRequiredError();
         }
       });
