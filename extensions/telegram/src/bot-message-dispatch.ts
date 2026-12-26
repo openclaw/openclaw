@@ -414,7 +414,10 @@ export const dispatchTelegramMessage = async (
   }
   let sentFallback = false;
   const mediaNotice =
-    !isRoomEvent && !turn.deferredToActiveRun && dispatchContext.mediaDownloadNotice;
+    !isRoomEvent &&
+    !turn.deferredToActiveRun &&
+    !turn.agentRunAborted &&
+    dispatchContext.mediaDownloadNotice;
   const terminalFailure = turn.dispatchError || turn.agentRunFailed;
   const shouldSendFailureFallback =
     !isRoomEvent &&

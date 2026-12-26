@@ -189,7 +189,9 @@ export async function runTelegramDispatchTurn(turn: Turn) {
     turn.finalDispatchClaimed ||=
       turnResult.dispatchResult.queuedFinal ||
       (turnResult.dispatchResult.settledReceipt?.counts.final.failedAfterSend ?? 0) > 0;
-    turn.agentRunFailed = readAgentRunTerminalOutcome(turnResult.dispatchResult) === "failed";
+    const runOutcome = readAgentRunTerminalOutcome(turnResult.dispatchResult);
+    turn.agentRunFailed = runOutcome === "failed";
+    turn.agentRunAborted = runOutcome === "aborted";
     turn.deferredToActiveRun = turnResult.dispatchResult.deferredToActiveRun;
     turn.sendPolicyDenied = turnResult.dispatchResult.sendPolicyDenied === true;
     turn.noVisibleReplyFallbackEligible =

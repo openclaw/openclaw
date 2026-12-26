@@ -143,6 +143,24 @@ describe("oversized Telegram attachments", () => {
     expect(apiPayloads("sendMessage")).toEqual([]);
   });
 
+  it("sends no file warning after the turn is stopped", async () => {
+    const bot = await setup();
+    let stopped = false;
+    harness.replySpy.mockImplementationOnce(async (_ctx, options) => {
+      options?.onAgentRunStart?.("stopped-run");
+      stopped = options?.replyOperation?.abortByUser() === true;
+      return undefined;
+    });
+    await handleMessage(bot, nextTelegramTestMessageId(), {
+      ...messageBase,
+      message_id: nextTelegramTestMessageId(),
+      document,
+      caption: "Review this",
+    });
+    expect(stopped).toBe(true);
+    expect(apiPayloads("sendMessage")).toEqual([]);
+  });
+
   it("replies to the failed file rather than the first forward when the agent returns no answer", async () => {
     const bot = await setup();
     const first = nextTelegramTestMessageId();
