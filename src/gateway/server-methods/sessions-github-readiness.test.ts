@@ -168,7 +168,7 @@ async function cold() {
   await closeStateDatabaseForTest();
 }
 
-it("only suggests checkout publication when an unbound session has no request", async () => {
+it("suggests checkout publication unless an unbound session has a pending or unknown request", async () => {
   await fixture(async (f) => {
     const initial = await tool(f, { action: "readiness" });
     expect(initial.details).toMatchObject({
@@ -198,6 +198,21 @@ it("only suggests checkout publication when an unbound session has no request", 
         expect.objectContaining({ text: expect.stringContaining("never resubmit") }),
       );
     }
+    createGitHubPublicationExecutionStoreFixture("unbound-fixture").complete(
+      claimGitHubPublicationExecutionFixture(row.request_id, "unbound-fixture"),
+      {
+        requestId: row.request_id,
+        status: "failed",
+        code: "unavailable",
+        message: "Private failure detail",
+        nextAction: "Private recovery action",
+      },
+    );
+    const failed = await tool(f, { action: "readiness", requestId: row.request_id });
+    expect(failed.details).toMatchObject({
+      request: { kind: "observed", receipt: { status: "failed" } },
+      next: expect.stringContaining("workspacePath"),
+    });
   });
 });
 it("registers a separate source-qualified read for broad and internal operators", async () => {
