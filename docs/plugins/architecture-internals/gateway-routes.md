@@ -39,6 +39,8 @@ api.registerHttpRoute({
 `api.registerHttpHandler(...)` is not supported and causes a plugin-load error. Use
 `api.registerHttpRoute(...)`.
 
+For WebSocket routes, call `markWebSocketUpgradeAccepted(socket)` from `openclaw/plugin-sdk/websocket-runtime` in the successful handshake callback. Pass the original Gateway socket, even if you wrap it for the WebSocket server. This ends the HTTP span with status 101 without waiting for the WebSocket to close. For a refusal, use `rejectWebSocketUpgrade` instead.
+
 ### Conflicts and replacement
 
 - Paths that normalize to the same value with the same `match` mode are one route.

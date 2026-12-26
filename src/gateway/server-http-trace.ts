@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
@@ -11,6 +12,8 @@ import {
   observeHttpResponseCompletion,
 } from "../infra/http-request-lifecycle.js";
 import { observeWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
+import { readGatewayIngressTransport } from "./ingress-attribution.js";
+import { isTrustedProxyAddress } from "./net.js";
 
 export async function runWithGatewayHttpTrace(
   req: IncomingMessage,
@@ -18,7 +21,15 @@ export async function runWithGatewayHttpTrace(
   run: () => Promise<void>,
 ): Promise<void> {
   const header = req.headers.traceparent;
-  const parent = typeof header === "string" ? parseDiagnosticTraceparent(header) : undefined;
+  const parent =
+    typeof header === "string" &&
+    readGatewayIngressTransport(req)?.kind === "ordinary" &&
+    isTrustedProxyAddress(
+      req.socket.remoteAddress,
+      getRuntimeConfigSnapshot()?.gateway?.trustedProxies,
+    )
+      ? parseDiagnosticTraceparent(header)
+      : undefined;
   const trace = parent ? createChildDiagnosticTraceContext(parent) : createDiagnosticTraceContext();
   const finish = startDiagnosticGatewayHttpSpan(
     trace,

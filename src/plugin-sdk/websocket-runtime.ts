@@ -14,5 +14,8 @@ export type {
   WebSocketHeartbeatDiagnostics,
   WebSocketKeepaliveSocket,
 } from "../gateway/websocket-keepalive.js";
-export { rejectWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
+export {
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../shared/websocket-upgrade-reject.js";
 export type { WebSocketUpgradeRejection } from "../shared/websocket-upgrade-reject.js";
