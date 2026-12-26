@@ -15,6 +15,7 @@ import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-po
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
+import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeMediaFacts, resolveMediaFactKind } from "../../media/media-facts.js";
@@ -59,7 +60,11 @@ export function resolvePreprocessingReplyModels(params: {
     return undefined;
   }
   const override = sessionModelFallbackSelection(sessionEntry);
-  if (override.modelOverrideSource === "auto") {
+  if (
+    override.modelOverrideSource === "auto" ||
+    // A recovered fallback has no source, and the reply may try its primary model first.
+    resolveSessionModelOverrideSource(sessionEntry) === "auto"
+  ) {
     return undefined;
   }
   const selected =

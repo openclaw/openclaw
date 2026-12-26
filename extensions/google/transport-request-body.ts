@@ -16,15 +16,19 @@ export function serializeGoogleRequest(
   originalContents?: GoogleGenerateContentRequest["contents"],
 ): string {
   let body = JSON.stringify(request);
+  const partsOf = (turn: Record<string, unknown>) =>
+    Array.isArray(turn.parts) ? (turn.parts as Record<string, unknown>[]) : [];
+  const newestSlot = videoSlots.at(-1);
+  const newestVideos = newestSlot
+    ? (request.contents.map(partsOf).find((parts) => parts.includes(newestSlot)) ?? [newestSlot])
+    : [];
   for (const slot of videoSlots) {
     if (Buffer.byteLength(body, "utf8") < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
       break;
     }
-    if (slot === videoSlots.at(-1) && historicalAudio) {
-      // The newest video matters more than replayed recordings.
-      const parts = request.contents.flatMap((turn) =>
-        Array.isArray(turn.parts) ? (turn.parts as Record<string, unknown>[]) : [],
-      );
+    if (newestVideos.includes(slot) && historicalAudio) {
+      // The newest videos matter more than replayed recordings.
+      const parts = request.contents.flatMap(partsOf);
       const saved = parts.map((part) => ({ ...part }));
       try {
         return fitGoogleAudioHistory(

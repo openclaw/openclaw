@@ -65,3 +65,23 @@ it("keeps replayed audio that fits once the video is dropped", () => {
   expect(recording).toHaveProperty("inlineData");
   expect(video).toEqual({ text: expect.stringContaining("video omitted") });
 });
+
+it("drops replayed audio before either of two current videos", () => {
+  const part = (mimeType: string, bytes: number): Record<string, unknown> => ({
+    inlineData: { mimeType, data: "a".repeat(bytes) },
+  });
+  const replayed = part("audio/wav", 5_600_000);
+  const videos = [part("video/mp4", 8_400_000), part("video/mp4", 8_400_000)];
+  serializeGoogleRequest(
+    {
+      contents: [
+        { role: "user", parts: [replayed] },
+        { role: "user", parts: videos },
+      ],
+    } as never,
+    videos,
+    new WeakSet([replayed]),
+  );
+  expect(videos.every((video) => "inlineData" in video)).toBe(true);
+  expect(replayed).toEqual({ text: expect.stringContaining("audio omitted") });
+});

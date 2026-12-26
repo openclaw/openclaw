@@ -120,3 +120,13 @@ it("settles only messages that contain nothing but video", () => {
 it("does not guess when the session uses another runtime", () => {
   expect(resolve({ entry: { agentRuntimeOverride: "google-gemini-cli" } })).toBeUndefined();
 });
+
+it("does not guess for a recovered fallback without a saved source", () => {
+  const entry = {
+    providerOverride: "google",
+    modelOverride: "gemini-3.5-flash",
+    modelOverrideFallbackOriginProvider: "openai",
+    modelOverrideFallbackOriginModel: "gpt-4.1",
+  };
+  expect(resolve({ entry })).toBeUndefined();
+});
