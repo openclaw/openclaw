@@ -854,6 +854,7 @@ export function enqueueSessionEventForHost(
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId
               : undefined,
+          resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),

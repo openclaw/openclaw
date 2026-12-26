@@ -3,7 +3,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { readAcceptedRunWarning } from "../../packages/gateway-client/src/agent-run-warning.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import type { AcceptedSessionSpawn } from "../agents/accepted-session-spawn.js";
+import {
+  hasCompletionMessageSessionSpawn,
+  type AcceptedSessionSpawn,
+} from "../agents/accepted-session-spawn.js";
 import type { EmbeddedAgentRunMeta } from "../agents/embedded-agent-runner/types.js";
 import { formatCliJsonFailure, recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { createCliProgress, type ProgressReporter } from "../cli/progress.js";
@@ -115,6 +118,19 @@ type YieldFollowUp =
   | { kind: "timeout" }
   | { kind: "disconnected" };
 
+const RESUME_WAIT_SLICE_MS = 10 * 60_000;
+
+function resumedRunPayloads(run: Record<string, unknown>): AgentReplyPayloads | undefined {
+  if (Array.isArray(run.payloads) && run.payloads.length > 0) {
+    return run.payloads;
+  }
+  const reply = asOptionalRecord(run.terminalReply);
+  if (reply?.disposition === "visible" && typeof reply.text === "string") {
+    return [{ text: reply.text }];
+  }
+  return reply ? [] : undefined;
+}
+
 function messageText(message: unknown): string | undefined {
   return (
     extractTextFromChatContent(asOptionalRecord(message)?.content, {
@@ -137,26 +153,10 @@ export function createYieldFollower(params: {
   let settledRunId: string | undefined;
   let envelope: object | undefined;
   let gatewayRunId: string | undefined;
-  let awaitsChildren = true;
-  let sessionWatch: Promise<boolean> | undefined;
+  let awaitingResume = false;
   return {
     get following() {
       return envelope !== undefined;
-    },
-    watchSession(
-      request: (method: string, params: unknown) => Promise<unknown>,
-      accepted: { sessionKey?: string; agentId?: string } | undefined,
-    ) {
-      const key = accepted?.sessionKey;
-      sessionWatch ??= key
-        ? request("sessions.messages.subscribe", {
-            key,
-            ...(accepted.agentId ? { agentId: accepted.agentId } : {}),
-          }).then(
-            () => true,
-            () => false,
-          )
-        : undefined;
     },
     get stoppedEarly() {
       return outcome !== undefined && outcome.kind !== "reply";
@@ -197,38 +197,49 @@ export function createYieldFollower(params: {
       gatewayRunId?: string;
       sessionKey: string | undefined;
       connection: AbortSignal;
-      readRun: (params: { runId: string; timeoutMs?: 0 }) => Promise<unknown>;
+      readRun: (params: { runId: string; timeoutMs?: number; resumed?: true }) => Promise<unknown>;
       printTurnReply?: () => Promise<void>;
       progress?: ProgressReporter;
       outstandingChildRunIds?: readonly string[];
     }): Promise<boolean> {
+      const spawns = input.turn.acceptedSessionSpawns;
       const yielded = input.turn.meta?.yielded === true;
-      const spawnRunIds = (input.turn.acceptedSessionSpawns ?? [])
-        .filter((spawn) => spawn.expectsCompletionMessage)
-        .map((spawn) => spawn.runId);
-      const outstanding = input.outstandingChildRunIds ?? [];
-      const childRunIds =
-        (yielded && spawnRunIds.length > 0) || outstanding.length > 0
-          ? [...spawnRunIds, ...outstanding]
-          : [];
-      const children = new Set(
-        childRunIds.length === 0 && yielded && input.gatewayRunId && (await sessionWatch)
-          ? [input.gatewayRunId]
-          : childRunIds,
-      );
-      if (!input.sessionKey || children.size === 0) {
+      const awaitsChildren =
+        (yielded && hasCompletionMessageSessionSpawn(spawns)) ||
+        Boolean(input.outstandingChildRunIds?.length);
+      const asked = new Set<string>();
+      let resumeRunId = input.gatewayRunId;
+      const readResumed = async (timeoutMs: number) => {
+        if (!resumeRunId) {
+          return undefined;
+        }
+        asked.add(resumeRunId);
+        const run = await input
+          .readRun({ runId: resumeRunId, resumed: true, timeoutMs })
+          .catch(() => undefined);
+        return asOptionalRecord(run);
+      };
+      const probe =
+        input.sessionKey && yielded && !awaitsChildren ? await readResumed(0) : undefined;
+      const resumes =
+        probe !== undefined && (probe.status === "timeout" || !asked.has(String(probe.runId)));
+      if (!input.sessionKey || (!awaitsChildren && !resumes)) {
         buffered.length = 0;
         return false;
       }
-      awaitsChildren = childRunIds.length > 0;
+      const children = new Set([
+        ...(spawns ?? []).filter((spawn) => spawn.expectsCompletionMessage).map((s) => s.runId),
+        ...(input.outstandingChildRunIds ?? []),
+      ]);
       envelope = input.envelope;
       gatewayRunId = input.gatewayRunId;
+      awaitingResume = resumes;
       input.progress?.done();
       if (!json) {
         await input.printTurnReply?.();
       }
       const waiting = createCliProgress({
-        label: !awaitsChildren
+        label: resumes
           ? "Waiting for the agent to resume…"
           : `Waiting on ${children.size === 1 ? "1 subagent" : `${children.size} subagents`}…`,
         indeterminate: true,
@@ -240,6 +251,46 @@ export function createYieldFollower(params: {
         outcome = !outcome || outcome.kind === "reply" ? result : outcome;
         done.resolve(result);
       };
+      const resolveFailure = (run: Record<string, unknown> | undefined) => {
+        const status = run?.status;
+        if (status === "error" || (status === "timeout" && run?.endedAt !== undefined)) {
+          const reason = run?.error;
+          resolve({
+            kind: "failed",
+            reason:
+              typeof reason === "string" && reason
+                ? reason
+                : `the follow-up ${status === "error" ? "failed" : "was aborted or timed out"}`,
+          });
+          return true;
+        }
+        return false;
+      };
+      if (resumes) {
+        void (async () => {
+          let run = probe;
+          while (run && !outcome) {
+            const runId = String(run.runId);
+            if (run.status === "timeout" && run.endedAt === undefined) {
+              run = await readResumed(RESUME_WAIT_SLICE_MS);
+            } else if (run.status === "ok" && run.yielded === true && !asked.has(runId)) {
+              resumeRunId = runId;
+              run = await readResumed(RESUME_WAIT_SLICE_MS);
+            } else if (run.status === "error" && run.stopReason === "rpc") {
+              done.resolve({ kind: "stopped" });
+              return;
+            } else {
+              if (!resolveFailure(run)) {
+                resolve({ kind: "reply", payloads: resumedRunPayloads(run) });
+              }
+              return;
+            }
+          }
+          if (!run) {
+            resolve({ kind: "failed", reason: "the follow-up could not be read" });
+          }
+        })();
+      }
       const settle = async (runId: string, phase: unknown) => {
         const run = asOptionalRecord(await input.readRun({ runId }).catch(() => undefined));
         const status = run?.status;
@@ -254,15 +305,7 @@ export function createYieldFollower(params: {
           });
           return;
         }
-        if (status === "error" || (status === "timeout" && run?.endedAt !== undefined)) {
-          const reason = run?.error;
-          resolve({
-            kind: "failed",
-            reason:
-              typeof reason === "string" && reason
-                ? reason
-                : `the follow-up ${status === "error" ? "failed" : "was aborted or timed out"}`,
-          });
+        if (resolveFailure(run)) {
           return;
         }
         resolve(
@@ -362,7 +405,7 @@ export function createYieldFollower(params: {
             ? `The follow-up reply failed: ${outcome.reason}`
             : cancelledChildren
               ? "The run stopped before its subagents finished."
-              : !awaitsChildren
+              : awaitingResume
                 ? `Stopped waiting${outcome?.kind === "timeout" ? ` after ${timeoutSeconds}s` : ""}. The agent's reply will still be added to ${where} when it resumes.`
                 : outcome?.kind === "timeout"
                   ? `Stopped waiting after ${timeoutSeconds}s. The subagents' result will be added to ${where}.`

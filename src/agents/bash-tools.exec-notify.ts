@@ -531,6 +531,9 @@ async function notifyOnExit(
       sessionKey: eventSessionKey,
       contextKey: `exec:${session.id}`,
       deliveryContext: session.notifyDeliveryContext,
+      ...(session.resumesYieldedRun && session.yieldWaiterRunId
+        ? { resumesRunId: session.yieldWaiterRunId }
+        : {}),
     },
     notificationOwners(session),
   );

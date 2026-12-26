@@ -13,7 +13,10 @@ import {
   normalizeAgentRunTerminalReplySnapshot,
 } from "../../agents/agent-run-terminal-reply.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
-import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
+import {
+  getAgentRunContext,
+  getAgentRunLifecycleGeneration,
+} from "../../infra/agent-run-registry.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
@@ -54,6 +57,8 @@ type AgentJobState = {
   runStarts: Map<string, number>;
   pendingTerminals: Map<string, PendingAgentRunTerminal>;
   waiters: Map<string, Set<AgentJobWaiter>>;
+  resumes: Map<string, { runId: string; at: number }>;
+  resumeWaiters: Map<string, Set<() => void>>;
   version: number;
 };
 
@@ -65,6 +70,8 @@ const agentJobState = resolveGlobalSingleton<AgentJobState>(
     runStarts: new Map(),
     pendingTerminals: new Map(),
     waiters: new Map(),
+    resumes: new Map(),
+    resumeWaiters: new Map(),
     version: 0,
   }),
   (state) => {
@@ -75,10 +82,16 @@ const agentJobState = resolveGlobalSingleton<AgentJobState>(
     state.oldestCachedAt = Infinity;
     state.runStarts.clear();
     state.pendingTerminals.clear();
+    state.resumes.clear();
     const waiters = Array.from(state.waiters.values()).flatMap((entries) => Array.from(entries));
     state.waiters.clear();
     for (const waiter of waiters) {
       waiter(true);
+    }
+    const resumeWaiters = Array.from(state.resumeWaiters.values()).flatMap((set) => [...set]);
+    state.resumeWaiters.clear();
+    for (const waiter of resumeWaiters) {
+      waiter();
     }
   },
 );
@@ -86,6 +99,8 @@ const agentJobs = agentJobState.jobs;
 const agentRunStarts = agentJobState.runStarts;
 const pendingAgentRunTerminals = agentJobState.pendingTerminals;
 const agentRunWaiters = agentJobState.waiters;
+const agentRunResumes = agentJobState.resumes;
+const agentRunResumeWaiters = agentJobState.resumeWaiters;
 let agentRunListenerStarted = false;
 
 export function captureAgentJobSession(
@@ -372,6 +387,10 @@ function ensureAgentRunListener() {
     if (phase === "start") {
       const startedAt = typeof evt.data?.startedAt === "number" ? evt.data.startedAt : Date.now();
       beginAgentJob(evt.runId, startedAt);
+      const resumed = getAgentRunContext(evt.runId)?.resumesRunId;
+      if (resumed) {
+        recordAgentRunResume(resumed, evt.runId);
+      }
       return;
     }
     if (phase !== "end" && phase !== "error") {
@@ -515,6 +534,37 @@ function getAgentRunSnapshot(params: {
   pruneAgentRunCache();
   const job = agentJobs.get(params.runId);
   return job ? getCanonicalAgentRunSnapshot(job.snapshotsBySource, params.source) : undefined;
+}
+
+function recordAgentRunResume(yieldedRunId: string, runId: string) {
+  const now = Date.now();
+  for (const [key, resume] of agentRunResumes) {
+    if (now - resume.at > AGENT_RUN_CACHE_TTL_MS) {
+      agentRunResumes.delete(key);
+    }
+  }
+  agentRunResumes.set(yieldedRunId, { runId, at: now });
+  for (const waiter of agentRunResumeWaiters.get(yieldedRunId) ?? []) {
+    waiter();
+  }
+}
+
+export function readAgentRunResume(yieldedRunId: string): string | undefined {
+  const resume = agentRunResumes.get(yieldedRunId);
+  return resume && Date.now() - resume.at <= AGENT_RUN_CACHE_TTL_MS ? resume.runId : undefined;
+}
+
+export function onAgentRunResume(yieldedRunId: string, waiter: () => void): () => void {
+  ensureAgentRunListener();
+  const waiters = agentRunResumeWaiters.get(yieldedRunId) ?? new Set<() => void>();
+  waiters.add(waiter);
+  agentRunResumeWaiters.set(yieldedRunId, waiters);
+  return () => {
+    waiters.delete(waiter);
+    if (waiters.size === 0) {
+      agentRunResumeWaiters.delete(yieldedRunId);
+    }
+  };
 }
 
 function addAgentRunWaiter(runId: string, waiter: AgentJobWaiter): () => void {

@@ -1,4 +1,5 @@
 import type { AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
+import { waitForExecYieldWake } from "../../agents/bash-process-registry.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
@@ -6,13 +7,17 @@ import {
   getRpcSourceIdentity,
   isEnqueuedRpcSource,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { setSafeTimeout } from "../../utils/timer-delay.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { pendingChatSendDedupeKey } from "../server-shared.js";
 import { resolveAgentWaitSource } from "./agent-dedupe.js";
 import {
   captureAgentJobSession,
   getAgentJobSession,
+  onAgentRunResume,
   projectAgentJobObservation,
+  readAgentRunResume,
   waitForAgentJob,
 } from "./agent-job.js";
 import type { AgentJobObservation } from "./types.js";
@@ -22,8 +27,85 @@ type AgentWaitContext = Pick<GatewayRequestContext, "dedupe"> &
 
 export const AGENT_WAIT_DEFAULT_TIMEOUT_MS = 30_000;
 
+type ReadRestoredCompletion = (
+  runId: string,
+  lifecycleGeneration: string,
+) => Promise<AgentJobObservation | undefined> | undefined;
+
 export function prepareExactAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
-  return prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
+  return params.resumed
+    ? prepareResumedAgentTurnWait(context, params)
+    : prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
+}
+
+function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
+  const yielded = prepareAgentWaitForTurn(
+    context,
+    { runId: params.runId, timeoutMs: 0 },
+    { exactTurnSource: true },
+  );
+  const timeoutMs = params.timeoutMs ?? AGENT_WAIT_DEFAULT_TIMEOUT_MS;
+  const wait = async (readRestoredCompletion?: ReadRestoredCompletion) => {
+    const startedAt = Date.now();
+    const known = readAgentRunResume(params.runId);
+    const resumed = known
+      ? { runId: known }
+      : await waitForResume(params.runId, yielded.session?.sessionKey, timeoutMs);
+    if (resumed === "timeout") {
+      return {
+        session: yielded.session,
+        result: { runId: params.runId, status: "timeout" as const },
+      };
+    }
+    if (!resumed) {
+      return await yielded.wait(readRestoredCompletion);
+    }
+    const remainingMs = Math.max(0, timeoutMs - (Date.now() - startedAt));
+    return await prepareAgentWaitForTurn(
+      context,
+      { runId: resumed.runId, timeoutMs: remainingMs },
+      { exactTurnSource: true },
+    ).wait(readRestoredCompletion);
+  };
+  return { session: yielded.session, wait };
+}
+
+async function waitForResume(runId: string, sessionKey: string | undefined, timeoutMs: number) {
+  const stopCommandWait = new AbortController();
+  const commands = sessionKey
+    ? waitForExecYieldWake(runId, sessionKey, stopCommandWait.signal)
+    : undefined;
+  if (!commands) {
+    return undefined;
+  }
+  const resume = Promise.withResolvers<{ runId: string } | "timeout" | undefined>();
+  const resolveResumed = () => {
+    const resumed = readAgentRunResume(runId);
+    return resumed ? { runId: resumed } : undefined;
+  };
+  const stopResumeWait = onAgentRunResume(runId, () => {
+    const resumed = resolveResumed();
+    if (resumed) {
+      resume.resolve(resumed);
+    }
+  });
+  const timer = setSafeTimeout(() => resume.resolve("timeout"), timeoutMs);
+  timer.unref?.();
+  void commands.then(() => resume.resolve(resolveResumed()));
+  const closed = getAsyncWorkSignal();
+  const onClose = () => resume.resolve("timeout");
+  closed?.addEventListener("abort", onClose, { once: true });
+  if (closed?.aborted) {
+    onClose();
+  }
+  try {
+    return await resume.promise;
+  } finally {
+    stopResumeWait();
+    clearTimeout(timer);
+    closed?.removeEventListener("abort", onClose);
+    stopCommandWait.abort();
+  }
 }
 
 export function prepareAgentWaitForTurn(
