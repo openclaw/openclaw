@@ -234,6 +234,9 @@ class SessionBrowserRefreshTest {
 
     @Volatile var withholdsRows = false
 
+    /** Answers this offset with its rows and hasMore, but an explicit null cursor. */
+    @Volatile var nullCursorAtOffset: Int? = null
+
     val windows get() = reads.map { it.int("offset") to it.int("limit") }
 
     suspend fun answer(params: JsonObject): String {
@@ -252,7 +255,8 @@ class SessionBrowserRefreshTest {
       val end = offset + page.size
       val hasMore = end < matches.size
       val rows = page.joinToString { """{"key":"agent:main:archived-$it","label":"Thread $it","archived":true,"updatedAt":${1_700_000_000_000 - it}}""" }
-      val response = """{"sessions":[$rows],"totalCount":${matches.size},"hasMore":$hasMore,"nextOffset":${(if (cursorAdvances) end else offset).takeIf { hasMore }}}"""
+      val nextOffset = (if (cursorAdvances) end else offset).takeIf { hasMore && offset != nullCursorAtOffset }
+      val response = """{"sessions":[$rows],"totalCount":${matches.size},"hasMore":$hasMore,"nextOffset":$nextOffset}"""
       reads.add(params)
       beforeAnswer(params)
       return response
@@ -443,6 +447,59 @@ class SessionBrowserRefreshTest {
       assertEquals(listOf(null to 200) + List(4) { 200 to 200 }, gateway.windows)
       assertEquals(activeReads, gateway.activeReads.size)
       assertEquals(revision, model.sessionBrowserRevision.value)
+    }
+  }
+
+  @Test
+  fun archivedPageWithANullCursorKeepsLoadedThreadsAndRetriesItsOffset() {
+    val gateway = ArchiveGateway(401)
+    withArchivedThreads(gateway) { _, _ ->
+      gateway.nullCursorAtOffset = 200
+      for (action in listOf("Load more sessions", "Retry")) {
+        val reads = gateway.reads.size
+        tap(action)
+        waitForReads(gateway, reads + 1)
+        waitUntilListed("The Gateway returned an incomplete list. Try again.")
+        scrollTo("Thread 200")
+        assertNotListed("Thread 201")
+        assertNotListed("Load more sessions")
+      }
+      gateway.nullCursorAtOffset = null
+      tap("Retry")
+      waitUntilListed("Thread 400")
+      scrollTo("Load more sessions")
+      assertNotListed("Retry")
+      assertEquals(listOf(null to 200) + List(3) { 200 to 200 }, gateway.windows)
+    }
+  }
+
+  @Test
+  fun archiveRefreshWithANullCursorOnALaterPageKeepsEveryLoadedThread() {
+    val gateway = ArchiveGateway(402)
+    withArchivedThreads(gateway) { runtime, _ ->
+      tap("Load more sessions")
+      waitUntilListed("Thread 400")
+      // The refreshed pages differ from the loaded window, so accepting either one is visible.
+      gateway.threads.remove(7)
+      gateway.nullCursorAtOffset = 200
+      refreshArchive(runtime)
+      waitForReads(gateway, 4)
+      waitUntilListed("The Gateway returned an incomplete list. Try again.")
+      scrollTo("Thread 7")
+      scrollTo("Thread 400")
+      assertNotListed("Thread 401")
+      assertNotListed("Load more sessions")
+
+      gateway.nullCursorAtOffset = null
+      tap("Retry")
+      waitUntilListed("Thread 401")
+      assertNotListed("Thread 7")
+      assertNotListed("Retry")
+      scrollTo("Load more sessions")
+      assertEquals(
+        listOf(null to 200, 200 to 200, null to 200, 200 to 200, null to 200, 200 to 200),
+        gateway.windows,
+      )
     }
   }
 

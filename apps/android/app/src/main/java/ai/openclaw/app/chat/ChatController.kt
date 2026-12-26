@@ -8855,9 +8855,12 @@ class ChatController internal constructor(
     val totalCount = root["totalCount"].asLongOrNull()
     val loadedEnd = requestedOffset + sessions.size
     val more = root["hasMore"].asBooleanOrNull() ?: (totalCount != null && totalCount > loadedEnd.toLong())
+    // Only Gateways that predate both fields need an inferred cursor. A null or missing
+    // cursor beside either field means the page cannot be continued.
+    val inferredOffset = loadedEnd.takeUnless { "hasMore" in root || "nextOffset" in root }
     val nextOffset =
-      (root["nextOffset"].asLongOrNull()?.toInt() ?: loadedEnd)
-        .takeIf { more && sessions.isNotEmpty() && it > requestedOffset }
+      (root["nextOffset"].asLongOrNull()?.toInt() ?: inferredOffset)
+        ?.takeIf { more && sessions.isNotEmpty() && it > requestedOffset }
     val isTruncated = more || (totalCount != null && totalCount > loadedEnd.toLong())
     return SessionListResult(sessions, isTruncated, nextOffset != null, nextOffset, wake, clockOffset)
   }

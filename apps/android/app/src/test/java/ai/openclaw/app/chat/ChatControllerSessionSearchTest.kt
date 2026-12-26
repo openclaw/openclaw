@@ -215,6 +215,34 @@ class ChatControllerSessionSearchTest {
     }
 
   @Test
+  fun onlyResponsesWithoutPaginationFieldsInferTheNextOffset() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val rows = (201..400).joinToString { """{"key":"agent:main:archived-$it","archived":true}""" }
+      var pagination = ""
+      gateway.respond("sessions.list") { """{"sessions":[$rows]$pagination}""" }
+      val controller = newController(gateway)
+
+      suspend fun cursor(fields: String): Pair<Int?, Boolean> {
+        pagination = fields
+        val page = requireNotNull(controller.fetchSessionPage(search = null, archived = true, offset = 200))
+        assertEquals(200, page.entries.size)
+        return page.nextOffset to page.isTruncated
+      }
+
+      assertEquals(null to true, cursor(""","totalCount":401,"hasMore":true,"nextOffset":null"""))
+      assertEquals(null to true, cursor(""","hasMore":true,"nextOffset":null"""))
+      assertEquals(null to true, cursor(""","totalCount":401,"nextOffset":null"""))
+      assertEquals(null to true, cursor(""","totalCount":401,"hasMore":true"""))
+      assertEquals(null to true, cursor(""","hasMore":true,"nextOffset":"later""""))
+      assertEquals(null to false, cursor(""","totalCount":400,"hasMore":false,"nextOffset":null"""))
+      assertEquals(400 to true, cursor(""","totalCount":401,"hasMore":true,"nextOffset":400"""))
+      // Gateways that predate both fields report only the total.
+      assertEquals(400 to true, cursor(""","totalCount":401"""))
+      assertEquals(null to false, cursor(""","totalCount":400"""))
+    }
+
+  @Test
   fun failedContinuationNeverFallsBackToCachedRows() =
     runTest {
       val gateway = ScriptedGateway(json)
