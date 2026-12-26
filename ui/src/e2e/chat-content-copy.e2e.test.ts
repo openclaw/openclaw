@@ -32,7 +32,7 @@ const selectionParagraph = "Select just these words for the clipboard.";
 const fractionSentence = String.raw`The probability is \(\frac{1}{2}\) for this outcome.`;
 const linkedFractionSentence = String.raw`A linked fraction \(\frac{3}{4}\) stays intact.`;
 const richSelectionMarkdown =
-  '# Clipboard heading\n\n**Bold words** and [linked words](https://example.com/selection).\n\n| Item | Value |\n| --- | --- |\n| One | Two |\n\nBefore tree.\n\n```json\n{"secret":42}\n```\n\nAfter tree.';
+  '# Clipboard heading\n\n**Bold words** and [linked words](https://example.com/selection).\n\n\\(PUBLIC_FORMULA\\)\n\n| Item | Value |\n| --- | --- |\n| One | Two |\n\n4. Alpha\n5. Bravo\n6. Charlie\n\nBefore tree.\n\n```json\n{"secret":42}\n```\n\nAfter tree.';
 const nonbreakingCode = "A\u00a0B";
 const assistantMarkdown = [
   selectionParagraph,
@@ -254,6 +254,18 @@ suite.define(() => {
         href: "https://example.com/probability",
       });
       const richSelection = page.locator('.chat-bubble[data-entry-id="copy-rich-selection"]');
+      await richSelection.locator(".chat-text").evaluate((element) => {
+        const preview = document.createElement("div");
+        preview.className = "chat-thinking chat-thinking--preview";
+        preview.inert = true;
+        preview.textContent = "Collapsed reasoning sentinel.";
+        const math = document.createElement("openclaw-markdown-math");
+        math.textContent = String.raw`\(PRIVATE_FORMULA\)`;
+        preview.append(math);
+        element.insertBefore(preview, element.querySelector("p"));
+      });
+      await richSelection.locator(".chat-thinking .katex").waitFor();
+      await richSelection.locator(".chat-text > p .katex").first().waitFor();
       await richSelection
         .locator(".chat-text")
         .evaluate((element) => window.getSelection()?.selectAllChildren(element));
@@ -264,6 +276,13 @@ suite.define(() => {
       expect(ordinaryHtml).toContain('href="https://example.com/selection"');
       expect(ordinaryHtml).toMatch(/<td[^>]*>.*One.*<\/td>.*<td[^>]*>.*Two.*<\/td>/s);
       expect(ordinaryHtml).not.toContain("code-block-viewport");
+      expect(ordinaryHtml).not.toContain("data-code=");
+      expect(ordinaryHtml).not.toContain("Collapsed reasoning sentinel.");
+      expect(ordinaryHtml).toContain("PUBLIC_FORMULA");
+      expect(ordinaryHtml).not.toContain("PRIVATE_FORMULA");
+      const ordinaryText = await page.evaluate(() => navigator.clipboard.readText());
+      expect(ordinaryText).not.toContain("Collapsed reasoning sentinel.");
+      expect(ordinaryText).not.toContain("PRIVATE_FORMULA");
       const headingPoint = await richSelection.locator("h1").evaluate((element) => {
         const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
         window.getSelection()?.setBaseAndExtent(text, 0, text, 9);
@@ -292,6 +311,17 @@ suite.define(() => {
       expect(await clipboardHtml(page)).toMatch(
         /<table[^>]*>.*<tr[^>]*>.*<td[^>]*>One.*<\/td>.*<td[^>]*>.*Two.*<\/td>/s,
       );
+      const listPoint = await richSelection.locator("ol").evaluate((list) => {
+        const items = list.querySelectorAll("li");
+        const first = document.createTreeWalker(items[1]!, NodeFilter.SHOW_TEXT).nextNode()!;
+        const last = document.createTreeWalker(items[2]!, NodeFilter.SHOW_TEXT).nextNode()!;
+        window.getSelection()?.setBaseAndExtent(first, 0, last, last.textContent!.length);
+        const bounds = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+        return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      });
+      await page.mouse.click(listPoint.x, listPoint.y, { button: "right" });
+      await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      expect(await clipboardHtml(page)).toMatch(/<ol[^>]*start="5"[^>]*>.*Bravo.*Charlie.*<\/ol>/s);
       await richSelection.locator("strong").evaluate((element) => {
         const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
         window.getSelection()?.setBaseAndExtent(text, 0, text, 4);
