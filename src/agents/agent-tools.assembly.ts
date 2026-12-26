@@ -28,7 +28,10 @@ import {
   resolveMemoryFlushToolSetup,
   warnIfMemoryFlushFileWriterUnavailable,
 } from "./agent-tools.memory-flush.js";
-import { filterToolsByMessageProvider } from "./agent-tools.message-provider-policy.js";
+import {
+  filterToolsByMessageProvider,
+  messageProviderExcludesTool,
+} from "./agent-tools.message-provider-policy.js";
 import { applyModelProviderToolPolicy } from "./agent-tools.model-provider-policy.js";
 import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { CodingToolAssembly } from "./agent-tools.preparation.js";
@@ -471,7 +474,7 @@ export function* assembleOpenClawCodingTools(
     pluginMetadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
     catalog: () => ({
       tools: toolsForModelProvider,
-      declaredToolAllowlist: { ...declaredToolAllowlist, clientCapsWithheldToolNames },
+      declaredToolAllowlist,
       unavailableCoreToolReason,
     }),
     isAvailable: (): boolean => turnAuthorized({ name: "message" }),
@@ -588,9 +591,10 @@ export function* assembleOpenClawCodingTools(
     isMemoryFlushRun && memoryFlushWritePath
       ? "memory-triggered compaction runs expose only read and append-only write"
       : undefined;
+  const toolPolicyMessageProvider = options?.toolPolicyMessageProvider ?? options?.messageProvider;
   const toolsForMessageProvider = filterToolsByMessageProvider(
     toolsForMemoryFlush,
-    options?.toolPolicyMessageProvider ?? options?.messageProvider,
+    toolPolicyMessageProvider,
   );
   options?.recordToolPrepStage?.("message-provider-policy");
   const toolsForModelProvider = applyModelProviderToolPolicy(toolsForMessageProvider, {
@@ -600,12 +604,19 @@ export function* assembleOpenClawCodingTools(
     localModelLeanPreserveToolNames,
   });
   options?.recordToolPrepStage?.("model-provider-policy");
-  const declaredToolAllowlist = buildDeclaredToolAllowlistContext({
-    config: options?.config,
-    metadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
-    workspaceDir: workspaceRoot,
-    toolDenylist: pluginToolDenylist,
-  });
+  const declaredToolAllowlist = {
+    ...buildDeclaredToolAllowlistContext({
+      config: options?.config,
+      metadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
+      workspaceDir: workspaceRoot,
+      toolDenylist: pluginToolDenylist,
+    }),
+    clientCapsWithheldToolNames: isMemoryFlushRun
+      ? []
+      : [...clientCapsWithheldToolNames].filter(
+          (name) => !messageProviderExcludesTool(toolPolicyMessageProvider, name),
+        ),
+  };
   const completeTurnTools = (filtered: AnyAgentTool[]) =>
     applyGatewayToolPolicy(
       applySwarmCollectorToolContract(

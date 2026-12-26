@@ -8,7 +8,10 @@ import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import { applyToolAvailabilityDescriptions } from "../agents/agent-tools.deferred-followup.js";
 import { projectAgentToolsExecPolicy } from "../agents/agent-tools.execution-policy.js";
-import { filterToolsByMessageProvider } from "../agents/agent-tools.message-provider-policy.js";
+import {
+  filterToolsByMessageProvider,
+  messageProviderExcludesTool,
+} from "../agents/agent-tools.message-provider-policy.js";
 import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
 import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
@@ -730,7 +733,9 @@ export async function resolveGatewayScopedTools(
       workspaceDir,
       toolDenylist: catalogDenylist,
     }),
-    clientCapsWithheldToolNames,
+    clientCapsWithheldToolNames: [...clientCapsWithheldToolNames].filter(
+      (name) => !messageProviderExcludesTool(params.messageProvider, name),
+    ),
   };
   const toolLessTurn = Array.isArray(params.toolsAllow) && params.toolsAllow.length === 0;
   function filterGatewayToolPolicies(
