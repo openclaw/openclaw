@@ -140,20 +140,25 @@ export async function createCapturedChatSession({
   setChatError(state, null);
   if (clearChatHistory) {
     const resetResult = await clearChatHistory(state);
-    if (
-      newCommandText &&
-      resetResult !== "failed" &&
-      !signal.aborted &&
-      isCurrent() &&
-      areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey)
-    ) {
-      state.handleChatDraftChange(newCommandText, []);
-      state.composerDraftChanged?.();
-      if (resetResult === "completed") {
-        await state.handleSendChat();
-      }
+    if (resetResult === "failed") {
+      return false;
     }
-    return resetResult !== "failed";
+    if (!newCommandText) {
+      return true;
+    }
+    if (
+      signal.aborted ||
+      !isCurrent() ||
+      !areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey)
+    ) {
+      return false;
+    }
+    state.handleChatDraftChange(newCommandText, []);
+    state.composerDraftChanged?.();
+    if (resetResult === "completed") {
+      await state.handleSendChat();
+    }
+    return true;
   }
   const nextSessionKey = await sessions.create(createParams, {
     signal,
