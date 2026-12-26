@@ -2150,7 +2150,7 @@ describe("keep-warm eligibility", () => {
         ) {
           if ("retryHit" in row) {
             expect(held?.expiresAt).toBe(
-              replyTs + 28 * 60_000 + 1_000 + (row.retryHit ? 20_000 : 10_000) + 30 * 60_000,
+              replyTs + 28 * 60_000 + 1_000 + (row.retryHit ? 10_000 : 0) + 30 * 60_000,
             );
           }
           if ("cacheMiss" in row || "noUsage" in row) {

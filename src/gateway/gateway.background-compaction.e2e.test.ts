@@ -38,7 +38,7 @@ const held: Array<() => void> = [];
 let measured = 1_000;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
-let summaries: "hold" | "write" | "fail" = "hold";
+let summaries: "hold" | "write" | "fail" | "unusable" = "hold";
 let outputTokens = 20;
 let notes: "write" | "hold" | "fail" = "write";
 
@@ -130,8 +130,9 @@ const chat = createChatFixture("background-compaction", {
         return undefined;
       }
       const size = measured;
-      const finish = () => write(response, CHECKPOINT, size);
-      if (summaries === "write") {
+      const finish = () =>
+        write(response, summaries === "unusable" ? "No sections here." : CHECKPOINT, size);
+      if (summaries !== "hold") {
         finish();
       } else {
         held.push(finish);
@@ -190,6 +191,7 @@ const settled = () => until(() => expect(promptCacheKeepWarmState.early.size).to
 
 beforeEach(async () => {
   promptCacheKeepWarmState.providerBackoffUntil.clear();
+  promptCacheKeepWarmState.earlyPausedUntil.clear();
   promptCacheKeepWarmState.held.clear();
   summaries = "hold";
   notes = "write";
@@ -348,6 +350,24 @@ it("summarizes in front of the request when the early summary failed", async () 
   requests.length = 0;
   await send(key, "Asked at the trigger", 5_000);
   expect(requests).toEqual(["summary", "answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("does not ask again after each reply when the summary was unusable", async () => {
+  await start();
+  const key = "agent:main:unusable";
+  summaries = "unusable";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1));
+  await settled();
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  summaries = "write";
+  requests.length = 0;
+  await send(key, "Next question", ABOVE_TRIGGER);
+  await sleep(1_000);
+  expect(requests).toEqual(["answer"]);
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer", "summary", "answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
 

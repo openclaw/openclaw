@@ -910,7 +910,11 @@ async function summarizeIdleSession(params: {
       preparation.latestUnresolvedUserRequest,
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
-      const guard = guardWarmRequest(model.provider, expiresAt, "idle summary", params.onRequest);
+      let sentAt = Date.now();
+      const guard = guardWarmRequest(model.provider, expiresAt, "idle summary", () => {
+        sentAt = Date.now();
+        params.onRequest?.();
+      });
       const outcome = await runSessionFork(
         {
           config: cfg,
@@ -938,7 +942,7 @@ async function summarizeIdleSession(params: {
       endedAt = Date.now();
       usage = outcome.result.meta.agentMeta?.lastCallUsage ?? outcome.result.meta.agentMeta?.usage;
       if (readWarmPrefix(usage, params.series.promptTokens)) {
-        expiresAt = endedAt + params.series.ttlMs;
+        expiresAt = sentAt + params.series.ttlMs;
       }
       const { meta } = outcome.result;
       const text = meta.finalAssistantMessageRawText ?? "";
@@ -1483,8 +1487,12 @@ async function writeEarlySummary(
     }
     return false;
   }
+  if (!outcome.summary) {
+    state.earlyPausedUntil.set(key, Date.now() + PROVIDER_BACKOFF_MS);
+    return false;
+  }
   const current = await readCandidateSession(candidate, signal);
-  if (!outcome.summary || !current) {
+  if (!current) {
     return false;
   }
   const { personalProfile: _personalProfile, ...summary } = outcome.summary;
@@ -1524,7 +1532,7 @@ async function writeEarlySummary(
     readWarmPrefix(outcome.usage, series.promptTokens) &&
     branch.findLast((item) => item.type === "message")?.id === series.anchorEntryId
   ) {
-    await recordCacheTouch(candidate, series, startedAt, series.pings);
+    await recordCacheTouch(candidate, series, idle.expiresAt - series.ttlMs, series.pings);
   }
   return true;
 }
@@ -1570,9 +1578,14 @@ export async function startEarlySummary(
   if (!model) {
     return undefined;
   }
-  if (state.early.has(key) || state.early.size >= MAX_EARLY_SUMMARIES) {
+  if (
+    state.early.has(key) ||
+    state.early.size >= MAX_EARLY_SUMMARIES ||
+    (state.earlyPausedUntil.get(key) ?? 0) > Date.now()
+  ) {
     return undefined;
   }
+  state.earlyPausedUntil.delete(key);
   const cancelled = new AbortController();
   const work = AbortSignal.any([signal, cancelled.signal]);
   const done = runWithGatewayIndependentRootWorkAdmission(

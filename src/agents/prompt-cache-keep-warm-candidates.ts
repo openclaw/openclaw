@@ -187,6 +187,8 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     providerBackoffUntil: new Map<string, number>(),
     held: new HeldIdleCompactions(),
     early: new Map<string, EarlySummary>(),
+    /** Chats whose last early summary was unusable, by the time of the next attempt. */
+    earlyPausedUntil: new Map<string, number>(),
     notedSkips: new Map<string, string>(),
     recovered: false,
   }),
