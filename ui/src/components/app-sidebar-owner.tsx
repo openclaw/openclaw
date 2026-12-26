@@ -32,6 +32,7 @@ import { renderSessionList as SessionList } from "./app-sidebar-session-list-ren
 import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import {
+  isSidebarSectionCollapsed,
   loadStoredSidebarCatalogGrouping,
   sidebarSessionPagination,
   storeSidebarCatalogGrouping,
@@ -180,6 +181,16 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.context.plugins.registryStatus !== "complete"
         ? { entries: snapshot.entries, plugins: snapshot.plugins }
         : null;
+    const { page, displayed } = this.displayedSnapshotPage ?? {};
+    if (displayed && displayed !== page) {
+      // A visit outside the cached page added rows that the first live window would drop.
+      this.sessionProjection.retainMembership(
+        displayed.sections.filter(
+          (section) => !isSidebarSectionCollapsed(section, this.collapsedSessionSections),
+        ),
+      );
+    }
+    this.displayedSnapshotPage = undefined;
     this.sidebarSnapshot = null;
     if (requestedSections.size > 0 && this.sessionData.sessionsResult?.hasMore) {
       void this.loadMoreSidebarSessions(requestedSections);

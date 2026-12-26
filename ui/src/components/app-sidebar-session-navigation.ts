@@ -565,7 +565,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   private readonly snapshotPage = new SidebarProjectionMemo<
     ReturnType<typeof restoreSnapshotNavigation>
   >();
-  private displayedSnapshotPage?: Record<
+  protected displayedSnapshotPage?: Record<
     "page" | "displayed",
     ReturnType<typeof restoreSnapshotNavigation>
   >;
@@ -587,6 +587,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       () => pageSnapshotNavigation(saved, collapsed, currentLimit),
     );
     if (page.visibleRows.length === saved.visibleRows.length) {
+      this.displayedSnapshotPage = undefined;
       return page;
     }
     // Only a chat that is not on screen changes the rows, and rows on screen stay beside it.

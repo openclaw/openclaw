@@ -1004,7 +1004,7 @@ describe("sidebar projection memo", () => {
     } = {},
   ) {
     const rows = Array.from({ length: 20 }, (_, index) =>
-      session(`alpha-${index}`, { category: "Alpha" }),
+      session(`alpha-${String(index).padStart(2, "0")}`, { category: "Alpha" }),
     );
     const { sidebar, sessions } = await mount(rows);
     const result = sessions.sessions.state.result!;
@@ -1124,6 +1124,26 @@ describe("sidebar projection memo", () => {
       expect(shown()).toEqual(keys.slice(0, 15));
     }
   });
+
+  it.each([19, 0])(
+    "keeps a visited off-page chat and its neighbors when live rows arrive (then open: %s)",
+    async (selected) => {
+      const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+        selected: 0,
+      });
+      await update(sidebar, { sessionKey: keys[19]! });
+      await update(sidebar, { sessionKey: keys[selected]! });
+      const cached = [...keys.slice(0, 15), keys[19]];
+      expect(shown()).toEqual(cached);
+
+      owner.sessionProjection.resetMembership(); // At startup no live window exists yet.
+      owner.releaseSidebarSnapshot();
+      owner.invalidate();
+      await settleLitElement(sidebar);
+      expect(owner.sidebarSnapshot).toBeNull();
+      expect(shown()).toEqual(cached);
+    },
+  );
 
   it("shows a cached chat that an off-page chat displaced on load", async () => {
     const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha", {

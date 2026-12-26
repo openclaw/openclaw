@@ -757,6 +757,14 @@ export class SidebarSessionProjection {
     };
   }
 
+  /** Rows already on screen stay in their section's window when the next pass builds it. */
+  retainMembership(sections: SidebarVisibleSections["sections"]): void {
+    this.revision += 1;
+    for (const { id, rows } of sections) {
+      this.#stickySections.set(id, new Set(rows.map((row) => row.key)));
+    }
+  }
+
   resetMembership(sectionId?: string): void {
     this.revision += 1;
     if (sectionId === undefined) {
