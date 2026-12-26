@@ -752,12 +752,47 @@ describe("tool result ordering", () => {
     },
   );
 
-  it.each(["queued approval", "settled receipt"])(
-    "settles a %s behind a held stream boundary",
+  it("accepts new prompts after a live continuation outlives an unavailable notice", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { h, entered, notice } = holdApproval({
+      onBeforeTerminalDelivery: async () => ({ continueCurrentTurn: true }),
+    });
+    try {
+      h.start("exec", "unavailable");
+      h.end("exec", "unavailable", { details: unavailableApproval });
+      await entered.promise;
+      const done = h.finish("Partial answer.");
+      await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
+      await done;
+      expect(h.subscription.getLastToolError()?.errorCode).toBe("approval_delivery_unconfirmed");
+      h.emit({ type: "agent_start" });
+      expect.soft(h.subscription.getLastToolError()).toBeUndefined();
+      h.start("exec", "next");
+      h.end("exec", "next", { details: pendingApproval });
+      await h.subscription.waitForPendingEvents();
+      expect(h.onToolResult).toHaveBeenCalledTimes(2);
+      notice.reject(new Error("previous notice rejected"));
+      await setImmediate();
+      expect(h.subscription.didSendDeterministicApprovalPrompt()).toBe(true);
+      expect(h.subscription.getLastToolError()).toBeUndefined();
+    } finally {
+      notice.resolve();
+      vi.useRealTimers();
+      await h.subscription.waitForPendingEvents();
+    }
+  });
+
+  it.each(["queued approval", "queued notice", "settled receipt"])(
+    "handles a %s behind a held stream boundary",
     async (kind) => {
       const boundary = createEnteredGate();
       const onAgentToolResult = vi.fn();
-      const h = deliveryHarness({ onToolStreamBoundary: boundary.hold, onAgentToolResult });
+      const decide = vi.fn();
+      const h = deliveryHarness({
+        onToolStreamBoundary: boundary.hold,
+        onAgentToolResult,
+        onBeforeTerminalDelivery: decide,
+      });
       const receipt = kind === "settled receipt";
       const name = receipt ? "message" : "exec";
       if (!receipt) {
@@ -777,11 +812,13 @@ describe("tool result ordering", () => {
           };
           recordEmbeddedToolReceipt(h.session.sessionManager, "second", { messageDelivery }, true);
         }
-        h.end(name, "second", receipt ? { content: [] } : { details: pendingApproval });
+        const details = kind === "queued approval" ? pendingApproval : unavailableApproval;
+        h.end(name, "second", receipt ? { content: [] } : { details });
         const before = h.onAgentEvent.mock.calls.length;
         if (receipt) {
           h.subscription.unsubscribe();
         } else {
+          emitAssistantTextDeltaAndEnd({ emit: h.emit, text: "Answer from another tool." });
           h.emit({ type: "agent_end", messages: [], willRetry: false });
           await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
         }
@@ -791,6 +828,13 @@ describe("tool result ordering", () => {
           expect(h.subscription.getSourceReplyDelivered()).toBe(true);
           expect(onAgentToolResult).toHaveBeenCalledTimes(2);
           expect(h.onAgentEvent).toHaveBeenCalledTimes(before);
+        } else {
+          expect(decide).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              hasAssistantVisibleText: true,
+              hasPendingContinuation: kind === "queued approval",
+            }),
+          );
         }
         expect(h.onToolResult).not.toHaveBeenCalled();
         expect(h.subscription.getLastToolError()).toBeUndefined();

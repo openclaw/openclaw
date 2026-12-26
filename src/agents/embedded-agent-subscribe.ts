@@ -376,16 +376,16 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     },
   });
   const interruptApprovalDelivery = () => {
-    const delivery = state.approvalDelivery;
-    if (typeof delivery === "string") {
+    if (state.approvalCutoff) {
       return undefined;
     }
+    const delivery = state.approvalDelivery;
+    state.approvalCutoff = {
+      unconfirmed: delivery !== undefined,
+      pendingPrompt: state.deterministicApprovalPromptPending || (delivery?.prompts ?? 0) > 0,
+    };
+    state.approvalDelivery = undefined;
     state.deterministicApprovalPromptPending = false;
-    state.approvalDelivery = !delivery
-      ? "closed"
-      : delivery.prompts > 0
-        ? "unconfirmed-prompt"
-        : "unconfirmed-notice";
     delivery?.stopWaiting.resolve();
     return delivery ? (state.pendingEventChain ?? undefined) : undefined;
   };
@@ -409,7 +409,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
 
   const getLastToolError = (): ToolErrorSummary | undefined => {
     const error = state.lastToolError;
-    if (state.approvalDeliveryUnconfirmed) {
+    if (state.approvalCutoff?.unconfirmed) {
       return error
         ? { ...error, approvalDeliveryUnconfirmed: true }
         : { ...UNCONFIRMED_APPROVAL_DELIVERY };

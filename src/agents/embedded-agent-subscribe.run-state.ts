@@ -196,22 +196,8 @@ export class EmbeddedAgentSubscribeState {
   declare terminalAborted?: boolean;
   hadDeterministicSideEffect?: boolean = false;
   pendingEventChain: Promise<void> | null = null;
-  declare approvalDelivery?:
-    | { prompts: number; notices: number; stopWaiting: Deferred }
-    | "closed"
-    | "unconfirmed-prompt"
-    | "unconfirmed-notice";
-
-  get approvalDeliveryClosed() {
-    return typeof this.approvalDelivery === "string";
-  }
-
-  get approvalDeliveryUnconfirmed() {
-    return (
-      this.approvalDelivery === "unconfirmed-prompt" ||
-      this.approvalDelivery === "unconfirmed-notice"
-    );
-  }
+  declare approvalDelivery?: { prompts: number; notices: number; stopWaiting: Deferred };
+  declare approvalCutoff?: { unconfirmed: boolean; pendingPrompt: boolean };
 
   messagingToolSentTexts: string[] = [];
   currentSourceMessagingToolSentTexts: Array<{ text: string; normalized: string }> = [];

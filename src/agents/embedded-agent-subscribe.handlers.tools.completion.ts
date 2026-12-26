@@ -649,7 +649,7 @@ export async function prepareToolExecutionEnd(
         sanitizedResult,
       });
     }
-    if (ctx.state.unsubscribed || (approvalNotice && ctx.state.approvalDeliveryClosed)) {
+    if (ctx.state.unsubscribed || (approvalNotice && ctx.state.approvalCutoff)) {
       return;
     }
     await Promise.resolve(ctx.params.onToolStreamBoundary?.()).catch((error: unknown) => {

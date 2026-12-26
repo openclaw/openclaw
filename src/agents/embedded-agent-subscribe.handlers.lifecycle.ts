@@ -287,6 +287,13 @@ function emitLifecycleAgentEvent(
 }
 
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {
+  if (
+    ctx.state.approvalCutoff &&
+    !ctx.params.runAbortSignal?.aborted &&
+    !ctx.params.isTerminalAborted?.()
+  ) {
+    ctx.state.approvalCutoff = undefined;
+  }
   ctx.state.deferBlockReplyDelivery =
     typeof ctx.params.onBeforeTerminalDelivery === "function" &&
     ctx.params.deferTerminalDelivery !== false;
@@ -444,7 +451,7 @@ export function handleAgentEnd(
       ctx.state.terminalStopReason ??
       (!isError && isAssistantMessage(lastAssistant) ? lastAssistant.stopReason : undefined);
     const terminalAborted = ctx.state.terminalAborted ?? ctx.params.isTerminalAborted?.();
-    const toolErrorSummary = ctx.state.approvalDeliveryUnconfirmed
+    const toolErrorSummary = ctx.state.approvalCutoff?.unconfirmed
       ? UNCONFIRMED_APPROVAL_DELIVERY.error
       : terminalAborted === true && ctx.state.lastToolError
         ? summarizeToolValidationError(ctx.state.lastToolError)
@@ -574,7 +581,7 @@ export function handleAgentEnd(
         hasPendingContinuation:
           ctx.state.yielded ||
           ctx.state.deterministicApprovalPromptPending ||
-          ctx.state.approvalDelivery === "unconfirmed-prompt" ||
+          ctx.state.approvalCutoff?.pendingPrompt ||
           ctx.state.deterministicApprovalPromptSent ||
           hasCompletionMessageSessionSpawn(ctx.state.acceptedSessionSpawns) ||
           hasAsyncActivity(ctx.state.toolMetas),
