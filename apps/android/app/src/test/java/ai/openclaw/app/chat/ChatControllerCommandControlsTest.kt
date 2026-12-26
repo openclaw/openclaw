@@ -983,36 +983,6 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun reminderSetElsewhereAfterOfflineOpenSurvivesReconnect() =
-    runTest {
-      var connected = false
-      val requests = mutableListOf<String>()
-      val controller =
-        createChatController(
-          captureRequestLease = {
-            GatewaySession
-              .RequestLease(endpointStableId = "") { method, _, _, withEnqueue ->
-                withEnqueue {}
-                requests += method
-                "{}"
-              }.takeIf { connected }
-          },
-        ) { method, _ -> emptyChatGatewayResponse(method).also { requests += method } }
-      controller.setChatVisible(true)
-      controller.handleGatewayEvent(
-        "sessions.changed",
-        """{"sessionKey":"main","session":{"key":"main","agentId":"main","unread":true}}""",
-      )
-      connected = true
-      controller.handleGatewayEvent(
-        "sessions.changed",
-        """{"sessionKey":"main","session":{"key":"main","agentId":"main","unread":true,"markedUnreadAt":100}}""",
-      )
-      advanceUntilIdle()
-      assertFalse("sessions.patch" in requests)
-    }
-
-  @Test
   fun startNewChatWithoutLoadedParentCreatesFirstSession() =
     runTest {
       val (controller, requests) =

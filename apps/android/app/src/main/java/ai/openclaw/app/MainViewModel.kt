@@ -1109,10 +1109,6 @@ class MainViewModel internal constructor(
     runtimeRef.value?.chat?.setChatVisible(visible)
   }
 
-  private fun trackChatOpening(opening: Job) {
-    runtimeRef.value?.chat?.trackChatOpening(opening)
-  }
-
   /** Routes assistant intents into chat, either as a draft or queued auto-send prompt. */
   fun handleAssistantLaunch(request: AssistantLaunchRequest) {
     _requestedHomeDestination.value = HomeDestination.Chat
@@ -1218,7 +1214,7 @@ class MainViewModel internal constructor(
           return@launchGatewayConnectionOperation
         }
       }
-    }.also(::trackChatOpening)
+    }
   }
 
   internal fun consumeChatDraft(
@@ -1569,7 +1565,7 @@ class MainViewModel internal constructor(
   private fun launchGatewayConnectionOperation(
     quickSwitch: Boolean = false,
     action: suspend (NodeRuntime, NodeRuntime.GatewayConnectionOperation) -> Unit,
-  ): Job {
+  ) {
     val createIntent = {
       val processIntent = resumeNodeServiceForConnection()
       val sequence = gatewayConfigOperationSeq.incrementAndGet()
@@ -1579,7 +1575,7 @@ class MainViewModel internal constructor(
     // Preserve resume-before-startup for existing callers; a rejected quick switch has no service intent.
     val existingCallerIntent = if (quickSwitch) null else createIntent()
     // Publish owner-held admission before dispatch: returning Unit never means the handoff completed.
-    return viewModelScope.launch(Dispatchers.Default, start = if (quickSwitch) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT) {
+    viewModelScope.launch(Dispatchers.Default, start = if (quickSwitch) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT) {
       val runtime = ensureRuntime()
       val operation =
         if (quickSwitch) {
@@ -1927,7 +1923,8 @@ class MainViewModel internal constructor(
   }
 
   fun createSessionCatalogEntry(catalogId: String) {
-    trackChatOpening(viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) })
+    val opening = viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) }
+    runtimeRef.value?.chat?.trackChatOpening(opening)
   }
 
   fun setSidebarPageOrder(pageIds: List<String>): Unit = prefs.setSidebarPageOrder(pageIds)

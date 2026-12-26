@@ -26,6 +26,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -50,6 +51,8 @@ class ChatReadMarkTest {
 
   @Volatile private var chatOpens = CompletableDeferred(Unit)
 
+  @Volatile private var reconnects = CompletableDeferred(Unit)
+
   private val sessions get() = runtime.chat.sessions.value
 
   private val markedRead: List<String>
@@ -69,6 +72,11 @@ class ChatReadMarkTest {
     gateway.respond = { request ->
       val key = request.params["key"]?.jsonPrimitive?.content
       when (request.method) {
+        "connect" -> {
+          reconnects.await()
+          null
+        }
+
         "sessions.create" -> {
           chatOpens.await()
           """{"ok":true,"key":"${key ?: NEW_CHAT}"}"""
@@ -98,7 +106,7 @@ class ChatReadMarkTest {
     bindNodeRuntimeTestFixture(app, runtime)
     model = MainViewModel(app, prefs, SavedStateHandle()).also { store.put("chat-read-mark", it) }
     model.setForeground(true)
-    runBlocking { gateway.connect(capabilities = setOf("session-unread-ack-contract")) }
+    runBlocking { gateway.connect(capabilities = setOf("session-unread-ack-contract", "session-scoped-model-catalog")) }
     model.requestHomeDestination(HomeDestination.Chat)
     composeRule.setContent { ShellScreen(model) }
     composeRule.waitUntil(timeoutMillis = 5_000) { sessions.isNotEmpty() }
@@ -167,11 +175,23 @@ class ChatReadMarkTest {
   @Test
   fun previousAnswerIsReadWhenTheConnectionDropsWhileANewChatOpens() {
     startNewChatFromOverview()
-    gateway.requests
-      .last { it.method == "sessions.create" }
-      .socket
-      .close(1001, "restart")
+    dropConnection()
     awaitMarkedRead(CHAT)
+  }
+
+  @Test
+  fun returnToAnUnreadChatWithoutAConnectionShowsNoError() {
+    select(CHAT)
+    leaveApp()
+    publishUnread(CHAT)
+    reconnects = CompletableDeferred()
+    dropConnection()
+    composeRule.waitUntil(timeoutMillis = 5_000) { !runtime.gatewayConnectionDisplay.value.isConnected }
+    returnToApp()
+    assertNull(runtime.chat.errorText.value)
+    reconnects.complete(Unit)
+    awaitMarkedRead(CHAT)
+    assertNull(runtime.chat.errorText.value)
   }
 
   @Test
@@ -275,6 +295,13 @@ class ChatReadMarkTest {
     composeRule.onNodeWithText("New chat").performClick()
     composeRule.waitForIdle()
     assertNothingMarkedRead()
+  }
+
+  private fun dropConnection() {
+    gateway.requests
+      .last { it.method == "sessions.list" }
+      .socket
+      .close(1001, "restart")
   }
 
   private fun leaveApp() {
