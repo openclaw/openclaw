@@ -259,6 +259,7 @@ export function renderChatComposerView(
           }
         : followUpReason()
           ? {
+              wrap: true,
               announcedByAttachmentStatus: context().runControlsProps.preparingAttachments,
               text: followUpReason(),
               tone: "info" as const,
@@ -292,7 +293,7 @@ export function renderChatComposerView(
                 "agent-chat__composer-status-band",
                 {
                   "agent-chat__composer-status-band--wrap":
-                    status().dismissible || (expandable() && expanded()),
+                    status().wrap || status().dismissible || (expandable() && expanded()),
                 },
               ]}
               aria-hidden={status().announcedByAttachmentStatus ? "true" : undefined}

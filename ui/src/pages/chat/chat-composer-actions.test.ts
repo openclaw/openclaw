@@ -146,6 +146,13 @@ describe("renderChatComposer controls", () => {
   const statusText = (container: Element) =>
     container.querySelector('.agent-chat__composer-status-band[role="status"]')?.textContent;
 
+  const expectWrappedReason = (container: Element, message: string) => {
+    expect(
+      container.querySelector('.agent-chat__composer-status-band--wrap[role="status"]')
+        ?.textContent,
+    ).toContain(message);
+  };
+
   it.each([
     [undefined, "chat.runControls.sendMessage"],
     ["interrupt", "chat.runControls.sendMessage"],
@@ -156,7 +163,7 @@ describe("renderChatComposer controls", () => {
   ] as const)("explains a pending send and restores %s after acknowledgment", (mode, label) => {
     const { container, props, onSend } = renderRunShortcut("Correction", mode, { sending: true });
     expect(primaryButton(container).getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
-    expect(statusText(container)).toContain("Waiting for the previous message to send");
+    expectWrappedReason(container, "Waiting for the previous message to send");
     renderComposerInto(container, { ...props, sending: false });
     expect(statusText(container)).toBeUndefined();
     const action = primaryButton(container);
@@ -173,7 +180,7 @@ describe("renderChatComposer controls", () => {
         attachments: [{ id: "image", mimeType: "image/png", fileName: "proof.png" }],
       }),
     );
-    expect(statusText(container)).toContain("Waiting for the previous message to send");
+    expectWrappedReason(container, "Waiting for the previous message to send");
   });
 
   it.each(["", "   "])("keeps Stop quiet for %j", (draft) => {
@@ -195,7 +202,7 @@ describe("renderChatComposer controls", () => {
         submitDisabledReason: "Loading conversation…",
       }),
     );
-    expect(statusText(container)).toContain("Loading conversation…");
+    expectWrappedReason(container, "Loading conversation…");
   });
 
   it.each([
@@ -211,7 +218,7 @@ describe("renderChatComposer controls", () => {
     const { container, props } = renderComposer(
       activeRun({ pendingAttachmentReads: 1, ...overrides }),
     );
-    expect(statusText(container)).toContain(t("chat.composer.preparingAttachments"));
+    expectWrappedReason(container, t("chat.composer.preparingAttachments"));
     expect(
       container.querySelector(".agent-chat__composer-status-band")?.getAttribute("aria-hidden"),
     ).toBe("true");
@@ -262,7 +269,11 @@ describe("renderChatComposer controls", () => {
           ? "chat.attachments.compressionRequired"
           : "chat.attachments.compressingVideo",
       );
-      expect(statusText(container)?.includes(message) ?? false).toBe(visible);
+      if (visible) {
+        expectWrappedReason(container, message);
+      } else {
+        expect(statusText(container)?.includes(message) ?? false).toBe(false);
+      }
       const live = container.querySelectorAll(
         '[role="status"]:not([aria-hidden="true"]), [aria-live="polite"]:not([aria-hidden="true"])',
       );
@@ -285,7 +296,7 @@ describe("renderChatComposer controls", () => {
     });
     const stop = primaryButton(container);
 
-    expect(statusText(container)).toContain(t("chat.composer.preparingAttachments"));
+    expectWrappedReason(container, t("chat.composer.preparingAttachments"));
     expect(stop.disabled).toBe(false);
     expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
     expect(container.querySelectorAll(".chat-desktop-primary-action")).toHaveLength(1);
