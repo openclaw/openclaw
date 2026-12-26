@@ -219,6 +219,9 @@ Sessions shared by several agents are under **Multi-agent**. The menu then start
 **Create new agent**. Choose **Pin** in an agent's menu to keep it at the top in this
 browser.
 
+Choose **Sessions** from an agent's menu to open the Sessions page filtered to
+that agent.
+
 ### Archive, snooze, and read state
 
 **Archive** hides the row and offers **Undo** while the notification is open. If the
