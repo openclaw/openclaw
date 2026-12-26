@@ -207,7 +207,12 @@ it.each([
     await send(key, "First");
     await seedHistory(key, turns, {
       ...route,
-      usage: { ...createZeroUsageFixture(), input: measuredAt, totalTokens: measuredAt },
+      usage: {
+        ...createZeroUsageFixture(),
+        input: measuredAt,
+        totalTokens: measuredAt,
+        contextUsage: { state: "available", promptTokens: measuredAt, totalTokens: measuredAt },
+      },
     });
     await waitForSessionMaintenance(key);
     await chat.restart();
