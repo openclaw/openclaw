@@ -965,6 +965,9 @@ public protocol OpenClawChatTransport: Sendable {
     /// Captures the current route for a durable outbox flush. Implementations
     /// backed by a mutable gateway must override this with route-checked calls.
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult
+    /// Whether the current Gateway refuses a queued message whose last read entry left the chat.
+    /// Nil means the route is not available.
+    func gatewayChecksExpectedLeaf() async -> Bool?
     var outboxRequiresSessionRoutingContract: Bool { get }
 
     func abortRun(sessionKey: String, runId: String) async throws
@@ -1216,6 +1219,10 @@ extension OpenClawChatTransport {
     }
 
     public var outboxRequiresSessionRoutingContract: Bool {
+        false
+    }
+
+    public func gatewayChecksExpectedLeaf() async -> Bool? {
         false
     }
 

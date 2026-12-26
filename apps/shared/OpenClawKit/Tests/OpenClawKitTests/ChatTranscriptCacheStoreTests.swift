@@ -242,13 +242,17 @@ extension OpenClawChatSQLiteTranscriptCache {
         _ scope: OpenClawChatOutboxScope,
         previousState: OpenClawChatOutboxBranchState,
         activeLeafEntryID: String? = "leaf-b",
-        branchLeafEntryIDs: Set<String> = ["leaf-b", "leaf-c"]) async -> [OpenClawChatOutboxCommand]?
+        branchLeafEntryIDs: Set<String> = ["leaf-b"],
+        activeTranscriptEntryIDs: Set<String> = [],
+        gatewayChecksLeaf: Bool = false) async -> [OpenClawChatOutboxCommand]?
     {
         await reconcileBranchScope(
             scope,
             previousState: previousState,
             activeLeafEntryID: activeLeafEntryID,
             branchLeafEntryIDs: branchLeafEntryIDs,
+            activeTranscriptEntryIDs: activeTranscriptEntryIDs,
+            gatewayChecksLeaf: gatewayChecksLeaf,
             lastError: "branch changed")
     }
 }
@@ -2044,17 +2048,25 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
     }
 
     @Test(arguments: ["leaf-a", nil] as [String?])
-    func `a chat that only moved forward keeps its queued messages`(lastLeaf: String?) async throws {
+    func `a moved chat keeps its queue only when the Gateway checks the last read entry`(
+        lastLeaf: String?) async throws
+    {
         let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
         if let lastLeaf {
             #expect(await store.updateLastActiveLeafEntryID(lastLeaf, expectedEpoch: 0, for: scope))
         }
-        let state = try #require(await store.branchState(for: scope))
         #expect(await store.enqueueCommand(outboxCommand(id: "offline", text: "send me")))
+        var state = try #require(await store.branchState(for: scope))
         _ = try #require(await store.reconcileForTest(
-            scope, previousState: state, branchLeafEntryIDs: ["leaf-b"]))
-        #expect(await store.loadCommands().map(\.status) == [.queued])
-        #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "leaf-b")
+            scope, previousState: state, activeTranscriptEntryIDs: ["leaf-a"], gatewayChecksLeaf: true))
+        let claimed = try #require(await store.claimNextCommand())
+        #expect(claimed.expectedLeafEntryID == lastLeaf)
+        #expect(await store.markCommandQueued(
+            id: claimed.id, attemptVersion: claimed.attemptVersion, retryCount: 0, lastError: nil) == .updated)
+
+        state = try #require(await store.branchState(for: scope))
+        _ = try #require(await store.reconcileForTest(scope, previousState: state))
+        #expect(await store.loadCommands().map(\.status) == [.failed])
     }
 
     @Test func `empty root reconcile permits first row and parks a wiped scope`() async throws {
@@ -2077,7 +2089,8 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
             wiped,
             previousState: wipedState,
             activeLeafEntryID: nil,
-            branchLeafEntryIDs: []))
+            branchLeafEntryIDs: [],
+            activeTranscriptEntryIDs: ["leaf-a"]))
         #expect(await store.loadCommands().first(where: { $0.id == "wiped" })?.status == .failed)
     }
 
