@@ -299,7 +299,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
           assertCurrent: assertCurrentRun,
           onEffectsStart,
         });
-        const readTargetRevision = async (id: string) => {
+        const readTarget = async (id: string) => {
           if (
             !getGatewayToolCallerIdentity()?.sessionKey ||
             readCronSelfRemoveOnlyJobId(opts) === id
@@ -314,7 +314,28 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               "Automation target has no current revision. Inspect it again before retrying.",
             );
           }
-          return target.configRevision;
+          return target as Record<string, unknown> & { configRevision: string };
+        };
+        const readTargetRevision = async (id: string) => (await readTarget(id))?.configRevision;
+        const noticeChat = async (
+          job: unknown,
+          id: string,
+          change: "off" | "changed" | "deleted",
+        ) => {
+          if (
+            !activeRun &&
+            callerAgentId &&
+            callerSessionKey &&
+            !isCronSessionKey(callerSessionKey)
+          ) {
+            await postChatAutomationChangeNotice({
+              config: runtimeConfig,
+              agentId: callerAgentId,
+              sessionKey: callerSessionKey,
+              name: isRecord(job) && typeof job.name === "string" ? job.name : id,
+              change,
+            });
+          }
         };
         return await withGatewayToolCallerIdentity(callerIdentity, async () => {
           switch (action) {
@@ -392,13 +413,15 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             }
             case "remove": {
               const id = requireCronJobIdParam(params);
-              const expectedConfigRevision = await readTargetRevision(id);
-              return jsonResult(
-                await callGateway("cron.remove", gatewayOpts, {
-                  id,
-                  ...(expectedConfigRevision ? { expectedConfigRevision } : {}),
-                }),
-              );
+              const target = await readTarget(id);
+              const removed = await callGateway("cron.remove", gatewayOpts, {
+                id,
+                ...(target ? { expectedConfigRevision: target.configRevision } : {}),
+              });
+              if (isRecord(removed) && removed.removed === true) {
+                await noticeChat(target, id, "deleted");
+              }
+              return jsonResult(removed);
             }
             case "get":
             case "runs":
@@ -634,20 +657,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 patch.enabled === false
                   ? await update(await readTargetRevision(id))
                   : await update();
-              if (
-                !activeRun &&
-                callerAgentId &&
-                callerSessionKey &&
-                !isCronSessionKey(callerSessionKey)
-              ) {
-                await postChatAutomationChangeNotice({
-                  config: runtimeConfig,
-                  agentId: callerAgentId,
-                  sessionKey: callerSessionKey,
-                  name: isRecord(saved) && typeof saved.name === "string" ? saved.name : id,
-                  turnedOff: patch.enabled === false,
-                });
-              }
+              await noticeChat(saved, id, patch.enabled === false ? "off" : "changed");
               return mutationResult(saved);
             }
             case "run": {

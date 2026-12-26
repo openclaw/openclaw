@@ -11,12 +11,14 @@ export async function postChatAutomationChangeNotice(params: {
   agentId: string;
   sessionKey: string;
   name: string;
-  turnedOff: boolean;
+  change: "off" | "changed" | "deleted";
 }) {
   const name = params.name.trim();
-  const text = params.turnedOff
-    ? `Automation "${name}" is finished and now off.\nTo start it again, ask here or turn it back on in Automations.`
-    : `Automation "${name}" was changed. You can see the new version in Automations.`;
+  const text = {
+    off: `Automation "${name}" is finished and now off.\nTo start it again, ask here or turn it back on in Automations.`,
+    changed: `Automation "${name}" was changed. You can see the new version in Automations.`,
+    deleted: `Automation "${name}" is finished and now deleted.`,
+  }[params.change];
   try {
     const generation = await captureSessionGeneration(params);
     const result = generation

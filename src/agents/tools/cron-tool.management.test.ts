@@ -58,7 +58,7 @@ async function withAdminTool(
           return (
             method === "cron.get"
               ? { id: jobId, configRevision, payload, ...storedJob }
-              : { id: jobId }
+              : { id: jobId, removed: method === "cron.remove" }
           ) as T;
         });
       }
@@ -268,7 +268,7 @@ it.each<
   );
 });
 
-it("tells the chat when it turns an automation off", async () => {
+it("tells the chat when it turns an automation off or deletes it", async () => {
   const generation = {
     agentId: "main",
     storePath: "/store",
@@ -280,11 +280,18 @@ it("tells the chat when it turns an automation off", async () => {
   using post = vi
     .spyOn(sessionNotice, "postSessionNotice")
     .mockResolvedValue({ status: "posted", delivered: false });
-  await withAdminTool("channel-owner", undefined, async (tool) => {
-    await tool.execute("update", { action: "update", jobId, job: { enabled: false } });
-  });
+  await withAdminTool(
+    "channel-owner",
+    undefined,
+    async (tool) => {
+      await tool.execute("update", { action: "update", jobId, job: { enabled: false } });
+      await tool.execute("remove", { action: "remove", jobId });
+    },
+    { name: "Competitor prices" },
+  );
   expect(post.mock.calls.map(([call]) => call.notice.text)).toEqual([
     'Automation "existing-job" is finished and now off.\nTo start it again, ask here or turn it back on in Automations.',
+    'Automation "Competitor prices" is finished and now deleted.',
   ]);
 });
 
