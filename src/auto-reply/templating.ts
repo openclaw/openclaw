@@ -101,6 +101,9 @@ export type CanonicalInboundText = {
 };
 
 export type MsgContext = Partial<CanonicalInboundText> & {
+  MessageLocale?: import("../shared/message-locale.js").MessageLocale;
+  ClientLocale?: string;
+  ChannelMessageLocale?: string;
   Body?: string;
   InboundEventKind?: InboundEventKind;
   BodyForAgent?: string;

@@ -170,6 +170,7 @@ function resolveNativeMentionFacts(msg: AdmittedWebInboundMessage, authDir?: str
 
 export async function prepareWhatsAppInboundContext(params: {
   authDir?: string;
+  messageLocale?: string;
   bodyForAgent?: string;
   combinedBody: string;
   command?: BuildChannelInboundEventContextParams["command"];
@@ -312,6 +313,7 @@ export async function prepareWhatsAppInboundContext(params: {
     access: mentions || commands ? { mentions, commands } : undefined,
     command: params.command,
     extra: {
+      ChannelMessageLocale: params.messageLocale,
       Transcript: params.transcript,
       GroupSubject: params.msg.group?.subject ?? undefined,
       GroupMembers: formatGroupMembers({

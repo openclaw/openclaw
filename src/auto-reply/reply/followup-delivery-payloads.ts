@@ -27,6 +27,7 @@ import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 
 type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
+  messageLocale?: AdmittedFollowupTurn["queued"]["run"]["messageLocale"];
   currentMessageId?: string;
   hasRepliedRef?: { value: boolean };
   implicitReplyToId?: string;
@@ -80,6 +81,7 @@ export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
       : undefined);
   return {
     cfg: turn.config,
+    messageLocale: turn.queued.run.messageLocale,
     currentMessageId,
     implicitReplyToId:
       turn.queued.prepareQueuedOriginReply && anchorMessageId
@@ -137,7 +139,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         ? []
         : (normalizeReplyPayload(payload, {
             applyChannelTransforms: false,
-            providerNotice: { cfg: params.cfg, preview: true },
+            providerNotice: { cfg: params.cfg, preview: true, messageLocale: params.messageLocale },
           }) ?? []),
     );
     return sanitizedPayloads.flatMap((incomingPayload) => {

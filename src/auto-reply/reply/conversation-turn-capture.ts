@@ -127,6 +127,7 @@ async function capturePendingConversationTurnReplyUnsafe(params: {
     : undefined;
   const input: UserTurnInput = {
     text: replyText,
+    messageLocale: params.ctx.MessageLocale,
     timestamp,
     idempotencyKey: `conversation-inbound:${conversation.conversationRef}:${messageId}`,
     ...(params.ctx.InputProvenance ? { provenance: params.ctx.InputProvenance } : {}),

@@ -4,6 +4,7 @@ import {
 } from "../../agents/cron-creator-authority-context.js";
 import type { RunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { messageCopy } from "../../agents/failover/user-message-catalog.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
@@ -72,6 +73,7 @@ function buildFollowupTemplateContext(turn: AdmittedFollowupTurn): TemplateConte
     ChatId: queued.originatingChatId,
     ...(queued.originatingDeliveryTo ? { NativeChannelId: queued.originatingChatId } : {}),
     AccountId: queued.originatingAccountId ?? run.agentAccountId,
+    MessageLocale: run.messageLocale,
     ChatType: queued.originatingChatType ?? run.chatType,
     SessionKey: sessionKey,
     RuntimePolicySessionKey: run.runtimePolicySessionKey ?? sessionKey,
@@ -524,6 +526,7 @@ export async function executeFollowupTurn(params: {
       throw error;
     }
     const { text, ...notice } = resolveAgentRunFailure({
+      text: messageCopy(turn.queued.run.messageLocale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
       inputProvenance: turn.queued.run.inputProvenance,
       replyExpectation: resolveFollowupReplyExpectation(turn),
       isGenericRunnerFailure: true,

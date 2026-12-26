@@ -5,6 +5,7 @@ import {
   type ProviderFailureReason,
   type ProviderFailureRecovery,
 } from "./failure-causes.js";
+import type { MessageLocale } from "./message-locale.js";
 export type { ProviderFailureRecovery } from "./failure-causes.js";
 
 export type ProviderFailure = {
@@ -43,6 +44,13 @@ export type ProviderFailureNotice = {
   setting?: ProviderFailureSetting;
 };
 
+const GERMAN_FAILURE_SENTENCES = {
+  rate_limit: "{provider} begrenzt die Anfragen an {model}{deadline}.",
+  billing: "{provider} meldet ein Abrechnungsproblem mit dem Konto, das OpenClaw verwendet.",
+  auth: "OpenClaw konnte sich bei {provider} nicht anmelden.",
+  auth_permanent: "{provider} akzeptiert das Konto, das OpenClaw verwendet, nicht.",
+} satisfies Record<ProviderFailureReason, string>;
+
 export function resolveProviderFailureNotice(
   failure: ProviderFailure,
   options: {
@@ -52,9 +60,11 @@ export function resolveProviderFailureNotice(
     setting?: ProviderFailureSetting;
     nowMs?: number;
     locale?: string;
+    messageLocale?: MessageLocale;
     timeZone?: string;
   } = {},
 ): ProviderFailureNotice {
+  const german = options.messageLocale === "de";
   const cause = FAILURE_CAUSES[failure.failoverReason];
   let deadline = "";
   const resetAt = asDateTimestampMs(failure.rateLimitResetAt);
@@ -64,22 +74,29 @@ export function resolveProviderFailureNotice(
     resetAt > (options.nowMs ?? Date.now()) + 60_000
   ) {
     try {
-      const reset = new Intl.DateTimeFormat(options.locale ?? "en", {
+      const reset = new Intl.DateTimeFormat(options.locale ?? options.messageLocale ?? "en", {
         hour: "numeric",
         minute: "2-digit",
         timeZoneName: "short",
         timeZone: options.timeZone ?? "UTC",
       }).format(resetAt);
-      deadline = " until " + reset;
+      deadline = (german ? " bis " : " until ") + reset;
     } catch {}
   }
   const values = {
-    provider: options.names?.provider || "the model provider",
-    model: options.names?.model || "the selected model",
+    provider:
+      options.names?.provider ||
+      (german
+        ? failure.failoverReason === "auth"
+          ? "dem Modellanbieter"
+          : "Der Modellanbieter"
+        : "the model provider"),
+    model: options.names?.model || (german ? "das ausgewählte Modell" : "the selected model"),
     deadline,
   };
-  const template =
-    options.surface === "control-ui" && "controlUiSentence" in cause
+  const template = german
+    ? GERMAN_FAILURE_SENTENCES[failure.failoverReason]
+    : options.surface === "control-ui" && "controlUiSentence" in cause
       ? cause.controlUiSentence
       : cause.sentence;
   const sentence = template.replace(
@@ -98,11 +115,19 @@ const CHANNEL_RECOVERY: Record<ProviderFailureRecovery, string> = {
   sign_in: "send /login to sign in again",
 };
 
+const GERMAN_CHANNEL_RECOVERY: Record<ProviderFailureRecovery, string> = {
+  switch_model: "sende /model, um ein anderes Modell auszuwählen",
+  sign_in: "sende /login, um dich erneut anzumelden",
+};
+
 export function renderProviderFailureChannelText(
   notice: ProviderFailureNotice,
   linkStyle: "anchor" | "address" = "address",
+  messageLocale?: MessageLocale,
 ): string {
-  const step = notice.recovery && CHANNEL_RECOVERY[notice.recovery];
+  const german = messageLocale === "de";
+  const steps = german ? GERMAN_CHANNEL_RECOVERY : CHANNEL_RECOVERY;
+  const step = notice.recovery && steps[notice.recovery];
   const setting = notice.setting;
   const label =
     setting &&
@@ -113,8 +138,10 @@ export function renderProviderFailureChannelText(
       ? linkStyle === "anchor"
         ? "[" + label + "](<" + setting.url + ">)"
         : label + ": " + setting.url
-      : label + " in " + setting.place);
-  const recovery = [step, link].filter(Boolean).join(", or ");
+      : german
+        ? label + " (" + setting.place + ")"
+        : label + " in " + setting.place);
+  const recovery = [step, link].filter(Boolean).join(german ? ", oder " : ", or ");
   const text =
     notice.sentence + (recovery ? " " + recovery[0]!.toUpperCase() + recovery.slice(1) + "." : "");
   return linkStyle === "anchor" ? "> " + text : text;

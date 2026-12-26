@@ -8,6 +8,7 @@ import type { MessageClientSource } from "../chat/message-client-source.js";
 import type { TranscriptSenderIdentity } from "../chat/sender-identity.js";
 import type { AttachedChatWorkContext } from "../chat/work-context.js";
 import type { MediaFactInput } from "../media/media-facts.js";
+import type { MessageLocale } from "../shared/message-locale.js";
 import type { SubagentCompletion } from "../shared/subagent-completion.js";
 import type { InputProvenance } from "./input-provenance.js";
 
@@ -39,6 +40,7 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
   idempotencyKey?: string;
   provenance?: InputProvenance;
   __openclaw?: Record<string, unknown> & {
+    messageLocale?: MessageLocale;
     humanMentions?: readonly HumanMention[];
     humanAddressed?: true;
     widgetPrompt?: true;
@@ -61,6 +63,7 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
 };
 
 export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeFromContext"> & {
+  messageLocale?: MessageLocale;
   subagentCompletions?: readonly SubagentCompletion[];
   text?: string | null;
   appContext?: ChatAppContextAttachment[];

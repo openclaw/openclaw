@@ -29,10 +29,8 @@ import {
 } from "../../failover/assistant-request-failure-copy.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import {
-  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
-  renderRateLimitOrOverloadedCopy,
-} from "../../failover/user-copy.js";
+import { renderRateLimitOrOverloadedCopy } from "../../failover/user-copy.js";
+import { messageCopy } from "../../failover/user-message-catalog.js";
 import { isProviderModelRerouted } from "../../provider-model-route.js";
 import type { ReplyDeliveryState } from "../../reply-completion.js";
 import { isExecLikeToolName } from "../../tool-error-summary.js";
@@ -248,6 +246,7 @@ export function prepareEmbeddedRunTerminal(input: {
       ? attempt.lastAssistant
       : input.currentAttemptCompletedAssistant;
   const payloads = buildEmbeddedRunPayloads({
+    messageLocale: runParams.messageLocale,
     rateLimitRetriesExhausted: input.rateLimitRetriesExhausted,
     ...attempt,
     cleanYield,
@@ -291,21 +290,24 @@ export function prepareEmbeddedRunTerminal(input: {
     payloads.some((payload) => getReplyPayloadMetadata(payload)?.toolErrorWarning)
   ) {
     const message = formatErrorMessage(promptError);
-    const failure = resolveReplyFailoverFacts(promptError, message, runParams.config);
+    const locale = runParams.messageLocale ?? runParams.config?.messages?.locale;
+    const failure = resolveReplyFailoverFacts(promptError, message, runParams.config, locale);
     const copy =
       failure.requestFailureText ??
       (failure.reason === "rate_limit" || failure.reason === "overloaded"
-        ? renderRateLimitOrOverloadedCopy({ reason: failure.reason, raw: message })
+        ? renderRateLimitOrOverloadedCopy({ reason: failure.reason, raw: message, locale })
         : (failure.providerRequestError?.userMessage ??
-          renderAssistantRequestFailureCopy(failure)));
+          renderAssistantRequestFailureCopy(failure, locale)));
     const failurePayload = {
       text: copy
         ? sanitizeUserFacingText(copy, { errorContext: true })
         : appendProviderErrorDetail(
-            `⚠️ ${GENERIC_EXTERNAL_RUN_FAILURE_TEXT}`,
+            `⚠️ ${messageCopy(locale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT")}`,
             message,
             failure.reason,
             failure.code,
+            false,
+            locale,
           ),
       isError: true,
     };

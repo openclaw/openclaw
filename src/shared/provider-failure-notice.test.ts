@@ -4,6 +4,10 @@ import {
   resolveProviderFailureNotice,
   type ProviderFailure,
 } from "./provider-failure-notice.js";
+import {
+  renderClassifiedAssistantRequestFailureCopy,
+  renderProviderErrorWithoutDetails,
+} from "./provider-run-failure-presentation.js";
 
 const cases: {
   failure: ProviderFailure;
@@ -34,6 +38,48 @@ const names = { provider: "Example Router", model: "Example Model" };
 const url = "https://gateway.example/settings/model-providers#fixture-setting";
 
 describe("provider failure projection", () => {
+  it("uses the message language independently of date formatting and keeps recovery scoped", () => {
+    const nowMs = Date.UTC(2026, 10, 25, 1, 0);
+    const failure = { ...cases[0]!.failure, rateLimitResetAt: nowMs + 3_600_000 };
+    const options = { names, nowMs, locale: "en-US", timeZone: "UTC" };
+    const notice = resolveProviderFailureNotice(failure, {
+      ...options,
+      messageLocale: "de",
+      allowedRecovery: ["switch_model"],
+    });
+    expect(renderProviderFailureChannelText(notice, "address", "de")).toBe(
+      "Example Router begrenzt die Anfragen an Example Model bis 2:00 AM UTC. Sende /model, um ein anderes Modell auszuwählen.",
+    );
+    expect(resolveProviderFailureNotice(failure, { ...options, locale: "de-DE" }).sentence).toMatch(
+      /^Example Router is rate limiting Example Model until /u,
+    );
+    const auth = resolveProviderFailureNotice(
+      { provider: "private-id", failoverReason: "auth" },
+      {
+        messageLocale: "de",
+        allowedRecovery: ["switch_model"],
+      },
+    );
+    expect(renderProviderFailureChannelText(auth, "anchor", "de")).toBe(
+      "> OpenClaw konnte sich bei dem Modellanbieter nicht anmelden.",
+    );
+  });
+
+  it("preserves the provider failure class and hides localized details on restricted surfaces", () => {
+    const facts = { reason: "timeout", status: 503 };
+    expect(renderClassifiedAssistantRequestFailureCopy(facts, "de")).toContain(
+      "Beim KI-Dienst ist ein Fehler aufgetreten",
+    );
+    expect(renderClassifiedAssistantRequestFailureCopy(facts)).toContain(
+      "The AI service is having trouble.",
+    );
+    for (const label of ["Fehlerdetails", "Error details"]) {
+      expect(renderProviderErrorWithoutDetails(`Hinweis\n\n${label}: private detail`)).toBe(
+        "Hinweis",
+      );
+    }
+  });
+
   it.each(cases)(
     "renders $failure.failoverReason without ids or provider prose",
     ({ failure, sentence, recovery, label }) => {

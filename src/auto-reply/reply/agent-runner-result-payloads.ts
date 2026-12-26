@@ -311,6 +311,7 @@ export async function prepareReplyAgentPayloads(state: {
     (payload.isCommentary !== true || opts?.commentaryPayloadsEnabled === true);
   const buildFinalPayloads = async (payloads: ReplyPayload[]) => {
     const result = await buildReplyPayloads({
+      locale: followupRun.run.messageLocale,
       config: cfg,
       payloads,
       providerNotice: opts?.providerNotice,

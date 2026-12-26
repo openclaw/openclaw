@@ -74,6 +74,7 @@ const DEFERRED_TERMINAL_METADATA_KEYS = [
   "livenessState",
   "replayInvalid",
   "errorObservation",
+  "errorKind",
   "suppressErrorNotice",
   "assistantTranscriptIdempotencyKey",
 ] as const;
@@ -103,7 +104,12 @@ export function resolveDeferredLifecycleTerminal(
   if (recoveryError) {
     return {
       error: recoveryError,
-      metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
+      metadata: {
+        ...metadata,
+        errorNotice: recoveryError,
+        errorObservation: undefined,
+        errorKind: undefined,
+      },
     };
   }
   const { error, stopReason } = result.meta;
@@ -193,15 +199,18 @@ export function createAgentLifecycleTerminalBackstop(params: {
       data.stopReason = AGENT_RUN_RESTART_ABORT_STOP_REASON;
     } else if (terminalPhase === "error") {
       const oauthFailure = classifyOAuthRefreshFailureError(terminalValue);
-      data.error =
+      const replacementError =
         renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue)) ??
         renderAgentHarnessPreflightUserMessage(terminalValue) ??
         renderFailoverCodeUserCopy(
           getFailoverErrorCode(terminalValue),
           isFailoverError(terminalValue) ? terminalValue.reason : undefined,
         ) ??
-        (oauthFailure?.summary ? `⚠️ ${oauthFailure.summary}` : undefined) ??
-        formatErrorMessage(terminalValue);
+        (oauthFailure?.summary ? `⚠️ ${oauthFailure.summary}` : undefined);
+      data.error = replacementError ?? formatErrorMessage(terminalValue);
+      if (replacementError !== undefined) {
+        delete data.errorKind;
+      }
       if (oauthFailure?.summary) {
         data.errorObservation = {
           ...(oauthFailure.provider ? { provider: oauthFailure.provider } : {}),
@@ -336,6 +345,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
       data.aborted !== true &&
       terminalValue instanceof SessionReplayAdmissionConflictError;
     if (replayAdmissionConflict) {
+      delete data.errorKind;
       data.error = SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE;
       data.errorNotice = SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE;
       data.summaryAsTitle = true;

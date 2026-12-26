@@ -4,7 +4,12 @@ import { sanitizeUserFacingText } from "./sanitize-user-facing-text.js";
 
 export function renderUserFacingText(
   text: unknown,
-  opts?: { errorContext?: boolean; conversationContext?: string; streaming?: boolean },
+  opts?: {
+    locale?: string;
+    errorContext?: boolean;
+    conversationContext?: string;
+    streaming?: boolean;
+  },
 ): string {
   return renderSanitizedUserFacingText(sanitizeUserFacingText(text, opts), opts);
 }

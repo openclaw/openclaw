@@ -122,6 +122,7 @@ export async function handleAgentExecutionError(params: {
 }): Promise<ErrorAction> {
   const { turn, error: err, runtimeConfig } = params;
   const { run } = turn.followupRun;
+  const locale = run.messageLocale;
   const measureSettlement = <T>(step: string, work: () => Promise<T>) =>
     measureDiagnosticsTimelineSpan(`reply.failure_settlement.${step}`, work, {
       config: runtimeConfig,
@@ -360,11 +361,12 @@ export async function handleAgentExecutionError(params: {
         {
           includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
           shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
+          locale,
         },
       ),
     );
   }
-  const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig);
+  const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig, locale);
   if (
     params.shouldSurfaceToControlUi &&
     failoverFacts.code === "runner-offline" &&
@@ -381,6 +383,7 @@ export async function handleAgentExecutionError(params: {
     facts: failoverFacts,
     attempts,
     config: params.runtimeConfig,
+    locale,
   });
   const failoverReason = failoverFacts.reason;
   const isBilling = failureSummary?.kind === "billing";
@@ -389,7 +392,7 @@ export async function handleAgentExecutionError(params: {
   const isCompactionFailure = !isBilling && isCompactionFailureError(message);
   const oauthRefreshFailure =
     classifyOAuthRefreshFailureError(err) ?? classifyOAuthRefreshFailure(message);
-  const hasAuthProfileFailoverFailure = buildAuthProfileFailoverFailureText(err) !== null;
+  const hasAuthProfileFailoverFailure = buildAuthProfileFailoverFailureText(err, locale) !== null;
   const providerRequestError =
     !isBilling &&
     !oauthRefreshFailure &&
@@ -407,7 +410,7 @@ export async function handleAgentExecutionError(params: {
     return { kind: "aborted", reason: "restart" };
   }
   if (err instanceof TranscriptContinuationUnsupportedError || findLocalWorkerTaskFailure(err)) {
-    return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
+    return await settleFailure(buildExternalRunFailureReply({ message, error: err }, { locale }));
   }
   if (isCompactionFailure) {
     takePendingLifecycleTerminal().emit("error", err);
@@ -415,7 +418,7 @@ export async function handleAgentExecutionError(params: {
       `Auto-compaction failed (${message}). Preserving existing session mapping for ${turn.sessionKey ?? turn.followupRun.run.sessionId}.`,
     );
     turn.replyOperation?.fail("run_failed", err);
-    return finalFailure(buildContextOverflowRecoveryText());
+    return finalFailure(buildContextOverflowRecoveryText(locale));
   }
   const cliTimeout = findCliTimeoutError(err)?.cliTimeout;
   const deferPendingExec =
@@ -426,6 +429,7 @@ export async function handleAgentExecutionError(params: {
     sessionCtx: turn.sessionCtx,
     attempts,
     audience: turn.followupRun.providerFailureAudience,
+    locale,
     toolExecutionStarted: params.toolExecutionStarted,
     config: params.runtimeConfig,
   });
@@ -435,7 +439,7 @@ export async function handleAgentExecutionError(params: {
   }
   const selectedLoginCopy =
     failoverFacts.code === "selected_auth_profile_unavailable"
-      ? renderFailoverCodeUserCopy(failoverFacts.code)
+      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason, locale)
       : undefined;
   if (selectedLoginCopy) {
     // A missing saved login is a host selection error, not a provider rejection.
@@ -450,7 +454,9 @@ export async function handleAgentExecutionError(params: {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
     if (isContextOverflow) {
       return await settleFailure(
-        { text: renderContextOverflowReplyCopy({ checkWork: params.toolExecutionStarted }) },
+        {
+          text: renderContextOverflowReplyCopy({ checkWork: params.toolExecutionStarted, locale }),
+        },
         terminalMetadata,
       );
     }
@@ -470,10 +476,11 @@ export async function handleAgentExecutionError(params: {
   const reply = buildExternalRunFailureReply(
     { message, error: err },
     providerRequestError
-      ? { failoverFacts, failureSummary }
+      ? { failoverFacts, failureSummary, locale }
       : {
           includeAuthProfileId: !isNonDirectConversationContext(turn.sessionCtx),
           includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
+          locale,
           replayPrevented: cliTimeout?.observedActivity === true,
           failoverFacts,
           failureSummary,
@@ -482,7 +489,7 @@ export async function handleAgentExecutionError(params: {
   );
   const isAuth = failoverReason === "auth" || failoverReason === "auth_permanent";
   const specificAccessCopy = !reply.summaryAsTitle
-    ? renderSpecificProviderAccessFailureCopy(failoverFacts.specificProviderAccessFailure)
+    ? renderSpecificProviderAccessFailureCopy(failoverFacts.specificProviderAccessFailure, locale)
     : undefined;
   if (specificAccessCopy) {
     return await settleFailure({ text: specificAccessCopy }, terminalMetadata);

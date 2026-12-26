@@ -7,6 +7,7 @@ import {
   formatProviderCyberPolicyText,
   GATEWAY_CREDENTIAL_COPY,
 } from "./assistant-error-format.js";
+import type { MessageLocale } from "./message-locale.js";
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
 import bundledProviderNames from "./provider-names.generated.js";
 import {
@@ -67,7 +68,7 @@ export function isProviderErrorDetailsEnabled(
 }
 
 export function stripProviderErrorDetails(text: string): string {
-  return text.replace(/\n\nError details: [^\r\n]*/gu, "");
+  return text.replace(/\n\n(?:Error details|Fehlerdetails): [^\r\n]*/gu, "");
 }
 
 export function renderProviderErrorWithoutDetails(text: string, observation?: unknown): string {
@@ -254,11 +255,61 @@ export const ASSISTANT_REQUEST_FAILURE_COPY = REQUEST_REASONS.map((id) =>
   formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]),
 );
 
+const GERMAN_REQUEST_FAILURE_COPY = {
+  auth: "Die Anmeldung beim KI-Dienst ist fehlgeschlagen. Melde dich unter Modelle in der OpenClaw-App erneut an oder führe `openclaw configure` aus.",
+  auth_permanent:
+    "Der KI-Dienst akzeptiert deine Anmeldung nicht. Melde dich unter Modelle in der OpenClaw-App erneut an oder führe `openclaw configure` aus.",
+  format:
+    "Der KI-Dienst konnte diese Anfrage nicht annehmen. Starte mit /new ein neues Gespräch oder wähle ein anderes Modell in der OpenClaw-App.",
+  rate_limit:
+    "Der KI-Dienst benötigt eine kurze Pause. Bitte versuche es in wenigen Minuten erneut.",
+  overloaded:
+    "Der KI-Dienst ist ausgelastet. Versuche es gleich erneut oder wähle ein anderes Modell.",
+  billing:
+    "Der KI-Dienst meldet ein Abrechnungsproblem. Prüfe dein Guthaben und die Nutzungslimits, bevor du es erneut versuchst.",
+  server_error: "Beim KI-Dienst ist ein Fehler aufgetreten. Bitte versuche es gleich erneut.",
+  route_unavailable:
+    "Der Anbieter kann dieses Modell gerade nicht bereitstellen. Wähle ein anderes Modell.",
+  timeout:
+    "Die Anfrage hat zu lange gedauert. Prüfe den Gesprächsverlauf auf bereits erledigte Arbeit, bevor du es erneut versuchst.",
+  tls_certificate:
+    "Die sichere Verbindung zum KI-Dienst ist fehlgeschlagen. Details findest du unter Einstellungen → Protokolle oder mit `openclaw logs --follow`.",
+  context_overflow:
+    "Die Anfrage ist zu groß für dieses Modell. Kürze sie oder wähle ein Modell mit einem größeren Kontextfenster.",
+  model_not_found:
+    "Dieses Modell wurde nicht gefunden. Wähle ein anderes Modell in der OpenClaw-App oder führe `openclaw configure` aus.",
+  session_expired:
+    "Deine KI-Sitzung ist abgelaufen. Starte mit /new ein neues Gespräch. Melde dich bei erneutem Auftreten unter Modelle in der OpenClaw-App an.",
+  empty_response: "Der KI-Dienst hat eine leere Antwort zurückgegeben. Bitte versuche es erneut.",
+  connection:
+    "Die Verbindung zum KI-Dienst ist fehlgeschlagen. Prüfe den Gesprächsverlauf auf bereits erledigte Arbeit, bevor du es erneut versuchst.",
+  api_key_expired:
+    "Dieser API-Schlüssel ist abgelaufen. Erstelle beim Anbieter einen neuen Schlüssel und ersetze ihn in OpenClaw oder im Geheimnisspeicher. Eine erneute Anmeldung verlängert diesen Schlüssel nicht.",
+  api_key_rejected:
+    "Der Modellanbieter hat den API-Schlüssel abgelehnt. Prüfe oder ersetze den Schlüssel, den OpenClaw verwendet.",
+  free_tier_client_restricted:
+    "Du kannst dieses Modell im kostenlosen Tarif nur in der App des Anbieters nutzen. Wähle ein anderes Modell oder nutze einen kostenpflichtigen Tarif.",
+  gateway_credential_missing:
+    "Das Gateway hat für diesen Modellanbieter keine Zugangsdaten gefunden. Füge den Anbieter im Gateway oder im Zugangsdaten-Speicher hinzu oder verbinde ihn erneut.",
+  gateway_provider_not_in_session:
+    "Dieser Anbieter ist verbunden. Füge ihn der aktuellen Gateway-Sitzung hinzu und versuche es erneut.",
+  persistent_chain_lost:
+    "OpenClaw konnte diesen Schritt keiner vorherigen Antwort zuordnen. Versuche es erneut, damit OpenClaw bereits erledigte Aktionen prüft und dort fortfährt.",
+  item_conflict:
+    "Der KI-Dienst hat gespeicherte Gesprächsdaten abgewiesen (item_conflict). Versuche es erneut. Wenn das Problem bestehen bleibt, führe /compact aus oder wähle ein anderes Modell und gib dem Betreiber die Gateway-Protokolle.",
+} satisfies Record<RequestFailureId, string>;
+
 export function renderClassifiedAssistantRequestFailureCopy(
   facts: RequestFailureFacts,
+  locale?: MessageLocale,
 ): string | undefined {
   const id = readRequestFailureId(facts);
-  return id && formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]);
+  if (!id) {
+    return undefined;
+  }
+  return locale === "de"
+    ? GERMAN_REQUEST_FAILURE_COPY[id]
+    : formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]);
 }
 
 function readRequestFailureId({
