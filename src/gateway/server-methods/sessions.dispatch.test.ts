@@ -778,6 +778,7 @@ describe("sessions.dispatch", () => {
           sessionId,
           sessionKey,
           agentId: "main",
+          discardUnsaved: true,
         },
         undefined,
       );
@@ -819,6 +820,7 @@ describe("sessions.dispatch", () => {
           sessionKey,
           agentId: "main",
           ...recovery,
+          discardUnsaved: true,
         },
         undefined,
       );

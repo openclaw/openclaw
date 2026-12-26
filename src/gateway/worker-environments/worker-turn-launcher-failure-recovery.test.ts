@@ -368,7 +368,6 @@ describe("worker turn launcher failure recovery", () => {
         throw new Error("conflicted journal unexpectedly recovered");
       },
     });
-    environments.get = vi.fn(fx.pairedDeviceEnvironment);
     const workspaceQueue = heldOperation();
     const workspaceOperations: NonNullable<fx.WorkerTurnLauncherOptions["workspaceOperations"]> = {
       async run(environmentId, operation) {
@@ -387,14 +386,17 @@ describe("worker turn launcher failure recovery", () => {
     await awaitGateBeforeSettlement(workspaceQueue.started, attempt, "Recovery did not start");
     expectUncalled(runLocal);
     workspaceQueue.finish.resolve();
-    await expect(attempt).rejects.toThrow("workspace result could not be reconciled");
-    expect(runLocal).toHaveBeenCalledOnce();
-    expectPlacement({ state: "active", turnClaim: null });
+    await expect(attempt).rejects.toThrow("workspace recovery could not complete");
+    expectPlacement({
+      state: "failed",
+      turnClaim: null,
+      terminalReason: expect.stringContaining("workspace recovery could not complete"),
+    });
     expect(await fx.placements.listWorkspaceReconciliationOwners()).toEqual([owner]);
     expect(reconcileActivePlacement).toHaveBeenCalledExactlyOnceWith(fx.ENVIRONMENT_ID);
     expect(await fx.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
     expect(environments.startTunnel).toHaveBeenCalledOnce();
-    expectUncalled(environments.destroy);
+    expectUncalled(runLocal, environments.destroy);
   });
 
   it.each(["before", "after"] as const)(
