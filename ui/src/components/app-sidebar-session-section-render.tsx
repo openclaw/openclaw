@@ -463,7 +463,10 @@ function SessionSection(params: {
                 section().visibleRowCount > section().collapsedVisibleRowCount)
             }
           >
-            <SidebarViewBoundary fallback={false}>
+            <SidebarViewBoundary
+              // Holds the button's height, so the groups below do not move when it loads.
+              fallback={<div class="sidebar-session-pagination" aria-hidden="true" />}
+            >
               <SessionPagination host={host()} section={section()} />
             </SidebarViewBoundary>
           </Show>
