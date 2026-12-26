@@ -737,17 +737,22 @@ it("preserves bounded context and accounting with compact committed receipts", a
   });
 });
 
-it("matches compact accounting to the native snapshot while a writer advances", async () => {
+it.each([2, 600])("pins accounting to the reader snapshot (%i events)", async (length) => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const events = Array.from({ length: 600 }, (_, index) =>
+    const events = Array.from({ length }, (_, index) =>
       messageEvent(`user-${index}`, index ? `user-${index - 1}` : null, {
         role: "user",
         content: `message ${index}`,
       }),
     );
     const f = fixture(events);
+    const countAggregates = (db: Parameters<typeof trackSqliteStatementExecutions>[0]) =>
+      trackSqliteStatementExecutions(db, ["aggregate"], (sql) =>
+        sql.includes('as "size_bytes"') && sql.includes("SUM(") ? "aggregate" : null,
+      );
+    const writer = countAggregates(f.database.db);
     const actor = f.hydrate();
-    expect(actor.transcript.complete).toBe(false);
+    expect(actor.transcript.complete).toBe(length === 2);
     const beforeBytes = events.reduce(
       (sum, event) => sum + Buffer.byteLength(JSON.stringify(event)) + 1,
       0,
@@ -755,6 +760,7 @@ it("matches compact accounting to the native snapshot while a writer advances", 
     const opened = openOpenClawAgentDatabaseReadOnly({ agentId: "main", path: f.database.path });
     assert(opened.found);
     const reader = opened.database;
+    const observed = countAggregates(requireNativeSqliteDatabase(reader.db));
     const read = (receipt?: SessionTranscriptProjectionReceipt) =>
       withReceipt(receipt, () =>
         readProjection(reader, f.scope, (projection) =>
@@ -790,6 +796,12 @@ it("matches compact accounting to the native snapshot while a writer advances", 
           ]),
         );
         const current = f.receipt();
+        if (actor.transcript.complete) {
+          expect(current.contextStats).toMatchObject({
+            eventCount: length,
+            sizeBytes: afterBytes,
+          });
+        }
         receipt = { ...current, facts: undefined, entrySessionKey: undefined, contextOnly: true };
         expect(current.contextStatsVersion?.generation).toBe(
           actor.hot.transcript.version.generation,
@@ -800,25 +812,15 @@ it("matches compact accounting to the native snapshot while a writer advances", 
         );
         expect(read(receipt)).toMatchObject({ kind: "value", value: { byteSize: beforeBytes } });
       });
-      const observed = trackSqliteStatementExecutions(f.database.db, ["aggregate"], (sql) =>
-        sql.includes('as "size_bytes"') && sql.includes("SUM(") ? "aggregate" : null,
-      );
-      try {
-        expect(
-          withReceipt(receipt, () =>
-            readProjection(f.database, f.scope, (projection) =>
-              readSessionTranscriptAccountingFromProjection(projection, {
-                includeByteSize: true,
-                includeUsage: false,
-              }),
-            ),
-          ),
-        ).toMatchObject({ kind: "value", value: { eventCount: 600, byteSize: afterBytes } });
-        expect(observed.counts.aggregate).toBe(0);
-      } finally {
-        observed.restore();
-      }
+      expect(writer.counts.aggregate).toBe(0);
+      const beforeRead = observed.counts.aggregate;
+      const expected = { kind: "value", value: { eventCount: length, byteSize: afterBytes } };
+      expect(read(receipt)).toMatchObject(expected);
+      expect(read(receipt)).toMatchObject(expected);
+      expect(observed.counts.aggregate - beforeRead).toBe(actor.transcript.complete ? 0 : 1);
     } finally {
+      writer.restore();
+      observed.restore();
       reader.close();
     }
   });

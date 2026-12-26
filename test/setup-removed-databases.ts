@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { afterAll, beforeEach, vi } from "vitest";
 import { isPostgresSqlConnection } from "../src/infra/sql-connection.js";
 import type { StateDatabaseLifecycle } from "../src/state/openclaw-state-db-cache.types.js";
+import { sqliteTestAgentResources } from "./sqlite-test-close-diagnostic.js";
 import type { TestEnvHandle } from "./test-env.js";
 
 const AGENT_LIFECYCLE = Symbol.for("openclaw.agentDatabaseLifecycle");
@@ -10,6 +11,10 @@ const SQLITE_WORKER_BROKER = Symbol.for("openclaw.sqliteWorkerBroker");
 const RUNNER_DRAINS_DATABASES = Symbol.for("openclaw.testRunnerDrainsDatabases");
 
 type DatabaseCache = ReadonlyMap<unknown, { db: object; path: string }>;
+type AgentLifecycle = Pick<
+  (typeof import("../src/state/openclaw-agent-db-lifecycle.js"))["agentDatabaseLifecycle"],
+  "databases" | "activePending" | "retainedCloses"
+>;
 type StateLifecycle = Pick<StateDatabaseLifecycle, "asyncResources"> & {
   cachedDatabases: DatabaseCache;
   retainedDatabaseHandles: DatabaseCache;
@@ -39,7 +44,7 @@ function cachedPaths(databases: DatabaseCache | undefined): string[] {
 
 async function closeRemovedTestDatabases(): Promise<void> {
   const store = globalThis as Record<PropertyKey, unknown>;
-  const agents = store[AGENT_LIFECYCLE] as { databases: DatabaseCache } | undefined;
+  const agents = store[AGENT_LIFECYCLE] as AgentLifecycle | undefined;
   const state = store[STATE_LIFECYCLE] as StateLifecycle | undefined;
   if (!agents && !state) {
     return;
@@ -47,7 +52,15 @@ async function closeRemovedTestDatabases(): Promise<void> {
   const { captureSqliteDatabaseAdmissions } = await vi.importActual<
     typeof import("../src/infra/sqlite-database-admission.js")
   >("../src/infra/sqlite-database-admission.js");
-  const removed = removedPaths([
+  const isState = (pathname: string) => state?.asyncResources.knownIdentity(pathname) !== undefined;
+  const agentPaths = new Set(
+    [
+      ...(agents?.databases.values() ?? []),
+      ...(agents?.activePending ?? []),
+      ...(agents?.retainedCloses ?? []),
+    ].map((owner) => owner.path),
+  );
+  const candidates = removedPaths([
     ...cachedPaths(agents?.databases),
     ...cachedPaths(state?.cachedDatabases),
     ...cachedPaths(state?.retainedDatabaseHandles),
@@ -55,6 +68,22 @@ async function closeRemovedTestDatabases(): Promise<void> {
       identity.startsWith("path:") ? [] : [location],
     ),
   ]);
+  const removed = candidates.filter((pathname) => isState(pathname) || agentPaths.has(pathname));
+  const agentResources = sqliteTestAgentResources();
+  if (
+    removed.length < candidates.length &&
+    (agentResources?.active.size || agentResources?.closing.size)
+  ) {
+    const { hasOpenClawAgentDatabaseAsyncResources } = await vi.importActual<
+      typeof import("../src/state/openclaw-agent-db-resources.js")
+    >("../src/state/openclaw-agent-db-resources.js");
+    removed.push(
+      ...candidates.filter(
+        (pathname) =>
+          !removed.includes(pathname) && hasOpenClawAgentDatabaseAsyncResources({ path: pathname }),
+      ),
+    );
+  }
   if (removed.length === 0) {
     return;
   }
@@ -64,7 +93,6 @@ async function closeRemovedTestDatabases(): Promise<void> {
   const { closeOpenClawStateDatabaseByPathAsync } = await vi.importActual<
     typeof import("../src/state/openclaw-state-db-cache.js")
   >("../src/state/openclaw-state-db-cache.js");
-  const isState = (pathname: string) => state?.asyncResources.knownIdentity(pathname) !== undefined;
   const errors: unknown[] = [];
   for (const pathname of removed.toSorted((a, b) => Number(isState(a)) - Number(isState(b)))) {
     try {
