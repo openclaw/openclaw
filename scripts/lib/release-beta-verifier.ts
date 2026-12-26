@@ -1336,7 +1336,7 @@ export function validateClawHubBootstrapEvidence(params: {
   readbackArtifact: unknown;
   readbackArchiveSha256: string;
   packageArtifact: unknown;
-  readProducerLock?: (sha: string) => Buffer;
+  readProducerLock?: (sha: string, repo: string) => Buffer;
   evidence: unknown;
 }) {
   const runBinding = requireClawHubBootstrapRunBinding(params.run, params.runId);
@@ -1487,7 +1487,10 @@ export function validateClawHubBootstrapEvidence(params: {
     recoveryApproval: recovery?.approvedWorkflowSha,
   });
   const expectedToolchain = clawHubToolchainIdentity(
-    (params.readProducerLock ?? readClawHubProducerLock)(producerWorkflowSha),
+    (params.readProducerLock ?? readClawHubProducerLock)(
+      producerWorkflowSha,
+      recovery ? DEFAULT_REPO : params.repo,
+    ),
   );
   for (const [key, expected] of Object.entries(expectedToolchain)) {
     if (params.evidence[key] !== expected) {
