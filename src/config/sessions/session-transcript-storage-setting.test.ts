@@ -17,23 +17,21 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "./session-accessor.js";
+import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
 import { prepareSessionForkTranscript } from "./session-accessor.sqlite-parent-session.js";
 import {
   appendTranscriptEventsInTransaction,
   replaceSqliteTranscriptEventsInTransaction,
 } from "./session-accessor.sqlite-transcript-store.js";
+import { commitSharedSessionFork, prepareSharedSessionFork } from "./session-shared-fork.js";
 import {
   transcriptScope,
   withTranscriptDatabase,
 } from "./session-transcript-fixture.test-support.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { messageEvent } from "./transcript-message.test-support.js";
-import {
-  hasTranscriptV2Storage,
-  isTranscriptV2,
-  storesWholeTranscript,
-} from "./transcript-v2-read.js";
+import { hasTranscriptV2Storage, isTranscriptV2 } from "./transcript-v2-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 afterEach(() => clearRuntimeConfigSnapshot());
@@ -213,7 +211,7 @@ it("forks a long chat automatically without opening its older messages", () =>
     }
   }));
 
-it("reads a reused session ID by the way its new chat is stored", () =>
+it("reads a reused session ID by the way its new chat is stored, even before it is saved", () =>
   withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
     choose("v2");
     await startChat(parent);
@@ -227,22 +225,26 @@ it("reads a reused session ID by the way its new chat is stored", () =>
           .where("session_id", "=", "reused"),
       ).rows.length;
     await startChat(reused);
-    expect([storesWholeTranscript(database.db, "reused"), count()]).toEqual([true, 5]);
-    runOpenClawAgentWriteTransaction((writer) => deleteSqliteSessionStateRows(writer, "reused"), {
-      agentId: "main",
-      path: parent.storePath,
-    });
-    expect([storesWholeTranscript(database.db, "reused"), count()]).toEqual([false, 0]);
-    const fork = await forkSessionFromParentTranscript({
-      agentId: "main",
-      parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
-      parentSessionKey: parent.sessionKey,
-      sessionKey: reused.sessionKey,
-      storePath: parent.storePath,
-      targetSessionId: "reused",
-    });
-    expect(fork.status).toBe("created");
-    expect([storesWholeTranscript(database.db, "reused"), count()]).toEqual([false, 5]);
+    expect(count()).toBe(5);
+    runOpenClawAgentWriteTransaction(
+      (writer) => {
+        deleteSqliteSessionStateRows(writer, "reused");
+        expect(count()).toBe(0);
+        const shared = prepareSharedSessionFork(writer, {
+          sessionKey: parent.sessionKey,
+          sessionId: parent.sessionId,
+          parentSessionFile: "parent",
+          targetSessionId: "reused",
+        });
+        expect.assert(shared);
+        writeSessionEntry(writer, reused.sessionKey, { sessionId: "reused", updatedAt: 1 });
+        commitSharedSessionFork(writer, reused, shared.events, shared.sharedFork);
+        expect(count()).toBe(5);
+      },
+      { agentId: "main", path: parent.storePath },
+    );
+    expect(owners(parent, "reused")).toEqual(["parent"]);
+    expect(count()).toBe(5);
   }));
 
 it("shares the whole history with a side chat instead of copying its recent context", () =>

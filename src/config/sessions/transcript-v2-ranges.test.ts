@@ -422,6 +422,24 @@ it("uses the stored rows directly for a chat that borrows none, and only for tha
   for (const query of [...queries("parent"), ...queries("child")]) {
     expect(query.compile().sql).not.toContain("session_windows");
   }
+  const both = target("parent").unionAll(target("child"));
+  const counts = reader
+    .selectFrom(both.as("target"))
+    .leftJoin("transcript_events as event", "event.session_id", "target.session_id")
+    .select(["target.session_id", (eb) => eb.fn.count<number>("event.seq").as("joined")])
+    .select((eb) =>
+      eb
+        .selectFrom("transcript_events as event")
+        .select((count) => count.fn.countAll<number>().as("count"))
+        .whereRef("event.session_id", "=", "target.session_id")
+        .as("counted"),
+    )
+    .groupBy("target.session_id")
+    .orderBy("target.session_id");
+  expect(executeSqliteQuerySync(db, counts).rows).toEqual([
+    { session_id: "child", joined: 5, counted: 5 },
+    { session_id: "parent", joined: 5, counted: 5 },
+  ]);
   const mixed = reader
     .selectFrom("transcript_events as own")
     .innerJoin("transcript_event_identities as other", "other.seq", "own.seq")

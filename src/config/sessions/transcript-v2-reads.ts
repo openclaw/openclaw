@@ -484,7 +484,12 @@ function resolveLookups(node: SelectQueryNode): SelectQueryNode {
 function namedSessions(node: SelectQueryNode): ReadonlyMap<string, OperationNode> {
   const named = new Map<string, OperationNode>();
   for (const source of node.from?.froms ?? []) {
-    if (!AliasNode.is(source) || !SelectQueryNode.is(source.node) || source.node.from) {
+    if (
+      !AliasNode.is(source) ||
+      !SelectQueryNode.is(source.node) ||
+      source.node.from ||
+      source.node.setOperations?.length
+    ) {
       continue;
     }
     for (const { selection } of source.node.selections ?? []) {
