@@ -280,34 +280,43 @@ function issueHandoff(snapshot) {
   return owner.task || owner.protection ? owner : { released };
 }
 
+function previousReviews(marker) {
+  const history = marker.body.split("<!-- clawsweeper-review-history v=1 total=").at(1);
+  const entries = history?.split("</details>", 1)[0].trim().split(/\r?\n/).slice(1) ?? [];
+  const reviews = [];
+  let before = marker.at;
+  for (const line of entries.toReversed()) {
+    const entry = /^- reviewed (\S+) sha ([0-9a-f]{40}) :: (.+?) :: /.exec(line);
+    const at = time(entry?.[1]);
+    if (!entry || !at || at >= before || entry[2] !== marker.head) {
+      break;
+    }
+    reviews.push({ at, returned: entry[3].startsWith("needs changes") });
+    before = at;
+  }
+  return reviews;
+}
+
 function currentHeadWait(marker, since, headAt) {
   if ((headAt && headAt <= since) || marker.at <= since) {
     return since;
   }
   let first = marker.at;
-  const history = marker.body.split("<!-- clawsweeper-review-history v=1 total=").at(1);
-  if (history) {
-    const entries = history.split("</details>", 1)[0].trim().split(/\r?\n/).slice(1);
-    for (const line of entries.toReversed()) {
-      const entry = /^- reviewed (\S+) sha ([0-9a-f]{40}) :: (.+?) :: /.exec(line);
-      if (
-        !entry ||
-        entry[2] !== marker.head ||
-        time(entry[1]) < Math.max(since, headAt ?? 0) ||
-        time(entry[1]) >= first ||
-        entry[3].startsWith("needs changes")
-      ) {
-        break;
-      }
-      first = time(entry[1]);
+  for (const review of previousReviews(marker)) {
+    if (review.at < Math.max(since, headAt ?? 0) || review.returned) {
+      break;
     }
+    first = review.at;
   }
   return first;
 }
 
 function contributorReturn(snapshot, marker, applied, removed = Infinity) {
   const confirming = marker.state === "needs-changes" && marker.at > applied;
-  const after = confirming ? applied : Math.max(applied, marker.at);
+  const latestWait = confirming
+    ? previousReviews(marker).find((review) => !review.returned)?.at
+    : marker.at;
+  const after = Math.max(applied, latestWait ?? 0);
   const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
   const handbacks = [snapshot.changeRequestedAt, authorAt].filter(
     (date) => date > after && date <= removed,

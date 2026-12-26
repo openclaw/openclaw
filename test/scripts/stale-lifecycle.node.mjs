@@ -669,8 +669,17 @@ describe("Barnacle maintainer handoffs", () => {
     h.state.pr.labels = [DECISION];
     const cleanup = h.state.timeline.pop();
     assert.equal((await scan(deadline)).action, "close");
+    marker.body = [
+      "<details>",
+      "<!-- clawsweeper-review-history v=1 total=1 -->",
+      `- reviewed 2026-09-05T00:00:00Z sha ${HEAD} :: blocked before merge. :: none`,
+      "</details>",
+      marker.body,
+    ].join("\n");
+    assert.equal((await scan(deadline)).eligibleAt, "2026-09-19T00:00:00.000Z");
     h.state.pr.labels = ["stale"];
     h.state.timeline.push(cleanup);
+    assert.equal((await scan(deadline)).eligibleAt, "2026-09-19T00:00:00.000Z");
     h.state.timeline.push(
       statusEvent(DECISION, "2026-09-13T00:00:00Z"),
       statusEvent(DECISION, "2026-09-15T00:00:00Z", "unlabeled"),
