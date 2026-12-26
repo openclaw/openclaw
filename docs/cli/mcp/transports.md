@@ -130,6 +130,10 @@ one sign-in. To give each person their own account, see
 The next message can use the account; you do not need to restart the Gateway. You can
 also ask the agent to connect in a direct chat and use its **Sign in** button.
 
+If a server is turned off for everyone but on in one chat, connect from that chat and
+keep the server on there until the page says you're connected. Turning it off first
+makes the sign-in link expire.
+
 To sign out, run `openclaw mcp logout docs`. If sign-in gets stuck, sign out and try
 again.
 
