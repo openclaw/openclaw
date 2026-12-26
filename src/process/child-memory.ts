@@ -89,7 +89,6 @@ type Watch = {
   due: number;
   recheck?: boolean;
   rssOvercount?: number;
-  sharedSwap?: boolean;
   snapshot: Snapshot;
   usage: HostExecMemoryUsage;
   cancelling: boolean;
@@ -140,14 +139,7 @@ function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Prom
   };
 }
 
-function needsProportionalCheck(
-  pid: number,
-  estimate: HostExecMemoryUsage,
-  pressure: boolean,
-): boolean {
-  if (!pressure && !estimate.swapBytes) {
-    return false;
-  }
+function lowersConfirmedCharge(pid: number, estimate: HostExecMemoryUsage): boolean {
   const watches = owner.pidWatches.get(pid);
   if (!watches) {
     return false;
@@ -156,9 +148,7 @@ function needsProportionalCheck(
     const charge = watch.snapshot.pids.get(pid);
     if (
       charge?.exact &&
-      ((pressure &&
-        (charge.memoryBytes > estimate.memoryBytes || charge.swapBytes > estimate.swapBytes)) ||
-        (watch.sharedSwap && estimate.swapBytes > charge.swapBytes))
+      (charge.memoryBytes > estimate.memoryBytes || charge.swapBytes > estimate.swapBytes)
     ) {
       return true;
     }
@@ -212,7 +202,7 @@ function createCensus(): { regular: Census; exact: Census } {
         if (
           status &&
           !exceededDimension(status, budget) &&
-          !needsProportionalCheck(pid, status, nearBudget(owner.total, budget))
+          (!nearBudget(owner.total, budget) || !lowersConfirmedCharge(pid, status))
         ) {
           return status;
         }
@@ -622,20 +612,32 @@ function sample() {
     assess();
   }
   const now = performance.now();
-  const due = Array.from(owner.watches).filter((watch) => watch.due <= now + 999);
   const { budget, total, watches } = owner;
-  if (owner.recheckDue !== undefined && owner.recheckDue <= now) {
+  const recheck = owner.recheckDue !== undefined && owner.recheckDue <= now;
+  if (recheck) {
     owner.recheckDue = undefined;
-    for (const watch of watches) {
+  }
+  const due: Watch[] = [];
+  let overcount = 0;
+  let sharedTrees = 0;
+  for (const watch of watches) {
+    if (watch.due <= now + 999) {
+      due.push(watch);
+    }
+    if (recheck) {
       watch.recheck = true;
     }
+    if (watch.rssOvercount) {
+      overcount += watch.rssOvercount;
+      sharedTrees++;
+    }
   }
+  const headroom = (budget?.memoryBytes ?? 0) - total.memoryBytes;
   const { regular, exact } = createCensus();
   for (const watch of due) {
     if (
       watch.rssOvercount &&
-      budget &&
-      watch.rssOvercount <= (budget.memoryBytes - total.memoryBytes) / watches.size
+      (overcount <= headroom || watch.rssOvercount <= headroom / sharedTrees)
     ) {
       watch.rssOvercount = undefined;
     }
@@ -694,10 +696,9 @@ export function watchHostExecMemory(
         const newDescendant = replaceSnapshot(watch, snapshot, params.pid);
         if (newDescendant || previousSize !== snapshot.pids.size) {
           watch.rssOvercount = undefined;
-          watch.sharedSwap = false;
         } else if (preserveDue !== undefined) {
           watch.rssOvercount = Math.max(0, memoryBytes - watch.usage.memoryBytes);
-          watch.sharedSwap = swapBytes > watch.usage.swapBytes;
+          watch.recheck ||= swapBytes > watch.usage.swapBytes;
         }
         intervalMs = newDescendant ? 1000 : quietIntervalMs;
         assess();

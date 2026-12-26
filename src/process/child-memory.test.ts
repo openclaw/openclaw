@@ -384,25 +384,57 @@ it.each([
   },
 );
 
-it("resumes status reads when only one process keeps a swapped mapping", async () => {
-  let shared = true;
+it.each([1, 2])(
+  "resumes status reads when %i processes retain a smaller swapped mapping",
+  async (remaining) => {
+    let shared = true;
+    procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
+    const reads = procfs.readFile.mockImplementation(async (file) => {
+      if (file.endsWith("/children")) {
+        return "101 102 103";
+      }
+      const mapped = Number(file.split("/")[2]) < 100 + remaining;
+      return file.endsWith("/status")
+        ? `VmRSS: 4 kB\nVmSwap: ${shared ? 24 : mapped ? 24 / remaining : 0} kB\n`
+        : `rollup\nRss: 4 kB\nPss: 4 kB\nSwapPss: ${shared ? 6 : mapped ? 24 / remaining ** 2 : 0} kB\n`;
+    });
+    const { onLimit } = watch();
+    await vi.advanceTimersByTimeAsync(2000);
+    shared = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    reads.mockClear();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reads.mock.calls.filter(([file]) => file.endsWith("/status"))).toHaveLength(4);
+    expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
+    expect(onLimit).not.toHaveBeenCalled();
+  },
+);
+
+it("lets a quiet tree use headroom not needed by durable watches", async () => {
+  let rss = 30;
   procfs.readdir.mockImplementation(async (dir) => (dir === "/proc/100/task" ? ["100"] : []));
   const reads = procfs.readFile.mockImplementation(async (file) => {
     if (file.endsWith("/children")) {
-      return "101 102 103";
+      return "101 102 103 104";
     }
-    const mapped = shared || file.startsWith("/proc/100/");
-    return file.endsWith("/status")
-      ? `VmRSS: 4 kB\nVmSwap: ${mapped ? 24 : 0} kB\n`
-      : `rollup\nRss: 4 kB\nPss: 4 kB\nSwapPss: ${shared ? 6 : mapped ? 24 : 0} kB\n`;
+    return file.endsWith("/status") ? `VmRSS: ${rss} kB\n` : `rollup\nRss: ${rss} kB\nPss: 3 kB\n`;
   });
   const { onLimit } = watch();
+  for (let i = 0; i < 3; i++) {
+    stops.push(
+      watchHostExecMemory({
+        readUsage: async () => ({ memoryBytes: 1024, swapBytes: 0 }),
+        onLimit,
+        onDiagnostic: vi.fn(),
+      }),
+    );
+  }
   await vi.advanceTimersByTimeAsync(2000);
-  shared = false;
+  rss = 12;
   await vi.advanceTimersByTimeAsync(5000);
   reads.mockClear();
   await vi.advanceTimersByTimeAsync(5000);
-  expect(reads.mock.calls.filter(([file]) => file.endsWith("/status"))).toHaveLength(4);
+  expect(reads.mock.calls.filter(([file]) => file.endsWith("/status"))).toHaveLength(5);
   expect(reads).not.toHaveBeenCalledWith(expect.stringContaining("smaps_rollup"));
   expect(onLimit).not.toHaveBeenCalled();
 });
