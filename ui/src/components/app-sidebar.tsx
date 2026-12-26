@@ -236,7 +236,6 @@ function AppSidebarContent(
         }),
         context.chatSubmissions.subscribeCreate(refresh),
         context.gateway.subscribe(refresh),
-        context.sidebarAttention.subscribe(() => current.snapshot.capture()),
         context.theme.subscribe(notify),
         context.config.subscribe(notify),
         context.agentIdentity.subscribe(current.sessionData.requestSessionDataUpdate),

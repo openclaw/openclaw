@@ -520,7 +520,6 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
         </openclaw-tooltip>
         <SidebarAttention
           cachedCount={host.sidebarSnapshot?.issuesCount}
-          cachedNewCount={host.sidebarSnapshot?.issuesNewCount}
           activeRouteId={host.activeRouteId}
           onNavigate={host.onNavigate}
           watchUpdateProgress={host.watchUpdateProgress}

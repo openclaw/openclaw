@@ -304,7 +304,7 @@ In **Ask OpenClaw**, send `explain error:` followed by the error text to get an 
 
 You can change a person's role only here, or with **Make permanent…** in a session's People section. **Make permanent…** moves the tools you allowed for that session into the person's role, or a copy of it.
 
-New approvals add to the **Notifications** badge until you open **Notifications**. Command approvals show **Runs on** with **This computer** or the paired device name. **Approval requested by session** names the requesting session.
+Pending approvals add to the **Notifications** badge. Command approvals show **Runs on** with **This computer** or the paired device name. **Approval requested by session** names the requesting session.
 
 ### Native embed mode
 

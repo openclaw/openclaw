@@ -25,10 +25,8 @@ const unavailableMentionsCapability = {
   dispose: () => undefined,
 } satisfies MentionsCapability;
 
-export const emptySidebarAttentionStore = {
+const emptySidebarAttentionStore = {
   entries: [],
-  seen: undefined,
-  markSeen: () => undefined,
   reefReviews: undefined,
   hasFailedAutomation: false,
   refreshOpenClawId: () => undefined,

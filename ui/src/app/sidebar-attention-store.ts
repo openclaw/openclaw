@@ -22,8 +22,6 @@ export type SidebarAttentionStoreSources = {
 
 export type SidebarAttentionStoreOwner = {
   readonly entries: readonly SidebarInboxEntry[];
-  readonly seen: ReadonlySet<string> | null | undefined;
-  markSeen(): void;
   readonly reefReviews: ChannelCapability["state"]["reefReviews"];
   readonly hasFailedAutomation: boolean;
   readonly mentions: MentionsCapability;
@@ -49,12 +47,6 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
   return {
     get entries() {
       return owner?.entries ?? [];
-    },
-    get seen() {
-      return owner?.seen;
-    },
-    markSeen() {
-      owner?.markSeen();
     },
     get reefReviews() {
       return owner?.reefReviews;

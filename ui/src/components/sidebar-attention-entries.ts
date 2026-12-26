@@ -1,5 +1,4 @@
 import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
-import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import type { NavigationRouteId } from "../app-navigation.ts";
 import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import type { CustodianAlert } from "./custodian-alert-contract.ts";
@@ -70,82 +69,6 @@ export type SidebarInboxEntry =
       type: "update";
       retainedDismissal?: SidebarAttentionDismissal | null;
     });
-
-export function isIncognitoInboxEntry(entry: SidebarInboxEntry): boolean {
-  const keys =
-    entry.type === "outbox"
-      ? [entry.sessionKey]
-      : entry.type === "approval"
-        ? [entry.approval.request.sessionKey, entry.approval.sourceSessionKey]
-        : entry.type === "mention"
-          ? [entry.mention.sessionKey]
-          : [];
-  return keys.some((key) => isIncognitoSessionKey(key));
-}
-
-export function inboxEntryIdentity(
-  entry: SidebarInboxEntry,
-  connectionRevision: number,
-  recoveryScope: string | undefined,
-): string {
-  switch (entry.type) {
-    case "approval":
-      return JSON.stringify([entry.type, entry.approval.id]);
-    case "mention":
-      return JSON.stringify([entry.type, entry.mention.id]);
-    case "attention":
-      return JSON.stringify([entry.type, entry.kind, entry.signature]);
-    case "outbox":
-      return JSON.stringify([
-        entry.type,
-        entry.id,
-        entry.sessionKey,
-        entry.agentId,
-        connectionRevision,
-        recoveryScope,
-      ]);
-    case "update":
-      return entry.type;
-  }
-  return entry satisfies never;
-}
-
-const SEEN_ATTENTION_KINDS: ReadonlySet<SidebarAttentionItem["kind"]> = new Set([
-  "automationOffer",
-  "modelAuthDeadline",
-  "openClawIdBrowserRequest",
-  "openClawIdRecoveryUse",
-  "openClawIdRequest",
-  "reefFriend",
-  "reefReview",
-]);
-
-export function inboxSeenId(entry: SidebarInboxEntry): string | null {
-  if (
-    entry.type === "update" ||
-    (entry.type === "attention" && !SEEN_ATTENTION_KINDS.has(entry.kind))
-  ) {
-    return null;
-  }
-  let hash = 0x811c9dc5;
-  for (const char of inboxEntryIdentity(entry, 0, undefined)) {
-    hash ^= char.codePointAt(0)!;
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(36);
-}
-
-export function isNewInboxEntry(entry: SidebarInboxEntry, seen: ReadonlySet<string>): boolean {
-  const id = inboxSeenId(entry);
-  return entry.requiresAction && (id === null || !seen.has(id));
-}
-
-export function newInboxCount(
-  entries: readonly SidebarInboxEntry[],
-  seen: ReadonlySet<string>,
-): number {
-  return entries.filter((entry) => isNewInboxEntry(entry, seen)).length;
-}
 
 function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {
   switch (entry.type) {

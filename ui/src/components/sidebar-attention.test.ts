@@ -1,6 +1,5 @@
 /* @vitest-environment jsdom */
 
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
@@ -23,7 +22,6 @@ import {
   isSidebarAttentionDismissed,
   reconcileSidebarAttentionDismissals,
 } from "./sidebar-attention-dismissals.ts";
-import { inboxSeenId, isNewInboxEntry } from "./sidebar-attention-entries.ts";
 import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import { cronPage } from "./sidebar-attention-store.test-support.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
@@ -141,8 +139,6 @@ describe("model auth attention", () => {
           kind: "modelAuthExpired",
           inlineAction: { label: "Sign in", routeId: "model-providers" },
         });
-        const visited = new Set(items.flatMap((item) => inboxSeenId(item) ?? []));
-        expect(items.map((item) => isNewInboxEntry(item, visited))).toEqual(items.map(() => true));
       } else {
         expect(items).toEqual([]);
       }
@@ -588,192 +584,6 @@ describe("sidebar attention refresh ownership", () => {
     expect(issues(element, "panel")).toBeNull();
   });
 
-  function seenProfile() {
-    const state = {
-      mentions: [mentionItem("first")],
-      stored: {} as Record<string, unknown>,
-      readsFail: false,
-      writesFail: false,
-      revision: 1,
-    };
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      const entries = asNullableRecord(asNullableRecord(params)?.entries);
-      const expected = asNullableRecord(asNullableRecord(params)?.expectedEntries);
-      switch (method) {
-        case "cron.list":
-          return cronResponse();
-        case "models.authStatus":
-          return { ts: 1, providers: [] };
-        case "mentions.list":
-          return {
-            gatewayInstanceId: "boot-a",
-            revision: state.revision,
-            items: state.mentions,
-          };
-        case "users.prefs.get":
-          if (state.readsFail) {
-            throw new Error("read timed out");
-          }
-          return { status: "ok", entries: state.stored };
-        case "users.prefs.set":
-          if (state.writesFail) {
-            throw new Error("write timed out");
-          }
-          if (
-            Object.entries(expected ?? {}).some(
-              ([key, value]) => JSON.stringify(state.stored[key] ?? null) !== JSON.stringify(value),
-            )
-          ) {
-            return { status: "conflict" };
-          }
-          state.stored = { ...state.stored, ...entries };
-          return { status: "ok" };
-      }
-      throw new Error(`Unexpected request: ${method}`);
-    });
-    const device = async () => {
-      const harness = createGatewayHarness(mockClient(request));
-      harness.update({
-        hello: {
-          type: "hello-ok",
-          protocol: 1,
-          server: { bootId: "boot-a", connId: "connection-a" },
-          auth: { role: "operator", scopes: ["operator.read"] },
-          features: { methods: ["mentions.list", "users.prefs.get", "users.prefs.set"] },
-        },
-        selfUser: { id: "bob", identity: { type: "profile", id: "bob" }, name: "Bob" },
-      });
-      const mounted = await mountAttention({
-        gateway: harness.gateway,
-        agentSelection: selection("main", "main"),
-      });
-      const count = () => issues(mounted.element, "button__count")?.textContent?.trim() ?? null;
-      return {
-        count,
-        waiting: () => issues(mounted.element, "button__waiting") !== null,
-        marked: () =>
-          [...mounted.element.querySelectorAll("[data-inbox-new] [data-mention-id]")].map((row) =>
-            row.getAttribute("data-mention-id"),
-          ),
-        open: () => openPanel(mounted.element, mounted.trigger),
-        navigate: () => Object.assign(mounted.element, { activeRouteId: "cron" }),
-        close: async () => {
-          mounted.trigger.click();
-          await waitForFast(() => expect(issues(mounted.element, "panel")).toBeNull());
-        },
-        receive: (...events: Array<"mentions" | "prefs">) => {
-          for (const event of events) {
-            if (event === "mentions") {
-              state.revision += 1;
-              harness.emitEvent("mentions.changed", {
-                gatewayInstanceId: "boot-a",
-                revision: state.revision,
-              });
-            } else {
-              harness.emitEvent("users.prefs.changed", {
-                profileId: "bob",
-                keys: ["ui.inbox.seen"],
-              });
-            }
-          }
-        },
-      };
-    };
-    const storedIds = () => (state.stored["ui.inbox.seen"] as { ids: string[] } | undefined)?.ids;
-    return { state, device, storedIds };
-  }
-
-  it("counts only requests that arrived since this profile last opened Notifications", async () => {
-    const profile = seenProfile();
-    const desktop = await profile.device();
-    const phone = await profile.device();
-
-    await waitForFast(() => expect([desktop.count(), phone.count()]).toEqual(["1", "1"]));
-    await desktop.open();
-    expect(desktop.marked()).toEqual(["first"]);
-    await desktop.close();
-    expect(desktop.count()).toBeNull();
-    expect(desktop.waiting()).toBe(true);
-
-    profile.state.mentions = [mentionItem("second"), mentionItem("first")];
-    desktop.receive("mentions", "prefs");
-    phone.receive("mentions", "prefs");
-    await waitForFast(() => expect([desktop.count(), phone.count()]).toEqual(["1", "1"]));
-
-    await desktop.open();
-    await phone.open();
-    await phone.close();
-    desktop.receive("prefs");
-    await waitForFast(() => expect(desktop.count()).toBeNull());
-    expect(desktop.marked()).toEqual(["second"]);
-    await desktop.close();
-    expect(desktop.waiting()).toBe(true);
-
-    profile.state.mentions = [mentionItem("third"), mentionItem("second"), mentionItem("first")];
-    desktop.receive("mentions");
-    await waitForFast(() => expect(desktop.count()).toBe("1"));
-    await desktop.open();
-    await desktop.close();
-    profile.state.mentions = [mentionItem("fourth"), mentionItem("second"), mentionItem("first")];
-    phone.receive("mentions");
-    await waitForFast(() => expect(phone.count()).toBe("1"));
-    await phone.open();
-    await phone.close();
-    await waitForFast(() => expect(profile.storedIds()).toHaveLength(4));
-  });
-
-  it("records a visit when a route change closes Notifications", async () => {
-    const profile = seenProfile();
-    const desktop = await profile.device();
-    await waitForFast(() => expect(desktop.count()).toBe("1"));
-    await desktop.open();
-    desktop.navigate();
-    await waitForFast(() => expect(profile.storedIds()).toHaveLength(1));
-    expect(desktop.count()).toBeNull();
-  });
-
-  it("shows the reload snapshot's total until the snapshot carries a new count", async () => {
-    const { element, trigger } = await mountAttention();
-    const badge = () => [
-      issues(element, "button__count")?.textContent?.trim() ?? null,
-      issues(element, "button__waiting") !== null,
-      trigger.getAttribute("aria-label"),
-    ];
-    Object.assign(element, { cachedCount: 23 });
-    await waitForFast(() => expect(badge()).toEqual(["9+", false, "23 notifications"]));
-    Object.assign(element, { cachedNewCount: 3 });
-    await waitForFast(() => expect(badge()).toEqual(["3", false, "3 new notifications"]));
-    Object.assign(element, { cachedNewCount: 0 });
-    await waitForFast(() => expect(badge()).toEqual([null, true, "23 notifications"]));
-  });
-
-  it("leaves rows unmarked until a read succeeds and retries a failed save on the next visit", async () => {
-    const profile = seenProfile();
-    profile.state.readsFail = true;
-    const desktop = await profile.device();
-    await waitForFast(() => expect(desktop.count()).toBe("1"));
-    await desktop.open();
-    expect(desktop.marked()).toEqual([]);
-    profile.state.readsFail = false;
-    await desktop.close();
-    await waitForFast(() => expect(profile.storedIds()).toHaveLength(1));
-    expect(desktop.count()).toBeNull();
-
-    profile.state.mentions = [mentionItem("second"), ...profile.state.mentions];
-    desktop.receive("mentions");
-    await waitForFast(() => expect(desktop.count()).toBe("1"));
-    profile.state.writesFail = true;
-    await desktop.open();
-    await desktop.close();
-    await waitForFast(() => expect(desktop.count()).toBe("1"));
-    expect(profile.storedIds()).toHaveLength(1);
-    profile.state.writesFail = false;
-    await desktop.open();
-    await desktop.close();
-    await waitForFast(() => expect(profile.storedIds()).toHaveLength(2));
-    expect(desktop.count()).toBeNull();
-  });
-
   it("retains an open panel during a move but resets it after a genuine disconnect", async () => {
     const { element, provider, trigger } = await mountAttention();
     await openPanel(element, trigger);
@@ -1186,9 +996,7 @@ describe("update attention", () => {
     expect(resolveSidebarUpdateAttention(context)).toBeNull();
 
     gatewaySnapshot.hello.auth.scopes = ["operator.read"];
-    const informational = resolveSidebarUpdateAttention(context);
-    expect(informational).toMatchObject({ requiresAction: false });
-    expect(isNewInboxEntry(informational!, new Set())).toBe(false);
+    expect(resolveSidebarUpdateAttention(context)).not.toBeNull();
 
     gatewaySnapshot.hello.auth.scopes = ["operator.admin"];
     overlaySnapshot.updateCampaignStatusHydrated = true;

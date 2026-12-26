@@ -19,8 +19,6 @@ OpenClaw can notify you when something needs your attention, such as an approval
 
 The iOS and Android apps have their own push. See [iOS](/platforms/ios) and [Nodes](/nodes).
 
-In the Control UI, the **Notifications** badge counts requests that arrived since you last opened **Notifications** on any device signed in to your profile. New requests are marked with a dot in the list. A grey dot on the badge means older requests are still waiting. Update notices and recurring system alerts, such as Gateway overload, always count until they clear. Requests from Incognito sessions are marked as seen only in the browser tab where you opened **Notifications**.
-
 ## Enable browser notifications
 
 The Control UI asks for permission the first time you send a chat message. To enable or repair notifications yourself:
