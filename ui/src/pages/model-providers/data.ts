@@ -430,9 +430,10 @@ export type ModelBehaviorConfig = {
   fastMode: FastMode | undefined;
   fastModeOverridden: boolean;
 };
+export type ModelRuntimeEdit = { id: string; pickerRuntimes?: string[] };
 export type DefaultsDraft = DefaultModelSelection &
   ModelBehaviorConfig & {
-    runtimeEdit?: { model: string; id: string; pickerRuntimes?: string[] };
+    runtimeEdits?: Record<string, ModelRuntimeEdit>;
   };
 
 export function resolveDefaultModelPresentation(

@@ -9,6 +9,7 @@ import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { activateAddedKey } from "./add-provider-activation.ts";
 import type { createModelProviderMutationPresentation } from "./config-mutation-presentation.ts";
 import {
+  buildModelProviderDefaultsMutation,
   modelProviderErrorMessage,
   runModelProviderApiKeyMutation,
   runModelProviderDefaultsMutation,
@@ -297,31 +298,72 @@ export function createModelProviderConfigActions(deps: {
     }
   }
 
+  let defaultsSaveLoopActive = false;
+  let pendingDefaultsField: ModelDefaultsSaveField = "defaults";
+
   async function saveDefaults(field: ModelDefaultsSaveField) {
-    const defaults = state.defaultsDraft;
-    if (!defaults) {
+    pendingDefaultsField = field;
+    if (defaultsSaveLoopActive) {
       return;
     }
-    const capturedAgentEpoch = getAgentEpoch();
-    const settled = await mutations.run(
-      field,
-      (onAdmitted) =>
-        runModelProviderDefaultsMutation(context, gateway, {
-          defaults,
-          busy: Boolean(state.busy.defaults),
-          isCurrentAgent: () => getAgentEpoch() === capturedAgentEpoch,
-          setBusy: (busy) => {
-            if (busy) {
-              onAdmitted();
-            }
-            setBusy("defaults", busy);
+    defaultsSaveLoopActive = true;
+    try {
+      while (state.defaultsDraft) {
+        const defaults = state.defaultsDraft;
+        const nextField = pendingDefaultsField;
+        const scope = gateway.capture();
+        const capturedAgentEpoch = getAgentEpoch();
+        let pendingError: ModelProviderRowMessage | null = null;
+        const settled = await mutations.run(
+          nextField,
+          (onAdmitted) =>
+            runModelProviderDefaultsMutation(context, gateway, {
+              defaults,
+              busy: Boolean(state.busy.defaults),
+              isCurrentAgent: () => getAgentEpoch() === capturedAgentEpoch,
+              setBusy: (busy) => {
+                if (busy) {
+                  onAdmitted();
+                }
+                setBusy("defaults", busy);
+              },
+              setMessage: (message) => {
+                if (message?.kind === "error") {
+                  pendingError = message;
+                  return;
+                }
+                setMessage("defaults", message);
+              },
+            }),
+          (error) => {
+            pendingError = { kind: "error", text: modelProviderErrorMessage(error) };
           },
-          setMessage: (message) => setMessage("defaults", message),
-        }),
-      (error) => setMessage("defaults", { kind: "error", text: modelProviderErrorMessage(error) }),
-    );
-    if (settled != null && state.defaultsDraft === defaults) {
-      state.defaultsDraft = null;
+        );
+        const stillCurrent =
+          scope !== null && gateway.isCurrent(scope) && getAgentEpoch() === capturedAgentEpoch;
+        const latest = state.defaultsDraft;
+        const hasNewerDraft = latest !== null && latest !== defaults;
+        if (stillCurrent && hasNewerDraft && settled != null) {
+          const sameAsSaved =
+            settled === true &&
+            JSON.stringify(buildModelProviderDefaultsMutation(defaults)) ===
+              JSON.stringify(buildModelProviderDefaultsMutation(latest));
+          if (!sameAsSaved) {
+            continue;
+          }
+          state.defaultsDraft = null;
+          break;
+        }
+        if (pendingError && stillCurrent) {
+          setMessage("defaults", pendingError);
+        }
+        if (settled != null && state.defaultsDraft === defaults) {
+          state.defaultsDraft = null;
+        }
+        break;
+      }
+    } finally {
+      defaultsSaveLoopActive = false;
     }
   }
 

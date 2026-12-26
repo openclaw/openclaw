@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
@@ -105,7 +105,7 @@ describe("ModelProvidersPage mutation presentation", () => {
     expect(row.textContent).not.toContain("API key saved and verified.");
   });
 
-  it("retains disabled defaults during a write and restores the saved selection on failure", async () => {
+  it("keeps defaults editable during a write and restores the saved selection on failure", async () => {
     const { context, runtimeConfig, request } = createHarness("main");
     const original = request.getMockImplementation()!;
     request.mockImplementation(async (method) =>
@@ -137,8 +137,8 @@ describe("ModelProvidersPage mutation presentation", () => {
     page.view.props.onPrimaryChange("openai/synthetic-model");
     await waitForSolid(() => {
       expect(runtimeConfig.patch).toHaveBeenCalledTimes(1);
-      expect(primaryButton(page)?.disabled).toBe(true);
-      expect(behaviorDefaults.every((input) => input.disabled)).toBe(true);
+      expect(primaryButton(page)?.disabled).toBe(false);
+      expect(behaviorDefaults.every((input) => !input.disabled)).toBe(true);
     });
     expect(page.view.props.defaultModels.primary).toBe("openai/synthetic-model");
 
@@ -151,8 +151,151 @@ describe("ModelProvidersPage mutation presentation", () => {
     });
   });
 
+  it("saves the newest default chosen while an earlier save is running", async () => {
+    const { context, runtimeConfig, request } = createHarness("main");
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.list") {
+        return {
+          models: [
+            {
+              id: "synthetic-model",
+              provider: "openai",
+              name: "Synthetic",
+              available: true,
+              thinkingLevels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+            },
+          ],
+        };
+      }
+      if (method === "config.get") {
+        return {
+          config: {
+            agents: {
+              defaults: {
+                model: "openai/synthetic-model",
+                thinkingDefault: "low",
+                fastModeDefault: "auto",
+              },
+            },
+          },
+          hash: "hash",
+          valid: true,
+        };
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const groups = page.querySelectorAll<HTMLElement>(
+      '.model-providers__defaults [role="radiogroup"]',
+    );
+    expect(groups).toHaveLength(2);
+    const thinkingGroup = groups[0]!;
+    const high = thinkingGroup.querySelector<HTMLInputElement>('input[value="high"]')!;
+    const medium = thinkingGroup.querySelector<HTMLInputElement>('input[value="medium"]')!;
+
+    const firstSave = deferred<boolean>();
+    const secondSave = deferred<boolean>();
+    runtimeConfig.patch
+      .mockImplementationOnce(() => firstSave.promise)
+      .mockImplementationOnce(() => secondSave.promise);
+
+    high.click();
+    await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledTimes(1));
+    expect(medium.disabled).toBe(false);
+
+    medium.click();
+    flush();
+    expect(page.view.props.thinkingLevel).toBe("medium");
+    expect(runtimeConfig.patch).toHaveBeenCalledTimes(1);
+
+    firstSave.resolve(true);
+    await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(context.runtimeConfig.patch).mock.calls[1]?.[0].raw).toMatchObject({
+      agents: { defaults: { thinkingDefault: "medium" } },
+    });
+
+    secondSave.resolve(true);
+    await drainPageUpdates(page);
+    expect(runtimeConfig.patch).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends a newer default choice once after a rejected save, and restores only if that fails too", async () => {
+    const { context, runtimeConfig, request } = createHarness("main");
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.list") {
+        return {
+          models: [
+            {
+              id: "synthetic-model",
+              provider: "openai",
+              name: "Synthetic",
+              available: true,
+              thinkingLevels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+            },
+          ],
+        };
+      }
+      if (method === "config.get") {
+        return {
+          config: {
+            agents: {
+              defaults: {
+                model: "openai/synthetic-model",
+                thinkingDefault: "low",
+                fastModeDefault: "auto",
+              },
+            },
+          },
+          hash: "hash",
+          valid: true,
+        };
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const groups = page.querySelectorAll<HTMLElement>(
+      '.model-providers__defaults [role="radiogroup"]',
+    );
+    expect(groups).toHaveLength(2);
+    const thinkingGroup = groups[0]!;
+    const high = thinkingGroup.querySelector<HTMLInputElement>('input[value="high"]')!;
+    const medium = thinkingGroup.querySelector<HTMLInputElement>('input[value="medium"]')!;
+
+    const firstSave = deferred<boolean>();
+    const secondSave = deferred<boolean>();
+    runtimeConfig.patch
+      .mockImplementationOnce(() => firstSave.promise)
+      .mockImplementationOnce(() => secondSave.promise);
+
+    high.click();
+    await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledTimes(1));
+    medium.click();
+    flush();
+    expect(page.view.props.thinkingLevel).toBe("medium");
+
+    firstSave.reject(new Error("First effort rejection"));
+    await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(context.runtimeConfig.patch).mock.calls[1]?.[0].raw).toMatchObject({
+      agents: { defaults: { thinkingDefault: "medium" } },
+    });
+    expect(page.renderRoot.textContent).not.toContain("First effort rejection");
+    expect(page.view.props.thinkingLevel).toBe("medium");
+
+    secondSave.reject(new Error("Second effort rejection"));
+    await waitForSolid(() => {
+      expect(page.view.props.thinkingLevel).toBe("low");
+      expect(page.renderRoot.textContent).toContain("Second effort rejection");
+    });
+    await drainPageUpdates(page);
+    expect(runtimeConfig.patch).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["thinking", "fastMode"] as const)(
-    "keeps only the initiating %s control focusable through rejection and retry",
+    "keeps %s controls editable and focused through rejection and retry",
     async (field) => {
       const { context, runtimeConfig } = createHarness("main");
       const page = appendPage(context);
@@ -176,14 +319,13 @@ describe("ModelProvidersPage mutation presentation", () => {
       own.click();
       flush();
       expect(own.disabled).toBe(false);
-      expect(other.disabled).toBe(true);
+      expect(other.disabled).toBe(false);
       expect(document.activeElement).toBe(own);
       await waitForSolid(() => {
         expect(runtimeConfig.patch).toHaveBeenCalledOnce();
-        expect(own.getAttribute("aria-disabled")).toBe("true");
+        expect(own.getAttribute("aria-disabled")).toBeNull();
       });
       own.click();
-      other.click();
       expect(runtimeConfig.patch).toHaveBeenCalledOnce();
 
       pending.reject(new Error("Synthetic behavior rejection"));
