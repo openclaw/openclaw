@@ -282,7 +282,9 @@ export function registerPluginsCli(program: Command) {
       "--expected-sha256 <hash>",
       "Expected hosted feed SHA-256 payload checksum",
       (value) => {
-        if (!value.trim()) throw new InvalidArgumentError("--expected-sha256 must not be blank.");
+        if (!value.trim()) {
+          throw new InvalidArgumentError("--expected-sha256 must not be blank.");
+        }
         return value;
       },
     )
