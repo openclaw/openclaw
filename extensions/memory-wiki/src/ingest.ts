@@ -1,13 +1,18 @@
 import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pathExists, readRegularFile } from "openclaw/plugin-sdk/security-runtime";
-import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
+import {
+  asNullableRecord,
+  normalizeOptionalString,
+  readNonEmptyStringPreservingWhitespace,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 import { appendMemoryWikiLog } from "./log.js";
 import {
   decodeWikiPageUtf8,
+  parseWikiMarkdown,
   preserveHumanNotesBlock,
   slugifyWikiPageStem,
   slugifyWikiSegment,
@@ -18,10 +23,11 @@ import { resolveMemoryWikiTimestamp } from "./time.js";
 import { readExistingWikiPage } from "./vault-page-write.js";
 import { initializeMemoryWikiVault } from "./vault.js";
 
-async function readIngestFile(filePath: string): Promise<Buffer> {
+async function readIngestFile(filePath: string): Promise<{ buffer: Buffer; realPath: string }> {
   try {
-    const { buffer } = await readRegularFile({ filePath: await fs.realpath(filePath) });
-    return buffer;
+    const realPath = await fs.realpath(filePath);
+    const { buffer } = await readRegularFile({ filePath: realPath });
+    return { buffer, realPath };
   } catch (cause) {
     if (asNullableRecord(cause)?.code === "ENOENT") {
       throw cause;
@@ -31,6 +37,56 @@ async function readIngestFile(filePath: string): Promise<Buffer> {
       { cause },
     );
   }
+}
+
+async function readExistingSourcePage(pagePath: string): Promise<string | undefined> {
+  let missing = false;
+  const content = await readExistingWikiPage(
+    async () => {
+      missing = false;
+      return decodeWikiPageUtf8((await readIngestFile(pagePath)).buffer, pagePath);
+    },
+    (error) => (missing = asNullableRecord(error)?.code === "ENOENT"),
+  );
+  return missing ? undefined : content;
+}
+
+async function assertCanReplaceExistingSourcePage(params: {
+  existing: string;
+  pageRelativePath: string;
+  sourcePath: string;
+  sourceRealPath: string;
+}): Promise<void> {
+  let existingSourceType: string | undefined;
+  let existingSourcePath: string | undefined;
+  try {
+    const parsed = parseWikiMarkdown(params.existing);
+    if (parsed.hasFrontmatter) {
+      existingSourceType = normalizeOptionalString(parsed.frontmatter.sourceType);
+      existingSourcePath = readNonEmptyStringPreservingWhitespace(parsed.frontmatter.sourcePath);
+    }
+  } catch {
+    // Malformed frontmatter cannot prove ownership of the target source page.
+  }
+  if (
+    existingSourceType !== "local-file" ||
+    !existingSourcePath ||
+    !path.isAbsolute(existingSourcePath)
+  ) {
+    throw new Error(
+      `Refusing to overwrite existing wiki page ${params.pageRelativePath} because it is not a local-file ingested source page. Pass a distinct --title to ingest ${params.sourcePath} separately.`,
+    );
+  }
+  const resolvedExisting = path.resolve(existingSourcePath);
+  if (resolvedExisting === params.sourcePath) {
+    return;
+  }
+  if ((await fs.realpath(resolvedExisting).catch(() => undefined)) === params.sourceRealPath) {
+    return;
+  }
+  throw new Error(
+    `Refusing to overwrite existing wiki page ${params.pageRelativePath} (already ingested from ${existingSourcePath}). Pass a distinct --title to ingest ${params.sourcePath} separately.`,
+  );
 }
 
 export async function ingestMemoryWikiSource(params: {
@@ -47,7 +103,7 @@ export async function ingestMemoryWikiSource(params: {
     });
     params.signal?.throwIfAborted();
     const sourcePath = path.resolve(params.inputPath);
-    const buffer = await readIngestFile(sourcePath);
+    const { buffer, realPath: sourceRealPath } = await readIngestFile(sourcePath);
     params.signal?.throwIfAborted();
     if (buffer.subarray(0, 4096).includes(0)) {
       throw new Error(`Cannot ingest binary file as markdown source: ${sourcePath}`);
@@ -64,8 +120,18 @@ export async function ingestMemoryWikiSource(params: {
     const pageStem = slugifyWikiPageStem(title);
     const pageId = `source.${slug}`;
     const pageRelativePath = path.join("sources", `${pageStem}.md`);
+    const normalizedPageRelativePath = pageRelativePath.split(path.sep).join("/");
     const pagePath = path.join(params.config.vault.path, pageRelativePath);
-    const created = !(await pathExists(pagePath));
+    const existing = await readExistingSourcePage(pagePath);
+    const created = existing === undefined;
+    if (existing !== undefined) {
+      await assertCanReplaceExistingSourcePage({
+        existing,
+        pageRelativePath: normalizedPageRelativePath,
+        sourcePath,
+        sourceRealPath,
+      });
+    }
     const timestamp = resolveMemoryWikiTimestamp(params.nowMs);
 
     const markdown = renderImportedSourcePage({
@@ -90,16 +156,10 @@ export async function ingestMemoryWikiSource(params: {
       language: "text",
     });
 
-    const existing = created
-      ? ""
-      : await readExistingWikiPage(
-          async () => decodeWikiPageUtf8(await readIngestFile(pagePath), pagePath),
-          (error) => asNullableRecord(error)?.code === "ENOENT",
-        );
     params.signal?.throwIfAborted();
     await fs.writeFile(
       pagePath,
-      existing ? preserveHumanNotesBlock(markdown, existing) : markdown,
+      existing !== undefined ? preserveHumanNotesBlock(markdown, existing) : markdown,
       "utf8",
     );
     params.signal?.throwIfAborted();
@@ -109,7 +169,7 @@ export async function ingestMemoryWikiSource(params: {
       details: {
         inputPath: sourcePath,
         pageId,
-        pagePath: pageRelativePath.split(path.sep).join("/"),
+        pagePath: normalizedPageRelativePath,
         bytes: buffer.byteLength,
         created,
       },
@@ -123,7 +183,7 @@ export async function ingestMemoryWikiSource(params: {
     return {
       sourcePath,
       pageId,
-      pagePath: pageRelativePath.split(path.sep).join("/"),
+      pagePath: normalizedPageRelativePath,
       title,
       bytes: buffer.byteLength,
       created,
