@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonObject, JsonValue } from "./protocol.js";
+import { formatCalendarResetTime } from "./rate-limit-time.js";
 import {
   buildCodexAppServerUsageSnapshot,
   formatCodexUsageLimitErrorMessage,
@@ -280,12 +281,14 @@ describe("summarizeCodexRateLimits", () => {
       },
     };
 
+    const expectedExpiry = formatCalendarResetTime((nowSeconds + 3 * 86_400) * 1000, nowMs);
+    const lateExpiry = formatCalendarResetTime((nowSeconds + 7 * 86_400) * 1000, nowMs);
     const summary = summarizeCodexRateLimits(payload, nowMs);
-    expect(summary).toContain(
-      "Codex: primary 0% left ⏱1h; Banked resets: 2 available (earliest known expires ",
+    expect(summary).toBe(
+      `Codex: primary 0% left ⏱1h; Banked resets: 2 available (earliest known expires ${expectedExpiry})`,
     );
-    expect(summary).toContain("Nov 17");
-    expect(summary).not.toMatch(/secret|voucher|Title|Nov 21/i);
+    expect(summary).not.toContain(lateExpiry);
+    expect(summary).not.toMatch(/secret|voucher|Title/i);
   });
 
   it("renders authoritative count-only banked resets without expiry and preserves zero or invalid inventory", () => {
