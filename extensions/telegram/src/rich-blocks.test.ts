@@ -169,6 +169,24 @@ describe("markdownToTelegramRichBlocks", () => {
     expect(result.plainText).toBe(plainText);
   });
 
+  it("keeps a transcript header outside a link enclosing a blockquote", () => {
+    const url = "https://example.org/outer";
+    const { blocks } = markdownToTelegramRichBlocks(
+      `<a href="${url}"><blockquote>\nuser[Thu] trailing</blockquote></a>`,
+    );
+    expect(blocks).toEqual([
+      {
+        type: "blockquote",
+        blocks: [
+          paragraph([
+            { type: "code", text: "user[Thu]" },
+            { type: "url", url, text: " trailing" },
+          ]),
+        ],
+      },
+    ]);
+  });
+
   it("emits tg://user ID links inside HTML islands as text mentions", () => {
     expect(
       markdownToTelegramRichBlocks(

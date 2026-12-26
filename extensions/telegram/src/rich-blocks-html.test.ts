@@ -1,5 +1,5 @@
 import { assert, describe, expect, it } from "vitest";
-import { measureInputRichBlocks, type InputRichBlock } from "./rich-block-model.js";
+import { measureInputRichBlocks, type InputRichBlock, type RichText } from "./rich-block-model.js";
 import { splitTelegramRichBlocks } from "./rich-block-split.js";
 import { markdownToTelegramRichBlocks } from "./rich-blocks.js";
 
@@ -23,6 +23,28 @@ function expectLiteral(markdown: string, ...content: string[]) {
 }
 
 describe("block HTML islands", () => {
+  it("renders a heading whose only child is a bold element", () => {
+    expect(single("<h1><b>title</b></h1>")).toEqual({
+      type: "heading",
+      size: 1,
+      text: { type: "bold", text: "title" },
+    });
+  });
+
+  it("keeps a transcript annotation inside a footer span outside the enclosing link", () => {
+    const url = "https://example.org/outer";
+    expect(
+      single(`<a href="${url}"><footer><span>\nuser[Thu] trailing</span></footer></a>`),
+    ).toEqual({
+      type: "footer",
+      text: [
+        { type: "url", url, text: "\n" },
+        { type: "code", text: "user[Thu]" },
+        { type: "url", url, text: " trailing" },
+      ],
+    });
+  });
+
   it("keeps Markdown lists inside <details> islands", () => {
     const block = single("<details><summary>List</summary>\n\n- item A\n- item B\n\n</details>");
     assert(block.type === "details");
@@ -209,6 +231,163 @@ describe("block HTML islands", () => {
 });
 
 describe("inline HTML islands", () => {
+  it.each([
+    ["<unknowntag>", "</unknowntag>"],
+    ["<unknowntag>", ""],
+    ["<pre>", ""],
+  ])("keeps the entire literal owner %s across paragraphs (closer: %s)", (open, close) => {
+    expect(blocksFor(`${open}one\n\n<b>two</b>${close}`)).toEqual([
+      { type: "paragraph", text: `${open}one` },
+      { type: "paragraph", text: ["\n", `<b>two</b>${close}`] },
+    ]);
+  });
+
+  it("keeps a supported div transparent across paragraphs", () => {
+    expect(blocksFor("<div>one\n\n<b>two</b></div>")).toEqual([
+      { type: "paragraph", text: "one" },
+      { type: "paragraph", text: ["\n", { type: "bold", text: "two" }] },
+    ]);
+  });
+
+  it("carries decoded links over paragraphs but never activates an unclosed href", () => {
+    const open = '<a href="https://example.org/?a=1&amp;b=2">';
+    const url = "https://example.org/?a=1&b=2";
+    expect(blocksFor(`${open}<b>left</b>\n\n<code>right</code></a>`)).toEqual([
+      { type: "paragraph", text: { type: "url", url, text: { type: "bold", text: "left" } } },
+      {
+        type: "paragraph",
+        text: ["\n", { type: "url", url, text: { type: "code", text: "right" } }],
+      },
+    ]);
+    expect(blocksFor(`${open}left\n\n<b>right</b>`)).toEqual([
+      { type: "paragraph", text: `${open}left` },
+      { type: "paragraph", text: ["\n", { type: "bold", text: "right" }] },
+    ]);
+  });
+
+  it("does not nest Markdown code in HTML code or style fenced contents", () => {
+    expect(blocksFor("<code>first\n\n`inline`\n\n```js\ninside\n```\n\nlast</code>")).toEqual([
+      { type: "paragraph", text: { type: "code", text: "first" } },
+      { type: "paragraph", text: ["\n", { type: "code", text: "inline" }] },
+      { type: "pre", language: "js", text: "inside" },
+      { type: "paragraph", text: { type: "code", text: "last" } },
+    ]);
+  });
+
+  it("never pairs an outside opener with a closer in a fence", () => {
+    const source = "<b>before\n\n```\n</b>\n```";
+    expect(blocksFor(source)).toEqual([
+      { type: "paragraph", text: "<b>before" },
+      { type: "pre", text: "</b>" },
+    ]);
+    expect(blocksFor(source + "\n\nafter</b>")).toEqual([
+      { type: "paragraph", text: { type: "bold", text: "before" } },
+      { type: "pre", text: "</b>" },
+      { type: "paragraph", text: { type: "bold", text: "after" } },
+    ]);
+  });
+
+  it("keeps an HTML quote native under an inline wrapper", () => {
+    expect(blocksFor("<b><blockquote>quoted</blockquote></b>")).toEqual([
+      {
+        type: "blockquote",
+        blocks: [{ type: "paragraph", text: { type: "bold", text: "quoted" } }],
+      },
+    ]);
+  });
+
+  it("applies an enclosing style to both figure caption and credit", () => {
+    expect(
+      single(
+        '<b><figure><img src="https://example.org/p.jpg"><figcaption>cap<cite>credit</cite></figcaption></figure></b>',
+      ),
+    ).toMatchObject({
+      type: "photo",
+      caption: { text: { type: "bold", text: "cap" }, credit: { type: "bold", text: "credit" } },
+    });
+  });
+
+  it("keeps the inner link target and resumes the outer link on either side", () => {
+    const outer = "https://example.org/outer";
+    const inner = "https://example.org/inner";
+    expect(
+      single(
+        `<a href="${outer}"><blockquote>before <b><a href="${inner}">x</a></b> after</blockquote></a>`,
+      ),
+    ).toEqual({
+      type: "blockquote",
+      blocks: [
+        {
+          type: "paragraph",
+          text: [
+            { type: "url", url: outer, text: "before " },
+            { type: "bold", text: { type: "url", url: inner, text: "x" } },
+            { type: "url", url: outer, text: " after" },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("composes outer HTML with cell-local HTML without styling an adjacent table", () => {
+    const table = "| Head |\n| --- |\n| <i>cell</i> |";
+    const { blocks } = markdownToTelegramRichBlocks(`${table}\n\n<b>first\n\n${table}\n\nlast</b>`);
+    expect(blocks).toMatchObject([
+      { type: "table", cells: [[{ text: "Head" }], [{ text: { type: "italic", text: "cell" } }]] },
+      { type: "paragraph", text: { type: "bold", text: "first" } },
+      {
+        type: "table",
+        cells: [
+          [{ text: { type: "bold", text: "Head" } }],
+          [{ text: { type: "bold", text: { type: "italic", text: "cell" } } }],
+        ],
+      },
+      { type: "paragraph", text: { type: "bold", text: "last" } },
+    ]);
+  });
+
+  it("emits a complete break once but keeps a split math atom literal", () => {
+    expect(blocksFor("left<br>\n\nright")).toEqual([
+      { type: "paragraph", text: ["left", "\n"] },
+      { type: "paragraph", text: ["\n", "right"] },
+    ]);
+    expect(blocksFor("a<tg-math>x\n\ny</tg-math>b")).toEqual([
+      { type: "paragraph", text: ["a", "<tg-math>x"] },
+      { type: "paragraph", text: ["\n", "y</tg-math>b"] },
+    ]);
+  });
+
+  it.each([
+    ["code", "code"],
+    ["b", "bold"],
+    ["i", "italic"],
+    ["s", "strikethrough"],
+    ["u", "underline"],
+    ["tg-spoiler", "spoiler"],
+  ] as const)("keeps <%s> formatting across Markdown blocks only when closed", (tag, type) => {
+    const body = "first\n\nsecond\n\n- item\n\n# heading\n\n> quote";
+    const expectedBlocks = (first: RichText, wrap: (text: string) => RichText, last: RichText) => [
+      { type: "paragraph", text: first },
+      { type: "paragraph", text: ["\n", wrap("second")] },
+      { type: "list", items: [{ blocks: [{ type: "paragraph", text: wrap("item") }] }] },
+      { type: "heading", size: 1, text: wrap("heading") },
+      { type: "blockquote", blocks: [{ type: "paragraph", text: last }] },
+    ];
+    const wrap = (text: string): RichText => ({ type, text });
+    const nested = (text: string): RichText => ({ type: "italic", text: wrap(text) });
+    for (const [open, close, style] of [
+      [`<${tag}>`, `</${tag}>`, wrap],
+      [`<i><${tag}>`, `</${tag}></i>`, nested],
+    ] as const) {
+      expect(blocksFor(`before ${open}${body}${close} after`)).toEqual(
+        expectedBlocks(["before ", style("first")], style, [style("quote"), " after"]),
+      );
+    }
+    const unclosed = markdownToTelegramRichBlocks(`before <${tag}>${body} after`);
+    expect(unclosed.plainText).toContain(`before <${tag}>first`);
+    expect(JSON.stringify(unclosed.blocks)).not.toContain(`"type":"${type}"`);
+  });
+
   it.each<[string, string, string[], string[]]>([
     [
       "supported inline tags",
