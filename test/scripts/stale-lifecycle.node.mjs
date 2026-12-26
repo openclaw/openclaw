@@ -716,7 +716,12 @@ describe("Barnacle maintainer handoffs", () => {
     seed.timeline.pop();
     const author = "status: 📣 needs proof";
     seed.pr.labels = [WAITING, author];
-    seed.timeline.push(statusEvent(author, RECENT));
+    seed.timeline.push(statusEvent(author, "2026-09-04T00:00:00Z"));
+    const review = seed.comments.at(-1);
+    review.updated_at = "2026-09-10T00:00:00Z";
+    review.body = review.body.replace("reviewed_at=2026-09-01", "reviewed_at=2026-09-10");
+    assert.equal(evaluateItem(seed, NOW).reason, "maintainer-handoff");
+    seed.timeline.at(-1).created_at = RECENT;
     assert.equal(evaluateItem(seed, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
     assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
   });

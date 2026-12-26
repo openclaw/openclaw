@@ -234,15 +234,24 @@ function labelHandoff(snapshot, witnesses) {
   if (active.length !== 1 || !applied || !since || removed > applied) {
     return status === READY_FOR_MAINTAINER ? { protection: "protected-label" } : unknown;
   }
+  const marker = pr.head ? reviewMarker(snapshot) : null;
+  if (pr.head && !marker?.at) {
+    return unknown;
+  }
+  const handoffAt = Math.max(since, marker?.at ?? 0);
+  if (marker && marker.head !== pr.head.sha) {
+    const headAt = witnesses[0]?.at;
+    return headAt > handoffAt ? { released: Math.max(released, headAt) } : unknown;
+  }
   const returned = (pr.head ? AUTHOR_STATUSES : REPORTER_STATUSES).filter((name) =>
     labels.includes(name),
   );
   if (returned.length) {
     const at = labelTime(snapshot, returned, "labeled");
-    if (!at || at === since || (pr.head && at < since)) {
+    if (!at || at === handoffAt) {
       return unknown;
     }
-    if (at > since) {
+    if (at > handoffAt) {
       return { released: Math.max(released, at) };
     }
   }
@@ -255,21 +264,13 @@ function labelHandoff(snapshot, witnesses) {
       task: labels.includes("clawsweeper:needs-product-decision") ? "product decision" : "review",
     };
   }
-  const marker = reviewMarker(snapshot);
-  if (!marker?.at) {
-    return unknown;
-  }
-  if (marker.head !== pr.head.sha) {
-    const headAt = witnesses[0]?.at;
-    return headAt > Math.max(marker.at, since) ? { released: Math.max(released, headAt) } : unknown;
-  }
   const changed = snapshot.reviews.findLast(
     (review) =>
       review.state === "CHANGES_REQUESTED" &&
       review.author?.__typename === "User" &&
       snapshot.reviewWriters?.has(review.author.id) &&
       review.commit_id === pr.head.sha &&
-      time(review.submittedAt) > Math.max(marker.at, since),
+      time(review.submittedAt) > handoffAt,
   );
   if (changed) {
     return { released: Math.max(released, time(changed.submittedAt)) };
