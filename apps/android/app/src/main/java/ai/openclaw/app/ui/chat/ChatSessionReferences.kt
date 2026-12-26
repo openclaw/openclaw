@@ -43,7 +43,7 @@ internal fun matchingSessionReferences(
   title: (ChatSessionEntry) -> String,
 ): List<ChatSessionEntry> =
   resolveSessionBrowserEntries(sessions.distinctBy { it.key }, currentSessionKey, SessionFilter.Recent, recentFirst = true)
-    .filter { it.key != currentSessionKey && title(it).contains(query.trim(), ignoreCase = true) }
+    .filter { it.key != currentSessionKey && ":subagent:" !in it.key && title(it).contains(query.trim(), ignoreCase = true) }
     .sortedByDescending { title(it).equals(query.trim(), ignoreCase = true) }
     .take(6)
 

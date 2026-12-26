@@ -35,6 +35,7 @@ class ChatSessionReferencesTest {
     val sessions =
       listOf(
         ChatSessionEntry("agent:main:current", 5, displayName = "Release now"),
+        ChatSessionEntry("agent:main:subagent:run", 5, displayName = "Release run"),
         ChatSessionEntry("agent:main:release", 4, displayName = "Groceries"),
         ChatSessionEntry("agent:main:notes", 3, displayName = "Release notes"),
         ChatSessionEntry("agent:main:exact", 1, displayName = "Release"),
