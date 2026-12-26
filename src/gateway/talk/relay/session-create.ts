@@ -139,6 +139,7 @@ export function createTalkRealtimeRelaySession(
   const clearPlayback = (reason?: RelayClearReason) => {
     const turnId = playbackTurnId;
     playbackTurnId = undefined;
+    outputOwnership.unplayedMarks.clear();
     const audioReason = reason === "session.continuity.reset" ? "clear" : (reason ?? "clear");
     emit(
       { type: "clear", ...(reason ? { reason } : {}) },
@@ -315,6 +316,7 @@ export function createTalkRealtimeRelaySession(
           }
           return;
         }
+        outputOwnership.unplayedMarks.add(markName);
         emit({ type: "mark", markName });
       },
     },

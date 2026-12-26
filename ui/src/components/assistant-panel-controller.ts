@@ -5,6 +5,8 @@ import type { AssistantDockOwner } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
+import { focusComposerInput } from "../lib/composer-input.ts";
+import { PRESENTATION_CHANGED_EVENT } from "../lib/presentation.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { MIN_PAGE_WIDTH } from "../lib/right-dock-width.ts";
 import {
@@ -14,6 +16,7 @@ import {
 import { findUiSessionRow, sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
+  areUiSessionKeysEquivalent,
   normalizeAgentId,
   resolveUiConfiguredMainKey,
   resolveUiConversationIdentity,
@@ -22,10 +25,12 @@ import {
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
+  CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
   CHAT_ROUTE_READY_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
-import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
+import { unboundPanesWithin, type ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
+import { CHAT_SPLIT_NARROW_QUERY } from "../pages/chat/split-layout-persistence.ts";
 import type { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
 import { subscribePluginHelp } from "../pages/custodian/plugin-help-state.ts";
 import { ASSISTANT_SHEET_MAX_WIDTH, createDockLayout } from "./dock-layout.ts";
@@ -51,7 +56,6 @@ export type AssistantPanelProps = {
   pageSessionKey: string;
   onNavigate?: ApplicationContext["navigate"];
   onSheetOpen?: () => () => void;
-  getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
   pageAgentId: string;
   pageRouteId: RouteId;
   pageRouteFailed: boolean;
@@ -85,12 +89,15 @@ export function createAssistantPanel(
   const narrowDock = matchMedia(
     `(${ASSISTANT_SHEET_MAX_WIDTH}px < width < ${MIN_PAGE_WIDTH + sidebars.home.minWidth}px)`,
   );
+  const narrowSplit = matchMedia(CHAT_SPLIT_NARROW_QUERY);
   const sheet = document.documentElement.hasAttribute("data-ipad-browser");
+  const wideSplits = () => !sheet && !narrowSplit.matches;
   const homeAsPage = () => !sheet && props.pageRouteId === "chat" && narrowDock.matches;
   let surface: HTMLElement;
   let returnFocus: (() => void) | undefined;
   let targetScope = "";
   let refreshing = false;
+  let splitRestored = false;
   let homeDefaults: {
     agentsList?: ApplicationContext["agents"]["state"]["agentsList"];
     hello?: ApplicationContext["gateway"]["snapshot"]["hello"];
@@ -98,7 +105,15 @@ export function createAssistantPanel(
   let publish: (() => void) | undefined;
   const notify = () => publish?.();
   const getContext = () => props.context ?? application;
-  const primaryPane = (key = props.pageSessionKey) => props.getPrimaryChatPane?.(key);
+  const chatPanes = (): ChatPaneElement[] =>
+    getContext()?.routeOutlet?.renderedElements?.("openclaw-chat-pane") ?? [];
+  const primaryPane = (key = props.pageSessionKey) =>
+    chatPanes().find(
+      (pane) =>
+        pane.classList.contains("chat-pane-cache__pane--active") &&
+        pane.presented &&
+        areUiSessionKeysEquivalent(pane.sessionKey, key),
+    );
   const dockLayout = createDockLayout({
     layout: assistantPanelLayout,
     reservationPrefix: "assistant",
@@ -114,6 +129,8 @@ export function createAssistantPanel(
     refreshing = true;
     try {
       const wasOpen = dockLayout.open;
+      splitRestored ||= !isSessionRouteId(props.pageRouteId) || chatPanes().length > 0;
+      const hadFocus = wasOpen && element.contains(document.activeElement);
       const scope = getContext()?.gateway.connection.gatewayUrl ?? "";
       if (scope !== targetScope) {
         targetScope = scope;
@@ -172,6 +189,9 @@ export function createAssistantPanel(
       }
       if (wasOpen && !dockLayout.open) {
         claimInput("page");
+        if (hadFocus && destination === "home") {
+          moveFocusToHomePane();
+        }
       }
       startHomeAfterPrimaryChat();
       dockLayout.syncReservation();
@@ -236,8 +256,11 @@ export function createAssistantPanel(
       initialized = mounted = true;
       stops = [
         listen(narrowDock, "change", refresh),
+        listen(narrowSplit, "change", refresh),
         listen(document, CHAT_ROUTE_READY_EVENT, refresh),
         listen(document, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, refresh),
+        listen(document, CHAT_PANE_LIFECYCLE_CHANGED_EVENT, inputsChanged, { capture: true }),
+        listen(document, PRESENTATION_CHANGED_EVENT, inputsChanged, { capture: true }),
         listen(window, CUSTODIAN_PANEL_TOGGLE_EVENT, handleToggleRequest),
         listen(window, HOME_PANEL_TOGGLE_EVENT, handleToggleRequest),
       ];
@@ -268,11 +291,11 @@ export function createAssistantPanel(
     if (homeStarted || !dockLayout.open || destination !== "home") {
       return;
     }
-    if (props.pageRouteId !== "chat" || props.pageRouteFailed) {
+    const pane = primaryPane();
+    if (props.pageRouteId !== "chat" || props.pageRouteFailed || (!pane && paneWithoutSession())) {
       homeStarted = true;
       return;
     }
-    const pane = primaryPane();
     if (!pane?.transcriptReady || pendingPrimaryPane?.pane === pane) {
       return;
     }
@@ -357,21 +380,25 @@ export function createAssistantPanel(
     if (destination === "home" && homeAsPage()) {
       return true;
     }
-    const context = getContext();
-    const sessionPage =
-      destination === "home" ? props.pageRouteId === "chat" : isSessionRouteId(props.pageRouteId);
-    if (!context || !sessionPage) {
-      return false;
+    if (destination === "home") {
+      return (
+        homePane() !== undefined ||
+        homeOpeningInSplit() ||
+        (props.pageRouteId === "chat" &&
+          !props.pageRouteFailed &&
+          showingTargetSession("home") &&
+          !homeLeftScreen())
+      );
     }
-    return showingTargetSession(destination);
+    return isSessionRouteId(props.pageRouteId) && showingTargetSession(destination);
   }
 
-  function showingTargetSession(panelDestination: AssistantDestination): boolean {
-    const page = resolveUiConversationIdentity(
-      homeDefaults,
-      props.pageSessionKey,
-      props.pageAgentId,
-    );
+  function matchesTarget(
+    panelDestination: AssistantDestination,
+    sessionKey: string,
+    agentId: string,
+  ): boolean {
+    const page = resolveUiConversationIdentity(homeDefaults, sessionKey, agentId);
     const target =
       typeof panelDestination === "string"
         ? homeTarget()
@@ -384,6 +411,74 @@ export function createAssistantPanel(
       page.sessionKey === target.sessionKey &&
       normalizeAgentId(page.agentId) === normalizeAgentId(target.agentId)
     );
+  }
+
+  function showingTargetSession(panelDestination: AssistantDestination): boolean {
+    return (
+      Boolean(getContext()) &&
+      matchesTarget(panelDestination, props.pageSessionKey, props.pageAgentId)
+    );
+  }
+
+  const visiblePanes = () => chatPanes().filter((pane) => pane.visuallyPresented);
+  const visibleHomePanes = () =>
+    visiblePanes().filter((pane) =>
+      matchesTarget("home", pane.sessionKey ?? "", pane.agentId ?? props.pageAgentId),
+    );
+
+  function homePane(): ChatPaneElement | undefined {
+    return isSessionRouteId(props.pageRouteId)
+      ? visibleHomePanes().find((pane) => !pane.conversationHidden)
+      : undefined;
+  }
+
+  const paneWithoutSession = () => wideSplits() && unboundPanesWithin(document).length > 0;
+
+  function homeLeftScreen(): boolean {
+    if (visiblePanes().length === 0) {
+      return paneWithoutSession();
+    }
+    const panes = visibleHomePanes();
+    return (
+      panes.length === 0 ||
+      (wideSplits() &&
+        panes.some(
+          (pane) => pane.conversationHidden && pane.classList.contains("chat-split-view__pane"),
+        ))
+    );
+  }
+
+  function homeOpeningInSplit(): boolean {
+    const layout = getContext()?.theme?.settings.chatSplitLayout;
+    return (
+      layout !== undefined &&
+      wideSplits() &&
+      !splitRestored &&
+      !props.pageRouteFailed &&
+      layout.columns.some(({ panes }) =>
+        panes.some(
+          ({ sessionKey }) => sessionKey !== "global" && matchesTarget("home", sessionKey, ""),
+        ),
+      )
+    );
+  }
+
+  function focusHomePane(pane: ChatPaneElement): void {
+    if (pane.composerElement?.disabled === false) {
+      focusComposerInput(pane.composerElement, { preventScroll: true });
+    } else {
+      pane.headerElement?.focus({ preventScroll: true });
+    }
+  }
+
+  function moveFocusToHomePane(): void {
+    const pane = homePane();
+    void pane?.composerRestored?.then(() => {
+      const focused = document.activeElement;
+      if (homePane() === pane && (focused === document.body || element.contains(focused))) {
+        focusHomePane(pane);
+      }
+    });
   }
 
   function claimInput(region: "page" | "dock"): void {
@@ -502,7 +597,12 @@ export function createAssistantPanel(
   }
 
   function resolveHomePageSelection(source: Node) {
-    if ((!sheet && !homeAsPage()) || !props.homeAvailable || !primaryPane()?.contains(source)) {
+    const inSplit = destination === "home" && dockLayout.restorable && homePane();
+    if (
+      (!sheet && !homeAsPage() && !inSplit) ||
+      !props.homeAvailable ||
+      !primaryPane()?.contains(source)
+    ) {
       return undefined;
     }
     const target = homePage();
@@ -522,6 +622,12 @@ export function createAssistantPanel(
   function openHomePage(onNavigate?: (ready: Promise<void>) => void, target = homePage()): void {
     const context = getContext();
     if (!context || !target) {
+      return;
+    }
+    const pane = showingTargetSession("home") || !primaryPane() ? undefined : homePane();
+    if (pane) {
+      focusHomePane(pane);
+      onNavigate?.(Promise.resolve());
       return;
     }
     const { sessionKey, agentId } = target;

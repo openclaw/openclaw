@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
@@ -40,6 +41,11 @@ import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "./chat-abort.js";
+import { readChatSendSessionAdoption } from "./chat-send-session-adoption.js";
+import {
+  assertAdoptedChatSendSessionSettings,
+  ADOPTED_SESSION_SETTINGS_MESSAGE,
+} from "./server-methods/chat-send-session-settings.js";
 import {
   assertChatSendWorkAdmissionCurrent,
   createChatSendPendingInputAdmission,
@@ -686,5 +692,141 @@ it.each(["role", "agent", "sandbox", "unprepared-role"] as const)(
       if (change === "unprepared-role") {
         expect(client.preparedSessionProfile).toBeUndefined();
       }
+    }),
+);
+
+it.each([
+  { creator: "sender", restricted: false, refusal: undefined },
+  {
+    creator: "another profile",
+    restricted: false,
+    refusal: "session changed",
+  },
+  { creator: "sharing", restricted: false, refusal: "session changed" },
+  {
+    creator: "sender",
+    restricted: true,
+    refusal: ADOPTED_SESSION_SETTINGS_MESSAGE,
+  },
+] as const)(
+  "chat.send admitted for an absent session with write access to others adopts a $creator creation (restricted=$restricted)",
+  ({ creator, restricted, refusal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = rolePolicyConfig();
+      const client = roleClient("write", "concurrent-sender");
+      const senderId = client.authenticatedUserProfile!.profileId;
+      const otherId = ensureProfileForEmail("concurrent-other@example.test").id;
+      const authorization = await authorize(client, session, () => cfg);
+      using _ = { [Symbol.dispose]: () => authorization.release?.() };
+      authorization.assertCurrent();
+      replaceSessionEntrySync(session, {
+        sessionId: "concurrent",
+        updatedAt: 1,
+        visibility: "shared",
+        ...(restricted ? { permissionMode: "workspace" as const } : {}),
+        createdActor: createdActor(creator === "another profile" ? otherId : senderId),
+      });
+      if (creator === "sharing") {
+        await addSessionMember(session, { identityId: otherId, addedBy: senderId });
+      }
+      expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+      const adoption = readChatSendSessionAdoption(authorization)!({
+        ...session,
+        assertAdoptedEntry: (entry) =>
+          assertAdoptedChatSendSessionSettings({
+            admitted: Object.freeze({ permissionMode: undefined, toolOverrides: undefined }),
+            entry,
+            expectedPermissionMode: undefined,
+            expectedToolOverrides: undefined,
+          }),
+      });
+      if (refusal) {
+        await expect(adoption).rejects.toThrow(refusal);
+        expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+        return;
+      }
+      await adoption;
+      authorization.assertCurrent();
+      replaceSessionEntrySync(session, {
+        sessionId: "replacement",
+        updatedAt: 2,
+        createdActor: createdActor(senderId),
+      });
+      expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+    }),
+);
+
+it.each([false, true])(
+  "chat.send admitted for an absent session adopts a sender creation only in the admitted physical store (replaced=%s)",
+  (replaced) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const original = state.statePath("original-store");
+      const replacement = state.statePath("replacement-store");
+      const selected = state.statePath("selected-store");
+      const cfg = { ...rolePolicyConfig(), session: { store: `${selected}/sessions.json` } };
+      const client = roleClient("write", "store-sender");
+      const senderId = client.authenticatedUserProfile!.profileId;
+      const writeStore = (directory: string, sessionKey: string, sessionId: string) => {
+        fs.mkdirSync(directory, { recursive: true });
+        const database = openOpenClawAgentDatabase({
+          agentId: "main",
+          path: `${directory}/openclaw-agent.sqlite`,
+        });
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey, storePath: database.path },
+          { sessionId, updatedAt: 1, visibility: "shared", createdActor: createdActor(senderId) },
+        );
+        return database.path;
+      };
+      writeStore(original, "agent:main:unrelated", "unrelated");
+      writeStore(replacement, "agent:main:unrelated", "unrelated");
+      fs.symlinkSync(original, selected, "junction");
+      const authorization = await authorize(client, session, () => cfg);
+      using _ = { [Symbol.dispose]: () => authorization.release?.() };
+      authorization.assertCurrent();
+      if (replaced) {
+        fs.unlinkSync(selected);
+        fs.symlinkSync(replacement, selected, "junction");
+      }
+      writeStore(replaced ? replacement : original, session.sessionKey, "new");
+      const adoption = readChatSendSessionAdoption(authorization)!({
+        ...session,
+        assertAdoptedEntry: () => {},
+      });
+      if (replaced) {
+        await expect(adoption).rejects.toThrow("session changed before chat.send");
+        return;
+      }
+      await adoption;
+      authorization.assertCurrent();
+    }),
+);
+
+it.each([
+  { roles: false, adopted: true },
+  { roles: true, adopted: false },
+])(
+  "chat.send from a device-token client with the owner profile adopts the owner's concurrent creation only without operator roles (roles=$roles)",
+  ({ roles, adopted }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = roles ? rolePolicyConfig() : {};
+      const client = sharingPolicyClient({ user: GATEWAY_OWNER_PROFILE_ID });
+      const authorization = await authorize(client, session, () => cfg as PolicyConfig);
+      using _ = { [Symbol.dispose]: () => authorization.release?.() };
+      replaceSessionEntrySync(session, {
+        sessionId: "owner-device",
+        updatedAt: 1,
+        createdActor: createdActor(GATEWAY_OWNER_PROFILE_ID),
+      });
+      const adoption = readChatSendSessionAdoption(authorization)!({
+        ...session,
+        assertAdoptedEntry: () => {},
+      });
+      if (!adopted) {
+        await expect(adoption).rejects.toThrow("session changed before chat.send");
+        return;
+      }
+      await adoption;
+      authorization.assertCurrent();
     }),
 );
