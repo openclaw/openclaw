@@ -1639,9 +1639,14 @@ async function prepareCliRunContextWithinReadFence(
       },
     });
     params.assertCurrent?.();
-    const effectiveReplyGuidance = includeTurnContext
-      ? buildCliVisibleReplyGuidance(params, { messageToolAvailable, requireExplicitMessageTarget })
-      : undefined;
+    // Private completions carry their own instructions; automatic-delivery guidance contradicts them.
+    const effectiveReplyGuidance =
+      includeTurnContext && (!params.privateCompletion || messageToolOwnsVisibleReply(params))
+        ? buildCliVisibleReplyGuidance(params, {
+            messageToolAvailable,
+            requireExplicitMessageTarget,
+          })
+        : undefined;
     const finalizedTranscriptPrompt =
       (params.finalizePromptForResolvedTools ||
         sessionPromptContext?.durableContext ||
