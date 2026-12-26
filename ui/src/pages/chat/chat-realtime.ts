@@ -5,6 +5,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { loadSettings, type UiSettings } from "../../app/settings.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
@@ -27,6 +28,7 @@ export type ChatRealtimeState = {
   settings: UiSettings;
   sessionKey: string;
   chatMessages: unknown[];
+  chatQueue?: ChatQueueItem[];
   lastError?: string | null;
   chatError?: string | null;
   realtimeTalk: ChatRealtimeOwner;

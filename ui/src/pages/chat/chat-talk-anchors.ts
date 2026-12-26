@@ -1,5 +1,5 @@
 import { isChatHistoryEntryVisible } from "./chat-thread-facts.ts";
-import { persistedMessageEntryId } from "./chat-thread-items.ts";
+import { persistedMessageEntryId, talkInputKey } from "./chat-thread-item-identity.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 
 const historyAnchors = createTranscriptMemo<Map<string, string | null>>();
@@ -16,6 +16,10 @@ export function savedMessageAnchors(messages: readonly unknown[]) {
           previous = id;
         }
         anchors.set(id, previous);
+      }
+      const input = talkInputKey(messages[index]);
+      if (input) {
+        anchors.set(input, id ? previous : input);
       }
     }
     return anchors;

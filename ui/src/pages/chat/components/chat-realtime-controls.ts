@@ -1,11 +1,10 @@
 import { createMemo } from "solid-js";
-import { readChatThreadMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { resolveTalkRowAnchor, savedMessageAnchors } from "../chat-talk-anchors.ts";
 import { displayChatHistory } from "../chat-thread-facts.ts";
-import { isPendingSendMessage, persistedMessageEntryId } from "../chat-thread-items.ts";
+import { talkPlacementId } from "../chat-thread-item-identity.ts";
 import { endedTalkPlacements } from "../talk/conversation-state.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
@@ -15,7 +14,7 @@ const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
 const orderedTalkHistory = createTranscriptMemo<{
   messages: unknown[];
-  displayedTails?: ReadonlyMap<string, string | null>;
+  displayedTails?: ReadonlyMap<string, string>;
 }>();
 
 // Keep a caption ahead of later messages and notices, including when its
@@ -32,14 +31,8 @@ function savedCaptionPosition(
   let to = from;
   while (to > 0) {
     const row = result[to - 1];
-    const previous = persistedMessageEntryId(row);
+    const previous = talkPlacementId(row);
     if (!previous) {
-      // The typed bubble can still be waiting for its own history receipt.
-      const input = readChatThreadMessageIdentity(row);
-      if (input?.role === "user" && (input.id || isPendingSendMessage(row))) {
-        to--;
-        continue;
-      }
       return from;
     }
     if (previous === anchor) {
@@ -58,7 +51,7 @@ function savedCaptionPosition(
       // As for live speech, follow adjacent earlier captions even when the
       // reply started before the question saved and has a different anchor.
       for (let index = to - 2; index >= 0; index--) {
-        const before = persistedMessageEntryId(result[index]);
+        const before = talkPlacementId(result[index]);
         if (before === anchor) {
           return to;
         }
@@ -81,7 +74,7 @@ function savedCaptionPosition(
 function visibleTalkAnchor(
   { messages, messagesWithContext }: Pick<ChatThreadProps, "messages" | "messagesWithContext">,
   anchor: string,
-  displayedTails?: ReadonlyMap<string, string | null>,
+  displayedTails?: ReadonlyMap<string, string>,
 ) {
   const visible = savedMessageAnchors(messages);
   const start = visible.get(anchor);
@@ -93,11 +86,7 @@ function visibleTalkAnchor(
   ) {
     return null;
   }
-  const tail = start ? displayedTails?.get(start) : undefined;
-  // A provisional input has no saved ID yet. Keep new speech at the end.
-  if (tail === null) {
-    return undefined;
-  }
+  const tail = start && displayedTails?.get(start);
   return tail ? visible.get(tail) : start === undefined ? anchor : start;
 }
 
@@ -146,7 +135,7 @@ export function placeTalkCaptions(
     // Gateway activity placement needs the original sequence. Moving a saved
     // caption first can make an entire source look out of order.
     const result = displayChatHistory({ messages });
-    const displayedTails = new Map<string, string | null>();
+    const displayedTails = new Map<string, string>();
     // Before the first transcript ID arrives, grouping and live captions
     // already need the same displayed predecessors that a save will use.
     if (!anchors.size) {
@@ -158,16 +147,14 @@ export function placeTalkCaptions(
       }
     }
     for (let from = 1; from < result.length; from++) {
-      const id = persistedMessageEntryId(result[from]);
+      const id = talkPlacementId(result[from]);
       if (!id) {
         continue;
       }
       let anchor = anchors.get(id);
       if (anchor && displayedTails.has(anchor)) {
-        anchor = displayedTails.get(anchor) ?? undefined;
-        if (anchor) {
-          anchors.set(id, anchor);
-        }
+        anchor = displayedTails.get(anchor)!;
+        anchors.set(id, anchor);
       }
       if (anchor === undefined) {
         continue;
@@ -176,7 +163,10 @@ export function placeTalkCaptions(
       if (to < from) {
         // New captions reference the raw history tail. If this row moved up,
         // later speech follows the row that was already visible below it.
-        displayedTails.set(id, persistedMessageEntryId(result[from - 1]));
+        const tail = talkPlacementId(result[from - 1]);
+        if (tail) {
+          displayedTails.set(id, tail);
+        }
         result.splice(to, 0, ...result.splice(from, 1));
       }
     }
