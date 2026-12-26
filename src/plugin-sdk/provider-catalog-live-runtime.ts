@@ -73,6 +73,7 @@ export {
   readLiveModelCatalogBooleanField,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
+  readLiveModelContextWindow,
 } from "./provider-catalog-live-normalize.internal.js";
 export {
   listProviderCatalogSnapshotEntries,

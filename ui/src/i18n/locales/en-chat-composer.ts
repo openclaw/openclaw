@@ -11,6 +11,9 @@ const catalog = {
       textOnlySuggestions: "Suggestions are text only.",
       composerInput: "Chat composer",
       workspaceRemoved: "This conversation’s workspace was removed.",
+      workspaceRestoring: "Restoring workspace…",
+      workspaceUnavailableDetail:
+        "OpenClaw can’t restore this conversation’s workspace automatically. Ask an administrator to recover the original workspace, or start a new conversation.",
       predictionHint: "Tab to complete",
       predictionAvailable:
         "Suggested message: {text}. Press Tab to use it, or Escape to dismiss. It won’t be sent automatically.",

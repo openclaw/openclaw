@@ -6,6 +6,7 @@ import type {
 import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
+import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import {
   disposeQuestionPromptState,
@@ -49,7 +50,11 @@ import { resolveSidebarPanelShortcut } from "./chat-pane-panel-shortcuts.ts";
 import { openPreferredSidebarPanel, releaseAttachmentWorkspaceOwner } from "./chat-pane-rails.ts";
 import { ChatPaneSessionObservation } from "./chat-pane-session-observation.ts";
 import { createChatPaneSessionPanelToggles } from "./chat-pane-session-panel-toggle.ts";
-import { focusChatComposerFromKeydown, stopChatRunFromEscape } from "./chat-pane-shared.ts";
+import {
+  chatEditorHasFocus,
+  focusChatComposerFromKeydown,
+  stopChatRunFromEscape,
+} from "./chat-pane-shared.ts";
 import { resolveSidebarLayoutForBoard } from "./chat-pane-sidebar-layout.ts";
 import * as startupSubscriptions from "./chat-pane-startup-subscriptions.ts";
 import type { ChatPaneInputChanges } from "./chat-pane-state-owner.ts";
@@ -202,8 +207,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
 
   stageSelectionComment(annotation: ChatSelectionAnnotation): boolean {
     const state = this.state;
+    const session = state && selectedChatSessionRow(state);
     return Boolean(
       state &&
+      !(session && sessionParticipationBlocked(session)) &&
       stageChatSelectionComment(
         { ...annotation, destinationSessionKey: state.sessionKey },
         this.chatState.attachmentInputProps(state),
@@ -262,7 +269,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           ...state.chatAttachments.filter((attachment) => !attachment.workContext),
           createChatWorkContextAttachment(context),
         ]);
-      if (this.presented) {
+      if (context.focusComposer && this.presented && !chatEditorHasFocus(this.element)) {
         this.focusComposerInput();
       }
     })();

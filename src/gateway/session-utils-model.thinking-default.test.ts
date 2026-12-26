@@ -251,6 +251,25 @@ it.each([undefined, "ultra"] as const)(
   },
 );
 
+it("reads the menu and default from one provider answer per projection", () => {
+  const resolve = vi
+    .fn<PreparedThinkingPolicy["resolve"]>()
+    .mockReturnValueOnce({ levels: [{ id: "low" }, { id: "high" }], defaultLevel: "low" })
+    .mockReturnValue({ levels: [{ id: "high" }], defaultLevel: "high" });
+  const params = {
+    ...mainThinking,
+    provider: "logical",
+    model: "Reasoner",
+    modelCatalog: [policyEntry("logical", resolve)],
+  };
+  const first = thinkingProfile(params);
+  expect(first.thinkingLevels.map(({ id }) => id)).toEqual(["low", "high", "ultra"]);
+  expect(first.thinkingDefault).toBe("low");
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(thinkingProfile(params).thinkingDefault).toBe("high");
+  expect(resolve).toHaveBeenCalledTimes(2);
+});
+
 it("keeps logical defaults separate from donor levels", () => {
   const logicalPolicy: PreparedThinkingPolicy["resolve"] = () => ({
     levels: [{ id: "off" }, { id: "medium" }, { id: "high" }],

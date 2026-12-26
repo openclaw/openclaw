@@ -9,11 +9,11 @@ import { resolveTarget } from "./target.js";
 
 const packNpmSpecToArchive = vi.hoisted(() => vi.fn());
 const npmView = vi.hoisted(() => vi.fn());
-const resolveExecutablePath = vi.hoisted(() => vi.fn((): string | undefined => "/usr/bin/npm"));
+const isExecutableFile = vi.hoisted(() => vi.fn(() => true));
 
 vi.mock("../infra/executable-path.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/executable-path.js")>()),
-  resolveExecutablePath,
+  isExecutableFile,
 }));
 
 vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
@@ -68,7 +68,7 @@ it.skipIf(process.versions.bun)(
   "reads the public registry directly when npm is not installed",
   async () => {
     npmView.mockClear();
-    resolveExecutablePath.mockReturnValueOnce(undefined);
+    isExecutableFile.mockReturnValueOnce(false).mockReturnValueOnce(false);
     http.intercept({
       url: "https://registry.npmjs.org/openclaw/latest",
       reply: { json: { version: "2026.12.4", engines: { node: ">=24" } } },
@@ -133,4 +133,17 @@ it("stages a local npm-packed archive without packing it again", async () => {
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+it("keeps the database limits of the exact extended-stable release", async () => {
+  const schemaVersions = { state: 40, agent: 42 };
+  for (const target of ["extended-stable", "2026.11.34"]) {
+    http.intercept({
+      url: `https://registry.npmjs.org/openclaw/${target}`,
+      reply: { json: { version: "2026.11.34", openclaw: { schemaVersions } } },
+    });
+  }
+  await expect(
+    resolveTarget({ kind: "package", channel: "extended-stable" }),
+  ).resolves.toMatchObject({ version: "2026.11.34", schemaVersions });
 });

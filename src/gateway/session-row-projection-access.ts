@@ -1,6 +1,10 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { SessionRowProjectionBinding } from "./session-row-projection-binding.js";
+import type { Lookup } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { resolveIncognitoSessionStoreKey } from "./session-store-key.js";
 
 const projections = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionRowProjectionOwners"),
@@ -40,4 +44,33 @@ export function requireSessionRowProjection(context?: { sessionRowProjectionOwne
     throw new Error("Session projection is unavailable before Gateway startup completes");
   }
   return projection;
+}
+
+export function captureIncognitoEventOwner(
+  cfg: OpenClawConfig,
+  projection: SessionRowProjection | undefined,
+  target: Lookup,
+) {
+  const key = resolveIncognitoSessionStoreKey(cfg, target.agentId, target.key);
+  if (!key) {
+    return undefined;
+  }
+  const query = { key, agentId: target.agentId };
+  return { projection, query, record: projection?.captureIncognitoEvent(query) };
+}
+
+export type IncognitoEventOwner = ReturnType<typeof captureIncognitoEventOwner>;
+
+export function isCurrentIncognitoEvent(
+  owner: NonNullable<IncognitoEventOwner>,
+  projection: SessionRowProjection | undefined,
+  read: SessionRowReadView | undefined | "unprepared",
+) {
+  return Boolean(
+    projection &&
+    owner.projection === projection &&
+    owner.record &&
+    projection.isCurrent(owner.record) &&
+    (read === "unprepared" || read?.describe(owner.query, owner.record)),
+  );
 }

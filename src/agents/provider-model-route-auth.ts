@@ -319,17 +319,20 @@ export function selectProviderModelRouteAuth(params: {
     (params.resolution.routes.length === 1
       ? params.resolution.routes[0]?.authRequirement
       : undefined);
-  const preference = params.resolution.preferredAuthRequirement;
-  const keepAuthRequirement =
+  const fencedPlan =
     params.resolution.keepAuthRequirement === true &&
     !configuredRequirement &&
     params.sourcePlan.kind === "automatic" &&
-    !params.sourcePlan.profiles.explicitOrder;
+    !params.sourcePlan.profiles.explicitOrder
+      ? params.sourcePlan
+      : undefined;
+  const pin = fencedPlan?.preserveProfilePriority ? fencedPlan.orderedProfiles[0] : undefined;
+  const preference =
+    (pin && routeForMode(params.resolution, pin.mode, pin.authRequirement)?.authRequirement) ??
+    params.resolution.preferredAuthRequirement;
   const preferredRequirement =
-    keepAuthRequirement &&
     preference &&
-    params.sourcePlan.kind === "automatic" &&
-    params.sourcePlan.orderedProfiles.some(
+    fencedPlan?.orderedProfiles.some(
       (profile) =>
         routeForMode(params.resolution, profile.mode, profile.authRequirement)?.authRequirement ===
         preference,
@@ -440,7 +443,7 @@ export function selectProviderModelRouteAuth(params: {
     ...routeProfileAttempts.filter(
       (attempt) => attempt.route.authRequirement === winner?.route.authRequirement,
     ),
-    ...(!keepAuthRequirement
+    ...(!fencedPlan
       ? routeProfileAttempts.filter(
           (attempt) => attempt.route.authRequirement !== winner?.route.authRequirement,
         )

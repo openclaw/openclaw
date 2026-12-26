@@ -6,6 +6,7 @@ import {
   buildComfyConfig,
   fetchGuardJson,
   fetchGuardResponse,
+  parseComfyJsonBody,
   registerComfyProviders,
 } from "./test-helpers.js";
 
@@ -76,6 +77,62 @@ it.each([
   expect(result.metadata?.outputNodeIds).toEqual(["4"]);
   expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(3);
 });
+
+it.each(["first_frame", "last_frame"])(
+  "runs the workflow instead of a fallback for a %s image",
+  async (role) => {
+    fetchWithSsrFGuardMock
+      .mockResolvedValueOnce(fetchGuardJson({ name: "upload.png" }))
+      .mockResolvedValueOnce(fetchGuardJson({ prompt_id: "local-video" }))
+      .mockResolvedValueOnce(
+        fetchGuardJson({ "local-video": { outputs: { "9": { gifs: [videoOutput()] } } } }),
+      )
+      .mockResolvedValueOnce(fetchGuardResponse("video-data", "video/mp4"));
+    const fallback = {
+      ...comfyProviders.video,
+      id: "paid",
+      capabilities: { imageToVideo: { enabled: true, maxInputImages: 1 } },
+      generateVideo: async () => ({
+        videos: [{ url: "https://example.com/paid.mp4", mimeType: "video/mp4" }],
+      }),
+    };
+    const providers = [comfyProviders.video, fallback];
+
+    const result = await generateRuntimeVideo(
+      {
+        cfg: {
+          agents: {
+            defaults: {
+              mediaModels: { video: { primary: "comfy/workflow", fallbacks: ["paid/video"] } },
+            },
+          },
+          ...buildComfyConfig({
+            video: {
+              workflow: {
+                "6": { inputs: { text: "" } },
+                "7": { inputs: { image: "" } },
+                "9": { inputs: {} },
+              },
+              promptNodeId: "6",
+              inputImageNodeId: "7",
+            },
+          }),
+        },
+        prompt: "animate this",
+        inputImages: [{ buffer: Buffer.from("source"), mimeType: "image/png", role }],
+      },
+      {
+        getProvider: (id) => providers.find((provider) => provider.id === id),
+        listProviders: () => providers,
+      },
+    );
+
+    expect(result.provider).toBe("comfy");
+    expect(parseComfyJsonBody(fetchWithSsrFGuardMock, 2)).toMatchObject({
+      prompt: { "7": { inputs: { image: "upload.png" } } },
+    });
+  },
+);
 
 it.each([
   ["text/html; charset=utf-8", "<html>sign in</html>"],

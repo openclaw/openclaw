@@ -26,6 +26,7 @@ import {
   type SessionListModelFactsLookup,
 } from "./session-list-target.js";
 import * as modelFacts from "./session-row-model-facts.js";
+import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import {
   projectGatewaySessionActiveRun,
@@ -82,7 +83,6 @@ function searchFixture(
         source: { entry: targets.get(key)!.entry, readSourceEntry: () => undefined },
         ...extraFacts?.(key),
       }),
-    agentKeyRuntimeMayMatch: () => params.modelSearchMayMatch!("agent:"),
     modelSearchMayMatch: (search) =>
       modelFacts.prepareSessionRowModelSearch({
         cfg: params.cfg,
@@ -114,6 +114,29 @@ test("rejects metadata misses before checking access once model fields cannot ma
   };
   expect(searchKeys(params)).toEqual([visible]);
   expect(disclosed).toEqual(["agent:main:first", visible, hidden]);
+});
+
+test("key searches skip unrelated targets but keep title matches and check access in order", () => {
+  const key = "agent:main:review";
+  const other = "agent:main:notes";
+  const hidden = `${key}-private`;
+  const { params } = searchFixture(
+    [
+      ["agent:main:unrelated", { sessionId: "other", updatedAt: now }],
+      [other, { sessionId: "notes", updatedAt: now, label: "Agent — Main Review" }],
+      [hidden, { sessionId: "hidden", updatedAt: now }],
+      [key, { sessionId: "review", updatedAt: now }],
+    ],
+    { opts: { search: other } },
+  );
+  expect(searchKeys(params)).toEqual([other]);
+  using targets = vi.spyOn(params, "getTarget");
+  params.opts.search = key;
+  params.entryFilter = (candidate) => candidate !== hidden;
+  expect(searchKeys(params)).toEqual([other, key]);
+  expect(targets).toHaveBeenCalledTimes(3);
+  params.identityNames = new Map([["main", key]]);
+  expect(searchKeys(params)).toEqual(["agent:main:unrelated", other, key]);
 });
 
 test("a tool page scans through one lookahead match and leaves full roster reads exhaustive", () => {
@@ -271,10 +294,7 @@ test("keeps model search vocabulary across display-only row updates", () => {
   const { params } = searchFixture([[key, entry]], { cfg });
   onTestFinished(() => reader.dispose());
   using preparations = vi.spyOn(modelFacts, "prepareSessionRowModelSearch");
-  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
-  expect(preparations).not.toHaveBeenCalled();
   expect(reader.modelSearchMayMatch("first-model")).toBe(true);
-  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(false);
   expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
   expect(preparations).toHaveBeenCalledOnce();
   reader.setEntry(key, { ...entry, label: "new title", updatedAt: 2 });
@@ -282,8 +302,6 @@ test("keeps model search vocabulary across display-only row updates", () => {
   expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
   expect(preparations).toHaveBeenCalledOnce();
   reader.setEntry(key, { ...entry, model: "next-model" });
-  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
-  expect(preparations).toHaveBeenCalledOnce();
   expect(reader.modelSearchMayMatch("next-model")).toBe(true);
   expect(reader.modelSearchMayMatch("first-model")).toBe(false);
   expect(preparations).toHaveBeenCalledTimes(2);
@@ -320,6 +338,55 @@ test("keeps model search vocabulary across display-only row updates", () => {
       expect(preparations).toHaveBeenCalledTimes(scans);
     });
   }
+});
+
+test("keeps model search vocabulary until a subagent run adds a model", () => {
+  const cfg = { agents: { defaults: { model: "fixture/auto-model" } } };
+  const run = (runId: string, model: string, startedAt = now - 1000) => ({
+    runId,
+    childSessionKey: `agent:main:subagent:${runId}`,
+    requesterSessionKey: "agent:main:parent",
+    requesterDisplayKey: "parent",
+    task: "Synthetic search",
+    cleanup: "keep" as const,
+    createdAt: now - 2000,
+    model,
+    execution: { status: "running" as const, startedAt },
+  });
+  const first = run("first", "fixture/first-model");
+  let subagentRuns = buildSubagentRunReadIndexFromRuns({
+    runs: new Map([[first.runId, first]]),
+    inMemoryRuns: [first],
+    now,
+  });
+  const change = (next: ReturnType<typeof run>) => {
+    const changes = new Map([[next.runId, next]]);
+    const previous = subagentRuns.revision;
+    subagentRuns = subagentRuns.patch(changes, changes, now);
+    expect(subagentRuns.revision).not.toBe(previous);
+  };
+  const metadata = buildSessionListRowMetadataContext({ now, subagentRuns });
+  const reader = createSessionRowModelFactsReader({
+    rows: new Map(),
+    rowsForKey: () => [],
+    dirty: new Set(),
+    onFactsChange: () => {},
+    readSourceEntry: () => undefined,
+    state: () => ({ cfg, modelCatalog: undefined, rowContext: { ...metadata, subagentRuns } }),
+  });
+  using preparations = vi.spyOn(modelFacts, "prepareSessionRowModelSearch");
+  expect(reader.modelSearchMayMatch("first-model")).toBe(true);
+  expect(reader.modelSearchMayMatch("second-model")).toBe(false);
+  for (let index = 1; index <= 3; index++) {
+    change(run("first", "fixture/first-model", now - index));
+    change(run(`sibling-${index}`, "fixture/first-model"));
+    expect(reader.modelSearchMayMatch("first-model")).toBe(true);
+    expect(reader.modelSearchMayMatch("second-model")).toBe(false);
+  }
+  expect(preparations).toHaveBeenCalledOnce();
+  change(run("second", "fixture/second-model"));
+  expect(reader.modelSearchMayMatch("second-model")).toBe(true);
+  expect(preparations).toHaveBeenCalledTimes(2);
 });
 
 test("native models and prepared runtime labels outside the catalog retain their matches", () => {
@@ -388,8 +455,8 @@ test("native models and prepared runtime labels outside the catalog retain their
   params.projectActiveRun = () => ({ active: true });
   expect(assertSearch("running", 0)).toBe(true);
   acp.backend = "agent:fixture-runtime";
-  params.opts = { search: acp.backend };
-  expect(searchKeys(params)).toEqual([key]);
+  expect(assertSearch(acp.backend, 0)).toBe(false);
+  expect(assertSearch("agent:main:fix", 0)).toBe(true);
   expect(policies).not.toHaveBeenCalled();
 });
 
@@ -451,8 +518,8 @@ function eagerSearchFields(params: SessionListFilterParams, key: string, entry: 
     );
     modelFields(source.selectedModel ?? {});
     modelFields(source.rowModelIdentity);
+    models.push(formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime));
   }
-  models.push(formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime));
   return { fields: [...fields, ...models], models, titles };
 }
 

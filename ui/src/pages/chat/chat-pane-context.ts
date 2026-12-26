@@ -233,13 +233,14 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     );
     const overlays = this.context.overlays;
     const snapshot = overlays?.snapshot;
-    const inlineApproval = visible
+    const { inlineApproval, hasOwnApproval } = visible
       ? currentInlineSessionApproval(state, agentId, snapshot?.approvalQueue, matchesConversation)
-      : null;
+      : { inlineApproval: null, hasOwnApproval: false };
     return {
       gatewayQuestionPrompts: this.questionProjection.prompts,
       gatewayQuestionSources: this.questionProjection.sources,
       inlineApproval,
+      hasOwnApproval,
       participantApproval: visible
         ? currentParticipantSessionApproval(
             state,
@@ -265,8 +266,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           : undefined,
       onApprovalDecision:
         overlays && visible
-          ? (approvalId: string, decision: ExecApprovalDecision, ...note: [string?]) =>
-              overlays.decideApproval(decision, approvalId, inlineApproval ?? undefined, ...note)
+          ? (approvalId: string, decision: ExecApprovalDecision) =>
+              overlays.decideApproval(decision, approvalId, inlineApproval ?? undefined)
           : undefined,
     };
   }

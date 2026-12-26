@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatType } from "../channels/chat-type.js";
@@ -28,6 +29,7 @@ import {
   resolveWorkspaceBootstrapPath,
   WORKSPACE_BOOTSTRAP_FILENAMES,
 } from "./workspace-bootstrap-policy.js";
+import { isUnreadableWorkspaceBootstrapFile } from "./workspace-bootstrap-read.js";
 import { loadPersonalUserBootstrapFile } from "./workspace-personal-bootstrap.js";
 import { isFileMemoryStarter, loadOptionalWorkspaceTemplate } from "./workspace-template-load.js";
 import {
@@ -156,6 +158,36 @@ type BootstrapFileResolutionParams = {
   readOnlyState?: boolean;
 };
 
+// Every runtime renders the file content, so the precedence travels with it.
+const SHARED_AGENTS_NOTICE =
+  "These instructions are shared by several agents. The agent workspace AGENTS.md overrides them where they conflict.";
+
+async function loadSharedAgentsFile(
+  sharedAgentsDir: string,
+  warn?: (message: string) => void,
+): Promise<WorkspaceBootstrapFile | undefined> {
+  // The operator chose this file, and ~/.agents/AGENTS.md is commonly a dotfiles symlink.
+  // Read it from its real directory because the guarded loader rejects links that leave theirs.
+  const realPath = await fs
+    .realpath(path.join(sharedAgentsDir, DEFAULT_AGENTS_FILENAME))
+    .catch(() => undefined);
+  const rootPath = realPath && path.dirname(realPath);
+  const file =
+    rootPath && path.basename(realPath) === DEFAULT_AGENTS_FILENAME
+      ? (await loadWorkspaceBootstrapFiles(rootPath, [DEFAULT_AGENTS_FILENAME]))[0]
+      : undefined;
+  if (!file || file.missing) {
+    warn?.(`shared AGENTS.md not found in ${sharedAgentsDir}`);
+    return undefined;
+  }
+  file.origin = { kind: "other", rootPath };
+  file.sharedAgents = true;
+  if (file.content?.trim() && !isUnreadableWorkspaceBootstrapFile(file)) {
+    file.content = `${SHARED_AGENTS_NOTICE}\n\n${file.content}`;
+  }
+  return file;
+}
+
 type BootstrapHookApplication = "none" | "registered" | { projected: WorkspaceBootstrapFile[] };
 
 export async function resolveBootstrapFilesForPreparation(
@@ -221,12 +253,12 @@ async function resolveBootstrapFiles(
   const sessionAgentId =
     params.agentId ??
     (params.sessionKey ? resolveAgentIdFromSessionKey(params.sessionKey) : undefined);
-  const configuredSharedUserDir =
-    params.config && sessionAgentId
-      ? resolveAgentConfig(params.config, sessionAgentId)?.sharedUserDir
-      : undefined;
-  const sharedUserDir = configuredSharedUserDir && resolveUserPath(configuredSharedUserDir);
-  const [workspaceSetupCompleted, rawFiles, sharedUserFiles, personalFile] =
+  const agentConfig =
+    params.config && sessionAgentId ? resolveAgentConfig(params.config, sessionAgentId) : undefined;
+  const sharedUserDir = agentConfig?.sharedUserDir && resolveUserPath(agentConfig.sharedUserDir);
+  const sharedAgentsDir =
+    agentConfig?.sharedAgentsDir && resolveUserPath(agentConfig.sharedAgentsDir);
+  const [workspaceSetupCompleted, rawFiles, sharedUserFiles, sharedAgentsFile, personalFile] =
     await settleCurrentReadPreparations([
       isWorkspaceSetupCompletedForContext(params.workspaceDir, params.readOnlyState),
       loadWorkspaceBootstrapFiles(
@@ -236,6 +268,7 @@ async function resolveBootstrapFiles(
           : undefined,
       ),
       sharedUserDir ? loadWorkspaceBootstrapFiles(sharedUserDir, [DEFAULT_USER_FILENAME]) : [],
+      sharedAgentsDir ? loadSharedAgentsFile(sharedAgentsDir, params.warn) : undefined,
       loadPersonalUserBootstrapFile(
         personalWorkspaceDir,
         params.bootstrapUserProfileId,
@@ -260,6 +293,9 @@ async function resolveBootstrapFiles(
   const userIndex = rawFiles.findIndex((file) => file.name === DEFAULT_USER_FILENAME);
   if (personalFile) {
     rawFiles.splice(userIndex < 0 ? rawFiles.length : userIndex + 1, 0, personalFile);
+  }
+  if (sharedAgentsFile) {
+    rawFiles.push(sharedAgentsFile);
   }
   const rootMemoryFile = rawFiles.find(
     (file) => file.name === DEFAULT_MEMORY_FILENAME && !file.missing,

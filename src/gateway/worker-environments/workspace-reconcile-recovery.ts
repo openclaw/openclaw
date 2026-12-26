@@ -272,7 +272,17 @@ async function writeWorkspacePatch(root: string, baseTree: string, currentTree: 
   const outputPath = path.join(root, ".git", "workspace.patch");
   await writeWorkspaceGitOutput({
     root,
-    args: ["diff", "--binary", "--full-index", "--no-renames", baseTree, currentTree, "--"],
+    args: [
+      "diff-tree",
+      "-r",
+      "-p",
+      "--binary",
+      "--full-index",
+      "--no-renames",
+      baseTree,
+      currentTree,
+      "--",
+    ],
     outputPath,
     maxBytes: MAX_RECONCILIATION_TOTAL_BYTES,
     limitError: "Cloud workspace patch exceeds its byte limit",

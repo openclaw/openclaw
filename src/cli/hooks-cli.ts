@@ -325,15 +325,25 @@ async function loadHooksReport<T>(
 ): Promise<T | undefined> {
   const signal = getAsyncWorkSignal();
   const config = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
-  const target = resolveHooksReportTarget(config, agentId);
-  const { callGateway } = await import("../gateway/call.js");
+  const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  const requested = agentId?.trim();
+  const local = await isImplicitLocalGatewayTarget({ config });
+  const explicit = local || !requested ? undefined : normalizeAgentIdSelectorStrict(requested);
+  let target: HooksReportTarget | undefined;
+  let rpcAgentId: string;
+  if (explicit?.ok) {
+    rpcAgentId = explicit.value;
+  } else {
+    target = resolveHooksReportTarget(config, agentId);
+    rpcAgentId = target.agentId;
+  }
   let report: HookStatusReport;
   try {
     report = await callGateway<HookStatusReport>({
       config,
       method: "hooks.status",
       signal,
-      params: { agentId: target.agentId },
+      params: { agentId: rpcAgentId },
       timeoutMs: GATEWAY_HOOKS_STATUS_TIMEOUT_MS,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       mode: GATEWAY_CLIENT_MODES.CLI,
@@ -343,6 +353,7 @@ async function loadHooksReport<T>(
       return undefined;
     }
     if (
+      !target ||
       !(await canFallbackToImplicitLocalGateway({
         config,
         error,
@@ -495,10 +506,13 @@ export function registerHooksCli(program: Command): void {
       .command(`${enabled ? "enable" : "disable"} <name>`)
       .description(enabled ? "Enable a hook" : "Disable a hook")
       .option("--agent <id>", "Agent id whose workspace to inspect")
-      .action(async (name, _opts: { agent?: string }, command: Command) =>
-        runOneShotHooksCliAction(async () => {
+      .option("--json", "Output as JSON", false)
+      .action(async (name, opts: HooksReportOptions, command: Command) => {
+        const json = hasJsonOutput(opts);
+        const failureOwner = json ? "root" : "command";
+        return runOneShotHooksCliAction(async () => {
           const agentId = resolveOptionFromCommand<string>(command, "agent");
-          return await runWithLocalStateOwner({
+          const selectedHook = await runWithLocalStateOwner({
             method: `hooks.${enabled ? "enable" : "disable"}`,
             params: {},
             target: `hook "${name}"`,
@@ -544,21 +558,26 @@ export function registerHooksCli(program: Command): void {
                         },
                       },
                     };
-                    return { nextConfig, result: { name: hook.name, emoji: hook.emoji } };
+                    return { nextConfig, result: hook };
                   }),
               });
-              const selectedHook = expectDefined(committed.result, "hook mutation result");
-              const prefix = enabled
-                ? `${theme.success("✓")} Enabled hook:`
-                : theme.warn(decorativePrefix("⏸", "Disabled hook:"));
-              const formattedName = selectedHook.emoji
-                ? `${terminalText`${selectedHook.emoji} `}${theme.command(terminalText`${selectedHook.name}`)}`
-                : decorativePrefix("🔗", theme.command(terminalText`${selectedHook.name}`));
-              defaultRuntime.log(`${prefix} ${formattedName}`);
+              return expectDefined(committed.result, "hook mutation result");
             },
           });
-        }),
-      );
+          if (json) {
+            const { name: hookName, hookKey } = selectedHook;
+            defaultRuntime.writeJson({ name: hookName, hookKey, enabled });
+            return;
+          }
+          const prefix = enabled
+            ? `${theme.success("✓")} Enabled hook:`
+            : theme.warn(decorativePrefix("⏸", "Disabled hook:"));
+          const formattedName = selectedHook.emoji
+            ? `${terminalText`${selectedHook.emoji} `}${theme.command(terminalText`${selectedHook.name}`)}`
+            : decorativePrefix("🔗", theme.command(terminalText`${selectedHook.name}`));
+          defaultRuntime.log(`${prefix} ${formattedName}`);
+        }, failureOwner);
+      });
   }
 
   hooks
