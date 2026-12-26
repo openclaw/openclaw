@@ -274,6 +274,72 @@ struct WatchRealtimeMediaTests {
         }
     }
 
+    @Test func `a system-reported proxy path keeps the requested ICE route`() throws {
+        typealias Route = WatchRealtimeTransport.Route
+        let provider = NWEndpoint.hostPort(host: "198.51.100.20", port: 3478)
+        let sibling = NWEndpoint.hostPort(host: "198.51.100.21", port: 3478)
+        let tunnelProxy = NWEndpoint.hostPort(host: "fd74:6572:6d6e:7573::2", port: 63868)
+        let tunnelPath = Route(source: .hostPort(host: "fd74:6572:6d6e:7573::1", port: 62224), destination: tunnelProxy)
+        let tunnelCandidate = NWEndpoint.hostPort(host: "192.0.0.6", port: 62224)
+        let discovered = try WatchRealtimeTransport.readyRoute(
+            .discover(source: .hostPort(host: "192.0.0.6", port: .any), destination: provider),
+            path: tunnelPath,
+            proxy: tunnelProxy,
+            localCandidates: [])
+        #expect(discovered == Route(source: tunnelCandidate, destination: provider))
+        let crossPair = Route(source: tunnelCandidate, destination: sibling)
+        let retained = try WatchRealtimeTransport.readyRoute(
+            .exact(crossPair),
+            path: tunnelPath,
+            proxy: tunnelProxy,
+            localCandidates: [tunnelCandidate])
+        #expect(retained == crossPair)
+
+        let lanProxy = NWEndpoint.hostPort(host: "192.0.2.198", port: 63868)
+        let lanSource = NWEndpoint.hostPort(host: "192.0.2.97", port: 55176)
+        let sameHost = try WatchRealtimeTransport.readyRoute(
+            .discover(source: .hostPort(host: "192.0.2.97", port: .any), destination: provider),
+            path: Route(source: lanSource, destination: lanProxy),
+            proxy: lanProxy,
+            localCandidates: [])
+        #expect(sameHost == Route(source: lanSource, destination: provider))
+    }
+
+    @Test func `a remote address the system did not report as its proxy still ends the flow`() throws {
+        typealias Route = WatchRealtimeTransport.Route
+        let provider = NWEndpoint.hostPort(host: "198.51.100.20", port: 3478)
+        let requested = NWEndpoint.hostPort(host: "192.0.2.97", port: .any)
+        let source = NWEndpoint.hostPort(host: "192.0.2.97", port: 55176)
+        let other = NWEndpoint.hostPort(host: "192.0.2.198", port: 63868)
+        let direct = Route(source: source, destination: provider)
+        let discover = WatchRealtimeTransport.Binding.discover(source: requested, destination: provider)
+        #expect(try WatchRealtimeTransport
+            .readyRoute(discover, path: direct, proxy: nil, localCandidates: []) == direct)
+        for proxy in [nil, provider] {
+            #expect(throws: WatchRealtimeMediaError.self) {
+                try WatchRealtimeTransport.readyRoute(
+                    discover,
+                    path: Route(source: source, destination: other),
+                    proxy: proxy,
+                    localCandidates: [])
+            }
+        }
+        #expect(throws: WatchRealtimeMediaError.self) {
+            try WatchRealtimeTransport.readyRoute(
+                discover,
+                path: Route(source: .hostPort(host: "192.0.2.98", port: 55176), destination: provider),
+                proxy: nil,
+                localCandidates: [])
+        }
+        #expect(throws: WatchRealtimeMediaError.self) {
+            try WatchRealtimeTransport.readyRoute(
+                .exact(direct),
+                path: Route(source: source, destination: other),
+                proxy: other,
+                localCandidates: [])
+        }
+    }
+
     @Test func `native Opus encodes raw RTP and decodes variable packet durations`() throws {
         let codec = try WatchOpusCodec()
         var packets = 0
