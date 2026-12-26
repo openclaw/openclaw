@@ -113,7 +113,9 @@ it("says when this browser cannot use its own keys, and commits nothing", async 
   };
   vi.stubGlobal("navigator", { serviceWorker: { controller } });
   const request = vi.fn().mockResolvedValue({ statement });
-  const failure = await signedMembership(request, membership, params).catch((error) => error);
+  const failure = await signedMembership(request, membership, params).catch(
+    (error: unknown) => error,
+  );
   expect(failure).toMatchObject({ code: "device_keys_unusable" });
   expect(peopleError(failure, "update", (text) => text).message).toContain("nothing was changed");
   await expect(signedMembership(request, membership, params)).rejects.toThrow("expired");
