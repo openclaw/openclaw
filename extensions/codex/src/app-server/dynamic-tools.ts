@@ -90,6 +90,7 @@ import type {
   CodexDynamicToolSpec,
 } from "./protocol.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
+import type { ReadAudioStore } from "./read-audio.js";
 import {
   prepareCodexRemoteWorkspaceMessageMedia,
   resolveCodexMediaSourceUrls,
@@ -118,7 +119,7 @@ type CodexToolResultHookContext = Pick<
 >;
 
 export type CodexDynamicToolBridge = {
-  readAudio?: import("./read-audio.js").ReadAudioStore;
+  readAudio?: ReadAudioStore;
   availableTools: AnyAgentTool[];
   callableTools: AnyAgentTool[];
   availableSpecs: CodexDynamicToolSpec[];
@@ -149,7 +150,7 @@ export type CodexDynamicToolBridge = {
 };
 
 export function createCodexDynamicToolBridge(params: {
-  readAudio?: import("./read-audio.js").ReadAudioStore;
+  readAudio?: ReadAudioStore;
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
   registeredSpecs?: readonly CodexDynamicToolSpec[];

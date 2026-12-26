@@ -2686,6 +2686,7 @@ src/config/sessions/session-transcript-append-postimage.ts
 src/config/sessions/session-transcript-active-facts.ts
 src/config/sessions/session-transcript-fts.ts
 src/config/sessions/session-transcript-index-postgres.ts
+src/config/sessions/session-deleted-state-key.ts
 src/config/sessions/session-transcript-index.ts
 src/config/sessions/session-transcript-projection-append.ts
 src/config/sessions/session-transcript-projection-rebuild.ts

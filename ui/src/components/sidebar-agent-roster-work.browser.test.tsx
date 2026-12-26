@@ -28,7 +28,11 @@ async function prepareRoster(count: number, pinnedAgentIds: string[] = []) {
   }
   sidebar.sidebarAgentsMode = "roster";
   await settleRoster(sidebar);
-  return { agents, context, owner: getAppSidebarOwner(sidebar.hostElement)! };
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await waitForSolid(() =>
+    expect(owner.sessionData.rosterSnapshot?.cards).toHaveLength(agents.length),
+  );
+  return { agents, context, owner };
 }
 
 async function mountViewport(pinnedAgentIds: string[] = []) {
@@ -53,7 +57,12 @@ async function mountViewport(pinnedAgentIds: string[] = []) {
             subscribeScroll: () => () => {},
           }}
         >
-          <SidebarAgentRoster host={owner} active={true} sections={[]} />
+          <SidebarAgentRoster
+            host={owner}
+            active={true}
+            roster={owner.sessionData.rosterSnapshot}
+            sections={[]}
+          />
         </SidebarScrollContext>
       </div>
     </ApplicationProvider>
@@ -84,7 +93,12 @@ it("indexes sections once across a large mounted roster", async () => {
   );
   const mounted = mountSolid(() => (
     <ApplicationProvider value={context}>
-      <SidebarAgentRoster host={owner} active={true} sections={sections} />
+      <SidebarAgentRoster
+        host={owner}
+        active={true}
+        roster={owner.sessionData.rosterSnapshot}
+        sections={sections}
+      />
     </ApplicationProvider>
   ));
   await waitForSolid(() =>

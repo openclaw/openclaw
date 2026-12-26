@@ -343,7 +343,7 @@ export function captureExecRequestCancellation(
   return {
     owners: [...owners],
     requestRunIds: [...new Set([...owners].flatMap((owner) => Array.from(owner.turnRunIds)))],
-    cancel(select: (identity: ExecRequestIdentity) => boolean = () => true) {
+    cancel(select: (identity: ExecRequestIdentity) => boolean = () => true, reason?: unknown) {
       if (cancelled || owners.size === 0) {
         return false;
       }
@@ -359,11 +359,11 @@ export function captureExecRequestCancellation(
       const wakes = serviceWakes.filter((session) =>
         session.wakeOwners?.some((owner) => owners.has(owner)),
       );
+      const newlyCancelled = wakes.length > 0 || [...owners].some((owner) => !owner.signal.aborted);
+      cancelExecRequestOwners([...owners], reason);
       if (wakes.length) {
         wakeSettlement = Promise.allSettled(retireExecExitWakes(wakes));
       }
-      const newlyCancelled = wakes.length > 0 || [...owners].some((owner) => !owner.signal.aborted);
-      cancelExecRequestOwners([...owners]);
       for (const session of listExecSessionsForCancellation().filter(matching)) {
         removeNotifyOnExit(session);
       }
