@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { authoredModelDefinition } from "../../config/model-provider-rows.js";
+import { modelOutputLimitSource } from "../../config/model-provider-rows.js";
 import type { ModelCompatConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errno.js";
@@ -48,7 +48,7 @@ export function captureProviderSource(
       const maxTokensSource: typeof model.maxTokensSource =
         source === "composed"
           ? model.maxTokensSource
-          : authoredModelDefinition(model).maxTokens === undefined
+          : modelOutputLimitSource(model).maxTokens === undefined
             ? undefined
             : source === "static"
               ? "discovered"

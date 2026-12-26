@@ -4,7 +4,6 @@ import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coer
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeModelCost } from "../config/model-cost.js";
 import {
-  authoredModelDefinition,
   authoredModelThinking,
   hasDefaultedInput,
   projectModelThinkingDefaults,
@@ -102,8 +101,7 @@ export function buildSourceModelFields(
               contextWindowOmitted: !Object.hasOwn(model, "contextWindow"),
               reasoningOmitted: !Object.hasOwn(model, "reasoning"),
               maxTokensOmitted:
-                authoredModelDefinition(model).maxTokens === undefined &&
-                provider.maxTokens === undefined,
+                !Object.hasOwn(model, "maxTokens") && provider.maxTokens === undefined,
               cost: model.cost,
               thinking: authoredModelThinking(model),
             },

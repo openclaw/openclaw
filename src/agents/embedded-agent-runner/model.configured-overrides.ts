@@ -15,7 +15,7 @@ import {
 import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import {
-  authoredModelDefinition,
+  modelOutputLimitSource,
   authoredModelThinking,
   hasDefaultedReasoning,
   materializeConfiguredProviderModelRows,
@@ -551,6 +551,10 @@ export function applyConfiguredProviderOverrides(params: {
       ? discoveredModel
       : undefined;
   const configuredMaxTokens = metadataOverrideModel?.maxTokens ?? providerConfig.maxTokens;
+  const configuredOutputLimit =
+    metadataOverrideModel?.maxTokens !== undefined
+      ? modelOutputLimitSource(metadataOverrideModel)
+      : modelOutputLimitSource(providerConfig);
   const resolvedMaxTokens =
     configuredMaxTokens ??
     discoveredModel?.maxTokens ??
@@ -730,12 +734,13 @@ export function applyConfiguredProviderOverrides(params: {
             ? {
                 maxTokens: normalizedResolvedMaxTokens,
                 maxTokensSource:
-                  (authoredModel &&
-                    authoredModelDefinition(authoredModel).maxTokens !== undefined) ||
-                  providerConfig.maxTokens !== undefined
-                    ? "configured"
-                    : (discoveredModel?.maxTokensSource ??
-                      configuredStaticCatalogModel?.maxTokensSource),
+                  configuredMaxTokens !== undefined
+                    ? configuredOutputLimit.maxTokens !== undefined
+                      ? (configuredOutputLimit.source ?? "configured")
+                      : undefined
+                    : discoveredModel?.maxTokens !== undefined
+                      ? discoveredModel.maxTokensSource
+                      : configuredStaticCatalogModel?.maxTokensSource,
               }
             : {}),
           ...(resolvedParams ? { params: resolvedParams } : {}),

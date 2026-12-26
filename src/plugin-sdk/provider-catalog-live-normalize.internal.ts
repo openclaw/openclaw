@@ -12,7 +12,7 @@ import {
   modelTransportRoutesMatch,
   modelTransportRoutesPhysicallyMatch,
 } from "../agents/model-compat-catalog.js";
-import { authoredModelDefinition, recordModelDefaults } from "../config/model-provider-rows.js";
+import { modelOutputLimitSource, recordModelOutputLimit } from "../config/model-provider-rows.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
@@ -707,7 +707,7 @@ function buildOpenAICompatibleLiveModel(
             };
           })()
         : exact;
-    const sourced = recordModelDefaults(authoredModelDefinition(exact), classified);
+    const sourced = recordModelOutputLimit(classified, modelOutputLimitSource(exact));
     if (metadataPolicy !== "configured") {
       return sourced;
     }
@@ -810,10 +810,12 @@ function buildOpenAICompatibleLiveModel(
       (metadataPolicy === "account" ? Math.min(maxTokens, contextWindow) : maxTokens),
   };
   if (configured) {
-    return recordModelDefaults(authoredModelDefinition(configured), {
-      ...configured,
-      ...discovered,
-    });
+    return recordModelOutputLimit(
+      { ...configured, ...discovered },
+      configured.maxTokens !== undefined
+        ? modelOutputLimitSource(configured)
+        : { maxTokens: asPositiveSafeInteger(fallback.maxTokens) },
+    );
   }
 
   const { inference: _exactInference, ...exactWithoutInference } = exact ?? {};
@@ -838,9 +840,14 @@ function buildOpenAICompatibleLiveModel(
       : {}),
     ...(template?.thinkingLevelMap ? { thinkingLevelMap: template.thinkingLevelMap } : {}),
   };
-  return recordModelDefaults(
-    { ...record, id, maxTokens: readLiveModelMaxTokens(record) ?? fallback.maxTokens },
+  const declaredMaxTokens = readLiveModelMaxTokens(record) ?? fallback.maxTokens;
+  return recordModelOutputLimit(
     result,
+    declaredMaxTokens !== undefined
+      ? { maxTokens: declaredMaxTokens }
+      : exact
+        ? modelOutputLimitSource(exact)
+        : {},
   );
 }
 
@@ -902,13 +909,16 @@ export function buildOpenAICompatibleLiveModels(
     if (!decision && model.inference?.audioInput !== false) {
       reconciled.set(
         id,
-        recordModelDefaults(authoredModelDefinition(model), {
-          ...model,
-          ...(currentInput !== undefined
-            ? { input: applyAudioInputModality(currentInput, false, true) }
-            : {}),
-          inference: { ...model.inference, chat: true, audioInput: false },
-        }),
+        recordModelOutputLimit(
+          {
+            ...model,
+            ...(currentInput !== undefined
+              ? { input: applyAudioInputModality(currentInput, false, true) }
+              : {}),
+            inference: { ...model.inference, chat: true, audioInput: false },
+          },
+          modelOutputLimitSource(model),
+        ),
       );
     } else if (
       decision &&
@@ -922,11 +932,14 @@ export function buildOpenAICompatibleLiveModels(
       const { inference: _existingInference, ...modelWithoutInference } = model;
       reconciled.set(
         id,
-        recordModelDefaults(authoredModelDefinition(model), {
-          ...modelWithoutInference,
-          input: applyAudioInputModality(currentInput ?? ["text"], true),
-          ...(nextInference ? { inference: nextInference } : {}),
-        }),
+        recordModelOutputLimit(
+          {
+            ...modelWithoutInference,
+            input: applyAudioInputModality(currentInput ?? ["text"], true),
+            ...(nextInference ? { inference: nextInference } : {}),
+          },
+          modelOutputLimitSource(model),
+        ),
       );
     } else {
       reconciled.set(id, model);

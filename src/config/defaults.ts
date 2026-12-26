@@ -34,9 +34,9 @@ import {
   normalizeAgentModelSelectionForConfig,
 } from "./model-input.js";
 import {
-  authoredModelDefinition,
+  modelOutputLimitSource,
   materializeConfiguredProviderModelRows,
-  recordModelDefaults,
+  recordModelOutputLimit,
   recordDefaultedInput,
   recordDefaultedReasoning,
   recordModelThinkingDefaults,
@@ -418,12 +418,15 @@ export function applyModelDefaults(
         if (raw.input === undefined) {
           recordDefaultedInput(result);
         }
-        const source = authoredModelDefinition(model);
-        return recordModelDefaults(
-          providerMaxTokens !== undefined && source.maxTokens === undefined
-            ? { ...source, maxTokens: providerMaxTokens }
-            : source,
+        return recordModelOutputLimit(
           result,
+          asPositiveFiniteNumber(raw.maxTokens) !== undefined
+            ? modelOutputLimitSource(model)
+            : providerMaxTokens !== undefined
+              ? { maxTokens: providerMaxTokens, source: "configured" }
+              : limits?.maxTokens !== undefined && (exact || !catalogModel)
+                ? { maxTokens: limits.maxTokens, source: "discovered" }
+                : {},
         );
       });
 

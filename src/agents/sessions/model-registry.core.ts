@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { modelOutputLimitSource } from "../../config/model-provider-rows.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -412,14 +413,15 @@ export class ModelRegistry {
             delete saved.contextWindow;
             delete saved.contextTokens;
           }
+          const outputLimit = modelOutputLimitSource(model);
           return {
             ...model,
             api: model.api ?? saved?.api ?? configured.api,
             baseUrl: model.baseUrl ?? saved?.baseUrl ?? configured.baseUrl,
-            maxTokensSource: sourceFields.get(JSON.stringify([providerId, model.id.trim()]))
-              ?.maxTokensOmitted
-              ? undefined
-              : "configured",
+            maxTokensSource:
+              outputLimit.maxTokens === undefined
+                ? undefined
+                : (outputLimit.source ?? "configured"),
             headers: sanitizeModelHeaders(model.headers),
           };
         }),

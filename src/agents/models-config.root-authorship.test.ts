@@ -854,3 +854,57 @@ it("publishes the same catalog bytes for an unset reasoning flag as for an expli
   expect(unset).not.toContain("reasoningSource");
   expect(unset).toBe(await plan(false));
 });
+
+it.each([
+  ["raw", false, undefined, 8192],
+  ["materialized", true, undefined, 32_768],
+  ["explicit", true, 65_536, 65_536],
+] as const)(
+  "preserves main's %s sparse-input catalog writer numbers",
+  async (_label, materialized, maxTokens, expected) => {
+    discoverProviders.mockResolvedValue([
+      discovery({
+        ...native,
+        models: [modelDefinition("native-model", { contextWindow: 128_000, maxTokens: 8192 })],
+      }),
+    ]);
+    const parsed = validateConfigObjectRaw({
+      models: {
+        providers: {
+          fixture: {
+            api: native.api,
+            baseUrl: native.baseUrl,
+            models: [
+              {
+                id: "native-model",
+                name: "Configured name",
+                ...(maxTokens === undefined ? {} : { maxTokens }),
+              },
+            ],
+          },
+        },
+      },
+    });
+    assert(parsed.ok);
+    const cfg = materialized ? materializeRuntimeConfig(parsed.config) : parsed.config;
+    const planned = await planSource(cfg, agentDir, context());
+    assert(planned.modelsJsonContents);
+    const plannedCatalog = planned.pluginCatalogs.find(
+      ({ pluginId }) => pluginId === "catalog-owner",
+    );
+    assert(plannedCatalog);
+    const plannedModel = JSON.parse(plannedCatalog.contents).providers.fixture.models[0];
+    await ensureModels(cfg, agentDir, context());
+    const written = await fs.readFile(rootPath, "utf8");
+    const writtenCatalog = loadPersistedPluginModelCatalogsReadOnly(agentDir).find(
+      ({ pluginId }) => pluginId === "catalog-owner",
+    );
+    assert(writtenCatalog);
+    expect(plannedModel.maxTokens).toBe(expected);
+    expect(written).toBe(planned.modelsJsonContents);
+    expect(writtenCatalog.contents).toBe(plannedCatalog.contents);
+    expect(JSON.parse(writtenCatalog.contents).providers.fixture.models[0].maxTokens).toBe(
+      expected,
+    );
+  },
+);
