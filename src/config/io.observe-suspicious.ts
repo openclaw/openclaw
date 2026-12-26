@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { runConfigIoAsync, runConfigIoSync, type ConfigIoOperation } from "./io.effects.js";
 import { readConfigBaselineContent } from "./io.observe-state.js";
 import type { NormalizedConfigIoDeps } from "./io.read.types.js";
@@ -45,12 +46,30 @@ export function resolveConfigShapeAnomalies(
   return reasons;
 }
 
+// Lists have no universal identity key. Require each original item to survive,
+// including duplicates, but allow insertion, reordering and different key order.
+function retainsListItems(before: readonly unknown[], after: readonly unknown[]): boolean {
+  const counts = new Map<string, number>();
+  for (const item of after) {
+    const key = stableStringify(item);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  for (const item of before) {
+    const key = stableStringify(item);
+    const count = counts.get(key);
+    if (!count) {
+      return false;
+    }
+    counts.set(key, count - 1);
+  }
+  return true;
+}
+
 // A compact rewrite can drop settings even if other values grew. Compare authored
 // paths, before defaults or includes can hide a loss. Reseeds may omit writer metadata.
 function retainsSettings(before: unknown, after: unknown, root = true): boolean {
   if (Array.isArray(before)) {
-    // List entries can move. Comparing by index would reject a reorder or insertion.
-    return Array.isArray(after) && before.length <= after.length;
+    return Array.isArray(after) && before.length <= after.length && retainsListItems(before, after);
   }
   if (!isRecord(before)) {
     return true;

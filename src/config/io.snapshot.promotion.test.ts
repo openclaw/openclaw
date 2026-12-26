@@ -486,16 +486,22 @@ describe("last-known-good promotion after accepted writes", () => {
     },
   );
 
-  it.each(["section", "nested setting", "array item", "metadata only"] as const)(
+  it.each(["section", "nested setting", "array item", "duplicate", "metadata only"] as const)(
     "checks for dropped settings on a valid compact rewrite (%s)",
     async (change) => {
       const { configPath, env, io, root } = acceptedWriteFixture();
       const config = { ...verboseConfig(), update: { channel: "stable", checkOnStart: false } };
+      const telegram = config.channels.telegram;
+      telegram.allowFrom.push("telegram:0");
       const verbose = JSON.stringify(config, null, 10);
       fs.writeFileSync(configPath, verbose);
       await promoteCurrent(io);
 
-      const telegram = config.channels.telegram;
+      const allowFrom =
+        change === "array item" ? telegram.allowFrom.slice(1) : [...telegram.allowFrom];
+      if (change === "duplicate") {
+        allowFrom[0] = "telegram:1";
+      }
       const compact = JSON.stringify({
         ...config,
         meta: undefined,
@@ -504,7 +510,7 @@ describe("last-known-good promotion after accepted writes", () => {
         channels: {
           telegram: {
             enabled: change === "nested setting" ? undefined : telegram.enabled,
-            allowFrom: change === "array item" ? telegram.allowFrom.slice(1) : telegram.allowFrom,
+            allowFrom,
           },
         },
       });
@@ -527,7 +533,11 @@ describe("last-known-good promotion after accepted writes", () => {
     },
   );
 
-  it("accepts reordering and adding entries with different optional fields", async () => {
+  it.each([
+    { change: "reordered", reasoning: true, accepted: true },
+    { change: "missing field", reasoning: undefined, accepted: false },
+    { change: "changed value", reasoning: false, accepted: false },
+  ])("checks compacted list items after insertion ($change)", async ({ reasoning, accepted }) => {
     const { configPath, io } = acceptedWriteFixture();
     const primary = { id: "first", name: "First", reasoning: true };
     const other = { id: "next", name: "Next" };
@@ -539,11 +549,14 @@ describe("last-known-good promotion after accepted writes", () => {
     const verbose = JSON.stringify(config([primary, other]), null, 10);
     fs.writeFileSync(configPath, verbose);
     await promoteCurrent(io);
-    const compact = JSON.stringify(config([{ id: "new", name: "New" }, other, primary]));
+    const edited = { reasoning, name: primary.name, id: primary.id };
+    const compact = JSON.stringify(config([{ id: "new", name: "New" }, other, edited]));
     expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(verbose) / 2);
     fs.writeFileSync(configPath, compact);
-    await promoteCurrent(io);
-    await expectRaw(`${configPath}.last-good`, compact);
+    const source = await io.readConfigFileSnapshot();
+    expect(source.valid).toBe(true);
+    await expectPromotion(io, source, accepted);
+    await expectRaw(`${configPath}.last-good`, accepted ? compact : verbose);
   });
 
   it("keeps the raw size guard when a compact source fails validation", async () => {
