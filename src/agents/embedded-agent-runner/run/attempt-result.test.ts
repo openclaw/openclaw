@@ -153,6 +153,9 @@ function textAssistant(
   });
 }
 
+const quotingCall = (name: string) =>
+  `<function=${name}>\n<parameter=path>\nnotes <function=x> then </parameter> and </function> seen\n</parameter>\n</function>\n</tool_call>`;
+
 function settledToolMessages(): EmbeddedRunAttemptResult["messagesSnapshot"] {
   return [
     { ...textToolResult("call-read", "read", "file contents"), isError: false, timestamp: 1 },
@@ -283,11 +286,80 @@ describe("attempt result projection", () => {
     ["prose after the opener", "The <function=read> tag reads files.", false],
     ["inline code", "The tag is `<function=read>`", false],
     ["an unknown tool", "Let me check <function=frobnicate>", false],
+    ["a call whose argument quotes call tags", `Let me check.\n\n${quotingCall("read")}`, true],
+    [
+      "a quoting call before an empty wrapper pair",
+      `Let me check.\n\n${quotingCall("read")}\n<tool_call>\n</tool_call>`,
+      true,
+    ],
+    [
+      "prose that names the tags",
+      "Qwen printed <function=read><parameter=path>a</parameter></function> and then </parameter></function>",
+      false,
+    ],
+    ["a quoting call before prose", `${quotingCall("read")}\nThat is what it printed.`, false],
+    ["a quoting call in an open fence", `Example:\n\`\`\`xml\n${quotingCall("read")}`, false],
+    ["a quoting call to an unknown tool", quotingCall("frobnicate"), false],
+    [
+      "a mixed-layout call before prose that ends in closing tags",
+      "<function=read>\n<parameter=path>\nnotes.txt</parameter></function>\nThe closing sequence is </parameter></function>",
+      false,
+    ],
+    [
+      "a mixed-layout call before fenced closing tags",
+      "<function=read>\n<parameter=path>\nnotes.txt</parameter></function>\nIt ends with:\n```xml\n</parameter>\n</function>",
+      false,
+    ],
+    [
+      "a compact call before bare closing tags",
+      "<function=read><parameter=path>notes.txt</parameter></function>\nThe closing tags are\n</parameter>\n</function>",
+      false,
+    ],
+    [
+      "a fenced opener before bare closing tags",
+      "Format:\n```xml\n<function=read>\n<parameter=path>\n```\nThen:\n</parameter>\n</function>",
+      false,
+    ],
+    [
+      "a sentence that quotes a call",
+      "The log shows <function=read>\n<parameter=path>\na </function> b\n</parameter>\n</function>",
+      false,
+    ],
+    [
+      "a call before bare closing tags",
+      "<function=read>\n<parameter=path>\na\n</parameter>\n</function>\nThe closing tags are\n</parameter>\n</function>",
+      false,
+    ],
+    [
+      "a call that quotes a line-start opener",
+      "<function=read>\n<parameter=path>\nnotes\n<function=NO_REPLY>\n<parameter=x>\nthen </parameter> and </function> seen\n</parameter>\n</function>",
+      true,
+    ],
+    [
+      "a call that quotes closing tags in a code block",
+      "<function=read>\n<parameter=path>\nnotes\n```xml\n</parameter>\n</function>\n```\nseen\n</parameter>\n</function>",
+      true,
+    ],
+    [
+      "an unknown opener before the call",
+      "<function=NO_REPLY>\n<parameter=x>\nquiet\n<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+      true,
+    ],
+    [
+      "a call that quotes an offered tool's opener",
+      "<function=read>\n<parameter=path>\nnotes\n<function=write>\n<parameter=content>\nthen </parameter> and </function> seen\n</parameter>\n</function>",
+      true,
+    ],
+    [
+      "a call that quotes closing lines followed by prose",
+      "<function=read>\n<parameter=path>\nnotes\n</parameter>\n</function> seen in the log\n</parameter>\n</function>",
+      true,
+    ],
   ] as const)("flags a reply that ends in an inline text call: %s", (_name, text, expected) => {
     expect(
       completeResult({
         currentAttemptCompletedAssistant: textAssistant(text),
-        allowedToolNames: ["read"],
+        allowedToolNames: ["read", "write"],
       }).textToolCallName,
     ).toBe(expected ? "read" : undefined);
   });

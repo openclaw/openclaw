@@ -2,7 +2,11 @@ import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
-import type { PlainTextToolCallNameMatcher } from "./contracts.js";
+import {
+  isOffsetInProtectedRanges,
+  type PlainTextToolCallNameMatcher,
+  type PlainTextToolCallProtectedRangeResolver,
+} from "./contracts.js";
 import { parseStandalonePlainTextToolCallBlocks } from "./payload.js";
 
 type ToolCallShapedTextDetection = {
@@ -11,7 +15,7 @@ type ToolCallShapedTextDetection = {
 };
 
 const TOOL_TEXT_PREFILTER_RE =
-  /(?:tool[_\s-]?calls?|function[_\s-]?call|["'](?:name|tool_name|function|arguments|args|input|parameters|tool_calls)["']|<\s*tool_call\b|Action\s*:|\[END_TOOL_REQUEST\])/i;
+  /(?:tool[_\s-]?calls?|function[_\s-]?call|["'](?:name|tool_name|function|arguments|args|input|parameters|tool_calls)["']|<\s*tool_call\b|<function=|Action\s*:|\[END_TOOL_REQUEST\])/i;
 const MAX_SCAN_CHARS = 20_000;
 const MAX_JSON_CANDIDATES = 20;
 const MAX_JSON_CANDIDATE_CHARS = 8_000;
@@ -145,8 +149,33 @@ function detectJsonToolCall(text: string): ToolCallShapedTextDetection | null {
   return null;
 }
 
-function detectXmlToolCall(text: string): ToolCallShapedTextDetection | null {
+const XML_FUNCTION_OPEN_RE = /(?:^|\n)[^\S\n]*<function=([A-Za-z0-9_.:-]{1,120})>\s*<parameter=/gi;
+const XML_FUNCTION_TAIL_RE = /<\/function>\s*(?:<\/tool_call>)?$/i;
+
+function detectXmlToolCall(
+  text: string,
+  hasToolName?: PlainTextToolCallNameMatcher["hasExactName"],
+  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
+): ToolCallShapedTextDetection | null {
   if (!/<\s*tool_call\b/i.test(text)) {
+    const tail = XML_FUNCTION_TAIL_RE.exec(text);
+    if (!tail || !hasToolName) {
+      return null;
+    }
+    const protectedRanges = resolveProtectedRanges?.(text) ?? [];
+    if (isOffsetInProtectedRanges(tail.index, protectedRanges)) {
+      return null;
+    }
+    for (const opener of text.matchAll(XML_FUNCTION_OPEN_RE)) {
+      const toolName = opener[1];
+      if (
+        toolName &&
+        hasToolName(toolName) &&
+        !isOffsetInProtectedRanges(opener.index + opener[0].indexOf("<"), protectedRanges)
+      ) {
+        return { kind: "xml_tool_call", toolName };
+      }
+    }
     return null;
   }
   if (!/<\s*function=/i.test(text) && !/["']name["']\s*:\s*["'][^"']{1,120}["']/i.test(text)) {
@@ -222,17 +251,64 @@ function detectReactAction(text: string): ToolCallShapedTextDetection | null {
   return { kind: "react_action", toolName: match[1] };
 }
 
-export function detectToolCallShapedText(text: string): ToolCallShapedTextDetection | null {
+export function detectToolCallShapedText(
+  text: string,
+  hasToolName?: PlainTextToolCallNameMatcher["hasExactName"],
+  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
+): ToolCallShapedTextDetection | null {
   const trimmed = text.slice(0, MAX_SCAN_CHARS).trim();
   if (!trimmed || !TOOL_TEXT_PREFILTER_RE.test(trimmed)) {
     return null;
   }
   return (
     detectBracketedToolCall(trimmed) ??
-    detectXmlToolCall(trimmed) ??
+    detectXmlToolCall(trimmed, hasToolName, resolveProtectedRanges) ??
     detectJsonToolCall(trimmed) ??
     detectReactAction(trimmed)
   );
+}
+
+const QUOTING_CALL_CLOSE_RE =
+  /(?<=\n)[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>\s*(?:<\/?tool_calls?>\s*)*$/i;
+const LINE_CLOSE_PAIR_RE =
+  /\n[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>[^\S\n]*(?=\n|$)/gi;
+const TEMPLATE_CALL_OPEN_RE =
+  /^[^\S\n]*<function=([^<>\s]+)>[^\S\n]*\n[^\S\n]*<parameter=[^<>\n]+>[^\S\n]*\n/gm;
+
+// vLLM returns a Qwen call whose argument quotes call tags as plain text, and no parser can
+// delimit it. Qwen's template puts `<function=NAME>`, `<parameter=NAME>` and the final
+// `</parameter>` and `</function>` on their own lines, so when the text ends in such closers,
+// the call opens at the first such opener of an offered tool that no line-start closer pair
+// closes earlier; later openers sit inside its argument. Code never counts.
+export function findQuotingTextToolCallOpener(
+  text: string,
+  isOffered: (name: string) => boolean,
+  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
+): { end: number; name: string; start: number } | undefined {
+  const close = QUOTING_CALL_CLOSE_RE.exec(text);
+  if (!close) {
+    return undefined;
+  }
+  const protectedRanges = resolveProtectedRanges?.(text) ?? [];
+  if (isOffsetInProtectedRanges(close.index, protectedRanges)) {
+    return undefined;
+  }
+  const lastClose =
+    Array.from(text.slice(0, close.index).matchAll(LINE_CLOSE_PAIR_RE)).findLast(
+      (match) => !isOffsetInProtectedRanges(match.index + 1, protectedRanges),
+    )?.index ?? -1;
+  for (const opener of text.matchAll(TEMPLATE_CALL_OPEN_RE)) {
+    const name = opener[1];
+    if (
+      name &&
+      opener.index > lastClose &&
+      isOffered(name) &&
+      !isOffsetInProtectedRanges(opener.index, protectedRanges)
+    ) {
+      return { end: opener.index + opener[0].length, name, start: opener.index };
+    }
+  }
+  return undefined;
 }
 
 function unwrapToolCallTag(text: string): string | undefined {

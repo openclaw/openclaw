@@ -2,6 +2,7 @@ export {
   classifyPlainTextToolCall,
   detectToolCallShapedText,
   findPlainTextToolCallName,
+  findQuotingTextToolCallOpener,
 } from "./attempt.js";
 export {
   parseStandalonePlainTextToolCallBlocks,

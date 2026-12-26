@@ -174,6 +174,11 @@ it.each([
     undefined,
   ],
   [
+    "repeated bare function openers",
+    () => detectToolCallShapedText(`${"\n<function=exec>".repeat(1_200)}</function>`, () => true),
+    null,
+  ],
+  [
     "an Action line before blank lines",
     () => detectToolCallShapedText(`Action: x${"\n".repeat(2_000)}y`),
     null,
