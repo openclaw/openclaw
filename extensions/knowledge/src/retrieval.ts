@@ -809,8 +809,22 @@ export function keywordSearch(
               if (lexical) {
                 return lexical;
               }
-              const result = hit(byId.get(id)!, "body", 0, ["semantic"], related.get(id)!);
+              const record = byId.get(id)!;
+              const result: WorkerSearchHit = hit(
+                record,
+                "body",
+                0,
+                ["semantic"],
+                related.get(id)!,
+              );
               result.snippet.matchLocated = false;
+              if (
+                includeMatchOffset &&
+                result.snippet.text.includes("<!--") &&
+                record.body.includes("-->", result.snippet.end - 2)
+              ) {
+                result.compactCommentContinues = true;
+              }
               return result;
             })
           : lexicalHits;

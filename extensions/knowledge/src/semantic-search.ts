@@ -3,6 +3,7 @@ import type {
   EmbeddingProviderRuntime,
   EmbeddingDeadlineControlOptions,
 } from "openclaw/plugin-sdk/embedding-providers";
+import { enforceEmbeddingMaxInputTokens } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
@@ -121,7 +122,11 @@ async function withProvider<T>(
         provider: policy.provider,
         model: policy.model,
         ...(adapter.id === "local" ? { local: { modelPath: policy.model } } : {}),
-        acquireLocalService: (...args) => stores.api.runtime.llm.acquireLocalService(...args),
+        acquireLocalService: (target, callSignal) =>
+          stores.api.runtime.llm.acquireLocalService(
+            target,
+            callSignal ? AbortSignal.any([signal, callSignal]) : signal,
+          ),
       });
       if (!provider) {
         throw new Error("Embedding provider unavailable.");
@@ -188,7 +193,16 @@ async function refresh(
         access.assertCurrent();
         const vectors = await withEmbeddingDeadline(30_000, signal, (deadline, options) =>
           provider.embedBatch(
-            batch.map((item) => item.text),
+            batch.map(({ text, hash }) => {
+              // Each document owns one vector. Keep its first provider-sized excerpt.
+              const [excerpt] = enforceEmbeddingMaxInputTokens(provider, [
+                { text, hash, startLine: 1, endLine: 1 },
+              ]);
+              if (!excerpt) {
+                throw new Error("Empty embedding input.");
+              }
+              return excerpt.text;
+            }),
             {
               inputType: "document",
               signal: deadline,

@@ -22,6 +22,7 @@ import {
   operatorContext,
 } from "./test-support.js";
 import { leanToolResults } from "./tool-results.js";
+import { VaultScanner } from "./vault-scan.js";
 
 const tempDirs = useTestTempDirs();
 
@@ -861,7 +862,7 @@ it.each(["direct", "superseded"] as const)(
 it("keeps a strict keyword hit ahead of a semantic hit matching only the non-stopword", async () => {
   const f = await fixture();
   await f.put("strict_note", "Travel", "Where orchid");
-  await f.put("partial_note", "Orchid", "Plant");
+  await f.put("partial_note", "Orchid", "Plant<!--" + "hidden".repeat(100) + "-->");
   const storage = new KnowledgeStorage(f.config, f.store);
   const access = plainAccess();
   const batch = { identity: "orchids", after: "", limit: 16, updates: [] };
@@ -884,6 +885,10 @@ it("keeps a strict keyword hit ahead of a semantic hit matching only the non-sto
   expect(ids(await storage.search({ ...query, offset: 1 }, access, undefined, index))).toEqual([
     "partial_note",
   ]);
+  const page = await storage.search({ ...query, offset: 1 }, access, undefined, index, true);
+  const compact = leanToolResults({ ...f.service, grep: async () => page });
+  const rendered = await compact.grep(query, f.owner);
+  expect(rendered.hits[0]?.snippet).toBe("Plant");
 });
 
 it("finds an inflected preference ahead of a partial title hit", async () => {
@@ -941,6 +946,26 @@ it("finds an inflected preference ahead of a partial title hit", async () => {
   expect((await search("any")).total).toBe(2);
 });
 
+it("skips edited records while applying vectors and selecting the next batch", async () => {
+  const f = await fixture();
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const access = plainAccess();
+  for (const id of ["first_note", "next_note", "third_note"]) {
+    await f.put(id, "Trip", "Original");
+  }
+  const batch = { identity: "changes", limit: 1 };
+  const [first] = await storage.semanticDocuments({ ...batch, after: "", updates: [] }, access);
+  await f.put("first_note", "Trip", "Changed", { revision: 2 });
+  await f.put("next_note", "Trip", "Removed", { revision: 2, lifecycle: "withdrawn" });
+  const next = await storage.semanticDocuments(
+    { ...batch, after: first!.id, updates: [{ ...first!, vector: new Float32Array([1, 0]) }] },
+    access,
+  );
+  expect(next.map((record) => record.id)).toEqual(["third_note"]);
+  const fresh = await storage.semanticDocuments({ ...batch, after: "", updates: [] }, access);
+  expect(fresh[0]).toMatchObject({ id: "first_note", revision: 2 });
+});
+
 it("continues past 512 documents while serving current vectors", async () => {
   const f = await fixture();
   const storage = new KnowledgeStorage(f.config, f.store);
@@ -960,6 +985,7 @@ it("continues past 512 documents while serving current vectors", async () => {
   };
   const search = () => storage.search({ query: "railway" }, access, undefined, index);
   const batch = { identity: index.identity, limit: 512 };
+  const scans = vi.spyOn(VaultScanner.prototype, "scan");
   const first = await storage.semanticDocuments({ ...batch, after: "", updates: [] }, access);
   expect(first).toHaveLength(512);
   const updates = first.map(({ id, hash, revision }, i) => ({
@@ -973,6 +999,9 @@ it("continues past 512 documents while serving current vectors", async () => {
     access,
   );
   expect(rest.map((r) => r.id)).toEqual(["record_0512"]);
+  const scanCount = scans.mock.calls.length;
+  scans.mockRestore();
+  expect(scanCount).toBe(1);
   const partial = await search();
   expect(partial.semantic).toBe("building");
   expect(ids(partial)).toEqual(["record_0000"]);

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { runSqliteReadSnapshotSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Static } from "typebox";
@@ -42,6 +43,8 @@ import {
 } from "./session-activity.js";
 import { StorageConversations } from "./storage-conversations.js";
 import { scopeKey } from "./storage-types.js";
+import { activeNow } from "./temporal.js";
+import type { ScanResult } from "./vault-scan.js";
 import { verifyRecords } from "./verification.js";
 
 const GATE_INDEX_MAX_ENTRIES = 2_000;
@@ -127,6 +130,13 @@ export class KnowledgeStorage extends StorageConversations {
   }
   private readonly vectors = new Map<string, SemanticVector>();
   private embeddingIdentity?: string;
+  private semanticPass?: {
+    snapshot: ScanResult;
+    records: Map<string, ReturnType<typeof eligible>[number]>;
+    pending: string[];
+    next: number;
+    after: string;
+  };
   async semanticDocuments(
     input: { identity: string; after: string; limit: number; updates: SemanticVector[] },
     access: VaultAccess,
@@ -135,41 +145,86 @@ export class KnowledgeStorage extends StorageConversations {
       throw new Error("Semantic indexing requires the private partition.");
     }
     return this.run(access, async (vault) => {
-      const data = await vault.scan();
-      access.assertCurrent();
-      const records = this.store.withDatabase((db) =>
-        eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
-      );
+      const files = new PublicationFiles(this.config.root);
+      const scope = scopeKey(access.scope);
+      const cache = this.real.scanCache(path.join(files.root, scope));
+      const binding = this.retrievalBinding(access);
       if (this.embeddingIdentity !== input.identity) {
         this.embeddingIdentity = input.identity;
         this.vectors.clear();
+        this.semanticPass = undefined;
       }
-      const current = new Map(records.map((r) => [r.id, r]));
+      let pass = this.semanticPass;
+      if (
+        !pass ||
+        !input.after ||
+        pass.after !== input.after ||
+        cache.published ||
+        cache.entry?.data !== pass.snapshot
+      ) {
+        const snapshot = await vault.scan();
+        access.assertCurrent();
+        const eligibleRecords = this.store.withDatabase((db) =>
+          eligible(snapshot, withdrawnIds(db, binding), false),
+        );
+        const records = new Map(eligibleRecords.map((record) => [record.id, record]));
+        for (const [id, entry] of this.vectors) {
+          const record = records.get(id);
+          if (!record || entry.hash !== record.hash || entry.revision !== record.revision) {
+            this.vectors.delete(id);
+          }
+        }
+        const pending = [...records.keys()]
+          .filter((id) => id > input.after && !this.vectors.has(id))
+          .toSorted();
+        pass = { snapshot, records, pending, next: 0, after: input.after };
+      }
+      // A record may have changed while its vector was being computed.
+      const current = (id: string) => {
+        const record = pass.records.get(id);
+        if (
+          !record ||
+          !activeNow(record.metadata) ||
+          files.read(`${scope}/${record.path}`) !== record.raw
+        ) {
+          return;
+        }
+        const withdrawn = this.store.withDatabase((db) =>
+          db
+            .prepare("SELECT 1 FROM keyword_withdrawals_v1 WHERE binding=? AND id=?")
+            .get(binding, id),
+        );
+        return withdrawn ? undefined : record;
+      };
       for (const { id, hash, revision, vector } of input.updates) {
-        const record = current.get(id);
+        const record = current(id);
         if (record && record.hash === hash && record.revision === revision) {
           this.vectors.set(id, { id, hash, revision, vector });
         }
       }
-      for (const [id, entry] of this.vectors) {
-        const record = current.get(id);
-        if (!record || entry.hash !== record.hash || entry.revision !== record.revision) {
-          this.vectors.delete(id);
+      const batch = [];
+      while (batch.length < input.limit && pass.next < pass.pending.length) {
+        access.assertCurrent();
+        const id = pass.pending[pass.next++]!;
+        if (this.vectors.has(id)) {
+          continue;
+        }
+        const record = current(id);
+        if (record) {
+          batch.push(record);
         }
       }
-      return records
-        .filter((r) => r.id > input.after && !this.vectors.has(r.id))
-        .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-        .slice(0, input.limit)
-        .map(({ id, revision, hash, title, metadata, body }) => ({
-          id,
-          revision,
-          hash,
-          text: truncateUtf16Safe(
-            [...new Set([title, ...(metadata.aliases ?? []), body].filter(Boolean))].join("\n"),
-            2048,
-          ),
-        }));
+      pass.after = batch.at(-1)?.id ?? "";
+      this.semanticPass = batch.length ? pass : undefined;
+      return batch.map(({ id, revision, hash, title, metadata, body }) => ({
+        id,
+        revision,
+        hash,
+        text: truncateUtf16Safe(
+          [...new Set([title, ...(metadata.aliases ?? []), body].filter(Boolean))].join("\n"),
+          2048,
+        ),
+      }));
     });
   }
   async search(

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { EMBEDDING_DEADLINE_CONTROL } from "openclaw/plugin-sdk/embedding-providers";
 import { assertMemorySearchContract } from "openclaw/plugin-sdk/plugin-test-contracts";
 import {
   listRegisteredEmbeddingProviders,
@@ -131,13 +132,14 @@ it("passes the configured local model and host service to query and document emb
         provider: {
           id: "local",
           model: options.model,
+          maxInputTokens: 12,
           embed: async () => {
             await acquire();
             return [1, 0];
           },
           embedBatch: async (inputs) => {
             await acquire();
-            indexed();
+            indexed(inputs.map((input) => Buffer.byteLength(String(input))));
             return inputs.map(() => [1, 0]);
           },
         },
@@ -151,6 +153,7 @@ it("passes the configured local model and host service to query and document emb
   });
   expect((await service.grep({ query: "cycling" }, f.tool)).semantic).toBe("building");
   await vi.waitFor(() => expect(indexed).toHaveBeenCalled());
+  expect(indexed.mock.calls[0]?.[0]).toEqual([12]);
   expect.soft(paths).toEqual([model, model]);
   expect(acquireLocalService).toHaveBeenCalledTimes(2);
 });
@@ -164,11 +167,17 @@ it("bounds adapter startup separately and closes a provider created after cancel
   const release = Promise.withResolvers<void>();
   const close = vi.fn();
   const embed = vi.fn(async () => [1, 0]);
+  let acquisition: AbortSignal | null | undefined;
+  const acquireLocalService = vi.fn(async (_target: unknown, signal?: AbortSignal | null) => {
+    acquisition = signal;
+    return undefined;
+  });
   let cancelled = true;
   registerEmbeddingProvider({
     id: "slow-create",
-    create: async ({ model }) => {
+    create: async ({ model, acquireLocalService: acquire }) => {
       if (cancelled) {
+        await acquire?.({ providerId: "ollama", baseUrl: "http://127.0.0.1:11434" });
         started.resolve();
         await release.promise;
       } else if (!embed.mock.calls.length) {
@@ -190,6 +199,7 @@ it("bounds adapter startup separately and closes a provider created after cancel
   const spec = { provider: "slow-create", model: "fixture", minScore: 0.8 };
   const service = createKnowledgeService({
     ...f.api,
+    runtime: { ...f.api.runtime, llm: { ...f.api.runtime.llm, acquireLocalService } },
     pluginConfig: { semanticSearch: { [f.vaultId]: spec } },
   });
   const controller = new AbortController();
@@ -198,6 +208,7 @@ it("bounds adapter startup separately and closes a provider created after cancel
   controller.abort(new Error("cancel creation"));
   await expect(pending).rejects.toThrow("cancel creation");
   release.resolve();
+  expect(acquisition?.aborted).toBe(true);
   await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
   expect(embed).not.toHaveBeenCalled();
   cancelled = false;
@@ -208,7 +219,6 @@ it("bounds adapter startup separately and closes a provider created after cancel
 
 it("separates managed startup from inference and keeps cancellation live", async () => {
   const { setTimeout: delay } = await import("node:timers/promises");
-  const { EMBEDDING_DEADLINE_CONTROL } = await import("openclaw/plugin-sdk/embedding-providers");
   const f = await memoryFixture(tempDirs);
   const saved = await f.save("Travel", "Bicycles in the cellar");
   const previous = listRegisteredEmbeddingProviders();
