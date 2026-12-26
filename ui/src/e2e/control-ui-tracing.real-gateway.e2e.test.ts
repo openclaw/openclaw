@@ -1,6 +1,9 @@
 import type { Faro } from "@grafana/faro-web-sdk";
+import type { RequestFrame } from "@openclaw/gateway-protocol";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.js";
+import { parseDiagnosticTraceparent } from "../../../src/infra/diagnostic-trace-context.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
 import {
   type CapturedSpan,
@@ -10,6 +13,7 @@ import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../../../test/helpers/openclaw-test-instance.ts";
+import type { ChatState } from "../pages/chat/chat-state-contract.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.js";
 import { chatControls } from "./chat-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -153,23 +157,23 @@ suite.define(() => {
         // Hold silence-probe replies so the next inbound frame aborts the probe, as in production.
         let holdProbes = false;
         const heldProbes = new Set<string>();
-        let sendId: string | undefined;
+        let send: RequestFrame | undefined;
         const sendAck = Promise.withResolvers<() => void>();
         await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
           const server = socket.connectToServer();
           socket.onMessage((payload) => {
-            const frame = JSON.parse(payload.toString()) as { id?: string; method?: string };
+            const frame: RequestFrame = JSON.parse(payload.toString());
             if (holdProbes && frame.method === "health.ping" && frame.id) {
               heldProbes.add(frame.id);
             }
             if (holdProbes && frame.method === "chat.send") {
-              sendId = frame.id;
+              send ??= frame;
             }
             server.send(payload);
           });
           server.onMessage((payload) => {
             const { id } = JSON.parse(payload.toString()) as { id?: string };
-            if (id && id === sendId) {
+            if (id && id === send?.id) {
               sendAck.resolve(() => socket.send(payload));
             } else if (id && heldProbes.has(id)) {
               setTimeout(() => socket.send(payload), 3_000);
@@ -185,10 +189,19 @@ suite.define(() => {
         const { pane, composer } = chatControls(page);
         const replies = pane.locator(".chat-bubble").getByText("pong", { exact: true });
         await replies.first().waitFor({ timeout: 60_000 });
-        // Gateway readiness does not wait for the optional tracing runtime to load.
-        await page.waitForFunction(() =>
-          Boolean((window as Window & { faro?: Faro }).faro?.api.getOTEL()),
-        );
+        // A reply can render while history is still loading. Wait for an idle chat and tracing
+        // so Enter starts its own turn instead of queueing behind session startup.
+        await page.waitForFunction(() => {
+          const chat = document.querySelector<HTMLElement & { state?: ChatState }>(
+            "openclaw-chat-pane.chat-pane-cache__pane--active",
+          )?.state;
+          return Boolean(
+            chat?.currentSessionId &&
+            !chat.chatLoading &&
+            chat.chatRunId === null &&
+            (window as Window & { faro?: Faro }).faro?.api.getOTEL(),
+          );
+        });
 
         holdProbes = true;
         await page.evaluate(() => window.dispatchEvent(new Event("online")));
@@ -198,9 +211,11 @@ suite.define(() => {
         const releaseSendAck = await sendAck.promise;
         ackReadyAtMs = Date.now();
         await Promise.all([
-          page.waitForEvent("pageerror").then(() => {
-            injectedErrorAtMs = Date.now();
-          }),
+          page
+            .waitForEvent("pageerror", (error) => error.message === errorMarker)
+            .then(() => {
+              injectedErrorAtMs = Date.now();
+            }),
           page.evaluate(
             ({ message, busyMs }) => {
               setTimeout(() => {
@@ -219,17 +234,14 @@ suite.define(() => {
         await replies.nth(1).waitFor({ timeout: 60_000 });
         holdProbes = false;
 
-        // Session startup also sends chat.send; the injected error identifies the second Send.
+        // An unrelated browser error can arrive first. Follow the request held after Enter.
+        const sent = expectDefined(
+          parseDiagnosticTraceparent(send?.traceparent),
+          "Enter chat.send traceparent",
+        );
+        const readTrace = () => findSendTrace(receiver.capturedSpans, sent.traceId);
         await expect
-          .poll(() => receiver.capturedLogRecords.find((record) => record.body === "Error"), {
-            timeout: 30_000,
-          })
-          .toMatchObject({ traceId: expect.any(String) });
-        const errorTraceId = receiver.capturedLogRecords.find(
-          (record) => record.body === "Error",
-        )!.traceId!;
-        await expect
-          .poll(() => findSendTrace(receiver.capturedSpans, errorTraceId), { timeout: 30_000 })
+          .poll(readTrace, { timeout: 30_000 })
           .toBeDefined()
           .catch((error: unknown) => {
             const errors = receiver.capturedLogRecords.filter((record) => record.body === "Error");
@@ -238,7 +250,7 @@ suite.define(() => {
             );
             const traceIds = new Set(
               [
-                errorTraceId,
+                sent.traceId,
                 ...errors.slice(0, 8).map((record) => record.traceId),
                 ...sendRpcs.slice(-8).map((span) => span.traceId),
               ].filter(
@@ -261,7 +273,7 @@ suite.define(() => {
                   elapsedMs: Date.now() - observationStartedAt,
                   ackReadyAtMs,
                   injectedErrorAtMs,
-                  errorTraceId,
+                  sendTraceId: sent.traceId,
                   errorLogCount: errors.length,
                   errors: errors.slice(0, 8).map((record) => ({
                     traceId: record.traceId,
@@ -283,10 +295,17 @@ suite.define(() => {
             );
             throw error;
           });
-        const { interaction, rpc, server, reply } = findSendTrace(
-          receiver.capturedSpans,
-          errorTraceId,
-        )!;
+        const { interaction, rpc, server, reply } = expectDefined(readTrace(), "Enter send trace");
+        expect(rpc.spanId).toBe(sent.spanId);
+        await expect
+          .poll(
+            () =>
+              receiver.capturedLogRecords
+                .filter((record) => record.body === "Error" && record.traceId === sent.traceId)
+                .map((record) => record.spanId),
+            { timeout: 30_000 },
+          )
+          .toContain(interaction.spanId);
         expect(interaction).toMatchObject({ name: "ui.keydown", parent: false });
         expect(interaction.serviceName).toMatch(/-control-ui$/u);
         expect(rpc.traceId).toBe(interaction.traceId);
