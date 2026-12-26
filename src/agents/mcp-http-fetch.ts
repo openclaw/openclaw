@@ -46,10 +46,18 @@ export class McpOAuthTransportError extends Error {
   constructor(
     message: string,
     readonly requestSent: boolean,
-    options?: ErrorOptions,
+    options?: ErrorOptions & {
+      reason?: "insecure-redirect" | "tls-certificate";
+      requestMethod?: string;
+    },
   ) {
     super(message, options);
+    this.reason = options?.reason;
+    this.requestMethod = options?.requestMethod;
   }
+
+  readonly reason: "insecure-redirect" | "tls-certificate" | undefined;
+  readonly requestMethod: string | undefined;
 }
 
 export function findMcpOAuthTransportError(error: unknown): McpOAuthTransportError | undefined {
@@ -129,24 +137,22 @@ function buildMcpHttpFetchWithRedirectPolicy(
   const issuerIsServerRoot =
     params.resourceUrl !== undefined && issuer?.href === new URL("/", params.resourceUrl).href;
 
-  const buildPreRegisteredClientFetch = (startUrl: string): typeof fetchWithUndiciGuard => {
-    const startedSecurely = isHttpsOrHttpLoopback(new URL(startUrl));
+  const buildPreRegisteredClientTransport = (requestMethod: string) => {
     let requestSent = false;
-    const refusal = (message: string, options?: ErrorOptions) => {
+    const refusal = (
+      message: string,
+      options: ErrorOptions & {
+        reason: "insecure-redirect" | "tls-certificate";
+        requestMethod?: string;
+      },
+    ) => {
       const error = new McpOAuthTransportError(message, requestSent, options);
       // For resource metadata, the MCP SDK rethrows only a TypeError. After any other error it
       // tries the server root as the issuer, which can succeed only if that issuer is configured.
       return issuerIsServerRoot ? error : new TypeError(message, { cause: error });
     };
-    return async (input, init) => {
+    const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
-      if (startedSecurely && !isHttpsOrHttpLoopback(url)) {
-        throw refusal(
-          "OAuth discovery was redirected from HTTPS to insecure HTTP. " +
-            "Pre-registered OAuth discovery URLs must use https or http loopback. " +
-            "Use an HTTPS discovery endpoint, or ask the provider for one.",
-        );
-      }
       try {
         const response = await fetchWithUndiciGuard(input, init);
         requestSent = true;
@@ -162,9 +168,26 @@ function buildMcpHttpFetchWithRedirectPolicy(
             (params.sslVerify === false
               ? " sslVerify: false does not cover this OAuth request."
               : ""),
-          { cause: error },
+          {
+            cause: error,
+            reason: "tls-certificate",
+            requestMethod,
+          },
         );
       }
+    };
+    return {
+      fetch,
+      validateRedirect(from: URL, to: URL) {
+        if (isHttpsOrHttpLoopback(from) && !isHttpsOrHttpLoopback(to)) {
+          throw refusal(
+            "OAuth discovery was redirected from HTTPS to insecure HTTP. " +
+              "Pre-registered OAuth discovery URLs must use https or http loopback. " +
+              "Use an HTTPS discovery endpoint, or ask the provider for one.",
+            { reason: "insecure-redirect" },
+          );
+        }
+      },
     };
   };
 
@@ -196,6 +219,9 @@ function buildMcpHttpFetchWithRedirectPolicy(
 
   return async (url, init) => {
     const request = resolveFetchRequest(url, init);
+    const preRegisteredClientTransport = oauth?.clientId
+      ? buildPreRegisteredClientTransport(request.init?.method?.toUpperCase() ?? "GET")
+      : undefined;
     const headers = request.init?.headers;
     if (params.observeAuthorization && headers) {
       const authorization = (headers instanceof Headers ? headers : new Headers(headers)).get(
@@ -210,10 +236,11 @@ function buildMcpHttpFetchWithRedirectPolicy(
       outboundHttpFamily: "mcp" as const,
       url: request.url,
       init: request.init,
-      fetchImpl: oauth?.clientId
-        ? buildPreRegisteredClientFetch(request.url)
-        : fetchWithUndiciGuard,
+      fetchImpl: preRegisteredClientTransport?.fetch ?? fetchWithUndiciGuard,
       maxRedirects: MCP_HTTP_MAX_REDIRECTS,
+      ...(preRegisteredClientTransport
+        ? { validateRedirect: preRegisteredClientTransport.validateRedirect }
+        : {}),
       ...(redirectPolicy === "reject"
         ? { rejectCrossOriginUnsafeRedirectReplay: true }
         : { allowCrossOriginUnsafeRedirectReplay: true }),

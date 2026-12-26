@@ -369,6 +369,42 @@ describe("MCP HTTP fetch helpers", () => {
     expect(requested).toEqual([resourceMetadata, secure]);
   });
 
+  it("checks every pre-registered discovery redirect before dispatching the next hop", async () => {
+    const requested: string[] = [];
+    useFetch(async (url) => {
+      requested.push(url instanceof Request ? url.url : url.toString());
+      if (requested.length === 1) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://login.example.com/metadata" },
+        });
+      }
+      if (requested.length === 2) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://auth.example.com/metadata" },
+        });
+      }
+      throw new Error("plain HTTP redirect target was dispatched");
+    });
+    const resourceUrl = "http://mcp.example.com/mcp";
+    const error: unknown = await buildMcpOAuthAuthorizationFetch({
+      ...resolvedOAuthConfig(operatorMcpOAuthIdentity("docs", resourceUrl)),
+      oauth: { clientId: "docs-app", issuer: "https://auth.example.com" },
+    })("http://mcp.example.com/.well-known/oauth-protected-resource/mcp").catch(
+      (cause: unknown) => cause,
+    );
+
+    expect(findMcpOAuthTransportError(error)).toMatchObject({
+      reason: "insecure-redirect",
+      requestSent: true,
+    });
+    expect(requested).toEqual([
+      "http://mcp.example.com/.well-known/oauth-protected-resource/mcp",
+      "https://login.example.com/metadata",
+    ]);
+  });
+
   it("blames the certificate only for a certificate error code", async () => {
     const failure = new TypeError("fetch failed: self-signed certificate", {
       cause: Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }),
@@ -405,7 +441,11 @@ describe("MCP HTTP fetch helpers", () => {
       })(token, { method: "POST", body: "refresh_token=synthetic" }).catch(
         (cause: unknown) => cause,
       );
-      expect(findMcpOAuthTransportError(error)).toMatchObject({ requestSent });
+      expect(findMcpOAuthTransportError(error)).toMatchObject({
+        reason: "tls-certificate",
+        requestMethod: "POST",
+        requestSent,
+      });
     },
   );
 
