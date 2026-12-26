@@ -8,7 +8,11 @@ import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { hasCommittedReplyOperationOutcome } from "../../sessions/session-controller.js";
 import type { PartialReplyPayload } from "../get-reply-options.types.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
-import { getReplyPayloadMetadata, shouldKeepPayloadDuringSilentTurn } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
+  shouldKeepPayloadDuringSilentTurn,
+} from "../reply-payload.js";
 import type { BlockReplyContext, GetReplyOptions, ReplyPayload } from "../types.js";
 import type { RunReplyAgentParams } from "./agent-runner-core.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
@@ -62,7 +66,9 @@ export function createAgentTurnPresentation(params: {
       return { skip: true };
     }
     if (!text) {
-      return reply.hasMedia ? { text: undefined, skip: false } : { skip: true };
+      return reply.hasMedia || hasReplyPayloadSpeechContent(payload)
+        ? { text: undefined, skip: false }
+        : { skip: true };
     }
     return { text, skip: false };
   };

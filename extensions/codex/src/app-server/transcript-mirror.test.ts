@@ -15,6 +15,11 @@ import {
   loadUserTurnTranscriptRecorderFactoryForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
+import {
+  createBlockReplyDeliveryHandler,
+  createTypingController,
+  createTypingSignaler,
+} from "openclaw/plugin-sdk/reply-payload-testing";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -1225,11 +1230,24 @@ describe("deliverAsyncMessageBestEffort", () => {
       fields: { replyToCurrent: true, replyToTag: true },
     },
   ])("keeps the $name when retrying from the saved async row", async (scenario) => {
-    const onBlockReply = vi
+    const send = vi
       .fn()
       .mockRejectedValueOnce(new Error("channel unavailable"))
       .mockResolvedValue(undefined);
-    const { target, delivery } = await createDelivery("async-tagged", scenario.text, onBlockReply);
+    const onBlockReply = createBlockReplyDeliveryHandler({
+      onBlockReply: send,
+      normalizeStreamingText: ({ text }) => ({ text, skip: !text }),
+      applyReplyToMode: (payload) => payload,
+      typingSignals: createTypingSignaler({ typing: createTypingController({}), mode: "never" }),
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      directBlockDeliveries: [],
+    });
+    const { target, delivery } = await createDelivery(
+      "async-tagged",
+      scenario.text,
+      vi.fn(onBlockReply),
+    );
 
     await expect(deliverAsyncMessageBestEffort(delivery)).resolves.toBe("retry");
     await expect(deliverAsyncMessageBestEffort(delivery)).resolves.toBe("settled");
@@ -1237,9 +1255,9 @@ describe("deliverAsyncMessageBestEffort", () => {
     expect(await readTranscriptMessages(target)).toEqual([
       expect.objectContaining({ content: fixture.text(scenario.saved) }),
     ]);
-    expect(onBlockReply).toHaveBeenCalledTimes(2);
-    for (const [payload] of onBlockReply.mock.calls) {
-      expect(payload).toEqual({ text: scenario.saved, ...scenario.fields });
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [payload] of send.mock.calls) {
+      expect(payload).toMatchObject({ text: scenario.saved || undefined, ...scenario.fields });
       expect(hasOutboundReplyContent(payload)).toBe(true);
     }
   });
