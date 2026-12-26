@@ -14,6 +14,7 @@ import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { markReplyOperationOfferingReminders } from "../../sessions/reply-operation-reminder-offer.js";
 import { readCommittedSteeredInputs } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyMessageInjectionOptions } from "../../sessions/session-controller.backend-contracts.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
@@ -888,10 +889,11 @@ it("queues messages only through the active running backend", async () => {
 
 it("keeps a message that wasn't typed out of a reply offering reminders, with the same tool authority", async () => {
   const queueMessage = vi.fn(async () => {});
-  createInjectableOperation("session-offers-on", queueMessage, {
-    toolAuthorityFingerprint: "owner",
-    typedInChatWindow: true,
-  });
+  markReplyOperationOfferingReminders(
+    createInjectableOperation("session-offers-on", queueMessage, {
+      toolAuthorityFingerprint: "owner",
+    }),
+  );
   createInjectableOperation(
     "session-offers-off",
     queueMessage,

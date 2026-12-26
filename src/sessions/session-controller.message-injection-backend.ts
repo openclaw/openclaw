@@ -73,6 +73,7 @@ function resolveReplyBackendMessageInjection(
 export function resolveReplyBackendMessageInjectionRejection(params: {
   sessionId: string;
   directTurn?: boolean;
+  offeringReminders?: boolean;
   backend: ReplyBackendHandle | undefined;
   canInject: () => boolean;
   toolAuthorityFingerprint?: string;

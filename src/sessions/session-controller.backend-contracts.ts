@@ -270,7 +270,6 @@ export type ReplyBackendHandle = {
   readonly terminalReplyExpectation?: ReplyExpectation;
   readonly supportsUserReplyPromotion?: boolean;
   readonly taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
-  readonly typedInChatWindow?: true;
   readonly supportsQueueMessageImages?: boolean;
   readonly supportsQueueMessageAudio?: boolean;
   readonly supportsTranscriptCommitWait?: boolean;

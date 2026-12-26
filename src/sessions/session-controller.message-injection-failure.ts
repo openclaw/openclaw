@@ -38,12 +38,15 @@ export function resolveReplyBackendQueueMessageMismatch(
     | "supportsQueueMessageAudio"
     | "supportsQueueMessageImages"
     | "taskSuggestionDeliveryMode"
-    | "typedInChatWindow"
     | "toolAuthorityFingerprint"
     | "runId"
   >,
   options?: ReplyMessageInjectionOptions & TypedChatSteeringOptions,
-  authority?: { toolAuthorityFingerprint?: string; directTurn?: boolean },
+  authority?: {
+    toolAuthorityFingerprint?: string;
+    directTurn?: boolean;
+    offeringReminders?: boolean;
+  },
 ): ReplyBackendQueueMessageMismatch | "guarded_injection_unsupported" | undefined {
   if (options?.currentInboundContext?.consumeForSubmission && !backend.messageInjectionV2) {
     return "guarded_injection_unsupported";
@@ -96,7 +99,7 @@ export function resolveReplyBackendQueueMessageMismatch(
     return "task_suggestion_delivery_mode_mismatch";
   }
   if (
-    backend.typedInChatWindow === true &&
+    authority?.offeringReminders === true &&
     options?.isInboundUserMessage === true &&
     options.typedInChatWindow !== true
   ) {

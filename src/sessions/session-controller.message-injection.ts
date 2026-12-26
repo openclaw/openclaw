@@ -20,6 +20,7 @@ import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-i
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
+import { isReplyOperationOfferingReminders } from "./reply-operation-reminder-offer.js";
 import {
   noteReplyOperationSteeredUserInput,
   recordAcceptedSteeredInput,
@@ -306,6 +307,7 @@ function resolveReplyMessageInjectionRejection(params: {
   return resolveReplyBackendMessageInjectionRejection({
     ...params,
     directTurn,
+    offeringReminders: isReplyOperationOfferingReminders(operation),
     options:
       directTurn &&
       params.options?.isInboundUserMessage &&
