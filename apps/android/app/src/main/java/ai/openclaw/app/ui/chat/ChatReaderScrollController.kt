@@ -113,10 +113,10 @@ private data class ChatReaderViewport(
 
 internal class ChatReaderNavigation(
   private val scope: CoroutineScope,
-  private val listState: LazyListState? = null,
+  val anchors: ChatReaderAnchors = ChatReaderAnchors(null),
   private val pauseFollowing: () -> Unit = {},
 ) {
-  val anchors = ChatReaderAnchors(listState)
+  private val listState = anchors.listState
 
   private data class Request(
     val job: Job,
@@ -203,14 +203,21 @@ internal fun rememberChatReaderAction(): ChatReaderAction {
 }
 
 @Composable
+internal fun rememberChatReaderAnchors(sessionKey: String): ChatReaderAnchors {
+  val listState = key(sessionKey) { rememberLazyListState() }
+  return remember(listState) { ChatReaderAnchors(listState) }
+}
+
+@Composable
 internal fun rememberChatReaderScrollController(
   sessionKey: String,
   timeline: ChatTimeline,
   historyLoading: Boolean,
   localSendAdmission: String? = null,
   itemIndexOffset: Int = 0,
+  anchors: ChatReaderAnchors = rememberChatReaderAnchors(sessionKey),
 ): ChatReaderScrollController {
-  val listState = key(sessionKey) { rememberLazyListState() }
+  val listState = checkNotNull(anchors.listState)
   val scope = key(sessionKey) { rememberCoroutineScope() }
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
   val currentTimeline by rememberUpdatedState(timeline)
@@ -224,8 +231,8 @@ internal fun rememberChatReaderScrollController(
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
 
   val navigation =
-    remember(scope) {
-      ChatReaderNavigation(scope, listState) {
+    remember(scope, anchors) {
+      ChatReaderNavigation(scope, anchors) {
         // Explicit reading replaces the gesture; its idle must not restore following.
         // The viewport still hides Jump while the latest content remains visible.
         isUserScrolling = false
@@ -352,9 +359,12 @@ internal fun rememberChatReaderScrollController(
       }
       if (readerState.followTarget != null) {
         navigation.anchors.clearReading()
-      } else if (navigation.anchors.needsCorrection()) {
+      } else {
+        val replyIndex = navigation.anchors.offscreenReplyIndex(currentTimeline)
+        if (replyIndex == null && !navigation.anchors.needsCorrection()) return@collect
         navigation
           .launch(this, automatic = true) {
+            if (replyIndex != null) listState.scrollToItem(replyIndex + currentItemIndexOffset)
             listState.scroll {
               if (readerState.followTarget == null) navigation.anchors.correct(::scrollBy)
             }

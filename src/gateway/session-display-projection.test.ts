@@ -34,6 +34,12 @@ describe("projectSessionDisplayMessage", () => {
   test("keeps visible user and assistant text while excluding non-display rows", () => {
     const cases = [
       [user("Initial request"), visible("Initial request", "user")],
+      [
+        user("Review this\n\nAttached page details", {
+          __openclaw: { workContext: { text: "Review this", snapshot: { page: "sessions" } } },
+        }),
+        visible("Review this", "user"),
+      ],
       [assistant("Visible final answer"), visible("Visible final answer")],
       [managedMediaReply, visible("Artifacts ready")],
       [{ ...managedMediaReply, role: "ASSISTANT" }, visible("Artifacts ready")],
