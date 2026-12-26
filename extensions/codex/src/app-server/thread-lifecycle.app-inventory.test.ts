@@ -161,6 +161,7 @@ describe("Codex app inventory across physical process restart", () => {
         nextConfigRead?: "rpc" | "invalid";
         mailListing?: "error" | "empty";
         mailDisabledByDefault?: boolean;
+        denyMailActivation?: boolean;
         mailReadWithdrawn?: boolean;
         pluginRpcFailure?: "plugin/read" | "plugin/installed";
         accountSnapshotCallable: boolean;
@@ -268,9 +269,12 @@ describe("Codex app inventory across physical process restart", () => {
           }
           if (method === "plugin/installed") {
             return pluginInstalled(
-              (hasMail ? [pluginName, "mail"] : [pluginName]).map((name) =>
-                pluginSummary(name, { installed: true, enabled: true }),
-              ),
+              (hasMail ? [pluginName, "mail"] : [pluginName]).map((name) => {
+                const entry = pluginSummary(name, { installed: true, enabled: true });
+                return faults.denyMailActivation && name === "mail"
+                  ? Object.assign(entry, { availability: "DISABLED_BY_ADMIN" })
+                  : entry;
+              }),
             );
           }
           if (method === "plugin/read") {
@@ -1104,6 +1108,7 @@ describe("Codex app inventory across physical process restart", () => {
     ["empty", "verified", false],
     ["plugin/read", "verified", true],
     ["plugin/read", "shared", true],
+    ["plugin/read", "activation denied", false],
     ["plugin/read", "off by default", true],
     ["plugin/read", "withdrawn", false],
     ["error", "withdrawn", false],
@@ -1120,7 +1125,7 @@ describe("Codex app inventory across physical process restart", () => {
         false,
         "warm",
         config,
-        { [mailId]: { enabled: true } },
+        { [mailId]: state === "off by default" ? {} : { enabled: true } },
         state === "shared" ? [appId, mailId] : [appId],
       );
       const owner = f.process;
@@ -1129,7 +1134,9 @@ describe("Codex app inventory across physical process restart", () => {
       );
       owner.faults.missingInventoryThreadId = f.first.threadId;
       owner.faults.beforeAccountRefresh = async () => {
-        owner.faults.mailDisabledByDefault = state === "off by default";
+        owner.faults.denyMailActivation = state === "activation denied";
+        owner.faults.mailDisabledByDefault =
+          state === "off by default" || owner.faults.denyMailActivation;
         owner.faults.mailReadWithdrawn = state === "withdrawn";
         if (failure === "plugin/read") {
           owner.metadataCache.clear();
@@ -1143,6 +1150,11 @@ describe("Codex app inventory across physical process restart", () => {
       const apps = owner.loadedThreads.get(second.threadId)?.apps;
       expect(apps).toMatchObject({ [appId]: { enabled: true } });
       const mail = f.readBinding()?.pluginAppPolicyContext?.apps[mailId];
+      if (state === "activation denied") {
+        expect(mail).toBeUndefined();
+        expect(apps).not.toMatchObject({ [mailId]: { enabled: true } });
+        return;
+      }
       expect(mail).toBeDefined();
       expect(mail?.readOnlyTools?.mail_list?.enabled === true).toBe(readable);
       expect(apps).toMatchObject({ [mailId]: { default_tools_enabled: false } });

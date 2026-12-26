@@ -279,6 +279,10 @@ export async function buildCodexPluginThreadConfig(
     inventory,
     accountApps: accountAppsResult.apps,
   });
+  const scoped = params.recoverFrom?.policyContext;
+  for (const id of Object.values(scoped?.pluginAppIds ?? {}).flat()) {
+    pluginOwnedAppIds.add(codexAppIdentityKey(id));
+  }
   const unresolvedDisabledPluginOwnership = policy.allowAllPlugins
     ? inventory.policy.pluginPolicies.find((pluginPolicy) => {
         const record = inventory.records.find(
@@ -326,11 +330,27 @@ export async function buildCodexPluginThreadConfig(
       });
       continue;
     }
-    if (record.appOwnership !== "proven") {
-      continue;
+    const key = record.policy.configKey;
+    let candidates = record.apps;
+    if (record.appOwnership === "proven") {
+      pluginAppIds[key] = [...record.ownedAppIds].toSorted();
+    } else {
+      // A failed detail lookup can retain scoped apps only after this owner passes activation.
+      const owned = scoped?.pluginAppIds[key];
+      if (record.detail || !scoped || !owned) {
+        continue;
+      }
+      pluginAppIds[key] = owned;
+      candidates = (inventory.appInventory?.snapshot?.apps ?? [])
+        .filter(
+          ({ id }) =>
+            owned.includes(id) &&
+            scoped.apps[id]?.source !== "account" &&
+            Object.hasOwn(scoped.apps, id),
+        )
+        .map(toCodexPluginOwnedAccountApp);
     }
-    pluginAppIds[record.policy.configKey] = [...record.ownedAppIds].toSorted();
-    for (const app of inventory.appInventory?.state === "missing" ? [] : record.apps) {
+    for (const app of inventory.appInventory?.state === "missing" ? [] : candidates) {
       const admissionConfig = isCodexPluginAppThreadAdmissible(app, inventory)
         ? await getAdmissionConfig()
         : undefined;
@@ -349,7 +369,7 @@ export async function buildCodexPluginThreadConfig(
       const readOnlyPolicy =
         record.policy.readOnly ||
         policyApps[app.id]?.readOnlyTools ||
-        params.recoverFrom?.policyContext.apps[app.id]?.readOnlyTools
+        scoped?.apps[app.id]?.readOnlyTools
           ? { readOnlyTools: await readOnlyToolsFor(app, admissionConfig.config) }
           : {};
       apps[app.id] = buildEnabledAppConfig(
@@ -366,54 +386,13 @@ export async function buildCodexPluginThreadConfig(
         allowDestructiveActions: record.policy.allowDestructiveActions,
         allowOpenWorld: true,
         destructiveApprovalMode: record.policy.destructiveApprovalMode,
-        mcpServerNames: [...(record.detail?.mcpServers ?? [])].toSorted(),
+        mcpServerNames: [
+          ...(record.detail?.mcpServers ?? scoped?.apps[app.id]?.mcpServerNames ?? []),
+        ].toSorted(),
       };
     }
   }
 
-  const scoped = params.recoverFrom?.policyContext;
-  if (scoped) {
-    for (const { code, plugin } of inventory.diagnostics) {
-      if (
-        !plugin?.enabled ||
-        (code !== "plugin_detail_unavailable" && code !== "plugin_search_failed")
-      ) {
-        continue;
-      }
-      const key = plugin.configKey;
-      const owned = scoped.pluginAppIds[key] ?? [];
-      for (const id of owned) {
-        pluginOwnedAppIds.add(codexAppIdentityKey(id));
-      }
-      pluginAppIds[key] = owned;
-      for (const info of inventory.appInventory?.snapshot?.apps ?? []) {
-        const id = info.id;
-        const prior = scoped.apps[id];
-        if (!prior || prior.source === "account" || prior.configKey !== key || policyApps[id]) {
-          continue;
-        }
-        const app = toCodexPluginOwnedAccountApp(info);
-        const { config, layers } = await getAdmissionConfig();
-        if (
-          !isCodexPluginAppThreadAdmissible(app, inventory) ||
-          resolveCodexExplicitAppEnablement(layers, id) === false
-        ) {
-          continue;
-        }
-        const current = prior.readOnlyTools
-          ? { ...prior, readOnlyTools: await readOnlyToolsFor(app, config) }
-          : prior;
-        provisionalAppIds.add(id);
-        policyApps[id] = current;
-        apps[id] = buildEnabledAppConfig(
-          current,
-          current.destructiveApprovalMode === "ask"
-            ? buildCodexAppApprovalOverrides(config, app)
-            : undefined,
-        );
-      }
-    }
-  }
   for (const app of unresolvedDisabledPluginOwnership ? [] : accountAppsResult.apps) {
     if (pluginOwnedAppIds.has(codexAppIdentityKey(app.id))) {
       continue;
