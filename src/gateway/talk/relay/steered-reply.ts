@@ -175,6 +175,7 @@ export class SteeredReplyFollower implements SteeredReplies {
       this.observeCompleted(
         data.completedText,
         typeof data.streamedThrough === "number" ? data.streamedThrough : undefined,
+        data.repeatsEarlierReply === true,
       );
       return;
     }
@@ -215,10 +216,14 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   /** Speaks a finished reply at once, as the agent may say nothing more until background work ends. */
-  private observeCompleted(text: string, streamedThrough: number | undefined): void {
+  private observeCompleted(
+    text: string,
+    streamedThrough: number | undefined,
+    repeatsEarlierReply: boolean,
+  ): void {
     if (streamedThrough === undefined) {
       // This reply was never streamed, so any open text belongs to another one.
-      this.speak(text);
+      this.speak(text, repeatsEarlierReply);
       return;
     }
     if (this.seenText === undefined || streamedThrough <= this.segmentStart) {
@@ -262,12 +267,14 @@ export class SteeredReplyFollower implements SteeredReplies {
     );
   }
 
-  private speak(rawText: string): void {
+  private speak(rawText: string, repeatsEarlierReply = false): void {
     this.restoreWithdrawn();
     const text = rawText.trim();
     const isLater = this.unanswered.length === 0;
-    const isRepeated = `\n\n${this.lastReply ?? ""}`.endsWith(`\n\n${text}`);
-    const isUnwanted = isLater && (isRepeated || this.openInChat);
+    if (isLater && repeatsEarlierReply) {
+      this.lastReply = text;
+    }
+    const isUnwanted = isLater && (text === this.lastReply || this.openInChat);
     if (!text || isUnwanted || isSilentReplyText(text)) {
       return;
     }

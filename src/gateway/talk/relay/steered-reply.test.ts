@@ -474,9 +474,11 @@ describe("steered realtime relay consults", () => {
     { asked: true, first: "The network is\n\nBlue Pelican" },
     { asked: false, first: "Blue Pelican" },
     { asked: false, first: "The network is\n\nBlue Pelican" },
+    { asked: true, first: "Blue Pelican", progress: "Checking the backup" },
+    { asked: false, first: "Blue Pelican", progress: "Checking the backup" },
   ])(
     "gives a last CLI result to the question it answers, even with the same words (%j)",
-    async ({ asked, first }) => {
+    async ({ asked, first, progress }) => {
       voiceBound(false);
       speaksEveryResult();
       const push = streamCli();
@@ -484,6 +486,10 @@ describe("steered realtime relay consults", () => {
       push(claudeMessageStart("first"), claudeTextDelta(first), claudeMessageStop());
       push(interimResult(first));
       await playResponse();
+      if (progress) {
+        emit("item", { kind: "preamble", phase: "end", progressText: progress });
+        await playResponse();
+      }
       if (asked) {
         steer("third");
       }
@@ -495,7 +501,7 @@ describe("steered realtime relay consults", () => {
         ["second", { result: first }],
         ...(asked ? [["third", { result: "Blue Pelican" }]] : []),
       ]);
-      expect(laterTexts()).toEqual([]);
+      expect(laterTexts()).toEqual(progress ? [progress] : []);
     },
   );
 

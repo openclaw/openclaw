@@ -628,7 +628,9 @@ export function createCliEventHandlers(params: {
       return;
     }
     emitLiveEvent("assistant", () => ({
-      assistantMessageIndex,
+      ...(assistantMessageIndex === undefined
+        ? { repeatsEarlierReply: true }
+        : { assistantMessageIndex }),
       completedText: visibleText,
       ...(streamed === undefined
         ? {}
