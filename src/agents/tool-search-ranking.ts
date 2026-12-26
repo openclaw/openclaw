@@ -185,10 +185,13 @@ function stripOneSuffix(token: string): string {
   return token;
 }
 
-const WORD_SEPARATORS = /[^\p{L}\p{N}_]{1,1024}/u;
+// Some marks stay separate after NFC (e.g. the shin and sin dots). Keep them on
+// their word, but don't start a search term with a mark.
+const WORD = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*/gu;
 const UPPERCASE_CHARACTER = /\p{Lu}/u;
 const LOWERCASE_CHARACTER = /\p{Ll}/u;
 const NUMBER_CHARACTER = /\p{N}/u;
+const MARK_CHARACTER = /\p{M}/u;
 const HAN_RUN = /\p{Script=Han}{2,}/gu;
 
 function characterAt(input: string, index: number): string {
@@ -201,10 +204,11 @@ function readCharacterRun(input: string, start: number, category: RegExp) {
   let lastStart = start;
   while (end < input.length) {
     const character = characterAt(input, end);
-    if (!category.test(character)) {
+    if (category.test(character)) {
+      lastStart = end;
+    } else if (!MARK_CHARACTER.test(character)) {
       break;
     }
-    lastStart = end;
     end += character.length;
   }
   return { end, lastStart };
@@ -219,13 +223,10 @@ function readWordParts(input: string): string[] {
     if (UPPERCASE_CHARACTER.test(character)) {
       const uppercase = readCharacterRun(input, index, UPPERCASE_CHARACTER);
       index = uppercase.end;
-      if (input[index] === "s" && !LOWERCASE_CHARACTER.test(characterAt(input, index + 1))) {
-        index += 1;
-      } else if (LOWERCASE_CHARACTER.test(characterAt(input, index))) {
-        index =
-          uppercase.lastStart > start
-            ? uppercase.lastStart
-            : readCharacterRun(input, index, LOWERCASE_CHARACTER).end;
+      if (LOWERCASE_CHARACTER.test(characterAt(input, index))) {
+        const lowercase = readCharacterRun(input, index, LOWERCASE_CHARACTER);
+        const plural = input[index] === "s" && lowercase.lastStart === index;
+        index = uppercase.lastStart > start && !plural ? uppercase.lastStart : lowercase.end;
       }
     } else if (LOWERCASE_CHARACTER.test(character)) {
       index = readCharacterRun(input, index, LOWERCASE_CHARACTER).end;
@@ -260,10 +261,7 @@ function readHanPairs(input: string): string[] {
 
 function splitWords(input: string): string[] {
   const words: string[] = [];
-  for (const raw of input.split(WORD_SEPARATORS)) {
-    if (!raw) {
-      continue;
-    }
+  for (const [raw] of input.normalize("NFC").matchAll(WORD)) {
     words.push(raw.toLowerCase());
     const hanPairs = readHanPairs(raw);
     if (hanPairs[0] !== raw) {
