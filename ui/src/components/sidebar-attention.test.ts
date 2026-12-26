@@ -738,13 +738,14 @@ describe("sidebar attention refresh ownership", () => {
     await waitForFast(() => expect(badge()).toEqual([null, true, "23 notifications"]));
   });
 
-  it("retries failed reads and saves and keeps Incognito requests out of the profile", async () => {
+  it("leaves rows unmarked until a read succeeds, retries failed saves and keeps Incognito out of the profile", async () => {
     const profile = seenProfile();
     profile.state.readsFail = true;
     const desktop = await profile.device();
     await waitForFast(() => expect(desktop.count()).toBe("1"));
-    profile.state.readsFail = false;
     await desktop.open();
+    expect(desktop.marked()).toEqual([]);
+    profile.state.readsFail = false;
     await desktop.close();
     await waitForFast(() => expect(profile.storedIds()).toHaveLength(1));
     expect(desktop.count()).toBeNull();

@@ -706,10 +706,7 @@ export function SidebarAttentionPanel(
               </Show>
               <For each={renderedEntries()} keyed={(row) => row.identity}>
                 {(row) => (
-                  <div
-                    class="sidebar-issues-panel__row"
-                    data-inbox-new={isNew(row().entry) ? "" : undefined}
-                  >
+                  <div data-inbox-new={isNew(row().entry) ? "" : undefined}>
                     <Show when={isNew(row().entry)}>
                       <span class="sr-only">{t("attention.newRow")}</span>
                     </Show>

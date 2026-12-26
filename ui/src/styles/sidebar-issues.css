@@ -749,11 +749,11 @@ footer.sidebar-issues-panel__mentions-note {
   color: var(--danger);
 }
 
-.sidebar-issues-panel__row {
+[data-inbox-new] {
   position: relative;
 }
 
-.sidebar-issues-panel__row[data-inbox-new]::before {
+[data-inbox-new]::before {
   position: absolute;
   z-index: 1;
   inset-block-start: calc(
